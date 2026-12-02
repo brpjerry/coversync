@@ -106,7 +106,8 @@ used on a home server.
   `{album_artist}/{year} - {album}/{track_number} - {title}`.
   `{track_number}` is zero-padded and the extension is added. A tag that
   holds several values (album artists, genres: see Multiple values) gives
-  only its first, so `{album_artist}` of `Ado;Eve` is `Ado`. `{album:40}`
+  only its first, so `{album_artist}` of `Ado;Eve` is `Ado`. A separator
+  inside brackets doesn't end it: `Unit (A;B);Eve` gives `Unit (A;B)`. `{album:40}`
   keeps at most 40 characters of a value, cut at a word break when one is
   close. A part in `< >` is optional: it's left out when a variable in it
   has no value, when it holds `{disc_number}` and the album has one disc, or
@@ -128,7 +129,8 @@ used on a home server.
   and in what MusicBrainz suggests: `Ado feat. Eve` becomes `Ado;Eve`, and
   `Hoshizora Rin (CV. Iida Riho)` becomes `Hoshizora Rin;Iida Riho`. Matching
   ignores case and full-width forms, takes a `:` or `.` right after a
-  phrase along, drops the brackets around a phrase that opens one, and
+  phrase along, drops the brackets around a phrase that opens one (so a
+  `(` phrase turns `Unit (A, B)` into `Unit;A;B` alongside `,`), and
   splits only between two names of the same value, never inside a word
   (accented letters count; Chinese, Japanese and Korean don't need spaces).
   A tag a file holds several times (two `ARTIST` comments, say) is read

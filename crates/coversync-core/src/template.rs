@@ -14,7 +14,8 @@
 //! value: `{collection}/{album}` is just `{album}` for them.
 //! A tag that holds several values joined by Library setup's separator
 //! (artists, genres: see [`split::holds_several`]) gives a name its first:
-//! `{album_artist}` of `Ado;Eve` is `Ado`.
+//! `{album_artist}` of `Ado;Eve` is `Ado`, and of `Unit (A;B);Eve`,
+//! `Unit (A;B)` (see [`split::first_value`]).
 //! The album's disc and track totals come from the `disc_total` and
 //! `track_total` values, or a `2/3` style number.
 //!
@@ -497,10 +498,7 @@ pub(crate) fn value(
         }
         _ if split::holds_several(var) && !separator.trim().is_empty() => {
             let whole = get(var)?;
-            let first = values[var]
-                .split(separator)
-                .map(str::trim)
-                .find(|v| !v.is_empty());
+            let first = split::first_value(&values[var], separator);
             // Nothing but separators: the value as it is.
             Some(first.unwrap_or(whole).to_string())
         }
@@ -714,6 +712,38 @@ mod tests {
             PathBuf::from(
                 "Minase Inori; Hanazawa Kana/Steins; Gate/Steins; Gate OST/; Anime; Pop - A; B.flac"
             )
+        );
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_first_value_keeps_its_brackets_whole() {
+        // A group credited with its members, split at "," inside the
+        // brackets (live 2026-11-24): the folder was "Jouhoushori-bu (Ookubo Rumi".
+        let t = Template::parse("{album_artist}/{title}")
+            .unwrap()
+            .with_separator("; ");
+        let name = |artist: &str| {
+            let v = vals(&[("album_artist", artist), ("title", "Seeno!")]);
+            t.render(&v, "flac").unwrap()
+        };
+        assert_eq!(
+            name("Jouhoushori-bu (Ookubo Rumi; Tsuda Minami; Taneda Risa)"),
+            PathBuf::from("Jouhoushori-bu (Ookubo Rumi; Tsuda Minami; Taneda Risa)/Seeno!.flac")
+        );
+        // The value after the group is still left out, whatever the brackets.
+        assert_eq!(
+            name("情報処理部（大久保瑠美; 津田美波）; Mayumi Morinaga"),
+            PathBuf::from("情報処理部（大久保瑠美; 津田美波）/Seeno!.flac")
+        );
+        assert_eq!(
+            name("Unit [A; B] feat. C; D"),
+            PathBuf::from("Unit [A; B] feat. C/Seeno!.flac")
+        );
+        // A bracket never closed: up to the first separator, as before.
+        assert_eq!(
+            name("Ado (live; Eve"),
+            PathBuf::from("Ado (live/Seeno!.flac")
         );
     }
 

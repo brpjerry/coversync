@@ -80,6 +80,41 @@ fn fold(c: char) -> char {
     c.to_ascii_lowercase()
 }
 
+/// The first of the values `separator` joins in `value`, trimmed; None
+/// when it has nothing but separators. A separator inside brackets that
+/// close later doesn't count, so a group credited with its members,
+/// "Unit (A; B)", is one value; a bracket never closed is text.
+pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
+    if separator.is_empty() {
+        return Some(value.trim()).filter(|v| !v.is_empty());
+    }
+    let mut open: Vec<(char, usize)> = Vec::new();
+    let mut inside: Vec<Range<usize>> = Vec::new();
+    for (i, c) in value.char_indices() {
+        let c = fold(c);
+        if let Some(shut) = closing(c) {
+            open.push((shut, i));
+        } else if let Some(at) = open.iter().rposition(|(shut, _)| *shut == c) {
+            inside.push(open[at].1..i);
+            open.truncate(at);
+        }
+    }
+    let mut from = 0;
+    let cuts = value
+        .match_indices(separator)
+        .filter(|(at, _)| !inside.iter().any(|r| r.contains(at)))
+        .map(|(at, s)| (at, at + s.len()))
+        .chain(std::iter::once((value.len(), value.len())));
+    for (start, end) in cuts {
+        let piece = value[from..start].trim();
+        if !piece.is_empty() {
+            return Some(piece);
+        }
+        from = end;
+    }
+    None
+}
+
 fn closing(open: char) -> Option<char> {
     BRACKETS.iter().find(|(o, _)| *o == open).map(|(_, c)| *c)
 }
@@ -412,6 +447,20 @@ impl Splitter {
                 i += 1;
                 continue;
             };
+            // A phrase that's only a bracket ("(") leaves one right inside
+            // it ("(feat. Eve)") to take the bracket along.
+            let inner = folded[end..].iter().position(|c| !c.is_whitespace());
+            if end == start + 1
+                && closing(folded[start]).is_some()
+                && inner.is_some_and(|k| {
+                    self.phrases
+                        .iter()
+                        .any(|p| !p.opens && self.match_at(p, &folded, end + k).is_some())
+                })
+            {
+                i += 1;
+                continue;
+            }
             // A phrase running into the separator ("Feat." with separator
             // "." or ":" after it) isn't inside one value.
             if boundaries
@@ -526,6 +575,83 @@ mod tests {
 
     fn rw(s: &Splitter, value: &str) -> Option<String> {
         s.rewrite("artist", value)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_first_value_ends_outside_brackets() {
+        assert_eq!(
+            first_value("Unit (A (B; C); D); Eve", "; "),
+            Some("Unit (A (B; C); D)")
+        );
+        assert_eq!(first_value("; Unit (A; B); Eve", "; "), Some("Unit (A; B)"));
+        assert_eq!(first_value(" ; ; ", "; "), None);
+        // No separator: the value whole.
+        assert_eq!(first_value(" Ado; Eve ", ""), Some("Ado; Eve"));
+        assert_eq!(first_value("  ", " "), None);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_bracket_phrase_lists_a_group_and_its_members() {
+        // The live phrases (2026-12-01) and a romanized MusicBrainz credit,
+        // "情報処理部（大久保瑠美、津田美波、種田梨沙）".
+        let mut phrases: Vec<String> = [
+            "feat.",
+            "ft.",
+            "featuring",
+            "(CV",
+            "vs.",
+            "x",
+            "with",
+            "×",
+            "&",
+            ",",
+        ]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        let credit = "Jouhoushori-bu (Ookubo Rumi, Tsuda Minami, Taneda Risa)";
+        // Without "(": the members are split inside the brackets.
+        assert_eq!(
+            Splitter::new("; ", &phrases)
+                .rewrite("album_artist", credit)
+                .as_deref(),
+            Some("Jouhoushori-bu (Ookubo Rumi; Tsuda Minami; Taneda Risa)")
+        );
+        // With it, the brackets go: one list of names.
+        phrases.push("(".into());
+        let s = Splitter::new("; ", &phrases);
+        assert_eq!(
+            s.rewrite("album_artist", credit).as_deref(),
+            Some("Jouhoushori-bu; Ookubo Rumi; Tsuda Minami; Taneda Risa")
+        );
+        // Full-width brackets as well, and "(CV" still takes its own.
+        assert_eq!(
+            s.rewrite("artist", "Aioi Yukko（Honda Mariko）").as_deref(),
+            Some("Aioi Yukko; Honda Mariko")
+        );
+        assert_eq!(
+            s.rewrite("artist", "Rin (CV. Iida Riho), Hanayo (CV: Kubo Yurika)")
+                .as_deref(),
+            Some("Rin; Iida Riho; Hanayo; Kubo Yurika")
+        );
+        // A phrase inside the brackets still takes them along, as without "(".
+        for value in [
+            "Ado (feat. Eve)",
+            "Ado (with Eve)",
+            "Ado（feat. Eve）",
+            "Ado ( ft. Eve )",
+        ] {
+            assert_eq!(
+                s.rewrite("artist", value).as_deref(),
+                Some("Ado; Eve"),
+                "{value}"
+            );
+        }
+        // A title isn't split, and a bracket with no name before it stays.
+        assert_eq!(s.rewrite("title", "Seeno! (Instrumental)"), None);
+        assert_eq!(s.rewrite("artist", "(K)NoW_NAME"), None);
     }
 
     #[test]
