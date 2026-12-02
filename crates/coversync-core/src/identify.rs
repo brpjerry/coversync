@@ -2499,8 +2499,17 @@ mod tests {
         assert_eq!(find(&out[0], "title").unwrap().value, "[untitled]");
         assert_eq!(out[1].position.as_deref(), Some("2"));
         assert!(find(&out[1], "title").is_none(), "{:?}", out[1]);
-        // Its other values are still suggested.
+        // Its other values are still suggested, the track's own too.
         assert_eq!(find(&out[1], "album").unwrap().value, "Thaw");
+        assert_eq!(find(&out[1], "isrc").unwrap().value, "SEABC1500001");
+        // Nor where the file has no title: autofill's from the file name stays.
+        let tracks = [
+            local(1, &[("track_number", "1")]),
+            local(2, &[("track_number", "2")]),
+        ];
+        let out = suggestions(&tracks, &r, None, &Splitter::new(";", &[]));
+        assert_eq!(out[1].position.as_deref(), Some("2"));
+        assert!(find(&out[1], "title").is_none(), "{:?}", out[1]);
     }
 
     fn release() -> Release {
