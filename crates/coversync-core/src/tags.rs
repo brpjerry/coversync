@@ -436,6 +436,10 @@ fn save_vorbis(
         // An empty one isn't written.
         out.insert(COLLECTION_KEY.into(), value.into());
     }
+    // A number or total the file held twice over (TRACKTOTAL and its alias
+    // TOTALTRACKS, or DISCTOTAL and DISCNUMBER=1/1) comes back from lofty
+    // as two items of one key: each value is written once.
+    let mut numbers: Vec<(ItemKey, &str)> = Vec::new();
     for item in tag.items() {
         if matches!(
             item.key(),
@@ -446,6 +450,15 @@ fn save_vorbis(
         let (ItemValue::Text(value) | ItemValue::Locator(value)) = item.value() else {
             continue;
         };
+        if matches!(
+            item.key(),
+            ItemKey::TrackNumber | ItemKey::TrackTotal | ItemKey::DiscNumber | ItemKey::DiscTotal
+        ) {
+            if numbers.contains(&(item.key(), value.as_str())) {
+                continue;
+            }
+            numbers.push((item.key(), value));
+        }
         if let Some(key) = item.key().map_key(TagType::VorbisComments) {
             out.push(key.to_string(), value.clone());
         }
@@ -3124,6 +3137,64 @@ mod tests {
         );
         // The blank that stood in for the rating isn't written.
         assert!(items.iter().all(|(_, v)| !v.is_empty()), "{items:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_total_held_twice_is_written_once() {
+        // As the live Inbox had them (2026-11-28): a total in its own field
+        // and again in the number or under the TOTALTRACKS alias. The
+        // imports wrote TRACKTOTAL or DISCTOTAL twice.
+        let dir = std::env::temp_dir().join(format!("coversync-total2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let files: [(&str, &[&str]); 3] = [
+            ("alias", &["TRACKTOTAL=9", "TRACKNUMBER=1", "TOTALTRACKS=9"]),
+            // As those imports wrote it: saved again, it has one.
+            ("twice", &["TRACKTOTAL=9", "TRACKNUMBER=1", "TRACKTOTAL=9"]),
+            (
+                "pair",
+                &[
+                    "DISCNUMBER=1/1",
+                    "DISCTOTAL=1",
+                    "TRACKTOTAL=8",
+                    "TRACKNUMBER=2/8",
+                ],
+            ),
+        ];
+        // A genre only, as a tag save sends; then the numbers too, as an
+        // import sends every value.
+        let edits: [&[(&str, &str)]; 2] = [
+            &[("genre", "Anime")],
+            &[
+                ("genre", "Anime"),
+                ("track_total", "9"),
+                ("disc_number", "1"),
+                ("disc_total", "1"),
+            ],
+        ];
+        for (name, comments) in files {
+            for (e, edit) in edits.iter().enumerate() {
+                let src = dir.join(format!("{name}.flac"));
+                let out = dir.join(format!("{name}-{e}.flac"));
+                flac_with_comments(&src, comments);
+                let values: Vec<(&str, String)> =
+                    edit.iter().map(|(k, v)| (*k, v.to_string())).collect();
+                copy_with_tags(&src, &out, &values, None, false).unwrap();
+                let (_, items) = vorbis(&out);
+                for key in ["TRACKTOTAL", "DISCTOTAL", "TRACKNUMBER", "DISCNUMBER"] {
+                    assert!(
+                        keys(&items, key).count() <= 1,
+                        "{name} {e} {key}: {items:?}"
+                    );
+                }
+                assert!(
+                    !items.iter().any(|(k, _)| k == "TOTALTRACKS"),
+                    "{name} {e}: {items:?}"
+                );
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
