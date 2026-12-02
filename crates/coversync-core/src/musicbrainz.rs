@@ -853,7 +853,9 @@ fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
                 .map_err(unreachable("the Cover Art Archive"))?;
             match res.status().as_u16() {
                 200 => break 'call res,
-                404 => return Ok(Fetched::Missing),
+                // 403 and 410: an image the Internet Archive no longer
+                // serves, though the Cover Art Archive still lists it.
+                403 | 404 | 410 => return Ok(Fetched::Missing),
                 // The Internet Archive behind it has bad moments.
                 500..=599 if attempt < 2 => std::thread::sleep(Duration::from_secs(1 + attempt)),
                 status => {
@@ -1163,5 +1165,47 @@ mod tests {
         .unwrap();
         assert_eq!(credit_name(&credit), "Beatles & Friend");
         assert_eq!(credit_sort(&credit), "Beatles, The & Friend");
+    }
+
+    /// A local server answering every request with `status` and no body;
+    /// its URL, and how many requests it has had.
+    fn answering(status: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/release/x/front", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (url, asked)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_cover_the_archive_withholds_counts_as_missing() {
+        // archive.org answers 403 for an image it no longer serves, though
+        // the Cover Art Archive still lists it (2026-11-28, release
+        // aba24350-…): the release group's cover is tried next, or none.
+        for status in ["403 Forbidden", "410 Gone"] {
+            let (url, asked) = answering(status);
+            assert!(
+                matches!(fetch_image(&url, 1 << 20), Ok(Fetched::Missing)),
+                "{status}"
+            );
+            assert_eq!(
+                asked.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{status}"
+            );
+        }
     }
 }
