@@ -1889,7 +1889,10 @@ fn track_values(
     } else {
         &track.artist_credit
     };
-    push(&mut out, "title", Some(track.title.clone()));
+    // "[unknown]" is MusicBrainz's placeholder for a title it doesn't know:
+    // the file's own stays. ("[untitled]" is a track released without one.)
+    let known = !track.title.trim().eq_ignore_ascii_case("[unknown]");
+    push(&mut out, "title", known.then(|| track.title.clone()));
     push(&mut out, "artist", Some(mb::credit_name(credit)));
     push(
         &mut out,
@@ -2474,6 +2477,39 @@ mod tests {
         assert_eq!(find(&out[0], "title").unwrap().value, "Don’t Look Back");
         // Its number is the ISRC'd track's, so it's left unpaired.
         assert_eq!(out[1].via, None);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_unknown_title_isnt_suggested() {
+        // MusicBrainz writes "[unknown]" where it doesn't know a title
+        // (Evangelion Symphony 2-13, 2026-11-28): the file's own title stays.
+        // "[untitled]" is a title, for a track released without one.
+        let mut r = release();
+        r.media[0].tracks[0].title = "[untitled]".into();
+        r.media[0].tracks[1].title = "[Unknown]".into();
+        let tracks = [
+            local(1, &[("track_number", "1"), ("title", "Untitled")]),
+            local(
+                2,
+                &[("track_number", "2"), ("title", "Arigato (Thank you)")],
+            ),
+        ];
+        let out = suggestions(&tracks, &r, None, &Splitter::new(";", &[]));
+        assert_eq!(find(&out[0], "title").unwrap().value, "[untitled]");
+        assert_eq!(out[1].position.as_deref(), Some("2"));
+        assert!(find(&out[1], "title").is_none(), "{:?}", out[1]);
+        // Its other values are still suggested, the track's own too.
+        assert_eq!(find(&out[1], "album").unwrap().value, "Thaw");
+        assert_eq!(find(&out[1], "isrc").unwrap().value, "SEABC1500001");
+        // Nor where the file has no title: autofill's from the file name stays.
+        let tracks = [
+            local(1, &[("track_number", "1")]),
+            local(2, &[("track_number", "2")]),
+        ];
+        let out = suggestions(&tracks, &r, None, &Splitter::new(";", &[]));
+        assert_eq!(out[1].position.as_deref(), Some("2"));
+        assert!(find(&out[1], "title").is_none(), "{:?}", out[1]);
     }
 
     fn release() -> Release {
