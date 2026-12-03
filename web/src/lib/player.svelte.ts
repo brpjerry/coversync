@@ -1,6 +1,11 @@
 // Playback state shared by the player bar and album views.
 
 import { coverUrl, streamUrl, type Album, type Track } from './api';
+import { readPref, writePref } from './browse';
+
+const VOLUME_KEY = 'coversync.volume';
+const isVolume = (v: unknown): v is string =>
+	typeof v === 'string' && v.trim() !== '' && +v >= 0 && +v <= 1;
 
 class Player {
 	queue = $state<Track[]>([]);
@@ -10,7 +15,8 @@ class Player {
 	buffering = $state(false);
 	time = $state(0);
 	duration = $state(0);
-	volume = $state(0.85);
+	/** Remembered in the browser, unlike muting. */
+	volume = $state(+readPref(VOLUME_KEY, isVolume, '1'));
 	muted = $state(false);
 
 	current = $derived(this.queue[this.index] ?? null);
@@ -135,6 +141,7 @@ class Player {
 	setVolume(v: number) {
 		this.volume = Math.max(0, Math.min(1, v));
 		this.muted = this.volume === 0;
+		writePref(VOLUME_KEY, String(this.volume));
 		if (this.#audio) {
 			this.#audio.volume = this.volume;
 			this.#audio.muted = this.muted;
