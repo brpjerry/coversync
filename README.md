@@ -17,7 +17,8 @@ used on a home server.
   files first in the Inbox, and most recently imported first in the Library
   (the import time is kept in the Library's database, so tag edits and moves
   don't change it), or, with Inbox setup's Preserve modification date, in
-  the Inbox's order. The sidebar filters albums by tag:
+  the Inbox's order. The player starts at full volume, then at the volume last
+  set in that browser. The sidebar filters albums by tag:
   pick a tag such as Genre from its dropdown, search its values, and tick the
   ones to show. Ticked values of one tag widen the choice, values of several
   tags narrow it, and tags holding several values (split by Library setup's
