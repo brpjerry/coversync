@@ -5,7 +5,7 @@ import { readPref, writePref } from './browse';
 
 const VOLUME_KEY = 'coversync.volume';
 const isVolume = (v: unknown): v is string =>
-	typeof v === 'string' && v !== '' && +v >= 0 && +v <= 1;
+	typeof v === 'string' && v.trim() !== '' && +v >= 0 && +v <= 1;
 
 class Player {
 	queue = $state<Track[]>([]);
