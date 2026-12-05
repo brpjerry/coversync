@@ -356,20 +356,25 @@
 		return out;
 	}
 
-	// The dialog adds album fields as its plans find tracks differing in a
-	// tag. A suggestion already shown for one, the same for every track,
-	// fills that field in from then on, as if it had been there when the
-	// lookup came back; one that was ticked fills it in now.
+	// Connect suggestions to fields added after lookup, preserving ticked choices.
 	$effect(() => {
-		const album = fields.album;
+		const { album, track } = fields;
 		untrack(() => {
 			for (const row of rows) {
-				if (row.field || row.scope !== 'album' || !album.includes(row.kind)) continue;
-				if (row.ids.length !== tracks.length) continue;
-				const ticked = chosen.delete(row.key);
-				row.field = 'album';
-				row.core = true;
-				if (ticked) toggle(row, true);
+				if (row.field) continue;
+				if (track.includes(row.kind)) {
+					row.field = 'track';
+				} else if (
+					album.includes(row.kind) &&
+					row.scope === 'album' &&
+					row.ids.length === tracks.length
+				) {
+					row.field = 'album';
+				} else {
+					continue;
+				}
+				row.core = row.scope !== 'bundle';
+				if (chosen.delete(row.key)) toggle(row, true);
 			}
 		});
 	});

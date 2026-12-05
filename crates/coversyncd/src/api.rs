@@ -4504,6 +4504,14 @@ mod tests {
             cleared
                 .examples
                 .iter()
+                .any(|e| e.from.ends_with("/01.flac")),
+            "{:?}",
+            cleared.examples
+        );
+        assert!(
+            cleared
+                .examples
+                .iter()
                 .all(|e| e.to.as_deref().is_some_and(|p| p.starts_with("Artist/"))),
             "{:?}",
             cleared.examples

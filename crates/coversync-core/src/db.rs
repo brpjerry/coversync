@@ -1395,19 +1395,21 @@ fn attention_with_structure(
     }
     let mut lacking = 0u32;
     let mut extra_missing: Vec<&'static str> = Vec::new();
-    for (h, info) in have.iter().zip(&mut infos) {
+    for (h, info) in have.iter_mut().zip(&mut infos) {
         if autofill.is_some() {
             split.rewrite_all(&mut info.values);
         }
         let branch_missing = structure.missing_kinds(&info.values);
+        for k in &branch_missing {
+            if required.contains(k) {
+                h.remove(k);
+            } else if !extra_missing.contains(k) {
+                extra_missing.push(*k);
+            }
+        }
         let static_missing = required.iter().any(|k| !h.contains(k));
         if static_missing || !branch_missing.is_empty() {
             lacking += 1;
-        }
-        for k in branch_missing {
-            if !required.contains(&k) && !extra_missing.contains(&k) {
-                extra_missing.push(k);
-            }
         }
     }
     (lacking > 0).then(|| {

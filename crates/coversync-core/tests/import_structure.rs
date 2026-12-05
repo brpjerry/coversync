@@ -1110,3 +1110,94 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
     let att = albums[0].attention.as_ref().expect("needs album_artist");
     assert!(att.missing.contains(&"album_artist".to_string()), "{att:?}");
 }
+
+// Compound conditions attribute branch splits only to the atomic operands that
+// actually differed across tracks, and Needs attention reports statically
+// required tags that cannot satisfy `{year}` instead of returning empty missing.
+// Bugs caught: 0, False positives: 2
+#[test]
+fn compound_condition_attribution_and_unparseable_year_attention() {
+    // 1. `single or track_number == "01"` on a 2-track, 1-disc album: `single`
+    // is false on both tracks; only `track_number` differs (allowed per track).
+    let s1 = setup(
+        "compound-single",
+        r#"{album}/{% if single or track_number == "01" %}Lead - {% endif %}{title}"#,
+    );
+    let ok = s1.plan([
+        &[("disc_total", "1"), ("track_total", "2")],
+        &[("disc_total", "1"), ("track_total", "2")],
+    ]);
+    assert!(ok.disagree.is_empty(), "{:?}", ok.disagree);
+    assert!(
+        ok.ready(),
+        "{:?} {:?} {:?}",
+        ok.problems,
+        ok.failing,
+        ok.disagree
+    );
+
+    // When `single` itself actually disagrees (track_total 1 vs 2), flag `track_total`.
+    let bad_single = s1.plan([
+        &[("disc_total", "1"), ("track_total", "1")],
+        &[("disc_total", "1"), ("track_total", "2")],
+    ]);
+    assert_eq!(bad_single.disagree, ["track_total"]);
+
+    // 2. `year == "2020" and track_number == "01"` where tracks have different
+    // months in 2020: the `year` atom is true on both, so `date` is not flagged.
+    let s2 = setup(
+        "compound-year",
+        r#"{album}/{% if year == "2020" and track_number == "01" %}First - {% endif %}{title}"#,
+    );
+    let same_year = s2.plan([&[("date", "2020-01")], &[("date", "2020-02")]]);
+    assert!(same_year.disagree.is_empty(), "{:?}", same_year.disagree);
+    assert!(same_year.ready(), "{:?}", same_year.problems);
+
+    // 3. Needs attention: `date` is statically required AND `{year}` is used in a
+    // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
+    // (never `missing: []` with `tracks: 1`).
+    let s3 = setup(
+        "year-attention",
+        r#"{% if collection %}{collection}/{% endif %}{year}/{album}/{title}"#,
+    );
+    let mut ls = s3.lib.library_setup().unwrap();
+    ls.rules.required_tags = vec!["date".into()];
+    s3.lib.set_library_setup(ls.clone()).unwrap();
+    {
+        use lofty::prelude::*;
+        for (n, date) in [(1, "03.05.99"), (2, "2020")] {
+            let path = s3
+                .root
+                .parent()
+                .unwrap()
+                .join(format!("Inbox/Record/{n}.flac"));
+            let mut file = lofty::read_from_path(&path).unwrap();
+            let tag = file.primary_tag_mut().unwrap();
+            tag.insert_text(lofty::tag::ItemKey::RecordingDate, date.into());
+            file.save_to_path(&path, lofty::config::WriteOptions::default())
+                .unwrap();
+        }
+    }
+    rescan(&s3);
+    let tmpl = ls.template().unwrap();
+    let req = import::required_kinds(&ls);
+    assert!(req.contains(&"date"));
+    let albums = s3
+        .lib
+        .albums_with_structure(
+            Collection::Inbox,
+            &[],
+            &[],
+            &ls.rules.splitter(),
+            &req,
+            None,
+            Some(&tmpl),
+        )
+        .unwrap();
+    let att = albums[0]
+        .attention
+        .as_ref()
+        .expect("unparseable date needs attention");
+    assert_eq!(att.tracks, 1, "{att:?}");
+    assert!(att.missing.contains(&"date".to_string()), "{att:?}");
+}

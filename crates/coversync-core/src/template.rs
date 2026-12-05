@@ -109,19 +109,19 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Expr {
     /// A tag variable has a non-empty value.
-    Var(&'static str),
+    Var(usize, &'static str),
     /// Album has more than one disc (`!one_disc`).
-    MultiDisc,
+    MultiDisc(usize),
     /// Album is a single (`one_disc && track_total == 1`).
-    Single,
+    Single(usize),
     /// Exact match against a tag's value (or any split value for multi-value tags).
-    Eq(&'static str, String),
+    Eq(usize, &'static str, String),
     /// True when the tag is absent or none of its split values matches.
-    Ne(&'static str, String),
+    Ne(usize, &'static str, String),
     /// Exact match against any listed string (or any split value for multi-value tags).
-    In(&'static str, Vec<String>),
+    In(usize, &'static str, Vec<String>),
     /// True when the tag is absent or none of its split values is in the list.
-    NotIn(&'static str, Vec<String>),
+    NotIn(usize, &'static str, Vec<String>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -143,6 +143,28 @@ enum Node {
     },
 }
 
+/// What an atomic condition inside `{% if %}` / `{% elif %}` inspected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomSubject {
+    /// A template variable (tag kind id or [`YEAR`]).
+    Var(&'static str),
+    /// The `multi_disc` album flag.
+    MultiDisc,
+    /// The `single` album flag.
+    Single,
+}
+
+/// One atomic comparison or flag evaluated while checking a predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AtomEval {
+    /// Deterministic id identifying this atomic expression within its predicate.
+    pub id: usize,
+    /// What this atomic expression inspected.
+    pub subject: AtomSubject,
+    /// Whether this atomic expression evaluated true for this track.
+    pub result: bool,
+}
+
 /// One `{% if %}` / `{% elif %}` predicate evaluated while rendering a track.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PredicateEval {
@@ -150,12 +172,8 @@ pub struct PredicateEval {
     pub id: usize,
     /// Whether the condition evaluated true for this track.
     pub result: bool,
-    /// Variables inspected while evaluating this predicate (in order).
-    pub vars: Vec<&'static str>,
-    /// Whether this predicate inspected `multi_disc`.
-    pub multi_disc: bool,
-    /// Whether this predicate inspected `single`.
-    pub single: bool,
+    /// Atomic comparisons and flags actually evaluated (respecting short-circuiting).
+    pub atoms: Vec<AtomEval>,
 }
 
 /// Everything a template inspected and rendered for a single track (used by
@@ -570,9 +588,15 @@ struct ExprParser<'a> {
     tokens: Vec<(ExprTok, usize)>,
     pos: usize,
     end_pos: usize,
+    next_atom_id: usize,
 }
 
 impl<'a> ExprParser<'a> {
+    fn next_id(&mut self) -> usize {
+        let id = self.next_atom_id;
+        self.next_atom_id += 1;
+        id
+    }
     fn peek(&self) -> Option<&(ExprTok, usize)> {
         self.tokens.get(self.pos)
     }
@@ -666,10 +690,11 @@ impl<'a> ExprParser<'a> {
                             ),
                         ));
                     }
+                    let atom_id = self.next_id();
                     return Ok(if name == "multi_disc" {
-                        Expr::MultiDisc
+                        Expr::MultiDisc(atom_id)
                     } else {
-                        Expr::Single
+                        Expr::Single(atom_id)
                     });
                 }
                 if matches!(
@@ -693,17 +718,17 @@ impl<'a> ExprParser<'a> {
                     Some((ExprTok::Eq, _)) => {
                         self.next();
                         let s = self.expect_string("==")?;
-                        Ok(Expr::Eq(id, s))
+                        Ok(Expr::Eq(self.next_id(), id, s))
                     }
                     Some((ExprTok::Ne, _)) => {
                         self.next();
                         let s = self.expect_string("!=")?;
-                        Ok(Expr::Ne(id, s))
+                        Ok(Expr::Ne(self.next_id(), id, s))
                     }
                     Some((ExprTok::Ident(kw), _)) if kw == "in" => {
                         self.next();
                         let list = self.parse_string_list()?;
-                        Ok(Expr::In(id, list))
+                        Ok(Expr::In(self.next_id(), id, list))
                     }
                     Some((ExprTok::Ident(kw), _))
                         if kw == "not"
@@ -715,9 +740,9 @@ impl<'a> ExprParser<'a> {
                         self.next();
                         self.next();
                         let list = self.parse_string_list()?;
-                        Ok(Expr::NotIn(id, list))
+                        Ok(Expr::NotIn(self.next_id(), id, list))
                     }
-                    _ => Ok(Expr::Var(id)),
+                    _ => Ok(Expr::Var(self.next_id(), id)),
                 }
             }
             ExprTok::Str(_) => Err(err_at(
@@ -831,6 +856,7 @@ fn parse_directive(
         tokens: tokens.into_iter().skip(1).collect(),
         pos: 0,
         end_pos: close,
+        next_atom_id: 0,
     };
     match kw.as_str() {
         "if" => {
@@ -1075,7 +1101,7 @@ impl<'a> Parser<'a> {
 }
 
 /// Possible state of the path component currently being built along some
-/// execution path. There are only 6 distinct states, so tracking the set of
+/// execution path. There are only 7 distinct states, so tracking the set of
 /// reachable states across all `{% if %}` branches stays linear in template size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SegState {
@@ -1083,8 +1109,8 @@ enum SegState {
     Empty { after_slash: bool },
     /// Only omitted optional/conditional parts so far (a `/` here drops the empty folder).
     Omittable,
-    /// Literal text `.` so far (`at`: byte offset of the dot).
-    Dot(usize),
+    /// Literal text `.` so far (`at`: byte offset of the dot; `trailing_space`: whether whitespace followed).
+    Dot { at: usize, trailing_space: bool },
     /// Literal text `..` so far (`at`: byte offset of the first dot).
     DotDot(usize),
     /// Any other non-empty component content.
@@ -1094,8 +1120,15 @@ enum SegState {
 fn push_state(states: &mut Vec<SegState>, state: SegState) {
     let same = |a: &SegState, b: &SegState| match (a, b) {
         (SegState::Empty { after_slash: x }, SegState::Empty { after_slash: y }) => x == y,
+        (
+            SegState::Dot {
+                trailing_space: x, ..
+            },
+            SegState::Dot {
+                trailing_space: y, ..
+            },
+        ) => x == y,
         (SegState::Omittable, SegState::Omittable)
-        | (SegState::Dot(_), SegState::Dot(_))
         | (SegState::DotDot(_), SegState::DotDot(_))
         | (SegState::Other, SegState::Other) => true,
         _ => false,
@@ -1105,6 +1138,14 @@ fn push_state(states: &mut Vec<SegState>, state: SegState) {
     }
 }
 
+/// True when a branch contains no nodes or only whitespace-only literal text
+/// (which leaves a segment omittable at runtime, identical to an empty branch).
+fn is_blank_nodes(nodes: &[Node]) -> bool {
+    nodes
+        .iter()
+        .all(|n| matches!(n, Node::Text(t, _) if t.trim().is_empty()))
+}
+
 /// Validate path components across all execution paths: no leading `/`, no
 /// explicit adjacent `//` (including across a branch boundary), no trailing `/`,
 /// and no component that can resolve to literal `.` or `..`.
@@ -1112,6 +1153,7 @@ fn validate_paths(
     nodes: &[Node],
     mut states: Vec<SegState>,
     source: &str,
+    legacy_only: bool,
 ) -> std::result::Result<Vec<SegState>, ParseError> {
     for node in nodes {
         match node {
@@ -1132,7 +1174,7 @@ fn validate_paths(
                                 "The folder structure has an empty folder (two / in a row?).",
                             ));
                         }
-                        SegState::Dot(dot_at) => {
+                        SegState::Dot { at: dot_at, .. } => {
                             return Err(err_at(source, dot_at, "'.' isn't allowed as a folder."));
                         }
                         SegState::DotDot(dot_at) => {
@@ -1146,19 +1188,38 @@ fn validate_paths(
             }
             Node::Text(t, at) => {
                 let trimmed = t.trim();
+                let mut next = Vec::new();
                 if trimmed.is_empty() {
+                    for s in states {
+                        let out = match s {
+                            SegState::Dot { at, .. } => SegState::Dot {
+                                at,
+                                trailing_space: true,
+                            },
+                            other => other,
+                        };
+                        push_state(&mut next, out);
+                    }
+                    states = next;
                     continue;
                 }
-                let mut next = Vec::new();
+                let lead_space = t.starts_with(char::is_whitespace);
+                let trail_space = t.ends_with(char::is_whitespace);
                 for s in states {
                     let out = match s {
                         SegState::Empty { .. } | SegState::Omittable => match trimmed {
-                            "." => SegState::Dot(*at),
+                            "." => SegState::Dot {
+                                at: *at,
+                                trailing_space: trail_space,
+                            },
                             ".." => SegState::DotDot(*at),
                             _ => SegState::Other,
                         },
-                        SegState::Dot(dot_at) => {
-                            if t == "." {
+                        SegState::Dot {
+                            at: dot_at,
+                            trailing_space,
+                        } => {
+                            if !trailing_space && !lead_space && trimmed == "." {
                                 SegState::DotDot(dot_at)
                             } else {
                                 SegState::Other
@@ -1171,6 +1232,10 @@ fn validate_paths(
                 states = next;
             }
             Node::Var(..) => {
+                states.clear();
+                states.push(SegState::Other);
+            }
+            Node::Optional(_) if legacy_only => {
                 states.clear();
                 states.push(SegState::Other);
             }
@@ -1194,16 +1259,20 @@ fn validate_paths(
             } => {
                 let mut merged = Vec::new();
                 let mut run_branch = |body: &[Node]| -> std::result::Result<(), ParseError> {
-                    if body.is_empty() {
+                    if is_blank_nodes(body) {
                         for &s in &states {
                             let out = match s {
                                 SegState::Empty { .. } => SegState::Omittable,
+                                SegState::Dot { at, .. } if !body.is_empty() => SegState::Dot {
+                                    at,
+                                    trailing_space: true,
+                                },
                                 other => other,
                             };
                             push_state(&mut merged, out);
                         }
                     } else {
-                        for out in validate_paths(body, states.clone(), source)? {
+                        for out in validate_paths(body, states.clone(), source, false)? {
                             push_state(&mut merged, out);
                         }
                     }
@@ -1221,7 +1290,12 @@ fn validate_paths(
 }
 
 fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result<(), ParseError> {
-    let exit = validate_paths(nodes, vec![SegState::Empty { after_slash: false }], source)?;
+    let exit = validate_paths(
+        nodes,
+        vec![SegState::Empty { after_slash: false }],
+        source,
+        !nodes_has_conditionals(nodes),
+    )?;
     for s in exit {
         match s {
             SegState::Empty { after_slash: true } => {
@@ -1231,7 +1305,7 @@ fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result
                     "The folder structure has an empty folder (trailing /?).",
                 ));
             }
-            SegState::Dot(at) => {
+            SegState::Dot { at, .. } => {
                 return Err(err_at(source, at, "'.' isn't allowed as a folder."));
             }
             SegState::DotDot(at) => {
@@ -1294,10 +1368,14 @@ fn push_unique(out: &mut Vec<&'static str>, v: &'static str) {
 /// Collect every variable referenced in `expr`, in order of first appearance.
 fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
     match expr {
-        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
+        Expr::Var(_, v)
+        | Expr::Eq(_, v, _)
+        | Expr::Ne(_, v, _)
+        | Expr::In(_, v, _)
+        | Expr::NotIn(_, v, _) => {
             push_unique(out, v);
         }
-        Expr::MultiDisc | Expr::Single => {}
+        Expr::MultiDisc(_) | Expr::Single(_) => {}
         Expr::Not(e) => expr_vars(e, out),
         Expr::And(a, b) | Expr::Or(a, b) => {
             expr_vars(a, out);
@@ -1308,7 +1386,7 @@ fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
 
 fn expr_counts_discs(expr: &Expr) -> bool {
     match expr {
-        Expr::MultiDisc | Expr::Single => true,
+        Expr::MultiDisc(_) | Expr::Single(_) => true,
         Expr::Not(e) => expr_counts_discs(e),
         Expr::And(a, b) | Expr::Or(a, b) => expr_counts_discs(a) || expr_counts_discs(b),
         _ => false,
@@ -1468,9 +1546,7 @@ fn collect_trace(
                     let mut eval = PredicateEval {
                         id: *id,
                         result: false,
-                        vars: Vec::new(),
-                        multi_disc: false,
-                        single: false,
+                        atoms: Vec::new(),
                     };
                     eval.result = eval_expr_recording(cond, values, separator, &mut eval);
                     let taken = eval.result;
@@ -1516,15 +1592,13 @@ fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &st
     let mut ignored = PredicateEval {
         id: 0,
         result: false,
-        vars: Vec::new(),
-        multi_disc: false,
-        single: false,
+        atoms: Vec::new(),
     };
     eval_expr_recording(expr, values, separator, &mut ignored)
 }
 
-/// Evaluate `expr` with short-circuiting, recording each variable and album flag
-/// actually inspected.
+/// Evaluate `expr` with short-circuiting, recording each atomic comparison or
+/// album flag actually inspected along with its boolean result.
 fn eval_expr_recording(
     expr: &Expr,
     values: &HashMap<&'static str, String>,
@@ -1532,41 +1606,76 @@ fn eval_expr_recording(
     eval: &mut PredicateEval,
 ) -> bool {
     match expr {
-        Expr::Var(v) => {
-            push_unique(&mut eval.vars, v);
-            !condition_values(values, v, separator).is_empty()
+        Expr::Var(id, v) => {
+            let result = !condition_values(values, v, separator).is_empty();
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Var(v),
+                result,
+            });
+            result
         }
-        Expr::MultiDisc => {
-            eval.multi_disc = true;
-            !one_disc(values)
+        Expr::MultiDisc(id) => {
+            let result = !one_disc(values);
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::MultiDisc,
+                result,
+            });
+            result
         }
-        Expr::Single => {
-            eval.single = true;
-            one_disc(values) && total(values, "track") == Some(1)
+        Expr::Single(id) => {
+            let result = one_disc(values) && one_track(values);
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Single,
+                result,
+            });
+            result
         }
-        Expr::Eq(v, want) => {
-            push_unique(&mut eval.vars, v);
-            condition_values(values, v, separator)
+        Expr::Eq(id, v, want) => {
+            let result = condition_values(values, v, separator)
                 .iter()
-                .any(|val| val == want)
+                .any(|val| val == want);
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Var(v),
+                result,
+            });
+            result
         }
-        Expr::Ne(v, want) => {
-            push_unique(&mut eval.vars, v);
-            !condition_values(values, v, separator)
+        Expr::Ne(id, v, want) => {
+            let result = !condition_values(values, v, separator)
                 .iter()
-                .any(|val| val == want)
+                .any(|val| val == want);
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Var(v),
+                result,
+            });
+            result
         }
-        Expr::In(v, list) => {
-            push_unique(&mut eval.vars, v);
-            condition_values(values, v, separator)
+        Expr::In(id, v, list) => {
+            let result = condition_values(values, v, separator)
                 .iter()
-                .any(|val| list.iter().any(|item| val == item))
+                .any(|val| list.iter().any(|item| val == item));
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Var(v),
+                result,
+            });
+            result
         }
-        Expr::NotIn(v, list) => {
-            push_unique(&mut eval.vars, v);
-            !condition_values(values, v, separator)
+        Expr::NotIn(id, v, list) => {
+            let result = !condition_values(values, v, separator)
                 .iter()
-                .any(|val| list.iter().any(|item| val == item))
+                .any(|val| list.iter().any(|item| val == item));
+            eval.atoms.push(AtomEval {
+                id: *id,
+                subject: AtomSubject::Var(v),
+                result,
+            });
+            result
         }
         Expr::Not(e) => !eval_expr_recording(e, values, separator, eval),
         Expr::And(a, b) => {
@@ -1748,8 +1857,10 @@ impl Template {
         let trace = self.trace(values);
         let mut out = Vec::new();
         for p in &trace.predicates {
-            for &v in &p.vars {
-                push_unique(&mut out, v);
+            for atom in &p.atoms {
+                if let AtomSubject::Var(v) = atom.subject {
+                    push_unique(&mut out, v);
+                }
             }
         }
         for v in trace.rendered {
@@ -1941,6 +2052,11 @@ pub fn one_disc(values: &HashMap<&'static str, String>) -> bool {
         Some(n) => n == 1,
         None => empty("disc_number") && empty("disc_total"),
     }
+}
+
+/// Whether a track's album has a track total of 1 (from `track_total` or `1/1`).
+pub fn one_track(values: &HashMap<&'static str, String>) -> bool {
+    total(values, "track") == Some(1)
 }
 
 /// A variable's value as names use it: a tag that holds several gives its
@@ -2850,6 +2966,48 @@ mod tests {
                 .render(&vals(&[("album", "B"), ("title", "T")]), "flac")
                 .unwrap(),
             PathBuf::from("B/T.flac")
+        );
+    }
+
+    // Path validator rejects trimmed `..` across branches, accepts space-only
+    // branches as omittable, allows `. .`, and preserves legacy `<{genre}>./`.
+    // Bugs caught: 0, False positives: 1
+    #[test]
+    fn validator_dot_trimming_space_branches_and_legacy_optionals() {
+        // Trimmed `..` formed across a branch boundary is rejected.
+        let err = Template::parse(".{% if genre %}. {% else %}x{% endif %}/{title}").unwrap_err();
+        assert!(err.to_string().contains(".."), "{err}");
+
+        // A space between dots makes `. .`, not `..` (cleaned by `finish` to `_`).
+        let spaced = Template::parse(". {% if genre %}.{% else %}x{% endif %}/{title}").unwrap();
+        assert_eq!(
+            spaced
+                .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("_/T.flac")
+        );
+
+        // A whitespace-only branch leaves a segment omittable just like an empty branch.
+        let space_branch =
+            Template::parse("{% if genre %} {% else %}Rock{% endif %}/{title}").unwrap();
+        assert_eq!(
+            space_branch
+                .render(&vals(&[("genre", "Pop"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("T.flac")
+        );
+
+        // Pure legacy structures preserve original acceptance of `<{genre}>./{title}`.
+        let legacy = Template::parse("<{genre}>./{title}").unwrap();
+        assert_eq!(
+            legacy
+                .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("Rock/T.flac")
+        );
+        assert_eq!(
+            legacy.render(&vals(&[("title", "T")]), "flac").unwrap(),
+            PathBuf::from("_/T.flac")
         );
     }
 

@@ -342,22 +342,31 @@
 	// checks, again after signing back in (a plan asked for meanwhile failed),
 	// and when a batch comes back to it (the setup may have changed meanwhile).
 	let planning = $state(false);
+	let planError = $state<string | null>(null);
+	let planAttempt = $state(0);
 	let seq = 0;
 	$effect(() => {
 		void session.generation;
 		// Shown again, it checks afresh (hiding leaves a check under way be).
 		void shown;
+		void planAttempt;
 		// Imported, or on its way: there's nothing left to check.
 		if (done) return;
 		const e = $state.snapshot(edits) as ImportEdits;
 		const mine = ++seq;
 		planning = true;
+		planError = null;
 		const timer = setTimeout(async () => {
 			try {
 				const p = await api.importPlan(album.id, e);
-				if (mine === seq) live = p;
-			} catch {
-				// Keep the last plan; the import itself re-checks everything.
+				if (mine === seq) {
+					live = p;
+					planError = null;
+				}
+			} catch (err) {
+				if (mine === seq) {
+					planError = err instanceof Error ? err.message : 'Could not check the import plan.';
+				}
 			} finally {
 				if (mine === seq) planning = false;
 			}
@@ -379,10 +388,8 @@
 				if (k === 'collection') continue;
 				if (albumKinds.includes(k)) {
 					if (!(k in albumValues)) {
-						const v = consensus(k);
-						albumValues[k] = v;
-						startAlbum[k] = v;
-						if (v) prefilled.add(k);
+						albumValues[k] = '';
+						startAlbum[k] = '';
 					}
 				} else {
 					for (const t of tracks) {
@@ -417,21 +424,33 @@
 	let artMissing = $derived(artNeeded && !upload && !mbArt);
 	/** Missing values plus the album art, if it's needed. */
 	let outstanding = $derived(missing + (artMissing ? 1 : 0));
+	const requestedTrackFields = new SvelteSet<string>(
+		untrack(() =>
+			initial.tracks.flatMap((t) =>
+				t.missing
+					.filter((k) => k !== 'collection' && !albumKinds.includes(k))
+					.map((k) => `${t.id}:${k}`)
+			)
+		)
+	);
+	$effect(() => {
+		for (const t of live.tracks) {
+			for (const k of t.missing) {
+				if (k !== 'collection' && !albumKinds.includes(k)) {
+					requestedTrackFields.add(`${t.id}:${k}`);
+				}
+			}
+		}
+	});
 	let total = $derived(
 		Math.max(
 			outstanding,
-			albumCols.filter((k) => live.failing.includes(k) || live.disagree.includes(k)).length +
-				tracks.reduce(
-					(n, t) =>
-						n + trackCols.filter((k) => liveTrackById.get(t.id)?.missing.includes(k)).length,
-					0
-				) +
-				Number(collectionRequired) +
-				Number(artNeeded)
+			albumCols.length + requestedTrackFields.size + Number(collectionRequired) + Number(artNeeded)
 		)
 	);
 	let ready = $derived(
 		!planning &&
+			!planError &&
 			outstanding === 0 &&
 			live.failing.length === 0 &&
 			live.disagree.length === 0 &&
@@ -441,7 +460,8 @@
 
 	// The batch's strip says what this album still needs, as it's edited here.
 	$effect(() => {
-		if (batch) batch.item.needs = outstanding ? statusText() : (live.problems[0] ?? null);
+		if (batch)
+			batch.item.needs = outstanding ? statusText() : (planError ?? live.problems[0] ?? null);
 	});
 
 	function statusText() {
@@ -899,6 +919,12 @@
 						{destDir ?? 'Destination appears once the folder-structure tags are filled in'}
 					</span>
 					{#if error}<span class="error" transition:fade>{error}</span>{/if}
+					{#if planError}
+						<span class="error" transition:fade>
+							{planError}
+							<button type="button" class="mini" onclick={() => planAttempt++}>Retry</button>
+						</span>
+					{/if}
 					{#if batch?.item.error}<span class="error">{batch.item.error}</span>{/if}
 				</div>{/if}
 			<div class="buttons">

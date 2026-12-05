@@ -628,8 +628,9 @@ pub fn plan(
         disagree.push("disc_total");
     }
     // Evaluated conditional predicates: if tracks that reached the same
-    // predicate took different branches, flag every album-wide tag (or disc/
-    // track total) that differed among them.
+    // predicate took different branches, attribute the difference only to the
+    // atomic comparisons or album flags whose own result actually differed
+    // among tracks that reached them.
     let mut by_pred: std::collections::BTreeMap<usize, Vec<(usize, &template::PredicateEval)>> =
         std::collections::BTreeMap::new();
     for (i, tr) in traces.iter().enumerate() {
@@ -637,6 +638,7 @@ pub fn plan(
             by_pred.entry(p.id).or_default().push((i, p));
         }
     }
+    let one_track: Vec<bool> = values.iter().map(|v| template::one_track(v)).collect();
     for evals in by_pred.values() {
         let Some(&(_, first)) = evals.first() else {
             continue;
@@ -644,35 +646,45 @@ pub fn plan(
         if !evals.iter().any(|(_, p)| p.result != first.result) {
             continue;
         }
-        let mut pred_vars: Vec<&'static str> = Vec::new();
-        let (mut saw_multi_disc, mut saw_single) = (false, false);
-        for (_, p) in evals {
-            saw_multi_disc |= p.multi_disc;
-            saw_single |= p.single;
-            for &v in &p.vars {
-                if !pred_vars.contains(&v) {
-                    pred_vars.push(v);
-                }
+        let mut by_atom: std::collections::BTreeMap<usize, Vec<(usize, template::AtomEval)>> =
+            std::collections::BTreeMap::new();
+        for &(track_idx, p) in evals {
+            for &atom in &p.atoms {
+                by_atom.entry(atom.id).or_default().push((track_idx, atom));
             }
         }
-        for v in pred_vars {
-            let k = if v == template::YEAR { "date" } else { v };
-            if !rules::ALBUM_KINDS.contains(&k) || disagree.contains(&k) {
+        for obs in by_atom.values() {
+            let Some(&(first_idx, first_atom)) = obs.first() else {
+                continue;
+            };
+            if !obs.iter().any(|(_, a)| a.result != first_atom.result) {
                 continue;
             }
-            let first_val = values[evals[0].0].get(k);
-            if evals.iter().any(|(i, _)| values[*i].get(k) != first_val) {
-                disagree.push(k);
+            match first_atom.subject {
+                template::AtomSubject::Var(v) => {
+                    let k = if v == template::YEAR { "date" } else { v };
+                    if rules::ALBUM_KINDS.contains(&k) && !disagree.contains(&k) {
+                        disagree.push(k);
+                    }
+                }
+                template::AtomSubject::MultiDisc => {
+                    if !disagree.contains(&"disc_total") {
+                        disagree.push("disc_total");
+                    }
+                }
+                template::AtomSubject::Single => {
+                    let disc_differs = obs.iter().any(|(i, _)| one_disc[*i] != one_disc[first_idx]);
+                    let track_differs = obs
+                        .iter()
+                        .any(|(i, _)| one_track[*i] != one_track[first_idx]);
+                    if disc_differs && !disagree.contains(&"disc_total") {
+                        disagree.push("disc_total");
+                    }
+                    if track_differs && !disagree.contains(&"track_total") {
+                        disagree.push("track_total");
+                    }
+                }
             }
-        }
-        let disc_differs = evals
-            .iter()
-            .any(|(i, _)| one_disc[*i] != one_disc[evals[0].0]);
-        if (saw_multi_disc || saw_single) && disc_differs && !disagree.contains(&"disc_total") {
-            disagree.push("disc_total");
-        }
-        if saw_single && !disc_differs && !disagree.contains(&"track_total") {
-            disagree.push("track_total");
         }
     }
     // Missing on some tracks already; that says what to fill in.
