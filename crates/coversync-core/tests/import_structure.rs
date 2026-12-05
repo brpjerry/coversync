@@ -966,3 +966,61 @@ fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
     assert_eq!(fs::read(&source).unwrap(), original);
     let _ = fs::remove_dir_all(&dir);
 }
+
+// Conditional folder structures only require and enforce agreement on the
+// tags used by the branch an album actually takes (plus condition tags).
+// Bugs caught: 0, False positives: 0
+#[test]
+fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement() {
+    let structure = r#"
+{% if collection == "Soundtracks" %}
+  {collection}/{album}
+{% else %}
+  {album_artist}/{album}
+{% endif %}
+/{title}
+"#;
+    let s = setup("conditional-plan", structure);
+
+    // Soundtracks branch: album_artist is neither required nor checked for agreement.
+    let ost = s.plan([
+        &[
+            ("collection", "Soundtracks"),
+            ("album_artist", "Composer A"),
+        ],
+        &[
+            ("collection", "Soundtracks"),
+            ("album_artist", "Composer B"),
+        ],
+    ]);
+    assert!(
+        ost.ready(),
+        "{:?} {:?} {:?}",
+        ost.problems,
+        ost.failing,
+        ost.disagree
+    );
+    assert_eq!(
+        ost.tracks[0].dest.as_deref(),
+        Some(s.root.join("Soundtracks/Record/One.flac").to_str().unwrap())
+    );
+
+    // Else branch (no collection): album_artist is surfaced in `failing` and `kinds`
+    // (not as a generic error banner) so the import dialog offers an input for it.
+    let plain = s.plan([&[], &[]]);
+    assert!(plain.problems.is_empty(), "{:?}", plain.problems);
+    assert_eq!(plain.failing, ["album_artist"]);
+    assert!(plain.kinds.contains(&"album_artist"));
+    assert_eq!(plain.tracks[0].missing, ["album_artist"]);
+
+    // Tracks disagreeing on the condition variable itself (`collection`) are flagged.
+    let split_col = s.plan([
+        &[("collection", "Soundtracks"), ("album_artist", "Band")],
+        &[("album_artist", "Band")],
+    ]);
+    assert!(
+        split_col.disagree.contains(&"collection"),
+        "{:?}",
+        split_col.disagree
+    );
+}

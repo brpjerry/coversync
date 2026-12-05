@@ -230,10 +230,17 @@ export interface SetupResponse {
 	variables: { id: string; label: string; group: string }[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
+	/** Catalog kinds the saved folder structure uses (variables and conditions). */
+	structure_uses: string[];
+	/** Catalog kinds the saved folder structure needs on every file. */
+	structure_requires: string[];
 }
 
 export interface StructurePreview {
 	error: string | null;
+	/** 1-based line and column of `error`, if any. */
+	error_line: number | null;
+	error_column: number | null;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
 }
@@ -920,9 +927,10 @@ export const api = {
 		request<MbArt | null>(
 			`/api/musicbrainz/art/${release_id}?front=${front}` + (group ? `&group=${group}` : '')
 		),
-	preview: (structure: string, separator?: string) => {
+	preview: (structure: string, separator?: string, collection?: string) => {
 		const query = new URLSearchParams({ structure });
 		if (separator !== undefined) query.set('separator', separator);
+		if (collection !== undefined) query.set('collection', collection);
 		return request<StructurePreview>(`/api/library/preview?${query}`);
 	},
 	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */

@@ -336,8 +336,10 @@ pub fn plan(
     let inbox = lib.inbox_setup()?;
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let template = setup.template()?;
-    let kinds = needed_kinds(&setup.rules.required_tags, &template);
+    let mut kinds = needed_kinds(&setup.rules.required_tags, &template);
     let reads = template.value_kinds();
+    // Extra kinds required by a conditional branch this album actually took.
+    let mut extra_kinds: Vec<&'static str> = Vec::new();
     let folder = setup.folder.clone();
     let mut problems = Vec::new();
 
@@ -473,13 +475,30 @@ pub fn plan(
         };
         let dest = match template.render(&values, &extension) {
             Ok(rel) => folder.as_ref().map(|f| Path::new(f).join(rel)),
-            // Tags it has that give the structure nothing: a date with no
-            // year in it for {year} is the date to fill in again (the dialog
-            // offers it); anything else, a problem. Not ready, with no place.
+            // Tags a taken branch needs that aren't in the static `kinds` list
+            // (or tags it has that give the structure nothing, like a date with
+            // no year for {year}): surface missing tags as editable fields, and
+            // anything else as a problem. Not ready, with no place.
             Err(vars) => {
+                for &v in &vars {
+                    let k = if v == template::YEAR { "date" } else { v };
+                    if !values.contains_key(k) {
+                        if !missing.contains(&k) {
+                            missing.push(k);
+                        }
+                        if !kinds.contains(&k) && !extra_kinds.contains(&k) {
+                            extra_kinds.push(k);
+                        }
+                    }
+                }
                 let problem = match values.get("date") {
                     Some(date) if vars.contains(&template::YEAR) => {
-                        missing.push("date");
+                        if !missing.contains(&"date") {
+                            missing.push("date");
+                        }
+                        if !kinds.contains(&"date") && !extra_kinds.contains(&"date") {
+                            extra_kinds.push("date");
+                        }
                         Some(format!(
                             "The date “{date}” has no year for the folder structure's {{year}}: four digits in a row."
                         ))
@@ -578,6 +597,13 @@ pub fn plan(
         ));
     }
 
+    if !extra_kinds.is_empty() {
+        kinds = rules::CATALOG
+            .iter()
+            .map(|k| k.id)
+            .filter(|id| kinds.contains(id) || extra_kinds.contains(id))
+            .collect();
+    }
     let failing: Vec<&'static str> = kinds
         .iter()
         .copied()

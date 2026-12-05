@@ -126,9 +126,16 @@
 	</div>
 
 	<p class="requires">
-		A part in <code>&lt; &gt;</code> is left out when its variable has no value, a disc number when
-		the album has one disc, and a track number when it's a single:
-		<code>&lt;{'{'}disc_number{'}'}-&gt;</code>.
+		Use <code>{'{% if ... %}'}</code><code>{'{% elif ... %}'}</code><code>{'{% else %}'}</code><code
+			>{'{% endif %}'}</code
+		>
+		for conditionals (e.g.
+		<code
+			>{'{% if collection == "Soundtracks" %}{collection}/{album}{% else %}{album_artist}/{album}{% endif %}'}</code
+		>, with <code>==</code>, <code>!=</code>, <code>in</code>, <code>and</code>, <code>or</code>,
+		<code>not</code>, <code>multi_disc</code>, <code>single</code>). Legacy
+		<code>&lt; &gt;</code> optional parts like <code>&lt;{'{'}disc_number{'}'}-&gt;</code> also still
+		work.
 	</p>
 
 	{#if limits.length}

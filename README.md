@@ -110,16 +110,27 @@ used on a home server.
   only its first, so `{album_artist}` of `Ado;Eve` is `Ado`. A separator
   inside brackets doesn't end it: `Unit (A;B);Eve` gives `Unit (A;B)`. `{album:40}`
   keeps at most 40 characters of a value, cut at a word break when one is
-  close. A part in `< >` is optional: it's left out when a variable in it
-  has no value, when it holds `{disc_number}` and the album has one disc, or
-  when it holds `{track_number}` and the album is a single. The default,
+  close. Conditionals use Jinja-style
+  `{% if … %}` / `{% elif … %}` / `{% else %}` / `{% endif %}` blocks, which
+  may span multiple lines and folders (`/`) and nest: conditions test tag
+  presence (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
+  `collection != "Live"`), membership (`collection in ("Anime", "Games")`,
+  `not in`), boolean `and` / `or` / `not` / `(…)`, and the album flags
+  `multi_disc` and `single`. For tags that hold several values, `==` and `in`
+  match if any split value matches, and an absent tag satisfies `!=` and
+  `not in`. Newlines and indentation around line breaks are ignored, while
+  inline spaces stay. Legacy `< >` optional parts still work: a part in `< >`
+  is left out when a variable in it has no value, when it holds `{disc_number}`
+  and the album has one disc, or when it holds `{track_number}` and the album
+  is a single. The default,
   `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
   files `2-05 - Title`, `05 - Title` or `Title`; `<Disc {disc_number}>/`
   makes a disc folder only for albums with more than one. Every name it makes works on Windows, SMB shares and FAT32 or exFAT
   cards: tag values have `/ \ : * ? " < > |` replaced, the template's own
   text can't contain them, names Windows keeps for itself (CON, NUL, COM1,
   …) get a `_` in front, and no name ends in a dot or space. Tags a template
-  uses outside `< >` count as required on import, but `{collection}`. The rules and the
+  uses on the branch an album takes (outside `< >`, other than `{collection}`)
+  count as required on import. The rules and the
   Library's index live in the Library folder itself (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): the separator that joins several

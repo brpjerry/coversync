@@ -80,13 +80,17 @@ fn fold(c: char) -> char {
     c.to_ascii_lowercase()
 }
 
-/// The first of the values `separator` joins in `value`, trimmed; None
-/// when it has nothing but separators. A separator inside brackets that
-/// close later doesn't count, so a group credited with its members,
-/// "Unit (A; B)", is one value; a bracket never closed is text.
-pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
+/// The values `separator` joins in `value`, trimmed and non-empty. A
+/// separator inside brackets that close later doesn't count, so a group
+/// credited with its members, "Unit (A; B)", is one value; a bracket never
+/// closed is text.
+pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
     if separator.is_empty() {
-        return Some(value.trim()).filter(|v| !v.is_empty());
+        return value
+            .trim()
+            .is_empty()
+            .then(Vec::new)
+            .unwrap_or_else(|| vec![value.trim()]);
     }
     let mut open: Vec<(char, usize)> = Vec::new();
     let mut inside: Vec<Range<usize>> = Vec::new();
@@ -99,6 +103,7 @@ pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
             open.truncate(at);
         }
     }
+    let mut out = Vec::new();
     let mut from = 0;
     let cuts = value
         .match_indices(separator)
@@ -108,11 +113,17 @@ pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
     for (start, end) in cuts {
         let piece = value[from..start].trim();
         if !piece.is_empty() {
-            return Some(piece);
+            out.push(piece);
         }
         from = end;
     }
-    None
+    out
+}
+
+/// The first of the values `separator` joins in `value`, trimmed; None
+/// when it has nothing but separators (see [`split_values`]).
+pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
+    split_values(value, separator).into_iter().next()
 }
 
 fn closing(open: char) -> Option<char> {
