@@ -353,6 +353,24 @@ export interface InboxSetup {
 	};
 	/** Preserve modification date: imported albums keep their Inbox date as their date added. */
 	keep_added: boolean;
+	/** Where deleted albums go; null deletes them outright. */
+	trash: string | null;
+	/** Days a deleted album stays in the trash folder before coversync empties it. */
+	trash_days: number;
+}
+
+/** What deleting albums did. */
+export interface DeleteResult {
+	deleted: {
+		album_id: string;
+		collection: Collection;
+		/** Its tracks that left their folders. */
+		files: number;
+		/** Where they went in the trash folder; null when deleted outright. */
+		trashed: string | null;
+	}[];
+	/** Albums not deleted (or not whole), with why. */
+	failed: { album_id: string; error: string }[];
 }
 
 /** What moving the Library's albums to fit the folder structure did. */
@@ -937,6 +955,9 @@ export const api = {
 			`/api/albums/${encodeURIComponent(id)}/undo-import`,
 			json('POST', { version })
 		),
+	/** Delete albums, into the trash folder Inbox setup names, or outright without one. */
+	deleteAlbums: (ids: string[]) =>
+		request<DeleteResult>('/api/albums/delete', json('POST', { albums: ids })),
 	appearance: () => request<AppearanceResponse>('/api/appearance'),
 	saveAppearance: (setup: AppearanceSetup) =>
 		request<AppearanceResponse>('/api/appearance', {

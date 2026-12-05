@@ -32,6 +32,9 @@ pub mod tags;
 pub mod template;
 #[cfg(feature = "server")]
 pub mod transcode;
+// It moves links as links, with Unix's calls.
+#[cfg(all(feature = "server", unix))]
+pub mod trash;
 #[cfg(feature = "server")]
 pub mod upload;
 

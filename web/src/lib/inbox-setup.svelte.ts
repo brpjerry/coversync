@@ -25,7 +25,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		preferEnglish: false,
 		familyNameFirst: false,
 		saveLookups: true,
-		keepAdded: false
+		keepAdded: false,
+		trash: '',
+		trashDays: 30
 	});
 	ingest = $state<IngestMode>('copy');
 	folder = $state('');
@@ -38,6 +40,10 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	saveLookups = $state(true);
 	/** Preserve modification date: imports keep the album's Inbox date as its date added. */
 	keepAdded = $state(false);
+	/** Where deleted albums go; '' deletes them outright. */
+	trash = $state('');
+	/** Days a deleted album stays in the trash folder; null while the field is empty. */
+	trashDays = $state<number | null>(30);
 	/** The saved AcoustID key's last characters; null if none is saved. */
 	keyHint = $state<string | null>(null);
 	/** A new AcoustID key to save; '' removes the saved one, null leaves it be. */
@@ -62,6 +68,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.familyNameFirst === this.saved.familyNameFirst ? 0 : 1) +
 			(this.saveLookups === this.saved.saveLookups ? 0 : 1) +
 			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
+			(this.trash.trim() === this.saved.trash ? 0 : 1) +
+			// Hidden without a trash folder, the days aren't saved then.
+			(this.trash.trim() && this.trashDays !== this.saved.trashDays ? 1 : 0) +
 			(this.keyDraft === null ? 0 : 1)
 	);
 	/** Move deletes originals, so the Inbox folder must be writable. */
@@ -79,7 +88,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			preferEnglish: r.setup.suggestions.prefer_english,
 			familyNameFirst: r.setup.suggestions.family_name_first,
 			saveLookups: r.setup.suggestions.save_lookups,
-			keepAdded: r.setup.keep_added
+			keepAdded: r.setup.keep_added,
+			trash: r.setup.trash ?? '',
+			trashDays: r.setup.trash_days
 		};
 		// Fields not edited here follow what's saved.
 		const now = this.saved;
@@ -91,6 +102,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		if (this.familyNameFirst === was.familyNameFirst) this.familyNameFirst = now.familyNameFirst;
 		if (this.saveLookups === was.saveLookups) this.saveLookups = now.saveLookups;
 		if (this.keepAdded === was.keepAdded) this.keepAdded = now.keepAdded;
+		if (this.trash.trim() === was.trash) this.trash = now.trash;
+		if (this.trashDays === was.trashDays) this.trashDays = now.trashDays;
 		if (this.autofill && now.autofill)
 			for (const key of Object.keys(now.autofill) as (keyof Autofill)[])
 				if (this.autofill[key] === was.autofill?.[key]) this.autofill[key] = now.autofill[key];
@@ -108,6 +121,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.familyNameFirst = this.saved.familyNameFirst;
 		this.saveLookups = this.saved.saveLookups;
 		this.keepAdded = this.saved.keepAdded;
+		this.trash = this.saved.trash;
+		this.trashDays = this.saved.trashDays;
 		this.keyDraft = null;
 	}
 
@@ -140,7 +155,20 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.familyNameFirst = this.saved.familyNameFirst;
 		this.saveLookups = this.saved.saveLookups;
 		this.keepAdded = this.saved.keepAdded;
+		this.trash = this.saved.trash;
+		this.trashDays = this.saved.trashDays;
 		this.keyDraft = null;
+	}
+
+	/**
+	 * The days typed, as a whole number the daemon reads: out of range, empty
+	 * or not a number, it says what it takes rather than failing to read it.
+	 */
+	#days() {
+		const d = this.trashDays;
+		return typeof d === 'number' && Number.isFinite(d)
+			? Math.min(0xffffffff, Math.max(0, Math.round(d)))
+			: 0;
 	}
 
 	/** Returns whether the Inbox or uploads folder changed (the daemon rescans then). */
@@ -161,7 +189,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 								family_name_first: this.familyNameFirst,
 								save_lookups: this.saveLookups
 							},
-							keep_added: this.keepAdded
+							keep_added: this.keepAdded,
+							trash: this.trash.trim() || null,
+							trash_days: this.trash.trim() ? this.#days() : this.saved.trashDays
 						},
 						this.keyDraft?.trim() ?? undefined
 					)

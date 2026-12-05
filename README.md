@@ -209,6 +209,24 @@ used on a home server.
   show in the Inbox again. Undo is refused while any original is missing
   from the Inbox folder, as the Library then has the only copy. Albums
   imported before this, or in Move mode, can't be undone.
+- **Delete** (right-click an album, in the Inbox or the Library; with
+  several selected, **Delete N selected** on any of them): no asking. The
+  album's tracks go, and so does each of its folders holding nothing else's
+  (no audio file of another album, nor one hidden from the Inbox), whole,
+  with its cover, booklet scans and logs; a folder another album shares
+  keeps everything but this album's tracks. The Inbox, uploads and Library
+  folders themselves always stay, and folders left empty above the album go.
+  With a **trash folder** set in Inbox setup, all of it moves there, one
+  folder an album named as its own folder was (`Name (2)` beside one of the
+  same name), from another disk by copying; move it back to restore the
+  album. coversync empties the trash folder of the albums kept longer than
+  Inbox setup's days (30 unless set), checking at start and every hour, and
+  never touches anything else there: its albums carry a `.coversync-trash`
+  file saying when they were deleted. Without a trash folder, the files are
+  deleted outright. A Library album's Inbox originals (Copy mode) stay
+  hidden, and paired devices remove the album at their next sync. A trash
+  folder has to be apart from the Inbox, uploads and Library folders; albums
+  left in one changed away from stay there.
 - **Importing several albums**: **Select** in the Inbox's top bar (or an
   album's menu, or a Ctrl/⌘- or Shift-click) ticks albums. Ctrl/⌘+A ticks
   every album shown, and Esc stops. A bar counts them, including any the
@@ -248,8 +266,9 @@ used on a home server.
   date added instead of the import time, so the Library's Recently added
   keeps the Inbox's order (the import dialog shows the date it keeps);
   autofill for empty tags that are safe to assume (album artist from
-  artist, track numbers from file names, …); and the uploads folder (see
-  [Uploading albums](#uploading-albums)).
+  artist, track numbers from file names, …); the uploads folder (see
+  [Uploading albums](#uploading-albums)); and the trash folder deleted
+  albums go to, with how many days they're kept (see Delete).
 - **Uploads**: drop album folders (or files) on the Inbox, or pick them with
   the top bar's Upload button, and they go to the server's uploads folder and
   show up in the Inbox, folders such as `CD1/` and `CD2/` kept. A panel shows

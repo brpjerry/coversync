@@ -91,6 +91,10 @@ pub enum Notice {
     /// or Sync setup changed something. Its state is at
     /// `/api/devices/{device}/sync/state`.
     DeviceSync { device: i64 },
+    /// Albums were deleted (moved to the trash folder, or deleted
+    /// outright), or some of their files were, should something have
+    /// stopped the rest.
+    Deleted { album_ids: Vec<String> },
 }
 
 impl Notice {
@@ -105,6 +109,7 @@ impl Notice {
             Notice::SetupSaved { .. } => "setup_saved",
             Notice::LookupFinished { .. } => "lookup_finished",
             Notice::DeviceSync { .. } => "device_sync",
+            Notice::Deleted { .. } => "deleted",
         }
     }
 
