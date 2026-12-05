@@ -44,7 +44,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		separator: ';',
 		splitAt: [] as string[],
 		substitutions: [] as Substitution[],
-		collections: [] as string[]
+		collections: [] as string[],
+		structureUses: [] as string[],
+		structureRequires: [] as string[]
 	});
 	/** Being edited. */
 	required = new SvelteSet<string>();
@@ -127,7 +129,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			separator: s.rules.separator,
 			splitAt: s.rules.split_at,
 			substitutions: s.rules.substitutions,
-			collections: s.rules.collections
+			collections: s.rules.collections,
+			structureUses: r.structure_uses,
+			structureRequires: r.structure_requires
 		};
 		// A report on albums in another folder, structure or separator goes.
 		if (

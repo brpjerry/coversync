@@ -1292,6 +1292,35 @@ struct TrackRow {
 
 /// The kinds each track of an album (`idx` into `rows`) would have once
 /// imported: what it has, plus whatever `autofill` fills in.
+fn track_infos(
+    rows: &[TrackRow],
+    idx: &[usize],
+    values: &[HashMap<String, String>],
+) -> Vec<TrackInfo> {
+    let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    idx.iter()
+        .map(|i| {
+            let rel = &rows[*i].track.rel_path;
+            let file = name(rel);
+            let parent = rel
+                .rsplit_once('/')
+                .map(|(dir, _)| name(dir))
+                .unwrap_or_default();
+            TrackInfo {
+                stem: file
+                    .rsplit_once('.')
+                    .map(|(s, _)| s.to_string())
+                    .unwrap_or(file),
+                folder: parent,
+                values: values[*i]
+                    .iter()
+                    .filter_map(|(k, v)| Some((rules::kind(k)?.id, v.clone())))
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 fn after_autofill<'a>(
     rows: &[TrackRow],
     idx: &[usize],
@@ -1302,28 +1331,7 @@ fn after_autofill<'a>(
     let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
     if let Some(opts) = autofill {
         let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-        let mut infos: Vec<TrackInfo> = idx
-            .iter()
-            .map(|i| {
-                let rel = &rows[*i].track.rel_path;
-                let file = name(rel);
-                let parent = rel
-                    .rsplit_once('/')
-                    .map(|(dir, _)| name(dir))
-                    .unwrap_or_default();
-                TrackInfo {
-                    stem: file
-                        .rsplit_once('.')
-                        .map(|(s, _)| s.to_string())
-                        .unwrap_or(file),
-                    folder: parent,
-                    values: values[*i]
-                        .iter()
-                        .filter_map(|(k, v)| Some((rules::kind(k)?.id, v.clone())))
-                        .collect(),
-                }
-            })
-            .collect();
+        let mut infos = track_infos(rows, idx, values);
         let album_folder = name(&rows[idx[0]].dir);
         for (h, filled) in have
             .iter_mut()
@@ -1348,6 +1356,77 @@ fn attention(have: &[HashSet<&str>], required: &[&str]) -> Option<Attention> {
             .map(|k| k.to_string())
             .collect(),
         tracks: lacking,
+    })
+}
+
+/// Like [`attention`], also evaluating conditional branches of `structure`
+/// against each track's indexed values (after autofill and splitter rewrites).
+#[allow(clippy::too_many_arguments)]
+fn attention_with_structure(
+    rows: &[TrackRow],
+    idx: &[usize],
+    values: &[HashMap<String, String>],
+    present: &[HashSet<&str>],
+    has_cover: bool,
+    required: &[&str],
+    autofill: Option<&Autofill>,
+    split: &Splitter,
+    structure: &crate::template::Template,
+) -> Option<Attention> {
+    let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
+    let mut infos = track_infos(rows, idx, values);
+    if let Some(opts) = autofill {
+        let album_folder = rows[idx[0]]
+            .dir
+            .rsplit('/')
+            .next()
+            .unwrap_or(&rows[idx[0]].dir);
+        for (h, filled) in have
+            .iter_mut()
+            .zip(autofill::fill(opts, album_folder, &mut infos))
+        {
+            h.extend(filled);
+        }
+    }
+    if has_cover {
+        for h in &mut have {
+            h.insert(crate::art::ART);
+        }
+    }
+    let mut lacking = 0u32;
+    let mut extra_missing: Vec<&'static str> = Vec::new();
+    for (h, info) in have.iter_mut().zip(&mut infos) {
+        if autofill.is_some() {
+            split.rewrite_all(&mut info.values);
+        }
+        let branch_missing = structure.missing_kinds(&info.values);
+        for k in &branch_missing {
+            if required.contains(k) {
+                h.remove(k);
+            } else if !extra_missing.contains(k) {
+                extra_missing.push(*k);
+            }
+        }
+        let static_missing = required.iter().any(|k| !h.contains(k));
+        if static_missing || !branch_missing.is_empty() {
+            lacking += 1;
+        }
+    }
+    (lacking > 0).then(|| {
+        let mut missing: Vec<String> = required
+            .iter()
+            .filter(|k| have.iter().any(|h| !h.contains(*k)))
+            .map(|k| k.to_string())
+            .collect();
+        for k in rules::CATALOG.iter().map(|k| k.id) {
+            if extra_missing.contains(&k) {
+                missing.push(k.to_string());
+            }
+        }
+        Attention {
+            missing,
+            tracks: lacking,
+        }
     })
 }
 
@@ -2290,6 +2369,17 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// A bounded sample of visible albums for the folder-structure preview.
+    pub fn preview_album_ids(&self, collection: Collection, limit: i64) -> Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT DISTINCT album_id FROM {} WHERE {VISIBLE} ORDER BY album_id LIMIT ?1",
+            source(collection)
+        ))?;
+        let rows = stmt.query_map([limit], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Albums of a collection. `sort_keys` are tag kinds whose album-wide
     /// value (what most tracks agree on) each album should carry;
     /// `filter_keys` are kinds whose every value, on any track, it should
@@ -2306,12 +2396,39 @@ impl Library {
         required: &[&str],
         autofill: Option<&Autofill>,
     ) -> Result<Vec<Album>> {
+        self.albums_with_structure(
+            collection,
+            sort_keys,
+            filter_keys,
+            split,
+            required,
+            autofill,
+            None,
+        )
+    }
+
+    /// Like [`Self::albums`], also evaluating conditional branches of
+    /// `structure` so Needs attention includes branch-specific missing tags.
+    #[allow(clippy::too_many_arguments)]
+    pub fn albums_with_structure(
+        &self,
+        collection: Collection,
+        sort_keys: &[&str],
+        filter_keys: &[&str],
+        split: &Splitter,
+        required: &[&str],
+        autofill: Option<&Autofill>,
+        structure: Option<&crate::template::Template>,
+    ) -> Result<Vec<Album>> {
         let rows = self.all_tracks(collection)?;
         let covers = self.covers()?;
-        // Only parse the stored values when a sort tab, filter or autofill needs them.
+        let conditional = structure.filter(|t| t.has_conditionals());
+        // Only parse the stored values when a sort tab, filter, autofill or
+        // conditional folder structure needs them.
         let needs_values = !sort_keys.is_empty()
             || filter_keys.iter().any(|k| !SUMMARY_FILTERS.contains(k))
-            || (autofill.is_some() && !required.is_empty());
+            || (autofill.is_some() && !required.is_empty())
+            || conditional.is_some();
         let values: Vec<HashMap<String, String>> = if needs_values {
             rows.iter()
                 .map(|r| serde_json::from_str(&r.values).unwrap_or_default())
@@ -2347,7 +2464,19 @@ impl Library {
                         album.sort_values.insert(key.to_string(), v.to_string());
                     }
                 }
-                if !required.is_empty() {
+                if let Some(tmpl) = conditional {
+                    album.attention = attention_with_structure(
+                        &rows,
+                        &idx,
+                        &values,
+                        &present,
+                        album.has_cover,
+                        required,
+                        autofill,
+                        split,
+                        tmpl,
+                    );
+                } else if !required.is_empty() {
                     let mut have = after_autofill(&rows, &idx, &values, &present, autofill);
                     if album.has_cover {
                         for h in &mut have {

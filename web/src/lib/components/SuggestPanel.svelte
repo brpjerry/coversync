@@ -91,7 +91,8 @@
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		setField: (id: number | null, kind: string, value: string) => void;
+		setField: (id: number | null, kind: string, value: string, action?: 'save' | 'restore') => void;
+		onclearrestore: () => void;
 		/** A field still holds what the dialog put in it (nothing was typed there). */
 		pristine?: (id: number | null, kind: string) => boolean;
 		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
@@ -124,6 +125,7 @@
 		fields,
 		getField,
 		setField,
+		onclearrestore,
 		pristine = () => true,
 		onaccept,
 		original,
@@ -356,20 +358,25 @@
 		return out;
 	}
 
-	// The dialog adds album fields as its plans find tracks differing in a
-	// tag. A suggestion already shown for one, the same for every track,
-	// fills that field in from then on, as if it had been there when the
-	// lookup came back; one that was ticked fills it in now.
+	// Connect suggestions to fields added after lookup, preserving ticked choices.
 	$effect(() => {
-		const album = fields.album;
+		const { album, track } = fields;
 		untrack(() => {
 			for (const row of rows) {
-				if (row.field || row.scope !== 'album' || !album.includes(row.kind)) continue;
-				if (row.ids.length !== tracks.length) continue;
-				const ticked = chosen.delete(row.key);
-				row.field = 'album';
-				row.core = true;
-				if (ticked) toggle(row, true);
+				if (row.field) continue;
+				if (track.includes(row.kind)) {
+					row.field = 'track';
+				} else if (
+					album.includes(row.kind) &&
+					row.scope === 'album' &&
+					row.ids.length === tracks.length
+				) {
+					row.field = 'album';
+				} else {
+					continue;
+				}
+				row.core = row.scope !== 'bundle';
+				if (chosen.delete(row.key)) toggle(row, true);
 			}
 		});
 	});
@@ -390,9 +397,9 @@
 				const key = `${id}:${row.kind}`;
 				if (on) {
 					restore.set(key, getField(id, row.kind));
-					setField(id, row.kind, id === null ? row.value : row.values[id]);
+					setField(id, row.kind, id === null ? row.value : row.values[id], 'save');
 				} else {
-					setField(id, row.kind, restore.get(key) ?? '');
+					setField(id, row.kind, restore.get(key) ?? '', 'restore');
 					restore.delete(key);
 				}
 			}
@@ -494,11 +501,12 @@
 				const before = restore.get(`${id}:${row.kind}`);
 				const suggested = id === null ? row.value : row.values[id];
 				if (before !== undefined && getField(id, row.kind).trim() === suggested.trim()) {
-					setField(id, row.kind, before);
+					setField(id, row.kind, before, 'restore');
 				}
 			}
 		}
 		restore.clear();
+		onclearrestore();
 		chosen.clear();
 		if (artOn) toggleArt(false);
 	}

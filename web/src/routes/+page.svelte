@@ -1573,20 +1573,14 @@
 		void tagSaves.add(jobs);
 	}
 
-	/** The structure names the tag: `{kind}`, or with a length limit, `{kind:40}`. */
-	const names = (structure: string, kind: BatchKind) =>
-		new RegExp(
-			`\\{\\p{White_Space}*${kind}\\p{White_Space}*(:\\p{White_Space}*\\+?\\d+\\p{White_Space}*)?\\}`,
-			'u'
-		).test(structure);
-	const inStructure = (kind: BatchKind) => names(setup.saved.structure, kind);
+	/** Whether the saved folder structure uses `kind` (as a variable or in a condition). */
+	const inStructure = (kind: BatchKind) => setup.saved.structureUses.includes(kind);
 	/**
-	 * Library setup needs the tag: a required one, or one the folder structure
-	 * can't leave out (outside its optional `< >` parts; `{collection}` it always can).
+	 * Library setup needs the tag on every album: a required tag, or one the
+	 * folder structure needs on every branch (`{collection}` is always optional).
 	 */
 	const needed = (kind: BatchKind) =>
-		setup.saved.required.includes(kind) ||
-		(kind !== 'collection' && names(setup.saved.structure.replace(/<[^>]*>/g, ''), kind));
+		setup.saved.required.includes(kind) || setup.saved.structureRequires.includes(kind);
 
 	/** Values the Edit tags dialog suggests: the Library's album artists and genres. */
 	let tagSuggestions = $derived.by(() => {

@@ -5,13 +5,38 @@
 //! is zero-padded to two digits. `{album:40}` keeps at most 40 characters of
 //! the value, cut at a word break when one is close.
 //!
-//! A part in `< >` is optional: `<{disc_number}->` is left out when a
-//! variable in it has no value, when it holds `{disc_number}` and the album
-//! has one disc, or when it holds `{track_number}` and the album is a
-//! single (one track on one disc). A folder that's nothing but such parts
-//! is left out with them. Variables only in optional parts aren't required.
-//! `{collection}` is optional wherever it is, as albums in none have no
-//! value: `{collection}/{album}` is just `{album}` for them.
+//! Conditionals use Jinja-style `{% if ... %}` / `{% elif ... %}` /
+//! `{% else %}` / `{% endif %}` blocks, which may span multiple lines and
+//! multiple folders (`/`), and may nest:
+//!
+//! ```text
+//! {% if collection == "Soundtracks" %}
+//!   {collection}/{album}
+//! {% elif collection %}
+//!   {collection}/{album_artist}/{album}
+//! {% else %}
+//!   {album_artist}/{album}
+//! {% endif %}
+//! /{% if multi_disc %}{disc_number}-{% endif %}{% if not single %}{track_number} - {% endif %}{title}
+//! ```
+//!
+//! Conditions support tag presence (`collection`), exact equality/inequality
+//! (`collection == "Soundtracks"`, `collection != "Soundtracks"`), membership
+//! (`collection in ("Anime", "Games")`, `collection not in (...)`), boolean
+//! `and` / `or` / `not` / `( ... )`, and the album flags `multi_disc` and
+//! `single`. For tags that hold several values (artists, genres), `==` / `in`
+//! match if any split value matches, and an absent tag satisfies `!=` / `not in`.
+//! Newlines and indentation around line breaks are ignored so templates can be
+//! formatted across lines; inline spaces on a single line are kept.
+//!
+//! Legacy optional parts in `< >` are also supported: `<{disc_number}->` is
+//! left out when a variable in it has no value, when it holds `{disc_number}`
+//! and the album has one disc, or when it holds `{track_number}` and the album
+//! is a single (one track on one disc). A folder that's nothing but omitted
+//! optional/conditional parts is left out with them. `{collection}` is optional
+//! wherever it is, as albums in none have no value: `{collection}/{album}` is
+//! just `{album}` for them.
+//!
 //! A tag that holds several values joined by Library setup's separator
 //! (artists, genres: see [`split::holds_several`]) gives a name its first:
 //! `{album_artist}` of `Ado;Eve` is `Ado`, and of `Unit (A;B);Eve`,
@@ -27,7 +52,7 @@
 //! extension is at most [`MAX_NAME`] bytes. How long a whole path may be is
 //! up to where it goes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -62,20 +87,65 @@ pub fn year(date: &str) -> Option<&str> {
 /// name before its extension is capped at [`MAX_NAME`] bytes anyway.
 pub const MAX_LIMIT: usize = 180;
 
+/// Maximum nesting depth for `{% if %}` blocks and parenthesized expressions.
+const MAX_DEPTH: usize = 32;
+
+/// A template parse error with its 1-based line and column in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Part {
-    Text(String),
+pub struct ParseError {
+    pub message: String,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Expr {
+    /// A tag variable has a non-empty value.
+    Var(&'static str),
+    /// Album has more than one disc (`!one_disc`).
+    MultiDisc,
+    /// Album is a single (`one_disc && track_total == 1`).
+    Single,
+    /// Exact match against a tag's value (or any split value for multi-value tags).
+    Eq(&'static str, String),
+    /// True when the tag is absent or none of its split values matches.
+    Ne(&'static str, String),
+    /// Exact match against any listed string (or any split value for multi-value tags).
+    In(&'static str, Vec<String>),
+    /// True when the tag is absent or none of its split values is in the list.
+    NotIn(&'static str, Vec<String>),
+    Not(Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Node {
+    Text(String, usize),
+    Slash(usize),
     /// A variable, and the most characters of its value to keep.
     Var(&'static str, Option<usize>),
-    /// Text and variables in `< >`, left out as a whole (see the module's
-    /// notes). Never holds another.
-    Optional(Vec<Part>),
+    /// Legacy `< >` optional section (single-segment, non-nested), or `{collection}`.
+    Optional(Vec<Node>),
+    /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`.
+    If {
+        branches: Vec<(Expr, Vec<Node>)>,
+        else_branch: Option<Vec<Node>>,
+    },
 }
 
 /// A parsed structure template: folders separated by `/`, the last being the file name.
 #[derive(Debug, Clone)]
 pub struct Template {
-    segments: Vec<Vec<Part>>,
+    nodes: Vec<Node>,
     /// Joins the values of a tag that holds several; blank splits nothing.
     separator: String,
 }
@@ -87,154 +157,1775 @@ fn known(name: &str) -> Option<&'static str> {
     rules::kind(name).map(|k| k.id)
 }
 
-fn invalid<T>(msg: String) -> Result<T> {
-    Err(Error::Invalid(msg))
+/// 1-based line and character column of byte offset `at` in `source`.
+fn line_col(source: &str, at: usize) -> (usize, usize) {
+    let prefix = &source[..at.min(source.len())];
+    let mut line = 1;
+    let mut col = 1;
+    let mut chars = prefix.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            line += 1;
+            col = 1;
+        } else if c == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
 }
 
-/// One folder's or the file name's parts: text, variables and optional
-/// parts in `< >`.
-fn segment(raw: &str) -> Result<Vec<Part>> {
+fn err_at(source: &str, at: usize, message: impl Into<String>) -> ParseError {
+    let (line, column) = line_col(source, at);
+    ParseError {
+        message: message.into(),
+        line,
+        column,
+    }
+}
+
+/// Clean a literal text chunk. If it spans lines, strip indentation and
+/// trailing whitespace around line breaks while keeping inline spaces on the
+/// same line; validate each retained source slice at its exact byte offset.
+fn clean_literal(raw: &str, source: &str, at: usize) -> std::result::Result<String, ParseError> {
+    let mut cleaned = String::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    let mut first = true;
+    while i < bytes.len() {
+        let line_start = i;
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+            i += 1;
+        }
+        let content_end = i;
+        let has_break = i < bytes.len();
+        if has_break {
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let line = &raw[line_start..content_end];
+        let piece = if first { line } else { line.trim_start() };
+        let start = at + line_start + (line.len() - piece.len());
+        let piece = if has_break { piece.trim_end() } else { piece };
+        if let Some((off, c)) = piece
+            .char_indices()
+            .find(|(_, c)| c.is_control() || NOT_IN_NAMES.contains(c))
+        {
+            let what = if c.is_control() {
+                "A control character".to_string()
+            } else {
+                format!("'{c}'")
+            };
+            return Err(err_at(
+                source,
+                start + off,
+                format!(
+                    "{what} can't be in a file or folder name on Windows or a memory card; use - or _ instead."
+                ),
+            ));
+        }
+        cleaned.push_str(piece);
+        first = false;
+    }
+    Ok(cleaned)
+}
+
+/// Parse `{name}` or `{name:limit}` starting at `at` (which points at `{`).
+/// Returns the parsed `Node::Var` and the byte offset right after `}`.
+fn parse_var_token(
+    source: &str,
+    at: usize,
+    end_limit: usize,
+) -> std::result::Result<(Node, usize), ParseError> {
+    let slice = &source[at..end_limit];
+    let mut close = None;
+    for (i, c) in slice[1..].char_indices() {
+        match c {
+            '}' => {
+                close = Some(1 + i);
+                break;
+            }
+            '{' | '/' => break,
+            _ => {}
+        }
+    }
+    let Some(end) = close else {
+        return Err(err_at(source, at, "Unclosed {."));
+    };
+    let inner = slice[1..end].trim();
+    let (name, limit) = match inner.split_once(':') {
+        Some((name, limit)) => (name.trim(), Some(limit.trim())),
+        None => (inner, None),
+    };
+    let Some(id) = known(name) else {
+        return Err(err_at(source, at, format!("Unknown variable {{{name}}}.")));
+    };
+    let limit = match limit {
+        None => None,
+        Some(n) => match n.parse::<usize>() {
+            Ok(n @ 1..=MAX_LIMIT) => Some(n),
+            _ => {
+                return Err(err_at(
+                    source,
+                    at,
+                    format!(
+                        "{{{inner}}}: a length limit is a number of characters from 1 to {MAX_LIMIT}, like {{{name}:40}}."
+                    ),
+                ));
+            }
+        },
+    };
+    Ok((Node::Var(id, limit), at + end + 1))
+}
+
+/// Parse a legacy `< ... >` optional section starting at `at` (pointing at `<`).
+/// Cannot contain `/`, newlines, nested `< >`, or `{% %}`.
+fn parse_optional(
+    source: &str,
+    at: usize,
+    end_limit: usize,
+) -> std::result::Result<(Node, usize), ParseError> {
+    let slice = &source[at + 1..end_limit];
+    let mut close = None;
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'>' => {
+                close = Some(i);
+                break;
+            }
+            b'<' => {
+                return Err(err_at(
+                    source,
+                    at + 1 + i,
+                    "A part in < > can't hold another.",
+                ));
+            }
+            b'/' => {
+                return Err(err_at(source, at, "Unclosed <."));
+            }
+            b'{' if bytes.get(i + 1) == Some(&b'%') => {
+                return Err(err_at(
+                    source,
+                    at + 1 + i,
+                    "A {% ... %} block can't be inside < >; put < > inside {% if %} instead.",
+                ));
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(end) = close else {
+        return Err(err_at(source, at, "Unclosed <."));
+    };
+    let inner_start = at + 1;
+    let inner_end = inner_start + end;
     let mut parts = Vec::new();
-    let mut rest = raw;
-    loop {
-        match rest.find(['<', '>']) {
-            None => {
-                parts.extend(outside(tokens(rest, raw)?));
-                return Ok(parts);
+    let mut pos = inner_start;
+    while pos < inner_end {
+        let rest = &source[pos..inner_end];
+        match rest.find(['{', '}', '\n', '\r']) {
+            Some(off) if matches!(rest.as_bytes()[off], b'\n' | b'\r') => {
+                return Err(err_at(
+                    source,
+                    pos + off,
+                    "A literal in < > can't span lines.",
+                ));
             }
-            Some(i) if rest.as_bytes()[i] == b'>' => {
-                return invalid(format!("Unmatched > in '{raw}'."));
+            Some(off) if rest.as_bytes()[off] == b'}' => {
+                return Err(err_at(source, pos + off, "Unmatched }."));
             }
-            Some(i) => {
-                parts.extend(outside(tokens(&rest[..i], raw)?));
-                let inside = &rest[i + 1..];
-                let Some(end) = inside.find(['<', '>']) else {
-                    return invalid(format!("Unclosed < in '{raw}'."));
-                };
-                if inside.as_bytes()[end] == b'<' {
-                    return invalid(format!("A part in < > can't hold another, in '{raw}'."));
+            Some(off) => {
+                if off > 0 {
+                    let lit = clean_literal(&rest[..off], source, pos)?;
+                    if !lit.is_empty() {
+                        parts.push(Node::Text(lit, pos));
+                    }
                 }
-                let optional = tokens(&inside[..end], raw)?;
-                if !optional.iter().any(|p| matches!(p, Part::Var(..))) {
-                    return invalid(format!(
-                        "A part in < > needs a variable to depend on, like <{{disc_number}}->, in '{raw}'."
+                let (var, next) = parse_var_token(source, pos + off, inner_end)?;
+                parts.push(var);
+                pos = next;
+            }
+            None => {
+                let lit = clean_literal(rest, source, pos)?;
+                if !lit.is_empty() {
+                    parts.push(Node::Text(lit, pos));
+                }
+                pos = inner_end;
+            }
+        }
+    }
+    if !parts.iter().any(|p| matches!(p, Node::Var(..))) {
+        return Err(err_at(
+            source,
+            at,
+            "A part in < > needs a variable to depend on, like <{disc_number}->.",
+        ));
+    }
+    Ok((Node::Optional(parts), inner_end + 1))
+}
+
+/// Find the closing `%}` for a `{%` starting at `at`, ignoring `%}` inside quoted strings.
+fn find_directive_end(
+    source: &str,
+    at: usize,
+    end_limit: usize,
+) -> std::result::Result<usize, ParseError> {
+    let bytes = source.as_bytes();
+    let mut i = at + 2;
+    let mut quote: Option<u8> = None;
+    while i < end_limit {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < end_limit {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'%' if i + 1 < end_limit && bytes[i + 1] == b'}' => return Ok(i),
+            _ => i += 1,
+        }
+    }
+    Err(err_at(source, at, "Unclosed {%."))
+}
+
+enum Directive {
+    If(Expr),
+    Elif(Expr),
+    Else,
+    Endif,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExprTok {
+    Ident(String),
+    Str(String),
+    Eq,
+    Ne,
+    LParen,
+    RParen,
+    Comma,
+}
+
+/// Tokenize the inside of a `{% ... %}` directive. `base` is the byte offset of `raw` in `source`.
+fn lex_expr(
+    raw: &str,
+    source: &str,
+    base: usize,
+) -> std::result::Result<Vec<(ExprTok, usize)>, ParseError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let pos = base + i;
+        match b {
+            b'(' => {
+                out.push((ExprTok::LParen, pos));
+                i += 1;
+            }
+            b')' => {
+                out.push((ExprTok::RParen, pos));
+                i += 1;
+            }
+            b',' => {
+                out.push((ExprTok::Comma, pos));
+                i += 1;
+            }
+            b'=' if bytes.get(i + 1) == Some(&b'=') => {
+                out.push((ExprTok::Eq, pos));
+                i += 2;
+            }
+            b'=' => {
+                return Err(err_at(
+                    source,
+                    pos,
+                    "Use '==' to compare values inside {% ... %}.",
+                ));
+            }
+            b'!' if bytes.get(i + 1) == Some(&b'=') => {
+                out.push((ExprTok::Ne, pos));
+                i += 2;
+            }
+            b'!' => {
+                return Err(err_at(source, pos, "Use 'not' (or '!=') inside {% ... %}."));
+            }
+            b'"' | b'\'' => {
+                let q = b;
+                i += 1;
+                let mut s = String::new();
+                let mut closed = false;
+                while i < bytes.len() {
+                    let ch = raw[i..].chars().next().unwrap();
+                    if ch as u32 == u32::from(q) {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    if ch == '\\' {
+                        i += 1;
+                        let Some(esc) = raw[i..].chars().next() else {
+                            break;
+                        };
+                        match esc {
+                            '"' | '\'' | '\\' => s.push(esc),
+                            _ => {
+                                return Err(err_at(
+                                    source,
+                                    base + i - 1,
+                                    format!("Unknown escape '\\{esc}' in string."),
+                                ));
+                            }
+                        }
+                        i += esc.len_utf8();
+                    } else {
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+                if !closed {
+                    return Err(err_at(source, pos, "Unclosed string in {% ... %}."));
+                }
+                out.push((ExprTok::Str(s), pos));
+            }
+            b'{' => {
+                return Err(err_at(
+                    source,
+                    pos,
+                    "Inside {% ... %}, write variable names without braces (e.g. 'collection', not '{collection}').",
+                ));
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                out.push((ExprTok::Ident(raw[start..i].to_string()), pos));
+            }
+            _ => {
+                let ch = raw[i..].chars().next().unwrap();
+                return Err(err_at(
+                    source,
+                    pos,
+                    format!("Unexpected '{ch}' in {{% ... %}}."),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct ExprParser<'a> {
+    source: &'a str,
+    tokens: Vec<(ExprTok, usize)>,
+    pos: usize,
+    end_pos: usize,
+}
+
+impl<'a> ExprParser<'a> {
+    fn peek(&self) -> Option<&(ExprTok, usize)> {
+        self.tokens.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<(ExprTok, usize)> {
+        let tok = self.tokens.get(self.pos).cloned();
+        if tok.is_some() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn is_kw(&self, kw: &str) -> bool {
+        matches!(self.peek(), Some((ExprTok::Ident(s), _)) if s == kw)
+    }
+
+    fn cur_pos(&self) -> usize {
+        self.peek().map_or(self.end_pos, |(_, p)| *p)
+    }
+
+    fn parse_or(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+        let mut lhs = self.parse_and(depth)?;
+        while self.is_kw("or") {
+            self.next();
+            let rhs = self.parse_and(depth)?;
+            lhs = Expr::Or(Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+        let mut lhs = self.parse_not(depth)?;
+        while self.is_kw("and") {
+            self.next();
+            let rhs = self.parse_not(depth)?;
+            lhs = Expr::And(Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_not(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+        if self.is_kw("not") {
+            let pos = self.cur_pos();
+            if depth >= MAX_DEPTH {
+                return Err(err_at(self.source, pos, "Condition is nested too deeply."));
+            }
+            self.next();
+            return Ok(Expr::Not(Box::new(self.parse_not(depth + 1)?)));
+        }
+        self.parse_atom(depth)
+    }
+
+    fn parse_atom(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+        let Some((tok, pos)) = self.next() else {
+            return Err(err_at(
+                self.source,
+                self.end_pos,
+                "Expected a condition in {% ... %}.",
+            ));
+        };
+        match tok {
+            ExprTok::LParen => {
+                if depth >= MAX_DEPTH {
+                    return Err(err_at(self.source, pos, "Condition is nested too deeply."));
+                }
+                let inner = self.parse_or(depth + 1)?;
+                match self.next() {
+                    Some((ExprTok::RParen, _)) => Ok(inner),
+                    _ => Err(err_at(
+                        self.source,
+                        pos,
+                        "Unclosed '(' in {% ... %} condition.",
+                    )),
+                }
+            }
+            ExprTok::Ident(name) => {
+                if name == "multi_disc" || name == "single" {
+                    if matches!(self.peek(), Some((ExprTok::Eq | ExprTok::Ne, _)))
+                        || self.is_kw("in")
+                        || (self.is_kw("not")
+                            && matches!(
+                                self.tokens.get(self.pos + 1),
+                                Some((ExprTok::Ident(s), _)) if s == "in"
+                            ))
+                    {
+                        return Err(err_at(
+                            self.source,
+                            self.cur_pos(),
+                            format!(
+                                "'{name}' is a flag, not a text tag; use it on its own (e.g. '{{% if {name} %}}')."
+                            ),
+                        ));
+                    }
+                    return Ok(if name == "multi_disc" {
+                        Expr::MultiDisc
+                    } else {
+                        Expr::Single
+                    });
+                }
+                if matches!(
+                    name.as_str(),
+                    "if" | "elif" | "else" | "endif" | "and" | "or" | "not" | "in"
+                ) {
+                    return Err(err_at(
+                        self.source,
+                        pos,
+                        format!("Unexpected keyword '{name}' in condition."),
                     ));
                 }
-                parts.push(Part::Optional(optional));
-                rest = &inside[end + 1..];
+                let Some(id) = known(&name) else {
+                    return Err(err_at(
+                        self.source,
+                        pos,
+                        format!("Unknown variable '{name}' in condition."),
+                    ));
+                };
+                match self.peek() {
+                    Some((ExprTok::Eq, _)) => {
+                        self.next();
+                        let s = self.expect_string("==")?;
+                        Ok(Expr::Eq(id, s))
+                    }
+                    Some((ExprTok::Ne, _)) => {
+                        self.next();
+                        let s = self.expect_string("!=")?;
+                        Ok(Expr::Ne(id, s))
+                    }
+                    Some((ExprTok::Ident(kw), _)) if kw == "in" => {
+                        self.next();
+                        let list = self.parse_string_list()?;
+                        Ok(Expr::In(id, list))
+                    }
+                    Some((ExprTok::Ident(kw), _))
+                        if kw == "not"
+                            && matches!(
+                                self.tokens.get(self.pos + 1),
+                                Some((ExprTok::Ident(s), _)) if s == "in"
+                            ) =>
+                    {
+                        self.next();
+                        self.next();
+                        let list = self.parse_string_list()?;
+                        Ok(Expr::NotIn(id, list))
+                    }
+                    _ => Ok(Expr::Var(id)),
+                }
             }
+            ExprTok::Str(_) => Err(err_at(
+                self.source,
+                pos,
+                "Put the variable name on the left of '==' (e.g. collection == \"Soundtracks\").",
+            )),
+            _ => Err(err_at(
+                self.source,
+                pos,
+                "Expected a variable name or '(' in condition.",
+            )),
         }
     }
-}
 
-/// Parts outside `< >`, with `{collection}` made optional.
-fn outside(parts: Vec<Part>) -> impl Iterator<Item = Part> {
-    parts.into_iter().map(|p| match p {
-        Part::Var(rules::COLLECTION, _) => Part::Optional(vec![p]),
-        p => p,
-    })
-}
+    fn expect_string(&mut self, op: &str) -> std::result::Result<String, ParseError> {
+        let pos = self.cur_pos();
+        match self.next() {
+            Some((ExprTok::Str(s), _)) => Ok(s),
+            _ => Err(err_at(
+                self.source,
+                pos,
+                format!("Expected a quoted value after '{op}', like {op} \"Soundtracks\"."),
+            )),
+        }
+    }
 
-/// Text and `{variables}` in `chunk`, a piece of the folder `raw`.
-fn tokens(chunk: &str, raw: &str) -> Result<Vec<Part>> {
-    let mut parts = Vec::new();
-    let mut rest = chunk;
-    while !rest.is_empty() {
-        match rest.find(['{', '}']) {
-            Some(i) if rest.as_bytes()[i] == b'}' => {
-                return invalid(format!("Unmatched }} in '{raw}'."));
+    fn parse_string_list(&mut self) -> std::result::Result<Vec<String>, ParseError> {
+        let open_pos = self.cur_pos();
+        match self.next() {
+            Some((ExprTok::LParen, _)) => {}
+            _ => {
+                return Err(err_at(
+                    self.source,
+                    open_pos,
+                    "Expected a parenthesized list after 'in', like in (\"Anime\", \"Games\").",
+                ));
             }
-            Some(i) => {
-                if i > 0 {
-                    parts.push(text(&rest[..i])?);
+        }
+        let mut items = Vec::new();
+        loop {
+            match self.peek() {
+                Some((ExprTok::RParen, _)) if !items.is_empty() => {
+                    self.next();
+                    return Ok(items);
                 }
-                let Some(end) = rest[i..].find('}') else {
-                    return invalid(format!("Unclosed {{ in '{raw}'."));
-                };
-                let inner = rest[i + 1..i + end].trim();
-                let (name, limit) = match inner.split_once(':') {
-                    Some((name, limit)) => (name.trim(), Some(limit.trim())),
-                    None => (inner, None),
-                };
-                let Some(id) = known(name) else {
-                    return invalid(format!("Unknown variable {{{name}}}."));
-                };
-                let limit = match limit {
-                    None => None,
-                    Some(n) => match n.parse::<usize>() {
-                        Ok(n @ 1..=MAX_LIMIT) => Some(n),
+                Some((ExprTok::Str(_), _)) => {
+                    if let Some((ExprTok::Str(s), _)) = self.next() {
+                        items.push(s);
+                    }
+                    match self.peek() {
+                        Some((ExprTok::Comma, _)) => {
+                            self.next();
+                        }
+                        Some((ExprTok::RParen, _)) => {
+                            self.next();
+                            return Ok(items);
+                        }
                         _ => {
-                            return invalid(format!(
-                                "{{{inner}}}: a length limit is a number of characters from 1 to {MAX_LIMIT}, like {{{name}:40}}."
+                            return Err(err_at(
+                                self.source,
+                                self.cur_pos(),
+                                "Expected ',' or ')' in value list.",
                             ));
                         }
-                    },
-                };
-                parts.push(Part::Var(id, limit));
-                rest = &rest[i + end + 1..];
-            }
-            None => {
-                parts.push(text(rest)?);
-                rest = "";
+                    }
+                }
+                _ => {
+                    return Err(err_at(
+                        self.source,
+                        self.cur_pos(),
+                        "Expected a quoted value in list, like (\"Anime\", \"Games\").",
+                    ));
+                }
             }
         }
     }
-    Ok(parts)
 }
 
-/// Every variable part, and whether it's in an optional part.
-fn vars(parts: &[Part]) -> impl Iterator<Item = (&'static str, Option<usize>, bool)> + '_ {
-    parts
+fn parse_directive(
+    source: &str,
+    at: usize,
+    close: usize,
+) -> std::result::Result<Directive, ParseError> {
+    let inner_start = at + 2;
+    let raw = &source[inner_start..close];
+    let tokens = lex_expr(raw, source, inner_start)?;
+    if let Some((_, pos)) = tokens
         .iter()
-        .flat_map(|part| -> Box<dyn Iterator<Item = _>> {
-            match part {
-                Part::Text(_) => Box::new(std::iter::empty()),
-                Part::Var(v, limit) => Box::new(std::iter::once((*v, *limit, false))),
-                Part::Optional(inner) => Box::new(inner.iter().filter_map(|p| match p {
-                    Part::Var(v, limit) => Some((*v, *limit, true)),
-                    _ => None,
-                })),
+        .filter(|(tok, _)| matches!(tok, ExprTok::Ident(k) if k == "and" || k == "or"))
+        .nth(MAX_DEPTH)
+    {
+        return Err(err_at(
+            source,
+            *pos,
+            "Too many boolean operators in condition.",
+        ));
+    }
+    let Some((first, first_pos)) = tokens.first().cloned() else {
+        return Err(err_at(source, at, "Empty {% %} block."));
+    };
+    let ExprTok::Ident(kw) = first else {
+        return Err(err_at(
+            source,
+            first_pos,
+            "Expected 'if', 'elif', 'else' or 'endif' after '{%'.",
+        ));
+    };
+    let mut parser = ExprParser {
+        source,
+        tokens: tokens.into_iter().skip(1).collect(),
+        pos: 0,
+        end_pos: close,
+    };
+    match kw.as_str() {
+        "if" => {
+            let expr = parser.parse_or(0)?;
+            if let Some((_, extra)) = parser.peek() {
+                return Err(err_at(
+                    source,
+                    *extra,
+                    "Unexpected text after condition in {% if %}.",
+                ));
             }
+            Ok(Directive::If(expr))
+        }
+        "elif" => {
+            let expr = parser.parse_or(0)?;
+            if let Some((_, extra)) = parser.peek() {
+                return Err(err_at(
+                    source,
+                    *extra,
+                    "Unexpected text after condition in {% elif %}.",
+                ));
+            }
+            Ok(Directive::Elif(expr))
+        }
+        "else" => {
+            if let Some((_, extra)) = parser.peek() {
+                return Err(err_at(
+                    source,
+                    *extra,
+                    "{% else %} doesn't take a condition; use {% elif ... %}.",
+                ));
+            }
+            Ok(Directive::Else)
+        }
+        "endif" => {
+            if let Some((_, extra)) = parser.peek() {
+                return Err(err_at(source, *extra, "Unexpected text in {% endif %}."));
+            }
+            Ok(Directive::Endif)
+        }
+        other => Err(err_at(
+            source,
+            first_pos,
+            format!("Unknown directive '{{% {other} %}}'; expected if, elif, else or endif."),
+        )),
+    }
+}
+
+enum Stop {
+    End,
+    Elif(Expr, usize),
+    Else(usize),
+    Endif,
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    pos: usize,
+    end: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn parse_nodes(
+        &mut self,
+        in_if: bool,
+        depth: usize,
+    ) -> std::result::Result<(Vec<Node>, Stop), ParseError> {
+        let mut nodes = Vec::new();
+        while self.pos < self.end {
+            let rest = &self.source[self.pos..self.end];
+            // Find the next special delimiter.
+            let next_special = rest.find(['/', '<', '>', '{', '}']);
+            let text_len = next_special.unwrap_or(rest.len());
+            if text_len > 0 {
+                let raw = &rest[..text_len];
+                // Preserve legacy trimming beside `/` (including tabs beside `/`).
+                let piece = if self.source[..self.pos].ends_with('/') {
+                    raw.trim_start()
+                } else {
+                    raw
+                };
+                let at = self.pos + (raw.len() - piece.len());
+                let piece = if rest[text_len..].starts_with('/') {
+                    piece.trim_end()
+                } else {
+                    piece
+                };
+                let lit = clean_literal(piece, self.source, at)?;
+                if !lit.is_empty() {
+                    nodes.push(Node::Text(lit, at));
+                }
+                self.pos += text_len;
+                if self.pos >= self.end {
+                    break;
+                }
+            }
+            let b = self.source.as_bytes()[self.pos];
+            match b {
+                b'/' => {
+                    nodes.push(Node::Slash(self.pos));
+                    self.pos += 1;
+                }
+                b'>' => return Err(err_at(self.source, self.pos, "Unmatched >.")),
+                b'}' => return Err(err_at(self.source, self.pos, "Unmatched }.")),
+                b'<' => {
+                    let (opt, next) = parse_optional(self.source, self.pos, self.end)?;
+                    nodes.push(opt);
+                    self.pos = next;
+                }
+                b'{' if self.source.as_bytes().get(self.pos + 1) == Some(&b'%') => {
+                    let dir_pos = self.pos;
+                    let close = find_directive_end(self.source, dir_pos, self.end)?;
+                    let dir = parse_directive(self.source, dir_pos, close)?;
+                    self.pos = close + 2;
+                    match dir {
+                        Directive::If(cond) => {
+                            if depth >= MAX_DEPTH {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "{% if %} blocks are nested too deeply.",
+                                ));
+                            }
+                            let node = self.parse_if(cond, dir_pos, depth + 1)?;
+                            nodes.push(node);
+                        }
+                        Directive::Elif(cond) => {
+                            if !in_if {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "Unexpected {% elif %} without a matching {% if %}.",
+                                ));
+                            }
+                            return Ok((nodes, Stop::Elif(cond, dir_pos)));
+                        }
+                        Directive::Else => {
+                            if !in_if {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "Unexpected {% else %} without a matching {% if %}.",
+                                ));
+                            }
+                            return Ok((nodes, Stop::Else(dir_pos)));
+                        }
+                        Directive::Endif => {
+                            if !in_if {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "Unexpected {% endif %} without a matching {% if %}.",
+                                ));
+                            }
+                            return Ok((nodes, Stop::Endif));
+                        }
+                    }
+                }
+                b'{' => {
+                    let (var, next) = parse_var_token(self.source, self.pos, self.end)?;
+                    // `{collection}` outside `< >` stays auto-optional.
+                    let node = match var {
+                        Node::Var(rules::COLLECTION, _) => Node::Optional(vec![var]),
+                        v => v,
+                    };
+                    nodes.push(node);
+                    self.pos = next;
+                }
+                _ => unreachable!(),
+            }
+        }
+        Ok((nodes, Stop::End))
+    }
+
+    fn parse_if(
+        &mut self,
+        first_cond: Expr,
+        if_pos: usize,
+        depth: usize,
+    ) -> std::result::Result<Node, ParseError> {
+        let mut branches = Vec::new();
+        let mut cur_cond = first_cond;
+        let mut else_branch = None;
+        loop {
+            let (body, stop) = self.parse_nodes(true, depth)?;
+            if else_branch.is_some() {
+                unreachable!();
+            }
+            branches.push((cur_cond, body));
+            match stop {
+                Stop::Elif(next_cond, _) => {
+                    cur_cond = next_cond;
+                }
+                Stop::Else(_) => {
+                    let (else_body, stop2) = self.parse_nodes(true, depth)?;
+                    match stop2 {
+                        Stop::Endif => {
+                            else_branch = Some(else_body);
+                            break;
+                        }
+                        Stop::Elif(_, p) => {
+                            return Err(err_at(
+                                self.source,
+                                p,
+                                "{% elif %} can't follow {% else %}.",
+                            ));
+                        }
+                        Stop::Else(p) => {
+                            return Err(err_at(
+                                self.source,
+                                p,
+                                "Duplicate {% else %} in {% if %} block.",
+                            ));
+                        }
+                        Stop::End => {
+                            return Err(err_at(
+                                self.source,
+                                if_pos,
+                                "Unclosed {% if %}: missing {% endif %}.",
+                            ));
+                        }
+                    }
+                }
+                Stop::Endif => break,
+                Stop::End => {
+                    return Err(err_at(
+                        self.source,
+                        if_pos,
+                        "Unclosed {% if %}: missing {% endif %}.",
+                    ));
+                }
+            }
+        }
+        Ok(Node::If {
+            branches,
+            else_branch,
         })
+    }
+}
+
+/// Possible state of the path component currently being built along some
+/// execution path. There are only 7 distinct states, so tracking the set of
+/// reachable states across all `{% if %}` branches stays linear in template size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SegState {
+    /// No content in this component yet (`after_slash`: preceded by `/`, vs start of template).
+    Empty { after_slash: bool },
+    /// Only omitted optional/conditional parts so far (a `/` here drops the empty folder).
+    Omittable,
+    /// Literal text `.` so far (`at`: byte offset of the dot; `trailing_space`: whether whitespace followed).
+    Dot { at: usize, trailing_space: bool },
+    /// Literal text `..` so far (`at`: byte offset of the first dot).
+    DotDot(usize),
+    /// Any other non-empty component content.
+    Other,
+}
+
+fn push_state(states: &mut Vec<SegState>, state: SegState) {
+    let same = |a: &SegState, b: &SegState| match (a, b) {
+        (SegState::Empty { after_slash: x }, SegState::Empty { after_slash: y }) => x == y,
+        (
+            SegState::Dot {
+                trailing_space: x, ..
+            },
+            SegState::Dot {
+                trailing_space: y, ..
+            },
+        ) => x == y,
+        (SegState::Omittable, SegState::Omittable)
+        | (SegState::DotDot(_), SegState::DotDot(_))
+        | (SegState::Other, SegState::Other) => true,
+        _ => false,
+    };
+    if !states.iter().any(|s| same(s, &state)) {
+        states.push(state);
+    }
+}
+
+/// True when a branch contains no nodes or only whitespace-only literal text
+/// (which leaves a segment omittable at runtime, identical to an empty branch).
+fn is_blank_nodes(nodes: &[Node]) -> bool {
+    nodes
+        .iter()
+        .all(|n| matches!(n, Node::Text(t, _) if t.trim().is_empty()))
+}
+
+/// Validate path components across all execution paths: no leading `/`, no
+/// explicit adjacent `//` (including across a branch boundary), no trailing `/`,
+/// and no component that can resolve to literal `.` or `..`.
+fn validate_paths(
+    nodes: &[Node],
+    mut states: Vec<SegState>,
+    source: &str,
+    legacy_only: bool,
+) -> std::result::Result<Vec<SegState>, ParseError> {
+    for node in nodes {
+        match node {
+            Node::Slash(at) => {
+                for s in &states {
+                    match *s {
+                        SegState::Empty { after_slash: false } => {
+                            return Err(err_at(
+                                source,
+                                *at,
+                                "The folder structure is relative to the library folder; drop the leading /.",
+                            ));
+                        }
+                        SegState::Empty { after_slash: true } => {
+                            return Err(err_at(
+                                source,
+                                *at,
+                                "The folder structure has an empty folder (two / in a row?).",
+                            ));
+                        }
+                        SegState::Dot { at: dot_at, .. } => {
+                            return Err(err_at(source, dot_at, "'.' isn't allowed as a folder."));
+                        }
+                        SegState::DotDot(dot_at) => {
+                            return Err(err_at(source, dot_at, "'..' isn't allowed as a folder."));
+                        }
+                        SegState::Omittable | SegState::Other => {}
+                    }
+                }
+                states.clear();
+                states.push(SegState::Empty { after_slash: true });
+            }
+            Node::Text(t, at) => {
+                let trimmed = t.trim();
+                let mut next = Vec::new();
+                if trimmed.is_empty() {
+                    for s in states {
+                        let out = match s {
+                            SegState::Dot { at, .. } => SegState::Dot {
+                                at,
+                                trailing_space: true,
+                            },
+                            other => other,
+                        };
+                        push_state(&mut next, out);
+                    }
+                    states = next;
+                    continue;
+                }
+                let lead_space = t.starts_with(char::is_whitespace);
+                let trail_space = t.ends_with(char::is_whitespace);
+                for s in states {
+                    let out = match s {
+                        SegState::Empty { .. } | SegState::Omittable => match trimmed {
+                            "." => SegState::Dot {
+                                at: *at,
+                                trailing_space: trail_space,
+                            },
+                            ".." => SegState::DotDot(*at),
+                            _ => SegState::Other,
+                        },
+                        SegState::Dot {
+                            at: dot_at,
+                            trailing_space,
+                        } => {
+                            if !trailing_space && !lead_space && trimmed == "." {
+                                SegState::DotDot(dot_at)
+                            } else {
+                                SegState::Other
+                            }
+                        }
+                        SegState::DotDot(_) | SegState::Other => SegState::Other,
+                    };
+                    push_state(&mut next, out);
+                }
+                states = next;
+            }
+            Node::Var(..) => {
+                states.clear();
+                states.push(SegState::Other);
+            }
+            Node::Optional(_) if legacy_only => {
+                states.clear();
+                states.push(SegState::Other);
+            }
+            Node::Optional(_) => {
+                let mut next = Vec::new();
+                for s in states {
+                    // Omitted path: an empty component becomes omittable; existing text stays.
+                    let omitted = match s {
+                        SegState::Empty { .. } => SegState::Omittable,
+                        other => other,
+                    };
+                    push_state(&mut next, omitted);
+                    // Present path: produces non-empty content (or a missing-var placeholder).
+                    push_state(&mut next, SegState::Other);
+                }
+                states = next;
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut merged = Vec::new();
+                let mut run_branch = |body: &[Node]| -> std::result::Result<(), ParseError> {
+                    if is_blank_nodes(body) {
+                        for &s in &states {
+                            let out = match s {
+                                SegState::Empty { .. } => SegState::Omittable,
+                                SegState::Dot { at, .. } if !body.is_empty() => SegState::Dot {
+                                    at,
+                                    trailing_space: true,
+                                },
+                                other => other,
+                            };
+                            push_state(&mut merged, out);
+                        }
+                    } else {
+                        for out in validate_paths(body, states.clone(), source, false)? {
+                            push_state(&mut merged, out);
+                        }
+                    }
+                    Ok(())
+                };
+                for (_, body) in branches {
+                    run_branch(body)?;
+                }
+                run_branch(else_branch.as_deref().unwrap_or(&[]))?;
+                states = merged;
+            }
+        }
+    }
+    Ok(states)
+}
+
+fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result<(), ParseError> {
+    let exit = validate_paths(
+        nodes,
+        vec![SegState::Empty { after_slash: false }],
+        source,
+        !nodes_has_conditionals(nodes),
+    )?;
+    for s in exit {
+        match s {
+            SegState::Empty { after_slash: true } => {
+                return Err(err_at(
+                    source,
+                    end,
+                    "The folder structure has an empty folder (trailing /?).",
+                ));
+            }
+            SegState::Dot { at, .. } => {
+                return Err(err_at(source, at, "'.' isn't allowed as a folder."));
+            }
+            SegState::DotDot(at) => {
+                return Err(err_at(source, at, "'..' isn't allowed as a folder."));
+            }
+            SegState::Empty { after_slash: false } | SegState::Omittable | SegState::Other => {}
+        }
+    }
+    Ok(())
+}
+
+/// Summary of the file-name tail (after the last `/`) of a node sequence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    /// Every execution path has a required variable after its last `/`.
+    HasVar,
+    /// Some execution path ends with a `/` and no required variable after it.
+    Bad,
+    /// No path failed, and at least one path had no `/` and no required variable.
+    NeedsLeft,
+}
+
+fn check_tail(nodes: &[Node]) -> Tail {
+    for node in nodes.iter().rev() {
+        match node {
+            Node::Var(..) => return Tail::HasVar,
+            Node::Slash(_) => return Tail::Bad,
+            Node::Text(_, _) | Node::Optional(_) => {}
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut all_have_var = true;
+                let iter = branches
+                    .iter()
+                    .map(|(_, b)| b.as_slice())
+                    .chain(std::iter::once(else_branch.as_deref().unwrap_or(&[])));
+                for branch in iter {
+                    match check_tail(branch) {
+                        Tail::Bad => return Tail::Bad,
+                        Tail::NeedsLeft => all_have_var = false,
+                        Tail::HasVar => {}
+                    }
+                }
+                if all_have_var {
+                    return Tail::HasVar;
+                }
+            }
+        }
+    }
+    Tail::NeedsLeft
+}
+
+fn push_unique(out: &mut Vec<&'static str>, v: &'static str) {
+    if !out.contains(&v) {
+        out.push(v);
+    }
+}
+
+/// Collect every variable referenced in `expr`, in order of first appearance.
+fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
+    match expr {
+        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
+            push_unique(out, v);
+        }
+        Expr::MultiDisc | Expr::Single => {}
+        Expr::Not(e) => expr_vars(e, out),
+        Expr::And(a, b) | Expr::Or(a, b) => {
+            expr_vars(a, out);
+            expr_vars(b, out);
+        }
+    }
+}
+
+fn expr_counts_discs(expr: &Expr) -> bool {
+    match expr {
+        Expr::MultiDisc | Expr::Single => true,
+        Expr::Not(e) => expr_counts_discs(e),
+        Expr::And(a, b) | Expr::Or(a, b) => expr_counts_discs(a) || expr_counts_discs(b),
+        _ => false,
+    }
+}
+
+/// Every variable referenced in `nodes` (including conditions and `< >`), in order.
+fn collect_vars(nodes: &[Node], out: &mut Vec<&'static str>) {
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, _) => push_unique(out, v),
+            Node::Optional(inner) => collect_vars(inner, out),
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                for (cond, body) in branches {
+                    expr_vars(cond, out);
+                    collect_vars(body, out);
+                }
+                if let Some(body) = else_branch {
+                    collect_vars(body, out);
+                }
+            }
+        }
+    }
+}
+
+fn collect_limits(nodes: &[Node], out: &mut Vec<(&'static str, usize)>) {
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, Some(max)) => {
+                if !out.iter().any(|(x, _)| x == v) {
+                    out.push((*v, *max));
+                }
+            }
+            Node::Var(_, None) => {}
+            Node::Optional(inner) => collect_limits(inner, out),
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                for (_, body) in branches {
+                    collect_limits(body, out);
+                }
+                if let Some(body) = else_branch {
+                    collect_limits(body, out);
+                }
+            }
+        }
+    }
+}
+
+fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, _) => {
+                if in_optional && (*v == "disc_number" || *v == "track_number") {
+                    return true;
+                }
+            }
+            Node::Optional(inner) => {
+                if nodes_counts_discs(inner, true) {
+                    return true;
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                for (cond, body) in branches {
+                    if expr_counts_discs(cond) || nodes_counts_discs(body, in_optional) {
+                        return true;
+                    }
+                }
+                if let Some(body) = else_branch
+                    && nodes_counts_discs(body, in_optional)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Catalog kinds statically required on EVERY execution path through `nodes`.
+fn collect_required_kinds(nodes: &[Node]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut push = |k: &'static str| {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    };
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) | Node::Optional(_) => {}
+            Node::Var(v, _) => push(kind_of(v)),
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let Some(else_body) = else_branch else {
+                    continue;
+                };
+                let mut iter = branches
+                    .iter()
+                    .map(|(_, b)| collect_required_kinds(b))
+                    .chain(std::iter::once(collect_required_kinds(else_body)));
+                let Some(mut common) = iter.next() else {
+                    continue;
+                };
+                for other in iter {
+                    common.retain(|k| other.contains(k));
+                }
+                for k in common {
+                    push(k);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn nodes_has_conditionals(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| matches!(n, Node::If { .. }))
+}
+
+/// Collect variables actually inspected by `expr` for a single track (respecting short-circuiting).
+fn eval_expr_vars(
+    expr: &Expr,
+    values: &HashMap<&'static str, String>,
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) -> bool {
+    match expr {
+        Expr::Not(e) => !eval_expr_vars(e, values, separator, out),
+        Expr::And(a, b) => {
+            eval_expr_vars(a, values, separator, out) && eval_expr_vars(b, values, separator, out)
+        }
+        Expr::Or(a, b) => {
+            eval_expr_vars(a, values, separator, out) || eval_expr_vars(b, values, separator, out)
+        }
+        atom => {
+            expr_vars(atom, out);
+            eval_expr(atom, values, separator)
+        }
+    }
+}
+
+fn collect_shown_vars(
+    nodes: &[Node],
+    values: &HashMap<&'static str, String>,
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) {
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, _) => push_unique(out, v),
+            Node::Optional(parts) => {
+                if optional(parts, values, separator).is_some() {
+                    collect_vars(parts, out);
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut matched = false;
+                for (cond, body) in branches {
+                    if eval_expr_vars(cond, values, separator, out) {
+                        collect_shown_vars(body, values, separator, out);
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched && let Some(body) = else_branch {
+                    collect_shown_vars(body, values, separator, out);
+                }
+            }
+        }
+    }
+}
+
+/// Values of `var` for condition matching: for multi-value tags (`holds_several`)
+/// with a non-blank separator, every split value (keeping brackets whole); for
+/// everything else, the single value as [`value`] sees it.
+fn condition_values(
+    values: &HashMap<&'static str, String>,
+    var: &str,
+    separator: &str,
+) -> Vec<String> {
+    if split::holds_several(var) && !separator.trim().is_empty() {
+        let Some(whole) = values.get(var).map(|v| v.trim()).filter(|v| !v.is_empty()) else {
+            return Vec::new();
+        };
+        let parts = split::split_values(&values[var], separator);
+        if parts.is_empty() {
+            vec![whole.to_string()]
+        } else {
+            parts.into_iter().map(str::to_string).collect()
+        }
+    } else {
+        value(values, var, separator).into_iter().collect()
+    }
+}
+
+fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &str) -> bool {
+    match expr {
+        Expr::Var(v) => !condition_values(values, v, separator).is_empty(),
+        Expr::MultiDisc => !one_disc(values),
+        Expr::Single => one_disc(values) && one_track(values),
+        Expr::Eq(v, want) => condition_values(values, v, separator).contains(want),
+        Expr::Ne(v, want) => !condition_values(values, v, separator).contains(want),
+        Expr::In(v, list) => condition_values(values, v, separator)
+            .iter()
+            .any(|val| list.contains(val)),
+        Expr::NotIn(v, list) => !condition_values(values, v, separator)
+            .iter()
+            .any(|val| list.contains(val)),
+        Expr::Not(e) => !eval_expr(e, values, separator),
+        Expr::And(a, b) => eval_expr(a, values, separator) && eval_expr(b, values, separator),
+        Expr::Or(a, b) => eval_expr(a, values, separator) || eval_expr(b, values, separator),
+    }
+}
+
+/// Attribute a boolean disagreement in `expr` across `tracks` (each paired with
+/// a `depth`-bit bitmask of every enclosing ancestor expression's outcome from
+/// the root predicate down to `expr`) only to sub-expressions where EVERY
+/// enclosing ancestor outcome and this sub-expression's own result varied
+/// across the tracks reaching it, respecting `and`/`or` short-circuiting.
+fn blame_expr(
+    expr: &Expr,
+    tracks: &[(&HashMap<&'static str, String>, u128)],
+    depth: u32,
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) {
+    let Some(&(first, _)) = tracks.first() else {
+        return;
+    };
+    if tracks.len() < 2 {
+        return;
+    }
+    if depth > 0 {
+        let mask = if depth >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << depth) - 1
+        };
+        let mut all_ones = mask;
+        let mut all_zeros = mask;
+        for &(_, anc) in tracks {
+            all_ones &= anc;
+            all_zeros &= !anc;
+        }
+        if (all_ones | all_zeros) & mask != 0 {
+            return;
+        }
+    }
+    let results: Vec<bool> = tracks
+        .iter()
+        .map(|(t, _)| eval_expr(expr, t, separator))
+        .collect();
+    let first_res = results[0];
+    if !results.iter().skip(1).any(|&r| r != first_res) {
+        return;
+    }
+    let next_depth = depth.saturating_add(1);
+    let children = || -> Vec<(&HashMap<&'static str, String>, u128)> {
+        tracks
+            .iter()
+            .zip(&results)
+            .map(|(&(t, anc), &mine)| {
+                let next_anc = if depth < 128 {
+                    (anc << 1) | u128::from(mine)
+                } else {
+                    anc
+                };
+                (t, next_anc)
+            })
+            .collect()
+    };
+    match expr {
+        Expr::Not(e) => {
+            let next = children();
+            blame_expr(e, &next, next_depth, separator, out);
+        }
+        Expr::And(a, b) => {
+            let next = children();
+            blame_expr(a, &next, next_depth, separator, out);
+            let reaching_b: Vec<_> = next
+                .iter()
+                .copied()
+                .filter(|(t, _)| eval_expr(a, t, separator))
+                .collect();
+            blame_expr(b, &reaching_b, next_depth, separator, out);
+        }
+        Expr::Or(a, b) => {
+            let next = children();
+            blame_expr(a, &next, next_depth, separator, out);
+            let reaching_b: Vec<_> = next
+                .iter()
+                .copied()
+                .filter(|(t, _)| !eval_expr(a, t, separator))
+                .collect();
+            blame_expr(b, &reaching_b, next_depth, separator, out);
+        }
+        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
+            let k = kind_of(v);
+            if rules::ALBUM_KINDS.contains(&k) {
+                push_unique(out, k);
+            }
+        }
+        Expr::MultiDisc => push_unique(out, "disc_total"),
+        Expr::Single => {
+            let first_disc = one_disc(first);
+            if tracks
+                .iter()
+                .skip(1)
+                .any(|(t, _)| one_disc(t) != first_disc)
+            {
+                push_unique(out, "disc_total");
+            }
+            // At least one track is single; only a one-disc non-single also inspected track_total.
+            if tracks.iter().any(|(t, _)| one_disc(t) && !one_track(t)) {
+                push_unique(out, "track_total");
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct RenderedValues {
+    sources: HashSet<Option<String>>,
+    names: HashMap<Option<usize>, Option<String>>,
+}
+
+#[derive(Default)]
+struct Agreement {
+    kinds: Vec<&'static str>,
+    rendered: BTreeMap<&'static str, RenderedValues>,
+    first_one_disc: Option<bool>,
+    first_one_track: Option<bool>,
+}
+
+fn check_rendered_var(
+    v: &'static str,
+    limit: Option<usize>,
+    track: &HashMap<&'static str, String>,
+    separator: &str,
+    rendered: bool,
+    out: &mut Agreement,
+) {
+    let k = kind_of(v);
+    if !rules::ALBUM_KINDS.contains(&k) || out.kinds.contains(&k) {
+        return;
+    }
+    let source = value(track, v, separator);
+    if !rendered && source.is_some() {
+        return;
+    }
+    let seen = out.rendered.entry(v).or_default();
+    let name = source.as_deref().map(|s| shown(s, limit));
+    if let Some(first) = seen.names.get(&limit) {
+        if *first != name {
+            out.kinds.push(k);
+            return;
+        }
+    } else {
+        seen.names.insert(limit, name);
+    }
+    seen.sources.insert(source);
+}
+
+fn check_node_disagreements(
+    nodes: &[Node],
+    tracks: &[&HashMap<&'static str, String>],
+    separator: &str,
+    out: &mut Agreement,
+) {
+    if tracks.is_empty() {
+        return;
+    }
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, limit) => {
+                for track in tracks {
+                    check_rendered_var(v, *limit, track, separator, true, out);
+                }
+            }
+            Node::Optional(parts) => {
+                if nodes_counts_discs(parts, true) {
+                    let counts_tracks = !parts
+                        .iter()
+                        .any(|p| matches!(p, Node::Var("disc_number", _)));
+                    for track in tracks {
+                        let single_disc = one_disc(track);
+                        if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
+                            push_unique(&mut out.kinds, "disc_total");
+                        }
+                        if counts_tracks && single_disc {
+                            let single = one_track(track);
+                            if out.first_one_track != Some(single)
+                                && parts.iter().all(|p| match p {
+                                    Node::Var(v, _) => value(track, v, separator).is_some(),
+                                    _ => true,
+                                })
+                                && *out.first_one_track.get_or_insert(single) != single
+                            {
+                                push_unique(&mut out.kinds, "track_total");
+                            }
+                        }
+                    }
+                }
+                let vars: Vec<_> = parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Node::Var(v, limit) => Some((*v, *limit)),
+                        _ => None,
+                    })
+                    .collect();
+                if !vars
+                    .iter()
+                    .any(|(v, _)| rules::ALBUM_KINDS.contains(&kind_of(v)))
+                {
+                    continue;
+                }
+                for track in tracks {
+                    if vars.iter().any(|(v, _)| hidden_optional_number(v, track)) {
+                        continue;
+                    }
+                    let rendered = optional(parts, track, separator).is_some();
+                    for &(v, limit) in &vars {
+                        check_rendered_var(v, limit, track, separator, rendered, out);
+                    }
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut remaining: Vec<&HashMap<&'static str, String>> = tracks.to_vec();
+                for (cond, body) in branches {
+                    if remaining.is_empty() {
+                        break;
+                    }
+                    let mut taken = Vec::new();
+                    let mut next_remaining = Vec::new();
+                    for t in remaining {
+                        if eval_expr(cond, t, separator) {
+                            taken.push(t);
+                        } else {
+                            next_remaining.push(t);
+                        }
+                    }
+                    if !taken.is_empty() && !next_remaining.is_empty() {
+                        let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
+                        both.extend(taken.iter().copied().map(|t| (t, 0u128)));
+                        both.extend(next_remaining.iter().copied().map(|t| (t, 0u128)));
+                        blame_expr(cond, &both, 0, separator, &mut out.kinds);
+                    }
+                    check_node_disagreements(body, &taken, separator, out);
+                    remaining = next_remaining;
+                }
+                if let Some(body) = else_branch {
+                    check_node_disagreements(body, &remaining, separator, out);
+                }
+            }
+        }
+    }
+}
+
+struct RenderedSeg {
+    text: String,
+    /// True while only omitted optional/conditional parts have touched this segment.
+    omittable: bool,
+    /// True once any non-empty or non-omittable piece has been emitted into this segment.
+    has_content: bool,
+}
+
+impl RenderedSeg {
+    fn empty() -> Self {
+        Self {
+            text: String::new(),
+            omittable: true,
+            has_content: false,
+        }
+    }
+}
+
+fn eval_nodes(
+    nodes: &[Node],
+    values: &HashMap<&'static str, String>,
+    separator: &str,
+    segs: &mut Vec<RenderedSeg>,
+    missing: &mut Vec<&'static str>,
+) {
+    for node in nodes {
+        match node {
+            Node::Slash(_) => {
+                segs.push(RenderedSeg::empty());
+            }
+            Node::Text(t, _) => {
+                let seg = segs.last_mut().expect("at least one segment");
+                seg.text.push_str(t);
+                // Whitespace-only text beside optional parts shouldn't force an
+                // otherwise-omitted folder to stay as `_`.
+                if !t.trim().is_empty() {
+                    seg.omittable = false;
+                    seg.has_content = true;
+                }
+            }
+            Node::Var(v, limit) => {
+                let seg = segs.last_mut().expect("at least one segment");
+                seg.omittable = false;
+                match value(values, v, separator) {
+                    Some(val) => {
+                        seg.text.push_str(&shown(&val, *limit));
+                        seg.has_content = true;
+                    }
+                    None => {
+                        if !missing.contains(v) {
+                            missing.push(*v);
+                        }
+                    }
+                }
+            }
+            Node::Optional(parts) => {
+                if let Some(t) = optional(parts, values, separator) {
+                    let seg = segs.last_mut().expect("at least one segment");
+                    seg.text.push_str(&t);
+                    seg.omittable = false;
+                    seg.has_content = true;
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut matched = false;
+                for (cond, body) in branches {
+                    if eval_expr(cond, values, separator) {
+                        eval_nodes(body, values, separator, segs, missing);
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched && let Some(body) = else_branch {
+                    eval_nodes(body, values, separator, segs, missing);
+                }
+            }
+        }
+    }
 }
 
 impl Template {
     pub fn parse(source: &str) -> Result<Self> {
-        let source = source.trim();
-        if source.is_empty() {
-            return invalid("The folder structure is empty.".into());
+        Self::parse_with_pos(source).map_err(|e| Error::Invalid(e.message))
+    }
+
+    /// Parse a structure template, reporting 1-based line and column on error.
+    pub fn parse_with_pos(source: &str) -> std::result::Result<Self, ParseError> {
+        let trimmed = source.trim();
+        if trimmed.is_empty() {
+            return Err(err_at(source, 0, "The folder structure is empty."));
         }
-        if source.starts_with('/') {
-            return invalid(
-                "The folder structure is relative to the library folder; drop the leading /."
-                    .into(),
-            );
+        let start = source
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(source.len());
+        let end = source
+            .rfind(|c: char| !c.is_whitespace())
+            .map_or(start, |i| {
+                i + source[i..].chars().next().unwrap().len_utf8()
+            });
+        let mut parser = Parser {
+            source,
+            pos: start,
+            end,
+        };
+        let (nodes, stop) = parser.parse_nodes(false, 0)?;
+        debug_assert!(matches!(stop, Stop::End));
+        if nodes.is_empty() {
+            return Err(err_at(source, start, "The folder structure is empty."));
         }
-        let mut segments = Vec::new();
-        for raw in source.split('/') {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                return invalid(
-                    "The folder structure has an empty folder (two / in a row?).".into(),
-                );
-            }
-            if raw == "." || raw == ".." {
-                return invalid(format!("'{raw}' isn't allowed as a folder."));
-            }
-            segments.push(segment(raw)?);
-        }
-        if !segments
-            .last()
-            .unwrap()
-            .iter()
-            .any(|p| matches!(p, Part::Var(..)))
-        {
-            return invalid(
-                "The file name (after the last /) needs at least one variable outside < >.".into(),
-            );
+        validate_all(&nodes, source, end)?;
+        if check_tail(&nodes) != Tail::HasVar {
+            return Err(err_at(
+                source,
+                end,
+                "The file name (after the last /) needs at least one variable outside < > on every branch.",
+            ));
         }
         Ok(Self {
-            segments,
+            nodes,
             separator: String::new(),
         })
     }
@@ -246,89 +1937,121 @@ impl Template {
         self
     }
 
-    fn all_vars(&self) -> impl Iterator<Item = (&'static str, Option<usize>, bool)> + '_ {
-        self.segments.iter().flat_map(|s| vars(s))
-    }
-
-    /// Variables used, in order of first appearance, optional parts' too.
+    /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions),
+    /// in order of first appearance.
     pub fn variables(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
-        for (v, _, _) in self.all_vars() {
-            if !out.contains(&v) {
-                out.push(v);
+        collect_vars(&self.nodes, &mut out);
+        out
+    }
+
+    /// Catalog kinds referenced anywhere in the template (variables and conditions).
+    pub fn used_kinds(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for v in self.variables() {
+            let k = kind_of(v);
+            if !out.contains(&k) {
+                out.push(k);
             }
         }
         out
     }
 
-    /// Variables whose values would be in a file's path with these values:
-    /// those outside optional parts, and those in optional parts that
-    /// aren't left out.
-    pub fn shown_variables(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        for part in self.segments.iter().flatten() {
-            let shown: Vec<&'static str> = match part {
-                Part::Text(_) => continue,
-                Part::Var(v, _) => vec![*v],
-                Part::Optional(parts) if optional(parts, values, &self.separator).is_some() => {
-                    vars(parts).map(|(v, _, _)| v).collect()
-                }
-                Part::Optional(_) => continue,
-            };
-            for v in shown {
-                if !out.contains(&v) {
-                    out.push(v);
+    /// Album-wide catalog kinds (and `disc_total`/`track_total`) that disagree
+    /// across `tracks` in a way that affects where this template places them.
+    pub fn disagreeing(&self, tracks: &[&HashMap<&'static str, String>]) -> Vec<&'static str> {
+        if tracks.len() < 2 {
+            return Vec::new();
+        }
+        let mut out = Agreement::default();
+        check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
+        for (v, seen) in out.rendered {
+            if v == "album" && seen.sources.len() > 1 {
+                let mut titles = seen
+                    .sources
+                    .iter()
+                    .map(|s| s.as_deref().unwrap_or_default().to_lowercase());
+                if let Some(first) = titles.next()
+                    && titles.any(|title| title != first)
+                {
+                    push_unique(&mut out.kinds, "album");
+                    continue;
                 }
             }
+            if seen.names.len() > 1
+                && !seen.sources.iter().any(|source| {
+                    seen.names
+                        .iter()
+                        .all(|(&limit, name)| source.as_deref().map(|s| shown(s, limit)) == *name)
+                })
+            {
+                push_unique(&mut out.kinds, kind_of(v));
+            }
         }
+        out.kinds
+    }
+
+    /// Variables whose values affect a file's path with these values:
+    /// condition variables evaluated, those outside optional parts in taken
+    /// branches, and those in optional parts that aren't left out.
+    pub fn shown_variables(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        collect_shown_vars(&self.nodes, values, &self.separator, &mut out);
         out
+    }
+
+    /// Whether the template contains any `{% if %}` conditional blocks.
+    pub fn has_conditionals(&self) -> bool {
+        nodes_has_conditionals(&self.nodes)
+    }
+
+    /// Catalog kinds missing for a track on the branch it takes (empty when
+    /// every variable on that branch has a value).
+    pub fn missing_kinds(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        let mut segs = vec![RenderedSeg::empty()];
+        eval_nodes(
+            &self.nodes,
+            values,
+            &self.separator,
+            &mut segs,
+            &mut missing,
+        );
+        let mut kinds = Vec::new();
+        for v in missing {
+            push_unique(&mut kinds, kind_of(v));
+        }
+        kinds
     }
 
     /// Variables with a length limit, and the limit (the first, if a
     /// variable appears more than once).
     pub fn limits(&self) -> Vec<(&'static str, usize)> {
-        let mut out: Vec<(&'static str, usize)> = Vec::new();
-        for (v, limit, _) in self.all_vars() {
-            if let Some(max) = limit
-                && !out.iter().any(|(x, _)| *x == v)
-            {
-                out.push((v, max));
-            }
-        }
+        let mut out = Vec::new();
+        collect_limits(&self.nodes, &mut out);
         out
     }
 
-    /// Catalog kinds a file needs values for to be placed by this template:
-    /// those of the variables outside optional parts.
+    /// Catalog kinds a file needs values for on every branch of this template:
+    /// those outside optional parts and present on all branches of `{% if %}`.
     pub fn required_kinds(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        for (v, _, optional) in self.all_vars() {
-            let id = kind_of(v);
-            if !optional && !out.contains(&id) {
-                out.push(id);
-            }
-        }
-        out
+        collect_required_kinds(&self.nodes)
     }
 
-    /// Whether an optional part depends on the album having one disc (see
-    /// [`one_disc`]): one holds the disc or track number.
+    /// Whether the template depends on the album having one disc or one track
+    /// (see [`one_disc`]): a `< >` holds `disc_number`/`track_number`, or a
+    /// condition uses `multi_disc` or `single`.
     pub fn counts_discs(&self) -> bool {
-        self.all_vars()
-            .any(|(v, _, optional)| optional && (v == "disc_number" || v == "track_number"))
+        nodes_counts_discs(&self.nodes, false)
     }
 
-    /// Catalog kinds whose values this template reads: every variable's,
-    /// and the disc and track numbers and totals when an optional part
-    /// depends on the album having one disc or one track.
+    /// Catalog kinds whose values this template reads: every variable's (values
+    /// and conditions), and the disc and track numbers and totals when the
+    /// template depends on the album having one disc or one track.
     pub fn value_kinds(&self) -> Vec<&'static str> {
-        let mut out = Vec::new();
-        for (v, _, optional) in self.all_vars() {
-            let mut kinds = vec![kind_of(v)];
-            if optional && (v == "disc_number" || v == "track_number") {
-                kinds.extend(["disc_number", "disc_total", "track_number", "track_total"]);
-            }
-            for id in kinds {
+        let mut out = self.used_kinds();
+        if self.counts_discs() {
+            for id in ["disc_number", "disc_total", "track_number", "track_total"] {
                 if !out.contains(&id) {
                     out.push(id);
                 }
@@ -361,35 +2084,21 @@ impl Template {
         extension: &str,
     ) -> (PathBuf, Vec<&'static str>) {
         let mut missing = Vec::new();
+        let mut segs = vec![RenderedSeg::empty()];
+        eval_nodes(
+            &self.nodes,
+            values,
+            &self.separator,
+            &mut segs,
+            &mut missing,
+        );
         let mut path = PathBuf::new();
-        let last = self.segments.len() - 1;
-        for (i, segment) in self.segments.iter().enumerate() {
-            let mut text = String::new();
-            // Whether the folder is nothing but optional parts, all left out.
-            let mut left_out = segment.iter().all(|p| matches!(p, Part::Optional(_)));
-            for part in segment {
-                match part {
-                    Part::Text(t) => text.push_str(t),
-                    Part::Var(v, limit) => match value(values, v, &self.separator) {
-                        Some(val) => text.push_str(&shown(&val, *limit)),
-                        None => {
-                            if !missing.contains(v) {
-                                missing.push(*v);
-                            }
-                        }
-                    },
-                    Part::Optional(parts) => {
-                        if let Some(t) = optional(parts, values, &self.separator) {
-                            text.push_str(&t);
-                            left_out = false;
-                        }
-                    }
-                }
-            }
-            if left_out && i != last {
+        let last = segs.len() - 1;
+        for (i, seg) in segs.into_iter().enumerate() {
+            if i != last && seg.omittable && !seg.has_content {
                 continue;
             }
-            let mut name = finish(&text);
+            let mut name = finish(&seg.text);
             if reserved(&name) {
                 name = finish(&format!("_{name}"));
             }
@@ -419,28 +2128,33 @@ fn shown(value: &str, limit: Option<usize>) -> String {
     }
 }
 
+fn hidden_optional_number(v: &str, values: &HashMap<&'static str, String>) -> bool {
+    match v {
+        "disc_number" => one_disc(values),
+        "track_number" => one_disc(values) && one_track(values),
+        _ => false,
+    }
+}
+
 /// An optional part's text, or None when it's left out.
 fn optional(
-    parts: &[Part],
+    parts: &[Node],
     values: &HashMap<&'static str, String>,
     separator: &str,
 ) -> Option<String> {
     let mut text = String::new();
     for part in parts {
         match part {
-            Part::Text(t) => text.push_str(t),
-            Part::Var(v, limit) => {
-                let only = match *v {
-                    "disc_number" => one_disc(values),
-                    "track_number" => one_disc(values) && total(values, "track") == Some(1),
-                    _ => false,
-                };
-                if only {
+            Node::Text(t, _) => text.push_str(t),
+            Node::Var(v, limit) => {
+                if hidden_optional_number(v, values) {
                     return None;
                 }
                 text.push_str(&shown(&value(values, v, separator)?, *limit));
             }
-            Part::Optional(_) => unreachable!("optional parts don't nest"),
+            Node::Optional(_) | Node::Slash(_) | Node::If { .. } => {
+                unreachable!("legacy optional parts hold only text and variables")
+            }
         }
     }
     Some(text)
@@ -472,6 +2186,11 @@ pub fn one_disc(values: &HashMap<&'static str, String>) -> bool {
         Some(n) => n == 1,
         None => empty("disc_number") && empty("disc_total"),
     }
+}
+
+/// Whether a track's album has a track total of 1 (from `track_total` or `1/1`).
+fn one_track(values: &HashMap<&'static str, String>) -> bool {
+    total(values, "track") == Some(1)
 }
 
 /// A variable's value as names use it: a tag that holds several gives its
@@ -606,24 +2325,6 @@ fn joins_previous(c: char) -> bool {
 /// exFAT cards, besides `/` and control characters. Values have them
 /// replaced (see [`clean`]); a template's own text can't have them.
 pub(crate) const NOT_IN_NAMES: &[char] = &['"', '*', ':', '<', '>', '?', '\\', '|'];
-
-/// Text a template writes as it is, if a name can hold it.
-fn text(t: &str) -> Result<Part> {
-    match t
-        .chars()
-        .find(|c| c.is_control() || NOT_IN_NAMES.contains(c))
-    {
-        Some(c) => Err(Error::Invalid(format!(
-            "{} can't be in a file or folder name on Windows or a memory card; use - or _ instead.",
-            if c.is_control() {
-                "A control character".to_string()
-            } else {
-                format!("'{c}'")
-            }
-        ))),
-        None => Ok(Part::Text(t.to_string())),
-    }
-}
 
 /// A file name's stem and its extension, dot included ("" for none).
 pub fn split_extension(name: &str) -> (&str, &str) {
@@ -833,10 +2534,10 @@ mod tests {
                 "album_artist",
                 "album",
                 "disc_number",
-                "disc_total",
                 "track_number",
+                "title",
+                "disc_total",
                 "track_total",
-                "title"
             ]
         );
         assert_eq!(
@@ -1086,5 +2787,381 @@ mod tests {
             t.render(&v, "flac").unwrap(),
             PathBuf::from("Saga/B/Saga T.flac")
         );
+    }
+
+    // Multi-line Jinja-style conditionals: equality, elif, else, multi-folder
+    // branches, multi_disc/single flags, and inline spacing.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn jinja_conditionals_route_across_folders_and_preserve_inline_spacing() {
+        let src = r#"
+{% if collection == "Soundtracks" %}
+  {collection}/{album}
+{% elif collection %}
+  {collection}/{album_artist}/{album}
+{% else %}
+  {album_artist}/{album}
+{% endif %}
+/{% if multi_disc %}{disc_number}-{% endif %}{% if not single %}{track_number} - {% endif %}{title}
+"#;
+        let t = Template::parse(src).unwrap();
+        // Required on EVERY branch: album and title (not album_artist, not collection).
+        assert_eq!(t.required_kinds(), ["album", "title"]);
+        assert!(t.counts_discs());
+        assert!(t.used_kinds().contains(&"collection"));
+        assert!(t.used_kinds().contains(&"album_artist"));
+
+        // Branch 1: Soundtracks, multi-disc -> doesn't even need album_artist.
+        let ost = vals(&[
+            ("collection", "Soundtracks"),
+            ("album", "Nier"),
+            ("disc_number", "2/2"),
+            ("track_number", "3/12"),
+            ("title", "City Ruins"),
+        ]);
+        assert_eq!(
+            t.render(&ost, "flac").unwrap(),
+            PathBuf::from("Soundtracks/Nier/2-03 - City Ruins.flac")
+        );
+        assert_eq!(
+            t.shown_variables(&ost),
+            [
+                "collection",
+                "album",
+                "disc_number",
+                "track_number",
+                "title"
+            ]
+        );
+
+        // Exact match: wrong case falls into `elif collection`.
+        let lower = vals(&[
+            ("collection", "soundtracks"),
+            ("album_artist", "Keiichi Okabe"),
+            ("album", "Nier"),
+            ("disc_number", "1/1"),
+            ("track_number", "1/1"),
+            ("title", "City Ruins"),
+        ]);
+        assert_eq!(
+            t.render(&lower, "flac").unwrap(),
+            PathBuf::from("soundtracks/Keiichi Okabe/Nier/City Ruins.flac")
+        );
+
+        // Branch 3: no collection, single disc, 5 tracks -> requires album_artist.
+        let plain = vals(&[
+            ("album_artist", "4ikai"),
+            ("album", "Thaw"),
+            ("track_number", "5/10"),
+            ("title", "Thaw"),
+        ]);
+        assert_eq!(
+            t.render(&plain, "flac").unwrap(),
+            PathBuf::from("4ikai/Thaw/05 - Thaw.flac")
+        );
+        // Missing album_artist in taken branch reports missing, preserving existing behavior.
+        let missing_aa = vals(&[
+            ("album", "Thaw"),
+            ("track_number", "5/10"),
+            ("title", "Thaw"),
+        ]);
+        assert_eq!(t.render(&missing_aa, "flac").unwrap_err(), ["album_artist"]);
+    }
+
+    // Multi-value tags match any split value (respecting brackets); absent tags
+    // satisfy `!=` and `not in`; `and`/`or`/`not`/parens work with precedence.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn condition_matching_handles_multi_value_tags_negation_and_missing() {
+        let src = r#"
+{% if genre == "Rock" and collection != "Live" %}
+  Rock/{album_artist}/{album}
+{% elif collection in ("Anime", "Games") or genre not in ("Classical", "Jazz") %}
+  Other/{album}
+{% else %}
+  Special/{album}
+{% endif %}
+/{title}
+"#;
+        let t = Template::parse(src).unwrap().with_separator("; ");
+
+        // Any split value matches "Rock"; absent collection satisfies `!= "Live"`.
+        let rock = vals(&[
+            ("genre", "Electronic; Rock; Pop"),
+            ("album_artist", "Band"),
+            ("album", "LP"),
+            ("title", "Song"),
+        ]);
+        assert_eq!(
+            t.render(&rock, "flac").unwrap(),
+            PathBuf::from("Rock/Band/LP/Song.flac")
+        );
+
+        // Collection == "Live" blocks branch 1; missing/other genre triggers `not in`.
+        let live_rock = vals(&[
+            ("genre", "Rock"),
+            ("collection", "Live"),
+            ("album", "Budokan"),
+            ("title", "Encore"),
+        ]);
+        assert_eq!(
+            t.render(&live_rock, "flac").unwrap(),
+            PathBuf::from("Other/Budokan/Encore.flac")
+        );
+
+        // Classical with no collection: branch 1 false, branch 2 false -> else.
+        let classical = vals(&[
+            ("genre", "Orchestral; Classical"),
+            ("album", "Symphony"),
+            ("title", "Adagio"),
+        ]);
+        assert_eq!(
+            t.render(&classical, "flac").unwrap(),
+            PathBuf::from("Special/Symphony/Adagio.flac")
+        );
+
+        // Classical in Anime collection: `in ("Anime", "Games")` makes branch 2 true.
+        let anime_classical = vals(&[
+            ("collection", "Anime"),
+            ("genre", "Classical"),
+            ("album", "OST"),
+            ("title", "Overture"),
+        ]);
+        assert_eq!(
+            t.render(&anime_classical, "flac").unwrap(),
+            PathBuf::from("Other/OST/Overture.flac")
+        );
+    }
+
+    // Both slash-outside (`{% if c %}{a}{% endif %}/{b}`) and slash-inside
+    // (`{% if c %}{a}/{% endif %}{b}`) omit empty folders cleanly.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn conditional_folders_omit_cleanly_with_slash_inside_or_outside() {
+        for src in [
+            "{% if collection %}{album_artist}{% endif %}/{album}/{title}",
+            "{% if collection %}{album_artist}/{% endif %}{album}/{title}",
+        ] {
+            let t = Template::parse(src).unwrap();
+            let without = vals(&[("album", "B"), ("title", "T")]);
+            assert_eq!(
+                t.render(&without, "flac").unwrap(),
+                PathBuf::from("B/T.flac"),
+                "{src}"
+            );
+            let with = vals(&[
+                ("collection", "C"),
+                ("album_artist", "A"),
+                ("album", "B"),
+                ("title", "T"),
+            ]);
+            assert_eq!(
+                t.render(&with, "flac").unwrap(),
+                PathBuf::from("A/B/T.flac"),
+                "{src}"
+            );
+        }
+    }
+
+    // Invalid conditional syntax reports errors with accurate 1-based line and column.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn bad_conditionals_are_rejected_with_line_and_column() {
+        for bad in [
+            "{% if collection %}{album}/{title}",
+            "{% endif %}{album}/{title}",
+            "{% else %}{album}/{title}",
+            "{% elif collection %}{album}/{title}",
+            "{% if collection %}{album}{% else %}{artist}{% elif genre %}{genre}{% endif %}/{title}",
+            "{% if collection %}{album}{% else %}{artist}{% else %}{genre}{% endif %}/{title}",
+            "{% if nope %}{album}{% endif %}/{title}",
+            "{% if {collection} %}{album}{% endif %}/{title}",
+            "{% if collection = \"X\" %}{album}{% endif %}/{title}",
+            "{% if multi_disc == \"1\" %}{album}{% endif %}/{title}",
+            "{% if collection in () %}{album}{% endif %}/{title}",
+            "{% if collection %}{album}/{title}{% endif %}",
+            "{album}/{% if collection %}{title}{% endif %}",
+            "{album}/{title}{% if collection %}/{% endif %}",
+            "{% if collection %}{album}//x{% endif %}/{title}",
+            "{% if collection %}..{% endif %}/{title}",
+            "<{album}{% if collection %}{artist}{% endif %}>/{title}",
+            "{% unknown %}{title}",
+            "{% if collection == \"unclosed %}{title}",
+        ] {
+            assert!(Template::parse(bad).is_err(), "{bad}");
+        }
+
+        // Line and column point at the error on line 2.
+        let e = Template::parse_with_pos("{album}/\n  {% if nope %}{title}{% endif %}/{title}")
+            .unwrap_err();
+        assert_eq!((e.line, e.column), (2, 9));
+        assert!(e.message.contains("nope"), "{}", e.message);
+
+        // Unicode filename without a variable doesn't panic on byte boundaries.
+        let uni = Template::parse_with_pos("{album}/音楽").unwrap_err();
+        assert_eq!((uni.line, uni.column), (1, 11));
+
+        // Tab indentation is ignored; a later mid-line tab reports its own column.
+        let tab = Template::parse_with_pos("{album}/\n\tgood\tbad/{title}").unwrap_err();
+        assert_eq!((tab.line, tab.column), (2, 6));
+
+        // Excessively long flat boolean chain hits the operator cap.
+        let long_cond = format!(
+            "{{% if {} %}}{{album}}{{% endif %}}/{{title}}",
+            vec!["collection"; MAX_DEPTH + 2].join(" and ")
+        );
+        assert!(Template::parse(&long_cond).is_err());
+    }
+
+    // Component fragments across branches, nested conditionals, branch-boundary
+    // slashes, empty-string comparisons, and legacy whitespace beside `/`.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn branch_boundary_validation_nesting_empty_operands_and_legacy_whitespace() {
+        // A dot inside a conditional fragment of a filename is valid.
+        let dot_frag =
+            Template::parse("{album}/{artist}{% if genre %}.{% endif %}{title}").unwrap();
+        assert_eq!(
+            dot_frag
+                .render(
+                    &vals(&[
+                        ("album", "B"),
+                        ("artist", "A"),
+                        ("genre", "Rock"),
+                        ("title", "T")
+                    ]),
+                    "flac"
+                )
+                .unwrap(),
+            PathBuf::from("B/A.T.flac")
+        );
+        assert_eq!(
+            dot_frag
+                .render(
+                    &vals(&[("album", "B"), ("artist", "A"), ("title", "T")]),
+                    "flac"
+                )
+                .unwrap(),
+            PathBuf::from("B/AT.flac")
+        );
+
+        // Leading `/` or adjacent `//` across a branch boundary is rejected.
+        for bad in [
+            "{% if collection %}/{album}{% else %}{album}{% endif %}/{title}",
+            "{% if collection %}{album}/{% endif %}/{title}",
+            "{album}/{% if collection %}.{% endif %}/{title}",
+            "{album}/.{title}{% if collection %}/{% endif %}",
+        ] {
+            assert!(Template::parse(bad).is_err(), "{bad}");
+        }
+
+        // Nested conditionals work.
+        let nested = Template::parse(
+            "{% if collection %}{collection}/{% if genre == \"Live\" %}Live/{% endif %}{% endif %}{album}/{title}",
+        )
+        .unwrap();
+        assert_eq!(
+            nested
+                .render(
+                    &vals(&[
+                        ("collection", "C"),
+                        ("genre", "Live"),
+                        ("album", "B"),
+                        ("title", "T")
+                    ]),
+                    "flac"
+                )
+                .unwrap(),
+            PathBuf::from("C/Live/B/T.flac")
+        );
+
+        // Empty quoted operands follow the uniform any-value rule: an absent tag
+        // satisfies `!=` and `not in`, and fails `==` and `in`.
+        let ne_empty = Template::parse(
+            "{% if collection != \"\" and collection not in (\"\", \"Live\") %}Hit{% else %}Miss{% endif %}/{title}",
+        )
+        .unwrap();
+        assert_eq!(
+            ne_empty.render(&vals(&[("title", "T")]), "flac").unwrap(),
+            PathBuf::from("Hit/T.flac")
+        );
+        let eq_empty =
+            Template::parse("{% if collection == \"\" %}Hit{% else %}Miss{% endif %}/{title}")
+                .unwrap();
+        assert_eq!(
+            eq_empty.render(&vals(&[("title", "T")]), "flac").unwrap(),
+            PathBuf::from("Miss/T.flac")
+        );
+
+        // Legacy saved templates with tab beside `/` or newline inside `{...}` still parse.
+        let legacy = Template::parse("{album}/\t{\n title }").unwrap();
+        assert_eq!(
+            legacy
+                .render(&vals(&[("album", "B"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("B/T.flac")
+        );
+    }
+
+    // Path validator rejects trimmed `..` across branches, accepts space-only
+    // branches as omittable, allows `. .`, and preserves legacy `<{genre}>./`.
+    // Bugs caught: 0, False positives: 1
+    #[test]
+    fn validator_dot_trimming_space_branches_and_legacy_optionals() {
+        // Trimmed `..` formed across a branch boundary is rejected.
+        let err = Template::parse(".{% if genre %}. {% else %}x{% endif %}/{title}").unwrap_err();
+        assert!(err.to_string().contains(".."), "{err}");
+
+        // A space between dots makes `. .`, not `..` (cleaned by `finish` to `_`).
+        let spaced = Template::parse(". {% if genre %}.{% else %}x{% endif %}/{title}").unwrap();
+        assert_eq!(
+            spaced
+                .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("_/T.flac")
+        );
+
+        // A whitespace-only branch leaves a segment omittable just like an empty branch.
+        let space_branch =
+            Template::parse("{% if genre %} {% else %}Rock{% endif %}/{title}").unwrap();
+        assert_eq!(
+            space_branch
+                .render(&vals(&[("genre", "Pop"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("T.flac")
+        );
+
+        // Pure legacy structures preserve original acceptance of `<{genre}>./{title}`.
+        let legacy = Template::parse("<{genre}>./{title}").unwrap();
+        assert_eq!(
+            legacy
+                .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
+                .unwrap(),
+            PathBuf::from("Rock/T.flac")
+        );
+        assert_eq!(
+            legacy.render(&vals(&[("title", "T")]), "flac").unwrap(),
+            PathBuf::from("_/T.flac")
+        );
+    }
+
+    // None of the expression keywords collide with catalog variable ids.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn expression_keywords_never_shadow_catalog_variables() {
+        for kw in [
+            "if",
+            "elif",
+            "else",
+            "endif",
+            "and",
+            "or",
+            "not",
+            "in",
+            "multi_disc",
+            "single",
+        ] {
+            assert!(known(kw).is_none(), "{kw}");
+        }
     }
 }

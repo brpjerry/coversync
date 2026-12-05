@@ -267,33 +267,6 @@ pub fn read_album(
         .collect())
 }
 
-/// Album-wide kinds among the folder structure's `variables` on which
-/// `tracks` differ as names show them, which would spread the album over
-/// several folders: dates by year when the structure shows only the year,
-/// tags that hold several values by the first `separator` joins. A track
-/// without a value differs from one with it: an optional part would be left
-/// out for one and not the other.
-fn disagreeing(
-    variables: &[&'static str],
-    tracks: &[&HashMap<&'static str, String>],
-    separator: &str,
-) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for v in variables {
-        let kind = if *v == template::YEAR { "date" } else { *v };
-        if !rules::ALBUM_KINDS.contains(&kind) || out.contains(&kind) {
-            continue;
-        }
-        let mut shown = tracks.iter().map(|t| template::value(t, v, separator));
-        if let Some(first) = shown.next()
-            && shown.any(|v| v != first)
-        {
-            out.push(kind);
-        }
-    }
-    out
-}
-
 /// What to change so tracks stop sharing a file name, given the kinds the
 /// folder structure `uses` and whether the clashing tracks are on different discs.
 fn clash_fix(uses: &[&str], discs_differ: bool) -> &'static str {
@@ -336,8 +309,10 @@ pub fn plan(
     let inbox = lib.inbox_setup()?;
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let template = setup.template()?;
-    let kinds = needed_kinds(&setup.rules.required_tags, &template);
+    let mut kinds = needed_kinds(&setup.rules.required_tags, &template);
     let reads = template.value_kinds();
+    // Extra kinds required by a conditional branch this album actually took.
+    let mut extra_kinds: Vec<&'static str> = Vec::new();
     let folder = setup.folder.clone();
     let mut problems = Vec::new();
 
@@ -388,12 +363,6 @@ pub fn plan(
     let mut tracks = Vec::new();
     // Each track's disc, to tell why file names clash.
     let mut discs = Vec::new();
-    // Whether each track's album has one disc, as optional parts see it.
-    let mut one_disc = Vec::new();
-    // Variables in some track's path: what the album's tracks have to
-    // agree on. One only in optional parts every track leaves out can't
-    // split the album.
-    let mut shown_vars: Vec<&'static str> = Vec::new();
     // Per track, the kinds autofill filled, split at phrases and
     // substitutions changed, while no edit replaces them.
     let mut filled_by = Vec::new();
@@ -473,13 +442,30 @@ pub fn plan(
         };
         let dest = match template.render(&values, &extension) {
             Ok(rel) => folder.as_ref().map(|f| Path::new(f).join(rel)),
-            // Tags it has that give the structure nothing: a date with no
-            // year in it for {year} is the date to fill in again (the dialog
-            // offers it); anything else, a problem. Not ready, with no place.
+            // Tags a taken branch needs that aren't in the static `kinds` list
+            // (or tags it has that give the structure nothing, like a date with
+            // no year for {year}): surface missing tags as editable fields, and
+            // anything else as a problem. Not ready, with no place.
             Err(vars) => {
+                for &v in &vars {
+                    let k = if v == template::YEAR { "date" } else { v };
+                    if !values.contains_key(k) {
+                        if !missing.contains(&k) {
+                            missing.push(k);
+                        }
+                        if !kinds.contains(&k) && !extra_kinds.contains(&k) {
+                            extra_kinds.push(k);
+                        }
+                    }
+                }
                 let problem = match values.get("date") {
                     Some(date) if vars.contains(&template::YEAR) => {
-                        missing.push("date");
+                        if !missing.contains(&"date") {
+                            missing.push("date");
+                        }
+                        if !kinds.contains(&"date") && !extra_kinds.contains(&"date") {
+                            extra_kinds.push("date");
+                        }
                         Some(format!(
                             "The date “{date}” has no year for the folder structure's {{year}}: four digits in a row."
                         ))
@@ -499,12 +485,6 @@ pub fn plan(
                 None
             }
         };
-        one_disc.push(template::one_disc(&values));
-        for v in template.shown_variables(&values) {
-            if !shown_vars.contains(&v) {
-                shown_vars.push(v);
-            }
-        }
         discs.push(values.get("disc_number").map(|v| {
             let n = v.split('/').next().unwrap_or(v).trim();
             n.trim_start_matches('0').to_string()
@@ -578,21 +558,20 @@ pub fn plan(
         ));
     }
 
+    if !extra_kinds.is_empty() {
+        kinds = rules::CATALOG
+            .iter()
+            .map(|k| k.id)
+            .filter(|id| kinds.contains(id) || extra_kinds.contains(id))
+            .collect();
+    }
     let failing: Vec<&'static str> = kinds
         .iter()
         .copied()
         .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(k)))
         .collect();
     let values: Vec<_> = tracks.iter().map(|(_, t)| &t.values).collect();
-    let mut disagree = disagreeing(&shown_vars, &values, &setup.rules.separator);
-    // One album's discs are named alike only if every track counts the
-    // same number of discs.
-    if template.counts_discs()
-        && one_disc.iter().any(|o| *o != one_disc[0])
-        && !disagree.contains(&"disc_total")
-    {
-        disagree.push("disc_total");
-    }
+    let mut disagree = template.disagreeing(&values);
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));
     let in_order = |per_track: &[Vec<&'static str>]| -> Vec<&'static str> {
@@ -971,6 +950,17 @@ mod tests {
     fn album_wide_values_that_differ_would_split_the_album() {
         let track = |pairs: &[(&'static str, &str)]| -> HashMap<&'static str, String> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+        };
+        let disagreeing = |vars: &[&str], tracks: &[&HashMap<&'static str, String>], sep: &str| {
+            let src = vars
+                .iter()
+                .map(|v| format!("{{{v}}}"))
+                .collect::<Vec<_>>()
+                .join("/");
+            template::Template::parse(&src)
+                .unwrap()
+                .with_separator(sep)
+                .disagreeing(tracks)
         };
         let a = track(&[
             ("album", "chiptune collection 1"),

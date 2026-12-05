@@ -96,45 +96,39 @@
 		batch?.batch.items.some((i) => i.opened && i !== batch.item) ? 0 : 1
 	);
 
-	// The columns are the kinds that failed when the dialog opened, so a
-	// field doesn't vanish the moment it's filled in.
+	// Start from the opening plan's failing/disagreeing kinds, and add any
+	// new ones a later plan finds (e.g. switching collection into a branch
+	// that needs another tag). Fields stay once shown so typing never makes
+	// an input vanish under the cursor.
 	const initial = untrack(() => $state.snapshot(plan)) as ImportPlan;
 	const tracks = initial.tracks;
-	const failing = initial.failing;
+	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
-	const opened = initial.disagree.filter((k) => !failing.includes(k));
-	/**
-	 * Those, and any a later plan finds: filling in one field can show an
-	 * optional part of the folder structure whose tags differ. A field stays
-	 * once it's there.
-	 */
-	let disagree = $state([...opened]);
+	let disagree = $state(initial.disagree.filter((k) => !initial.failing.includes(k)));
 	/** The collection has a field of its own. */
 	let albumCols = $derived(
 		[...failing.filter((k) => albumKinds.includes(k)), ...disagree].filter(
 			(k) => k !== 'collection'
 		)
 	);
-	const trackCols = failing.filter((k) => !albumKinds.includes(k));
+	let trackCols = $derived(failing.filter((k) => !albumKinds.includes(k)));
 	/** The date added an album keeps (Preserve modification date), as a date. */
 	const addedDate = (seconds: number) =>
 		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
-	const original = (id: number, k: string) => tracks.find((t) => t.id === id)?.values[k] ?? '';
+	const originalById = new Map(tracks.map((t) => [t.id, t]));
+	const original = (id: number, k: string) => originalById.get(id)?.values[k] ?? '';
 
-	/** The value most tracks already agree on, used to pre-fill album fields. */
-	function consensus(k: string) {
+	/** The value most tracks already agree on, used to pre-fill album fields or show examples. */
+	function consensus(k: string, list = tracks) {
 		const counts = new Map<string, number>();
-		for (const t of tracks) {
+		for (const t of list) {
 			const v = t.values[k];
 			if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
 		}
 		return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 	}
 	const startCols = untrack(() => albumCols);
-	const prefilled = new SvelteSet(startCols.filter((k) => consensus(k)));
-	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(startCols.map((k) => [k, consensus(k)]))
-	);
+	const startTrackCols = untrack(() => trackCols);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
 	const hadCollection = consensus('collection');
 	/** The collection last picked, in this browser: the next dialog's. */
@@ -142,6 +136,19 @@
 	/** An album without one starts on the one picked last, if Library setup still has it. */
 	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
 	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
+	/** Only prefill opening fields when every track already matches the opening collection choice. */
+	const prefillStart = untrack(() =>
+		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
+	);
+	const prefilled = new SvelteSet(
+		startCols.filter(
+			(k) => prefillStart && !(k === 'track_total' && initial.disagree.includes(k)) && consensus(k)
+		)
+	);
+	const savedPrefills = new Set<string>();
+	let albumValues = $state<Record<string, string>>(
+		Object.fromEntries(startCols.map((k) => [k, prefilled.has(k) ? consensus(k) : '']))
+	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
 		...new Set([...collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean))
@@ -151,25 +158,38 @@
 	let collection = $derived(collectionChoices.includes(picked) ? picked : '');
 	/** A collection picked here is the next dialog's as soon as it's picked. */
 	function pickCollection(value: string) {
+		if (value !== picked) {
+			for (const k of savedPrefills) startAlbum[k] = '';
+			for (const k of [...prefilled]) {
+				if ((albumValues[k] ?? '') === (startAlbum[k] ?? '')) {
+					albumValues[k] = '';
+					startAlbum[k] = '';
+					prefilled.delete(k);
+				}
+			}
+		}
 		picked = value;
 		writePref(COLLECTION_KEY, value);
 	}
-	/** Library setup requires one. */
-	const collectionRequired = initial.kinds.includes('collection');
 	let trackValues = $state<Record<number, Record<string, string>>>(
 		Object.fromEntries(
-			tracks.map((t) => [t.id, Object.fromEntries(trackCols.map((k) => [k, t.values[k] ?? '']))])
+			tracks.map((t) => [
+				t.id,
+				Object.fromEntries(startTrackCols.map((k) => [k, t.values[k] ?? '']))
+			])
 		)
 	);
 
 	// What the fields held when the dialog opened (a field added since, its prefill).
-	const startAlbum = untrack(() => ({ ...albumValues }));
-	const startTrack = untrack(() => $state.snapshot(trackValues));
+	const startAlbum: Record<string, string> = untrack(() => ({ ...albumValues }));
+	const startTrack: Record<number, Record<string, string>> = untrack(() =>
+		$state.snapshot(trackValues)
+	);
 	/** A field still holds what the dialog put in it: nothing has been typed there. */
 	const pristine = (id: number | null, k: string) =>
 		id === null
 			? (albumValues[k] ?? '') === (startAlbum[k] ?? consensus(k))
-			: (trackValues[id]?.[k] ?? '') === (startTrack[id]?.[k] ?? '');
+			: (trackValues[id]?.[k] ?? '') === (startTrack[id]?.[k] ?? original(id, k));
 
 	/** Suggestions accepted for tags without a field here, and accepted values in all. */
 	let accepted = $state<ImportEdits>({});
@@ -177,46 +197,82 @@
 
 	function effective(id: number, k: string) {
 		return albumCols.includes(k)
-			? albumValues[k].trim() || accepted[id]?.[k] || original(id, k)
+			? (albumValues[k] ?? '').trim() || accepted[id]?.[k] || original(id, k)
 			: (trackValues[id]?.[k] ?? '').trim();
 	}
 	/** Suggestions fill in the fields above as if typed. */
 	const getField = (id: number | null, k: string) =>
 		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
-	function setField(id: number | null, k: string, v: string) {
-		if (id === null) albumValues[k] = v;
-		else if (trackValues[id]) trackValues[id][k] = v;
+	function setField(id: number | null, k: string, v: string, action?: 'save' | 'restore') {
+		if (id === null) {
+			if (action === 'save') {
+				if (prefilled.has(k)) savedPrefills.add(k);
+				else savedPrefills.delete(k);
+			}
+			prefilled.delete(k);
+			if (action === 'restore' && savedPrefills.delete(k)) {
+				v = startAlbum[k];
+				if (v) prefilled.add(k);
+			}
+			albumValues[k] = v;
+		} else if (trackValues[id]) {
+			trackValues[id][k] = v;
+		}
 	}
-	const missingOnTracks = (k: string) => tracks.filter((t) => !t.values[k]?.trim()).length;
 
-	/** A field a later plan added, rather than one the dialog opened with. */
-	const added = (k: string) => !failing.includes(k) && !opened.includes(k);
+	// The plan's values already include the base edits; what's typed here goes on top.
+	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
+	let edits = $derived.by(() => {
+		const out: ImportEdits = structuredClone(base);
+		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
+		for (const t of tracks) {
+			for (const k of [...failing, ...disagree]) {
+				const v = effective(t.id, k);
+				if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
+			}
+			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
+		}
+		return out;
+	});
+
+	/** The latest plan from the server (updated as edits and collection change). */
+	let live = $state<ImportPlan>(initial);
+	let liveTrackById = $derived(new Map(live.tracks.map((t) => [t.id, t])));
+	/** Library setup or the active folder-structure branch requires a collection. */
+	let collectionRequired = $derived(
+		live.kinds.includes('collection') || live.failing.includes('collection')
+	);
+	const missingOnTracks = (k: string) => live.tracks.filter((t) => t.missing.includes(k)).length;
+
 	/**
-	 * Whether an album field still needs a value. One for tracks that differ
-	 * needs it even though each has one; one a later plan added, only while
-	 * the latest plan still finds them differing.
+	 * Whether an album field still needs a value under the latest plan: either
+	 * the tracks disagree on it, or at least one track's branch still lacks a
+	 * usable value and has no outgoing edit differing from what `live` checked.
 	 */
 	function needsValue(k: string) {
-		if (added(k)) return !albumValues[k].trim() && live.disagree.includes(k);
-		return (
-			(opened.includes(k) && !albumValues[k].trim()) || tracks.some((t) => !effective(t.id, k))
-		);
+		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
+		if (live.failing.includes(k)) {
+			return live.tracks.some((t) => trackNeedsValue(t.id, k));
+		}
+		return false;
 	}
 
-	// Album fields count once (one input), track fields once per track.
+	/** Whether a specific track's cell still needs a value under the latest plan. */
+	function trackNeedsValue(id: number, k: string) {
+		const t = liveTrackById.get(id);
+		if (!t?.missing.includes(k)) return false;
+		const pending = edits[id]?.[k]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? '';
+		return !pending || pending === (t.values[k] ?? '');
+	}
+
+	// Album fields count once (one input), track fields once per track that needs them.
 	let missing = $derived(
 		albumCols.filter(needsValue).length +
-			tracks.reduce((n, t) => n + trackCols.filter((k) => !effective(t.id, k)).length, 0) +
+			tracks.reduce((n, t) => n + trackCols.filter((k) => trackNeedsValue(t.id, k)).length, 0) +
 			Number(collectionRequired && !collection)
 	);
 	/** The rules require album art and the album has none. */
 	const artNeeded = initial.art.missing;
-	let total = $derived(
-		albumCols.length +
-			tracks.length * trackCols.length +
-			Number(collectionRequired) +
-			Number(artNeeded)
-	);
 
 	type Upload = {
 		url: string;
@@ -311,21 +367,6 @@
 		return did ? `${what} is ${did}.` : `${what} is kept as it is.`;
 	});
 
-	// The plan's values already include the base edits; what's typed here goes on top.
-	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
-	let edits = $derived.by(() => {
-		const out: ImportEdits = structuredClone(base);
-		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
-		for (const t of tracks) {
-			for (const k of [...failing, ...disagree]) {
-				const v = effective(t.id, k);
-				if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
-			}
-			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
-		}
-		return out;
-	});
-
 	/** Bumped each time a batch shows it again. */
 	let shown = $state(0);
 	let wasHidden = untrack(() => hidden);
@@ -337,24 +378,33 @@
 	// Re-plan as values change, for the destination preview and server-side
 	// checks, again after signing back in (a plan asked for meanwhile failed),
 	// and when a batch comes back to it (the setup may have changed meanwhile).
-	let live = $state<ImportPlan>(initial);
 	let planning = $state(false);
+	let planError = $state<string | null>(null);
+	let planAttempt = $state(0);
 	let seq = 0;
 	$effect(() => {
 		void session.generation;
 		// Shown again, it checks afresh (hiding leaves a check under way be).
 		void shown;
+		void planAttempt;
 		// Imported, or on its way: there's nothing left to check.
 		if (done) return;
 		const e = $state.snapshot(edits) as ImportEdits;
 		const mine = ++seq;
 		planning = true;
+		planError = null;
 		const timer = setTimeout(async () => {
 			try {
 				const p = await api.importPlan(album.id, e);
-				if (mine === seq) live = p;
-			} catch {
-				// Keep the last plan; the import itself re-checks everything.
+				if (mine === seq) {
+					live = p;
+					planError = null;
+				}
+			} catch (err) {
+				if (mine === seq) {
+					planError =
+						(err instanceof Error && err.message.trim()) || 'Could not check the import plan.';
+				}
 			} finally {
 				if (mine === seq) planning = false;
 			}
@@ -362,17 +412,41 @@
 		return () => clearTimeout(timer);
 	});
 
-	// Fields for tags a later plan finds the tracks differing in, filled in
-	// with what most have, as the dialog's own are.
+	// Add fields for tags a later plan finds newly failing (e.g. switching
+	// collection into a branch that needs another tag) or newly differing,
+	// preserving values already typed.
 	$effect(() => {
-		const found = live.disagree.filter((k) => !failing.includes(k) && !disagree.includes(k));
-		if (!found.length) return;
+		const newFailing = live.failing.filter((k) => !failing.includes(k));
+		const newDisagree = live.disagree.filter(
+			(k) => !failing.includes(k) && !newFailing.includes(k) && !disagree.includes(k)
+		);
+		if (!newFailing.length && !newDisagree.length) return;
 		untrack(() => {
-			for (const k of found) {
-				albumValues[k] = consensus(k);
-				if (albumValues[k]) prefilled.add(k);
+			for (const k of newFailing) {
+				if (k === 'collection') continue;
+				if (albumKinds.includes(k)) {
+					if (!(k in albumValues)) {
+						albumValues[k] = '';
+						startAlbum[k] = '';
+					}
+				} else {
+					for (const t of tracks) {
+						const v = t.values[k] ?? '';
+						if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
+						if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
+					}
+				}
 			}
-			disagree = [...disagree, ...found];
+			for (const k of newDisagree) {
+				if (k === 'collection' || k in albumValues) continue;
+				albumValues[k] = '';
+				startAlbum[k] = '';
+			}
+			if (newFailing.length) {
+				failing = [...failing, ...newFailing];
+				disagree = disagree.filter((k) => !newFailing.includes(k));
+			}
+			if (newDisagree.length) disagree = [...disagree, ...newDisagree];
 		});
 	});
 
@@ -386,11 +460,44 @@
 	let artMissing = $derived(artNeeded && !upload && !mbArt);
 	/** Missing values plus the album art, if it's needed. */
 	let outstanding = $derived(missing + (artMissing ? 1 : 0));
-	let ready = $derived(outstanding === 0 && live.problems.length === 0 && !busy);
+	const requestedTrackFields = new SvelteSet<string>(
+		untrack(() =>
+			initial.tracks.flatMap((t) =>
+				t.missing
+					.filter((k) => k !== 'collection' && !albumKinds.includes(k))
+					.map((k) => `${t.id}:${k}`)
+			)
+		)
+	);
+	$effect(() => {
+		for (const t of live.tracks) {
+			for (const k of t.missing) {
+				if (k !== 'collection' && !albumKinds.includes(k)) {
+					requestedTrackFields.add(`${t.id}:${k}`);
+				}
+			}
+		}
+	});
+	let total = $derived(
+		Math.max(
+			outstanding,
+			albumCols.length + requestedTrackFields.size + Number(collectionRequired) + Number(artNeeded)
+		)
+	);
+	let ready = $derived(
+		!planning &&
+			!planError &&
+			outstanding === 0 &&
+			live.failing.length === 0 &&
+			live.disagree.length === 0 &&
+			live.problems.length === 0 &&
+			!busy
+	);
 
 	// The batch's strip says what this album still needs, as it's edited here.
 	$effect(() => {
-		if (batch) batch.item.needs = outstanding ? statusText() : (live.problems[0] ?? null);
+		if (batch)
+			batch.item.needs = outstanding ? statusText() : (planError ?? live.problems[0] ?? null);
 	});
 
 	function statusText() {
@@ -551,6 +658,7 @@
 						fields={{ track: trackCols, album: albumCols }}
 						{getField}
 						{setField}
+						onclearrestore={() => savedPrefills.clear()}
 						onaccept={(e, n) => {
 							accepted = e;
 							suggested = n;
@@ -741,28 +849,40 @@
 						<h3>Album</h3>
 						<div class="album-fields">
 							{#each albumCols as k (k)}
-								{@const differs = disagree.includes(k)}
-								{@const empty = added(k)
-									? needsValue(k)
-									: !albumValues[k].trim() && (differs || tracks.some((t) => !original(t.id, k)))}
+								{@const differs = live.disagree.includes(k)}
+								{@const empty = needsValue(k)}
 								<label class="field">
 									<span class="field-label">
 										{label(k)}
 										<span class="note" class:bad={empty}>
 											{#if empty && differs}
-												differs between tracks; the folder structure needs one value
+												{@const existing = consensus(k, live.tracks)}
+												Tracks differ. Enter one value for the album.{#if existing}
+													{' '}One existing value is “{existing}”.{/if}
 											{:else if empty}
-												missing on {missingOnTracks(k)} of {tracks.length}
+												{@const failed = new Set(
+													live.tracks
+														.filter((t) => t.missing.includes(k))
+														.map((t) => t.values[k])
+														.filter(Boolean)
+												)}
+												{@const existing = live.tracks.find(
+													(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
+												)?.values[k]}
+												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
+													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
 												differs between tracks; this is what most have
 											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
 												filled in from the other tracks
+											{:else if !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
+												not needed for this branch
 											{/if}
 										</span>
 									</span>
 									<input
 										class:missing={empty}
-										bind:value={albumValues[k]}
+										bind:value={() => albumValues[k], (v) => setField(null, k, v)}
 										disabled={notEditable.includes(k)}
 										placeholder={notEditable.includes(k)
 											? "Can't be typed in"
@@ -811,11 +931,16 @@
 										<span class="file-name">{t.file_name}</span>
 									</span>
 									{#each trackCols as k (k)}
+										{@const neededHere = !!liveTrackById.get(t.id)?.missing.includes(k)}
 										<input
-											class:missing={!trackValues[t.id][k].trim()}
+											class:missing={trackNeedsValue(t.id, k)}
 											bind:value={trackValues[t.id][k]}
 											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k) ? "Can't be typed in" : 'Required'}
+											placeholder={notEditable.includes(k)
+												? "Can't be typed in"
+												: neededHere
+													? 'Required'
+													: 'Optional'}
 											aria-label="{label(k)}, {t.title}"
 											inputmode={k.endsWith('_number') || k.endsWith('_total')
 												? 'numeric'
@@ -843,6 +968,12 @@
 						{destDir ?? 'Destination appears once the folder-structure tags are filled in'}
 					</span>
 					{#if error}<span class="error" transition:fade>{error}</span>{/if}
+					{#if planError}
+						<span class="error" transition:fade>
+							{planError}
+							<button type="button" class="mini" onclick={() => planAttempt++}>Retry</button>
+						</span>
+					{/if}
 					{#if batch?.item.error}<span class="error">{batch.item.error}</span>{/if}
 				</div>{/if}
 			<div class="buttons">

@@ -80,14 +80,24 @@ fn fold(c: char) -> char {
     c.to_ascii_lowercase()
 }
 
-/// The first of the values `separator` joins in `value`, trimmed; None
-/// when it has nothing but separators. A separator inside brackets that
-/// close later doesn't count, so a group credited with its members,
-/// "Unit (A; B)", is one value; a bracket never closed is text.
-pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
+/// The values `separator` joins in `value`, trimmed and non-empty. A
+/// separator inside brackets that close later doesn't count, so a group
+/// credited with its members, "Unit (A; B)", is one value; a bracket never
+/// closed is text.
+pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
     if separator.is_empty() {
-        return Some(value.trim()).filter(|v| !v.is_empty());
+        return Some(value.trim())
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect();
     }
+    pieces(value, separator).collect()
+}
+
+fn pieces<'a, 's>(
+    value: &'a str,
+    separator: &'s str,
+) -> impl Iterator<Item = &'a str> + use<'a, 's> {
     let mut open: Vec<(char, usize)> = Vec::new();
     let mut inside: Vec<Range<usize>> = Vec::new();
     for (i, c) in value.char_indices() {
@@ -100,19 +110,25 @@ pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
         }
     }
     let mut from = 0;
-    let cuts = value
+    value
         .match_indices(separator)
-        .filter(|(at, _)| !inside.iter().any(|r| r.contains(at)))
+        .filter(move |(at, _)| !inside.iter().any(|r| r.contains(at)))
         .map(|(at, s)| (at, at + s.len()))
-        .chain(std::iter::once((value.len(), value.len())));
-    for (start, end) in cuts {
-        let piece = value[from..start].trim();
-        if !piece.is_empty() {
-            return Some(piece);
-        }
-        from = end;
+        .chain(std::iter::once((value.len(), value.len())))
+        .filter_map(move |(start, end)| {
+            let piece = value[from..start].trim();
+            from = end;
+            (!piece.is_empty()).then_some(piece)
+        })
+}
+
+/// The first of the values `separator` joins in `value`, trimmed; None
+/// when it has nothing but separators (see [`split_values`]).
+pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
+    if separator.is_empty() {
+        return Some(value.trim()).filter(|s| !s.is_empty());
     }
-    None
+    pieces(value, separator).next()
 }
 
 fn closing(open: char) -> Option<char> {
