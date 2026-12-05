@@ -1,7 +1,7 @@
 # Maintainer: brpjerry <https://github.com/brpjerry>
 #
-# Builds from the release tarball. packaging/arch/build.sh puts a tarball of
-# the checkout in its place, so CI packages exactly the commit it tested.
+# Builds from a local source archive (`source.tar` extracting to `source/`),
+# staged by brpjerry/workflows `arch-build` so CI packages the exact commit it tested.
 #
 # Two packages: the server (coversync), and the sync agent for a computer
 # that keeps a copy of a server's Library (coversync-agent). The agent needs
@@ -15,15 +15,16 @@ arch=('x86_64')
 url='https://github.com/brpjerry/coversync'
 license=('AGPL-3.0-or-later')
 makedepends=('cargo' 'cargo-about' 'nodejs' 'pnpm')
+checkdepends=('ffmpeg')
 # makepkg's LTO flags turn the C in ring and SQLite into GCC bitcode that
 # rust-lld can't link; the release profile has LTO of its own. And nothing
 # would publish a -debug package.
 options=('!lto' '!debug')
-source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=('source.tar')
 sha256sums=('SKIP')
 
 prepare() {
-  cd "$pkgbase-$pkgver"
+  cd "$srcdir/source"
   export RUSTUP_TOOLCHAIN=stable
   # Every platform's crates: cargo-about reads the whole lockfile's metadata.
   cargo fetch --locked
@@ -31,20 +32,23 @@ prepare() {
 }
 
 build() {
-  cd "$pkgbase-$pkgver"
+  cd "$srcdir/source"
   # The daemon embeds web/build, so the UI comes first.
   pnpm --dir web build
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  # Keep the builder's home and build directories out of the binaries.
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
   cargo build --frozen --release -p coversyncd -p coversync-cli
   packaging/notices/generate.sh THIRD-PARTY-NOTICES
   packaging/notices/generate.sh --agent THIRD-PARTY-NOTICES-agent
 }
 
 check() {
-  cd "$pkgbase-$pkgver"
+  cd "$srcdir/source"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
   cargo test --frozen --release --workspace
 }
 
@@ -54,10 +58,11 @@ package_coversync() {
   optdepends=('chromaprint: audio fingerprints (fpcalc) for Smart suggestions'
               "ffmpeg: converting WAV, AIFF, WavPack, Monkey's Audio and ALAC to FLAC on import")
 
-  cd "$pkgbase-$pkgver"
+  cd "$srcdir/source"
   install -Dm755 target/release/coversyncd -t "$pkgdir/usr/bin/"
   install -Dm644 packaging/arch/coversyncd.service -t "$pkgdir/usr/lib/systemd/user/"
   install -Dm644 README.md -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 .source-revision "$pkgdir/usr/share/doc/$pkgname/source-revision"
   install -Dm644 THIRD-PARTY-NOTICES -t "$pkgdir/usr/share/licenses/$pkgname/"
 }
 
@@ -68,8 +73,9 @@ package_coversync-agent() {
               'upower: auto sync while charging only'
               'gnome-keyring: a keychain for the token (KeePassXC and KWallet do too)')
 
-  cd "$pkgbase-$pkgver"
+  cd "$srcdir/source"
   install -Dm755 target/release/coversync -t "$pkgdir/usr/bin/"
   install -Dm644 packaging/arch/coversync-agent.service -t "$pkgdir/usr/lib/systemd/user/"
+  install -Dm644 .source-revision "$pkgdir/usr/share/doc/$pkgname/source-revision"
   install -Dm644 THIRD-PARTY-NOTICES-agent "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES"
 }

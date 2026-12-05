@@ -5,6 +5,7 @@ members = ["crates/coversync-core", "crates/coversync-protocol", "crates/coversy
 exclude = ["apps/desktop-linux"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 

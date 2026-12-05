@@ -1,52 +1,90 @@
 name: Release
 
-# Push a tag vX.Y.Z, where X.Y.Z is coversyncd's version, to publish a
-# GitHub release with the pacman package.
+# Push a tag vX.Y.Z (or vX.Y.Z-N for Arch packaging rebuilds) to publish a
+# GitHub release with the Arch Linux packages.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0 or v0.1.0-2)'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  version:
-    name: Check the version
+  preflight:
+    name: Preflight
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.preflight.outputs.tag }}
+      commit: ${{ steps.preflight.outputs.commit }}
+      version: ${{ steps.preflight.outputs.version }}
+      pkgver: ${{ steps.preflight.outputs.pkgver }}
+      pkgrel: ${{ steps.preflight.outputs.pkgrel }}
+      arch-only: ${{ steps.preflight.outputs.arch-only }}
+      prerelease: ${{ steps.preflight.outputs.prerelease }}
+      notes-file: ${{ steps.preflight.outputs.notes-file }}
     steps:
-      - uses: actions/checkout@v7
-      - name: The tag names coversyncd's version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/coversyncd/Cargo.toml)
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME doesn't match coversyncd's version, $version."
-            exit 1
-          fi
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Validate release metadata
+        id: preflight
+        uses: brpjerry/workflows/actions/preflight@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        with:
+          tag: ${{ inputs.tag || github.ref_name }}
+          manifest-path: Cargo.toml
+          pkgbuild-path: packaging/arch/PKGBUILD
+          allow-pkgrel-override: 'true'
 
   ci:
-    needs: version
+    needs: [preflight]
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      pkgver: ${{ needs.preflight.outputs.pkgver }}
+      pkgrel: ${{ needs.preflight.outputs.pkgrel }}
+      release-mode: true
 
   publish:
-    name: Publish
-    needs: ci
+    name: Publish GitHub Release
+    needs: [preflight, ci]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
+    concurrency:
+      group: publish-${{ needs.preflight.outputs.tag }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v8
+      - name: Checkout release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: arch-package
-          path: dist
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum *.pkg.tar.zst > SHA256SUMS
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "coversync ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+          ref: ${{ needs.preflight.outputs.commit }}
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-arch
+          path: artifacts
+
+      - name: Publish release
+        uses: brpjerry/workflows/actions/publish-release@087c3641dcdb1bdb30f7f7c556433b45c75442eb
+        with:
+          tag: ${{ needs.preflight.outputs.tag }}
+          commit: ${{ needs.preflight.outputs.commit }}
+          title: coversync ${{ needs.preflight.outputs.tag }}
+          files-dir: artifacts
+          notes-file: ${{ needs.preflight.outputs.notes-file }}
+          prerelease: ${{ needs.preflight.outputs.prerelease }}
+          mark-latest: ${{ needs.preflight.outputs.arch-only != 'true' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}

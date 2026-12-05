@@ -392,8 +392,9 @@ coversyncd set-password                            # the password to sign in wit
 
 The service listens on <http://127.0.0.1:8770/>; sign in, then choose the
 Inbox folder under Setup > Inbox (in the sidebar, under the tag filter). To build the
-packages from a checkout instead, run `packaging/arch/build.sh` (it packages
-the current commit into `dist/`).
+packages from a checkout instead, stage `source.tar` from `HEAD` (for example with
+`brpjerry/workflows` `arch-build` or `git archive --prefix=source/ HEAD -o packaging/arch/source.tar`
+plus `.source-revision`) and run `makepkg`.
 
 ## Build and run
 

@@ -1,6 +1,6 @@
 [package]
 name = "coversync-cli"
-version = "0.1.0"
+version.workspace = true
 description = "coversync's command for a computer that keeps a copy of the Library: the background sync agent"
 edition.workspace = true
 license.workspace = true
