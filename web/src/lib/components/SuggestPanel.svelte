@@ -91,7 +91,7 @@
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		setField: (id: number | null, kind: string, value: string, restoring?: boolean) => void;
+		setField: (id: number | null, kind: string, value: string, action?: 'save' | 'restore') => void;
 		/** A field still holds what the dialog put in it (nothing was typed there). */
 		pristine?: (id: number | null, kind: string) => boolean;
 		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
@@ -395,9 +395,9 @@
 				const key = `${id}:${row.kind}`;
 				if (on) {
 					restore.set(key, getField(id, row.kind));
-					setField(id, row.kind, id === null ? row.value : row.values[id]);
+					setField(id, row.kind, id === null ? row.value : row.values[id], 'save');
 				} else {
-					setField(id, row.kind, restore.get(key) ?? '', true);
+					setField(id, row.kind, restore.get(key) ?? '', 'restore');
 					restore.delete(key);
 				}
 			}
@@ -499,7 +499,7 @@
 				const before = restore.get(`${id}:${row.kind}`);
 				const suggested = id === null ? row.value : row.values[id];
 				if (before !== undefined && getField(id, row.kind).trim() === suggested.trim()) {
-					setField(id, row.kind, before, true);
+					setField(id, row.kind, before, 'restore');
 				}
 			}
 		}

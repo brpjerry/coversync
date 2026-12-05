@@ -115,7 +115,8 @@
 	/** The date added an album keeps (Preserve modification date), as a date. */
 	const addedDate = (seconds: number) =>
 		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
-	const original = (id: number, k: string) => tracks.find((t) => t.id === id)?.values[k] ?? '';
+	const originalById = new Map(tracks.map((t) => [t.id, t]));
+	const original = (id: number, k: string) => originalById.get(id)?.values[k] ?? '';
 
 	/** The value most tracks already agree on, used to pre-fill album fields or show examples. */
 	function consensus(k: string, list = tracks) {
@@ -140,6 +141,7 @@
 		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
 	);
 	const prefilled = new SvelteSet(prefillStart ? startCols.filter((k) => consensus(k)) : []);
+	const savedPrefills = new Set<string>();
 	let albumValues = $state<Record<string, string>>(
 		Object.fromEntries(startCols.map((k) => [k, prefillStart ? consensus(k) : '']))
 	);
@@ -153,6 +155,7 @@
 	/** A collection picked here is the next dialog's as soon as it's picked. */
 	function pickCollection(value: string) {
 		if (value !== picked) {
+			for (const k of savedPrefills) startAlbum[k] = '';
 			for (const k of [...prefilled]) {
 				if ((albumValues[k] ?? '') === (startAlbum[k] ?? '')) {
 					albumValues[k] = '';
@@ -196,14 +199,37 @@
 	/** Suggestions fill in the fields above as if typed. */
 	const getField = (id: number | null, k: string) =>
 		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
-	function setField(id: number | null, k: string, v: string, restoring = false) {
+	function setField(id: number | null, k: string, v: string, action?: 'save' | 'restore') {
 		if (id === null) {
-			if (!restoring && v === startAlbum[k]) prefilled.delete(k);
+			if (action === 'save') {
+				if (prefilled.has(k)) savedPrefills.add(k);
+				else savedPrefills.delete(k);
+			}
+			prefilled.delete(k);
+			if (action === 'restore' && savedPrefills.delete(k)) {
+				v = startAlbum[k];
+				if (v) prefilled.add(k);
+			}
 			albumValues[k] = v;
 		} else if (trackValues[id]) {
 			trackValues[id][k] = v;
 		}
 	}
+
+	// The plan's values already include the base edits; what's typed here goes on top.
+	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
+	let edits = $derived.by(() => {
+		const out: ImportEdits = structuredClone(base);
+		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
+		for (const t of tracks) {
+			for (const k of [...failing, ...disagree]) {
+				const v = effective(t.id, k);
+				if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
+			}
+			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
+		}
+		return out;
+	});
 
 	/** The latest plan from the server (updated as edits and collection change). */
 	let live = $state<ImportPlan>(initial);
@@ -217,15 +243,14 @@
 	/**
 	 * Whether an album field still needs a value under the latest plan: either
 	 * the tracks disagree on it, or at least one track's branch still lacks a
-	 * usable value and has no unsent edit that differs from what `live` checked.
+	 * usable value and has no outgoing edit differing from what `live` checked.
 	 */
 	function needsValue(k: string) {
 		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
 		if (live.failing.includes(k)) {
-			const typed = (albumValues[k] ?? '').trim();
 			return live.tracks.some((t) => {
 				if (!t.missing.includes(k)) return false;
-				const pending = typed || accepted[t.id]?.[k] || '';
+				const pending = edits[t.id]?.[k] ?? '';
 				return !pending || pending === (t.values[k] ?? '');
 			});
 		}
@@ -236,8 +261,7 @@
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
-		const typed = (trackValues[id]?.[k] ?? '').trim();
-		const pending = typed === original(id, k) ? '' : typed;
+		const pending = edits[id]?.[k] ?? '';
 		return !pending || pending === (t.values[k] ?? '');
 	}
 
@@ -341,21 +365,6 @@
 		// "the art embedded in …" starts the sentence; a file name stays as it's spelled.
 		const what = from.startsWith('the ') ? `T${from.slice(1)}` : from;
 		return did ? `${what} is ${did}.` : `${what} is kept as it is.`;
-	});
-
-	// The plan's values already include the base edits; what's typed here goes on top.
-	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
-	let edits = $derived.by(() => {
-		const out: ImportEdits = structuredClone(base);
-		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
-		for (const t of tracks) {
-			for (const k of [...failing, ...disagree]) {
-				const v = effective(t.id, k);
-				if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
-			}
-			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
-		}
-		return out;
 	});
 
 	/** Bumped each time a batch shows it again. */
@@ -850,8 +859,14 @@
 												Tracks differ. Enter one value for the album.{#if existing}
 													{' '}One existing value is “{existing}”.{/if}
 											{:else if empty}
+												{@const failed = new Set(
+													live.tracks
+														.filter((t) => t.missing.includes(k))
+														.map((t) => t.values[k])
+														.filter(Boolean)
+												)}
 												{@const existing = live.tracks.find(
-													(t) => t.values[k] && !t.missing.includes(k)
+													(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
 												)?.values[k]}
 												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}

@@ -1114,7 +1114,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
 // Compound conditions attribute branch splits only to the atomic operands that
 // actually differed across tracks, and Needs attention reports statically
 // required tags that cannot satisfy `{year}` instead of returning empty missing.
-// Bugs caught: 0, False positives: 2
+// Bugs caught: 1, False positives: 2
 #[test]
 fn compound_condition_attribution_and_unparseable_year_attention() {
     // 1. `single or track_number == "01"` on a 2-track, 1-disc album: `single`
@@ -1273,6 +1273,67 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     );
     let split_label = s2e.plan([&[("label", "Sony")], &[("label", "Warner")]]);
     assert_eq!(split_label.disagree, ["label"]);
+
+    // 2f. Nested `((track_number == "01" or genre == "Live") and title == "Intro") or track_number == "02"`:
+    // tracks 02 & 03 differ in genre and in outer predicate outcome, but their enclosing `and` is
+    // false for both -> `genre` must not be flagged.
+    let s2f = setup(
+        "nested-parent-and",
+        r#"{album}/{% if ((track_number == "01" or genre == "Live") and title == "Intro") or track_number == "02" %}Hit - {% endif %}{title}"#,
+    );
+    track(
+        &s2f.root.parent().unwrap().join("Inbox/Record/3.flac"),
+        "Three",
+        3,
+    );
+    rescan(&s2f);
+    let ids2f: Vec<i64> = s2f
+        .lib
+        .album(&s2f.album)
+        .unwrap()
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let edits2f: Edits = [
+        (ids2f[0], HashMap::from([("title".into(), "Intro".into())])),
+        (ids2f[1], HashMap::from([("genre".into(), "Live".into())])),
+        (ids2f[2], HashMap::from([("genre".into(), "Rock".into())])),
+    ]
+    .into();
+    let plan2f = import::plan(&s2f.lib, &s2f.album, &edits2f, None).unwrap();
+    assert_eq!(
+        s2f.dests(&plan2f),
+        [
+            "Record/Hit - Intro.flac",
+            "Record/Hit - Two.flac",
+            "Record/Three.flac"
+        ]
+    );
+    assert!(plan2f.disagree.is_empty(), "{:?}", plan2f.disagree);
+
+    // 2g. Length-limited tag agreeing after truncation across branches (`Sony US` / `Sony UK` -> `Sony`),
+    // and optional suppressed by single-disc rule (`Indie<{disc_number}-{label}>` vs `{label}`).
+    let s2g = setup(
+        "cross-branch-limit",
+        r#"{% if track_number == "01" %}{label:4}/Lead - {% else %}{label:4}/{% endif %}{title}"#,
+    );
+    let same_prefix = s2g.plan([&[("label", "Sony US")], &[("label", "Sony UK")]]);
+    assert!(
+        same_prefix.disagree.is_empty(),
+        "{:?}",
+        same_prefix.disagree
+    );
+    let s2h = setup(
+        "cross-branch-suppressed-opt",
+        r#"{% if track_number == "01" %}Indie<{disc_number}-{label}>/Lead - {% else %}{label}/{% endif %}{title}"#,
+    );
+    let suppressed = s2h.plan([
+        &[("disc_total", "1")],
+        &[("disc_total", "1"), ("label", "Indie")],
+    ]);
+    assert!(suppressed.disagree.is_empty(), "{:?}", suppressed.disagree);
 
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`

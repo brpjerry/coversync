@@ -52,7 +52,7 @@
 //! extension is at most [`MAX_NAME`] bytes. How long a whole path may be is
 //! up to where it goes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -1557,48 +1557,86 @@ fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &st
 }
 
 /// Attribute a boolean disagreement in `expr` across `tracks` (each paired with
-/// its enclosing predicate's boolean outcome) only to sub-expressions where
-/// BOTH the sub-expression's result AND the enclosing predicate outcome
-/// differed among the tracks that reached them, respecting short-circuiting.
+/// a `depth`-bit bitmask of every enclosing ancestor expression's outcome from
+/// the root predicate down to `expr`) only to sub-expressions where EVERY
+/// enclosing ancestor outcome and this sub-expression's own result varied
+/// across the tracks reaching it, respecting `and`/`or` short-circuiting.
 fn blame_expr(
     expr: &Expr,
-    tracks: &[(&HashMap<&'static str, String>, bool)],
+    tracks: &[(&HashMap<&'static str, String>, u128)],
+    depth: u32,
     separator: &str,
     out: &mut Vec<&'static str>,
 ) {
-    let Some(&(first, first_pred)) = tracks.first() else {
+    let Some(&(first, _)) = tracks.first() else {
         return;
     };
-    if !tracks.iter().skip(1).any(|(_, p)| *p != first_pred) {
+    if tracks.len() < 2 {
         return;
     }
-    let first_res = eval_expr(expr, first, separator);
-    if !tracks
+    if depth > 0 {
+        let mask = if depth >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << depth) - 1
+        };
+        let mut all_ones = mask;
+        let mut all_zeros = mask;
+        for &(_, anc) in tracks {
+            all_ones &= anc;
+            all_zeros &= !anc;
+        }
+        if (all_ones | all_zeros) & mask != 0 {
+            return;
+        }
+    }
+    let results: Vec<bool> = tracks
         .iter()
-        .skip(1)
-        .any(|(t, _)| eval_expr(expr, t, separator) != first_res)
-    {
+        .map(|(t, _)| eval_expr(expr, t, separator))
+        .collect();
+    let first_res = results[0];
+    if !results.iter().skip(1).any(|&r| r != first_res) {
         return;
     }
+    let next_depth = depth.saturating_add(1);
+    let children = || -> Vec<(&HashMap<&'static str, String>, u128)> {
+        tracks
+            .iter()
+            .zip(&results)
+            .map(|(&(t, anc), &mine)| {
+                let next_anc = if depth < 128 {
+                    (anc << 1) | u128::from(mine)
+                } else {
+                    anc
+                };
+                (t, next_anc)
+            })
+            .collect()
+    };
     match expr {
-        Expr::Not(e) => blame_expr(e, tracks, separator, out),
+        Expr::Not(e) => {
+            let next = children();
+            blame_expr(e, &next, next_depth, separator, out);
+        }
         Expr::And(a, b) => {
-            blame_expr(a, tracks, separator, out);
-            let reaching_b: Vec<_> = tracks
+            let next = children();
+            blame_expr(a, &next, next_depth, separator, out);
+            let reaching_b: Vec<_> = next
                 .iter()
                 .copied()
                 .filter(|(t, _)| eval_expr(a, t, separator))
                 .collect();
-            blame_expr(b, &reaching_b, separator, out);
+            blame_expr(b, &reaching_b, next_depth, separator, out);
         }
         Expr::Or(a, b) => {
-            blame_expr(a, tracks, separator, out);
-            let reaching_b: Vec<_> = tracks
+            let next = children();
+            blame_expr(a, &next, next_depth, separator, out);
+            let reaching_b: Vec<_> = next
                 .iter()
                 .copied()
                 .filter(|(t, _)| !eval_expr(a, t, separator))
                 .collect();
-            blame_expr(b, &reaching_b, separator, out);
+            blame_expr(b, &reaching_b, next_depth, separator, out);
         }
         Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
             let k = kind_of(v);
@@ -1625,15 +1663,22 @@ fn blame_expr(
 }
 
 #[derive(Default)]
+struct RenderedValues {
+    sources: HashSet<Option<String>>,
+    names: HashMap<Option<usize>, Option<String>>,
+}
+
+#[derive(Default)]
 struct Agreement {
     kinds: Vec<&'static str>,
-    first_values: HashMap<&'static str, Option<String>>,
+    rendered: BTreeMap<&'static str, RenderedValues>,
     first_one_disc: Option<bool>,
 }
 
 fn check_rendered_var(
     v: &'static str,
-    tracks: &[&HashMap<&'static str, String>],
+    limit: Option<usize>,
+    track: &HashMap<&'static str, String>,
     separator: &str,
     rendered: bool,
     out: &mut Agreement,
@@ -1642,16 +1687,21 @@ fn check_rendered_var(
     if !rules::ALBUM_KINDS.contains(&k) || out.kinds.contains(&k) {
         return;
     }
-    let mut shown = tracks.iter().map(|t| value(t, v, separator));
-    // An omitted optional can establish that a value is absent. Its other
-    // tags contributed no text to the path.
-    let mut observed = shown.by_ref().filter(|v| rendered || v.is_none());
-    if let Some(val) = observed.next() {
-        let first = out.first_values.entry(v).or_insert_with(|| val.clone());
-        if val != *first || observed.any(|v| v != *first) {
-            out.kinds.push(k);
-        }
+    let source = value(track, v, separator);
+    if !rendered && source.is_some() {
+        return;
     }
+    let seen = out.rendered.entry(v).or_default();
+    let name = source.as_deref().map(|s| shown(s, limit));
+    if let Some(first) = seen.names.get(&limit) {
+        if *first != name {
+            out.kinds.push(k);
+            return;
+        }
+    } else {
+        seen.names.insert(limit, name);
+    }
+    seen.sources.insert(source);
 }
 
 fn check_node_disagreements(
@@ -1666,7 +1716,11 @@ fn check_node_disagreements(
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => check_rendered_var(v, tracks, separator, true, out),
+            Node::Var(v, limit) => {
+                for track in tracks {
+                    check_rendered_var(v, *limit, track, separator, true, out);
+                }
+            }
             Node::Optional(parts) => {
                 if nodes_counts_discs(parts, true) {
                     for track in tracks {
@@ -1677,13 +1731,27 @@ fn check_node_disagreements(
                         }
                     }
                 }
-                let rendered = tracks
+                let vars: Vec<_> = parts
                     .iter()
-                    .any(|t| optional(parts, t, separator).is_some());
-                let mut vars = Vec::new();
-                collect_vars(parts, &mut vars);
-                for v in vars {
-                    check_rendered_var(v, tracks, separator, rendered, out);
+                    .filter_map(|part| match part {
+                        Node::Var(v, limit) => Some((*v, *limit)),
+                        _ => None,
+                    })
+                    .collect();
+                if !vars
+                    .iter()
+                    .any(|(v, _)| rules::ALBUM_KINDS.contains(&kind_of(v)))
+                {
+                    continue;
+                }
+                for track in tracks {
+                    if vars.iter().any(|(v, _)| hidden_optional_number(v, track)) {
+                        continue;
+                    }
+                    let rendered = optional(parts, track, separator).is_some();
+                    for &(v, limit) in &vars {
+                        check_rendered_var(v, limit, track, separator, rendered, out);
+                    }
                 }
             }
             Node::If {
@@ -1706,9 +1774,9 @@ fn check_node_disagreements(
                     }
                     if !taken.is_empty() && !next_remaining.is_empty() {
                         let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
-                        both.extend(taken.iter().copied().map(|t| (t, true)));
-                        both.extend(next_remaining.iter().copied().map(|t| (t, false)));
-                        blame_expr(cond, &both, separator, &mut out.kinds);
+                        both.extend(taken.iter().copied().map(|t| (t, 0u128)));
+                        both.extend(next_remaining.iter().copied().map(|t| (t, 0u128)));
+                        blame_expr(cond, &both, 0, separator, &mut out.kinds);
                     }
                     check_node_disagreements(body, &taken, separator, out);
                     remaining = next_remaining;
@@ -1882,6 +1950,17 @@ impl Template {
         }
         let mut out = Agreement::default();
         check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
+        for (v, seen) in out.rendered {
+            if seen.names.len() > 1
+                && !seen.sources.iter().any(|source| {
+                    seen.names
+                        .iter()
+                        .all(|(&limit, name)| source.as_deref().map(|s| shown(s, limit)) == *name)
+                })
+            {
+                push_unique(&mut out.kinds, kind_of(v));
+            }
+        }
         out.kinds
     }
 
@@ -2022,6 +2101,14 @@ fn shown(value: &str, limit: Option<usize>) -> String {
     }
 }
 
+fn hidden_optional_number(v: &str, values: &HashMap<&'static str, String>) -> bool {
+    match v {
+        "disc_number" => one_disc(values),
+        "track_number" => one_disc(values) && one_track(values),
+        _ => false,
+    }
+}
+
 /// An optional part's text, or None when it's left out.
 fn optional(
     parts: &[Node],
@@ -2033,12 +2120,7 @@ fn optional(
         match part {
             Node::Text(t, _) => text.push_str(t),
             Node::Var(v, limit) => {
-                let only = match *v {
-                    "disc_number" => one_disc(values),
-                    "track_number" => one_disc(values) && total(values, "track") == Some(1),
-                    _ => false,
-                };
-                if only {
+                if hidden_optional_number(v, values) {
                     return None;
                 }
                 text.push_str(&shown(&value(values, v, separator)?, *limit));
