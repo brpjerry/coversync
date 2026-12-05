@@ -629,8 +629,8 @@ pub fn plan(
     }
     // Evaluated conditional predicates: if tracks that reached the same
     // predicate took different branches, attribute the difference only to the
-    // atomic comparisons or album flags whose own result actually differed
-    // among tracks that reached them.
+    // atomic comparisons or album flags whose own result AND enclosing
+    // predicate outcome actually differed among tracks that reached them.
     let mut by_pred: std::collections::BTreeMap<usize, Vec<(usize, &template::PredicateEval)>> =
         std::collections::BTreeMap::new();
     for (i, tr) in traces.iter().enumerate() {
@@ -638,7 +638,6 @@ pub fn plan(
             by_pred.entry(p.id).or_default().push((i, p));
         }
     }
-    let one_track: Vec<bool> = values.iter().map(|v| template::one_track(v)).collect();
     for evals in by_pred.values() {
         let Some(&(_, first)) = evals.first() else {
             continue;
@@ -646,18 +645,23 @@ pub fn plan(
         if !evals.iter().any(|(_, p)| p.result != first.result) {
             continue;
         }
-        let mut by_atom: std::collections::BTreeMap<usize, Vec<(usize, template::AtomEval)>> =
+        let mut by_atom: std::collections::BTreeMap<usize, Vec<(usize, bool, template::AtomEval)>> =
             std::collections::BTreeMap::new();
         for &(track_idx, p) in evals {
             for &atom in &p.atoms {
-                by_atom.entry(atom.id).or_default().push((track_idx, atom));
+                by_atom
+                    .entry(atom.id)
+                    .or_default()
+                    .push((track_idx, p.result, atom));
             }
         }
         for obs in by_atom.values() {
-            let Some(&(first_idx, first_atom)) = obs.first() else {
+            let Some(&(first_idx, first_pred, first_atom)) = obs.first() else {
                 continue;
             };
-            if !obs.iter().any(|(_, a)| a.result != first_atom.result) {
+            if !obs.iter().any(|(_, pred, _)| *pred != first_pred)
+                || !obs.iter().any(|(_, _, a)| a.result != first_atom.result)
+            {
                 continue;
             }
             match first_atom.subject {
@@ -673,10 +677,11 @@ pub fn plan(
                     }
                 }
                 template::AtomSubject::Single => {
-                    let disc_differs = obs.iter().any(|(i, _)| one_disc[*i] != one_disc[first_idx]);
-                    let track_differs = obs
+                    let disc_differs = obs
                         .iter()
-                        .any(|(i, _)| one_track[*i] != one_track[first_idx]);
+                        .any(|(i, _, _)| one_disc[*i] != one_disc[first_idx]);
+                    // One track is single. Only a one-disc non-single also inspected its track total.
+                    let track_differs = obs.iter().any(|(i, _, atom)| one_disc[*i] && !atom.result);
                     if disc_differs && !disagree.contains(&"disc_total") {
                         disagree.push("disc_total");
                     }

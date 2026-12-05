@@ -365,7 +365,8 @@
 				}
 			} catch (err) {
 				if (mine === seq) {
-					planError = err instanceof Error ? err.message : 'Could not check the import plan.';
+					planError =
+						(err instanceof Error && err.message.trim()) || 'Could not check the import plan.';
 				}
 			} finally {
 				if (mine === seq) planning = false;
@@ -401,10 +402,8 @@
 			}
 			for (const k of newDisagree) {
 				if (k === 'collection' || k in albumValues) continue;
-				const v = consensus(k);
-				albumValues[k] = v;
-				startAlbum[k] = v;
-				if (v) prefilled.add(k);
+				albumValues[k] = '';
+				startAlbum[k] = '';
 			}
 			if (newFailing.length) {
 				failing = [...failing, ...newFailing];

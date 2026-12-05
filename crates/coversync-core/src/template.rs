@@ -1548,7 +1548,9 @@ fn collect_trace(
                         result: false,
                         atoms: Vec::new(),
                     };
-                    eval.result = eval_expr_recording(cond, values, separator, &mut eval);
+                    eval.result = eval_expr_recording(cond, values, separator, &mut |atom| {
+                        eval.atoms.push(atom);
+                    });
                     let taken = eval.result;
                     trace.predicates.push(eval);
                     if taken {
@@ -1589,104 +1591,66 @@ fn condition_values(
 }
 
 fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &str) -> bool {
-    let mut ignored = PredicateEval {
-        id: 0,
-        result: false,
-        atoms: Vec::new(),
-    };
-    eval_expr_recording(expr, values, separator, &mut ignored)
+    eval_expr_recording(expr, values, separator, &mut |_| {})
 }
 
-/// Evaluate `expr` with short-circuiting, recording each atomic comparison or
-/// album flag actually inspected along with its boolean result.
+/// Evaluate `expr` with short-circuiting, passing each atomic comparison or
+/// album flag actually inspected along with its boolean result to `record`.
 fn eval_expr_recording(
     expr: &Expr,
     values: &HashMap<&'static str, String>,
     separator: &str,
-    eval: &mut PredicateEval,
+    record: &mut impl FnMut(AtomEval),
 ) -> bool {
-    match expr {
-        Expr::Var(id, v) => {
-            let result = !condition_values(values, v, separator).is_empty();
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Var(v),
-                result,
-            });
-            result
-        }
-        Expr::MultiDisc(id) => {
-            let result = !one_disc(values);
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::MultiDisc,
-                result,
-            });
-            result
-        }
-        Expr::Single(id) => {
-            let result = one_disc(values) && one_track(values);
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Single,
-                result,
-            });
-            result
-        }
-        Expr::Eq(id, v, want) => {
-            let result = condition_values(values, v, separator)
+    let (id, subject, result) = match expr {
+        Expr::Var(id, v) => (
+            id,
+            AtomSubject::Var(v),
+            !condition_values(values, v, separator).is_empty(),
+        ),
+        Expr::MultiDisc(id) => (id, AtomSubject::MultiDisc, !one_disc(values)),
+        Expr::Single(id) => (
+            id,
+            AtomSubject::Single,
+            one_disc(values) && one_track(values),
+        ),
+        Expr::Eq(id, v, want) => (
+            id,
+            AtomSubject::Var(v),
+            condition_values(values, v, separator).contains(want),
+        ),
+        Expr::Ne(id, v, want) => (
+            id,
+            AtomSubject::Var(v),
+            !condition_values(values, v, separator).contains(want),
+        ),
+        Expr::In(id, v, list) | Expr::NotIn(id, v, list) => {
+            let found = condition_values(values, v, separator)
                 .iter()
-                .any(|val| val == want);
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Var(v),
-                result,
-            });
-            result
+                .any(|val| list.contains(val));
+            let result = if matches!(expr, Expr::In(..)) {
+                found
+            } else {
+                !found
+            };
+            (id, AtomSubject::Var(v), result)
         }
-        Expr::Ne(id, v, want) => {
-            let result = !condition_values(values, v, separator)
-                .iter()
-                .any(|val| val == want);
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Var(v),
-                result,
-            });
-            result
-        }
-        Expr::In(id, v, list) => {
-            let result = condition_values(values, v, separator)
-                .iter()
-                .any(|val| list.iter().any(|item| val == item));
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Var(v),
-                result,
-            });
-            result
-        }
-        Expr::NotIn(id, v, list) => {
-            let result = !condition_values(values, v, separator)
-                .iter()
-                .any(|val| list.iter().any(|item| val == item));
-            eval.atoms.push(AtomEval {
-                id: *id,
-                subject: AtomSubject::Var(v),
-                result,
-            });
-            result
-        }
-        Expr::Not(e) => !eval_expr_recording(e, values, separator, eval),
+        Expr::Not(e) => return !eval_expr_recording(e, values, separator, record),
         Expr::And(a, b) => {
-            eval_expr_recording(a, values, separator, eval)
-                && eval_expr_recording(b, values, separator, eval)
+            return eval_expr_recording(a, values, separator, record)
+                && eval_expr_recording(b, values, separator, record);
         }
         Expr::Or(a, b) => {
-            eval_expr_recording(a, values, separator, eval)
-                || eval_expr_recording(b, values, separator, eval)
+            return eval_expr_recording(a, values, separator, record)
+                || eval_expr_recording(b, values, separator, record);
         }
-    }
+    };
+    record(AtomEval {
+        id: *id,
+        subject,
+        result,
+    });
+    result
 }
 
 struct RenderedSeg {
@@ -2055,7 +2019,7 @@ pub fn one_disc(values: &HashMap<&'static str, String>) -> bool {
 }
 
 /// Whether a track's album has a track total of 1 (from `track_total` or `1/1`).
-pub fn one_track(values: &HashMap<&'static str, String>) -> bool {
+fn one_track(values: &HashMap<&'static str, String>) -> bool {
     total(values, "track") == Some(1)
 }
 

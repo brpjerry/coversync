@@ -1127,6 +1127,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         &[("disc_total", "1"), ("track_total", "2")],
         &[("disc_total", "1"), ("track_total", "2")],
     ]);
+    assert_eq!(s1.dests(&ok), ["Record/Lead - One.flac", "Record/Two.flac"]);
     assert!(ok.disagree.is_empty(), "{:?}", ok.disagree);
     assert!(
         ok.ready(),
@@ -1143,6 +1144,14 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     ]);
     assert_eq!(bad_single.disagree, ["track_total"]);
 
+    // When one disc has disc_total=1, track_total=1 and another has disc_total=2, track_total=2,
+    // `single` short-circuits before checking track_total on disc 2 -> flag only `disc_total`.
+    let mixed_discs = s1.plan([
+        &[("disc_total", "1"), ("track_total", "1")],
+        &[("disc_total", "2"), ("track_total", "2")],
+    ]);
+    assert_eq!(mixed_discs.disagree, ["disc_total"]);
+
     // 2. `year == "2020" and track_number == "01"` where tracks have different
     // months in 2020: the `year` atom is true on both, so `date` is not flagged.
     let s2 = setup(
@@ -1150,8 +1159,51 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         r#"{album}/{% if year == "2020" and track_number == "01" %}First - {% endif %}{title}"#,
     );
     let same_year = s2.plan([&[("date", "2020-01")], &[("date", "2020-02")]]);
+    assert_eq!(
+        s2.dests(&same_year),
+        ["Record/First - One.flac", "Record/Two.flac"]
+    );
     assert!(same_year.disagree.is_empty(), "{:?}", same_year.disagree);
     assert!(same_year.ready(), "{:?}", same_year.problems);
+
+    // 2b. `track_number == "01" or (genre == "Live" and title == "Encore")` with 3 tracks:
+    // track 01 short-circuits without reading genre; tracks 02 & 03 differ in genre but both
+    // take the false branch, so `genre` must not be flagged.
+    let s2b = setup(
+        "compound-shortcircuit",
+        r#"{album}/{% if track_number == "01" or (genre == "Live" and title == "Encore") %}Special - {% endif %}{title}"#,
+    );
+    track(
+        &s2b.root.parent().unwrap().join("Inbox/Record/3.flac"),
+        "Three",
+        3,
+    );
+    rescan(&s2b);
+    let ids: Vec<i64> = s2b
+        .lib
+        .album(&s2b.album)
+        .unwrap()
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let edits: Edits = [
+        (ids[0], HashMap::from([("genre".into(), "Rock".into())])),
+        (ids[1], HashMap::from([("genre".into(), "Live".into())])),
+        (ids[2], HashMap::from([("genre".into(), "Rock".into())])),
+    ]
+    .into();
+    let sc_plan = import::plan(&s2b.lib, &s2b.album, &edits, None).unwrap();
+    assert_eq!(
+        s2b.dests(&sc_plan),
+        [
+            "Record/Special - One.flac",
+            "Record/Two.flac",
+            "Record/Three.flac"
+        ]
+    );
+    assert!(sc_plan.disagree.is_empty(), "{:?}", sc_plan.disagree);
 
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
