@@ -266,6 +266,7 @@
 					folder={setup.folder}
 					suggestions={setup.suggestions}
 					variables={setup.variables}
+					collections={setup.collections}
 					label={(id) => setup.label(id)}
 				/>
 				<div class="restructure">

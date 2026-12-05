@@ -1,12 +1,24 @@
 <script lang="ts">
-	import Braces from '@lucide/svelte/icons/braces';
+	import { tick } from 'svelte';
 	import CornerDownRight from '@lucide/svelte/icons/corner-down-right';
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import Ruler from '@lucide/svelte/icons/ruler';
+	import Eye from '@lucide/svelte/icons/eye';
 	import ShowAll from './ShowAll.svelte';
 	import { api, type StructurePreview } from '#lib/api.ts';
 	import { fold } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import {
+		editEnter,
+		editTab,
+		extractLimits,
+		extractTemplateCollections,
+		insertSnippet,
+		offsetAtLineCol,
+		rewriteLimit,
+		tokenizeStructure,
+		type EditResult
+	} from '#lib/structure-editor.ts';
 
 	interface Props {
 		value: string;
@@ -17,6 +29,8 @@
 		suggestions: string[];
 		variables: { id: string; label: string; group: string }[];
 		label: (id: string) => string;
+		/** Configured collections (offered in the scenario preview and condition helper). */
+		collections?: string[];
 		/** A device's folder structure: files with gaps still go, so nothing is required. */
 		device?: boolean;
 	}
@@ -27,43 +41,136 @@
 		suggestions,
 		variables,
 		label,
+		collections = [],
 		device = false
 	}: Props = $props();
 
-	let input = $state<HTMLInputElement>();
+	let textarea = $state<HTMLTextAreaElement>();
 	let preview = $state<StructurePreview | null>(null);
+	/** The exact template text that `preview` was computed for (so error lines never lag). */
+	let previewFor = $state('');
+	let previewFailed = $state(false);
 	let varFilter = $state('');
+	/**
+	 * Collection scenario for `/api/library/preview`:
+	 * - `undefined`: use each sampled file's own tags
+	 * - `''`: preview with no collection (tests the default / `else` branch)
+	 * - non-empty string: preview as if files belong to that collection
+	 */
+	let previewCollection = $state<string | undefined>(undefined);
+	/** After pressing Esc in the editor, the next Tab moves focus out instead of indenting. */
+	let tabMovesFocus = $state(false);
 	let seq = 0;
 
+	let lines = $derived(tokenizeStructure(value));
+	let errorLine = $derived(
+		previewFor === value && preview?.error && preview.error_line ? preview.error_line : null
+	);
+
+	/** Configured collections plus any collection strings referenced in `{% if %}` conditions. */
+	let scenarioCollections = $derived([
+		...new Set([...collections, ...extractTemplateCollections(value)])
+	]);
+	let showScenarios = $derived(scenarioCollections.length > 0 || /\bcollection\b/.test(value));
+	let effectivePreviewCollection = $derived(
+		previewCollection && !scenarioCollections.includes(previewCollection)
+			? undefined
+			: previewCollection
+	);
+
 	// Again after signing back in, if the last preview was refused.
+	// Send raw `value` (untrimmed) so `error_line` / `error_column` match the editor's lines.
 	$effect(() => {
 		void session.generation;
-		const structure = value.trim();
+		const structure = value;
 		const sep = separator;
+		const col = effectivePreviewCollection;
 		const mine = ++seq;
 		const timer = setTimeout(async () => {
 			try {
 				// A device's goes by the daemon's saved separator, which this page may not have yet.
-				const p = await api.preview(structure, device ? undefined : sep);
-				if (mine === seq) preview = p;
+				const p = await api.preview(structure, device ? undefined : sep, col);
+				if (mine === seq) {
+					preview = p;
+					previewFor = structure;
+					previewFailed = false;
+				}
 			} catch {
 				// The preview is a convenience; saving still validates.
+				if (mine === seq) previewFailed = true;
 			}
 		}, 250);
 		return () => clearTimeout(timer);
 	});
 
+	async function applyEdit(res: EditResult) {
+		value = res.value;
+		await tick();
+		if (!textarea) return;
+		textarea.focus();
+		textarea.setSelectionRange(res.start, res.end);
+	}
+
 	/** Put `{id}` at the cursor and keep editing after it. */
 	function insert(id: string) {
-		const el = input;
-		const token = `{${id}}`;
-		const start = el?.selectionStart ?? value.length;
-		const end = el?.selectionEnd ?? value.length;
-		value = value.slice(0, start) + token + value.slice(end);
-		requestAnimationFrame(() => {
-			el?.focus();
-			el?.setSelectionRange(start + token.length, start + token.length);
-		});
+		const text = textarea?.value ?? value;
+		const start = textarea?.selectionStart ?? text.length;
+		const end = textarea?.selectionEnd ?? text.length;
+		applyEdit(insertSnippet(text, start, end, `{${id}}`));
+	}
+
+	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single') {
+		const text = textarea?.value ?? value;
+		const start = textarea?.selectionStart ?? text.length;
+		const end = textarea?.selectionEnd ?? text.length;
+		if (kind === 'collection') {
+			const sample = (collections[0] || 'Soundtracks').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+			const snippet = [
+				`{% if collection == "${sample}" %}`,
+				'  {collection}/{album}',
+				'{% else %}',
+				'  {album_artist}/{album}',
+				'{% endif %}'
+			].join('\n');
+			applyEdit(insertSnippet(text, start, end, snippet, sample));
+		} else if (kind === 'multi_disc') {
+			applyEdit(insertSnippet(text, start, end, '{% if multi_disc %}{disc_number}-{% endif %}'));
+		} else {
+			applyEdit(insertSnippet(text, start, end, '{% if not single %}{track_number} - {% endif %}'));
+		}
+	}
+
+	function onkeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape') {
+			if (!tabMovesFocus) {
+				tabMovesFocus = true;
+				e.stopPropagation();
+			}
+			return;
+		}
+		if (e.key === 'Tab') {
+			if (tabMovesFocus) {
+				tabMovesFocus = false;
+				return;
+			}
+			e.preventDefault();
+			const el = e.currentTarget as HTMLTextAreaElement;
+			applyEdit(editTab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey));
+			return;
+		}
+		tabMovesFocus = false;
+		if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+			e.preventDefault();
+			const el = e.currentTarget as HTMLTextAreaElement;
+			applyEdit(editEnter(el.value, el.selectionStart, el.selectionEnd));
+		}
+	}
+
+	function jumpToError() {
+		if (!preview?.error_line || !textarea) return;
+		const off = offsetAtLineCol(textarea.value, preview.error_line, preview.error_column ?? 1);
+		textarea.focus();
+		textarea.setSelectionRange(off, off);
 	}
 
 	/** Core variables are one click away; the rest sit under "Show all variables". */
@@ -74,98 +181,103 @@
 	);
 	let prefix = $derived(folder.trim() ? `${folder.trim().replace(/\/$/, '')}/` : '');
 
-	/** Consume directives whole so quoted strings inside `{% ... %}` aren't rewritten; only output variables capture a name and limit. */
-	const TOKEN =
-		/\{%(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*%\}|\{\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?\}/g;
-	/** Numbers and dates are short already. */
-	const UNLIMITED = new Set([
-		'year',
-		'date',
-		'track_number',
-		'track_total',
-		'disc_number',
-		'disc_total'
-	]);
 	/** Text variables the structure uses, each with its limit ('' for none). */
-	let limits = $derived.by(() => {
-		const out = new Map<string, string>();
-		for (const [, id, max] of value.matchAll(TOKEN)) {
-			if (id && !UNLIMITED.has(id) && !out.has(id)) out.set(id, max ?? '');
-		}
-		return [...out];
-	});
+	let limits = $derived(extractLimits(value));
 	/** Rewrite every `{id}` token with the new limit; empty or 0 removes it. */
 	function setLimit(id: string, raw: string) {
-		const n = parseInt(raw, 10);
-		value = value.replace(TOKEN, (token, name: string) =>
-			name !== id ? token : n > 0 ? `{${id}:${n}}` : `{${id}}`
-		);
+		value = rewriteLimit(value, id, raw);
 	}
 </script>
 
 <div class="structure">
-	<div class="row" class:bad={!!preview?.error}>
-		<Braces size={17} />
-		<input
-			bind:this={input}
-			bind:value
-			spellcheck="false"
-			autocomplete="off"
-			aria-label="Folder structure"
-		/>
-	</div>
-
-	<div class="suggestions" role="group" aria-label="Suggested structures">
-		{#each suggestions as s (s)}
-			<button
-				type="button"
-				class="suggestion"
-				class:on={value.trim() === s}
-				onclick={() => (value = s)}>{s}</button
-			>
-		{/each}
-	</div>
-
-	<p class="requires">
-		Use <code>{'{% if ... %}'}</code><code>{'{% elif ... %}'}</code><code>{'{% else %}'}</code><code
-			>{'{% endif %}'}</code
-		>
-		for conditionals (e.g.
-		<code
-			>{'{% if collection == "Soundtracks" %}{collection}/{album}{% else %}{album_artist}/{album}{% endif %}'}</code
-		>, with <code>==</code>, <code>!=</code>, <code>in</code>, <code>and</code>, <code>or</code>,
-		<code>not</code>, <code>multi_disc</code>, <code>single</code>). Legacy
-		<code>&lt; &gt;</code> optional parts like <code>&lt;{'{'}disc_number{'}'}-&gt;</code> also still
-		work.
-	</p>
-
-	{#if limits.length}
-		<div class="limits" role="group" aria-label="Maximum lengths">
-			<span class="limits-label"><Ruler size={14} /> Max length</span>
-			{#each limits as [id, max] (id)}
-				<label class="limit" class:on={!!max}>
-					<code>{id}</code>
-					<input
-						type="number"
-						min="1"
-						max="180"
-						inputmode="numeric"
-						placeholder="any"
-						value={max}
-						oninput={(e) => setLimit(id, e.currentTarget.value)}
-						aria-label="Maximum length of {label(id)}, in characters"
-					/>
-				</label>
-			{/each}
-			<span class="limits-hint"
-				>Characters. Longer values are cut, at a word break when one is close.</span
-			>
+	<div class="editor" class:bad={!!preview?.error}>
+		<div class="editor-body">
+			<div class="gutter tabular" aria-hidden="true">
+				{#each lines as _, i (i)}
+					<span class:error-line={errorLine === i + 1}>{i + 1}</span>
+				{/each}
+			</div>
+			<div class="code-stack">
+				<pre class="highlight" aria-hidden="true">{#each lines as line, i (i)}<span
+							class="hl-line"
+							class:error-line={errorLine === i + 1}
+							>{#each line as tok, j (j)}<span class="tok-{tok.kind}">{tok.text}</span
+								>{/each}{#if line.length === 0}{'\u200b'}{/if}</span
+						>{/each}</pre>
+				<textarea
+					bind:this={textarea}
+					bind:value
+					rows={Math.max(2, lines.length)}
+					spellcheck="false"
+					autocomplete="off"
+					autocapitalize="off"
+					wrap="off"
+					aria-label="Folder structure"
+					{onkeydown}
+					onmousedown={() => (tabMovesFocus = false)}
+					onblur={() => (tabMovesFocus = false)}></textarea>
+			</div>
 		</div>
-	{/if}
+		<div class="editor-foot">
+			{#if tabMovesFocus}
+				<span class="kbd-hint active">Press Tab to leave editor</span>
+			{:else}
+				<span class="kbd-hint">Tab indents · Esc then Tab leaves</span>
+			{/if}
+			<span class="line-count tabular">
+				{lines.length}
+				{lines.length === 1 ? 'line' : 'lines'}
+			</span>
+		</div>
+	</div>
 
 	<div class="preview" aria-live="polite">
-		{#if preview?.error}
-			<p class="error"><CircleX size={14} /> {preview.error}</p>
+		{#if showScenarios}
+			<div class="scenarios" role="group" aria-label="Preview collection scenario">
+				<span class="scenarios-label"><Eye size={13} /> Preview as</span>
+				<button
+					type="button"
+					class="scenario"
+					class:on={effectivePreviewCollection === undefined}
+					onclick={() => (previewCollection = undefined)}
+				>
+					Files’ own tags
+				</button>
+				<button
+					type="button"
+					class="scenario"
+					class:on={effectivePreviewCollection === ''}
+					onclick={() => (previewCollection = '')}
+				>
+					No collection
+				</button>
+				{#each scenarioCollections as col (col)}
+					<button
+						type="button"
+						class="scenario"
+						class:on={effectivePreviewCollection === col}
+						onclick={() => (previewCollection = col)}
+					>
+						{col}
+					</button>
+				{/each}
+			</div>
+		{/if}
+
+		{#if previewFailed}
+			<p class="muted">Could not load preview right now.</p>
+		{:else if preview?.error}
+			<p class="error">
+				<CircleX size={14} />
+				<span class="error-body">
+					{#if preview.error_line}
+						<button type="button" class="error-loc tabular" onclick={jumpToError}>
+							Line {preview.error_line}{#if preview.error_column}, col {preview.error_column}{/if}
+						</button>
+					{/if}
+					<span>{preview.error}</span>
+				</span>
+			</p>
 		{:else if preview}
 			{#each preview.examples as e (e.from)}
 				<div class="example">
@@ -203,18 +315,71 @@
 		{/if}
 	</div>
 
-	<div class="core-vars" role="group" aria-label="Insert a core variable">
-		{#each coreVars as v (v.id)}
+	{#if limits.length}
+		<div class="limits" role="group" aria-label="Maximum lengths">
+			<span class="limits-label"><Ruler size={14} /> Max length</span>
+			{#each limits as [id, max] (id)}
+				<label class="limit" class:on={!!max}>
+					<code>{id}</code>
+					<input
+						type="number"
+						min="1"
+						max="180"
+						inputmode="numeric"
+						placeholder="any"
+						value={max}
+						oninput={(e) => setLimit(id, e.currentTarget.value)}
+						aria-label="Maximum length of {label(id)}, in characters"
+					/>
+				</label>
+			{/each}
+			<span class="limits-hint"
+				>Characters. Longer values are cut, at a word break when one is close.</span
+			>
+		</div>
+	{/if}
+
+	<div class="insert-groups">
+		<div class="core-vars" role="group" aria-label="Insert a core variable">
+			{#each coreVars as v (v.id)}
+				<button
+					type="button"
+					class="var-chip"
+					onclick={() => insert(v.id)}
+					title="Insert {`{${v.id}}`} ({v.label})"
+				>
+					{`{${v.id}}`}
+				</button>
+			{/each}
+		</div>
+		<div class="cond-chips" role="group" aria-label="Insert a conditional block">
 			<button
 				type="button"
-				class="var-chip"
-				onclick={() => insert(v.id)}
-				title="Insert {`{${v.id}}`} ({v.label})"
+				class="cond-chip"
+				onclick={() => insertCondition('collection')}
+				title="Insert a multi-line collection condition"
 			>
-				{`{${v.id}}`}
+				{'{% if collection == "…" %}'}
 			</button>
-		{/each}
+			<button
+				type="button"
+				class="cond-chip"
+				onclick={() => insertCondition('multi_disc')}
+				title="Insert a multi-disc prefix condition"
+			>
+				{'{% if multi_disc %}'}
+			</button>
+			<button
+				type="button"
+				class="cond-chip"
+				onclick={() => insertCondition('not_single')}
+				title="Insert a track-number prefix unless the album is a single"
+			>
+				{'{% if not single %}'}
+			</button>
+		</div>
 	</div>
+
 	<ShowAll label="Show all variables" count={otherVars.length}>
 		<input class="var-filter" placeholder="Filter variables" bind:value={varFilter} />
 		<div class="var-grid">
@@ -225,51 +390,212 @@
 			{/each}
 		</div>
 	</ShowAll>
+
+	<div class="suggestions" role="group" aria-label="Suggested structures">
+		{#each suggestions as s (s)}
+			<button
+				type="button"
+				class="suggestion"
+				class:on={value.trim() === s}
+				onclick={() => (value = s)}>{s}</button
+			>
+		{/each}
+	</div>
+
+	<p class="requires">
+		Use <code>{'{% if ... %}'}</code><code>{'{% elif ... %}'}</code><code>{'{% else %}'}</code><code
+			>{'{% endif %}'}</code
+		>
+		across one or more lines with <code>==</code>, <code>!=</code>, <code>in</code>,
+		<code>and</code>, <code>or</code>, <code>not</code>, <code>multi_disc</code>, and
+		<code>single</code>. Indentation around line breaks is ignored. Legacy <code>&lt; &gt;</code> optional
+		parts still work.
+	</p>
 </div>
 
 <style>
 	.structure {
 		display: grid;
 		gap: 12px;
+		min-width: 0;
 	}
-	.row {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		height: 44px;
-		padding: 0 14px;
+
+	.editor {
+		--hl-kw: hsl(330 78% 74%);
+		--hl-str: hsl(150 58% 60%);
+		--hl-op: hsl(38 90% 68%);
+		--hl-flag: hsl(198 82% 72%);
+		--editor-bg: var(--surface);
+		/* Solid opaque background so horizontally scrolled lines never bleed through the sticky gutter. */
+		--gutter-bg: color-mix(in oklab, var(--bg-raised) 95%, var(--text) 5%);
+		display: grid;
+		min-width: 0;
 		border-radius: 12px;
 		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text-3);
+		background: var(--editor-bg);
+		overflow: hidden;
 		transition:
 			border-color 160ms,
 			background 160ms,
 			box-shadow 200ms;
 	}
-	.row:focus-within {
+	@media (prefers-color-scheme: light) {
+		:global(:root:not([data-theme='dark'])) .editor {
+			--hl-kw: hsl(330 68% 42%);
+			--hl-str: hsl(152 60% 30%);
+			--hl-op: hsl(32 82% 36%);
+			--hl-flag: hsl(198 78% 34%);
+		}
+	}
+	.editor:focus-within {
+		--editor-bg: var(--bg-raised);
+		--gutter-bg: color-mix(in oklab, var(--bg-raised) 96%, var(--text) 4%);
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
-	.row.bad {
-		border-color: color-mix(in oklab, var(--danger) 60%, transparent);
+	.editor.bad {
+		border-color: color-mix(in oklab, var(--danger) 65%, transparent);
 	}
-	.row input,
+
+	.editor-body {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		align-items: stretch;
+		min-height: 64px;
+		max-height: 320px;
+		overflow: auto;
+	}
+	.gutter {
+		position: sticky;
+		left: 0;
+		z-index: 2;
+		display: flex;
+		flex-direction: column;
+		padding: 10px 8px 10px 10px;
+		min-width: 34px;
+		border-right: 1px solid var(--border);
+		background: var(--gutter-bg);
+		color: var(--text-3);
+		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-size: 12px;
+		line-height: 21px;
+		text-align: right;
+		user-select: none;
+	}
+	.gutter span {
+		display: block;
+		height: 21px;
+	}
+	.gutter span.error-line {
+		color: var(--danger);
+		font-weight: 700;
+	}
+
+	.code-stack {
+		display: grid;
+		min-width: 100%;
+		width: max-content;
+		min-height: 100%;
+	}
+	.highlight,
+	.code-stack textarea {
+		grid-area: 1 / 1;
+		margin: 0;
+		padding: 10px 14px;
+		border: 0;
+		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-size: 13.5px;
+		line-height: 21px;
+		letter-spacing: 0;
+		tab-size: 2;
+		white-space: pre;
+		word-spacing: normal;
+	}
+	.highlight {
+		pointer-events: none;
+		color: var(--text);
+		user-select: none;
+	}
+	.hl-line {
+		display: block;
+		min-height: 21px;
+		margin: 0 -14px;
+		padding: 0 14px;
+	}
+	.hl-line.error-line {
+		background: color-mix(in oklab, var(--danger) 14%, transparent);
+	}
+
+	.code-stack textarea {
+		width: 100%;
+		height: 100%;
+		min-height: 100%;
+		resize: none;
+		overflow: hidden;
+		outline: 0;
+		background: transparent;
+		color: transparent;
+		-webkit-text-fill-color: transparent;
+		caret-color: var(--text);
+	}
+	.code-stack textarea::selection {
+		background: color-mix(in oklab, var(--accent) 32%, transparent);
+		color: transparent;
+		-webkit-text-fill-color: transparent;
+	}
+
+	.tok-plain {
+		color: var(--text);
+	}
+	.tok-var {
+		color: var(--accent);
+	}
+	.tok-limit {
+		color: color-mix(in oklab, var(--accent) 55%, var(--hl-op));
+	}
+	.tok-dir-delim {
+		color: color-mix(in oklab, var(--hl-kw) 68%, var(--text-3));
+	}
+	.tok-keyword {
+		color: var(--hl-kw);
+	}
+	.tok-op {
+		color: var(--hl-op);
+	}
+	.tok-flag {
+		color: var(--hl-flag);
+	}
+	.tok-string {
+		color: var(--hl-str);
+	}
+	.tok-slash {
+		color: var(--text-3);
+	}
+	.tok-legacy {
+		color: var(--text-3);
+	}
+
+	.editor-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		padding: 5px 12px;
+		border-top: 1px solid var(--border);
+		background: color-mix(in oklab, var(--surface) 75%, transparent);
+		font-size: 11.5px;
+		color: var(--text-3);
+	}
+	.kbd-hint.active {
+		color: var(--accent);
+		font-weight: 560;
+	}
+
 	code,
 	.from,
 	.path,
 	.prefix {
 		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
-	}
-	.row input {
-		flex: 1;
-		min-width: 0;
-		border: 0;
-		outline: 0;
-		background: none;
-		color: var(--text);
-		font-size: 14px;
 	}
 
 	.suggestions {
@@ -372,6 +698,7 @@
 		font-size: 12px;
 		color: var(--text-3);
 	}
+
 	.preview {
 		display: grid;
 		gap: 8px;
@@ -380,7 +707,49 @@
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13px;
+		min-width: 0;
 	}
+	.scenarios {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 6px;
+		padding-bottom: 8px;
+		margin-bottom: 2px;
+		border-bottom: 1px solid var(--border);
+	}
+	.scenarios-label {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		margin-right: 2px;
+		font-size: 12px;
+		font-weight: 600;
+		color: var(--text-3);
+	}
+	.scenario {
+		padding: 3px 9px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--bg-raised);
+		font-size: 12px;
+		color: var(--text-2);
+		transition:
+			border-color 140ms,
+			background 140ms,
+			color 140ms;
+	}
+	.scenario:hover {
+		border-color: var(--border-strong);
+		color: var(--text);
+	}
+	.scenario.on {
+		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+		background: color-mix(in oklab, var(--accent) 16%, var(--bg-raised));
+		color: var(--text);
+		font-weight: 560;
+	}
+
 	.example {
 		display: grid;
 		gap: 2px;
@@ -433,37 +802,81 @@
 	}
 	.error {
 		display: flex;
-		align-items: center;
-		gap: 6px;
+		align-items: flex-start;
+		gap: 7px;
 		margin: 0;
 		color: var(--danger);
 	}
+	.error :global(svg) {
+		flex: none;
+		margin-top: 3px;
+	}
+	.error-body {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 6px;
+		min-width: 0;
+	}
+	.error-loc {
+		padding: 1px 7px;
+		border-radius: 6px;
+		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
+		background: color-mix(in oklab, var(--danger) 12%, transparent);
+		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-size: 11.5px;
+		font-weight: 600;
+		color: var(--danger);
+		white-space: nowrap;
+	}
+	.error-loc:hover {
+		background: color-mix(in oklab, var(--danger) 20%, transparent);
+	}
 
-	.core-vars {
+	.insert-groups {
+		display: grid;
+		gap: 8px;
+	}
+	.core-vars,
+	.cond-chips {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
 	}
-	.var-chip {
+	.var-chip,
+	.cond-chip {
 		padding: 4px 9px;
 		border-radius: 8px;
 		border: 1px dashed var(--border-strong);
 		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
 		font-size: 12px;
-		color: var(--accent);
 		transition:
 			background 140ms,
 			border-color 140ms,
 			transform 140ms var(--ease-spring);
+	}
+	.var-chip {
+		color: var(--accent);
 	}
 	.var-chip:hover {
 		border-style: solid;
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 10%, transparent);
 	}
-	.var-chip:active {
+	.cond-chip {
+		color: var(--text-2);
+	}
+	.cond-chip:hover {
+		border-style: solid;
+		border-color: color-mix(in oklab, var(--accent) 45%, transparent);
+		background: color-mix(in oklab, var(--accent) 8%, transparent);
+		color: var(--text);
+	}
+	.var-chip:active,
+	.cond-chip:active {
 		transform: scale(0.95);
 	}
+
 	.var-filter {
 		height: 36px;
 		padding: 0 12px;

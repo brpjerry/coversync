@@ -1,0 +1,171 @@
+import { describe, expect, it } from 'vitest';
+import {
+	editEnter,
+	editTab,
+	extractLimits,
+	extractTemplateCollections,
+	insertSnippet,
+	offsetAtLineCol,
+	rewriteLimit,
+	tokenizeStructure
+} from './structure-editor';
+
+describe('structure-editor', () => {
+	// Bugs caught: 0, False positives: 0
+	it('tokenizes conditionals, variables, limits, slashes, and legacy optionals losslessly', () => {
+		const src = [
+			'{% if collection == "Soundtracks" and not single %}',
+			'  {collection}/{album:40}',
+			'{% elif multi_disc %}',
+			'  {album_artist}/<{disc_number}->{title}',
+			'{% else %}',
+			'  {album_artist}/{title}',
+			'{% endif %}'
+		].join('\n');
+
+		const lines = tokenizeStructure(src);
+		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual(src.split('\n'));
+
+		// Line 1: directive keywords, variable, operator, quoted string, boolean ops, flag
+		expect(lines[0].filter((t) => t.kind !== 'plain')).toEqual([
+			{ kind: 'dir-delim', text: '{%' },
+			{ kind: 'keyword', text: 'if' },
+			{ kind: 'var', text: 'collection' },
+			{ kind: 'op', text: '==' },
+			{ kind: 'string', text: '"Soundtracks"' },
+			{ kind: 'op', text: 'and' },
+			{ kind: 'op', text: 'not' },
+			{ kind: 'flag', text: 'single' },
+			{ kind: 'dir-delim', text: '%}' }
+		]);
+
+		// Line 2: variable + length limit + slash
+		expect(lines[1]).toEqual([
+			{ kind: 'plain', text: '  ' },
+			{ kind: 'var', text: '{collection}' },
+			{ kind: 'slash', text: '/' },
+			{ kind: 'var', text: '{album' },
+			{ kind: 'limit', text: ':40' },
+			{ kind: 'var', text: '}' }
+		]);
+
+		// Line 4: legacy `< >` delimiters with variable inside
+		expect(lines[3].filter((t) => t.kind === 'legacy')).toEqual([
+			{ kind: 'legacy', text: '<' },
+			{ kind: 'legacy', text: '>' }
+		]);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('preserves exact text on unclosed directives, escaped quotes, and CRLF line endings', () => {
+		const messy = '{% if collection == "A \\"B\\""\r\n  {album}';
+		const lines = tokenizeStructure(messy);
+		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual([
+			'{% if collection == "A \\"B\\""',
+			'  {album}'
+		]);
+		expect(lines[0].find((t) => t.kind === 'string')?.text).toBe('"A \\"B\\""');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('extracts unique collection names from equality and membership conditions', () => {
+		const src = [
+			'{% if collection == "Soundtracks" %}',
+			'  {collection}/{album}',
+			'{% elif collection in ("Anime (2020)", \'Games\', "Soundtracks") %}',
+			'  {collection}/{album_artist}/{album}',
+			'{% elif album == \'collection == "Fake"\' or collection != "A \\"Quoted\\" Mix" %}',
+			'  {album_artist}/{album}',
+			'{% endif %}/{title}'
+		].join('\n');
+		expect(extractTemplateCollections(src)).toEqual([
+			'Soundtracks',
+			'Anime (2020)',
+			'Games',
+			'A "Quoted" Mix'
+		]);
+		expect(extractTemplateCollections('{album_artist}/{album}/{title}')).toEqual([]);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('indents and outdents single lines and multi-line selections cleanly', () => {
+		// Single caret Tab inserts two spaces
+		const a = editTab('{album}', 0, 0, false);
+		expect(a).toEqual({ value: '  {album}', start: 2, end: 2 });
+
+		// Shift+Tab outdents up to two spaces without crossing line start
+		const b = editTab('  {album}', 3, 3, true);
+		expect(b).toEqual({ value: '{album}', start: 1, end: 1 });
+		const b2 = editTab(' {album}', 1, 1, true);
+		expect(b2).toEqual({ value: '{album}', start: 0, end: 0 });
+
+		// Multi-line selection indents and outdents every covered line (skipping trailing col 0)
+		const multi = 'line1\nline2\nline3';
+		const ind = editTab(multi, 0, 12, false); // "line1\nline2\n" -> lines 1 & 2 only
+		expect(ind.value).toBe('  line1\n  line2\nline3');
+		expect(ind.start).toBe(2);
+		expect(ind.end).toBe(16);
+
+		const out = editTab(ind.value, ind.start, ind.end, true);
+		expect(out.value).toBe(multi);
+		expect(out.start).toBe(0);
+		expect(out.end).toBe(12);
+
+		// Outdenting when selection ends inside the last line's leading spaces clamps to line start
+		const clamped = editTab('  a\n  b', 0, 5, true);
+		expect(clamped).toEqual({ value: 'a\nb', start: 0, end: 2 });
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('auto-indents on Enter after block-opening directives and preserves current indentation', () => {
+		const afterIf = '{% if collection %}';
+		const r1 = editEnter(afterIf, afterIf.length, afterIf.length);
+		expect(r1.value).toBe('{% if collection %}\n  ');
+		expect(r1.start).toBe(r1.value.length);
+
+		const indentedLine = '  {collection}/{album}';
+		const r2 = editEnter(indentedLine, indentedLine.length, indentedLine.length);
+		expect(r2.value).toBe('  {collection}/{album}\n  ');
+
+		const nestedElif = '  {% elif genre == "Rock" %}';
+		const r3 = editEnter(nestedElif, nestedElif.length, nestedElif.length);
+		expect(r3.value).toBe('  {% elif genre == "Rock" %}\n    ');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('inserts multi-line snippets preserving line indentation and selecting placeholders', () => {
+		const src = '  ';
+		const snippet = '{% if collection == "Soundtracks" %}\n  {collection}/{album}\n{% endif %}';
+		const res = insertSnippet(src, 2, 2, snippet, 'Soundtracks');
+		expect(res.value).toBe(
+			'  {% if collection == "Soundtracks" %}\n    {collection}/{album}\n  {% endif %}'
+		);
+		expect(res.value.slice(res.start, res.end)).toBe('Soundtracks');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('converts 1-based server line and character column to UTF-16 offsets (including astral chars)', () => {
+		const src = '🎵/{album}\n  {% if bad %}\n{title}';
+		// Line 1 col 1 -> 0; col 2 -> 2 (after 2-code-unit emoji 🎵)
+		expect(offsetAtLineCol(src, 1, 1)).toBe(0);
+		expect(offsetAtLineCol(src, 1, 2)).toBe(2);
+		// Line 2 col 9 -> 'b' in 'bad'
+		const off = offsetAtLineCol(src, 2, 9);
+		expect(src.slice(off, off + 3)).toBe('bad');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('extracts and rewrites variable length limits without touching quoted directive strings', () => {
+		const src = '{% if album == "{album:10}" %}\n  {album:40}/{title}\n{% endif %}';
+		expect(extractLimits(src)).toEqual([
+			['album', '40'],
+			['title', '']
+		]);
+		expect(rewriteLimit(src, 'album', '25')).toBe(
+			'{% if album == "{album:10}" %}\n  {album:25}/{title}\n{% endif %}'
+		);
+		expect(rewriteLimit(src, 'album', '')).toBe(
+			'{% if album == "{album:10}" %}\n  {album}/{title}\n{% endif %}'
+		);
+	});
+});

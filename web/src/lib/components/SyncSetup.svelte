@@ -152,7 +152,9 @@
 	/** What a device's sync settings come to, in a line. */
 	function syncSummary(s: DeviceSettings) {
 		return [
-			s.structure ? `Folders as ${s.structure}` : "The Library's folders",
+			s.structure
+				? `Folders as ${s.structure.replace(/\s+/g, ' ').trim()}`
+				: "The Library's folders",
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
 			s.art.max_width && `cover at most ${s.art.max_width} px wide`,
 			!s.auto.enabled && 'syncs only when asked'
@@ -475,6 +477,7 @@
 													folder=""
 													suggestions={setup.suggestions}
 													variables={setup.variables}
+													collections={setup.saved.collections}
 													label={(id) => setup.label(id)}
 													device
 												/>
