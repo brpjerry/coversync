@@ -39,6 +39,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/albums/{id}/cover/full", get(full_cover))
         .route("/api/albums/{id}/tags", get(album_tags).put(write_tags))
         .route("/api/albums/{id}/undo-import", post(undo_import))
+        .route("/api/albums/delete", post(crate::trash::delete))
         .route("/api/tracks/{id}/stream", get(stream))
         .route(
             "/api/library/setup",
@@ -103,7 +104,7 @@ pub type ApiResult<T> = Result<T, ApiError>;
 /// Run blocking library work holding the jobs lock (see `AppState::jobs`),
 /// in a task of its own: the work and the lock go on together until it's
 /// done, even if the request is dropped (its client gone).
-async fn exclusively<T: Send + 'static>(
+pub(crate) async fn exclusively<T: Send + 'static>(
     state: &Shared,
     f: impl FnOnce(&crate::AppState) -> coversync_core::Result<T> + Send + 'static,
 ) -> ApiResult<T> {
@@ -348,6 +349,12 @@ async fn save_library_setup(
             inbox_setup.folder.as_deref(),
             setup.folder.as_deref(),
         )?;
+        inbox::check_trash(
+            inbox_setup.trash.as_deref(),
+            inbox_setup.folder.as_deref(),
+            inbox_setup.uploads_folder().as_deref(),
+            setup.folder.as_deref(),
+        )?;
         let saved = s.lib.set_library_setup(setup.clone())?;
         // Suggestions joined, split or substituted the old way shouldn't linger.
         if before.rules.separator != saved.rules.separator
@@ -495,6 +502,16 @@ async fn save_inbox_setup(
         inbox::check_uploads(
             setup.uploads.as_deref(),
             setup.folder.as_deref(),
+            library.as_deref(),
+        )?;
+        must_be_folder(setup.trash.as_deref(), "trash folder")?;
+        if let Some(t) = &setup.trash {
+            coversync_core::trash::check_parent(std::path::Path::new(t))?;
+        }
+        inbox::check_trash(
+            setup.trash.as_deref(),
+            setup.folder.as_deref(),
+            setup.uploads_folder().as_deref(),
             library.as_deref(),
         )?;
         if let Some(key) = key {
@@ -1643,7 +1660,7 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
 /// Put back the moves saves made and never indexed (see `relocate`), before
 /// a file is looked at where the index has it or written where one has to
 /// come back to; refused, nothing `done`, while any can't be.
-fn moves_put_back(s: &crate::AppState, done: &str) -> coversync_core::Result<()> {
+pub(crate) fn moves_put_back(s: &crate::AppState, done: &str) -> coversync_core::Result<()> {
     let _moving = s.moving.blocking_write();
     match relocate::recover(&s.lib)?.stuck {
         0 => Ok(()),
@@ -4009,5 +4026,211 @@ mod tests {
         assert_eq!(m.artist.as_deref(), Some("B"));
         assert_eq!(m.genre.as_deref(), Some("Rock"));
         assert!(m.title.is_none());
+    }
+
+    /// Delete the albums with these ids, as `POST /api/albums/delete` does;
+    /// its answer as JSON.
+    async fn delete_ids(state: &Shared, ids: &[String]) -> ApiResult<serde_json::Value> {
+        let request = serde_json::from_value(serde_json::json!({ "albums": ids })).unwrap();
+        crate::trash::delete(State(state.clone()), Json(request))
+            .await
+            .map(|Json(r)| serde_json::to_value(r).unwrap())
+    }
+
+    /// The titles of a collection's albums, sorted.
+    fn titles(state: &Shared, collection: Collection) -> Vec<String> {
+        let splitter = coversync_core::split::Splitter::default();
+        let mut t: Vec<String> = state
+            .lib
+            .albums(collection, &[], &[], &splitter, &[], None)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.title)
+            .collect();
+        t.sort();
+        t
+    }
+
+    /// Set Inbox setup's trash folder.
+    fn with_trash(state: &Shared, trash: &FsPath) {
+        let mut setup = state.lib.inbox_setup().unwrap();
+        setup.trash = Some(trash.display().to_string());
+        state.lib.set_inbox_setup(setup).unwrap();
+    }
+
+    // Without a trash folder, an Inbox album in a folder of its own goes
+    // outright, folder, extras and all; the other album stays, and clients
+    // hear of it.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_without_a_trash_folder_is_deleted_outright_with_its_folder() {
+        let (state, inbox) = inbox_daemon("delete-outright");
+        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
+        let mut heard = state.events.subscribe();
+        let id = detail(&state, "Record").album.id;
+        let r = delete_ids(&state, std::slice::from_ref(&id)).await.unwrap();
+        assert_eq!(r["deleted"][0]["files"], 3);
+        assert_eq!(r["deleted"][0]["trashed"], serde_json::Value::Null);
+        assert!(!inbox.join("Record").exists());
+        assert!(inbox.join("Other/01.flac").exists());
+        assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
+        match heard.try_recv().unwrap() {
+            Notice::Deleted { album_ids } => assert_eq!(album_ids, [id]),
+            other => panic!("heard {other:?}"),
+        }
+    }
+
+    // With a trash folder, a Library album moves there whole, marked, and
+    // leaves the Library (and its empty folder); emptying takes it once
+    // it's been kept its days. A second album of the same folder name
+    // gets one of its own.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_library_album_goes_to_the_trash_folder_and_is_emptied_after_its_days() {
+        let (state, root) = editing_daemon("delete-trash");
+        let dir = root.parent().unwrap().to_path_buf();
+        let _scratch = Scratch(dir.clone());
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        let before = state.lib.index_versions().unwrap();
+        let r = delete_ids(&state, &[detail(&state, "Record").album.id])
+            .await
+            .unwrap();
+        assert_eq!(r["deleted"][0]["collection"], "library");
+        assert_eq!(
+            r["deleted"][0]["trashed"],
+            trash.join("Record").display().to_string()
+        );
+        for n in 1..=3 {
+            assert!(trash.join(format!("Record/{n:02}.flac")).exists());
+        }
+        assert!(
+            trash
+                .join("Record")
+                .join(coversync_core::trash::MARKER)
+                .is_file()
+        );
+        assert!(!root.join("Record").exists());
+        assert_eq!(titles(&state, Collection::Library), ["Other"]);
+        // Devices hear of it as a change to the Library.
+        let after = state.lib.index_versions().unwrap();
+        assert_ne!(
+            serde_json::to_value(&before.library).unwrap(),
+            serde_json::to_value(&after.library).unwrap()
+        );
+
+        track(&root, "Record", 1);
+        rescan_now(&state);
+        delete_ids(&state, &[detail(&state, "Record").album.id])
+            .await
+            .unwrap();
+        assert!(trash.join("Record (2)/01.flac").exists());
+
+        let now = upload::now();
+        assert_eq!(coversync_core::trash::empty(&trash, 30, now).unwrap(), 0);
+        assert_eq!(
+            coversync_core::trash::empty(&trash, 30, now + 30 * 24 * 60 * 60).unwrap(),
+            2
+        );
+        assert!(!trash.join("Record").exists());
+    }
+
+    // An album sharing its folder with another takes only its tracks: the
+    // other album and the folder's other files stay.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_sharing_its_folder_takes_only_its_tracks() {
+        let dir = daemon_dir("delete-shared");
+        let _scratch = Scratch(dir.clone());
+        let inbox = dir.join("inbox");
+        for (file, album) in [("a1.flac", "A"), ("a2.flac", "A"), ("b1.flac", "B")] {
+            flac(
+                &inbox.join("Mixed").join(file),
+                &["ARTIST=Artist", &format!("ALBUM={album}"), "TITLE=Song"],
+            );
+        }
+        std::fs::write(inbox.join("Mixed/notes.txt"), b"notes").unwrap();
+        let state = crate::test_state(&dir);
+        state
+            .lib
+            .set_inbox_setup(InboxSetup {
+                folder: Some(inbox.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        rescan_now(&state);
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        delete_ids(&state, &[detail(&state, "A").album.id])
+            .await
+            .unwrap();
+        assert!(!inbox.join("Mixed/a1.flac").exists());
+        assert!(inbox.join("Mixed/b1.flac").exists());
+        assert!(inbox.join("Mixed/notes.txt").exists());
+        assert!(trash.join("Mixed/a1.flac").exists() && trash.join("Mixed/a2.flac").exists());
+        assert_eq!(titles(&state, Collection::Inbox), ["B"]);
+    }
+
+    // A Library album imported by copying, deleted, leaves its Inbox
+    // originals hidden, as they were.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn deleting_a_copied_import_leaves_its_originals_hidden() {
+        let (state, inbox) = inbox_daemon("delete-copied");
+        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        with_library(&state, &inbox);
+        let id = import_titled(&state, "Record").await;
+        assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
+        delete_ids(&state, &[id]).await.unwrap();
+        assert!(titles(&state, Collection::Library).is_empty());
+        assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
+        assert_eq!(state.lib.hidden_stats().unwrap().files, 3);
+        assert!(inbox.join("Record/01.flac").exists());
+    }
+
+    // Deleting only albums that aren't there is an error; one among
+    // others is listed as not deleted.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn albums_not_there_are_refused() {
+        let (state, inbox) = inbox_daemon("delete-missing");
+        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let err = delete_ids(&state, &["nope".into()]).await.unwrap_err();
+        assert_eq!(err.0, StatusCode::NOT_FOUND);
+        let r = delete_ids(&state, &["nope".into(), detail(&state, "Other").album.id])
+            .await
+            .unwrap();
+        assert_eq!(r["failed"][0]["album_id"], "nope");
+        assert_eq!(r["deleted"].as_array().unwrap().len(), 1);
+    }
+
+    // A trash folder inside the Inbox or Library folder, or holding one,
+    // isn't saved.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_trash_folder_must_be_apart_from_the_inbox_and_library() {
+        let (state, inbox) = inbox_daemon("delete-setup");
+        let dir = inbox.parent().unwrap().to_path_buf();
+        let _scratch = Scratch(dir.clone());
+        with_library(&state, &inbox);
+        let save = |trash: PathBuf| {
+            let mut setup = state.lib.inbox_setup().unwrap();
+            setup.trash = Some(trash.display().to_string());
+            let body = serde_json::from_value(serde_json::to_value(setup).unwrap()).unwrap();
+            save_inbox_setup(State(state.clone()), Json(body))
+        };
+        for bad in [inbox.join("Trash"), dir.join("library/Trash"), dir.clone()] {
+            let err = save(bad.clone())
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("{bad:?} saved"));
+            assert!(err.1.contains("trash folder"), "{}", err.1);
+        }
+        let _saved = save(dir.join("Trash")).await.unwrap();
+        assert_eq!(
+            state.lib.inbox_setup().unwrap().trash,
+            Some(dir.join("Trash").display().to_string())
+        );
     }
 }

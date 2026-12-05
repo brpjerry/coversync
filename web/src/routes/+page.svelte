@@ -22,6 +22,7 @@
 	import Tags from '@lucide/svelte/icons/tags';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import {
 		api,
 		ApiError,
@@ -1138,6 +1139,14 @@
 		device_sync({ device }) {
 			devices.readSync(device);
 		},
+		deleted({ album_ids }) {
+			inboxChanged();
+			// Devices have Library albums to remove.
+			devices.readSyncAll();
+			// An album deleted elsewhere that's open says so (one deleted here closes its sheet itself).
+			for (const id of album_ids)
+				if (!leavingHere.has(id)) enqueue({ kind: 'notice', id, previous: null });
+		},
 		lookup_finished({ album_id, state }) {
 			notify(
 				state === 'done' ? 'Suggestions are ready' : 'Looking for suggestions failed',
@@ -1205,6 +1214,13 @@
 						}
 			);
 		}
+		// No asking: Inbox setup's trash folder, if set, is the way back.
+		items.push(
+			'separator',
+			chosen && selected.size > 1
+				? { label: `Delete ${selected.size} selected`, icon: Trash2, run: () => deleteSelected(a) }
+				: { label: 'Delete', icon: Trash2, run: () => deleteAlbums([a]) }
+		);
 		return items;
 	});
 
@@ -1701,6 +1717,61 @@
 				enqueue({ kind: 'notice', id: album.id, previous: null });
 		} finally {
 			leavingHere.delete(album.id);
+			dismiss(working);
+		}
+	}
+
+	/** Delete the albums selected in the grid of `album` (one of them), in its order. */
+	function deleteSelected(album: Album) {
+		const grid = album.collection === 'library' ? library : albums;
+		void deleteAlbums(sorted(grid, activeSort).filter((a) => selected.has(a.id)));
+	}
+
+	/**
+	 * Delete albums, without asking: their files go to the trash folder Inbox
+	 * setup names, or are deleted outright without one.
+	 */
+	async function deleteAlbums(list: Album[]) {
+		// Once: a second click while the first waits (behind a scan, say) would find them gone.
+		list = list.filter((a) => !leavingHere.has(a.id));
+		if (!list.length) return;
+		const ids = list.map((a) => a.id);
+		const title = (id: string) => `“${list.find((a) => a.id === id)?.title ?? id}”`;
+		const many = (n: number) => `${count(n)} ${n === 1 ? 'album' : 'albums'}`;
+		const working = toast(
+			`Deleting ${list.length === 1 ? title(ids[0]) : many(list.length)}…`,
+			'progress',
+			0
+		);
+		for (const id of ids) leavingHere.add(id);
+		try {
+			const r = await api.deleteAlbums(ids);
+			// The sheet of an album deleted closes first, so history stays tidy.
+			if (openId && r.deleted.some((d) => d.album_id === openId)) await close();
+			await inboxChanged();
+			devices.readSyncAll();
+			const n = r.deleted.length;
+			if (n) {
+				const what = n === 1 ? title(r.deleted[0].album_id) : many(n);
+				const trashed = r.deleted.every((d) => d.trashed);
+				toast(trashed ? `Moved ${what} to the trash folder` : `Deleted ${what}`, 'success', 5000);
+			}
+			const [first, ...rest] = r.failed;
+			if (first)
+				toast(
+					rest.length
+						? `${many(r.failed.length)} weren’t deleted. ${title(first.album_id)}: ${first.error}`
+						: `${title(first.album_id)} wasn’t deleted: ${first.error}`,
+					'error',
+					8000
+				);
+		} catch (e) {
+			const what = list.length === 1 ? 'The album wasn’t' : 'The albums weren’t';
+			toast(e instanceof ApiError ? e.message : `${what} deleted`, 'error', 8000);
+			// Some files may have gone all the same.
+			inboxChanged();
+		} finally {
+			for (const id of ids) leavingHere.delete(id);
 			dismiss(working);
 		}
 	}

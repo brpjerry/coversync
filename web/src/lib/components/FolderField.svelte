@@ -16,10 +16,10 @@
 		label: string;
 		placeholder: string;
 		/**
-		 * Inbox folders must exist; a Library folder can be created on first import, and an
-		 * uploads folder by the first upload.
+		 * Inbox folders must exist; a Library folder can be created on first import, an
+		 * uploads folder by the first upload, and a trash folder by the first delete.
 		 */
-		purpose: 'inbox' | 'library' | 'uploads';
+		purpose: 'inbox' | 'library' | 'uploads' | 'trash';
 		/** The folder as saved, to tell switching to another library from keeping this one. */
 		saved?: string;
 		/** The folder used while the field is empty, checked in its place. */
@@ -55,7 +55,8 @@
 		checking = true;
 		const timer = setTimeout(async () => {
 			try {
-				const s = await api.checkFolder(path, purpose === 'uploads');
+				// Uploads and the trash folder are made only where the folder holding them is.
+				const s = await api.checkFolder(path, purpose === 'uploads' || purpose === 'trash');
 				if (mine === seq) status = s;
 			} catch (e) {
 				if (mine === seq) {
@@ -72,6 +73,7 @@
 	type Tone = 'ok' | 'info' | 'library' | 'warn' | 'error';
 	let verdict = $derived.by((): { tone: Tone; text: string } | null => {
 		if (error) return { tone: 'error', text: error };
+		if (purpose === 'trash') return trashVerdict();
 		if (!value.trim() && !fallback.trim())
 			return purpose === 'library'
 				? { tone: 'warn', text: 'Not set. Imports need a library folder.' }
@@ -114,6 +116,27 @@
 		}
 		return { tone: 'ok', text: purpose === 'inbox' ? 'Found and writable.' : 'Ready for imports.' };
 	});
+
+	function trashVerdict(): { tone: Tone; text: string } | null {
+		if (!value.trim())
+			return { tone: 'info', text: 'Not set. Deleted albums are deleted outright.' };
+		if (!status) return null;
+		if (status.exists && !status.dir)
+			return { tone: 'error', text: "That's a file, not a folder." };
+		if (!status.exists)
+			return status.creatable
+				? { tone: 'info', text: "Doesn't exist yet; created by the first delete." }
+				: {
+						tone: 'error',
+						text: "Doesn't exist, and coversyncd can't create it: the folder holding it has to be there, and writable to coversyncd."
+					};
+		if (!status.writable)
+			return {
+				tone: 'error',
+				text: 'Read-only to coversyncd, so deleting would fail. Choose a folder it can write to.'
+			};
+		return { tone: 'ok', text: 'Ready for deleted albums.' };
+	}
 </script>
 
 <div class="folder-field">

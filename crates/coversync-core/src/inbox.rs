@@ -15,7 +15,7 @@ pub enum IngestMode {
     Move,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxSetup {
     #[serde(default)]
     pub ingest: IngestMode,
@@ -38,6 +38,38 @@ pub struct InboxSetup {
     /// the Library in the Inbox's order.
     #[serde(default)]
     pub keep_added: bool,
+    /// Where deleted albums go, an absolute path apart from the Inbox,
+    /// uploads and Library folders; kept there `trash_days`, then deleted
+    /// for good. None: deleting an album deletes its files outright.
+    #[serde(default)]
+    pub trash: Option<String>,
+    /// Days a deleted album stays in the trash folder.
+    #[serde(default = "trash_days")]
+    pub trash_days: u32,
+}
+
+impl Default for InboxSetup {
+    fn default() -> Self {
+        Self {
+            ingest: IngestMode::default(),
+            folder: None,
+            uploads: None,
+            autofill: Default::default(),
+            suggestions: Suggestions::default(),
+            keep_added: false,
+            trash: None,
+            trash_days: DEFAULT_TRASH_DAYS,
+        }
+    }
+}
+
+/// Days a deleted album stays in the trash folder, unless Inbox setup says otherwise.
+pub const DEFAULT_TRASH_DAYS: u32 = 30;
+/// The most days Inbox setup keeps a deleted album: ten years.
+pub const MAX_TRASH_DAYS: u32 = 3650;
+
+fn trash_days() -> u32 {
+    DEFAULT_TRASH_DAYS
 }
 
 /// Smart suggestions: identify albums on MusicBrainz when importing and
@@ -99,6 +131,12 @@ impl InboxSetup {
     pub fn normalize(mut self) -> crate::Result<Self> {
         self.folder = crate::rules::folder_setting(self.folder, "Inbox folder")?;
         self.uploads = crate::rules::folder_setting(self.uploads, "uploads folder")?;
+        self.trash = crate::rules::folder_setting(self.trash, "trash folder")?;
+        if !(1..=MAX_TRASH_DAYS).contains(&self.trash_days) {
+            return Err(crate::Error::Invalid(format!(
+                "Deleted albums can be kept in the trash folder for 1 to {MAX_TRASH_DAYS} days."
+            )));
+        }
         Ok(self)
     }
 
@@ -184,6 +222,37 @@ pub fn check_uploads(
     Ok(())
 }
 
+/// The trash folder is apart from the Inbox, uploads and Library folders
+/// (`uploads` as it's used: set, or `Uploads` in the Inbox folder): one
+/// inside them would be scanned, deleted albums and all, and one holding
+/// them would be emptied around them. Links are followed, as the scan
+/// follows them.
+pub fn check_trash(
+    trash: Option<&str>,
+    inbox: Option<&str>,
+    uploads: Option<&Path>,
+    library: Option<&str>,
+) -> crate::Result<()> {
+    let Some(t) = trash.map(|t| resolved(Path::new(t))) else {
+        return Ok(());
+    };
+    let others = [
+        (inbox.map(Path::new), "Inbox"),
+        (uploads, "uploads"),
+        (library.map(Path::new), "Library"),
+    ];
+    for (folder, name) in others {
+        if let Some(f) = folder.map(resolved)
+            && (within(&t, &f) || within(&f, &t))
+        {
+            return Err(crate::Error::Invalid(format!(
+                "The trash folder and the {name} folder can't be the same or inside one another."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Inbox files hidden because they were already copied into the Library.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct HiddenStats {
@@ -202,6 +271,41 @@ mod tests {
         assert!(!old.keep_added);
         let on: InboxSetup = serde_json::from_str(r#"{"keep_added":true}"#).unwrap();
         assert!(on.keep_added);
+    }
+
+    // A setup saved before the trash folder deletes outright and keeps 30
+    // days; the days are checked, and a trash folder must be apart from
+    // the Inbox, uploads and Library folders, either way round.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn the_trash_folder_is_optional_and_apart() {
+        let old: InboxSetup = serde_json::from_str(r#"{"ingest":"copy"}"#).unwrap();
+        assert_eq!(
+            (old.trash.as_deref(), old.trash_days),
+            (None, DEFAULT_TRASH_DAYS)
+        );
+        assert_eq!(InboxSetup::default().trash_days, DEFAULT_TRASH_DAYS);
+        let with = |trash: &str, days| InboxSetup {
+            trash: Some(trash.into()),
+            trash_days: days,
+            ..Default::default()
+        };
+        assert_eq!(
+            with(" /t/ ", 7).normalize().unwrap().trash.as_deref(),
+            Some("/t")
+        );
+        assert_eq!(with(" ", 7).normalize().unwrap().trash, None);
+        assert!(with("t", 7).normalize().is_err());
+        assert!(with("/t", 0).normalize().is_err());
+        assert!(with("/t", MAX_TRASH_DAYS + 1).normalize().is_err());
+
+        let up = Path::new("/m/up");
+        let check = |t| check_trash(Some(t), Some("/m/in"), Some(up), Some("/m/lib"));
+        for bad in ["/m/in/t", "/m/lib/t", "/m/up/t", "/m", "/m/in"] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+        assert!(check("/m/trash").is_ok());
+        assert!(check_trash(None, Some("/m"), None, None).is_ok());
     }
 
     #[test]

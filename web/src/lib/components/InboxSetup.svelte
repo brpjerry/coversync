@@ -19,6 +19,7 @@
 	import AudioWaveform from '@lucide/svelte/icons/audio-waveform';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Undo2 from '@lucide/svelte/icons/undo-2';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import type { IngestMode } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
@@ -391,6 +392,53 @@
 
 		<section
 			class="card"
+			aria-labelledby="trash-title"
+			in:fly={{ y: 12, duration: 420, delay: 70 }}
+		>
+			<header class="card-head">
+				<span class="card-icon"><Trash2 size={20} /></span>
+				<div>
+					<h2 id="trash-title">Trash</h2>
+					<p>
+						Where albums deleted from the Inbox or the Library go. coversync empties it of those
+						kept longer than the days set here, checking every hour.
+					</p>
+				</div>
+			</header>
+			<div class="card-body folders">
+				<FolderField
+					id="trash-folder"
+					label="Trash folder"
+					placeholder="Not set: deleted albums are deleted outright"
+					purpose="trash"
+					bind:value={inboxSetup.trash}
+				/>
+				{#if inboxSetup.trash.trim()}
+					<label class="days" transition:slide={{ duration: 180 }}>
+						<span class="days-label">Keep deleted albums for</span>
+						<input
+							type="number"
+							min="1"
+							max="3650"
+							step="1"
+							inputmode="numeric"
+							placeholder="30"
+							bind:value={inboxSetup.trashDays}
+						/>
+						<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
+					</label>
+				{/if}
+				<p class="field-help">
+					Each deleted album gets a folder there, named as its own folder was: move it back to
+					restore the album. Leave it empty to delete albums' files outright. It has to be apart
+					from the Inbox, uploads and Library folders. Albums left in a trash folder you change away
+					from stay there.
+				</p>
+			</div>
+		</section>
+
+		<section
+			class="card"
 			aria-labelledby="hidden-title"
 			in:fly={{ y: 12, duration: 420, delay: 80 }}
 		>
@@ -650,6 +698,37 @@
 	.field-help {
 		margin: -6px 0 0;
 		font-size: 12.5px;
+		color: var(--text-3);
+	}
+	.days {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 10px;
+	}
+	.days-label {
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--text-2);
+	}
+	.days input {
+		width: 96px;
+		height: 36px;
+		padding: 0 12px;
+		border-radius: 10px;
+		border: 1px solid var(--border-strong);
+		background: var(--bg);
+		color: var(--text);
+		font: inherit;
+		font-size: 14px;
+		outline: 0;
+	}
+	.days input:focus {
+		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
+		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+	}
+	.days .unit {
+		font-size: 13px;
 		color: var(--text-3);
 	}
 

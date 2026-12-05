@@ -34,6 +34,8 @@ export interface Notices {
 	 * second) or ended, or Sync setup asked for something.
 	 */
 	device_sync: { device: number };
+	/** Albums were deleted (or some of their files were, should the rest have failed). */
+	deleted: { album_ids: string[] };
 	/** Notices were missed, so everything should be reloaded. */
 	resync: Record<string, never>;
 }
@@ -64,6 +66,7 @@ const NAMES = [
 	'setup_saved',
 	'lookup_finished',
 	'device_sync',
+	'deleted',
 	'resync'
 ] as const satisfies readonly (keyof Notices)[];
 

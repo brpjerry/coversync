@@ -9,6 +9,7 @@ mod auth;
 mod events;
 mod suggest;
 mod sync;
+mod trash;
 mod uploads;
 mod web;
 
@@ -366,6 +367,7 @@ async fn run() -> anyhow::Result<()> {
     sync::spawn_watcher(state.clone());
     spawn_scan(state.clone());
     tokio::spawn(uploads::housekeeping(state.clone()));
+    tokio::spawn(trash::housekeeping(state.clone()));
 
     let app = app(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     // Without TCP_NODELAY, a reply written in parts (a streamed body after
