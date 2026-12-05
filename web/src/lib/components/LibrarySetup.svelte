@@ -266,7 +266,9 @@
 					folder={setup.folder}
 					suggestions={setup.suggestions}
 					variables={setup.variables}
-					collections={setup.collections.map((name) => name.trim()).filter(Boolean)}
+					collections={setup.collections
+						.map((name) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+						.filter(Boolean)}
 					label={(id) => setup.label(id)}
 				/>
 				<div class="restructure">

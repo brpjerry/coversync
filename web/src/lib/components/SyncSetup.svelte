@@ -151,10 +151,11 @@
 
 	/** What a device's sync settings come to, in a line. */
 	function syncSummary(s: DeviceSettings) {
+		const structure = s.structure
+			?.replace(/[ \t\r\n]+/g, (run) => (/[\r\n]/.test(run) ? ' ' : run))
+			.trim();
 		return [
-			s.structure
-				? `Folders as ${s.structure.replace(/[ \t]*[\r\n][ \t\r\n]*/g, ' ').trim()}`
-				: "The Library's folders",
+			structure ? `Folders as ${structure}` : "The Library's folders",
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
 			s.art.max_width && `cover at most ${s.art.max_width} px wide`,
 			!s.auto.enabled && 'syncs only when asked'
@@ -847,6 +848,7 @@
 
 	.sync-summary {
 		color: var(--text-2);
+		white-space: pre-wrap;
 	}
 	.sync-edit {
 		grid-column: 2 / -1;

@@ -64,8 +64,10 @@
 	let lines = $derived(tokenizeStructure(value));
 	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
 
-	/** Configured collections (trimmed, non-empty) plus any collection strings referenced in `{% if %}` conditions. */
-	let cleanCollections = $derived(collections.map((c) => c.trim()).filter(Boolean));
+	/** Configured collections (trimmed like Rust `str::trim()`, non-empty) plus any collection strings referenced in `{% if %}` conditions. */
+	let cleanCollections = $derived(
+		collections.map((c) => c.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')).filter(Boolean)
+	);
 	let scenarioCollections = $derived([
 		...new Set([...cleanCollections, ...extractTemplateCollections(value)])
 	]);
@@ -141,7 +143,6 @@
 		const end = textarea?.selectionEnd ?? text.length;
 		if (kind === 'collection') {
 			const sample = (cleanCollections[0] || 'Soundtracks')
-				.replace(/[\r\n]+/g, ' ')
 				.replace(/\\/g, '\\\\')
 				.replace(/"/g, '\\"');
 			const snippet = [
