@@ -1,0 +1,428 @@
+// Pure editing, tokenizing, and inspection helpers for folder structure templates.
+
+export type TokenKind =
+	| 'plain'
+	| 'slash'
+	| 'var'
+	| 'limit'
+	| 'dir-delim'
+	| 'keyword'
+	| 'op'
+	| 'flag'
+	| 'string'
+	| 'legacy';
+
+export interface HighlightToken {
+	kind: TokenKind;
+	text: string;
+}
+
+export interface EditResult {
+	value: string;
+	start: number;
+	end: number;
+}
+
+export const INDENT = '  ';
+
+const DIRECTIVE_KEYWORDS = new Set(['if', 'elif', 'else', 'endif']);
+const DIRECTIVE_OPS = new Set(['and', 'or', 'not', 'in']);
+const DIRECTIVE_FLAGS = new Set(['multi_disc', 'single']);
+
+/**
+ * Consume directives whole so quoted strings inside `{% ... %}` aren't treated
+ * as output variables; only output variables capture `name` and optional `max`.
+ */
+const VAR_TOKEN =
+	/\{%(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*%\}|\{\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?\}/g;
+
+/** Numbers and dates are short already. */
+const UNLIMITED = new Set([
+	'year',
+	'date',
+	'track_number',
+	'track_total',
+	'disc_number',
+	'disc_total'
+]);
+
+/** Text variables the structure uses, each with its limit (`''` for none). */
+export function extractLimits(source: string): [string, string][] {
+	const out = new Map<string, string>();
+	for (const [, id, max] of source.matchAll(VAR_TOKEN)) {
+		if (id && !UNLIMITED.has(id) && !out.has(id)) out.set(id, max ?? '');
+	}
+	return [...out];
+}
+
+/** Rewrite every `{id}` output token with the new limit; empty or `<= 0` removes it. */
+export function rewriteLimit(source: string, id: string, raw: string): string {
+	const n = parseInt(raw, 10);
+	return source.replace(VAR_TOKEN, (token, name: string) =>
+		name !== id ? token : n > 0 ? `{${id}:${n}}` : `{${id}}`
+	);
+}
+
+/**
+ * Tokenize a folder structure template into lines of syntax-highlighted spans.
+ * Concatenating every token's `.text` on a line always equals that exact line
+ * verbatim (preserving every space and tab) so a transparent `<textarea>` stays
+ * pixel-aligned with the rendered overlay.
+ */
+export function tokenizeStructure(source: string): HighlightToken[][] {
+	const lines: HighlightToken[][] = [[]];
+	const push = (kind: TokenKind, text: string) => {
+		if (!text) return;
+		const parts = text.split(/\r\n|\r|\n/);
+		for (let p = 0; p < parts.length; p++) {
+			if (p > 0) lines.push([]);
+			const seg = parts[p];
+			if (!seg) continue;
+			const cur = lines[lines.length - 1];
+			const prev = cur[cur.length - 1];
+			if (prev && prev.kind === kind) prev.text += seg;
+			else cur.push({ kind, text: seg });
+		}
+	};
+
+	const n = source.length;
+	let i = 0;
+	let inDirective = false;
+	let inVar = false;
+	let varSawColon = false;
+	let inOptional = false;
+
+	while (i < n) {
+		if (inDirective) {
+			if (source[i] === '%' && source[i + 1] === '}') {
+				push('dir-delim', '%}');
+				i += 2;
+				inDirective = false;
+				continue;
+			}
+			const ch = source[i];
+			if (ch === '"' || ch === "'") {
+				const quote = ch;
+				let j = i + 1;
+				while (j < n && source[j] !== quote) {
+					if (source[j] === '\\' && j + 1 < n) j += 2;
+					else j += 1;
+				}
+				if (j < n && source[j] === quote) j += 1;
+				push('string', source.slice(i, j));
+				i = j;
+				continue;
+			}
+			if ((ch === '=' || ch === '!') && source[i + 1] === '=') {
+				push('op', source.slice(i, i + 2));
+				i += 2;
+				continue;
+			}
+			if (ch === '(' || ch === ')' || ch === ',') {
+				push('op', ch);
+				i += 1;
+				continue;
+			}
+			if (/[A-Za-z_]/.test(ch)) {
+				let j = i + 1;
+				while (j < n && /[A-Za-z0-9_]/.test(source[j])) j += 1;
+				const word = source.slice(i, j);
+				const kind: TokenKind = DIRECTIVE_KEYWORDS.has(word)
+					? 'keyword'
+					: DIRECTIVE_OPS.has(word)
+						? 'op'
+						: DIRECTIVE_FLAGS.has(word)
+							? 'flag'
+							: 'var';
+				push(kind, word);
+				i = j;
+				continue;
+			}
+			// Whitespace or other characters inside `{% ... %}`.
+			let j = i + 1;
+			while (
+				j < n &&
+				!(source[j] === '%' && source[j + 1] === '}') &&
+				!/["'=!(,)A-Za-z_]/.test(source[j])
+			) {
+				j += 1;
+			}
+			push('plain', source.slice(i, j));
+			i = j;
+			continue;
+		}
+
+		if (inVar) {
+			const ch = source[i];
+			if (ch === '}') {
+				push('var', '}');
+				i += 1;
+				inVar = false;
+				varSawColon = false;
+				continue;
+			}
+			if (ch === ':') {
+				push('limit', ':');
+				i += 1;
+				varSawColon = true;
+				continue;
+			}
+			let j = i + 1;
+			while (j < n && source[j] !== '}' && source[j] !== ':') j += 1;
+			push(varSawColon ? 'limit' : 'var', source.slice(i, j));
+			i = j;
+			continue;
+		}
+
+		const ch = source[i];
+		if (!inOptional && ch === '{' && source[i + 1] === '%') {
+			push('dir-delim', '{%');
+			i += 2;
+			inDirective = true;
+			continue;
+		}
+		if (ch === '{') {
+			push('var', '{');
+			i += 1;
+			inVar = true;
+			varSawColon = false;
+			continue;
+		}
+		if (ch === '/') {
+			push('slash', '/');
+			i += 1;
+			continue;
+		}
+		if (ch === '<' && !inOptional) {
+			push('legacy', '<');
+			i += 1;
+			inOptional = true;
+			continue;
+		}
+		if (ch === '>' && inOptional) {
+			push('legacy', '>');
+			i += 1;
+			inOptional = false;
+			continue;
+		}
+
+		let j = i + 1;
+		while (
+			j < n &&
+			source[j] !== '{' &&
+			source[j] !== '/' &&
+			source[j] !== '<' &&
+			source[j] !== '>'
+		) {
+			j += 1;
+		}
+		push('plain', source.slice(i, j));
+		i = j;
+	}
+
+	return lines;
+}
+
+/**
+ * Unescape a quoted string literal from inside a `{% ... %}` directive
+ * (matching `template.rs`'s `lex_expr` escapes: `\\`, `\"`, `\'`).
+ */
+function unescapeQuoted(quoted: string): string {
+	const inner = quoted.slice(1, -1);
+	let out = '';
+	for (let i = 0; i < inner.length; i++) {
+		if (inner[i] === '\\' && i + 1 < inner.length) {
+			out += inner[i + 1];
+			i += 1;
+		} else {
+			out += inner[i];
+		}
+	}
+	return out;
+}
+
+/**
+ * Extract unique non-empty collection names referenced in `collection == "..."`,
+ * `collection != "..."`, `collection in (...)`, or `collection not in (...)`
+ * conditions, in order of first appearance.
+ */
+export function extractTemplateCollections(source: string): string[] {
+	const out: string[] = [];
+	const add = (raw: string) => {
+		const s = unescapeQuoted(raw).trim();
+		if (s && !out.includes(s)) out.push(s);
+	};
+
+	const directiveRe = /\{%((?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*)%\}/g;
+	const tokenRe =
+		/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|==|!=|[(),]|[A-Za-z_][A-Za-z0-9_]*/g;
+
+	for (const match of source.matchAll(directiveRe)) {
+		const toks = [...match[1].matchAll(tokenRe)].map((m) => m[0]);
+		for (let i = 0; i < toks.length; i++) {
+			if (toks[i] !== 'collection') continue;
+			const next = toks[i + 1];
+			if (next === '==' || next === '!=') {
+				const str = toks[i + 2];
+				if (str && (str[0] === '"' || str[0] === "'")) {
+					add(str);
+					i += 2;
+				}
+			} else if (next === 'in' || (next === 'not' && toks[i + 2] === 'in')) {
+				let j = next === 'in' ? i + 2 : i + 3;
+				if (toks[j] !== '(') continue;
+				j += 1;
+				while (j < toks.length && toks[j] !== ')') {
+					const tok = toks[j];
+					if (tok[0] === '"' || tok[0] === "'") add(tok);
+					j += 1;
+				}
+				i = j;
+			}
+		}
+	}
+	return out;
+}
+
+/** Convert a 1-based `(line, charColumn)` position from the server into a UTF-16 string offset. */
+export function offsetAtLineCol(source: string, line: number, column: number): number {
+	const targetLine = Math.max(1, line);
+	const targetCol = Math.max(1, column);
+	let curLine = 1;
+	let i = 0;
+	while (i < source.length && curLine < targetLine) {
+		if (source[i] === '\r') {
+			i += source[i + 1] === '\n' ? 2 : 1;
+			curLine += 1;
+		} else if (source[i] === '\n') {
+			i += 1;
+			curLine += 1;
+		} else {
+			i += 1;
+		}
+	}
+	let col = 1;
+	while (i < source.length && col < targetCol && source[i] !== '\n' && source[i] !== '\r') {
+		const cp = source.codePointAt(i);
+		i += cp !== undefined && cp > 0xffff ? 2 : 1;
+		col += 1;
+	}
+	return i;
+}
+
+/** Starting offset of the line containing `pos` in `value`. */
+function lineStartOf(value: string, pos: number): number {
+	return pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1;
+}
+
+/** Handle `Tab` / `Shift+Tab` indentation inside the template editor. */
+export function editTab(value: string, start: number, end: number, shift: boolean): EditResult {
+	// Single caret with Tab: insert two spaces at the caret.
+	if (!shift && start === end) {
+		return {
+			value: value.slice(0, start) + INDENT + value.slice(end),
+			start: start + INDENT.length,
+			end: start + INDENT.length
+		};
+	}
+
+	const blockStart = lineStartOf(value, start);
+	// If a multi-line selection ends right at column 0 of a new line, don't indent that trailing line.
+	const effectiveEnd = end > start && value[end - 1] === '\n' ? end - 1 : end;
+	const nextNl = value.indexOf('\n', effectiveEnd);
+	const blockEnd = nextNl === -1 ? value.length : nextNl;
+	const block = value.slice(blockStart, blockEnd);
+	const lines = block.split('\n');
+
+	let newStart = start;
+	let newEnd = end;
+	let lineStart = blockStart;
+	const updated = lines.map((line, idx) => {
+		const thisLineStart = lineStart;
+		lineStart += line.length + 1;
+		if (!shift) {
+			if (idx === 0) newStart += INDENT.length;
+			newEnd += INDENT.length;
+			return INDENT + line;
+		}
+		const removed = line.startsWith(INDENT)
+			? INDENT.length
+			: line.startsWith(' ') || line.startsWith('\t')
+				? 1
+				: 0;
+		if (removed > 0) {
+			if (idx === 0) {
+				newStart -= Math.min(removed, Math.max(0, start - thisLineStart));
+			}
+			if (idx === lines.length - 1 && effectiveEnd === end) {
+				newEnd -= Math.min(removed, Math.max(0, end - thisLineStart));
+			} else {
+				newEnd -= removed;
+			}
+			return line.slice(removed);
+		}
+		return line;
+	});
+
+	const nextValue = value.slice(0, blockStart) + updated.join('\n') + value.slice(blockEnd);
+	return {
+		value: nextValue,
+		start: Math.max(blockStart, newStart),
+		end: Math.max(blockStart, newEnd)
+	};
+}
+
+/** Matches a line ending with an opening or branch-starting directive. */
+const OPENS_BLOCK =
+	/\{%\s*(?:if\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|elif\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|else)\s*%\}$/;
+
+/** Handle `Enter` with auto-indentation matching the current line (and extra indent after `{% if/elif/else %}`). */
+export function editEnter(value: string, start: number, end: number): EditResult {
+	const lineStart = lineStartOf(value, start);
+	const beforeCaret = value.slice(lineStart, start);
+	const baseIndent = beforeCaret.match(/^[ \t]*/)?.[0] ?? '';
+	const opensBlock =
+		beforeCaret.trimEnd().endsWith('%}') && OPENS_BLOCK.test(value.slice(0, start).trimEnd());
+	const extra = opensBlock ? INDENT : '';
+	const insertion = '\n' + baseIndent + extra;
+	return {
+		value: value.slice(0, start) + insertion + value.slice(end),
+		start: start + insertion.length,
+		end: start + insertion.length
+	};
+}
+
+/**
+ * Insert `text` at `[start, end]`, indenting subsequent lines of a multi-line
+ * snippet to match the current line's leading whitespace. If `select` is given,
+ * selects the first occurrence of `select` inside the inserted snippet.
+ */
+export function insertSnippet(
+	value: string,
+	start: number,
+	end: number,
+	text: string,
+	select?: string
+): EditResult {
+	const lineStart = lineStartOf(value, start);
+	const baseIndent = value.slice(lineStart, start).match(/^[ \t]*/)?.[0] ?? '';
+	const indented = text.includes('\n')
+		? text
+				.split('\n')
+				.map((line, idx) => (idx === 0 ? line : baseIndent + line))
+				.join('\n')
+		: text;
+	const nextValue = value.slice(0, start) + indented + value.slice(end);
+	if (select) {
+		const rel = indented.indexOf(select);
+		if (rel !== -1) {
+			return {
+				value: nextValue,
+				start: start + rel,
+				end: start + rel + select.length
+			};
+		}
+	}
+	const caret = start + indented.length;
+	return { value: nextValue, start: caret, end: caret };
+}
