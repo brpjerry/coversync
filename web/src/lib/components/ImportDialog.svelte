@@ -248,11 +248,7 @@
 	function needsValue(k: string) {
 		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
 		if (live.failing.includes(k)) {
-			return live.tracks.some((t) => {
-				if (!t.missing.includes(k)) return false;
-				const pending = edits[t.id]?.[k] ?? '';
-				return !pending || pending === (t.values[k] ?? '');
-			});
+			return live.tracks.some((t) => trackNeedsValue(t.id, k));
 		}
 		return false;
 	}
@@ -261,7 +257,7 @@
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
-		const pending = edits[id]?.[k] ?? '';
+		const pending = edits[id]?.[k]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? '';
 		return !pending || pending === (t.values[k] ?? '');
 	}
 
@@ -658,6 +654,7 @@
 						fields={{ track: trackCols, album: albumCols }}
 						{getField}
 						{setField}
+						onclearrestore={() => savedPrefills.clear()}
 						onaccept={(e, n) => {
 							accepted = e;
 							suggested = n;

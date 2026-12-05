@@ -1335,6 +1335,22 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     ]);
     assert!(suppressed.disagree.is_empty(), "{:?}", suppressed.disagree);
 
+    // 2h. `{album:6}` still flags distinct album titles (`Record US` vs `Record UK`) so the index
+    // doesn't split one folder into two Library albums; `<{track_number} of {track_total} - >`
+    // flags disagreeing `track_total` (1 vs 2) even when track 1 hides the optional as a single.
+    let s2i = setup("album-limit-split", "{album:6}/{title}");
+    let album_split = s2i.plan([&[("album", "Record US")], &[("album", "Record UK")]]);
+    assert_eq!(album_split.disagree, ["album"]);
+    let s2j = setup(
+        "opt-track-total",
+        "{album}/<{track_number} of {track_total} - >{title}",
+    );
+    let opt_total = s2j.plan([
+        &[("disc_total", "1"), ("track_total", "1")],
+        &[("disc_total", "1"), ("track_total", "2")],
+    ]);
+    assert_eq!(opt_total.disagree, ["track_total"]);
+
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
     // (never `missing: []` with `tracks: 1`).

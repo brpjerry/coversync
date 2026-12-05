@@ -1673,6 +1673,7 @@ struct Agreement {
     kinds: Vec<&'static str>,
     rendered: BTreeMap<&'static str, RenderedValues>,
     first_one_disc: Option<bool>,
+    first_one_track: Option<bool>,
 }
 
 fn check_rendered_var(
@@ -1723,11 +1724,25 @@ fn check_node_disagreements(
             }
             Node::Optional(parts) => {
                 if nodes_counts_discs(parts, true) {
+                    let counts_tracks = !parts
+                        .iter()
+                        .any(|p| matches!(p, Node::Var("disc_number", _)));
                     for track in tracks {
                         let single_disc = one_disc(track);
                         if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
                             push_unique(&mut out.kinds, "disc_total");
-                            break;
+                        }
+                        if counts_tracks && single_disc {
+                            let single = one_track(track);
+                            if out.first_one_track != Some(single)
+                                && parts.iter().all(|p| match p {
+                                    Node::Var(v, _) => value(track, v, separator).is_some(),
+                                    _ => true,
+                                })
+                                && *out.first_one_track.get_or_insert(single) != single
+                            {
+                                push_unique(&mut out.kinds, "track_total");
+                            }
                         }
                     }
                 }
@@ -1951,6 +1966,18 @@ impl Template {
         let mut out = Agreement::default();
         check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
         for (v, seen) in out.rendered {
+            if v == "album" && seen.sources.len() > 1 {
+                let mut titles = seen
+                    .sources
+                    .iter()
+                    .map(|s| s.as_deref().unwrap_or_default().to_lowercase());
+                if let Some(first) = titles.next()
+                    && titles.any(|title| title != first)
+                {
+                    push_unique(&mut out.kinds, "album");
+                    continue;
+                }
+            }
             if seen.names.len() > 1
                 && !seen.sources.iter().any(|source| {
                     seen.names

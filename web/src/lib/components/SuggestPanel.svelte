@@ -92,6 +92,7 @@
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
 		setField: (id: number | null, kind: string, value: string, action?: 'save' | 'restore') => void;
+		onclearrestore: () => void;
 		/** A field still holds what the dialog put in it (nothing was typed there). */
 		pristine?: (id: number | null, kind: string) => boolean;
 		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
@@ -124,6 +125,7 @@
 		fields,
 		getField,
 		setField,
+		onclearrestore,
 		pristine = () => true,
 		onaccept,
 		original,
@@ -504,6 +506,7 @@
 			}
 		}
 		restore.clear();
+		onclearrestore();
 		chosen.clear();
 		if (artOn) toggleArt(false);
 	}
