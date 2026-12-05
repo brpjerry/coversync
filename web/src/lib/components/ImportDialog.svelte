@@ -140,10 +140,14 @@
 	const prefillStart = untrack(() =>
 		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
 	);
-	const prefilled = new SvelteSet(prefillStart ? startCols.filter((k) => consensus(k)) : []);
+	const prefilled = new SvelteSet(
+		startCols.filter(
+			(k) => prefillStart && !(k === 'track_total' && initial.disagree.includes(k)) && consensus(k)
+		)
+	);
 	const savedPrefills = new Set<string>();
 	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(startCols.map((k) => [k, prefillStart ? consensus(k) : '']))
+		Object.fromEntries(startCols.map((k) => [k, prefilled.has(k) ? consensus(k) : '']))
 	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
