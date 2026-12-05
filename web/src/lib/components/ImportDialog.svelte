@@ -128,10 +128,6 @@
 	}
 	const startCols = untrack(() => albumCols);
 	const startTrackCols = untrack(() => trackCols);
-	const prefilled = new SvelteSet(startCols.filter((k) => consensus(k)));
-	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(startCols.map((k) => [k, consensus(k)]))
-	);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
 	const hadCollection = consensus('collection');
 	/** The collection last picked, in this browser: the next dialog's. */
@@ -139,6 +135,12 @@
 	/** An album without one starts on the one picked last, if Library setup still has it. */
 	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
 	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
+	/** Only prefill opening fields when the opening plan matches the initial collection. */
+	const prefillStart = !carried;
+	const prefilled = new SvelteSet(prefillStart ? startCols.filter((k) => consensus(k)) : []);
+	let albumValues = $state<Record<string, string>>(
+		Object.fromEntries(startCols.map((k) => [k, prefillStart ? consensus(k) : '']))
+	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
 		...new Set([...collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean))
@@ -148,6 +150,15 @@
 	let collection = $derived(collectionChoices.includes(picked) ? picked : '');
 	/** A collection picked here is the next dialog's as soon as it's picked. */
 	function pickCollection(value: string) {
+		if (value !== picked) {
+			for (const k of [...prefilled]) {
+				if ((albumValues[k] ?? '') === (startAlbum[k] ?? '')) {
+					albumValues[k] = '';
+					startAlbum[k] = '';
+					prefilled.delete(k);
+				}
+			}
+		}
 		picked = value;
 		writePref(COLLECTION_KEY, value);
 	}
@@ -199,18 +210,28 @@
 
 	/**
 	 * Whether an album field still needs a value under the latest plan: either
-	 * the tracks disagree on it, or at least one track's branch still lacks it.
+	 * the tracks disagree on it, or at least one track's branch still lacks a
+	 * usable value (including an unchanged value like `03.05.99` that `{year}`
+	 * could not read).
 	 */
 	function needsValue(k: string) {
 		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
-		if (live.failing.includes(k))
-			return live.tracks.some((t) => t.missing.includes(k) && !effective(t.id, k));
+		if (live.failing.includes(k)) {
+			return live.tracks.some((t) => {
+				if (!t.missing.includes(k)) return false;
+				const v = effective(t.id, k);
+				return !v || v === (t.values[k] ?? '');
+			});
+		}
 		return false;
 	}
 
 	/** Whether a specific track's cell still needs a value under the latest plan. */
 	function trackNeedsValue(id: number, k: string) {
-		return !!liveTrackById.get(id)?.missing.includes(k) && !effective(id, k);
+		const t = liveTrackById.get(id);
+		if (!t?.missing.includes(k)) return false;
+		const v = effective(id, k);
+		return !v || v === (t.values[k] ?? '');
 	}
 
 	// Album fields count once (one input), track fields once per track that needs them.
@@ -818,9 +839,13 @@
 										{label(k)}
 										<span class="note" class:bad={empty}>
 											{#if empty && differs}
-												differs between tracks; the folder structure needs one value
+												{@const existing = consensus(k)}
+												Tracks differ. Enter one value for the album.{#if existing}
+													{' '}One existing value is “{existing}”.{/if}
 											{:else if empty}
-												missing on {missingOnTracks(k)} of {tracks.length}
+												{@const existing = consensus(k)}
+												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
+													{' '}· others have “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
 												differs between tracks; this is what most have
 											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}

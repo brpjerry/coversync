@@ -267,33 +267,6 @@ pub fn read_album(
         .collect())
 }
 
-/// Album-wide kinds among the folder structure's `variables` on which
-/// `tracks` differ as names show them, which would spread the album over
-/// several folders: dates by year when the structure shows only the year,
-/// tags that hold several values by the first `separator` joins. A track
-/// without a value differs from one with it: an optional part would be left
-/// out for one and not the other.
-fn disagreeing(
-    variables: &[&'static str],
-    tracks: &[&HashMap<&'static str, String>],
-    separator: &str,
-) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for v in variables {
-        let kind = if *v == template::YEAR { "date" } else { *v };
-        if !rules::ALBUM_KINDS.contains(&kind) || out.contains(&kind) {
-            continue;
-        }
-        let mut shown = tracks.iter().map(|t| template::value(t, v, separator));
-        if let Some(first) = shown.next()
-            && shown.any(|v| v != first)
-        {
-            out.push(kind);
-        }
-    }
-    out
-}
-
 /// What to change so tracks stop sharing a file name, given the kinds the
 /// folder structure `uses` and whether the clashing tracks are on different discs.
 fn clash_fix(uses: &[&str], discs_differ: bool) -> &'static str {
@@ -390,13 +363,6 @@ pub fn plan(
     let mut tracks = Vec::new();
     // Each track's disc, to tell why file names clash.
     let mut discs = Vec::new();
-    // Whether each track's album has one disc, as optional parts and flags see it.
-    let mut one_disc = Vec::new();
-    // Per-track trace of rendered variables and evaluated predicates.
-    let mut traces = Vec::new();
-    // Variables rendered in some track's path: what the album's tracks have to
-    // agree on (first-value comparison).
-    let mut rendered_vars: Vec<&'static str> = Vec::new();
     // Per track, the kinds autofill filled, split at phrases and
     // substitutions changed, while no edit replaces them.
     let mut filled_by = Vec::new();
@@ -519,14 +485,6 @@ pub fn plan(
                 None
             }
         };
-        one_disc.push(template::one_disc(&values));
-        let trace = template.trace(&values);
-        for &v in &trace.rendered {
-            if !rendered_vars.contains(&v) {
-                rendered_vars.push(v);
-            }
-        }
-        traces.push(trace);
         discs.push(values.get("disc_number").map(|v| {
             let n = v.split('/').next().unwrap_or(v).trim();
             n.trim_start_matches('0').to_string()
@@ -613,85 +571,7 @@ pub fn plan(
         .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(k)))
         .collect();
     let values: Vec<_> = tracks.iter().map(|(_, t)| &t.values).collect();
-    let mut disagree = disagreeing(&rendered_vars, &values, &setup.rules.separator);
-    // Legacy `<{disc_number}>` / `<{track_number}>`: only check tracks that
-    // actually reached such an optional part.
-    let mut opt_disc_tracks = traces
-        .iter()
-        .enumerate()
-        .filter(|(_, tr)| tr.optional_disc)
-        .map(|(i, _)| one_disc[i]);
-    if let Some(first_od) = opt_disc_tracks.next()
-        && opt_disc_tracks.any(|o| o != first_od)
-        && !disagree.contains(&"disc_total")
-    {
-        disagree.push("disc_total");
-    }
-    // Evaluated conditional predicates: if tracks that reached the same
-    // predicate took different branches, attribute the difference only to the
-    // atomic comparisons or album flags whose own result AND enclosing
-    // predicate outcome actually differed among tracks that reached them.
-    let mut by_pred: std::collections::BTreeMap<usize, Vec<(usize, &template::PredicateEval)>> =
-        std::collections::BTreeMap::new();
-    for (i, tr) in traces.iter().enumerate() {
-        for p in &tr.predicates {
-            by_pred.entry(p.id).or_default().push((i, p));
-        }
-    }
-    for evals in by_pred.values() {
-        let Some(&(_, first)) = evals.first() else {
-            continue;
-        };
-        if !evals.iter().any(|(_, p)| p.result != first.result) {
-            continue;
-        }
-        let mut by_atom: std::collections::BTreeMap<usize, Vec<(usize, bool, template::AtomEval)>> =
-            std::collections::BTreeMap::new();
-        for &(track_idx, p) in evals {
-            for &atom in &p.atoms {
-                by_atom
-                    .entry(atom.id)
-                    .or_default()
-                    .push((track_idx, p.result, atom));
-            }
-        }
-        for obs in by_atom.values() {
-            let Some(&(first_idx, first_pred, first_atom)) = obs.first() else {
-                continue;
-            };
-            if !obs.iter().any(|(_, pred, _)| *pred != first_pred)
-                || !obs.iter().any(|(_, _, a)| a.result != first_atom.result)
-            {
-                continue;
-            }
-            match first_atom.subject {
-                template::AtomSubject::Var(v) => {
-                    let k = if v == template::YEAR { "date" } else { v };
-                    if rules::ALBUM_KINDS.contains(&k) && !disagree.contains(&k) {
-                        disagree.push(k);
-                    }
-                }
-                template::AtomSubject::MultiDisc => {
-                    if !disagree.contains(&"disc_total") {
-                        disagree.push("disc_total");
-                    }
-                }
-                template::AtomSubject::Single => {
-                    let disc_differs = obs
-                        .iter()
-                        .any(|(i, _, _)| one_disc[*i] != one_disc[first_idx]);
-                    // One track is single. Only a one-disc non-single also inspected its track total.
-                    let track_differs = obs.iter().any(|(i, _, atom)| one_disc[*i] && !atom.result);
-                    if disc_differs && !disagree.contains(&"disc_total") {
-                        disagree.push("disc_total");
-                    }
-                    if track_differs && !disagree.contains(&"track_total") {
-                        disagree.push("track_total");
-                    }
-                }
-            }
-        }
-    }
+    let mut disagree = template.disagreeing(&values);
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));
     let in_order = |per_track: &[Vec<&'static str>]| -> Vec<&'static str> {
@@ -1070,6 +950,17 @@ mod tests {
     fn album_wide_values_that_differ_would_split_the_album() {
         let track = |pairs: &[(&'static str, &str)]| -> HashMap<&'static str, String> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+        };
+        let disagreeing = |vars: &[&str], tracks: &[&HashMap<&'static str, String>], sep: &str| {
+            let src = vars
+                .iter()
+                .map(|v| format!("{{{v}}}"))
+                .collect::<Vec<_>>()
+                .join("/");
+            template::Template::parse(&src)
+                .unwrap()
+                .with_separator(sep)
+                .disagreeing(tracks)
         };
         let a = track(&[
             ("album", "chiptune collection 1"),

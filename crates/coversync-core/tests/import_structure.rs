@@ -1205,6 +1205,21 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     );
     assert!(sc_plan.disagree.is_empty(), "{:?}", sc_plan.disagree);
 
+    // 2c. `(genre == "Live" and title == "Encore") or track_number == "01"`:
+    // the `and` sub-expression is false on both tracks even though genre differs;
+    // only track_number selects the branch -> `genre` must not be flagged.
+    let s2c = setup(
+        "compound-false-and",
+        r#"{album}/{% if (genre == "Live" and title == "Encore") or track_number == "01" %}Special - {% endif %}{title}"#,
+    );
+    let false_and = s2c.plan([&[("genre", "Live")], &[("genre", "Rock")]]);
+    assert_eq!(
+        s2c.dests(&false_and),
+        ["Record/Special - One.flac", "Record/Two.flac"]
+    );
+    assert!(false_and.disagree.is_empty(), "{:?}", false_and.disagree);
+    assert!(false_and.ready(), "{:?}", false_and.problems);
+
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
     // (never `missing: []` with `tracks: 1`).

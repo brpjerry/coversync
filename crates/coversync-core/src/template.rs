@@ -109,19 +109,19 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Expr {
     /// A tag variable has a non-empty value.
-    Var(usize, &'static str),
+    Var(&'static str),
     /// Album has more than one disc (`!one_disc`).
-    MultiDisc(usize),
+    MultiDisc,
     /// Album is a single (`one_disc && track_total == 1`).
-    Single(usize),
+    Single,
     /// Exact match against a tag's value (or any split value for multi-value tags).
-    Eq(usize, &'static str, String),
+    Eq(&'static str, String),
     /// True when the tag is absent or none of its split values matches.
-    Ne(usize, &'static str, String),
+    Ne(&'static str, String),
     /// Exact match against any listed string (or any split value for multi-value tags).
-    In(usize, &'static str, Vec<String>),
+    In(&'static str, Vec<String>),
     /// True when the tag is absent or none of its split values is in the list.
-    NotIn(usize, &'static str, Vec<String>),
+    NotIn(&'static str, Vec<String>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -136,56 +136,10 @@ enum Node {
     /// Legacy `< >` optional section (single-segment, non-nested), or `{collection}`.
     Optional(Vec<Node>),
     /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`.
-    /// Each branch carries a deterministic parse-time predicate id for agreement checks.
     If {
-        branches: Vec<(usize, Expr, Vec<Node>)>,
+        branches: Vec<(Expr, Vec<Node>)>,
         else_branch: Option<Vec<Node>>,
     },
-}
-
-/// What an atomic condition inside `{% if %}` / `{% elif %}` inspected.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AtomSubject {
-    /// A template variable (tag kind id or [`YEAR`]).
-    Var(&'static str),
-    /// The `multi_disc` album flag.
-    MultiDisc,
-    /// The `single` album flag.
-    Single,
-}
-
-/// One atomic comparison or flag evaluated while checking a predicate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AtomEval {
-    /// Deterministic id identifying this atomic expression within its predicate.
-    pub id: usize,
-    /// What this atomic expression inspected.
-    pub subject: AtomSubject,
-    /// Whether this atomic expression evaluated true for this track.
-    pub result: bool,
-}
-
-/// One `{% if %}` / `{% elif %}` predicate evaluated while rendering a track.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PredicateEval {
-    /// Deterministic id identifying this branch condition within the template.
-    pub id: usize,
-    /// Whether the condition evaluated true for this track.
-    pub result: bool,
-    /// Atomic comparisons and flags actually evaluated (respecting short-circuiting).
-    pub atoms: Vec<AtomEval>,
-}
-
-/// Everything a template inspected and rendered for a single track (used by
-/// import agreement checks).
-#[derive(Debug, Default, Clone)]
-pub struct Trace {
-    /// Variables rendered into the track's path (excluding omitted optional parts).
-    pub rendered: Vec<&'static str>,
-    /// Conditional predicates evaluated for this track, in order.
-    pub predicates: Vec<PredicateEval>,
-    /// Whether this track reached a legacy `< >` optional part holding `disc_number` or `track_number`.
-    pub optional_disc: bool,
 }
 
 /// A parsed structure template: folders separated by `/`, the last being the file name.
@@ -588,15 +542,9 @@ struct ExprParser<'a> {
     tokens: Vec<(ExprTok, usize)>,
     pos: usize,
     end_pos: usize,
-    next_atom_id: usize,
 }
 
 impl<'a> ExprParser<'a> {
-    fn next_id(&mut self) -> usize {
-        let id = self.next_atom_id;
-        self.next_atom_id += 1;
-        id
-    }
     fn peek(&self) -> Option<&(ExprTok, usize)> {
         self.tokens.get(self.pos)
     }
@@ -690,11 +638,10 @@ impl<'a> ExprParser<'a> {
                             ),
                         ));
                     }
-                    let atom_id = self.next_id();
                     return Ok(if name == "multi_disc" {
-                        Expr::MultiDisc(atom_id)
+                        Expr::MultiDisc
                     } else {
-                        Expr::Single(atom_id)
+                        Expr::Single
                     });
                 }
                 if matches!(
@@ -718,17 +665,17 @@ impl<'a> ExprParser<'a> {
                     Some((ExprTok::Eq, _)) => {
                         self.next();
                         let s = self.expect_string("==")?;
-                        Ok(Expr::Eq(self.next_id(), id, s))
+                        Ok(Expr::Eq(id, s))
                     }
                     Some((ExprTok::Ne, _)) => {
                         self.next();
                         let s = self.expect_string("!=")?;
-                        Ok(Expr::Ne(self.next_id(), id, s))
+                        Ok(Expr::Ne(id, s))
                     }
                     Some((ExprTok::Ident(kw), _)) if kw == "in" => {
                         self.next();
                         let list = self.parse_string_list()?;
-                        Ok(Expr::In(self.next_id(), id, list))
+                        Ok(Expr::In(id, list))
                     }
                     Some((ExprTok::Ident(kw), _))
                         if kw == "not"
@@ -740,9 +687,9 @@ impl<'a> ExprParser<'a> {
                         self.next();
                         self.next();
                         let list = self.parse_string_list()?;
-                        Ok(Expr::NotIn(self.next_id(), id, list))
+                        Ok(Expr::NotIn(id, list))
                     }
-                    _ => Ok(Expr::Var(self.next_id(), id)),
+                    _ => Ok(Expr::Var(id)),
                 }
             }
             ExprTok::Str(_) => Err(err_at(
@@ -856,7 +803,6 @@ fn parse_directive(
         tokens: tokens.into_iter().skip(1).collect(),
         pos: 0,
         end_pos: close,
-        next_atom_id: 0,
     };
     match kw.as_str() {
         "if" => {
@@ -916,7 +862,6 @@ struct Parser<'a> {
     source: &'a str,
     pos: usize,
     end: usize,
-    next_pred_id: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -1042,13 +987,11 @@ impl<'a> Parser<'a> {
         let mut cur_cond = first_cond;
         let mut else_branch = None;
         loop {
-            let pred_id = self.next_pred_id;
-            self.next_pred_id += 1;
             let (body, stop) = self.parse_nodes(true, depth)?;
             if else_branch.is_some() {
                 unreachable!();
             }
-            branches.push((pred_id, cur_cond, body));
+            branches.push((cur_cond, body));
             match stop {
                 Stop::Elif(next_cond, _) => {
                     cur_cond = next_cond;
@@ -1278,7 +1221,7 @@ fn validate_paths(
                     }
                     Ok(())
                 };
-                for (_, _, body) in branches {
+                for (_, body) in branches {
                     run_branch(body)?;
                 }
                 run_branch(else_branch.as_deref().unwrap_or(&[]))?;
@@ -1341,7 +1284,7 @@ fn check_tail(nodes: &[Node]) -> Tail {
                 let mut all_have_var = true;
                 let iter = branches
                     .iter()
-                    .map(|(_, _, b)| b.as_slice())
+                    .map(|(_, b)| b.as_slice())
                     .chain(std::iter::once(else_branch.as_deref().unwrap_or(&[])));
                 for branch in iter {
                     match check_tail(branch) {
@@ -1368,14 +1311,10 @@ fn push_unique(out: &mut Vec<&'static str>, v: &'static str) {
 /// Collect every variable referenced in `expr`, in order of first appearance.
 fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
     match expr {
-        Expr::Var(_, v)
-        | Expr::Eq(_, v, _)
-        | Expr::Ne(_, v, _)
-        | Expr::In(_, v, _)
-        | Expr::NotIn(_, v, _) => {
+        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
             push_unique(out, v);
         }
-        Expr::MultiDisc(_) | Expr::Single(_) => {}
+        Expr::MultiDisc | Expr::Single => {}
         Expr::Not(e) => expr_vars(e, out),
         Expr::And(a, b) | Expr::Or(a, b) => {
             expr_vars(a, out);
@@ -1386,7 +1325,7 @@ fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
 
 fn expr_counts_discs(expr: &Expr) -> bool {
     match expr {
-        Expr::MultiDisc(_) | Expr::Single(_) => true,
+        Expr::MultiDisc | Expr::Single => true,
         Expr::Not(e) => expr_counts_discs(e),
         Expr::And(a, b) | Expr::Or(a, b) => expr_counts_discs(a) || expr_counts_discs(b),
         _ => false,
@@ -1404,7 +1343,7 @@ fn collect_vars(nodes: &[Node], out: &mut Vec<&'static str>) {
                 branches,
                 else_branch,
             } => {
-                for (_, cond, body) in branches {
+                for (cond, body) in branches {
                     expr_vars(cond, out);
                     collect_vars(body, out);
                 }
@@ -1431,7 +1370,7 @@ fn collect_limits(nodes: &[Node], out: &mut Vec<(&'static str, usize)>) {
                 branches,
                 else_branch,
             } => {
-                for (_, _, body) in branches {
+                for (_, body) in branches {
                     collect_limits(body, out);
                 }
                 if let Some(body) = else_branch {
@@ -1460,7 +1399,7 @@ fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
                 branches,
                 else_branch,
             } => {
-                for (_, cond, body) in branches {
+                for (cond, body) in branches {
                     if expr_counts_discs(cond) || nodes_counts_discs(body, in_optional) {
                         return true;
                     }
@@ -1497,7 +1436,7 @@ fn collect_required_kinds(nodes: &[Node]) -> Vec<&'static str> {
                 };
                 let mut iter = branches
                     .iter()
-                    .map(|(_, _, b)| collect_required_kinds(b))
+                    .map(|(_, b)| collect_required_kinds(b))
                     .chain(std::iter::once(collect_required_kinds(else_body)));
                 let Some(mut common) = iter.next() else {
                     continue;
@@ -1518,23 +1457,63 @@ fn nodes_has_conditionals(nodes: &[Node]) -> bool {
     nodes.iter().any(|n| matches!(n, Node::If { .. }))
 }
 
-/// Trace everything `nodes` inspects and renders for a single track.
-fn collect_trace(
+/// Collect variables actually inspected by `expr` for a single track (respecting short-circuiting).
+fn eval_expr_vars(
+    expr: &Expr,
+    values: &HashMap<&'static str, String>,
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) -> bool {
+    match expr {
+        Expr::Var(v) => {
+            push_unique(out, v);
+            !condition_values(values, v, separator).is_empty()
+        }
+        Expr::MultiDisc => !one_disc(values),
+        Expr::Single => one_disc(values) && one_track(values),
+        Expr::Eq(v, want) => {
+            push_unique(out, v);
+            condition_values(values, v, separator).contains(want)
+        }
+        Expr::Ne(v, want) => {
+            push_unique(out, v);
+            !condition_values(values, v, separator).contains(want)
+        }
+        Expr::In(v, list) => {
+            push_unique(out, v);
+            condition_values(values, v, separator)
+                .iter()
+                .any(|val| list.contains(val))
+        }
+        Expr::NotIn(v, list) => {
+            push_unique(out, v);
+            !condition_values(values, v, separator)
+                .iter()
+                .any(|val| list.contains(val))
+        }
+        Expr::Not(e) => !eval_expr_vars(e, values, separator, out),
+        Expr::And(a, b) => {
+            eval_expr_vars(a, values, separator, out) && eval_expr_vars(b, values, separator, out)
+        }
+        Expr::Or(a, b) => {
+            eval_expr_vars(a, values, separator, out) || eval_expr_vars(b, values, separator, out)
+        }
+    }
+}
+
+fn collect_shown_vars(
     nodes: &[Node],
     values: &HashMap<&'static str, String>,
     separator: &str,
-    trace: &mut Trace,
+    out: &mut Vec<&'static str>,
 ) {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => push_unique(&mut trace.rendered, v),
+            Node::Var(v, _) => push_unique(out, v),
             Node::Optional(parts) => {
-                if nodes_counts_discs(parts, true) {
-                    trace.optional_disc = true;
-                }
                 if optional(parts, values, separator).is_some() {
-                    collect_vars(parts, &mut trace.rendered);
+                    collect_vars(parts, out);
                 }
             }
             Node::If {
@@ -1542,25 +1521,15 @@ fn collect_trace(
                 else_branch,
             } => {
                 let mut matched = false;
-                for (id, cond, body) in branches {
-                    let mut eval = PredicateEval {
-                        id: *id,
-                        result: false,
-                        atoms: Vec::new(),
-                    };
-                    eval.result = eval_expr_recording(cond, values, separator, &mut |atom| {
-                        eval.atoms.push(atom);
-                    });
-                    let taken = eval.result;
-                    trace.predicates.push(eval);
-                    if taken {
-                        collect_trace(body, values, separator, trace);
+                for (cond, body) in branches {
+                    if eval_expr_vars(cond, values, separator, out) {
+                        collect_shown_vars(body, values, separator, out);
                         matched = true;
                         break;
                     }
                 }
                 if !matched && let Some(body) = else_branch {
-                    collect_trace(body, values, separator, trace);
+                    collect_shown_vars(body, values, separator, out);
                 }
             }
         }
@@ -1591,66 +1560,166 @@ fn condition_values(
 }
 
 fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &str) -> bool {
-    eval_expr_recording(expr, values, separator, &mut |_| {})
+    match expr {
+        Expr::Var(v) => !condition_values(values, v, separator).is_empty(),
+        Expr::MultiDisc => !one_disc(values),
+        Expr::Single => one_disc(values) && one_track(values),
+        Expr::Eq(v, want) => condition_values(values, v, separator).contains(want),
+        Expr::Ne(v, want) => !condition_values(values, v, separator).contains(want),
+        Expr::In(v, list) => condition_values(values, v, separator)
+            .iter()
+            .any(|val| list.contains(val)),
+        Expr::NotIn(v, list) => !condition_values(values, v, separator)
+            .iter()
+            .any(|val| list.contains(val)),
+        Expr::Not(e) => !eval_expr(e, values, separator),
+        Expr::And(a, b) => eval_expr(a, values, separator) && eval_expr(b, values, separator),
+        Expr::Or(a, b) => eval_expr(a, values, separator) || eval_expr(b, values, separator),
+    }
 }
 
-/// Evaluate `expr` with short-circuiting, passing each atomic comparison or
-/// album flag actually inspected along with its boolean result to `record`.
-fn eval_expr_recording(
+/// Attribute a boolean disagreement in `expr` across `tracks` (which all reached
+/// `expr`) only to sub-expressions whose own boolean result differed among the
+/// tracks that reached them, respecting `and`/`or` short-circuiting.
+fn blame_expr(
     expr: &Expr,
-    values: &HashMap<&'static str, String>,
+    tracks: &[&HashMap<&'static str, String>],
     separator: &str,
-    record: &mut impl FnMut(AtomEval),
-) -> bool {
-    let (id, subject, result) = match expr {
-        Expr::Var(id, v) => (
-            id,
-            AtomSubject::Var(v),
-            !condition_values(values, v, separator).is_empty(),
-        ),
-        Expr::MultiDisc(id) => (id, AtomSubject::MultiDisc, !one_disc(values)),
-        Expr::Single(id) => (
-            id,
-            AtomSubject::Single,
-            one_disc(values) && one_track(values),
-        ),
-        Expr::Eq(id, v, want) => (
-            id,
-            AtomSubject::Var(v),
-            condition_values(values, v, separator).contains(want),
-        ),
-        Expr::Ne(id, v, want) => (
-            id,
-            AtomSubject::Var(v),
-            !condition_values(values, v, separator).contains(want),
-        ),
-        Expr::In(id, v, list) | Expr::NotIn(id, v, list) => {
-            let found = condition_values(values, v, separator)
-                .iter()
-                .any(|val| list.contains(val));
-            let result = if matches!(expr, Expr::In(..)) {
-                found
-            } else {
-                !found
-            };
-            (id, AtomSubject::Var(v), result)
-        }
-        Expr::Not(e) => return !eval_expr_recording(e, values, separator, record),
+    out: &mut Vec<&'static str>,
+) {
+    let Some(&first) = tracks.first() else {
+        return;
+    };
+    let first_res = eval_expr(expr, first, separator);
+    if !tracks
+        .iter()
+        .skip(1)
+        .any(|t| eval_expr(expr, t, separator) != first_res)
+    {
+        return;
+    }
+    match expr {
+        Expr::Not(e) => blame_expr(e, tracks, separator, out),
         Expr::And(a, b) => {
-            return eval_expr_recording(a, values, separator, record)
-                && eval_expr_recording(b, values, separator, record);
+            blame_expr(a, tracks, separator, out);
+            let reaching_b: Vec<_> = tracks
+                .iter()
+                .copied()
+                .filter(|t| eval_expr(a, t, separator))
+                .collect();
+            blame_expr(b, &reaching_b, separator, out);
         }
         Expr::Or(a, b) => {
-            return eval_expr_recording(a, values, separator, record)
-                || eval_expr_recording(b, values, separator, record);
+            blame_expr(a, tracks, separator, out);
+            let reaching_b: Vec<_> = tracks
+                .iter()
+                .copied()
+                .filter(|t| !eval_expr(a, t, separator))
+                .collect();
+            blame_expr(b, &reaching_b, separator, out);
         }
-    };
-    record(AtomEval {
-        id: *id,
-        subject,
-        result,
-    });
-    result
+        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
+            let k = kind_of(v);
+            if rules::ALBUM_KINDS.contains(&k) {
+                push_unique(out, k);
+            }
+        }
+        Expr::MultiDisc => push_unique(out, "disc_total"),
+        Expr::Single => {
+            let first_disc = one_disc(first);
+            if tracks.iter().skip(1).any(|t| one_disc(t) != first_disc) {
+                push_unique(out, "disc_total");
+            }
+            // At least one track is single; only a one-disc non-single also inspected track_total.
+            if tracks.iter().any(|t| one_disc(t) && !one_track(t)) {
+                push_unique(out, "track_total");
+            }
+        }
+    }
+}
+
+fn check_rendered_var(
+    v: &'static str,
+    tracks: &[&HashMap<&'static str, String>],
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) {
+    let k = kind_of(v);
+    if !rules::ALBUM_KINDS.contains(&k) || out.contains(&k) {
+        return;
+    }
+    let mut shown = tracks.iter().map(|t| value(t, v, separator));
+    if let Some(first) = shown.next()
+        && shown.any(|val| val != first)
+    {
+        out.push(k);
+    }
+}
+
+fn check_node_disagreements(
+    nodes: &[Node],
+    tracks: &[&HashMap<&'static str, String>],
+    separator: &str,
+    out: &mut Vec<&'static str>,
+) {
+    if tracks.len() < 2 {
+        return;
+    }
+    for node in nodes {
+        match node {
+            Node::Text(_, _) | Node::Slash(_) => {}
+            Node::Var(v, _) => check_rendered_var(v, tracks, separator, out),
+            Node::Optional(parts) => {
+                if nodes_counts_discs(parts, true) {
+                    let first_disc = one_disc(tracks[0]);
+                    if tracks.iter().skip(1).any(|t| one_disc(t) != first_disc) {
+                        push_unique(out, "disc_total");
+                    }
+                }
+                if tracks
+                    .iter()
+                    .any(|t| optional(parts, t, separator).is_some())
+                {
+                    let mut vars = Vec::new();
+                    collect_vars(parts, &mut vars);
+                    for v in vars {
+                        check_rendered_var(v, tracks, separator, out);
+                    }
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let mut remaining: Vec<&HashMap<&'static str, String>> = tracks.to_vec();
+                for (cond, body) in branches {
+                    if remaining.is_empty() {
+                        break;
+                    }
+                    let mut taken = Vec::new();
+                    let mut next_remaining = Vec::new();
+                    for t in remaining {
+                        if eval_expr(cond, t, separator) {
+                            taken.push(t);
+                        } else {
+                            next_remaining.push(t);
+                        }
+                    }
+                    if !taken.is_empty() && !next_remaining.is_empty() {
+                        let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
+                        both.extend_from_slice(&taken);
+                        both.extend_from_slice(&next_remaining);
+                        blame_expr(cond, &both, separator, out);
+                    }
+                    check_node_disagreements(body, &taken, separator, out);
+                    remaining = next_remaining;
+                }
+                if let Some(body) = else_branch {
+                    check_node_disagreements(body, &remaining, separator, out);
+                }
+            }
+        }
+    }
 }
 
 struct RenderedSeg {
@@ -1721,7 +1790,7 @@ fn eval_nodes(
                 else_branch,
             } => {
                 let mut matched = false;
-                for (_, cond, body) in branches {
+                for (cond, body) in branches {
                     if eval_expr(cond, values, separator) {
                         eval_nodes(body, values, separator, segs, missing);
                         matched = true;
@@ -1759,7 +1828,6 @@ impl Template {
             source,
             pos: start,
             end,
-            next_pred_id: 0,
         };
         let (nodes, stop) = parser.parse_nodes(false, 0)?;
         debug_assert!(matches!(stop, Stop::End));
@@ -1807,29 +1875,20 @@ impl Template {
         out
     }
 
-    /// Trace everything this template inspects and renders for a track.
-    pub fn trace(&self, values: &HashMap<&'static str, String>) -> Trace {
-        let mut trace = Trace::default();
-        collect_trace(&self.nodes, values, &self.separator, &mut trace);
-        trace
+    /// Album-wide catalog kinds (and `disc_total`/`track_total`) that disagree
+    /// across `tracks` in a way that affects where this template places them.
+    pub fn disagreeing(&self, tracks: &[&HashMap<&'static str, String>]) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
+        out
     }
 
     /// Variables whose values affect a file's path with these values:
     /// condition variables evaluated, those outside optional parts in taken
     /// branches, and those in optional parts that aren't left out.
     pub fn shown_variables(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
-        let trace = self.trace(values);
         let mut out = Vec::new();
-        for p in &trace.predicates {
-            for atom in &p.atoms {
-                if let AtomSubject::Var(v) = atom.subject {
-                    push_unique(&mut out, v);
-                }
-            }
-        }
-        for v in trace.rendered {
-            push_unique(&mut out, v);
-        }
+        collect_shown_vars(&self.nodes, values, &self.separator, &mut out);
         out
     }
 
