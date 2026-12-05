@@ -1220,6 +1220,60 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     assert!(false_and.disagree.is_empty(), "{:?}", false_and.disagree);
     assert!(false_and.ready(), "{:?}", false_and.problems);
 
+    // 2d. `(track_number == "01" or genre == "Live") and title == "Intro"` with 3 tracks:
+    // track 01 is Intro (true); tracks 02 and 03 differ in genre and neither is Intro (both false).
+    // Only 02 & 03 inspect genre and both take the false branch -> `genre` must not be flagged.
+    let s2d = setup(
+        "compound-inner-or",
+        r#"{album}/{% if (track_number == "01" or genre == "Live") and title == "Intro" %}Special - {% endif %}{title}"#,
+    );
+    track(
+        &s2d.root.parent().unwrap().join("Inbox/Record/3.flac"),
+        "Three",
+        3,
+    );
+    rescan(&s2d);
+    let ids2d: Vec<i64> = s2d
+        .lib
+        .album(&s2d.album)
+        .unwrap()
+        .unwrap()
+        .tracks
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let edits2d: Edits = [
+        (
+            ids2d[0],
+            HashMap::from([
+                ("title".into(), "Intro".into()),
+                ("genre".into(), "Rock".into()),
+            ]),
+        ),
+        (ids2d[1], HashMap::from([("genre".into(), "Live".into())])),
+        (ids2d[2], HashMap::from([("genre".into(), "Pop".into())])),
+    ]
+    .into();
+    let plan2d = import::plan(&s2d.lib, &s2d.album, &edits2d, None).unwrap();
+    assert_eq!(
+        s2d.dests(&plan2d),
+        [
+            "Record/Special - Intro.flac",
+            "Record/Two.flac",
+            "Record/Three.flac"
+        ]
+    );
+    assert!(plan2d.disagree.is_empty(), "{:?}", plan2d.disagree);
+
+    // 2e. Same album folder tag rendered in separate branches of a per-track condition:
+    // differing `label` across branches must still be flagged so one album isn't split.
+    let s2e = setup(
+        "cross-branch-label",
+        r#"{% if track_number == "01" %}{label}/Lead - {% else %}{label}/{% endif %}{title}"#,
+    );
+    let split_label = s2e.plan([&[("label", "Sony")], &[("label", "Warner")]]);
+    assert_eq!(split_label.disagree, ["label"]);
+
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
     // (never `missing: []` with `tracks: 1`).

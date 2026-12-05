@@ -1465,38 +1465,16 @@ fn eval_expr_vars(
     out: &mut Vec<&'static str>,
 ) -> bool {
     match expr {
-        Expr::Var(v) => {
-            push_unique(out, v);
-            !condition_values(values, v, separator).is_empty()
-        }
-        Expr::MultiDisc => !one_disc(values),
-        Expr::Single => one_disc(values) && one_track(values),
-        Expr::Eq(v, want) => {
-            push_unique(out, v);
-            condition_values(values, v, separator).contains(want)
-        }
-        Expr::Ne(v, want) => {
-            push_unique(out, v);
-            !condition_values(values, v, separator).contains(want)
-        }
-        Expr::In(v, list) => {
-            push_unique(out, v);
-            condition_values(values, v, separator)
-                .iter()
-                .any(|val| list.contains(val))
-        }
-        Expr::NotIn(v, list) => {
-            push_unique(out, v);
-            !condition_values(values, v, separator)
-                .iter()
-                .any(|val| list.contains(val))
-        }
         Expr::Not(e) => !eval_expr_vars(e, values, separator, out),
         Expr::And(a, b) => {
             eval_expr_vars(a, values, separator, out) && eval_expr_vars(b, values, separator, out)
         }
         Expr::Or(a, b) => {
             eval_expr_vars(a, values, separator, out) || eval_expr_vars(b, values, separator, out)
+        }
+        atom => {
+            expr_vars(atom, out);
+            eval_expr(atom, values, separator)
         }
     }
 }
@@ -1578,23 +1556,27 @@ fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &st
     }
 }
 
-/// Attribute a boolean disagreement in `expr` across `tracks` (which all reached
-/// `expr`) only to sub-expressions whose own boolean result differed among the
-/// tracks that reached them, respecting `and`/`or` short-circuiting.
+/// Attribute a boolean disagreement in `expr` across `tracks` (each paired with
+/// its enclosing predicate's boolean outcome) only to sub-expressions where
+/// BOTH the sub-expression's result AND the enclosing predicate outcome
+/// differed among the tracks that reached them, respecting short-circuiting.
 fn blame_expr(
     expr: &Expr,
-    tracks: &[&HashMap<&'static str, String>],
+    tracks: &[(&HashMap<&'static str, String>, bool)],
     separator: &str,
     out: &mut Vec<&'static str>,
 ) {
-    let Some(&first) = tracks.first() else {
+    let Some(&(first, first_pred)) = tracks.first() else {
         return;
     };
+    if !tracks.iter().skip(1).any(|(_, p)| *p != first_pred) {
+        return;
+    }
     let first_res = eval_expr(expr, first, separator);
     if !tracks
         .iter()
         .skip(1)
-        .any(|t| eval_expr(expr, t, separator) != first_res)
+        .any(|(t, _)| eval_expr(expr, t, separator) != first_res)
     {
         return;
     }
@@ -1605,7 +1587,7 @@ fn blame_expr(
             let reaching_b: Vec<_> = tracks
                 .iter()
                 .copied()
-                .filter(|t| eval_expr(a, t, separator))
+                .filter(|(t, _)| eval_expr(a, t, separator))
                 .collect();
             blame_expr(b, &reaching_b, separator, out);
         }
@@ -1614,7 +1596,7 @@ fn blame_expr(
             let reaching_b: Vec<_> = tracks
                 .iter()
                 .copied()
-                .filter(|t| !eval_expr(a, t, separator))
+                .filter(|(t, _)| !eval_expr(a, t, separator))
                 .collect();
             blame_expr(b, &reaching_b, separator, out);
         }
@@ -1627,32 +1609,48 @@ fn blame_expr(
         Expr::MultiDisc => push_unique(out, "disc_total"),
         Expr::Single => {
             let first_disc = one_disc(first);
-            if tracks.iter().skip(1).any(|t| one_disc(t) != first_disc) {
+            if tracks
+                .iter()
+                .skip(1)
+                .any(|(t, _)| one_disc(t) != first_disc)
+            {
                 push_unique(out, "disc_total");
             }
             // At least one track is single; only a one-disc non-single also inspected track_total.
-            if tracks.iter().any(|t| one_disc(t) && !one_track(t)) {
+            if tracks.iter().any(|(t, _)| one_disc(t) && !one_track(t)) {
                 push_unique(out, "track_total");
             }
         }
     }
 }
 
+#[derive(Default)]
+struct Agreement {
+    kinds: Vec<&'static str>,
+    first_values: HashMap<&'static str, Option<String>>,
+    first_one_disc: Option<bool>,
+}
+
 fn check_rendered_var(
     v: &'static str,
     tracks: &[&HashMap<&'static str, String>],
     separator: &str,
-    out: &mut Vec<&'static str>,
+    rendered: bool,
+    out: &mut Agreement,
 ) {
     let k = kind_of(v);
-    if !rules::ALBUM_KINDS.contains(&k) || out.contains(&k) {
+    if !rules::ALBUM_KINDS.contains(&k) || out.kinds.contains(&k) {
         return;
     }
     let mut shown = tracks.iter().map(|t| value(t, v, separator));
-    if let Some(first) = shown.next()
-        && shown.any(|val| val != first)
-    {
-        out.push(k);
+    // An omitted optional can establish that a value is absent. Its other
+    // tags contributed no text to the path.
+    let mut observed = shown.by_ref().filter(|v| rendered || v.is_none());
+    if let Some(val) = observed.next() {
+        let first = out.first_values.entry(v).or_insert_with(|| val.clone());
+        if val != *first || observed.any(|v| v != *first) {
+            out.kinds.push(k);
+        }
     }
 }
 
@@ -1660,31 +1658,32 @@ fn check_node_disagreements(
     nodes: &[Node],
     tracks: &[&HashMap<&'static str, String>],
     separator: &str,
-    out: &mut Vec<&'static str>,
+    out: &mut Agreement,
 ) {
-    if tracks.len() < 2 {
+    if tracks.is_empty() {
         return;
     }
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => check_rendered_var(v, tracks, separator, out),
+            Node::Var(v, _) => check_rendered_var(v, tracks, separator, true, out),
             Node::Optional(parts) => {
                 if nodes_counts_discs(parts, true) {
-                    let first_disc = one_disc(tracks[0]);
-                    if tracks.iter().skip(1).any(|t| one_disc(t) != first_disc) {
-                        push_unique(out, "disc_total");
+                    for track in tracks {
+                        let single_disc = one_disc(track);
+                        if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
+                            push_unique(&mut out.kinds, "disc_total");
+                            break;
+                        }
                     }
                 }
-                if tracks
+                let rendered = tracks
                     .iter()
-                    .any(|t| optional(parts, t, separator).is_some())
-                {
-                    let mut vars = Vec::new();
-                    collect_vars(parts, &mut vars);
-                    for v in vars {
-                        check_rendered_var(v, tracks, separator, out);
-                    }
+                    .any(|t| optional(parts, t, separator).is_some());
+                let mut vars = Vec::new();
+                collect_vars(parts, &mut vars);
+                for v in vars {
+                    check_rendered_var(v, tracks, separator, rendered, out);
                 }
             }
             Node::If {
@@ -1707,9 +1706,9 @@ fn check_node_disagreements(
                     }
                     if !taken.is_empty() && !next_remaining.is_empty() {
                         let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
-                        both.extend_from_slice(&taken);
-                        both.extend_from_slice(&next_remaining);
-                        blame_expr(cond, &both, separator, out);
+                        both.extend(taken.iter().copied().map(|t| (t, true)));
+                        both.extend(next_remaining.iter().copied().map(|t| (t, false)));
+                        blame_expr(cond, &both, separator, &mut out.kinds);
                     }
                     check_node_disagreements(body, &taken, separator, out);
                     remaining = next_remaining;
@@ -1878,9 +1877,12 @@ impl Template {
     /// Album-wide catalog kinds (and `disc_total`/`track_total`) that disagree
     /// across `tracks` in a way that affects where this template places them.
     pub fn disagreeing(&self, tracks: &[&HashMap<&'static str, String>]) -> Vec<&'static str> {
-        let mut out = Vec::new();
+        if tracks.len() < 2 {
+            return Vec::new();
+        }
+        let mut out = Agreement::default();
         check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
-        out
+        out.kinds
     }
 
     /// Variables whose values affect a file's path with these values:

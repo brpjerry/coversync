@@ -117,10 +117,10 @@
 		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
 	const original = (id: number, k: string) => tracks.find((t) => t.id === id)?.values[k] ?? '';
 
-	/** The value most tracks already agree on, used to pre-fill album fields. */
-	function consensus(k: string) {
+	/** The value most tracks already agree on, used to pre-fill album fields or show examples. */
+	function consensus(k: string, list = tracks) {
 		const counts = new Map<string, number>();
-		for (const t of tracks) {
+		for (const t of list) {
 			const v = t.values[k];
 			if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
 		}
@@ -135,8 +135,10 @@
 	/** An album without one starts on the one picked last, if Library setup still has it. */
 	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
 	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
-	/** Only prefill opening fields when the opening plan matches the initial collection. */
-	const prefillStart = !carried;
+	/** Only prefill opening fields when every track already matches the opening collection choice. */
+	const prefillStart = untrack(() =>
+		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
+	);
 	const prefilled = new SvelteSet(prefillStart ? startCols.filter((k) => consensus(k)) : []);
 	let albumValues = $state<Record<string, string>>(
 		Object.fromEntries(startCols.map((k) => [k, prefillStart ? consensus(k) : '']))
@@ -194,9 +196,13 @@
 	/** Suggestions fill in the fields above as if typed. */
 	const getField = (id: number | null, k: string) =>
 		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
-	function setField(id: number | null, k: string, v: string) {
-		if (id === null) albumValues[k] = v;
-		else if (trackValues[id]) trackValues[id][k] = v;
+	function setField(id: number | null, k: string, v: string, restoring = false) {
+		if (id === null) {
+			if (!restoring && v === startAlbum[k]) prefilled.delete(k);
+			albumValues[k] = v;
+		} else if (trackValues[id]) {
+			trackValues[id][k] = v;
+		}
 	}
 
 	/** The latest plan from the server (updated as edits and collection change). */
@@ -211,16 +217,16 @@
 	/**
 	 * Whether an album field still needs a value under the latest plan: either
 	 * the tracks disagree on it, or at least one track's branch still lacks a
-	 * usable value (including an unchanged value like `03.05.99` that `{year}`
-	 * could not read).
+	 * usable value and has no unsent edit that differs from what `live` checked.
 	 */
 	function needsValue(k: string) {
 		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
 		if (live.failing.includes(k)) {
+			const typed = (albumValues[k] ?? '').trim();
 			return live.tracks.some((t) => {
 				if (!t.missing.includes(k)) return false;
-				const v = effective(t.id, k);
-				return !v || v === (t.values[k] ?? '');
+				const pending = typed || accepted[t.id]?.[k] || '';
+				return !pending || pending === (t.values[k] ?? '');
 			});
 		}
 		return false;
@@ -230,8 +236,9 @@
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
-		const v = effective(id, k);
-		return !v || v === (t.values[k] ?? '');
+		const typed = (trackValues[id]?.[k] ?? '').trim();
+		const pending = typed === original(id, k) ? '' : typed;
+		return !pending || pending === (t.values[k] ?? '');
 	}
 
 	// Album fields count once (one input), track fields once per track that needs them.
@@ -839,13 +846,15 @@
 										{label(k)}
 										<span class="note" class:bad={empty}>
 											{#if empty && differs}
-												{@const existing = consensus(k)}
+												{@const existing = consensus(k, live.tracks)}
 												Tracks differ. Enter one value for the album.{#if existing}
 													{' '}One existing value is “{existing}”.{/if}
 											{:else if empty}
-												{@const existing = consensus(k)}
+												{@const existing = live.tracks.find(
+													(t) => t.values[k] && !t.missing.includes(k)
+												)?.values[k]}
 												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
-													{' '}· others have “{existing}”{/if}
+													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
 												differs between tracks; this is what most have
 											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
@@ -857,7 +866,7 @@
 									</span>
 									<input
 										class:missing={empty}
-										bind:value={albumValues[k]}
+										bind:value={() => albumValues[k], (v) => setField(null, k, v)}
 										disabled={notEditable.includes(k)}
 										placeholder={notEditable.includes(k)
 											? "Can't be typed in"
