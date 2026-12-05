@@ -69,7 +69,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.saveLookups === this.saved.saveLookups ? 0 : 1) +
 			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
 			(this.trash.trim() === this.saved.trash ? 0 : 1) +
-			(this.trashDays === this.saved.trashDays ? 0 : 1) +
+			// Hidden without a trash folder, the days aren't saved then.
+			(this.trash.trim() && this.trashDays !== this.saved.trashDays ? 1 : 0) +
 			(this.keyDraft === null ? 0 : 1)
 	);
 	/** Move deletes originals, so the Inbox folder must be writable. */
@@ -159,6 +160,17 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.keyDraft = null;
 	}
 
+	/**
+	 * The days typed, as a whole number the daemon reads: out of range, empty
+	 * or not a number, it says what it takes rather than failing to read it.
+	 */
+	#days() {
+		const d = this.trashDays;
+		return typeof d === 'number' && Number.isFinite(d)
+			? Math.min(0xffffffff, Math.max(0, Math.round(d)))
+			: 0;
+	}
+
 	/** Returns whether the Inbox or uploads folder changed (the daemon rescans then). */
 	save(): Promise<boolean> {
 		const before = [this.saved.folder, this.saved.uploads];
@@ -179,8 +191,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 							},
 							keep_added: this.keepAdded,
 							trash: this.trash.trim() || null,
-							// Out of range or empty, the daemon says what it takes.
-							trash_days: Math.max(0, Math.round(this.trashDays ?? 0))
+							trash_days: this.trash.trim() ? this.#days() : this.saved.trashDays
 						},
 						this.keyDraft?.trim() ?? undefined
 					)

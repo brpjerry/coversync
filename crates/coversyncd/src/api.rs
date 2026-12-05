@@ -4232,5 +4232,113 @@ mod tests {
             state.lib.inbox_setup().unwrap().trash,
             Some(dir.join("Trash").display().to_string())
         );
+        // Not where the folder holding it isn't there (an unmounted disk).
+        let err = save(dir.join("Gone/Trash")).await.err().unwrap();
+        assert!(err.1.contains("isn't there"), "{}", err.1);
+        // A Library folder moved over the trash folder isn't saved either.
+        let library = LibrarySetup {
+            folder: Some(dir.join("Trash/Library").display().to_string()),
+            ..state.lib.library_setup().unwrap()
+        };
+        let err = save_library_setup(State(state.clone()), Json(library))
+            .await
+            .err()
+            .unwrap();
+        assert!(err.1.contains("trash folder"), "{}", err.1);
+    }
+
+    // An album moved back from the trash folder, marker and all, and deleted
+    // again goes whole again, with a marker of its own time.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_moved_back_from_the_trash_goes_whole_again() {
+        let (state, inbox) = inbox_daemon("delete-restored");
+        let dir = inbox.parent().unwrap().to_path_buf();
+        let _scratch = Scratch(dir.clone());
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
+        delete_ids(&state, &[detail(&state, "Record").album.id])
+            .await
+            .unwrap();
+        std::fs::rename(trash.join("Record"), inbox.join("Record")).unwrap();
+        rescan_now(&state);
+        assert_eq!(titles(&state, Collection::Inbox), ["Other", "Record"]);
+        let r = delete_ids(&state, &[detail(&state, "Record").album.id])
+            .await
+            .unwrap();
+        assert_eq!(
+            r["deleted"][0]["trashed"],
+            trash.join("Record").display().to_string()
+        );
+        assert!(!inbox.join("Record").exists());
+        assert!(trash.join("Record/scan.jpg").exists());
+        let marker =
+            std::fs::read(trash.join("Record").join(coversync_core::trash::MARKER)).unwrap();
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&marker).unwrap()["deleted_at"].is_i64()
+        );
+    }
+
+    // An album whose files are gone already is forgotten without a fuss,
+    // and leaves no empty folder in the trash folder.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_already_gone_from_disk_is_forgotten_and_trashes_nothing() {
+        let (state, inbox) = inbox_daemon("delete-gone");
+        let dir = inbox.parent().unwrap().to_path_buf();
+        let _scratch = Scratch(dir.clone());
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        let id = detail(&state, "Record").album.id;
+        std::fs::remove_dir_all(inbox.join("Record")).unwrap();
+        let r = delete_ids(&state, &[id]).await.unwrap();
+        assert_eq!(r["deleted"][0]["files"], 3);
+        assert_eq!(r["deleted"][0]["trashed"], serde_json::Value::Null);
+        assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+    }
+
+    // A move that fails leaves nothing in the trash folder: no empty or
+    // unmarked folder that emptying would never take.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_failed_move_leaves_nothing_in_the_trash_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = daemon_dir("delete-readonly");
+        let _scratch = Scratch(dir.clone());
+        let inbox = dir.join("inbox");
+        for (file, album) in [("a1.flac", "A"), ("b1.flac", "B")] {
+            flac(
+                &inbox.join("Mixed").join(file),
+                &["ARTIST=Artist", &format!("ALBUM={album}"), "TITLE=Song"],
+            );
+        }
+        let state = crate::test_state(&dir);
+        state
+            .lib
+            .set_inbox_setup(InboxSetup {
+                folder: Some(inbox.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        rescan_now(&state);
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        let mixed = inbox.join("Mixed");
+        std::fs::set_permissions(&mixed, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root writes anywhere: nothing to test then.
+        if std::fs::write(mixed.join("probe"), b"").is_ok() {
+            std::fs::set_permissions(&mixed, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let err = delete_ids(&state, &[detail(&state, "A").album.id])
+            .await
+            .unwrap_err();
+        std::fs::set_permissions(&mixed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
+        assert!(mixed.join("a1.flac").exists());
+        assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
+        assert_eq!(titles(&state, Collection::Inbox), ["A", "B"]);
     }
 }

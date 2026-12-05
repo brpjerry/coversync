@@ -1746,8 +1746,11 @@
 		for (const id of ids) leavingHere.add(id);
 		try {
 			const r = await api.deleteAlbums(ids);
-			// The sheet of an album deleted closes first, so history stays tidy.
+			// The sheet of an album deleted closes first, so history stays tidy;
+			// one only partly deleted shows what's left.
 			if (openId && r.deleted.some((d) => d.album_id === openId)) await close();
+			else if (openId && r.failed.some((f) => f.album_id === openId))
+				enqueue({ kind: 'notice', id: openId, previous: null });
 			await inboxChanged();
 			devices.readSyncAll();
 			const n = r.deleted.length;
@@ -1770,6 +1773,7 @@
 			toast(e instanceof ApiError ? e.message : `${what} deleted`, 'error', 8000);
 			// Some files may have gone all the same.
 			inboxChanged();
+			if (openId && ids.includes(openId)) enqueue({ kind: 'notice', id: openId, previous: null });
 		} finally {
 			for (const id of ids) leavingHere.delete(id);
 			dismiss(working);

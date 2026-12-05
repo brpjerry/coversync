@@ -99,6 +99,13 @@ pub async fn delete(
                 }
             }
         }
+        if !failed.is_empty() {
+            // What's left of an album may have lost the file its cover came
+            // from: refreshed before clients hear of it and reload.
+            if let Err(e) = scan::refresh_covers(&s.lib, &s.covers, &Progress::default()) {
+                tracing::warn!("covers not refreshed after a failed delete: {e}");
+            }
+        }
         // Clients reload them; one that failed may have lost some files.
         let changed: Vec<String> = deleted
             .iter()
@@ -107,12 +114,6 @@ pub async fn delete(
             .collect();
         if !changed.is_empty() {
             s.events.publish(Notice::Deleted { album_ids: changed });
-        }
-        if !failed.is_empty() {
-            // What's left of an album may have lost the file its cover came from.
-            if let Err(e) = scan::refresh_covers(&s.lib, &s.covers, &Progress::default()) {
-                tracing::warn!("covers not refreshed after a failed delete: {e}");
-            }
         }
         match first_error {
             Some(e) if deleted.is_empty() => Err(e),
@@ -145,6 +146,8 @@ fn empty_trash(s: &crate::AppState) {
 /// Empty the trash folder now, and every [`EMPTY_EVERY`] after.
 pub async fn housekeeping(state: Shared) {
     let mut tick = tokio::time::interval(EMPTY_EVERY);
+    // A machine waking from sleep empties once, not once an hour missed.
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         let s = state.clone();
