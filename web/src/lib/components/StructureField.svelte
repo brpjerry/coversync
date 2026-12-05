@@ -45,10 +45,9 @@
 		device = false
 	}: Props = $props();
 
+	const keyHintId = $props.id();
 	let textarea = $state<HTMLTextAreaElement>();
 	let preview = $state<StructurePreview | null>(null);
-	/** The exact template text that `preview` was computed for (so error lines never lag). */
-	let previewFor = $state('');
 	let previewFailed = $state(false);
 	let varFilter = $state('');
 	/**
@@ -58,18 +57,17 @@
 	 * - non-empty string: preview as if files belong to that collection
 	 */
 	let previewCollection = $state<string | undefined>(undefined);
-	/** After pressing Esc in the editor, the next Tab moves focus out instead of indenting. */
+	/** After pressing Esc in the editor, the next Tab or Shift+Tab moves focus out instead of indenting. */
 	let tabMovesFocus = $state(false);
 	let seq = 0;
 
 	let lines = $derived(tokenizeStructure(value));
-	let errorLine = $derived(
-		previewFor === value && preview?.error && preview.error_line ? preview.error_line : null
-	);
+	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
 
-	/** Configured collections plus any collection strings referenced in `{% if %}` conditions. */
+	/** Configured collections (trimmed, non-empty) plus any collection strings referenced in `{% if %}` conditions. */
+	let cleanCollections = $derived(collections.map((c) => c.trim()).filter(Boolean));
 	let scenarioCollections = $derived([
-		...new Set([...collections, ...extractTemplateCollections(value)])
+		...new Set([...cleanCollections, ...extractTemplateCollections(value)])
 	]);
 	let showScenarios = $derived(scenarioCollections.length > 0 || /\bcollection\b/.test(value));
 	let effectivePreviewCollection = $derived(
@@ -86,13 +84,14 @@
 		const sep = separator;
 		const col = effectivePreviewCollection;
 		const mine = ++seq;
+		preview = null;
+		previewFailed = false;
 		const timer = setTimeout(async () => {
 			try {
 				// A device's goes by the daemon's saved separator, which this page may not have yet.
 				const p = await api.preview(structure, device ? undefined : sep, col);
 				if (mine === seq) {
 					preview = p;
-					previewFor = structure;
 					previewFailed = false;
 				}
 			} catch {
@@ -104,11 +103,28 @@
 	});
 
 	async function applyEdit(res: EditResult) {
+		const el = textarea;
+		const direction = el?.selectionDirection ?? undefined;
+		if (el && el.value !== res.value) {
+			const before = el.value;
+			let start = 0;
+			while (start < before.length && before[start] === res.value[start]) start++;
+			let end = before.length;
+			let nextEnd = res.value.length;
+			while (end > start && nextEnd > start && before[end - 1] === res.value[nextEnd - 1]) {
+				end--;
+				nextEnd--;
+			}
+			const inserted = res.value.slice(start, nextEnd);
+			el.focus();
+			el.setSelectionRange(start, end);
+			document.execCommand(inserted ? 'insertText' : 'delete', false, inserted);
+		}
 		value = res.value;
 		await tick();
-		if (!textarea) return;
-		textarea.focus();
-		textarea.setSelectionRange(res.start, res.end);
+		if (!el) return;
+		el.focus();
+		el.setSelectionRange(res.start, res.end, direction);
 	}
 
 	/** Put `{id}` at the cursor and keep editing after it. */
@@ -124,15 +140,24 @@
 		const start = textarea?.selectionStart ?? text.length;
 		const end = textarea?.selectionEnd ?? text.length;
 		if (kind === 'collection') {
-			const sample = (collections[0] || 'Soundtracks').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+			const sample = (cleanCollections[0] || 'Soundtracks')
+				.replace(/[\r\n]+/g, ' ')
+				.replace(/\\/g, '\\\\')
+				.replace(/"/g, '\\"');
 			const snippet = [
-				`{% if collection == "${sample}" %}`,
+				'{% if collection == "" %}',
 				'  {collection}/{album}',
 				'{% else %}',
 				'  {album_artist}/{album}',
 				'{% endif %}'
 			].join('\n');
-			applyEdit(insertSnippet(text, start, end, snippet, sample));
+			const edit = insertSnippet(text, start, end, snippet, '""');
+			const at = edit.start + 1;
+			applyEdit({
+				value: edit.value.slice(0, at) + sample + edit.value.slice(at),
+				start: at,
+				end: at + sample.length
+			});
 		} else if (kind === 'multi_disc') {
 			applyEdit(insertSnippet(text, start, end, '{% if multi_disc %}{disc_number}-{% endif %}'));
 		} else {
@@ -141,6 +166,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'Escape') {
 			if (!tabMovesFocus) {
 				tabMovesFocus = true;
@@ -158,6 +184,7 @@
 			applyEdit(editTab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey));
 			return;
 		}
+		if (e.key === 'Shift') return;
 		tabMovesFocus = false;
 		if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
 			e.preventDefault();
@@ -213,17 +240,18 @@
 					autocapitalize="off"
 					wrap="off"
 					aria-label="Folder structure"
+					aria-describedby={keyHintId}
 					{onkeydown}
 					onmousedown={() => (tabMovesFocus = false)}
 					onblur={() => (tabMovesFocus = false)}></textarea>
 			</div>
 		</div>
 		<div class="editor-foot">
-			{#if tabMovesFocus}
-				<span class="kbd-hint active">Press Tab to leave editor</span>
-			{:else}
-				<span class="kbd-hint">Tab indents · Esc then Tab leaves</span>
-			{/if}
+			<span id={keyHintId} class="kbd-hint" class:active={tabMovesFocus}>
+				{tabMovesFocus
+					? 'Tab or Shift+Tab leaves the editor'
+					: 'Tab indents · Esc then Tab or Shift+Tab leaves'}
+			</span>
 			<span class="line-count tabular">
 				{lines.length}
 				{lines.length === 1 ? 'line' : 'lines'}
@@ -238,7 +266,7 @@
 				<button
 					type="button"
 					class="scenario"
-					class:on={effectivePreviewCollection === undefined}
+					aria-pressed={effectivePreviewCollection === undefined}
 					onclick={() => (previewCollection = undefined)}
 				>
 					Files’ own tags
@@ -246,7 +274,7 @@
 				<button
 					type="button"
 					class="scenario"
-					class:on={effectivePreviewCollection === ''}
+					aria-pressed={effectivePreviewCollection === ''}
 					onclick={() => (previewCollection = '')}
 				>
 					No collection
@@ -255,7 +283,7 @@
 					<button
 						type="button"
 						class="scenario"
-						class:on={effectivePreviewCollection === col}
+						aria-pressed={effectivePreviewCollection === col}
 						onclick={() => (previewCollection = col)}
 					>
 						{col}
@@ -295,14 +323,12 @@
 				<p class="muted">No Inbox or Library tracks available to preview.</p>
 			{/each}
 			{#if device && preview.examples.length}
-				<p class="requires">
-					Example paths use the files’ current tags, before numbering names that clash.
-				</p>
+				<p class="requires">Example paths are shown before the device numbers names that clash.</p>
 			{/if}
-			{#if preview.requires.length && device}
+			{#if device && (preview.requires.length || preview.examples.some((e) => e.missing.length))}
 				<p class="requires">
-					A file without a value for one of these leaves that part empty, or <b>_</b> for a whole name.
-					It still goes to the device.
+					Files with missing tags still go to the device. A missing value leaves that part empty, or
+					<b>_</b> for a whole name.
 				</p>
 			{:else if preview.requires.length}
 				<p class="requires">
@@ -312,6 +338,8 @@
 							: ''}{/each}; these count as required tags.
 				</p>
 			{/if}
+		{:else}
+			<p class="muted">Updating preview…</p>
 		{/if}
 	</div>
 
@@ -728,6 +756,8 @@
 		color: var(--text-3);
 	}
 	.scenario {
+		max-width: 100%;
+		overflow-wrap: anywhere;
 		padding: 3px 9px;
 		border-radius: 999px;
 		border: 1px solid var(--border);
@@ -743,7 +773,7 @@
 		border-color: var(--border-strong);
 		color: var(--text);
 	}
-	.scenario.on {
+	.scenario[aria-pressed='true'] {
 		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
 		background: color-mix(in oklab, var(--accent) 16%, var(--bg-raised));
 		color: var(--text);

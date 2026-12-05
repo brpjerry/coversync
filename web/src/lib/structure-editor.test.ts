@@ -114,6 +114,13 @@ describe('structure-editor', () => {
 		// Outdenting when selection ends inside the last line's leading spaces clamps to line start
 		const clamped = editTab('  a\n  b', 0, 5, true);
 		expect(clamped).toEqual({ value: 'a\nb', start: 0, end: 2 });
+
+		// Shift+Tab at offset 0 on a leading blank line leaves the newline intact
+		const blankFirst = editTab('\n{title}', 0, 0, true);
+		expect(blankFirst).toEqual({ value: '\n{title}', start: 0, end: 0 });
+		// Selecting the first newline and indenting indents only line 1
+		const indentBlankFirst = editTab('\n{title}', 0, 1, false);
+		expect(indentBlankFirst).toEqual({ value: '  \n{title}', start: 2, end: 3 });
 	});
 
 	// Bugs caught: 0, False positives: 0
@@ -130,6 +137,17 @@ describe('structure-editor', () => {
 		const nestedElif = '  {% elif genre == "Rock" %}';
 		const r3 = editEnter(nestedElif, nestedElif.length, nestedElif.length);
 		expect(r3.value).toBe('  {% elif genre == "Rock" %}\n    ');
+
+		// Multiline `{% if ... %}` header closing on a later line still indents the body
+		const multilineIf = '{% if collection in (\n  "Anime",\n  "Games"\n) %}';
+		const r4 = editEnter(multilineIf, multilineIf.length, multilineIf.length);
+		expect(r4.value).toBe(`${multilineIf}\n  `);
+		expect(r4.start).toBe(r4.value.length);
+
+		// Enter at offset 0 on a leading blank line does not copy indentation from line 2
+		const leadBlank = '\n  {title}';
+		const r5 = editEnter(leadBlank, 0, 0);
+		expect(r5).toEqual({ value: '\n\n  {title}', start: 1, end: 1 });
 	});
 
 	// Bugs caught: 0, False positives: 0
@@ -141,6 +159,14 @@ describe('structure-editor', () => {
 			'  {% if collection == "Soundtracks" %}\n    {collection}/{album}\n  {% endif %}'
 		);
 		expect(res.value.slice(res.start, res.end)).toBe('Soundtracks');
+
+		// Fixed empty-quote slot avoids matching `collection` on the left of `==`
+		const emptySlot = '{% if collection == "" %}\n  {collection}/{album}\n{% endif %}';
+		const slot = insertSnippet('', 0, 0, emptySlot, '""');
+		const at = slot.start + 1;
+		const filled = slot.value.slice(0, at) + 'collection' + slot.value.slice(at);
+		expect(filled.slice(at, at + 'collection'.length)).toBe('collection');
+		expect(filled.startsWith('{% if collection == "collection" %}')).toBe(true);
 	});
 
 	// Bugs caught: 0, False positives: 0

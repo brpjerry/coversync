@@ -310,6 +310,11 @@ export function offsetAtLineCol(source: string, line: number, column: number): n
 	return i;
 }
 
+/** Starting offset of the line containing `pos` in `value`. */
+function lineStartOf(value: string, pos: number): number {
+	return pos === 0 ? 0 : value.lastIndexOf('\n', pos - 1) + 1;
+}
+
 /** Handle `Tab` / `Shift+Tab` indentation inside the template editor. */
 export function editTab(value: string, start: number, end: number, shift: boolean): EditResult {
 	// Single caret with Tab: insert two spaces at the caret.
@@ -321,7 +326,7 @@ export function editTab(value: string, start: number, end: number, shift: boolea
 		};
 	}
 
-	const blockStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+	const blockStart = lineStartOf(value, start);
 	// If a multi-line selection ends right at column 0 of a new line, don't indent that trailing line.
 	const effectiveEnd = end > start && value[end - 1] === '\n' ? end - 1 : end;
 	const nextNl = value.indexOf('\n', effectiveEnd);
@@ -373,10 +378,12 @@ const OPENS_BLOCK =
 
 /** Handle `Enter` with auto-indentation matching the current line (and extra indent after `{% if/elif/else %}`). */
 export function editEnter(value: string, start: number, end: number): EditResult {
-	const lineStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+	const lineStart = lineStartOf(value, start);
 	const beforeCaret = value.slice(lineStart, start);
 	const baseIndent = beforeCaret.match(/^[ \t]*/)?.[0] ?? '';
-	const extra = OPENS_BLOCK.test(beforeCaret.trimEnd()) ? INDENT : '';
+	const opensBlock =
+		beforeCaret.trimEnd().endsWith('%}') && OPENS_BLOCK.test(value.slice(0, start).trimEnd());
+	const extra = opensBlock ? INDENT : '';
 	const insertion = '\n' + baseIndent + extra;
 	return {
 		value: value.slice(0, start) + insertion + value.slice(end),
@@ -397,7 +404,7 @@ export function insertSnippet(
 	text: string,
 	select?: string
 ): EditResult {
-	const lineStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+	const lineStart = lineStartOf(value, start);
 	const baseIndent = value.slice(lineStart, start).match(/^[ \t]*/)?.[0] ?? '';
 	const indented = text.includes('\n')
 		? text

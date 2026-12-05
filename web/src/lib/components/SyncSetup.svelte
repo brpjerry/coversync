@@ -153,7 +153,7 @@
 	function syncSummary(s: DeviceSettings) {
 		return [
 			s.structure
-				? `Folders as ${s.structure.replace(/\s+/g, ' ').trim()}`
+				? `Folders as ${s.structure.replace(/[ \t]*[\r\n][ \t\r\n]*/g, ' ').trim()}`
 				: "The Library's folders",
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
 			s.art.max_width && `cover at most ${s.art.max_width} px wide`,
