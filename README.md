@@ -122,7 +122,9 @@ used on a home server.
   inline spaces stay. Legacy `< >` optional parts still work: a part in `< >`
   is left out when a variable in it has no value, when it holds `{disc_number}`
   and the album has one disc, or when it holds `{track_number}` and the album
-  is a single. The default,
+  is a single. A folder containing only omitted parts and whitespace disappears
+  (earlier versions used `_` when a space separated two omitted parts, so
+  applying the structure to existing files can move them up one folder). The default,
   `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
   files `2-05 - Title`, `05 - Title` or `Title`; `<Disc {disc_number}>/`
   makes a disc folder only for albums with more than one. Every name it makes works on Windows, SMB shares and FAT32 or exFAT
@@ -262,9 +264,9 @@ used on a home server.
   phone it's left out of the bar and Edit tags… has it. **Edit tags…** sets
   Collection, Album artist and Genre on every track of each album: each
   field shows how many albums have which value, and a field left as it is
-  keeps each album's own. A tag Library setup needs (a required one, or one
-  outside the folder structure's optional `< >` parts) can't be emptied, nor
-  can a required Collection be set to None. The albums are saved one after
+  keeps each album's own. The dialog prevents clearing tags required by the
+  rules or by every branch, including setting a required Collection to None;
+  each save also checks what that album's branch needs. The albums are saved one after
   another as the tag editor saves them (an album changed elsewhere since its
   tags were read isn't saved), and those with the values already are left
   alone. The selection clears when the saves start; the cards waiting show

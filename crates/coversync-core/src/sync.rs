@@ -505,6 +505,25 @@ mod tests {
         assert_eq!(incomplete, 0);
     }
 
+    // A device structure whose condition reads a tag not rendered in the path
+    // still loads that tag from indexed values and selects the right branch.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_own_structure_loads_tags_used_only_in_conditions() {
+        let live = r#"{"album":"Show","genre":"Rock; Live","title":"Encore"}"#;
+        let studio = r#"{"album":"LP","genre":"Rock","title":"Track"}"#;
+        let own = DeviceSettings {
+            structure: Some(
+                r#"{% if genre == "Live" %}Live/{album}{% else %}Studio/{album}{% endif %}/{title}"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let (got, incomplete, _) = paths(&[("a.flac", live), ("b.flac", studio)], own);
+        assert_eq!(got, ["Live/Show/Encore.flac", "Studio/LP/Track.flac"]);
+        assert_eq!(incomplete, 0);
+    }
+
     #[test]
     fn paths_are_worked_out_again_after_settings_or_the_library_change() {
         let dir = std::env::temp_dir().join(format!("coversync-sync-paths-{}", std::process::id()));

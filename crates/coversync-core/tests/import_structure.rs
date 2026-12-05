@@ -1024,3 +1024,89 @@ fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement
         split_col.disagree
     );
 }
+
+// Predicate disagreement catches multi-value splits (same first genre, different
+// second genre), `single` flag disagreements (`track_total`), and ignores disc
+// flags in branches no track takes; Needs attention matches branch requirements.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
+    let structure = r#"
+{% if genre == "Rock" %}
+  Rock/{album_artist}/{album}/{% if not single %}{track_number} - {% endif %}{title}
+{% elif collection == "Untaken" %}
+  {% if multi_disc %}{disc_number}-{% endif %}{album}/{title}
+{% else %}
+  Other/{album}/{% if not single %}{track_number} - {% endif %}{title}
+{% endif %}
+"#;
+    let s = setup("pred-agreement", structure);
+    // Use `; ` as separator so multi-value genres split.
+    let mut ls = s.lib.library_setup().unwrap();
+    ls.rules.separator = "; ".into();
+    s.lib.set_library_setup(ls).unwrap();
+
+    // Same first genre ("Pop"), different second genre ("Rock" vs "Jazz"):
+    // tracks take different branches -> must flag `genre`.
+    let split_genre = s.plan([
+        &[("genre", "Pop; Rock"), ("album_artist", "Band")],
+        &[("genre", "Pop; Jazz"), ("album_artist", "Band")],
+    ]);
+    assert!(
+        split_genre.disagree.contains(&"genre"),
+        "{:?}",
+        split_genre.disagree
+    );
+
+    // Same disc_total=1, different track_total (1 vs 2) -> `single` disagrees -> flags `track_total`.
+    let split_single = s.plan([
+        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "1")],
+        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "2")],
+    ]);
+    assert!(
+        split_single.disagree.contains(&"track_total"),
+        "{:?}",
+        split_single.disagree
+    );
+    assert!(
+        !split_single.disagree.contains(&"disc_total"),
+        "{:?}",
+        split_single.disagree
+    );
+
+    // `multi_disc` only appears in the untaken `collection == "Untaken"` branch:
+    // differing disc_total (when `single` isn't affected: track_total=2 on both) doesn't spuriously block.
+    let untaken_disc = s.plan([
+        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "2")],
+        &[("genre", "Jazz"), ("disc_total", "2"), ("track_total", "2")],
+    ]);
+    assert!(
+        untaken_disc.disagree.is_empty(),
+        "{:?}",
+        untaken_disc.disagree
+    );
+
+    // Needs attention: evaluate conditional branches against indexed Inbox tracks.
+    let mut ls = s.lib.library_setup().unwrap();
+    ls.structure =
+        r#"{% if collection == "Soundtracks" %}{collection}/{album}{% else %}{album_artist}/{album}{% endif %}/{title}"#
+            .into();
+    s.lib.set_library_setup(ls.clone()).unwrap();
+    let tmpl = ls.template().unwrap();
+    let req = import::required_kinds(&ls);
+    assert!(!req.contains(&"album_artist"));
+    let albums = s
+        .lib
+        .albums_with_structure(
+            Collection::Inbox,
+            &[],
+            &[],
+            &ls.rules.splitter(),
+            &req,
+            None,
+            Some(&tmpl),
+        )
+        .unwrap();
+    let att = albums[0].attention.as_ref().expect("needs album_artist");
+    assert!(att.missing.contains(&"album_artist".to_string()), "{att:?}");
+}

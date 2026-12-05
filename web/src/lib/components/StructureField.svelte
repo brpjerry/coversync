@@ -74,8 +74,9 @@
 	);
 	let prefix = $derived(folder.trim() ? `${folder.trim().replace(/\/$/, '')}/` : '');
 
-	/** `{album}` or `{album:40}`: a variable and its length limit. */
-	const TOKEN = /\{\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?\}/g;
+	/** Consume directives whole so quoted strings inside `{% ... %}` aren't rewritten; only output variables capture a name and limit. */
+	const TOKEN =
+		/\{%(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*%\}|\{\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?\}/g;
 	/** Numbers and dates are short already. */
 	const UNLIMITED = new Set([
 		'year',
@@ -89,7 +90,7 @@
 	let limits = $derived.by(() => {
 		const out = new Map<string, string>();
 		for (const [, id, max] of value.matchAll(TOKEN)) {
-			if (!UNLIMITED.has(id) && !out.has(id)) out.set(id, max ?? '');
+			if (id && !UNLIMITED.has(id) && !out.has(id)) out.set(id, max ?? '');
 		}
 		return [...out];
 	});
@@ -179,10 +180,12 @@
 					</span>
 				</div>
 			{:else}
-				<p class="muted">Nothing in the Inbox to preview with yet.</p>
+				<p class="muted">No Inbox or Library tracks available to preview.</p>
 			{/each}
 			{#if device && preview.examples.length}
-				<p class="requires">Inbox files as examples, before numbers for names that clash.</p>
+				<p class="requires">
+					Example paths use the files’ current tags, before numbering names that clash.
+				</p>
 			{/if}
 			{#if preview.requires.length && device}
 				<p class="requires">

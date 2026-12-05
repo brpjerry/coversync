@@ -182,13 +182,15 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
         let autofill = (collection == Collection::Inbox)
             .then(|| s.lib.inbox_setup().map(|i| i.autofill))
             .transpose()?;
-        s.lib.albums(
+        let template = setup.template().ok();
+        s.lib.albums_with_structure(
             collection,
             &appearance.extra_sort_keys(),
             &appearance.filter_keys(),
             &setup.rules.splitter(),
             &required,
             autofill.as_ref(),
+            template.as_ref(),
         )
     })
     .await?;
@@ -670,7 +672,7 @@ struct PreviewQuery {
     collection: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct PreviewExample {
     from: String,
     to: Option<String>,
@@ -729,21 +731,9 @@ async fn structure_preview(
             }
         }
         for col in [Collection::Inbox, Collection::Library] {
-            for album in s
-                .lib
-                .albums(
-                    col,
-                    &[],
-                    &[],
-                    &coversync_core::split::Splitter::default(),
-                    &[],
-                    None,
-                )?
-                .iter()
-                .take(24)
-            {
-                if !albums.contains(&album.id) {
-                    albums.push(album.id.clone());
+            for id in s.lib.preview_album_ids(col, 24)? {
+                if !albums.contains(&id) {
+                    albums.push(id);
                 }
             }
         }
@@ -759,7 +749,9 @@ async fn structure_preview(
                 let Some(path) = s.lib.track_path(track.id)? else {
                     continue;
                 };
-                let mut values = tags::kind_values(&path)?;
+                let Ok(mut values) = tags::kind_values(&path) else {
+                    continue;
+                };
                 if let Some(col) = &q.collection {
                     let col = col.trim();
                     if col.is_empty() {
@@ -781,6 +773,9 @@ async fn structure_preview(
                     to,
                     missing,
                 });
+            }
+            if examples.is_empty() {
+                continue;
             }
             if examples.iter().all(|e| e.to.is_some()) {
                 return Ok(Preview {
@@ -4458,5 +4453,60 @@ mod tests {
         .unwrap();
         assert!(bad.error.is_some());
         assert_eq!((bad.error_line, bad.error_column), (Some(2), Some(9)));
+
+        // Library-only installation (empty Inbox) falls back to Library tracks,
+        // skips unreadable files, and distinguishes omitted vs cleared collection.
+        let (lib_state, lib_root) = editing_daemon("conditional-lib-preview");
+        let _lib_scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        for album in ["Record", "Other"] {
+            tags::write_with_kinds(
+                &lib_root.join(format!("{album}/01.flac")),
+                &TagEdit::default(),
+                &[("collection", "Soundtracks".to_string())],
+            )
+            .unwrap();
+            // Remove a track on disk to verify unreadable files are skipped.
+            std::fs::remove_file(lib_root.join(format!("{album}/02.flac"))).unwrap();
+        }
+
+        // Omitted collection keeps the track's own "Soundtracks" tag.
+        let Json(own) = structure_preview(
+            State(lib_state.clone()),
+            Query(PreviewQuery {
+                structure: structure.into(),
+                separator: None,
+                collection: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            own.examples.iter().any(|e| e
+                .to
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Soundtracks/"))),
+            "{:?}",
+            own.examples
+        );
+
+        // Explicit empty collection clears the track's collection -> else branch.
+        let Json(cleared) = structure_preview(
+            State(lib_state.clone()),
+            Query(PreviewQuery {
+                structure: structure.into(),
+                separator: None,
+                collection: Some(String::new()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            cleared
+                .examples
+                .iter()
+                .all(|e| e.to.as_deref().is_some_and(|p| p.starts_with("Artist/"))),
+            "{:?}",
+            cleared.examples
+        );
     }
 }

@@ -390,12 +390,13 @@ pub fn plan(
     let mut tracks = Vec::new();
     // Each track's disc, to tell why file names clash.
     let mut discs = Vec::new();
-    // Whether each track's album has one disc, as optional parts see it.
+    // Whether each track's album has one disc, as optional parts and flags see it.
     let mut one_disc = Vec::new();
-    // Variables in some track's path: what the album's tracks have to
-    // agree on. One only in optional parts every track leaves out can't
-    // split the album.
-    let mut shown_vars: Vec<&'static str> = Vec::new();
+    // Per-track trace of rendered variables and evaluated predicates.
+    let mut traces = Vec::new();
+    // Variables rendered in some track's path: what the album's tracks have to
+    // agree on (first-value comparison).
+    let mut rendered_vars: Vec<&'static str> = Vec::new();
     // Per track, the kinds autofill filled, split at phrases and
     // substitutions changed, while no edit replaces them.
     let mut filled_by = Vec::new();
@@ -519,11 +520,13 @@ pub fn plan(
             }
         };
         one_disc.push(template::one_disc(&values));
-        for v in template.shown_variables(&values) {
-            if !shown_vars.contains(&v) {
-                shown_vars.push(v);
+        let trace = template.trace(&values);
+        for &v in &trace.rendered {
+            if !rendered_vars.contains(&v) {
+                rendered_vars.push(v);
             }
         }
+        traces.push(trace);
         discs.push(values.get("disc_number").map(|v| {
             let n = v.split('/').next().unwrap_or(v).trim();
             n.trim_start_matches('0').to_string()
@@ -610,14 +613,67 @@ pub fn plan(
         .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(k)))
         .collect();
     let values: Vec<_> = tracks.iter().map(|(_, t)| &t.values).collect();
-    let mut disagree = disagreeing(&shown_vars, &values, &setup.rules.separator);
-    // One album's discs are named alike only if every track counts the
-    // same number of discs.
-    if template.counts_discs()
-        && one_disc.iter().any(|o| *o != one_disc[0])
+    let mut disagree = disagreeing(&rendered_vars, &values, &setup.rules.separator);
+    // Legacy `<{disc_number}>` / `<{track_number}>`: only check tracks that
+    // actually reached such an optional part.
+    let mut opt_disc_tracks = traces
+        .iter()
+        .enumerate()
+        .filter(|(_, tr)| tr.optional_disc)
+        .map(|(i, _)| one_disc[i]);
+    if let Some(first_od) = opt_disc_tracks.next()
+        && opt_disc_tracks.any(|o| o != first_od)
         && !disagree.contains(&"disc_total")
     {
         disagree.push("disc_total");
+    }
+    // Evaluated conditional predicates: if tracks that reached the same
+    // predicate took different branches, flag every album-wide tag (or disc/
+    // track total) that differed among them.
+    let mut by_pred: std::collections::BTreeMap<usize, Vec<(usize, &template::PredicateEval)>> =
+        std::collections::BTreeMap::new();
+    for (i, tr) in traces.iter().enumerate() {
+        for p in &tr.predicates {
+            by_pred.entry(p.id).or_default().push((i, p));
+        }
+    }
+    for evals in by_pred.values() {
+        let Some(&(_, first)) = evals.first() else {
+            continue;
+        };
+        if !evals.iter().any(|(_, p)| p.result != first.result) {
+            continue;
+        }
+        let mut pred_vars: Vec<&'static str> = Vec::new();
+        let (mut saw_multi_disc, mut saw_single) = (false, false);
+        for (_, p) in evals {
+            saw_multi_disc |= p.multi_disc;
+            saw_single |= p.single;
+            for &v in &p.vars {
+                if !pred_vars.contains(&v) {
+                    pred_vars.push(v);
+                }
+            }
+        }
+        for v in pred_vars {
+            let k = if v == template::YEAR { "date" } else { v };
+            if !rules::ALBUM_KINDS.contains(&k) || disagree.contains(&k) {
+                continue;
+            }
+            let first_val = values[evals[0].0].get(k);
+            if evals.iter().any(|(i, _)| values[*i].get(k) != first_val) {
+                disagree.push(k);
+            }
+        }
+        let disc_differs = evals
+            .iter()
+            .any(|(i, _)| one_disc[*i] != one_disc[evals[0].0]);
+        if (saw_multi_disc || saw_single) && disc_differs && !disagree.contains(&"disc_total") {
+            disagree.push("disc_total");
+        }
+        if saw_single && !disc_differs && !disagree.contains(&"track_total") {
+            disagree.push("track_total");
+        }
     }
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));

@@ -86,12 +86,18 @@ fn fold(c: char) -> char {
 /// closed is text.
 pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
     if separator.is_empty() {
-        return value
-            .trim()
-            .is_empty()
-            .then(Vec::new)
-            .unwrap_or_else(|| vec![value.trim()]);
+        return Some(value.trim())
+            .filter(|s| !s.is_empty())
+            .into_iter()
+            .collect();
     }
+    pieces(value, separator).collect()
+}
+
+fn pieces<'a, 's>(
+    value: &'a str,
+    separator: &'s str,
+) -> impl Iterator<Item = &'a str> + use<'a, 's> {
     let mut open: Vec<(char, usize)> = Vec::new();
     let mut inside: Vec<Range<usize>> = Vec::new();
     for (i, c) in value.char_indices() {
@@ -103,27 +109,26 @@ pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
             open.truncate(at);
         }
     }
-    let mut out = Vec::new();
     let mut from = 0;
-    let cuts = value
+    value
         .match_indices(separator)
-        .filter(|(at, _)| !inside.iter().any(|r| r.contains(at)))
+        .filter(move |(at, _)| !inside.iter().any(|r| r.contains(at)))
         .map(|(at, s)| (at, at + s.len()))
-        .chain(std::iter::once((value.len(), value.len())));
-    for (start, end) in cuts {
-        let piece = value[from..start].trim();
-        if !piece.is_empty() {
-            out.push(piece);
-        }
-        from = end;
-    }
-    out
+        .chain(std::iter::once((value.len(), value.len())))
+        .filter_map(move |(start, end)| {
+            let piece = value[from..start].trim();
+            from = end;
+            (!piece.is_empty()).then_some(piece)
+        })
 }
 
 /// The first of the values `separator` joins in `value`, trimmed; None
 /// when it has nothing but separators (see [`split_values`]).
 pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
-    split_values(value, separator).into_iter().next()
+    if separator.is_empty() {
+        return Some(value.trim()).filter(|s| !s.is_empty());
+    }
+    pieces(value, separator).next()
 }
 
 fn closing(open: char) -> Option<char> {
