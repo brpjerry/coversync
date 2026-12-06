@@ -20,6 +20,9 @@ on:
       release-mode:
         type: boolean
         default: false
+      skip-ci:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +34,7 @@ concurrency:
 jobs:
   check:
     name: Lint and test
+    if: ${{ !inputs.skip-ci }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,7 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Check version sync
-        uses: brpjerry/workflows/actions/preflight@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
+        uses: brpjerry/workflows/actions/preflight@b0e216e847ffbee3e994bab7638e86550e9c9b41
         with:
           check-sync: 'true'
           manifest-path: Cargo.toml
@@ -90,6 +94,7 @@ jobs:
   # its default `server` feature, for their own platforms.
   clients:
     name: Client build (${{ matrix.target }})
+    if: ${{ !inputs.skip-ci }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -151,7 +156,7 @@ jobs:
         run: cargo ${{ matrix.cargo }} -p coversync-replica --locked --target ${{ matrix.target }}
 
   package:
-    uses: brpjerry/workflows/.github/workflows/arch-package.yml@be3d609ba3bac242ce7d7badbd2eed3fb5e75e22
+    uses: brpjerry/workflows/.github/workflows/arch-package.yml@b0e216e847ffbee3e994bab7638e86550e9c9b41
     with:
       ref: ${{ inputs.ref }}
       source-mode: archive
