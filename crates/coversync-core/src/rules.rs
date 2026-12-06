@@ -290,7 +290,7 @@ const RESERVED_CUSTOM_IDS: &[&str] = &[
     "in",
     "added",
     "attention",
-    "art",
+    crate::art::ART,
     "custom",
     COLLECTION,
 ];
@@ -322,7 +322,11 @@ fn validate_custom_id(id: &str, label: &str) -> Result<()> {
         )));
     }
     let key = id.to_ascii_uppercase();
-    if ItemKey::from_key(TagType::VorbisComments, &key).is_some() {
+    if ItemKey::from_key(TagType::VorbisComments, &key).is_some()
+        || ItemKey::from_key(TagType::Id3v2, &key).is_some()
+        || ItemKey::from_key(TagType::Id3v2, &format!("TXXX:{key}")).is_some()
+        || ItemKey::from_key(TagType::Mp4Ilst, &format!("----:com.apple.iTunes:{key}")).is_some()
+    {
         return Err(Error::Invalid(format!(
             "Custom tag '{label}' conflicts with the standard audio tag '{key}'."
         )));
@@ -357,6 +361,15 @@ pub fn normalize_custom_tags(tags: Vec<CustomTag>) -> Result<Vec<CustomTag>> {
             raw_id
         };
         validate_custom_id(&id, &label)?;
+        if let Some(built_in) = CATALOG
+            .iter()
+            .find(|k| k.label.eq_ignore_ascii_case(&label))
+        {
+            return Err(Error::Invalid(format!(
+                "Custom tag '{label}' conflicts with the built-in tag '{}'.",
+                built_in.label
+            )));
+        }
         if !seen_ids.insert(id.clone()) {
             return Err(Error::Invalid(format!(
                 "Two custom tags share the variable name '{{{id}}}'."
@@ -771,7 +784,7 @@ mod tests {
         }
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 1, False positives: 0
     #[test]
     fn custom_tags_normalize_validate_and_group_after_core() {
         let setup = LibrarySetup {
@@ -824,12 +837,23 @@ mod tests {
         assert!(all_album_kinds(&norm.rules.custom_tags).contains(&"anime_series".to_string()));
         assert!(!all_album_kinds(&norm.rules.custom_tags).contains(&"mood_note".to_string()));
 
-        // Reject reserved, catalog, lofty-mapped Vorbis keys, and duplicates.
+        // Reject reserved (including `album_art`), catalog, built-in labels,
+        // lofty-mapped keys, and duplicates.
         for bad in [
             CustomTag {
                 id: String::new(),
                 label: "Collection".into(),
                 scope: CustomTagScope::Album,
+            },
+            CustomTag {
+                id: String::new(),
+                label: "Album art".into(),
+                scope: CustomTagScope::Album,
+            },
+            CustomTag {
+                id: String::new(),
+                label: "Initial key".into(),
+                scope: CustomTagScope::Track,
             },
             CustomTag {
                 id: String::new(),

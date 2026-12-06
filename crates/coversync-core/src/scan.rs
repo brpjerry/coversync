@@ -144,11 +144,7 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Vec<FileStat> {
     files
 }
 
-/// Index what a tag save wrote and moved, all in one transaction with the
-/// moves (see [`Library::upsert_moving`]), after reading every file: one
-/// that can't be read leaves the index as it was. `moved` pairs Library
-/// tracks' old paths with their new, and `batch` names the record of those
-/// moves, which goes with them.
+/// The configured custom tag ids, sorted: what [`Library::custom_tag_reader`] keeps.
 #[cfg(feature = "server")]
 fn custom_tag_signature(custom: &[crate::rules::CustomTag]) -> String {
     let mut ids: Vec<&str> = custom.iter().map(|c| c.id.as_str()).collect();
@@ -156,6 +152,11 @@ fn custom_tag_signature(custom: &[crate::rules::CustomTag]) -> String {
     ids.join(",")
 }
 
+/// Index what a tag save wrote and moved, all in one transaction with the
+/// moves (see [`Library::upsert_moving`]), after reading every file: one
+/// that can't be read leaves the index as it was. `moved` pairs Library
+/// tracks' old paths with their new, and `batch` names the record of those
+/// moves, which goes with them.
 pub fn index_moved(
     lib: &Library,
     files: Vec<FileStat>,

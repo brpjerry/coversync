@@ -28,21 +28,24 @@
 		'in',
 		'added',
 		'attention',
-		'art',
+		'album_art',
 		'custom',
 		'collection'
 	]);
 
 	function deriveId(label: string): string {
+		// Filter to ASCII before lowercasing so non-ASCII letters (like İ) match Rust's derive_custom_id.
 		return label
-			.trim()
+			.replace(/[^A-Za-z0-9]+/g, '_')
 			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, '_')
 			.replace(/^_+|_+$/g, '');
 	}
 
 	let builtInIds = $derived(
 		new Set(setup.kinds.filter((k) => k.group !== 'custom').map((k) => k.id))
+	);
+	let builtInLabels = $derived(
+		new Set(setup.kinds.filter((k) => k.group !== 'custom').map((k) => k.label.toLowerCase()))
 	);
 
 	function effectiveId(tag: CustomTag): string {
@@ -57,6 +60,7 @@
 		if (!id) return 'Use ASCII letters or digits so it can become a {variable} and file tag.';
 		if (!/^[a-z][a-z0-9_]*$/.test(id)) return 'Variable name must start with a letter.';
 		if (RESERVED.has(id) || builtInIds.has(id)) return `Conflicts with built-in tag "${id}".`;
+		if (builtInLabels.has(label.toLowerCase())) return `Conflicts with built-in tag "${label}".`;
 		const dupId = setup.customTags.some(
 			(other, i) => i !== index && effectiveId(other) === id && (other.label.trim() || other.id)
 		);

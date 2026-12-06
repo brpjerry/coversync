@@ -359,18 +359,23 @@ async fn save_library_setup(
     save_exclusively(&state, Setup::Library, move |s| {
         let before = s.lib.library_setup()?;
         let setup = setup.normalize()?;
-        // Don't drop a custom tag that an active paired device's folder structure still uses.
-        if let Ok(devices) = s.auth.devices() {
-            for dev in devices.into_iter().filter(|d| d.revoked_at.is_none()) {
-                if let Ok(Some(sync)) = s.auth.device_sync(dev.id)
-                    && let Some(structure) = sync.settings.structure.as_deref()
-                    && let Err(e) = Template::parse_with_custom(structure, &setup.rules.custom_tags)
-                {
-                    return Err(coversync_core::Error::Invalid(format!(
-                        "Device '{}' still uses a removed custom tag in its folder structure ({e})",
-                        dev.name
-                    )));
-                }
+        // Don't break an active paired device whose folder structure currently works
+        // with `before`'s custom tags.
+        for dev in s
+            .auth
+            .devices()?
+            .into_iter()
+            .filter(|d| d.revoked_at.is_none())
+        {
+            if let Some(sync) = s.auth.device_sync(dev.id)?
+                && let Some(structure) = sync.settings.structure.as_deref()
+                && Template::parse_with_custom(structure, &before.rules.custom_tags).is_ok()
+                && let Err(e) = Template::parse_with_custom(structure, &setup.rules.custom_tags)
+            {
+                return Err(coversync_core::Error::Invalid(format!(
+                    "Device '{}' has a folder structure that won't work with these custom tags ({e})",
+                    dev.name
+                )));
             }
         }
         must_be_folder(setup.folder.as_deref(), "library folder")?;
@@ -1364,12 +1369,15 @@ async fn write_tags(
                     let values = tags::read_kinds_with_custom(saved, false, custom)?.values;
                     placed.push((path, values));
                 }
-                let plan = relocate::plan(template, root, &placed).map_err(|e| match e {
-                    coversync_core::Error::Invalid(m) => {
-                        coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                    }
-                    e => e,
-                })?;
+                let plan =
+                    relocate::plan_with_custom(template, root, &placed, custom).map_err(|e| {
+                        match e {
+                            coversync_core::Error::Invalid(m) => {
+                                coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
+                            }
+                            e => e,
+                        }
+                    })?;
                 // Moves are recorded in the Library folder's own database
                 // (see `relocate::apply`), which its first import makes.
                 if !plan.is_empty() && !s.lib.library_stored()? {
@@ -1719,7 +1727,9 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
         let dir = FsPath::new(&detail.dir)
             .strip_prefix(&root)
             .map_or_else(|_| detail.dir.clone(), |d| d.display().to_string());
-        match placed.and_then(|placed| relocate::plan(&template, &root, &placed)) {
+        match placed
+            .and_then(|placed| relocate::plan_with_custom(&template, &root, &placed, custom))
+        {
             Ok(plan) if plan.is_empty() => {}
             Ok(_) => to_move.push((detail, dir)),
             Err(e) => failed.push(Unmoved {

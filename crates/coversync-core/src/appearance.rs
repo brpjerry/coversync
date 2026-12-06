@@ -235,7 +235,11 @@ impl AppearanceSetup {
     /// custom tag removed from Library setup).
     pub fn prune_unknown(mut self, custom: &[rules::CustomTag]) -> Self {
         let known = sortable_with_custom(custom);
-        self.sort_tabs.retain(|t| known.iter().any(|s| s.id == *t));
+        // Needs attention and Collection were sorts once: `normalize_with_custom`
+        // moves them to the filters.
+        self.sort_tabs.retain(|t| {
+            matches!(t.as_str(), ATTENTION | rules::COLLECTION) || known.iter().any(|s| s.id == *t)
+        });
         if self.sort_tabs.is_empty() {
             self.sort_tabs = default_tabs();
         }

@@ -170,7 +170,7 @@ used on a home server.
   into `Song`; `s/^(.+), The$/The \1/` on the artist turns `Beatles, The`
   into `The Beatles`. A rule that would leave a tag empty is skipped, and
   suggestions a rule makes invalid (a date that isn't one) aren't offered.
-- **Collections** (under Library setup): groups of albums, all of a
+- **Collections** (Library › Custom tags): groups of albums, all of a
   franchise say. The import dialog offers them for each album, starting on
   the album's own collection. An album without one starts on the collection
   last picked (or imported with) in that browser if Library setup still has
@@ -183,6 +183,16 @@ used on a home server.
   always optional:
   `{collection}/{album_artist}/{album}/…` puts albums in none straight under
   `{album_artist}`.
+- **Custom tags** (Library › Custom tags): free-text tags of your own, each
+  one value per album or per track. A tag named `Anime Series` is the folder
+  structure variable `{anime_series}` and the files' `ANIME_SERIES` tag (a
+  Vorbis comment, an ID3v2 `TXXX` frame, an MP4 `----:com.apple.iTunes`
+  atom); renaming the label keeps both. The initial name needs ASCII letters
+  (starting with a letter) to derive them from. Custom tags appear under
+  **Custom** right below Core in Library setup's Rules, can be required, used
+  in folder structures (a device's too) and substitutions, sorted and filtered
+  by, and edited in the tag editor and batch editor. Adding or removing one
+  re-reads files on rescan so existing values appear automatically.
 - **Import** (an Inbox album's Import, or right-click it): Inbox files are
   read-only, so an album's tags are edited on its way into the Library. With
   Smart suggestions off, Import opens the album's tag editor, whose edits go

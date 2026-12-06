@@ -302,6 +302,16 @@ pub fn plan(
     root: &Path,
     files: &[(PathBuf, HashMap<String, String>)],
 ) -> Result<Plan> {
+    plan_with_custom(template, root, files, &[])
+}
+
+/// [`plan`], looking up user-defined custom tag labels for missing-value messages.
+pub fn plan_with_custom(
+    template: &Template,
+    root: &Path,
+    files: &[(PathBuf, HashMap<String, String>)],
+    custom: &[rules::CustomTag],
+) -> Result<Plan> {
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut lacking: Vec<String> = Vec::new();
     for (path, values) in files {
@@ -325,9 +335,14 @@ pub fn plan(
                 placed.push((from.to_path_buf(), to));
             }
             Err(missing) => {
-                let names: Vec<&str> = missing
+                let names: Vec<String> = missing
                     .iter()
-                    .map(|v| rules::kind(v).map_or(v.as_str(), |k| k.label))
+                    .map(|v| {
+                        rules::kind(v)
+                            .map(|k| k.label.to_string())
+                            .or_else(|| rules::custom_tag(v, custom).map(|c| c.label.clone()))
+                            .unwrap_or_else(|| v.clone())
+                    })
                     .collect();
                 lacking.push(format!("{file} would have no {}", names.join(", ")));
             }

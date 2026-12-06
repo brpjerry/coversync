@@ -435,8 +435,8 @@ fn vorbis_rest(path: &Path, file_type: FileType) -> Result<Option<VorbisRest>> {
 /// `rest`. The vendor string stays as it was; ENCODER comments are the
 /// file's own, or one the edit set, never the vendor string lofty reads as
 /// one; ratings are the file's own, unless the edit cleared them. `edited`
-/// is the tag kinds (catalog ids) the edit set or cleared; `collection`, the
-/// collection it set (or cleared, if empty).
+/// is the tag kinds (catalog ids) the edit set or cleared; `unmapped_writes`,
+/// the collection and custom tags it set (or cleared, if empty), by file key.
 fn save_vorbis(
     path: &Path,
     mut tag: Tag,
@@ -673,8 +673,8 @@ enum Native {
 /// (refused, as the save is, where it can't be): unlike its writer for a borrowed
 /// generic tag, it puts back what the generic tag couldn't hold (unknown
 /// ID3v2 frames, freeform MP4 atoms, URL frames) and joins repeated values
-/// as the format wants. `collection`: the
-/// collection set (or cleared, if empty), which it has no key for.
+/// as the format wants. `unmapped_writes`: the collection and custom tags
+/// set (or cleared, if empty), by file key, which it has no key for.
 fn native(tag: Tag, unmapped_writes: &[(String, String)]) -> Result<Native> {
     let mut native = native_of(tag)?;
     if unmapped_writes.is_empty() {
@@ -1242,16 +1242,7 @@ pub(crate) fn new_beside(path: &Path) -> Result<(PathBuf, fs::File)> {
 }
 
 /// [`write_with_kinds`]'s edit, written to a copy beside the file (see
-/// [`Prepared`]): everything that can refuse it does so here.
-pub fn prepare_with_kinds(
-    path: &Path,
-    edit: &TagEdit,
-    kinds: &[(&str, String)],
-) -> Result<Prepared> {
-    prepare_owned(path, edit, kinds, |_, _| Ok(()))
-}
-
-/// [`prepare_with_kinds`], telling `owner` the copy's name and file as soon
+/// [`Prepared`]), telling `owner` the copy's name and file as soon
 /// as it exists, before any of the file is copied: coversyncd records it,
 /// so a copy left by a coversyncd that stopped meanwhile can be found and
 /// removed (and nothing else by its name). A copy `owner` refuses goes.
@@ -1291,11 +1282,6 @@ pub fn prepare_owned_with_custom(
     save(tmp, file, rest, &[], &values, custom)?;
     fs::File::open(tmp)?.sync_all()?;
     Ok(prepared)
-}
-
-/// The text value of every rule tag kind the file has, keyed by catalog id.
-pub fn kind_values(path: &Path) -> Result<HashMap<String, String>> {
-    Ok(read_kinds(path, false)?.values)
 }
 
 /// A file's tag kind values, whether it has embedded pictures (only looked
@@ -4555,6 +4541,57 @@ mod tests {
                 "{name}: cleared custom tag remained"
             );
         }
+
+        // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags_with_custom.
+        let p_ci = dir.join("ci.mp3");
+        fs::write(&p_ci, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
+        let mut id3 = lofty::id3::v2::Id3v2Tag::new();
+        id3.insert(lofty::id3::v2::Frame::UserText(
+            lofty::id3::v2::ExtendedTextFrame::new(
+                lofty::TextEncoding::UTF8,
+                "Series",
+                "Evangelion",
+            ),
+        ));
+        id3.save_to_path(&p_ci, WriteOptions::default()).unwrap();
+        assert_eq!(
+            read_with_custom(&p_ci, &custom)
+                .unwrap()
+                .values
+                .get("series")
+                .map(String::as_str),
+            Some("Evangelion")
+        );
+        write_with_kinds_and_custom(
+            &p_ci,
+            &TagEdit::default(),
+            &[("series", "Macross".to_string())],
+            &custom,
+        )
+        .unwrap();
+        assert_eq!(
+            read_with_custom(&p_ci, &custom)
+                .unwrap()
+                .values
+                .get("series")
+                .map(String::as_str),
+            Some("Macross")
+        );
+        #[cfg(feature = "server")]
+        {
+            let p_carried = dir.join("carried.flac");
+            flac_with_comments(&p_carried, &[]);
+            carry_tags_with_custom(&p_ci, &p_carried, &custom).unwrap();
+            assert_eq!(
+                read_with_custom(&p_carried, &custom)
+                    .unwrap()
+                    .values
+                    .get("series")
+                    .map(String::as_str),
+                Some("Macross")
+            );
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

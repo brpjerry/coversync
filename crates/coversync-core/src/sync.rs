@@ -376,12 +376,24 @@ impl PathCache {
         let Some((library, root)) = lib.sync_location()? else {
             return Ok(None);
         };
-        // Only a device's own structure names folders by tag values.
-        let own = sync.settings.structure.is_some();
+        // Only a device's own structure names folders by tag values. If a
+        // stored structure no longer parses against the current Library's
+        // custom tags (e.g. after adopting another Library's rules), fall back
+        // to following the Library's structure rather than failing every sync.
+        let mut effective = sync.settings.clone();
+        let mut own = effective.structure.is_some();
         let (separator, custom) = match own {
             true => {
                 let rules = lib.library_setup()?.rules;
-                (rules.separator, rules.custom_tags)
+                if let Some(structure) = effective.structure.as_deref()
+                    && Template::parse_with_custom(structure, &rules.custom_tags).is_err()
+                {
+                    effective.structure = None;
+                    own = false;
+                    (String::new(), Vec::new())
+                } else {
+                    (rules.separator, rules.custom_tags)
+                }
             }
             false => (String::new(), Vec::new()),
         };
@@ -401,7 +413,7 @@ impl PathCache {
         let paths = Arc::new(device_paths_with_custom(
             catalog,
             sync.version,
-            &sync.settings,
+            &effective,
             &separator,
             &custom,
         )?);

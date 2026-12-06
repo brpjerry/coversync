@@ -1403,7 +1403,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     assert!(att.missing.contains(&"date".to_string()), "{att:?}");
 }
 
-// Bugs caught: 1, False positives: 0
+// Bugs caught: 2, False positives: 0
 #[test]
 fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     use coversync_core::rules::{CustomTag, CustomTagScope};
@@ -1496,16 +1496,58 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     assert!(s.root.join("Macross/Record/01 - One.flac").exists());
     assert!(s.root.join("Macross/Record/02 - Two.flac").exists());
 
-    // Appearance accepts `series` in sort/filter lists, and prunes it if removed later.
-    let mut app = coversync_core::appearance::AppearanceSetup::default();
-    app.sort_tabs.push("series".into());
-    app.filter_tags.push("series".into());
-    s.lib.set_appearance(app).unwrap();
+    // Device paths with custom tags: rendered via PathCache, and fall back to
+    // Library paths if the custom tag is later removed from the Library.
+    let cache = coversync_core::sync::PathCache::default();
+    let dev_sync = coversync_core::sync::DeviceSync {
+        version: 1,
+        settings: coversync_core::sync::DeviceSettings {
+            structure: Some("Custom/{series}/{title}".into()),
+            ..Default::default()
+        },
+    };
+    let dev_paths = cache.paths(&s.lib, 1, &dev_sync).unwrap().unwrap();
+    assert_eq!(
+        dev_paths
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["Custom/Macross/One.flac", "Custom/Macross/Two.flac"]
+    );
+
+    // Appearance accepts `series` in sort/filter lists, migrates legacy
+    // `attention`/`collection` sort tabs through `Library::appearance()`, and
+    // prunes removed custom tags cleanly.
+    let legacy = coversync_core::appearance::AppearanceSetup {
+        sort_tabs: vec![
+            "attention".into(),
+            "collection".into(),
+            "series".into(),
+            "album_artist".into(),
+        ],
+        filter_tags: vec!["genre".into(), "series".into()],
+        cover_size: 176,
+    };
+    {
+        let conn = rusqlite::Connection::open(dir.join("state").join(coversync_core::db::LOCAL_DB))
+            .unwrap();
+        let json = serde_json::to_string(&legacy).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('appearance', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [json],
+        )
+        .unwrap();
+    }
     let loaded = s.lib.appearance().unwrap();
     assert!(loaded.sort_tabs.contains(&"series".to_string()));
+    assert!(loaded.filter_tags.contains(&"attention".to_string()));
+    assert!(loaded.filter_tags.contains(&"collection".to_string()));
     assert!(loaded.filter_tags.contains(&"series".to_string()));
 
-    // Removing `series` from custom tags prunes it automatically when appearance is loaded.
+    // Removing `series` from custom tags prunes Appearance, drops it on rescan,
+    // and lets PathCache fall back to the Library's paths rather than erroring.
     let mut stripped = ls;
     stripped.rules.custom_tags.retain(|t| t.id != "series");
     stripped.rules.required_tags.clear();
@@ -1513,7 +1555,23 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     s.lib
         .set_library_setup(stripped.normalize().unwrap())
         .unwrap();
+    rescan(&s);
+    let cov_stripped = s.lib.tag_coverage(None).unwrap();
+    assert!(!cov_stripped.kinds.iter().any(|k| k.id == "series"));
     let pruned = s.lib.appearance().unwrap();
     assert!(!pruned.sort_tabs.contains(&"series".to_string()));
     assert!(!pruned.filter_tags.contains(&"series".to_string()));
+    assert!(pruned.filter_tags.contains(&"attention".to_string()));
+    let fallback = cache.paths(&s.lib, 1, &dev_sync).unwrap().unwrap();
+    assert_eq!(
+        fallback
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Macross/Record/01 - One.flac",
+            "Macross/Record/02 - Two.flac"
+        ]
+    );
 }
