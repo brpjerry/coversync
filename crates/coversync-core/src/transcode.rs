@@ -53,6 +53,14 @@ pub fn converts(path: &Path) -> Result<bool> {
 /// float or 32-bit audio FLAC can't hold isn't, and refused for a file with
 /// more than one audio stream (and cover pictures), which a FLAC would lose.
 pub fn to_flac(src: &Path, dest: &Path) -> Result<PathBuf> {
+    to_flac_with_custom(src, dest, &[])
+}
+
+pub fn to_flac_with_custom(
+    src: &Path,
+    dest: &Path,
+    custom: &[crate::rules::CustomTag],
+) -> Result<PathBuf> {
     let streams = ffprobe(src)?;
     let extra = streams
         .lines()
@@ -87,7 +95,7 @@ pub fn to_flac(src: &Path, dest: &Path) -> Result<PathBuf> {
                 src.display()
             )));
         }
-        tags::carry_tags(src, &flac)?;
+        tags::carry_tags_with_custom(src, &flac, custom)?;
         std::fs::set_permissions(&flac, std::fs::metadata(src)?.permissions())?;
         Ok(())
     })();

@@ -235,7 +235,7 @@ pub struct Identification {
 #[derive(Debug, Clone)]
 struct Local {
     id: i64,
-    values: HashMap<&'static str, String>,
+    values: HashMap<String, String>,
     tag_type: TagType,
     disc: Option<u32>,
     track: Option<u32>,
@@ -424,7 +424,7 @@ fn various(name: &str) -> bool {
 fn own_artists(track: &Local, split: &Splitter) -> Vec<String> {
     ["artist", "album_artist"]
         .iter()
-        .filter_map(|k| track.values.get(k))
+        .filter_map(|k| track.values.get(*k))
         .flat_map(|v| split.parts("artist", v))
         .filter(|name| !various(name))
         .collect()
@@ -2091,9 +2091,11 @@ fn track_suggestions(
 mod tests {
     use super::*;
 
-    fn local(id: i64, values: &[(&'static str, &str)]) -> Local {
-        let values: HashMap<&'static str, String> =
-            values.iter().map(|(k, v)| (*k, v.to_string())).collect();
+    fn local(id: i64, values: &[(&str, &str)]) -> Local {
+        let values: HashMap<String, String> = values
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
         Local {
             id,
             disc: values.get("disc_number").and_then(|v| number(v)),

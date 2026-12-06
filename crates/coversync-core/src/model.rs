@@ -238,7 +238,7 @@ pub struct ScanProgress {
 pub struct TagCoverage {
     pub tracks: u32,
     pub albums: u32,
-    /// One entry per `rules::CATALOG` kind, in catalog order.
+    /// One entry per kind of `rules::all_kinds` (custom tags too), in that order.
     pub kinds: Vec<KindCoverage>,
     /// Per album: indices into `kinds` that every track of the album has.
     pub album_kinds: std::collections::HashMap<String, Vec<u16>>,
@@ -248,7 +248,7 @@ pub struct TagCoverage {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct KindCoverage {
-    pub id: &'static str,
+    pub id: String,
     /// Tracks with a value for this kind.
     pub tracks: u32,
     /// Albums where every track has a value for this kind.

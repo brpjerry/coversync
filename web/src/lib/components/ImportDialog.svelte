@@ -754,7 +754,7 @@
 							{#each collectionChoices as c (c)}<option value={c}>{c}</option>{/each}
 						</select>
 						{#if collectionRequired && !collectionChoices.length}
-							<span class="note bad">Add one in Library › Collections to import this album.</span>
+							<span class="note bad">Add one in Library › Custom tags to import this album.</span>
 						{/if}
 						{#if carried && collection === carried}
 							<span class="note">Same as last time</span>

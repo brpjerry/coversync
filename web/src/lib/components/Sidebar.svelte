@@ -7,7 +7,7 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import Settings2 from '@lucide/svelte/icons/settings-2';
-	import Folders from '@lucide/svelte/icons/folders';
+	import Tags from '@lucide/svelte/icons/tags';
 	import Palette from '@lucide/svelte/icons/palette';
 	import FolderSync from '@lucide/svelte/icons/folder-sync';
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
@@ -67,7 +67,7 @@
 	const setups = [
 		{ id: 'inbox-setup', label: 'Inbox', icon: FolderCog },
 		{ id: 'library-setup', label: 'Library', icon: Settings2 },
-		{ id: 'collections-setup', label: 'Collections', icon: Folders, under: true },
+		{ id: 'custom-tags-setup', label: 'Custom tags', icon: Tags, under: true },
 		{ id: 'appearance', label: 'Appearance', icon: Palette },
 		{ id: 'sync-setup', label: 'Sync', icon: FolderSync }
 	] as const;

@@ -37,12 +37,14 @@
 		/** Bumped when an Inbox scan finishes, to refresh coverage. */
 		generation: number;
 		back: Back;
+		oncustomtags?: () => void;
 	}
-	let { query, scanning, generation, back }: Props = $props();
+	let { query, scanning, generation, back, oncustomtags }: Props = $props();
 
 	setup.load();
 	$effect(() => {
 		generation;
+		setup.version;
 		untrack(() => setup.loadCoverage());
 	});
 
@@ -90,22 +92,32 @@
 			.filter((g) => g.kinds.length)
 	);
 
-	/** Everything but Core sits behind "Show all tags". */
-	let otherGroups = $derived(groups.filter((g) => g.id !== 'core'));
-	/** Required tags outside Core, flagged on the closed "Show all tags". */
+	/** Custom tags sit in their own panel right below Core, above "Show all tags". */
+	let customGroup = $derived(groups.find((g) => g.id === 'custom'));
+	/** Everything other than Core and Custom sits behind "Show all tags". */
+	let otherGroups = $derived(groups.filter((g) => g.id !== 'core' && g.id !== 'custom'));
+	/** Required tags outside Core and Custom, flagged on the closed "Show all tags". */
 	let hiddenRequired = $derived(
-		setup.kinds.filter((k) => k.group !== 'core' && setup.required.has(k.id)).length
+		setup.kinds.filter(
+			(k) => k.group !== 'core' && k.group !== 'custom' && setup.required.has(k.id)
+		).length
 	);
 
-	// Core and any group with required tags start open; after that, the user decides.
+	// Core, Custom, and any group with required tags start open; after that, the user decides.
 	let open = $state<Record<string, boolean>>({});
 	let seeded = false;
 	$effect(() => {
-		if (!setup.loaded || seeded) return;
-		seeded = true;
-		for (const g of setup.groups)
-			open[g.id] =
-				g.id === 'core' || setup.kinds.some((k) => k.group === g.id && setup.required.has(k.id));
+		if (!setup.loaded) return;
+		if (!seeded) {
+			seeded = true;
+			for (const g of setup.groups)
+				open[g.id] =
+					g.id === 'core' ||
+					g.id === 'custom' ||
+					setup.kinds.some((k) => k.group === g.id && setup.required.has(k.id));
+		} else if (setup.groups.some((g) => g.id === 'custom') && open['custom'] === undefined) {
+			open['custom'] = true;
+		}
 	});
 	const isOpen = (id: string) => terms.length > 0 || !!open[id];
 
@@ -630,6 +642,21 @@
 				{#each groups.filter((g) => g.id === 'core') as g (g.id)}
 					{@render tagGroup(g)}
 				{/each}
+				{#if customGroup}
+					{@render tagGroup(customGroup)}
+				{:else if !terms.length}
+					<div class="group custom-empty">
+						<div class="group-head">
+							<div class="group-toggle static">
+								<span class="group-label">Custom</span>
+								<span class="group-count tabular">0</span>
+							</div>
+							{#if oncustomtags}
+								<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
+							{/if}
+						</div>
+					</div>
+				{/if}
 				{#if otherGroups.length}
 					<ShowAll
 						label="Show all tags"
@@ -1211,6 +1238,9 @@
 		text-align: left;
 		font-weight: 600;
 		font-size: 14px;
+	}
+	.group-toggle.static {
+		cursor: default;
 	}
 
 	.chevron {

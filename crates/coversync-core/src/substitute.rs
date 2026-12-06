@@ -220,6 +220,14 @@ fn push_text(pieces: &mut Vec<Piece>, c: char) {
 /// Library setup's substitutions as saved: trimmed, without blank ones,
 /// each with the tags it changes in catalog order, and each one that runs.
 pub fn normalize(substitutions: Vec<Substitution>) -> Result<Vec<Substitution>> {
+    normalize_with_custom(substitutions, &[])
+}
+
+/// [`normalize`], also accepting user-defined custom tags.
+pub fn normalize_with_custom(
+    substitutions: Vec<Substitution>,
+    custom: &[rules::CustomTag],
+) -> Result<Vec<Substitution>> {
     let typed = substitutions
         .iter()
         .filter(|s| !s.expression.trim().is_empty());
@@ -228,6 +236,7 @@ pub fn normalize(substitutions: Vec<Substitution>) -> Result<Vec<Substitution>> 
             "Library setup can have up to {MAX_SUBSTITUTIONS} substitutions."
         )));
     }
+    let catalog = rules::all_kinds(custom);
     let mut out = Vec::new();
     for s in substitutions {
         let expression = s.expression.trim().to_string();
@@ -243,14 +252,14 @@ pub fn normalize(substitutions: Vec<Substitution>) -> Result<Vec<Substitution>> 
         if let Some(bad) = s
             .tags
             .iter()
-            .find(|t| rules::kind(t).is_none() || rules::NOT_EDITABLE.contains(&t.as_str()))
+            .find(|t| !rules::is_known(t, custom) || rules::NOT_EDITABLE.contains(&t.as_str()))
         {
             return Err(Error::Invalid(format!("unknown tag kind '{bad}'")));
         }
-        let tags: Vec<String> = rules::CATALOG
+        let tags: Vec<String> = catalog
             .iter()
-            .filter(|k| s.tags.iter().any(|t| t == k.id))
-            .map(|k| k.id.to_string())
+            .filter(|k| s.tags.iter().any(|t| t == &k.id))
+            .map(|k| k.id.clone())
             .collect();
         if tags.is_empty() {
             return Err(Error::Invalid(format!(

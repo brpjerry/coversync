@@ -6,38 +6,45 @@
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
-	import { api, coverUrl, type Album, type AlbumTags } from '#lib/api.ts';
+	import { api, coverUrl, type Album, type AlbumTags, type CustomTag } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
-	import {
-		BATCH_KINDS,
-		slim,
-		tally,
-		type BatchKind,
-		type BatchSet,
-		type SaveJob
-	} from '#lib/tag-batch.svelte.ts';
+	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
 
 	interface Props {
 		/** The albums to edit, in the grid's order. */
 		albums: Album[];
 		/** Library setup's collections. */
 		collections: string[];
+		/** Album-scoped custom tags configured in Library setup. */
+		customTags?: CustomTag[];
 		/** Values to suggest for the text fields: those already in the Library. */
 		suggestions: Record<'album_artist' | 'genre', string[]>;
 		/** Library setup needs the tag (a required tag, or in the folder structure): it can't be emptied. */
-		needed: (kind: BatchKind) => boolean;
+		needed: (kind: string) => boolean;
 		/** The tag is in the folder structure: changing it moves files. */
-		moves: (kind: BatchKind) => boolean;
+		moves: (kind: string) => boolean;
 		onsave: (jobs: SaveJob[]) => void;
 		onclose: () => void;
 	}
-	let { albums, collections, suggestions, needed, moves, onsave, onclose }: Props = $props();
+	let {
+		albums,
+		collections,
+		customTags = [],
+		suggestions,
+		needed,
+		moves,
+		onsave,
+		onclose
+	}: Props = $props();
 
-	const LABEL: Record<BatchKind, string> = {
+	const BUILTIN_LABELS: Record<string, string> = {
 		collection: 'Collection',
 		album_artist: 'Album artist',
 		genre: 'Genre'
 	};
+	const allKinds = $derived([...BATCH_KINDS, ...customTags.map((c) => c.id)]);
+	const labelOf = (kind: string) =>
+		BUILTIN_LABELS[kind] ?? customTags.find((c) => c.id === kind)?.label ?? kind;
 	const COVERS = 8;
 	/** For the fields' ids: two dialogs are up at once while one closes and the next opens. */
 	const uid = $props.id();
@@ -48,27 +55,27 @@
 	let reading = $state(true);
 
 	/** What each field holds: the value every album shares, or nothing when they differ. */
-	let start = $state<Record<BatchKind, string | null>>({
+	let start = $state<Record<string, string | null>>({
 		collection: null,
 		album_artist: '',
 		genre: ''
 	});
 	/** Collection null: Keep each album's. */
-	let values = $state<Record<BatchKind, string | null>>({
+	let values = $state<Record<string, string | null>>({
 		collection: null,
 		album_artist: '',
 		genre: ''
 	});
 	/** Not every album has the same value (or one couldn't be read). */
-	let mixed = $state<Record<BatchKind, boolean>>({
+	let mixed = $state<Record<string, boolean>>({
 		collection: true,
 		album_artist: true,
 		genre: true
 	});
 
 	let counts = $derived(
-		Object.fromEntries(BATCH_KINDS.map((k) => [k, tally([...read.values()], k)])) as Record<
-			BatchKind,
+		Object.fromEntries(allKinds.map((k) => [k, tally([...read.values()], k)])) as Record<
+			string,
 			ReturnType<typeof tally>
 		>
 	);
@@ -78,13 +85,19 @@
 	onDestroy(() => (closed = true));
 
 	async function readAll() {
+		const kinds = [...allKinds];
+		for (const k of kinds) {
+			if (!(k in start)) start[k] = k === 'collection' ? null : '';
+			if (!(k in values)) values[k] = start[k];
+			if (!(k in mixed)) mixed[k] = true;
+		}
 		// A few at a time: each is a local read of the album's files.
 		let next = 0;
 		const worker = async () => {
 			while (!closed && next < albums.length) {
 				const album = albums[next++];
 				try {
-					read.set(album.id, slim(await api.albumTags(album.id)));
+					read.set(album.id, slim(await api.albumTags(album.id), kinds));
 				} catch {
 					unread++;
 				}
@@ -92,7 +105,7 @@
 		};
 		await Promise.all(Array.from({ length: Math.min(4, albums.length) }, worker));
 		if (closed) return;
-		for (const kind of BATCH_KINDS) {
+		for (const kind of kinds) {
 			const found = tally([...read.values()], kind);
 			const one = !unread && found.length === 1 && found[0].value !== null;
 			mixed[kind] = !one;
@@ -113,17 +126,17 @@
 		);
 	}
 	/** Whether the field was changed: a mixed text field left empty keeps each album's own. */
-	function changed(kind: BatchKind): boolean {
-		const value = clean(values[kind]);
-		if (value === clean(start[kind])) return false;
+	function changed(kind: string): boolean {
+		const value = clean(values[kind] ?? null);
+		if (value === clean(start[kind] ?? null)) return false;
 		return !(mixed[kind] && kind !== 'collection' && !value);
 	}
 	/** Emptied (or None), though Library setup needs it. */
-	const emptied = (kind: BatchKind) => changed(kind) && !clean(values[kind]) && needed(kind);
+	const emptied = (kind: string) => changed(kind) && !clean(values[kind] ?? null) && needed(kind);
 
-	let edited = $derived(BATCH_KINDS.filter(changed));
-	let blocked = $derived(BATCH_KINDS.some(emptied));
-	let moving = $derived(edited.filter(moves).map((k) => LABEL[k]));
+	let edited = $derived(allKinds.filter(changed));
+	let blocked = $derived(allKinds.some(emptied));
+	let moving = $derived(edited.filter(moves).map(labelOf));
 
 	/** The collections to pick from: Library setup's, then any a track is in. */
 	let choices = $derived([
@@ -135,14 +148,19 @@
 		])
 	]);
 
+	function fieldSuggestions(kind: string): string[] {
+		if (kind === 'album_artist' || kind === 'genre') return suggestions[kind];
+		return (counts[kind] ?? []).map((c) => c.value).filter((v): v is string => !!v);
+	}
+
 	/** A value as the counts name it. */
-	function named(kind: BatchKind, value: string | null) {
+	function named(kind: string, value: string | null) {
 		if (value === null) return 'differs within the album';
 		if (value === '') return kind === 'collection' ? 'None' : 'empty';
 		return value;
 	}
-	function summary(kind: BatchKind) {
-		const all = counts[kind].map((c) => `${named(kind, c.value)} ${count(c.albums)}`);
+	function summary(kind: string) {
+		const all = (counts[kind] ?? []).map((c) => `${named(kind, c.value)} ${count(c.albums)}`);
 		return {
 			shown: all.slice(0, 3).join(' · '),
 			more: all.length - 3,
@@ -236,11 +254,12 @@
 					</p>
 				{/if}
 				<div class="fields">
-					{#each BATCH_KINDS as kind (kind)}
+					{#each allKinds as kind (kind)}
 						{@const sum = summary(kind)}
 						<div class="field" class:changed={changed(kind)} class:invalid={emptied(kind)}>
 							<label class="label" for="{uid}-{kind}"
-								>{LABEL[kind]}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}></i>{/if}</label
+								>{labelOf(kind)}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}
+									></i>{/if}</label
 							>
 							{#if kind === 'collection'}
 								<select id="{uid}-{kind}" bind:value={values.collection}>
@@ -258,12 +277,12 @@
 									autocomplete="off"
 								/>
 								<datalist id="{uid}-{kind}-values">
-									{#each suggestions[kind] as v (v)}<option value={v}></option>{/each}
+									{#each fieldSuggestions(kind) as v (v)}<option value={v}></option>{/each}
 								</datalist>
 							{/if}
 							{#if emptied(kind)}
 								<span class="note error"
-									>{LABEL[kind]} can't be {kind === 'collection' ? 'None' : 'left empty'}: Library
+									>{labelOf(kind)} can't be {kind === 'collection' ? 'None' : 'left empty'}: Library
 									setup needs it.</span
 								>
 							{:else if sum.more > 0}

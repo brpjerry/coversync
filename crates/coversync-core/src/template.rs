@@ -109,19 +109,19 @@ impl std::error::Error for ParseError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Expr {
     /// A tag variable has a non-empty value.
-    Var(&'static str),
+    Var(String),
     /// Album has more than one disc (`!one_disc`).
     MultiDisc,
     /// Album is a single (`one_disc && track_total == 1`).
     Single,
     /// Exact match against a tag's value (or any split value for multi-value tags).
-    Eq(&'static str, String),
+    Eq(String, String),
     /// True when the tag is absent or none of its split values matches.
-    Ne(&'static str, String),
+    Ne(String, String),
     /// Exact match against any listed string (or any split value for multi-value tags).
-    In(&'static str, Vec<String>),
+    In(String, Vec<String>),
     /// True when the tag is absent or none of its split values is in the list.
-    NotIn(&'static str, Vec<String>),
+    NotIn(String, Vec<String>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -132,7 +132,7 @@ enum Node {
     Text(String, usize),
     Slash(usize),
     /// A variable, and the most characters of its value to keep.
-    Var(&'static str, Option<usize>),
+    Var(String, Option<usize>),
     /// Legacy `< >` optional section (single-segment, non-nested), or `{collection}`.
     Optional(Vec<Node>),
     /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`.
@@ -148,13 +148,18 @@ pub struct Template {
     nodes: Vec<Node>,
     /// Joins the values of a tag that holds several; blank splits nothing.
     separator: String,
+    /// Album-scoped custom tag ids known when this template was parsed.
+    album_custom: HashSet<String>,
 }
 
-fn known(name: &str) -> Option<&'static str> {
+fn known(name: &str, custom: &[rules::CustomTag]) -> Option<String> {
     if name == YEAR {
-        return Some(YEAR);
+        return Some(YEAR.to_string());
     }
-    rules::kind(name).map(|k| k.id)
+    if let Some(k) = rules::kind(name) {
+        return Some(k.id.to_string());
+    }
+    rules::custom_tag(name, custom).map(|c| c.id.clone())
 }
 
 /// 1-based line and character column of byte offset `at` in `source`.
@@ -244,6 +249,7 @@ fn parse_var_token(
     source: &str,
     at: usize,
     end_limit: usize,
+    custom: &[rules::CustomTag],
 ) -> std::result::Result<(Node, usize), ParseError> {
     let slice = &source[at..end_limit];
     let mut close = None;
@@ -265,7 +271,7 @@ fn parse_var_token(
         Some((name, limit)) => (name.trim(), Some(limit.trim())),
         None => (inner, None),
     };
-    let Some(id) = known(name) else {
+    let Some(id) = known(name, custom) else {
         return Err(err_at(source, at, format!("Unknown variable {{{name}}}.")));
     };
     let limit = match limit {
@@ -292,6 +298,7 @@ fn parse_optional(
     source: &str,
     at: usize,
     end_limit: usize,
+    custom: &[rules::CustomTag],
 ) -> std::result::Result<(Node, usize), ParseError> {
     let slice = &source[at + 1..end_limit];
     let mut close = None;
@@ -350,7 +357,7 @@ fn parse_optional(
                         parts.push(Node::Text(lit, pos));
                     }
                 }
-                let (var, next) = parse_var_token(source, pos + off, inner_end)?;
+                let (var, next) = parse_var_token(source, pos + off, inner_end, custom)?;
                 parts.push(var);
                 pos = next;
             }
@@ -542,6 +549,7 @@ struct ExprParser<'a> {
     tokens: Vec<(ExprTok, usize)>,
     pos: usize,
     end_pos: usize,
+    custom: &'a [rules::CustomTag],
 }
 
 impl<'a> ExprParser<'a> {
@@ -654,7 +662,7 @@ impl<'a> ExprParser<'a> {
                         format!("Unexpected keyword '{name}' in condition."),
                     ));
                 }
-                let Some(id) = known(&name) else {
+                let Some(id) = known(&name, self.custom) else {
                     return Err(err_at(
                         self.source,
                         pos,
@@ -773,6 +781,7 @@ fn parse_directive(
     source: &str,
     at: usize,
     close: usize,
+    custom: &[rules::CustomTag],
 ) -> std::result::Result<Directive, ParseError> {
     let inner_start = at + 2;
     let raw = &source[inner_start..close];
@@ -803,6 +812,7 @@ fn parse_directive(
         tokens: tokens.into_iter().skip(1).collect(),
         pos: 0,
         end_pos: close,
+        custom,
     };
     match kw.as_str() {
         "if" => {
@@ -862,6 +872,7 @@ struct Parser<'a> {
     source: &'a str,
     pos: usize,
     end: usize,
+    custom: &'a [rules::CustomTag],
 }
 
 impl<'a> Parser<'a> {
@@ -908,14 +919,14 @@ impl<'a> Parser<'a> {
                 b'>' => return Err(err_at(self.source, self.pos, "Unmatched >.")),
                 b'}' => return Err(err_at(self.source, self.pos, "Unmatched }.")),
                 b'<' => {
-                    let (opt, next) = parse_optional(self.source, self.pos, self.end)?;
+                    let (opt, next) = parse_optional(self.source, self.pos, self.end, self.custom)?;
                     nodes.push(opt);
                     self.pos = next;
                 }
                 b'{' if self.source.as_bytes().get(self.pos + 1) == Some(&b'%') => {
                     let dir_pos = self.pos;
                     let close = find_directive_end(self.source, dir_pos, self.end)?;
-                    let dir = parse_directive(self.source, dir_pos, close)?;
+                    let dir = parse_directive(self.source, dir_pos, close, self.custom)?;
                     self.pos = close + 2;
                     match dir {
                         Directive::If(cond) => {
@@ -962,11 +973,12 @@ impl<'a> Parser<'a> {
                     }
                 }
                 b'{' => {
-                    let (var, next) = parse_var_token(self.source, self.pos, self.end)?;
+                    let (var, next) =
+                        parse_var_token(self.source, self.pos, self.end, self.custom)?;
                     // `{collection}` outside `< >` stays auto-optional.
-                    let node = match var {
-                        Node::Var(rules::COLLECTION, _) => Node::Optional(vec![var]),
-                        v => v,
+                    let node = match &var {
+                        Node::Var(id, _) if id == rules::COLLECTION => Node::Optional(vec![var]),
+                        _ => var,
                     };
                     nodes.push(node);
                     self.pos = next;
@@ -1302,14 +1314,14 @@ fn check_tail(nodes: &[Node]) -> Tail {
     Tail::NeedsLeft
 }
 
-fn push_unique(out: &mut Vec<&'static str>, v: &'static str) {
-    if !out.contains(&v) {
-        out.push(v);
+fn push_unique(out: &mut Vec<String>, v: &str) {
+    if !out.iter().any(|x| x == v) {
+        out.push(v.to_string());
     }
 }
 
 /// Collect every variable referenced in `expr`, in order of first appearance.
-fn expr_vars(expr: &Expr, out: &mut Vec<&'static str>) {
+fn expr_vars(expr: &Expr, out: &mut Vec<String>) {
     match expr {
         Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
             push_unique(out, v);
@@ -1333,7 +1345,7 @@ fn expr_counts_discs(expr: &Expr) -> bool {
 }
 
 /// Every variable referenced in `nodes` (including conditions and `< >`), in order.
-fn collect_vars(nodes: &[Node], out: &mut Vec<&'static str>) {
+fn collect_vars(nodes: &[Node], out: &mut Vec<String>) {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
@@ -1355,13 +1367,13 @@ fn collect_vars(nodes: &[Node], out: &mut Vec<&'static str>) {
     }
 }
 
-fn collect_limits(nodes: &[Node], out: &mut Vec<(&'static str, usize)>) {
+fn collect_limits(nodes: &[Node], out: &mut Vec<(String, usize)>) {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
             Node::Var(v, Some(max)) => {
                 if !out.iter().any(|(x, _)| x == v) {
-                    out.push((*v, *max));
+                    out.push((v.clone(), *max));
                 }
             }
             Node::Var(_, None) => {}
@@ -1386,7 +1398,7 @@ fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
             Node::Var(v, _) => {
-                if in_optional && (*v == "disc_number" || *v == "track_number") {
+                if in_optional && (v == "disc_number" || v == "track_number") {
                     return true;
                 }
             }
@@ -1416,11 +1428,11 @@ fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
 }
 
 /// Catalog kinds statically required on EVERY execution path through `nodes`.
-fn collect_required_kinds(nodes: &[Node]) -> Vec<&'static str> {
+fn collect_required_kinds(nodes: &[Node]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut push = |k: &'static str| {
-        if !out.contains(&k) {
-            out.push(k);
+    let mut push = |k: &str| {
+        if !out.iter().any(|x| x == k) {
+            out.push(k.to_string());
         }
     };
     for node in nodes {
@@ -1445,7 +1457,7 @@ fn collect_required_kinds(nodes: &[Node]) -> Vec<&'static str> {
                     common.retain(|k| other.contains(k));
                 }
                 for k in common {
-                    push(k);
+                    push(&k);
                 }
             }
         }
@@ -1460,9 +1472,9 @@ fn nodes_has_conditionals(nodes: &[Node]) -> bool {
 /// Collect variables actually inspected by `expr` for a single track (respecting short-circuiting).
 fn eval_expr_vars(
     expr: &Expr,
-    values: &HashMap<&'static str, String>,
+    values: &HashMap<String, String>,
     separator: &str,
-    out: &mut Vec<&'static str>,
+    out: &mut Vec<String>,
 ) -> bool {
     match expr {
         Expr::Not(e) => !eval_expr_vars(e, values, separator, out),
@@ -1481,9 +1493,9 @@ fn eval_expr_vars(
 
 fn collect_shown_vars(
     nodes: &[Node],
-    values: &HashMap<&'static str, String>,
+    values: &HashMap<String, String>,
     separator: &str,
-    out: &mut Vec<&'static str>,
+    out: &mut Vec<String>,
 ) {
     for node in nodes {
         match node {
@@ -1517,11 +1529,7 @@ fn collect_shown_vars(
 /// Values of `var` for condition matching: for multi-value tags (`holds_several`)
 /// with a non-blank separator, every split value (keeping brackets whole); for
 /// everything else, the single value as [`value`] sees it.
-fn condition_values(
-    values: &HashMap<&'static str, String>,
-    var: &str,
-    separator: &str,
-) -> Vec<String> {
+fn condition_values(values: &HashMap<String, String>, var: &str, separator: &str) -> Vec<String> {
     if split::holds_several(var) && !separator.trim().is_empty() {
         let Some(whole) = values.get(var).map(|v| v.trim()).filter(|v| !v.is_empty()) else {
             return Vec::new();
@@ -1537,7 +1545,7 @@ fn condition_values(
     }
 }
 
-fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &str) -> bool {
+fn eval_expr(expr: &Expr, values: &HashMap<String, String>, separator: &str) -> bool {
     match expr {
         Expr::Var(v) => !condition_values(values, v, separator).is_empty(),
         Expr::MultiDisc => !one_disc(values),
@@ -1556,6 +1564,10 @@ fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &st
     }
 }
 
+fn is_album_kind(kind: &str, album_custom: &HashSet<String>) -> bool {
+    rules::ALBUM_KINDS.contains(&kind) || album_custom.contains(kind)
+}
+
 /// Attribute a boolean disagreement in `expr` across `tracks` (each paired with
 /// a `depth`-bit bitmask of every enclosing ancestor expression's outcome from
 /// the root predicate down to `expr`) only to sub-expressions where EVERY
@@ -1563,10 +1575,11 @@ fn eval_expr(expr: &Expr, values: &HashMap<&'static str, String>, separator: &st
 /// across the tracks reaching it, respecting `and`/`or` short-circuiting.
 fn blame_expr(
     expr: &Expr,
-    tracks: &[(&HashMap<&'static str, String>, u128)],
+    tracks: &[(&HashMap<String, String>, u128)],
     depth: u32,
     separator: &str,
-    out: &mut Vec<&'static str>,
+    album_custom: &HashSet<String>,
+    out: &mut Vec<String>,
 ) {
     let Some(&(first, _)) = tracks.first() else {
         return;
@@ -1599,7 +1612,7 @@ fn blame_expr(
         return;
     }
     let next_depth = depth.saturating_add(1);
-    let children = || -> Vec<(&HashMap<&'static str, String>, u128)> {
+    let children = || -> Vec<(&HashMap<String, String>, u128)> {
         tracks
             .iter()
             .zip(&results)
@@ -1616,31 +1629,31 @@ fn blame_expr(
     match expr {
         Expr::Not(e) => {
             let next = children();
-            blame_expr(e, &next, next_depth, separator, out);
+            blame_expr(e, &next, next_depth, separator, album_custom, out);
         }
         Expr::And(a, b) => {
             let next = children();
-            blame_expr(a, &next, next_depth, separator, out);
+            blame_expr(a, &next, next_depth, separator, album_custom, out);
             let reaching_b: Vec<_> = next
                 .iter()
                 .copied()
                 .filter(|(t, _)| eval_expr(a, t, separator))
                 .collect();
-            blame_expr(b, &reaching_b, next_depth, separator, out);
+            blame_expr(b, &reaching_b, next_depth, separator, album_custom, out);
         }
         Expr::Or(a, b) => {
             let next = children();
-            blame_expr(a, &next, next_depth, separator, out);
+            blame_expr(a, &next, next_depth, separator, album_custom, out);
             let reaching_b: Vec<_> = next
                 .iter()
                 .copied()
                 .filter(|(t, _)| !eval_expr(a, t, separator))
                 .collect();
-            blame_expr(b, &reaching_b, next_depth, separator, out);
+            blame_expr(b, &reaching_b, next_depth, separator, album_custom, out);
         }
         Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
             let k = kind_of(v);
-            if rules::ALBUM_KINDS.contains(&k) {
+            if is_album_kind(k, album_custom) {
                 push_unique(out, k);
             }
         }
@@ -1670,33 +1683,34 @@ struct RenderedValues {
 
 #[derive(Default)]
 struct Agreement {
-    kinds: Vec<&'static str>,
-    rendered: BTreeMap<&'static str, RenderedValues>,
+    kinds: Vec<String>,
+    rendered: BTreeMap<String, RenderedValues>,
     first_one_disc: Option<bool>,
     first_one_track: Option<bool>,
 }
 
 fn check_rendered_var(
-    v: &'static str,
+    v: &str,
     limit: Option<usize>,
-    track: &HashMap<&'static str, String>,
+    track: &HashMap<String, String>,
     separator: &str,
+    album_custom: &HashSet<String>,
     rendered: bool,
     out: &mut Agreement,
 ) {
     let k = kind_of(v);
-    if !rules::ALBUM_KINDS.contains(&k) || out.kinds.contains(&k) {
+    if !is_album_kind(k, album_custom) || out.kinds.iter().any(|x| x == k) {
         return;
     }
     let source = value(track, v, separator);
     if !rendered && source.is_some() {
         return;
     }
-    let seen = out.rendered.entry(v).or_default();
+    let seen = out.rendered.entry(v.to_string()).or_default();
     let name = source.as_deref().map(|s| shown(s, limit));
     if let Some(first) = seen.names.get(&limit) {
         if *first != name {
-            out.kinds.push(k);
+            out.kinds.push(k.to_string());
             return;
         }
     } else {
@@ -1707,8 +1721,9 @@ fn check_rendered_var(
 
 fn check_node_disagreements(
     nodes: &[Node],
-    tracks: &[&HashMap<&'static str, String>],
+    tracks: &[&HashMap<String, String>],
     separator: &str,
+    album_custom: &HashSet<String>,
     out: &mut Agreement,
 ) {
     if tracks.is_empty() {
@@ -1719,14 +1734,14 @@ fn check_node_disagreements(
             Node::Text(_, _) | Node::Slash(_) => {}
             Node::Var(v, limit) => {
                 for track in tracks {
-                    check_rendered_var(v, *limit, track, separator, true, out);
+                    check_rendered_var(v, *limit, track, separator, album_custom, true, out);
                 }
             }
             Node::Optional(parts) => {
                 if nodes_counts_discs(parts, true) {
                     let counts_tracks = !parts
                         .iter()
-                        .any(|p| matches!(p, Node::Var("disc_number", _)));
+                        .any(|p| matches!(p, Node::Var(v, _) if v == "disc_number"));
                     for track in tracks {
                         let single_disc = one_disc(track);
                         if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
@@ -1746,16 +1761,16 @@ fn check_node_disagreements(
                         }
                     }
                 }
-                let vars: Vec<_> = parts
+                let vars: Vec<(&str, Option<usize>)> = parts
                     .iter()
                     .filter_map(|part| match part {
-                        Node::Var(v, limit) => Some((*v, *limit)),
+                        Node::Var(v, limit) => Some((v.as_str(), *limit)),
                         _ => None,
                     })
                     .collect();
                 if !vars
                     .iter()
-                    .any(|(v, _)| rules::ALBUM_KINDS.contains(&kind_of(v)))
+                    .any(|(v, _)| is_album_kind(kind_of(v), album_custom))
                 {
                     continue;
                 }
@@ -1765,7 +1780,7 @@ fn check_node_disagreements(
                     }
                     let rendered = optional(parts, track, separator).is_some();
                     for &(v, limit) in &vars {
-                        check_rendered_var(v, limit, track, separator, rendered, out);
+                        check_rendered_var(v, limit, track, separator, album_custom, rendered, out);
                     }
                 }
             }
@@ -1773,7 +1788,7 @@ fn check_node_disagreements(
                 branches,
                 else_branch,
             } => {
-                let mut remaining: Vec<&HashMap<&'static str, String>> = tracks.to_vec();
+                let mut remaining: Vec<&HashMap<String, String>> = tracks.to_vec();
                 for (cond, body) in branches {
                     if remaining.is_empty() {
                         break;
@@ -1791,13 +1806,13 @@ fn check_node_disagreements(
                         let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
                         both.extend(taken.iter().copied().map(|t| (t, 0u128)));
                         both.extend(next_remaining.iter().copied().map(|t| (t, 0u128)));
-                        blame_expr(cond, &both, 0, separator, &mut out.kinds);
+                        blame_expr(cond, &both, 0, separator, album_custom, &mut out.kinds);
                     }
-                    check_node_disagreements(body, &taken, separator, out);
+                    check_node_disagreements(body, &taken, separator, album_custom, out);
                     remaining = next_remaining;
                 }
                 if let Some(body) = else_branch {
-                    check_node_disagreements(body, &remaining, separator, out);
+                    check_node_disagreements(body, &remaining, separator, album_custom, out);
                 }
             }
         }
@@ -1824,10 +1839,10 @@ impl RenderedSeg {
 
 fn eval_nodes(
     nodes: &[Node],
-    values: &HashMap<&'static str, String>,
+    values: &HashMap<String, String>,
     separator: &str,
     segs: &mut Vec<RenderedSeg>,
-    missing: &mut Vec<&'static str>,
+    missing: &mut Vec<String>,
 ) {
     for node in nodes {
         match node {
@@ -1853,9 +1868,7 @@ fn eval_nodes(
                         seg.has_content = true;
                     }
                     None => {
-                        if !missing.contains(v) {
-                            missing.push(*v);
-                        }
+                        push_unique(missing, v);
                     }
                 }
             }
@@ -1889,11 +1902,24 @@ fn eval_nodes(
 
 impl Template {
     pub fn parse(source: &str) -> Result<Self> {
-        Self::parse_with_pos(source).map_err(|e| Error::Invalid(e.message))
+        Self::parse_with_custom(source, &[])
+    }
+
+    pub fn parse_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
+        Self::parse_with_pos_and_custom(source, custom).map_err(|e| Error::Invalid(e.message))
     }
 
     /// Parse a structure template, reporting 1-based line and column on error.
     pub fn parse_with_pos(source: &str) -> std::result::Result<Self, ParseError> {
+        Self::parse_with_pos_and_custom(source, &[])
+    }
+
+    /// Parse a structure template with user-defined custom tags, reporting
+    /// 1-based line and column on error.
+    pub fn parse_with_pos_and_custom(
+        source: &str,
+        custom: &[rules::CustomTag],
+    ) -> std::result::Result<Self, ParseError> {
         let trimmed = source.trim();
         if trimmed.is_empty() {
             return Err(err_at(source, 0, "The folder structure is empty."));
@@ -1910,6 +1936,7 @@ impl Template {
             source,
             pos: start,
             end,
+            custom,
         };
         let (nodes, stop) = parser.parse_nodes(false, 0)?;
         debug_assert!(matches!(stop, Stop::End));
@@ -1924,9 +1951,15 @@ impl Template {
                 "The file name (after the last /) needs at least one variable outside < > on every branch.",
             ));
         }
+        let album_custom = custom
+            .iter()
+            .filter(|c| c.scope == rules::CustomTagScope::Album)
+            .map(|c| c.id.clone())
+            .collect();
         Ok(Self {
             nodes,
             separator: String::new(),
+            album_custom,
         })
     }
 
@@ -1939,32 +1972,35 @@ impl Template {
 
     /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions),
     /// in order of first appearance.
-    pub fn variables(&self) -> Vec<&'static str> {
+    pub fn variables(&self) -> Vec<String> {
         let mut out = Vec::new();
         collect_vars(&self.nodes, &mut out);
         out
     }
 
     /// Catalog kinds referenced anywhere in the template (variables and conditions).
-    pub fn used_kinds(&self) -> Vec<&'static str> {
+    pub fn used_kinds(&self) -> Vec<String> {
         let mut out = Vec::new();
         for v in self.variables() {
-            let k = kind_of(v);
-            if !out.contains(&k) {
-                out.push(k);
-            }
+            push_unique(&mut out, kind_of(&v));
         }
         out
     }
 
     /// Album-wide catalog kinds (and `disc_total`/`track_total`) that disagree
     /// across `tracks` in a way that affects where this template places them.
-    pub fn disagreeing(&self, tracks: &[&HashMap<&'static str, String>]) -> Vec<&'static str> {
+    pub fn disagreeing(&self, tracks: &[&HashMap<String, String>]) -> Vec<String> {
         if tracks.len() < 2 {
             return Vec::new();
         }
         let mut out = Agreement::default();
-        check_node_disagreements(&self.nodes, tracks, &self.separator, &mut out);
+        check_node_disagreements(
+            &self.nodes,
+            tracks,
+            &self.separator,
+            &self.album_custom,
+            &mut out,
+        );
         for (v, seen) in out.rendered {
             if v == "album" && seen.sources.len() > 1 {
                 let mut titles = seen
@@ -1985,7 +2021,7 @@ impl Template {
                         .all(|(&limit, name)| source.as_deref().map(|s| shown(s, limit)) == *name)
                 })
             {
-                push_unique(&mut out.kinds, kind_of(v));
+                push_unique(&mut out.kinds, kind_of(&v));
             }
         }
         out.kinds
@@ -1994,7 +2030,7 @@ impl Template {
     /// Variables whose values affect a file's path with these values:
     /// condition variables evaluated, those outside optional parts in taken
     /// branches, and those in optional parts that aren't left out.
-    pub fn shown_variables(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
+    pub fn shown_variables(&self, values: &HashMap<String, String>) -> Vec<String> {
         let mut out = Vec::new();
         collect_shown_vars(&self.nodes, values, &self.separator, &mut out);
         out
@@ -2007,7 +2043,7 @@ impl Template {
 
     /// Catalog kinds missing for a track on the branch it takes (empty when
     /// every variable on that branch has a value).
-    pub fn missing_kinds(&self, values: &HashMap<&'static str, String>) -> Vec<&'static str> {
+    pub fn missing_kinds(&self, values: &HashMap<String, String>) -> Vec<String> {
         let mut missing = Vec::new();
         let mut segs = vec![RenderedSeg::empty()];
         eval_nodes(
@@ -2019,14 +2055,14 @@ impl Template {
         );
         let mut kinds = Vec::new();
         for v in missing {
-            push_unique(&mut kinds, kind_of(v));
+            push_unique(&mut kinds, kind_of(&v));
         }
         kinds
     }
 
     /// Variables with a length limit, and the limit (the first, if a
     /// variable appears more than once).
-    pub fn limits(&self) -> Vec<(&'static str, usize)> {
+    pub fn limits(&self) -> Vec<(String, usize)> {
         let mut out = Vec::new();
         collect_limits(&self.nodes, &mut out);
         out
@@ -2034,7 +2070,7 @@ impl Template {
 
     /// Catalog kinds a file needs values for on every branch of this template:
     /// those outside optional parts and present on all branches of `{% if %}`.
-    pub fn required_kinds(&self) -> Vec<&'static str> {
+    pub fn required_kinds(&self) -> Vec<String> {
         collect_required_kinds(&self.nodes)
     }
 
@@ -2048,13 +2084,11 @@ impl Template {
     /// Catalog kinds whose values this template reads: every variable's (values
     /// and conditions), and the disc and track numbers and totals when the
     /// template depends on the album having one disc or one track.
-    pub fn value_kinds(&self) -> Vec<&'static str> {
+    pub fn value_kinds(&self) -> Vec<String> {
         let mut out = self.used_kinds();
         if self.counts_discs() {
             for id in ["disc_number", "disc_total", "track_number", "track_total"] {
-                if !out.contains(&id) {
-                    out.push(id);
-                }
+                push_unique(&mut out, id);
             }
         }
         out
@@ -2064,9 +2098,9 @@ impl Template {
     /// Fails with the variables that have no value.
     pub fn render(
         &self,
-        values: &HashMap<&'static str, String>,
+        values: &HashMap<String, String>,
         extension: &str,
-    ) -> std::result::Result<PathBuf, Vec<&'static str>> {
+    ) -> std::result::Result<PathBuf, Vec<String>> {
         let (path, missing) = self.render_partial(values, extension);
         if missing.is_empty() {
             Ok(path)
@@ -2080,9 +2114,9 @@ impl Template {
     /// had no value, optional parts' aside.
     pub fn render_partial(
         &self,
-        values: &HashMap<&'static str, String>,
+        values: &HashMap<String, String>,
         extension: &str,
-    ) -> (PathBuf, Vec<&'static str>) {
+    ) -> (PathBuf, Vec<String>) {
         let mut missing = Vec::new();
         let mut segs = vec![RenderedSeg::empty()];
         eval_nodes(
@@ -2115,7 +2149,7 @@ impl Template {
 }
 
 /// The catalog kind a variable's value comes from.
-fn kind_of(var: &'static str) -> &'static str {
+fn kind_of(var: &str) -> &str {
     if var == YEAR { "date" } else { var }
 }
 
@@ -2128,7 +2162,7 @@ fn shown(value: &str, limit: Option<usize>) -> String {
     }
 }
 
-fn hidden_optional_number(v: &str, values: &HashMap<&'static str, String>) -> bool {
+fn hidden_optional_number(v: &str, values: &HashMap<String, String>) -> bool {
     match v {
         "disc_number" => one_disc(values),
         "track_number" => one_disc(values) && one_track(values),
@@ -2137,11 +2171,7 @@ fn hidden_optional_number(v: &str, values: &HashMap<&'static str, String>) -> bo
 }
 
 /// An optional part's text, or None when it's left out.
-fn optional(
-    parts: &[Node],
-    values: &HashMap<&'static str, String>,
-    separator: &str,
-) -> Option<String> {
+fn optional(parts: &[Node], values: &HashMap<String, String>, separator: &str) -> Option<String> {
     let mut text = String::new();
     for part in parts {
         match part {
@@ -2163,7 +2193,7 @@ fn optional(
 /// The album's disc or track total (`what` is "disc" or "track"): its
 /// `_total` value, or what follows the `/` in a `2/3` style number. Only
 /// the leading digits count, as tags written by hand can have more after.
-fn total(values: &HashMap<&'static str, String>, what: &str) -> Option<u32> {
+fn total(values: &HashMap<String, String>, what: &str) -> Option<u32> {
     let get = |k: &str| values.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
     let number = |v: &str| {
         let v = v.trim();
@@ -2180,7 +2210,7 @@ fn total(values: &HashMap<&'static str, String>, what: &str) -> Option<u32> {
 /// disc total of 1, or no disc number or total at all. A disc number
 /// without a total, or a total that isn't 1 or can't be read, could be one
 /// of several, so it doesn't count.
-pub fn one_disc(values: &HashMap<&'static str, String>) -> bool {
+pub fn one_disc(values: &HashMap<String, String>) -> bool {
     let empty = |k: &str| values.get(k).is_none_or(|v| v.trim().is_empty());
     match total(values, "disc") {
         Some(n) => n == 1,
@@ -2189,14 +2219,14 @@ pub fn one_disc(values: &HashMap<&'static str, String>) -> bool {
 }
 
 /// Whether a track's album has a track total of 1 (from `track_total` or `1/1`).
-fn one_track(values: &HashMap<&'static str, String>) -> bool {
+fn one_track(values: &HashMap<String, String>) -> bool {
     total(values, "track") == Some(1)
 }
 
 /// A variable's value as names use it: a tag that holds several gives its
 /// first (see [`Template::with_separator`]).
 pub(crate) fn value(
-    values: &HashMap<&'static str, String>,
+    values: &HashMap<String, String>,
     var: &str,
     separator: &str,
 ) -> Option<String> {
@@ -2354,8 +2384,11 @@ pub(crate) fn reserved(stem: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn vals(pairs: &[(&'static str, &str)]) -> HashMap<&'static str, String> {
-        pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    fn vals(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     #[test]
@@ -2391,7 +2424,7 @@ mod tests {
         );
         let with = |artist: &str| {
             let mut v = v.clone();
-            v.insert("album_artist", artist.into());
+            v.insert("album_artist".into(), artist.into());
             t.render(&v, "flac")
         };
         // The separator as typed: "; " doesn't split "A;B".
@@ -2556,7 +2589,7 @@ mod tests {
     fn optional_parts_go_without_their_values_and_take_their_folder() {
         let t = Template::parse("{album}< ({year:4})>/<Disc {disc_number}>/{title}").unwrap();
         assert_eq!(t.required_kinds(), ["album", "title"]);
-        assert_eq!(t.limits(), [("year", 4)]);
+        assert_eq!(t.limits(), [("year".to_string(), 4)]);
         let v = vals(&[
             ("album", "B"),
             ("date", "2003-01-02"),
@@ -2580,7 +2613,7 @@ mod tests {
         let (path, missing) = t.render_partial(&v, "flac");
         assert_eq!(
             (path, missing),
-            (PathBuf::from("B/_/T.flac"), vec!["genre"])
+            (PathBuf::from("B/_/T.flac"), vec!["genre".to_string()])
         );
         // A folder of text alone, or an optional part that's there but
         // makes no name, is `_` as before.
@@ -2657,7 +2690,7 @@ mod tests {
         let (path, missing) = t.render_partial(&vals(&[("title", "T")]), "flac");
         assert_eq!(
             (path, missing),
-            (PathBuf::from("_/T.flac"), vec!["composer"])
+            (PathBuf::from("_/T.flac"), vec!["composer".to_string()])
         );
         let t = Template::parse("{album}/{title}").unwrap();
         let v = vals(&[("album", ".. ."), ("title", "T")]);
@@ -2690,7 +2723,11 @@ mod tests {
         );
         assert_eq!(
             t.limits(),
-            [("album_artist", 12), ("album", 20), ("title", 8)]
+            [
+                ("album_artist".to_string(), 12),
+                ("album".to_string(), 20),
+                ("title".to_string(), 8)
+            ]
         );
         let v = vals(&[
             ("album_artist", "Kevin Penkin feat. Raj Ramayya"),
@@ -2782,7 +2819,7 @@ mod tests {
         assert!(t.required_kinds().iter().all(|k| *k != "collection"));
         let mut v = vals(&[("album", "B"), ("title", "T")]);
         assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from("B/T.flac"));
-        v.insert("collection", "Saga".into());
+        v.insert("collection".into(), "Saga".into());
         assert_eq!(
             t.render(&v, "flac").unwrap(),
             PathBuf::from("Saga/B/Saga T.flac")
@@ -2808,8 +2845,8 @@ mod tests {
         // Required on EVERY branch: album and title (not album_artist, not collection).
         assert_eq!(t.required_kinds(), ["album", "title"]);
         assert!(t.counts_discs());
-        assert!(t.used_kinds().contains(&"collection"));
-        assert!(t.used_kinds().contains(&"album_artist"));
+        assert!(t.used_kinds().iter().any(|k| k == "collection"));
+        assert!(t.used_kinds().iter().any(|k| k == "album_artist"));
 
         // Branch 1: Soundtracks, multi-disc -> doesn't even need album_artist.
         let ost = vals(&[
@@ -3161,7 +3198,80 @@ mod tests {
             "multi_disc",
             "single",
         ] {
-            assert!(known(kw).is_none(), "{kw}");
+            assert!(known(kw, &[]).is_none(), "{kw}");
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn custom_tags_in_paths_conditionals_and_disagreements() {
+        let custom = vec![
+            rules::CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: rules::CustomTagScope::Album,
+            },
+            rules::CustomTag {
+                id: "mood_note".into(),
+                label: "Mood note".into(),
+                scope: rules::CustomTagScope::Track,
+            },
+        ];
+        let tmpl = r#"{% if series == "Macross" %}{series:4}/{% elif series %}{series}/{% endif %}{album}/{title}< [{mood_note}]>"#;
+        // Unknown without custom tags.
+        assert!(Template::parse(tmpl).is_err());
+
+        let parsed = Template::parse_with_custom(tmpl, &custom).unwrap();
+        assert_eq!(
+            parsed
+                .render(
+                    &vals(&[
+                        ("series", "Macross"),
+                        ("album", "Record"),
+                        ("title", "Song"),
+                        ("mood_note", "Chill"),
+                    ]),
+                    "flac"
+                )
+                .unwrap(),
+            PathBuf::from("Macr/Record/Song [Chill].flac")
+        );
+        assert_eq!(
+            parsed
+                .render(
+                    &vals(&[("series", "Gundam"), ("album", "Record"), ("title", "Song")]),
+                    "flac"
+                )
+                .unwrap(),
+            PathBuf::from("Gundam/Record/Song.flac")
+        );
+        assert_eq!(
+            parsed
+                .render(&vals(&[("album", "Record"), ("title", "Song")]), "flac")
+                .unwrap(),
+            PathBuf::from("Record/Song.flac")
+        );
+
+        // Album-scoped custom tag flags disagreements; track-scoped custom tag does not.
+        let t1 = vals(&[
+            ("series", "Macross"),
+            ("album", "Record"),
+            ("title", "One"),
+            ("mood_note", "Upbeat"),
+        ]);
+        let t2_same_series = vals(&[
+            ("series", "Macross"),
+            ("album", "Record"),
+            ("title", "Two"),
+            ("mood_note", "Calm"),
+        ]);
+        let t2_diff_series = vals(&[
+            ("series", "Gundam"),
+            ("album", "Record"),
+            ("title", "Two"),
+            ("mood_note", "Calm"),
+        ]);
+        assert!(parsed.disagreeing(&[&t1, &t2_same_series]).is_empty());
+        assert_eq!(parsed.disagreeing(&[&t1, &t2_diff_series]), ["series"]);
     }
 }

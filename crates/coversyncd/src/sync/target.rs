@@ -333,6 +333,7 @@ mod tests {
             root: PathBuf::from("/music"),
             settings_version: 1,
             separator: ";".into(),
+            custom_tags: Vec::new(),
             incomplete: 0,
             renamed: 0,
             files,

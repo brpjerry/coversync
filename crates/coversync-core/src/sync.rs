@@ -74,11 +74,34 @@ impl Default for DeviceArt {
 impl DeviceSettings {
     /// Check settings as typed, and tidy them. A folder structure of its
     /// own must be one: a blank one is refused, not taken for the Library's.
-    pub fn normalize(mut self) -> Result<Self> {
+    pub fn normalize(self) -> Result<Self> {
+        self.normalize_with_custom(&[])
+    }
+
+    /// Check settings as typed, and tidy them, accepting user-defined custom tags
+    /// in the folder structure.
+    pub fn normalize_with_custom(mut self, custom: &[crate::rules::CustomTag]) -> Result<Self> {
         self.structure = self.structure.map(|s| s.trim().to_string());
         if let Some(structure) = &self.structure {
-            Template::parse(structure)?;
+            Template::parse_with_custom(structure, custom)?;
         }
+        self.normalize_non_structure()
+    }
+
+    /// Check stored settings when Library setup's custom tag list isn't in hand:
+    /// validates art, auto-sync, and non-empty structure without rejecting
+    /// custom-tag variables.
+    pub fn normalize_stored(mut self) -> Result<Self> {
+        self.structure = self.structure.map(|s| s.trim().to_string());
+        if let Some(structure) = &self.structure
+            && structure.is_empty()
+        {
+            return Err(Error::Invalid("The folder structure is empty.".into()));
+        }
+        self.normalize_non_structure()
+    }
+
+    fn normalize_non_structure(mut self) -> Result<Self> {
         self.art.cover_name = art::cover_file_name(&self.art.cover_name, self.art.cover_file)?;
         if !AutoSync::QUIET_RANGE.contains(&self.auto.quiet_seconds) {
             return Err(Error::Invalid(format!(
@@ -168,6 +191,9 @@ pub struct DevicePaths {
     /// device's own structure; blank when it follows the Library's.
     #[serde(skip)]
     pub separator: String,
+    /// Library setup's custom tag ids, when the device uses its own structure.
+    #[serde(skip)]
+    pub custom_tags: Vec<String>,
     /// Tracks with no value for a variable of the device's own folder
     /// structure, which was left empty.
     pub incomplete: usize,
@@ -196,10 +222,20 @@ pub fn device_paths(
     settings: &DeviceSettings,
     separator: &str,
 ) -> Result<DevicePaths> {
+    device_paths_with_custom(catalog, settings_version, settings, separator, &[])
+}
+
+pub fn device_paths_with_custom(
+    catalog: Catalog,
+    settings_version: i64,
+    settings: &DeviceSettings,
+    separator: &str,
+    custom: &[crate::rules::CustomTag],
+) -> Result<DevicePaths> {
     let template = settings
         .structure
         .as_deref()
-        .map(|s| Template::parse(s).map(|t| t.with_separator(separator)))
+        .map(|s| Template::parse_with_custom(s, custom).map(|t| t.with_separator(separator)))
         .transpose()?;
     let kinds = template
         .as_ref()
@@ -235,6 +271,7 @@ pub fn device_paths(
         root: catalog.root,
         settings_version,
         separator: separator.to_string(),
+        custom_tags: custom.iter().map(|t| t.id.clone()).collect(),
         incomplete,
         renamed,
         files,
@@ -242,11 +279,11 @@ pub fn device_paths(
 }
 
 /// The values of `kinds` among a track's stored tag values.
-fn tag_values(json: &str, kinds: &[&'static str]) -> HashMap<&'static str, String> {
+fn tag_values(json: &str, kinds: &[String]) -> HashMap<String, String> {
     let mut all: HashMap<String, String> = serde_json::from_str(json).unwrap_or_default();
     kinds
         .iter()
-        .filter_map(|k| all.remove(*k).map(|v| (*k, v)))
+        .filter_map(|k| all.remove(k).map(|v| (k.clone(), v)))
         .collect()
 }
 
@@ -339,28 +376,46 @@ impl PathCache {
         let Some((library, root)) = lib.sync_location()? else {
             return Ok(None);
         };
-        // Only a device's own structure names folders by tag values.
-        let own = sync.settings.structure.is_some();
-        let separator = match own {
-            true => lib.library_setup()?.rules.separator,
-            false => String::new(),
+        // Only a device's own structure names folders by tag values. If a
+        // stored structure no longer parses against the current Library's
+        // custom tags (e.g. after adopting another Library's rules), fall back
+        // to following the Library's structure rather than failing every sync.
+        let mut effective = sync.settings.clone();
+        let mut own = effective.structure.is_some();
+        let (separator, custom) = match own {
+            true => {
+                let rules = lib.library_setup()?.rules;
+                if let Some(structure) = effective.structure.as_deref()
+                    && Template::parse_with_custom(structure, &rules.custom_tags).is_err()
+                {
+                    effective.structure = None;
+                    own = false;
+                    (String::new(), Vec::new())
+                } else {
+                    (rules.separator, rules.custom_tags)
+                }
+            }
+            false => (String::new(), Vec::new()),
         };
+        let custom_ids: Vec<String> = custom.iter().map(|t| t.id.clone()).collect();
         if let Some(paths) = cached.as_ref()
             && paths.settings_version == sync.version
             && paths.library == library
             && paths.root == root
             && paths.separator == separator
+            && paths.custom_tags == custom_ids
         {
             return Ok(Some(paths.clone()));
         }
         let Some(catalog) = lib.sync_catalog(own)? else {
             return Ok(None);
         };
-        let paths = Arc::new(device_paths(
+        let paths = Arc::new(device_paths_with_custom(
             catalog,
             sync.version,
-            &sync.settings,
+            &effective,
             &separator,
+            &custom,
         )?);
         *cached = Some(paths.clone());
         Ok(Some(paths))
@@ -548,7 +603,7 @@ mod tests {
                 added: None,
             };
             let tags = TrackTags {
-                values: [("title", title.to_string())].into(),
+                values: [("title".to_string(), title.to_string())].into(),
                 format: "FLAC".into(),
                 ..Default::default()
             };

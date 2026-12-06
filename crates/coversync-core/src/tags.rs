@@ -48,10 +48,10 @@ pub struct TrackTags {
     pub channels: Option<u8>,
     pub bitrate: Option<u32>,
     pub format: String,
-    /// Rule catalog ids (see `rules::CATALOG`) this file has values for.
-    pub tag_keys: Vec<&'static str>,
-    /// Text value of each catalog kind the file has.
-    pub values: HashMap<&'static str, String>,
+    /// Rule catalog ids (see `rules::CATALOG` and `rules::CustomTag`) this file has values for.
+    pub tag_keys: Vec<String>,
+    /// Text value of each catalog or custom tag kind the file has.
+    pub values: HashMap<String, String>,
 }
 
 /// The tag reader's version, kept with each index: bumped when what reading
@@ -69,42 +69,65 @@ pub const READER: u32 = 7;
 /// has no key for it, so it's read and written in each format's own way.
 const COLLECTION_KEY: &str = "COLLECTION";
 
-/// Whether `key`, an item of a `t` tag as [`unmapped_items`] names it, is
-/// the collection.
-fn is_collection(t: TagType, key: &str) -> bool {
+/// Whether `key`, an item of a `t` tag as [`unmapped_items`] names it, matches
+/// the unmapped field name `file_key` (e.g. `"COLLECTION"` or `"SERIES"`).
+fn matches_unmapped_key(t: TagType, key: &str, file_key: &str) -> bool {
     match t {
         // Comment names ignore case, as lofty reads them.
-        TagType::VorbisComments => key.eq_ignore_ascii_case(COLLECTION_KEY),
-        TagType::Id3v2 => key.strip_prefix("TXXX:") == Some(COLLECTION_KEY),
-        TagType::Mp4Ilst => key.strip_prefix("----:com.apple.iTunes:") == Some(COLLECTION_KEY),
+        TagType::VorbisComments => key.eq_ignore_ascii_case(file_key),
+        TagType::Id3v2 => key
+            .strip_prefix("TXXX:")
+            .is_some_and(|k| k.eq_ignore_ascii_case(file_key)),
+        TagType::Mp4Ilst => key
+            .strip_prefix("----:com.apple.iTunes:")
+            .is_some_and(|k| k.eq_ignore_ascii_case(file_key)),
         _ => false,
     }
 }
 
-/// Add to `values` (those of `tag`, the tag of `file` read) the first of
-/// its collections that isn't blank; true when it has one.
-fn read_collection(
+/// Every unmapped-backed kind (`collection` plus any user-defined custom tags)
+/// paired with its audio file key.
+fn unmapped_kinds(custom: &[rules::CustomTag]) -> Vec<(&str, String)> {
+    let mut out = Vec::with_capacity(1 + custom.len());
+    out.push((rules::COLLECTION, COLLECTION_KEY.to_string()));
+    for c in custom {
+        out.push((c.id.as_str(), c.file_key()));
+    }
+    out
+}
+
+/// Add to `values` (those of `tag`, the tag of `file` read) the first non-blank
+/// value for `collection` and every configured custom tag; returns the ids found.
+fn read_unmapped_kinds(
     path: &Path,
     file: &TaggedFile,
     tag: Option<&Tag>,
-    values: &mut HashMap<&'static str, String>,
-) -> Result<bool> {
+    custom: &[rules::CustomTag],
+    values: &mut HashMap<String, String>,
+) -> Result<Vec<String>> {
     let Some(t) = tag
         .map(Tag::tag_type)
         .filter(|t| can_store(*t, rules::COLLECTION))
     else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let comments = vorbis_comments(path, file.file_type())?.map(|(raw, _)| raw);
-    let found = unmapped_items(path, file.file_type(), comments, &[t])?
+    let items: Vec<(String, String)> = unmapped_items(path, file.file_type(), comments, &[t])?
         .into_iter()
         .filter(|(block, _)| *block == t)
         .flat_map(|(_, items)| items)
-        .find(|(k, v)| is_collection(t, k) && !v.trim().is_empty());
-    if let Some((_, v)) = &found {
-        values.insert(rules::COLLECTION, v.trim().to_string());
+        .collect();
+    let mut found_ids = Vec::new();
+    for (id, file_key) in unmapped_kinds(custom) {
+        if let Some((_, v)) = items
+            .iter()
+            .find(|(k, v)| matches_unmapped_key(t, k, &file_key) && !v.trim().is_empty())
+        {
+            values.insert(id.to_string(), v.trim().to_string());
+            found_ids.push(id.to_string());
+        }
     }
-    Ok(found.is_some())
+    Ok(found_ids)
 }
 
 pub(crate) fn tag_err(e: impl std::fmt::Display) -> Error {
@@ -141,7 +164,7 @@ fn drop_vendor_encoder(
     path: &Path,
     file: &TaggedFile,
     tag: Option<&Tag>,
-    values: &mut HashMap<&'static str, String>,
+    values: &mut HashMap<String, String>,
 ) -> Result<bool> {
     let vendor_only = values.contains_key("encoder")
         && tag.is_some_and(|t| t.tag_type() == TagType::VorbisComments)
@@ -192,6 +215,10 @@ pub fn format_name(ty: FileType) -> String {
 }
 
 pub fn read(path: &Path) -> Result<TrackTags> {
+    read_with_custom(path, &[])
+}
+
+pub fn read_with_custom(path: &Path, custom: &[rules::CustomTag]) -> Result<TrackTags> {
     let file = probe(path, false)?;
     let props = file.properties();
     let mut out = TrackTags {
@@ -217,14 +244,16 @@ pub fn read(path: &Path) -> Result<TrackTags> {
         out.disc_no = tag.disk();
         out.disc_total = tag.disk_total();
         out.year = year(tag);
-        out.tag_keys = crate::rules::present(tag);
+        out.tag_keys = crate::rules::present(tag)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
         out.values = values_of(tag);
         if drop_vendor_encoder(path, &file, Some(tag), &mut out.values)? {
-            out.tag_keys.retain(|k| *k != "encoder");
+            out.tag_keys.retain(|k| k != "encoder");
         }
-        if read_collection(path, &file, Some(tag), &mut out.values)? {
-            out.tag_keys.push(rules::COLLECTION);
-        }
+        let extra = read_unmapped_kinds(path, &file, Some(tag), custom, &mut out.values)?;
+        out.tag_keys.extend(extra);
     }
     Ok(out)
 }
@@ -406,14 +435,14 @@ fn vorbis_rest(path: &Path, file_type: FileType) -> Result<Option<VorbisRest>> {
 /// `rest`. The vendor string stays as it was; ENCODER comments are the
 /// file's own, or one the edit set, never the vendor string lofty reads as
 /// one; ratings are the file's own, unless the edit cleared them. `edited`
-/// is the tag kinds (catalog ids) the edit set or cleared; `collection`, the
-/// collection it set (or cleared, if empty).
+/// is the tag kinds (catalog ids) the edit set or cleared; `unmapped_writes`,
+/// the collection and custom tags it set (or cleared, if empty), by file key.
 fn save_vorbis(
     path: &Path,
     mut tag: Tag,
     rest: VorbisRest,
     edited: &[&str],
-    collection: Option<&str>,
+    unmapped_writes: &[(String, String)],
 ) -> Result<()> {
     use lofty::ogg::OggPictureStorage;
     use lofty::picture::PictureInformation;
@@ -432,9 +461,9 @@ fn save_vorbis(
     let had_block = rest.had_block;
     let mut out = rest.rest;
     out.set_vendor(rest.vendor);
-    if let Some(value) = collection {
+    for (key, value) in unmapped_writes {
         // An empty one isn't written.
-        out.insert(COLLECTION_KEY.into(), value.into());
+        out.insert(key.clone(), value.clone());
     }
     // A number or total the file held twice over (TRACKTOTAL and its alias
     // TOTALTRACKS, or DISCTOTAL and DISCNUMBER=1/1) comes back from lofty
@@ -644,28 +673,48 @@ enum Native {
 /// (refused, as the save is, where it can't be): unlike its writer for a borrowed
 /// generic tag, it puts back what the generic tag couldn't hold (unknown
 /// ID3v2 frames, freeform MP4 atoms, URL frames) and joins repeated values
-/// as the format wants. `collection`: the
-/// collection set (or cleared, if empty), which it has no key for.
-fn native(tag: Tag, collection: Option<&str>) -> Result<Native> {
+/// as the format wants. `unmapped_writes`: the collection and custom tags
+/// set (or cleared, if empty), by file key, which it has no key for.
+fn native(tag: Tag, unmapped_writes: &[(String, String)]) -> Result<Native> {
     let mut native = native_of(tag)?;
-    let Some(value) = collection else {
+    if unmapped_writes.is_empty() {
         return Ok(native);
-    };
+    }
     match &mut native {
-        Native::Id3v2(t) if value.is_empty() => drop(t.remove_user_text(COLLECTION_KEY)),
-        Native::Id3v2(t) => drop(t.insert_user_text(COLLECTION_KEY.into(), value.into())),
+        Native::Id3v2(t) => {
+            for (key, value) in unmapped_writes {
+                t.retain(|frame| {
+                    !matches!(
+                        frame,
+                        lofty::id3::v2::Frame::UserText(ut)
+                            if ut.description.eq_ignore_ascii_case(key)
+                    )
+                });
+                if !value.is_empty() {
+                    t.insert_user_text(key.clone(), value.clone());
+                }
+            }
+        }
         Native::Ilst(t) => {
-            let ident = lofty::mp4::AtomIdent::Freeform {
-                mean: "com.apple.iTunes".into(),
-                name: COLLECTION_KEY.into(),
-            };
-            // Not `remove`, which reorders the other atoms.
-            t.retain(|atom| *atom.ident() != ident);
-            if !value.is_empty() {
-                t.insert(lofty::mp4::Atom::new(
-                    ident,
-                    lofty::mp4::AtomData::UTF8(value.into()),
-                ));
+            for (key, value) in unmapped_writes {
+                // Not `remove`, which reorders the other atoms.
+                t.retain(|atom| {
+                    !matches!(
+                        atom.ident(),
+                        lofty::mp4::AtomIdent::Freeform { mean, name }
+                            if mean == "com.apple.iTunes" && name.eq_ignore_ascii_case(key)
+                    )
+                });
+                if !value.is_empty() {
+                    let ident = lofty::mp4::AtomIdent::Freeform {
+                        mean: "com.apple.iTunes".into(),
+                        name: key.clone().into(),
+                    };
+                    t.insert(lofty::mp4::Atom::new(
+                        ident,
+                        lofty::mp4::AtomData::UTF8(value.clone()),
+                    ));
+                }
             }
         }
         // Refused by `apply_kinds`.
@@ -712,19 +761,31 @@ fn native_of(tag: Tag) -> Result<Native> {
     })
 }
 
-/// The collection `values` (tag kinds and their values) set, or clear if empty.
-fn collection_in<'a>(values: &'a [(&str, String)]) -> Option<&'a str> {
-    values
-        .iter()
-        .find(|(id, _)| *id == rules::COLLECTION)
-        .map(|(_, v)| v.trim())
+/// The collection and custom tags `values` (tag kinds and their values) set,
+/// or clear if empty, as `(file_key, trimmed_value)` pairs.
+fn unmapped_writes_in(
+    values: &[(&str, String)],
+    custom: &[rules::CustomTag],
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (id, value) in values {
+        let key = if *id == rules::COLLECTION {
+            Some(COLLECTION_KEY.to_string())
+        } else {
+            rules::custom_tag(id, custom).map(rules::CustomTag::file_key)
+        };
+        if let Some(key) = key {
+            out.push((key, value.trim().to_string()));
+        }
+    }
+    out
 }
 
 /// Write `tag`, a primary tag other than Vorbis comments after an edit, as
 /// [`native`] makes it.
-fn save_owned(path: &Path, tag: Tag, collection: Option<&str>) -> Result<()> {
+fn save_owned(path: &Path, tag: Tag, unmapped_writes: &[(String, String)]) -> Result<()> {
     let options = WriteOptions::default();
-    match native(tag, collection)? {
+    match native(tag, unmapped_writes)? {
         Native::Id3v2(t) => t.save_to_path(path, options),
         Native::Ilst(t) => t.save_to_path(path, options),
         Native::Other(t) => t.save_to_path(path, options),
@@ -922,9 +983,9 @@ fn block_name(t: TagType) -> &'static str {
 /// A file's tags as the tag editor shows them.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct FileTags {
-    /// Every catalog kind the file has, by id; one held several times has
+    /// Every catalog or custom kind the file has, by id; one held several times has
     /// its values joined by the Library's separator, as an import writes them.
-    pub values: BTreeMap<&'static str, String>,
+    pub values: BTreeMap<String, String>,
     /// Everything else, as (key, value) in the file's own naming, which an
     /// edit keeps but can't change: tags no kind names, ones held as data or
     /// with a description (`COMM:iTunNORM`), and the file's other tag blocks
@@ -936,6 +997,15 @@ pub struct FileTags {
 /// The file's tags for the tag editor (see [`FileTags`]). Pictures and the
 /// audio stream aren't read.
 pub fn file_tags(path: &Path, separator: &str) -> Result<FileTags> {
+    file_tags_with_custom(path, separator, &[])
+}
+
+/// [`file_tags`], also mapping configured custom tags into `values`.
+pub fn file_tags_with_custom(
+    path: &Path,
+    separator: &str,
+    custom: &[rules::CustomTag],
+) -> Result<FileTags> {
     let file = Probe::open(path)
         .map_err(tag_err)?
         .options(
@@ -967,7 +1037,8 @@ pub fn file_tags(path: &Path, separator: &str) -> Result<FileTags> {
             }
         }
         if !values.is_empty() {
-            out.values.insert(kind.id, values.join(separator));
+            out.values
+                .insert(kind.id.to_string(), values.join(separator));
         }
     }
     // FLAC and Ogg comments as written, read once.
@@ -1010,20 +1081,28 @@ pub fn file_tags(path: &Path, separator: &str) -> Result<FileTags> {
     let present: Vec<TagType> = file.tags().iter().map(|t| t.tag_type()).collect();
     let mut blocks = unmapped_items(path, file.file_type(), comments, &present)?;
     if let Some(at) = blocks.iter().position(|(t, _)| *t == shown) {
-        // But the collection, which is a kind.
-        let (collections, rest): (Vec<_>, Vec<_>) = blocks
-            .remove(at)
-            .1
-            .into_iter()
-            .partition(|(key, _)| is_collection(shown, key));
-        let collections: Vec<&str> = collections
-            .iter()
-            .map(|(_, v)| v.trim())
-            .filter(|v| !v.is_empty())
-            .collect();
-        if !collections.is_empty() {
-            out.values
-                .insert(rules::COLLECTION, collections.join(separator));
+        // Collection and configured custom tags are kinds, not "other" tags.
+        let kinds = unmapped_kinds(custom);
+        let mut by_kind: HashMap<String, Vec<String>> = HashMap::new();
+        let mut rest = Vec::new();
+        for (key, value) in blocks.remove(at).1 {
+            if let Some((id, _)) = kinds
+                .iter()
+                .find(|(_, file_key)| matches_unmapped_key(shown, &key, file_key))
+            {
+                let v = value.trim();
+                if !v.is_empty() {
+                    by_kind
+                        .entry((*id).to_string())
+                        .or_default()
+                        .push(v.to_string());
+                }
+            } else {
+                rest.push((key, value));
+            }
+        }
+        for (id, vals) in by_kind {
+            out.values.insert(id, vals.join(separator));
         }
         out.other.extend(rest);
     }
@@ -1057,6 +1136,7 @@ fn save(
     rest: Option<VorbisRest>,
     changed: &[TagType],
     values: &[(&str, String)],
+    custom: &[rules::CustomTag],
 ) -> Result<()> {
     let primary = file.primary_tag_type();
     for t in changed.iter().filter(|t| **t != primary) {
@@ -1070,13 +1150,13 @@ fn save(
     let Some(tag) = file.remove(primary) else {
         return Ok(());
     };
-    let collection = collection_in(values);
+    let unmapped_writes = unmapped_writes_in(values, custom);
     match rest {
         Some(rest) => {
             let edited: Vec<&str> = values.iter().map(|(id, _)| *id).collect();
-            save_vorbis(path, tag, rest, &edited, collection)
+            save_vorbis(path, tag, rest, &edited, &unmapped_writes)
         }
-        None => save_owned(path, tag, collection),
+        None => save_owned(path, tag, &unmapped_writes),
     }
 }
 
@@ -1089,7 +1169,17 @@ pub fn write(path: &Path, edit: &TagEdit) -> Result<()> {
 /// As [`write`], then set tag kinds (catalog ids) as an import does; an
 /// empty value removes the kind.
 pub fn write_with_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
-    prepare_with_kinds(path, edit, kinds)?.commit()
+    write_with_kinds_and_custom(path, edit, kinds, &[])
+}
+
+/// [`write_with_kinds`], also accepting configured custom tags.
+pub fn write_with_kinds_and_custom(
+    path: &Path,
+    edit: &TagEdit,
+    kinds: &[(&str, String)],
+    custom: &[rules::CustomTag],
+) -> Result<()> {
+    prepare_owned_with_custom(path, edit, kinds, custom, |_, _| Ok(()))?.commit()
 }
 
 /// An edited copy of a file, written beside it and not yet in its place:
@@ -1152,16 +1242,7 @@ pub(crate) fn new_beside(path: &Path) -> Result<(PathBuf, fs::File)> {
 }
 
 /// [`write_with_kinds`]'s edit, written to a copy beside the file (see
-/// [`Prepared`]): everything that can refuse it does so here.
-pub fn prepare_with_kinds(
-    path: &Path,
-    edit: &TagEdit,
-    kinds: &[(&str, String)],
-) -> Result<Prepared> {
-    prepare_owned(path, edit, kinds, |_, _| Ok(()))
-}
-
-/// [`prepare_with_kinds`], telling `owner` the copy's name and file as soon
+/// [`Prepared`]), telling `owner` the copy's name and file as soon
 /// as it exists, before any of the file is copied: coversyncd records it,
 /// so a copy left by a coversyncd that stopped meanwhile can be found and
 /// removed (and nothing else by its name). A copy `owner` refuses goes.
@@ -1169,6 +1250,16 @@ pub fn prepare_owned(
     path: &Path,
     edit: &TagEdit,
     kinds: &[(&str, String)],
+    owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
+) -> Result<Prepared> {
+    prepare_owned_with_custom(path, edit, kinds, &[], owner)
+}
+
+pub fn prepare_owned_with_custom(
+    path: &Path,
+    edit: &TagEdit,
+    kinds: &[(&str, String)],
+    custom: &[rules::CustomTag],
     owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
 ) -> Result<Prepared> {
     let mut source = fs::File::open(path)?;
@@ -1187,32 +1278,35 @@ pub fn prepare_owned(
     let mut file = probe_tags(tmp, true)?;
     let rest = vorbis_rest(tmp, file.file_type())?;
     let values = merged(edit, kinds)?;
-    apply_kinds(primary_tag_mut(&mut file), &values)?;
-    save(tmp, file, rest, &[], &values)?;
+    apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
+    save(tmp, file, rest, &[], &values, custom)?;
     fs::File::open(tmp)?.sync_all()?;
     Ok(prepared)
-}
-
-/// The text value of every rule tag kind the file has, keyed by catalog id.
-pub fn kind_values(path: &Path) -> Result<HashMap<&'static str, String>> {
-    Ok(read_kinds(path, false)?.values)
 }
 
 /// A file's tag kind values, whether it has embedded pictures (only looked
 /// for when asked, since reading them costs more), and the tag type new
 /// values would be written to.
 pub struct KindValues {
-    pub values: HashMap<&'static str, String>,
+    pub values: HashMap<String, String>,
     pub has_art: bool,
     pub tag_type: TagType,
 }
 
 pub fn read_kinds(path: &Path, pictures: bool) -> Result<KindValues> {
+    read_kinds_with_custom(path, pictures, &[])
+}
+
+pub fn read_kinds_with_custom(
+    path: &Path,
+    pictures: bool,
+    custom: &[rules::CustomTag],
+) -> Result<KindValues> {
     let file = probe_tags(path, pictures)?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let mut values = tag.map(values_of).unwrap_or_default();
     drop_vendor_encoder(path, &file, tag, &mut values)?;
-    read_collection(path, &file, tag, &mut values)?;
+    read_unmapped_kinds(path, &file, tag, custom, &mut values)?;
     Ok(KindValues {
         values,
         has_art: pictures && has_pictures(&file),
@@ -1233,11 +1327,20 @@ pub fn read_kinds_split(
     pictures: bool,
     split: &crate::split::Splitter,
 ) -> Result<KindValues> {
+    read_kinds_split_with_custom(path, pictures, split, &[])
+}
+
+pub fn read_kinds_split_with_custom(
+    path: &Path,
+    pictures: bool,
+    split: &crate::split::Splitter,
+    custom: &[rules::CustomTag],
+) -> Result<KindValues> {
     let file = probe_tags(path, pictures)?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let mut values = tag.map(values_of).unwrap_or_default();
     drop_vendor_encoder(path, &file, tag, &mut values)?;
-    read_collection(path, &file, tag, &mut values)?;
+    read_unmapped_kinds(path, &file, tag, custom, &mut values)?;
     if let Some(tag) = tag {
         for kind in rules::CATALOG
             .iter()
@@ -1250,7 +1353,7 @@ pub fn read_kinds_split(
             let joined = all.join(split.separator());
             if split.rewrite(kind.id, &joined).is_some() || split.rewrite(kind.id, all[0]).is_some()
             {
-                values.insert(kind.id, joined);
+                values.insert(kind.id.to_string(), joined);
             }
         }
     }
@@ -1264,16 +1367,20 @@ pub fn read_kinds_split(
 /// Give `flac`, a FLAC just converted from `src` and without tags, what
 /// `src`'s tag holds that Vorbis comments can, written as an edit would:
 /// lofty's generic items, but those with a description (`COMM:iTunNORM`),
-/// pictures (an APE tag's too) and the collection. Tags lofty has no key
-/// for don't carry over.
+/// pictures (an APE tag's too), the collection, and configured custom tags.
 #[cfg(feature = "server")]
 pub fn carry_tags(src: &Path, flac: &Path) -> Result<()> {
+    carry_tags_with_custom(src, flac, &[])
+}
+
+#[cfg(feature = "server")]
+pub fn carry_tags_with_custom(src: &Path, flac: &Path, custom: &[rules::CustomTag]) -> Result<()> {
     let file = probe_tags(src, true)?;
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
         return Ok(());
     };
     let mut values = HashMap::new();
-    read_collection(src, &file, Some(tag), &mut values)?;
+    read_unmapped_kinds(src, &file, Some(tag), custom, &mut values)?;
     let mut tag = tag.clone();
     // Lofty keeps an APE tag's covers as items, not pictures.
     if tag.tag_type() == TagType::Ape {
@@ -1297,15 +1404,26 @@ pub fn carry_tags(src: &Path, flac: &Path) -> Result<()> {
         tag.push(TagItem::new(ItemKey::Bpm, bpm));
     }
     let rest = vorbis_rest(flac, FileType::Flac)?.ok_or(Error::NotFound)?;
-    let collection = values.get(rules::COLLECTION).map(String::as_str);
+    let unmapped_writes: Vec<(String, String)> = unmapped_kinds(custom)
+        .into_iter()
+        .filter_map(|(id, key)| values.get(id).map(|v| (key, v.clone())))
+        .collect();
     // The source's encoder is a tag of its own here, not ffmpeg's.
-    save_vorbis(flac, tag, rest, &["encoder"], collection)
+    save_vorbis(flac, tag, rest, &["encoder"], &unmapped_writes)
 }
 
 /// Check, before anything is converted, that `kinds` can be set on a FLAC.
 #[cfg(feature = "server")]
 pub fn check_flac_kinds(kinds: &[(&str, String)]) -> Result<()> {
-    apply_kinds(&mut Tag::new(TagType::VorbisComments), kinds)
+    check_flac_kinds_with_custom(kinds, &[])
+}
+
+#[cfg(feature = "server")]
+pub fn check_flac_kinds_with_custom(
+    kinds: &[(&str, String)],
+    custom: &[rules::CustomTag],
+) -> Result<()> {
+    apply_kinds(&mut Tag::new(TagType::VorbisComments), kinds, custom)
 }
 
 /// The UPC some stores tag files with instead of a barcode, which lofty
@@ -1363,18 +1481,22 @@ pub fn upc(path: &Path) -> Option<String> {
 /// and dates fit any, some formats have no place for, say, MusicBrainz ids,
 /// and an APE tag holds nothing, as coversync doesn't write one.
 pub fn can_store(tag_type: TagType, kind: &str) -> bool {
-    let Some(k) = rules::kind(kind) else {
-        return false;
-    };
+    can_store_with_custom(tag_type, kind, &[])
+}
+
+pub fn can_store_with_custom(tag_type: TagType, kind: &str, custom: &[rules::CustomTag]) -> bool {
     if tag_type == TagType::Ape {
         return false;
     }
-    if kind == rules::COLLECTION {
+    if kind == rules::COLLECTION || rules::custom_tag(kind, custom).is_some() {
         return matches!(
             tag_type,
             TagType::VorbisComments | TagType::Id3v2 | TagType::Mp4Ilst
         );
     }
+    let Some(k) = rules::kind(kind) else {
+        return false;
+    };
     matches!(
         kind,
         "track_number" | "track_total" | "disc_number" | "disc_total" | "date"
@@ -1405,11 +1527,11 @@ fn has_pictures(file: &TaggedFile) -> bool {
     file.tags().iter().any(|t| !t.pictures().is_empty())
 }
 
-fn values_of(tag: &Tag) -> HashMap<&'static str, String> {
+fn values_of(tag: &Tag) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for kind in rules::CATALOG {
         if let Some(v) = texts(tag, kind).next() {
-            out.insert(kind.id, v.to_string());
+            out.insert(kind.id.to_string(), v.to_string());
         }
     }
     out
@@ -1551,7 +1673,11 @@ fn described(item: &TagItem) -> bool {
 /// A value goes under the name the file has the kind under, or failing
 /// that the first this format holds; one the format would drop on writing
 /// (an MP4 compilation flag of "yes") is refused.
-fn apply_kinds(tag: &mut Tag, values: &[(&str, String)]) -> Result<()> {
+fn apply_kinds(
+    tag: &mut Tag,
+    values: &[(&str, String)],
+    custom: &[rules::CustomTag],
+) -> Result<()> {
     // Lofty's APE writer can cut a file's audio (32 bytes, from a tag with
     // no header), so the Library keeps no WavPack, Monkey's Audio or
     // Musepack files, and no APE tag is written. An MP3's is left as it is.
@@ -1563,13 +1689,23 @@ fn apply_kinds(tag: &mut Tag, values: &[(&str, String)]) -> Result<()> {
     // The kinds given values, to check they're all still there as written.
     let mut set: Vec<(&'static rules::TagKind, String)> = Vec::new();
     for (id, value) in values {
+        if let Some(ct) = rules::custom_tag(id, custom) {
+            let v = value.trim();
+            if !v.is_empty() && !can_store_with_custom(tag.tag_type(), id, custom) {
+                return Err(Error::Tags(format!(
+                    "{} can't be stored in this file's tag format",
+                    ct.label
+                )));
+            }
+            continue;
+        }
         let kind =
             rules::kind(id).ok_or_else(|| Error::Invalid(format!("unknown tag kind '{id}'")))?;
         validate_kind(id, value)?;
         let v = value.trim();
         // Lofty has none of its own: set as the tag is written (`native`).
         if *id == rules::COLLECTION {
-            if !v.is_empty() && !can_store(tag.tag_type(), id) {
+            if !v.is_empty() && !can_store_with_custom(tag.tag_type(), id, custom) {
                 return Err(Error::Tags(format!(
                     "{} can't be stored in this file's tag format",
                     kind.label
@@ -1912,6 +2048,15 @@ fn lost(
 /// that can't be written back) is refused, so an album of mixed formats or
 /// files isn't left half edited. Pictures and the audio stream aren't read.
 pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
+    check_kinds_with_custom(path, edit, kinds, &[])
+}
+
+pub fn check_kinds_with_custom(
+    path: &Path,
+    edit: &TagEdit,
+    kinds: &[(&str, String)],
+    custom: &[rules::CustomTag],
+) -> Result<()> {
     let mut file = Probe::open(path)
         .map_err(tag_err)?
         .options(
@@ -1922,8 +2067,8 @@ pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Res
         .read()
         .map_err(tag_err)?;
     let values = merged(edit, kinds)?;
-    apply_kinds(primary_tag_mut(&mut file), &values)?;
-    let collection = collection_in(&values);
+    apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
+    let unmapped_writes = unmapped_writes_in(&values, custom);
     let primary = file.primary_tag_type();
     if primary != TagType::VorbisComments
         && let Some(tag) = file.remove(primary)
@@ -1932,7 +2077,7 @@ pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Res
         // (an ID3v2 timestamp of month 13) fails here, not on saving.
         let mut sink = std::io::sink();
         let options = WriteOptions::default();
-        match native(tag, collection)? {
+        match native(tag, &unmapped_writes)? {
             Native::Id3v2(t) => t.dump_to(&mut sink, options),
             Native::Ilst(t) => t.dump_to(&mut sink, options),
             Native::Other(t) => t.dump_to(&mut sink, options),
@@ -1954,7 +2099,8 @@ pub fn copy_with_tags(
     art: Option<&Picture>,
     replace: bool,
 ) -> Result<bool> {
-    copy_with_tags_hashed(src, dest, values, art, replace).map(|(embedded, _)| embedded)
+    copy_with_tags_hashed_with_custom(src, dest, values, &[], art, replace)
+        .map(|(embedded, _)| embedded)
 }
 
 /// Import variant that returns the digest of the final bytes. Plain copies
@@ -1964,6 +2110,17 @@ pub fn copy_with_tags_hashed(
     src: &Path,
     dest: &Path,
     values: &[(&str, String)],
+    art: Option<&Picture>,
+    replace: bool,
+) -> Result<(bool, crate::hashes::FileHash)> {
+    copy_with_tags_hashed_with_custom(src, dest, values, &[], art, replace)
+}
+
+pub fn copy_with_tags_hashed_with_custom(
+    src: &Path,
+    dest: &Path,
+    values: &[(&str, String)],
+    custom: &[rules::CustomTag],
     art: Option<&Picture>,
     replace: bool,
 ) -> Result<(bool, crate::hashes::FileHash)> {
@@ -2016,11 +2173,11 @@ pub fn copy_with_tags_hashed(
                     }
                 }
                 let tag = primary_tag_mut(&mut file);
-                apply_kinds(tag, values)?;
+                apply_kinds(tag, values, custom)?;
                 if let Some(picture) = art {
                     tag.push_picture(picture.clone());
                 }
-                save(&tmp, file, rest, &changed, values)?;
+                save(&tmp, file, rest, &changed, values, custom)?;
             }
             if art.is_some() {
                 // Some tag formats (RIFF INFO, say) silently drop pictures.
@@ -2535,7 +2692,10 @@ mod tests {
                 "{name}"
             );
             let scanned = read(&file).unwrap();
-            assert!(scanned.tag_keys.contains(&rules::COLLECTION), "{name}");
+            assert!(
+                scanned.tag_keys.iter().any(|k| k == rules::COLLECTION),
+                "{name}"
+            );
             assert_eq!(scanned.values[rules::COLLECTION], "Saga 2", "{name}");
             // The editor shows it as the kind, not again with the others.
             let tags = file_tags(&file, ";").unwrap();
@@ -3646,7 +3806,7 @@ mod tests {
         // Nor do the index, imports or placement.
         let indexed = read(&path("plain.flac")).unwrap();
         assert!(!indexed.values.contains_key("encoder"));
-        assert!(!indexed.tag_keys.contains(&"encoder"));
+        assert!(!indexed.tag_keys.iter().any(|k| k == "encoder"));
         assert!(
             !read_kinds(&path("plain.flac"), false)
                 .unwrap()
@@ -4286,5 +4446,152 @@ mod tests {
         assert_eq!(parse_number("t", "3/12").unwrap(), Some(3));
         assert_eq!(parse_number("t", " ").unwrap(), None);
         assert!(parse_number("t", "x").is_err());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn custom_tags_round_trip_across_flac_mp3_and_m4a() {
+        let dir =
+            std::env::temp_dir().join(format!("coversync-custom-tags-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let custom = vec![
+            rules::CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: rules::CustomTagScope::Album,
+            },
+            rules::CustomTag {
+                id: "mood_note".into(),
+                label: "Mood note".into(),
+                scope: rules::CustomTagScope::Track,
+            },
+        ];
+        let p_flac = dir.join("a.flac");
+        flac_with_comments(&p_flac, &[]);
+        let p_mp3 = dir.join("a.mp3");
+        fs::write(&p_mp3, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
+        let p_m4a = dir.join("a.m4a");
+        fs::write(&p_m4a, include_bytes!("../tests/fixtures/silence.m4a")).unwrap();
+        for (name, p) in [("a.flac", p_flac), ("a.mp3", p_mp3), ("a.m4a", p_m4a)] {
+            let none = TagEdit::default();
+            let set = vec![
+                ("collection", "Anime".to_string()),
+                ("series", "Macross".to_string()),
+                ("mood_note", "Upbeat".to_string()),
+            ];
+            write_with_kinds_and_custom(&p, &none, &set, &custom).unwrap();
+
+            let scanned = read_with_custom(&p, &custom).unwrap();
+            assert_eq!(
+                scanned.values.get("collection").map(String::as_str),
+                Some("Anime"),
+                "{name}"
+            );
+            assert_eq!(
+                scanned.values.get("series").map(String::as_str),
+                Some("Macross"),
+                "{name}"
+            );
+            assert_eq!(
+                scanned.values.get("mood_note").map(String::as_str),
+                Some("Upbeat"),
+                "{name}"
+            );
+
+            let ft = file_tags_with_custom(&p, "; ", &custom).unwrap();
+            assert_eq!(
+                ft.values.get("series").map(String::as_str),
+                Some("Macross"),
+                "{name}"
+            );
+            assert_eq!(
+                ft.values.get("mood_note").map(String::as_str),
+                Some("Upbeat"),
+                "{name}"
+            );
+            assert!(
+                !ft.other
+                    .iter()
+                    .any(|(k, _)| k.to_ascii_uppercase().contains("SERIES")
+                        || k.to_ascii_uppercase().contains("MOOD_NOTE")),
+                "{name}: custom tags leaked into other: {:?}",
+                ft.other
+            );
+
+            // Replace one, clear the other; collection stays untouched.
+            let update = vec![
+                ("series", "Gundam".to_string()),
+                ("mood_note", String::new()),
+            ];
+            write_with_kinds_and_custom(&p, &none, &update, &custom).unwrap();
+            let after = read_with_custom(&p, &custom).unwrap();
+            assert_eq!(
+                after.values.get("collection").map(String::as_str),
+                Some("Anime"),
+                "{name}"
+            );
+            assert_eq!(
+                after.values.get("series").map(String::as_str),
+                Some("Gundam"),
+                "{name}"
+            );
+            assert!(
+                !after.values.contains_key("mood_note"),
+                "{name}: cleared custom tag remained"
+            );
+        }
+
+        // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags_with_custom.
+        let p_ci = dir.join("ci.mp3");
+        fs::write(&p_ci, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
+        let mut id3 = lofty::id3::v2::Id3v2Tag::new();
+        id3.insert(lofty::id3::v2::Frame::UserText(
+            lofty::id3::v2::ExtendedTextFrame::new(
+                lofty::TextEncoding::UTF8,
+                "Series",
+                "Evangelion",
+            ),
+        ));
+        id3.save_to_path(&p_ci, WriteOptions::default()).unwrap();
+        assert_eq!(
+            read_with_custom(&p_ci, &custom)
+                .unwrap()
+                .values
+                .get("series")
+                .map(String::as_str),
+            Some("Evangelion")
+        );
+        write_with_kinds_and_custom(
+            &p_ci,
+            &TagEdit::default(),
+            &[("series", "Macross".to_string())],
+            &custom,
+        )
+        .unwrap();
+        assert_eq!(
+            read_with_custom(&p_ci, &custom)
+                .unwrap()
+                .values
+                .get("series")
+                .map(String::as_str),
+            Some("Macross")
+        );
+        #[cfg(feature = "server")]
+        {
+            let p_carried = dir.join("carried.flac");
+            flac_with_comments(&p_carried, &[]);
+            carry_tags_with_custom(&p_ci, &p_carried, &custom).unwrap();
+            assert_eq!(
+                read_with_custom(&p_carried, &custom)
+                    .unwrap()
+                    .values
+                    .get("series")
+                    .map(String::as_str),
+                Some("Macross")
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

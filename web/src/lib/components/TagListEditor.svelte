@@ -29,7 +29,7 @@
 	let { list, choices, query, place, empty }: Props = $props();
 
 	/** Groups always on show; everything else sits behind "Show all tags". */
-	const SHOWN = ['library', 'core'];
+	const SHOWN = ['library', 'core', 'custom'];
 
 	let terms = $derived(fold(query).split(/\s+/).filter(Boolean));
 	let groups = $derived(
