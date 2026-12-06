@@ -391,9 +391,18 @@ coversyncd set-password                            # the password to sign in wit
 ```
 
 The service listens on <http://127.0.0.1:8770/>; sign in, then choose the
-Inbox folder under Setup > Inbox (in the sidebar, under the tag filter). To build the
-packages from a checkout instead, run `packaging/arch/build.sh` (it packages
-the current commit into `dist/`).
+Inbox folder under Setup > Inbox (in the sidebar, under the tag filter). To build
+both packages from the current commit on Arch Linux, run these commands from the
+repository root:
+
+```sh
+commit=$(git rev-parse HEAD)
+mkdir -p dist
+git show "$commit:packaging/arch/PKGBUILD" > dist/PKGBUILD
+git archive --prefix=source/ --add-virtual-file="source/.source-revision:$commit" \
+  -o dist/source.tar "$commit"
+(cd dist && makepkg --cleanbuild --syncdeps)
+```
 
 ## Build and run
 
@@ -1022,8 +1031,11 @@ Linux container, and runs rustfmt, Clippy and its tests.
 
 ### Release
 
-1. Set the new version in `crates/coversyncd/Cargo.toml` and as `pkgver` in
-   `packaging/arch/PKGBUILD` (with `pkgrel=1`), and merge that to `main`.
+1. Set `[workspace.package].version` in the root `Cargo.toml` and `pkgver` in
+   `packaging/arch/PKGBUILD` to the new version, with `pkgrel=1`. Run
+   `cargo metadata --format-version 1 > /dev/null` from the repository root and
+   from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
+   merge them to `main`.
 2. Tag that commit on `main` and push the tag:
    `git tag v0.2.0 && git push origin v0.2.0`.
 
