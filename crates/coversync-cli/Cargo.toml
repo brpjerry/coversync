@@ -17,7 +17,7 @@ path = "src/main.rs"
 clap = { version = "4.6.7", features = ["derive"] }
 coversync-desktop-core = { path = "../coversync-desktop-core" }
 coversync-proxy = { path = "../coversync-proxy" }
-coversync-replica = { version = "0.1.0", path = "../coversync-replica" }
+coversync-replica = { path = "../coversync-replica" }
 futures-util = { version = "0.3.34", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

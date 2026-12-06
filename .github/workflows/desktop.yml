@@ -7,12 +7,14 @@ on:
   push:
     branches: [main]
     paths:
+      - Cargo.toml
       - apps/desktop-linux/**
       - crates/coversync-desktop-core/**
       - crates/coversync-proxy/**
       - .github/workflows/desktop.yml
   pull_request:
     paths:
+      - Cargo.toml
       - apps/desktop-linux/**
       - crates/coversync-desktop-core/**
       - crates/coversync-proxy/**

@@ -31,14 +31,33 @@ prepare() {
   pnpm --dir web install --frozen-lockfile
 }
 
+# Keep the builder's home and build directories out of the binaries, even when
+# build paths contain spaces (and stay idempotent across build() and check()).
+_remap_build_paths() {
+  local -a flags=()
+  local IFS=$' \t\n'
+  read -r -d '' -a flags < <(printf '%s\0' "${RUSTFLAGS:-}") || true
+  IFS=$'\x1f'
+  local inherited=${CARGO_ENCODED_RUSTFLAGS-${flags[*]}}
+  local arg
+  for arg in \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
+    "--remap-path-prefix=$srcdir=/build"; do
+    case "${IFS}${inherited}${IFS}" in
+      *"${IFS}${arg}${IFS}"*) ;;
+      *) inherited="${inherited:+$inherited$IFS}${arg}" ;;
+    esac
+  done
+  export CARGO_ENCODED_RUSTFLAGS="$inherited"
+}
+
 build() {
   cd "$srcdir/source"
   # The daemon embeds web/build, so the UI comes first.
   pnpm --dir web build
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  # Keep the builder's home and build directories out of the binaries.
-  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
+  _remap_build_paths
   cargo build --frozen --release -p coversyncd -p coversync-cli
   packaging/notices/generate.sh THIRD-PARTY-NOTICES
   packaging/notices/generate.sh --agent THIRD-PARTY-NOTICES-agent
@@ -48,7 +67,7 @@ check() {
   cd "$srcdir/source"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$srcdir=/build"
+  _remap_build_paths
   cargo test --frozen --release --workspace
 }
 
