@@ -737,7 +737,7 @@ fn sync_row(version: Option<i64>, settings: Option<String>) -> DeviceSync {
         version: version.unwrap_or(0),
         settings: settings
             .and_then(|s| serde_json::from_str::<DeviceSettings>(&s).ok())
-            .filter(|s| s.clone().normalize().is_ok())
+            .filter(|s| s.clone().normalize_stored().is_ok())
             .unwrap_or_default(),
     }
 }

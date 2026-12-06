@@ -300,7 +300,7 @@ fn random_id() -> String {
 pub fn plan(
     template: &Template,
     root: &Path,
-    files: &[(PathBuf, HashMap<&'static str, String>)],
+    files: &[(PathBuf, HashMap<String, String>)],
 ) -> Result<Plan> {
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut lacking: Vec<String> = Vec::new();
@@ -327,7 +327,7 @@ pub fn plan(
             Err(missing) => {
                 let names: Vec<&str> = missing
                     .iter()
-                    .map(|v| rules::kind(v).map_or(*v, |k| k.label))
+                    .map(|v| rules::kind(v).map_or(v.as_str(), |k| k.label))
                     .collect();
                 lacking.push(format!("{file} would have no {}", names.join(", ")));
             }
@@ -1023,12 +1023,15 @@ mod tests {
     use crate::rules::LibrarySetup;
     use std::fs;
 
-    fn values(pairs: &[(&'static str, &str)]) -> HashMap<&'static str, String> {
-        pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     /// A tag set for `{album_artist}/{album}/{track_number} - {title}`.
-    fn track(artist: &str, album: &str, n: &str, title: &str) -> HashMap<&'static str, String> {
+    fn track(artist: &str, album: &str, n: &str, title: &str) -> HashMap<String, String> {
         values(&[
             ("album_artist", artist),
             ("album", album),
@@ -1094,7 +1097,7 @@ mod tests {
     fn refused(
         template: &Template,
         root: &Path,
-        files: &[(PathBuf, HashMap<&'static str, String>)],
+        files: &[(PathBuf, HashMap<String, String>)],
     ) -> String {
         plan(template, root, files).unwrap_err().to_string()
     }

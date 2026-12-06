@@ -122,6 +122,11 @@ impl Auth {
         })
     }
 
+    /// Every device: those in use, then the revoked ones.
+    pub fn devices(&self) -> rusqlite::Result<Vec<store::DeviceInfo>> {
+        self.store.devices()
+    }
+
     /// A device's sync settings, if there is such a device.
     pub fn device_sync(&self, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
         self.store.device_sync(id)

@@ -358,20 +358,17 @@ impl Splitter {
 
     /// Rewrite every value in `values`; returns the kinds split at phrases,
     /// and the kinds substitutions changed.
-    pub fn rewrite_all(
-        &self,
-        values: &mut HashMap<&'static str, String>,
-    ) -> (Vec<&'static str>, Vec<&'static str>) {
+    pub fn rewrite_all(&self, values: &mut HashMap<String, String>) -> (Vec<String>, Vec<String>) {
         let mut split = Vec::new();
         let mut substituted = Vec::new();
         for (kind, value) in values.iter_mut() {
             if let Some(v) = self.split_names(kind, value) {
                 *value = v;
-                split.push(*kind);
+                split.push(kind.clone());
             }
             if let Some(v) = self.substitute(kind, value) {
                 *value = v;
-                substituted.push(*kind);
+                substituted.push(kind.clone());
             }
         }
         (split, substituted)
@@ -868,12 +865,15 @@ mod tests {
             None
         );
         assert_eq!(Splitter::new(";", &[]).rewrite("artist", "A feat. C"), None);
-        let mut values: HashMap<&'static str, String> = HashMap::from([
-            ("artist", "A feat. C".to_string()),
-            ("title", "Song feat. C".to_string()),
-            ("album_artist", "A".to_string()),
+        let mut values: HashMap<String, String> = HashMap::from([
+            ("artist".into(), "A feat. C".to_string()),
+            ("title".into(), "Song feat. C".to_string()),
+            ("album_artist".into(), "A".to_string()),
         ]);
-        assert_eq!(s.rewrite_all(&mut values), (vec!["artist"], vec![]));
+        assert_eq!(
+            s.rewrite_all(&mut values),
+            (vec!["artist".to_string()], vec![])
+        );
         assert_eq!(values["artist"], "A / C");
         assert_eq!(values["title"], "Song feat. C");
     }
@@ -941,16 +941,19 @@ mod tests {
         ]);
         assert_eq!(shorten.rewrite("title", &big).as_deref(), Some("short"));
         assert_eq!(double(3).rewrite("title", "a").as_deref(), Some("aaaaaaaa"));
-        let mut values: HashMap<&'static str, String> = HashMap::from([
-            ("artist", "The A feat. B".to_string()),
-            ("title", "Song (Remaster)".to_string()),
-            ("album", "Song".to_string()),
+        let mut values: HashMap<String, String> = HashMap::from([
+            ("artist".into(), "The A feat. B".to_string()),
+            ("title".into(), "Song (Remaster)".to_string()),
+            ("album".into(), "Song".to_string()),
         ]);
         let (split, mut substituted) = s.rewrite_all(&mut values);
         substituted.sort();
         assert_eq!(
             (split, substituted),
-            (vec!["artist"], vec!["artist", "title"])
+            (
+                vec!["artist".to_string()],
+                vec!["artist".to_string(), "title".to_string()]
+            )
         );
         assert_eq!(values["artist"], "A, The; B");
         assert_eq!(values["title"], "Track");

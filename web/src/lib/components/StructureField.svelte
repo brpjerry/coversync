@@ -82,6 +82,7 @@
 	// Send raw `value` (untrimmed) so `error_line` / `error_column` match the editor's lines.
 	$effect(() => {
 		void session.generation;
+		void variables;
 		const structure = value;
 		const sep = separator;
 		const col = effectivePreviewCollection;
@@ -201,9 +202,9 @@
 		textarea.setSelectionRange(off, off);
 	}
 
-	/** Core variables are one click away; the rest sit under "Show all variables". */
-	let coreVars = $derived(variables.filter((v) => v.group === 'core'));
-	let otherVars = $derived(variables.filter((v) => v.group !== 'core'));
+	/** Core and Custom variables are one click away; the rest sit under "Show all variables". */
+	let coreVars = $derived(variables.filter((v) => v.group === 'core' || v.group === 'custom'));
+	let otherVars = $derived(variables.filter((v) => v.group !== 'core' && v.group !== 'custom'));
 	let shownVars = $derived(
 		otherVars.filter((v) => fold(`${v.id} ${v.label}`).includes(fold(varFilter.trim())))
 	);

@@ -135,9 +135,17 @@
 	const label = (kind: string) => LABEL[kind] ?? setup.label(kind);
 	/**
 	 * The album's collection is picked from Library setup's (see
-	 * CollectionsSetup), never typed; an Inbox album's in the import dialog.
+	 * CustomTagsSetup), never typed; an Inbox album's in the import dialog.
 	 */
 	const COLLECTION = 'collection';
+	let albumCustom = $derived(
+		setup.saved.customTags.filter((c) => c.scope === 'album').map((c) => c.id)
+	);
+	let trackCustom = $derived(
+		setup.saved.customTags.filter((c) => c.scope === 'track').map((c) => c.id)
+	);
+	let upfrontAlbum = $derived([...ALBUM_CORE, ...albumCustom]);
+	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
 	const NUMERIC = new Set(['track_number', 'disc_number', 'track_total', 'disc_total']);
 
@@ -207,11 +215,12 @@
 			}
 			// Another, newer album came while these were read: it's read next.
 			if (shown !== detail) return;
+			const upfront = [...CORE, ...setup.saved.customTags.map((c) => c.id)];
 			const values: Values = {};
 			for (const t of shown.tracks) {
 				const read = tags.tracks.find((x) => x.id === t.id)?.values ?? {};
 				// Every field up front exists on every track, so inputs can bind to it.
-				values[t.id] = { ...Object.fromEntries(CORE.map((k) => [k, ''])), ...read };
+				values[t.id] = { ...Object.fromEntries(upfront.map((k) => [k, ''])), ...read };
 			}
 			if (quiet) {
 				// What was typed since the save, on the album as saved.
@@ -239,9 +248,10 @@
 			if (kept) {
 				elsewhere = changedElsewhere(kept, values, here);
 				form = withKept(structuredClone(values), kept, here);
-				for (const kind of kindsIn(kept.edits)) if (!CORE.includes(kind)) added.add(kind);
+				for (const kind of kindsIn(kept.edits)) if (!upfront.includes(kind)) added.add(kind);
 				// A field kept edits made differ per track opens per track.
-				for (const kind of ALBUM_CORE) if (shared(form, ids, kind) === null) perTrack.add(kind);
+				for (const kind of [...ALBUM_CORE, ...albumCustom])
+					if (shared(form, ids, kind) === null) perTrack.add(kind);
 			} else form = structuredClone(values);
 			other = tags.tracks;
 			// As the editor before this one had it (the album changed elsewhere, say); else
@@ -313,7 +323,9 @@
 		const all = setup.kinds.length ? setup.kinds.map((k) => k.id) : [...present].sort();
 		return all.filter(
 			(k) =>
-				!CORE.includes(k) && k !== COLLECTION && (present.has(k) || added.has(k) || marked.has(k))
+				!upfrontAll.includes(k) &&
+				k !== COLLECTION &&
+				(present.has(k) || added.has(k) || marked.has(k))
 		);
 	});
 	let extraGroups = $derived(
@@ -333,7 +345,7 @@
 				kinds: setup.kinds.filter(
 					(k) =>
 						k.group === g.id &&
-						!CORE.includes(k.id) &&
+						!upfrontAll.includes(k.id) &&
 						k.id !== COLLECTION &&
 						!extra.includes(k.id) &&
 						!setup.notEditable.includes(k.id)
@@ -515,7 +527,7 @@
 			title={trackNote(id, kind)}
 			rows="3"
 			{readonly}
-			bind:value={form[id][kind]}
+			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
 			aria-label={aria}
 			spellcheck="false"></textarea>
 	{:else}
@@ -525,7 +537,7 @@
 			class:invalid={wrong(id, kind)}
 			title={trackNote(id, kind)}
 			{readonly}
-			bind:value={form[id][kind]}
+			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
 			aria-label={aria}
 			inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
 			spellcheck="false"
@@ -611,14 +623,44 @@
 						</select>
 					</div>
 				{/if}
+				{#each albumCustom as kind (kind)}
+					<div
+						class="field"
+						class:changed={anyChanged(kind)}
+						class:elsewhere={anyElsewhere(kind)}
+						class:invalid={ids.some((id) => wrong(id, kind))}
+					>
+						<span class="label"
+							>{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+							{@render toggle(kind)}</span
+						>
+						{@render input(null, kind, label(kind))}
+					</div>
+				{/each}
 			</div>
-			{#each ALBUM_CORE.filter((k) => perTrack.has(k)) as kind (kind)}
+			{#each upfrontAlbum.filter((k) => perTrack.has(k)) as kind (kind)}
 				<div class="per-track-block" transition:slide={{ duration: 200 }}>
 					<h4>{label(kind)}, per track</h4>
 					{@render tracksOf(kind)}
 				</div>
 			{/each}
 		</section>
+
+		{#if trackCustom.length}
+			<section>
+				<h3>Custom track tags</h3>
+				{#each trackCustom as kind (kind)}
+					<div class="per-track-block">
+						<h4>
+							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+						</h4>
+						{@render tracksOf(kind)}
+					</div>
+				{/each}
+			</section>
+		{/if}
 
 		<section>
 			<h3>Tracks</h3>

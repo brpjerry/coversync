@@ -7,6 +7,7 @@ import {
 	ApiError,
 	ART,
 	type ArtRules,
+	type CustomTag,
 	type FolderStatus,
 	type Restructured,
 	type SetupResponse,
@@ -23,6 +24,8 @@ const sameList = (a: string[], b: string[]) =>
 	a.length === b.length && a.every((v, i) => v === b[i]);
 const copySubs = (subs: Substitution[]) => subs.map((s) => ({ ...s, tags: [...s.tags] }));
 const sameSubs = (a: Substitution[], b: Substitution[]) => JSON.stringify(a) === JSON.stringify(b);
+const copyCustom = (tags: CustomTag[]) => tags.map((t) => ({ ...t }));
+const sameCustom = (a: CustomTag[], b: CustomTag[]) => JSON.stringify(a) === JSON.stringify(b);
 
 class LibrarySetupStore extends SetupStore<SetupResponse> {
 	groups = $state<TagGroup[]>([]);
@@ -45,6 +48,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		splitAt: [] as string[],
 		substitutions: [] as Substitution[],
 		collections: [] as string[],
+		customTags: [] as CustomTag[],
 		structureUses: [] as string[],
 		structureRequires: [] as string[]
 	});
@@ -61,6 +65,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	substitutions = $state<Substitution[]>([]);
 	/** What the import offers for an album's collection, in order. */
 	collections = $state<string[]>([]);
+	/** User-defined free-text tags, in order. */
+	customTags = $state<CustomTag[]>([]);
 	/** The saved folder as the daemon sees it. */
 	folderStatus = $state<FolderStatus | null>(null);
 	/** Why the saved folder can't hold the library's database, if it can't. */
@@ -72,7 +78,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	/** The albums the last move couldn't place, with why. */
 	unmoved = $state<Restructured['failed']>([]);
 
-	/** Tags added or removed, plus a changed folder, structure, art rule, separator, phrases, substitutions or collections. */
+	/** Tags added or removed, plus a changed folder, structure, art rule, separator, phrases, substitutions, collections or custom tags. */
 	changes = $derived(
 		this.saved.required.filter((id) => !this.required.has(id)).length +
 			[...this.required].filter((id) => !this.saved.required.includes(id)).length +
@@ -84,7 +90,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			(this.separator !== this.saved.separator ? 1 : 0) +
 			(sameList(this.splitAt, this.saved.splitAt) ? 0 : 1) +
 			(sameSubs(this.substitutions, this.saved.substitutions) ? 0 : 1) +
-			(sameList(this.collections, this.saved.collections) ? 0 : 1)
+			(sameList(this.collections, this.saved.collections) ? 0 : 1) +
+			(sameCustom(this.customTags, this.saved.customTags) ? 0 : 1)
 	);
 
 	protected fetch() {
@@ -93,14 +100,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 
 	protected take(r: SetupResponse, first: boolean) {
 		if (first) {
-			// The tag catalog comes once.
-			this.groups = r.groups;
-			this.kinds = r.kinds;
 			this.essentials = r.essentials;
-			this.albumKinds = r.album_kinds;
 			this.notEditable = r.not_editable;
 			this.suggestions = r.suggestions;
-			this.variables = r.variables;
 			this.artFileNames = r.art_file_names;
 		}
 		// With unsaved edits, the setup as saved (elsewhere, say) still moves
@@ -121,6 +123,12 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	#rebase(r: SetupResponse) {
 		const s = r.setup;
 		const was = this.saved;
+		// Groups, kinds, albumKinds and variables grow/shrink as custom tags change.
+		this.groups = r.groups;
+		this.kinds = r.kinds;
+		this.albumKinds = r.album_kinds;
+		this.variables = r.variables;
+		const customTags = s.rules.custom_tags ?? [];
 		this.saved = {
 			required: s.rules.required_tags,
 			folder: s.folder ?? '',
@@ -130,6 +138,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			splitAt: s.rules.split_at,
 			substitutions: s.rules.substitutions,
 			collections: s.rules.collections,
+			customTags,
 			structureUses: r.structure_uses,
 			structureRequires: r.structure_requires
 		};
@@ -158,6 +167,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		if (sameSubs(this.substitutions, was.substitutions))
 			this.substitutions = copySubs(s.rules.substitutions);
 		if (sameList(this.collections, was.collections)) this.collections = [...s.rules.collections];
+		if (sameCustom(this.customTags, was.customTags)) this.customTags = copyCustom(customTags);
 		this.folderStatus = r.folder;
 		this.libraryProblem = r.library_problem;
 	}
@@ -174,6 +184,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.splitAt = [...s.rules.split_at];
 		this.substitutions = copySubs(s.rules.substitutions);
 		this.collections = [...s.rules.collections];
+		this.customTags = copyCustom(s.rules.custom_tags ?? []);
 	}
 
 	label(id: string) {
@@ -190,6 +201,22 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		for (const id of ids) this.toggle(id, on);
 	}
 
+	removeCustomTag(index: number) {
+		const [removed] = this.customTags.splice(index, 1);
+		if (!removed?.id) return;
+		this.required.delete(removed.id);
+		const next: Substitution[] = [];
+		for (const sub of this.substitutions) {
+			if (!sub.tags.includes(removed.id)) {
+				next.push(sub);
+				continue;
+			}
+			const tags = sub.tags.filter((t) => t !== removed.id);
+			if (tags.length > 0) next.push({ ...sub, tags });
+		}
+		this.substitutions = next;
+	}
+
 	revert() {
 		this.required.clear();
 		for (const id of this.saved.required) this.required.add(id);
@@ -200,6 +227,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.splitAt = [...this.saved.splitAt];
 		this.substitutions = copySubs(this.saved.substitutions);
 		this.collections = [...this.saved.collections];
+		this.customTags = copyCustom(this.saved.customTags);
 	}
 
 	/** Move every album the saved folder structure puts elsewhere, and say what moved. */
@@ -249,7 +277,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 						separator: this.separator,
 						split_at: this.splitAt,
 						substitutions: this.substitutions,
-						collections: this.collections
+						collections: this.collections,
+						custom_tags: this.customTags
 					},
 					folder: this.folder.trim() || null,
 					structure: this.structure.trim()

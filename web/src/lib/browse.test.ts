@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readPref, writePref } from './browse';
+import { collection, isSetup, parseView, readPref, writePref } from './browse';
 
 const isString = (v: unknown): v is string => typeof v === 'string';
+
+describe('views', () => {
+	// Bugs caught: 0, False positives: 0
+	it('parses custom-tags-setup and legacy collections-setup aliases under library', () => {
+		expect(parseView('custom-tags-setup')).toBe('custom-tags-setup');
+		expect(parseView('collections-setup')).toBe('custom-tags-setup');
+		expect(parseView('custom-tags')).toBe('custom-tags-setup');
+		expect(collection('custom-tags-setup')).toBe('library');
+		expect(isSetup('custom-tags-setup')).toBe(true);
+	});
+});
 
 describe('preferences', () => {
 	afterEach(() => vi.unstubAllGlobals());

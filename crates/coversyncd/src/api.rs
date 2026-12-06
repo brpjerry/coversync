@@ -176,8 +176,9 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
         let setup = s.lib.library_setup()?;
         let mut required = import::required_kinds(&setup);
         if setup.rules.art.required {
-            required.push(art::ART);
+            required.push(art::ART.to_string());
         }
+        let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
         // Autofill only applies to Inbox albums, the ones still to be imported.
         let autofill = (collection == Collection::Inbox)
             .then(|| s.lib.inbox_setup().map(|i| i.autofill))
@@ -188,7 +189,7 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
             &appearance.extra_sort_keys(),
             &appearance.filter_keys(),
             &setup.rules.splitter(),
-            &required,
+            &required_refs,
             autofill.as_ref(),
             template.as_ref(),
         )
@@ -213,10 +214,10 @@ async fn album(
 
 #[derive(Serialize)]
 struct Variable {
-    id: &'static str,
-    label: &'static str,
+    id: String,
+    label: String,
     /// Tag group, as in the rule catalog; `{year}` counts as core.
-    group: &'static str,
+    group: String,
 }
 
 /// What a configured folder looks like on disk, as coversyncd sees it.
@@ -263,18 +264,18 @@ struct SetupResponse {
     adopted: bool,
     /// Why the Library folder can't hold its database, if it can't.
     library_problem: Option<String>,
-    groups: &'static [rules::TagGroup],
-    kinds: &'static [rules::TagKind],
+    groups: Vec<rules::GroupInfo>,
+    kinds: Vec<rules::KindInfo>,
     essentials: &'static [&'static str],
-    album_kinds: &'static [&'static str],
+    album_kinds: Vec<String>,
     not_editable: &'static [&'static str],
     suggestions: &'static [&'static str],
     variables: Vec<Variable>,
     art_file_names: &'static [&'static str],
     /// Catalog kinds the saved folder structure uses (variables and conditions).
-    structure_uses: Vec<&'static str>,
+    structure_uses: Vec<String>,
     /// Catalog kinds the saved folder structure needs on every file.
-    structure_requires: Vec<&'static str>,
+    structure_requires: Vec<String>,
 }
 
 fn setup_response(
@@ -282,21 +283,25 @@ fn setup_response(
     adopted: bool,
     library_problem: Option<String>,
 ) -> SetupResponse {
+    let custom = &setup.rules.custom_tags;
+    let groups = rules::all_groups(custom);
+    let kinds = rules::all_kinds(custom);
+    let album_kinds = rules::all_album_kinds(custom);
     let mut variables = vec![Variable {
-        id: template::YEAR,
-        label: "Year (from date)",
-        group: "core",
+        id: template::YEAR.to_string(),
+        label: "Year (from date)".to_string(),
+        group: "core".to_string(),
     }];
-    variables.extend(rules::CATALOG.iter().map(|k| Variable {
-        id: k.id,
+    variables.extend(kinds.iter().map(|k| Variable {
+        id: k.id.clone(),
         // The date tag is "Year" everywhere else; here {year} is the four digits and
         // {date} the tag as written, which may be a full date.
         label: if k.id == "date" {
-            "Date, as tagged"
+            "Date, as tagged".to_string()
         } else {
-            k.label
+            k.label.clone()
         },
-        group: k.group,
+        group: k.group.clone(),
     }));
     let parsed = setup
         .template()
@@ -308,10 +313,10 @@ fn setup_response(
         setup,
         adopted,
         library_problem,
-        groups: rules::GROUPS,
-        kinds: rules::CATALOG,
+        groups,
+        kinds,
         essentials: rules::ESSENTIALS,
-        album_kinds: rules::ALBUM_KINDS,
+        album_kinds,
         not_editable: rules::NOT_EDITABLE,
         suggestions: template::SUGGESTIONS,
         variables,
@@ -354,6 +359,20 @@ async fn save_library_setup(
     save_exclusively(&state, Setup::Library, move |s| {
         let before = s.lib.library_setup()?;
         let setup = setup.normalize()?;
+        // Don't drop a custom tag that an active paired device's folder structure still uses.
+        if let Ok(devices) = s.auth.devices() {
+            for dev in devices.into_iter().filter(|d| d.revoked_at.is_none()) {
+                if let Ok(Some(sync)) = s.auth.device_sync(dev.id)
+                    && let Some(structure) = sync.settings.structure.as_deref()
+                    && let Err(e) = Template::parse_with_custom(structure, &setup.rules.custom_tags)
+                {
+                    return Err(coversync_core::Error::Invalid(format!(
+                        "Device '{}' still uses a removed custom tag in its folder structure ({e})",
+                        dev.name
+                    )));
+                }
+            }
+        }
         must_be_folder(setup.folder.as_deref(), "library folder")?;
         let inbox_setup = s.lib.inbox_setup()?;
         inbox::check_folders(inbox_setup.folder.as_deref(), setup.folder.as_deref())?;
@@ -376,11 +395,19 @@ async fn save_library_setup(
         {
             s.identify.clear();
         }
-        let moved = before.folder != saved.folder;
+        let custom_ids = |l: &LibrarySetup| -> std::collections::BTreeSet<String> {
+            l.rules.custom_tags.iter().map(|c| c.id.clone()).collect()
+        };
+        let rescan = before.folder != saved.folder || custom_ids(&before) != custom_ids(&saved);
+        if before.rules.custom_tags != saved.rules.custom_tags {
+            s.events.publish(Notice::SetupSaved {
+                setup: Setup::Appearance,
+            });
+        }
         let adopted = saved != setup;
         Ok((
             setup_response(saved, adopted, s.lib.library_problem()?),
-            moved,
+            rescan,
         ))
     })
     .await
@@ -576,22 +603,28 @@ struct AppearanceResponse {
     cover_sizes: appearance::CoverSizes,
 }
 
-fn appearance_response(setup: AppearanceSetup) -> Json<AppearanceResponse> {
+fn appearance_response(
+    setup: AppearanceSetup,
+    custom: &[rules::CustomTag],
+) -> Json<AppearanceResponse> {
     Json(AppearanceResponse {
         setup,
         defaults: appearance::DEFAULT_TABS,
         filter_defaults: appearance::DEFAULT_FILTERS,
-        sortable: appearance::sortable(),
-        filterable: appearance::filterable(),
-        groups: appearance::groups(),
+        sortable: appearance::sortable_with_custom(custom),
+        filterable: appearance::filterable_with_custom(custom),
+        groups: appearance::groups_with_custom(custom),
         cover_sizes: appearance::COVER_SIZES,
     })
 }
 
 async fn appearance(State(state): State<Shared>) -> ApiResult<Json<AppearanceResponse>> {
-    blocking(&state, |s| s.lib.appearance())
-        .await
-        .map(appearance_response)
+    blocking(&state, |s| {
+        let custom = s.lib.library_setup()?.rules.custom_tags;
+        Ok((s.lib.appearance()?, custom))
+    })
+    .await
+    .map(|(setup, custom)| appearance_response(setup, &custom))
 }
 
 async fn save_appearance(
@@ -599,14 +632,15 @@ async fn save_appearance(
     Json(setup): Json<AppearanceSetup>,
 ) -> ApiResult<Json<AppearanceResponse>> {
     blocking(&state, move |s| {
+        let custom = s.lib.library_setup()?.rules.custom_tags;
         let saved = s.lib.set_appearance(setup)?;
         s.events.publish(Notice::SetupSaved {
             setup: Setup::Appearance,
         });
-        Ok(saved)
+        Ok((saved, custom))
     })
     .await
-    .map(appearance_response)
+    .map(|(saved, custom)| appearance_response(saved, &custom))
 }
 
 #[derive(Serialize)]
@@ -676,7 +710,7 @@ struct PreviewQuery {
 struct PreviewExample {
     from: String,
     to: Option<String>,
-    missing: Vec<&'static str>,
+    missing: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -686,7 +720,7 @@ struct Preview {
     error_line: Option<usize>,
     error_column: Option<usize>,
     /// Tag kinds the structure needs on every file.
-    requires: Vec<&'static str>,
+    requires: Vec<String>,
     examples: Vec<PreviewExample>,
 }
 
@@ -697,10 +731,12 @@ async fn structure_preview(
     Query(q): Query<PreviewQuery>,
 ) -> ApiResult<Json<Preview>> {
     blocking(&state, move |s| {
-        let t = match Template::parse_with_pos(&q.structure) {
+        let lib_setup = s.lib.library_setup()?;
+        let custom = &lib_setup.rules.custom_tags;
+        let t = match Template::parse_with_pos_and_custom(&q.structure, custom) {
             Ok(t) => t.with_separator(&match q.separator {
                 Some(separator) => separator,
-                None => s.lib.library_setup()?.rules.separator,
+                None => lib_setup.rules.separator.clone(),
             }),
             Err(e) => {
                 return Ok(Preview {
@@ -749,7 +785,9 @@ async fn structure_preview(
                 let Some(path) = s.lib.track_path(track.id)? else {
                     continue;
                 };
-                let Ok(mut values) = tags::kind_values(&path) else {
+                let Ok(mut values) =
+                    tags::read_kinds_with_custom(&path, false, custom).map(|k| k.values)
+                else {
                     continue;
                 };
                 if let Some(col) = &q.collection {
@@ -757,7 +795,7 @@ async fn structure_preview(
                     if col.is_empty() {
                         values.remove(rules::COLLECTION);
                     } else {
-                        values.insert(rules::COLLECTION, col.to_string());
+                        values.insert(rules::COLLECTION.to_string(), col.to_string());
                     }
                 }
                 let ext = path
@@ -1038,7 +1076,9 @@ async fn album_tags(
         // before it lets go), and a scan that indexes meanwhile shows in
         // the version: read again then.
         let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let separator = s.lib.library_setup()?.rules.separator;
+        let lib_setup = s.lib.library_setup()?;
+        let separator = &lib_setup.rules.separator;
+        let custom = &lib_setup.rules.custom_tags;
         for _ in 0..3 {
             let detail = s.lib.album(&id)?.ok_or(coversync_core::Error::NotFound)?;
             let tracks = detail
@@ -1052,7 +1092,7 @@ async fn album_tags(
                     Ok(TrackTags {
                         id: t.id,
                         rel_path: t.rel_path.clone(),
-                        tags: tags::file_tags(&path, &separator)?,
+                        tags: tags::file_tags_with_custom(&path, separator, custom)?,
                     })
                 })
                 .collect::<coversync_core::Result<_>>()?;
@@ -1250,11 +1290,15 @@ async fn write_tags(
             .map(|t| (*t, merge(&body.album, body.tracks.get(t)), kinds_of(t)))
             .filter(|(_, e, k)| !e.is_empty() || !k.is_empty())
             .collect();
+        let lib_setup = s.lib.library_setup()?;
+        let custom = &lib_setup.rules.custom_tags;
         for (_, edit, kinds) in &edits {
             tags::validate(edit)?;
             for (id, value) in kinds {
-                if coversync_core::rules::kind(id).is_none() {
-                    return Err(coversync_core::Error::Invalid(format!("unknown tag kind '{id}'")));
+                if !coversync_core::rules::is_known(id, custom) {
+                    return Err(coversync_core::Error::Invalid(format!(
+                        "unknown tag kind '{id}'"
+                    )));
                 }
                 tags::validate_kind(id, value)?;
             }
@@ -1271,13 +1315,13 @@ async fn write_tags(
                 .lib
                 .track_root(*track)?
                 .ok_or(coversync_core::Error::NotFound)?;
-            tags::check_kinds(&path, edit, kinds).map_err(|e| {
+            tags::check_kinds_with_custom(&path, edit, kinds, custom).map_err(|e| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 coversync_core::Error::Invalid(format!("{name}: {e}"))
             })?;
         }
         // The album keeps to the folder structure (see `relocate`).
-        let template = s.lib.library_setup()?.template()?;
+        let template = lib_setup.template()?;
         let layout = s.lib.library_folder()?.map(|root| (template, root));
         let named = |path: &FsPath, e: coversync_core::Error| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1294,12 +1338,12 @@ async fn write_tags(
                 .ok_or(coversync_core::Error::NotFound)?;
             // Recorded as soon as it exists, so one left by coversyncd
             // stopping before it's in place or gone is found again.
-            let copy = tags::prepare_owned(&path, edit, kinds, |copy, file| {
+            let copy = tags::prepare_owned_with_custom(&path, edit, kinds, custom, |copy, file| {
                 record_copy(&s.lib, copy, file)?;
                 recorded.extend(copy.to_str().map(String::from));
                 Ok(())
             })
-                .map_err(|e| named(&path, e))?;
+            .map_err(|e| named(&path, e))?;
             prepared.push((*track, root, copy));
         }
         // Where the folder structure puts the album's files, with their tags
@@ -1317,7 +1361,7 @@ async fn write_tags(
                         .track_root(*t)?
                         .ok_or(coversync_core::Error::NotFound)?;
                     let saved = copies.get(t).copied().unwrap_or(path.as_path());
-                    let values = tags::read_kinds(saved, false)?.values;
+                    let values = tags::read_kinds_with_custom(saved, false, custom)?.values;
                     placed.push((path, values));
                 }
                 let plan = relocate::plan(template, root, &placed).map_err(|e| match e {
@@ -1648,7 +1692,9 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
         let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
         moves_put_back(s, "moved")?;
     }
-    let template = s.lib.library_setup()?.template()?;
+    let lib_setup = s.lib.library_setup()?;
+    let template = lib_setup.template()?;
+    let custom = &lib_setup.rules.custom_tags;
     let splitter = coversync_core::split::Splitter::default();
     let (mut to_move, mut failed) = (Vec::new(), Vec::new());
     for album in s
@@ -1666,7 +1712,7 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
                     .lib
                     .track_root(t.id)?
                     .ok_or(coversync_core::Error::NotFound)?;
-                let values = tags::kind_values(&path)?;
+                let values = tags::read_kinds_with_custom(&path, false, custom)?.values;
                 Ok((path, values))
             })
             .collect::<coversync_core::Result<Vec<_>>>();
@@ -4516,5 +4562,206 @@ mod tests {
             "{:?}",
             cleared.examples
         );
+    }
+
+    // Bugs caught: 1, False positives: 3
+    #[tokio::test]
+    async fn custom_tags_api_setup_preview_tags_and_device_protection() {
+        let (state, lib_root) = editing_daemon("custom-tags-api");
+        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let mut heard = state.events.subscribe();
+
+        // 1. Add custom tags via PUT /api/setup and check catalog + appearance responses.
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.rules.custom_tags = vec![
+            rules::CustomTag {
+                id: String::new(),
+                label: "Series".into(),
+                scope: rules::CustomTagScope::Album,
+            },
+            rules::CustomTag {
+                id: String::new(),
+                label: "Mood Note".into(),
+                scope: rules::CustomTagScope::Track,
+            },
+        ];
+        ls.rules.required_tags = vec!["series".into()];
+        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+        assert!(!saved_setup.adopted);
+        assert_eq!(saved_setup.setup.rules.required_tags, ["series"]);
+        assert_eq!(saved_setup.groups[0].id, "core");
+        assert_eq!(saved_setup.groups[1].id, rules::CUSTOM_GROUP);
+        assert_eq!(saved_setup.groups[1].label, "Custom");
+        assert!(
+            saved_setup
+                .kinds
+                .iter()
+                .any(|k| k.id == "series" && k.group == "custom")
+        );
+        assert!(
+            saved_setup
+                .kinds
+                .iter()
+                .any(|k| k.id == "mood_note" && k.group == "custom")
+        );
+        assert!(saved_setup.album_kinds.iter().any(|k| k == "series"));
+        assert!(!saved_setup.album_kinds.iter().any(|k| k == "mood_note"));
+        assert!(
+            saved_setup
+                .variables
+                .iter()
+                .any(|v| v.id == "series" && v.group == "custom")
+        );
+
+        // Saving custom tags publishes both library and appearance setup notices
+        // and triggers a background rescan so files are re-read for the new tags.
+        let mut noticed = Vec::new();
+        let mut rescanned = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !rescanned {
+            let n = tokio::time::timeout_at(deadline, heard.recv())
+                .await
+                .expect("timed out waiting for custom-tag rescan")
+                .unwrap();
+            match n {
+                Notice::SetupSaved { setup } => {
+                    noticed.push(serde_json::to_value(setup).unwrap());
+                }
+                Notice::ScanFinished(_) => rescanned = true,
+                _ => {}
+            }
+        }
+        assert!(noticed.contains(&"library".into()), "{noticed:?}");
+        assert!(noticed.contains(&"appearance".into()), "{noticed:?}");
+
+        // Appearance includes custom tags in sortable/filterable right below Core.
+        let Json(app) = appearance(State(state.clone())).await.unwrap();
+        assert!(
+            app.sortable
+                .iter()
+                .any(|s| s.id == "series" && s.group == "custom")
+        );
+        assert!(
+            app.filterable
+                .iter()
+                .any(|s| s.id == "mood_note" && s.group == "custom")
+        );
+
+        // 2. Write `series` via PATCH /api/albums/{id}/tags and read back via GET /api/albums/{id}/tags.
+        let albums = state
+            .lib
+            .albums(
+                Collection::Library,
+                &[],
+                &[],
+                &saved_setup.setup.rules.splitter(),
+                &[],
+                None,
+            )
+            .unwrap();
+        let album = &albums[0];
+        let Json(before) = album_tags(State(state.clone()), Path(album.id.clone()))
+            .await
+            .unwrap();
+        let track_kinds: HashMap<i64, HashMap<String, String>> = before
+            .tracks
+            .iter()
+            .map(|t| {
+                (
+                    t.id,
+                    HashMap::from([("series".to_string(), "Macross".to_string())]),
+                )
+            })
+            .collect();
+        let Json(written) = write_tags(
+            State(state.clone()),
+            Path(album.id.clone()),
+            Json(TagWrite {
+                album: TagEdit::default(),
+                tracks: HashMap::new(),
+                kinds: track_kinds,
+                version: Some(before.version.clone()),
+                base_tracks: Some(
+                    before
+                        .tracks
+                        .iter()
+                        .map(|t| BaseTrack {
+                            id: t.id,
+                            rel_path: t.rel_path.clone(),
+                        })
+                        .collect(),
+                ),
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(after) = album_tags(State(state.clone()), Path(written.album_id.clone()))
+            .await
+            .unwrap();
+        assert!(
+            after
+                .tracks
+                .iter()
+                .all(|t| t.tags.values.get("series").map(String::as_str) == Some("Macross")),
+            "series missing after write"
+        );
+
+        // 3. Structure preview resolves `{series}` from the saved custom tags.
+        let Json(prev) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{% if series %}{series}/{% endif %}{album}/{title}".into(),
+                separator: None,
+                collection: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(prev.error.is_none(), "{:?}", prev.error);
+        assert!(
+            prev.examples
+                .iter()
+                .any(|e| e.to.as_deref().is_some_and(|p| p.starts_with("Macross/"))),
+            "{:?}",
+            prev.examples
+        );
+
+        // 4. Removing `series` is refused while an active paired device uses `{series}` in its structure.
+        let store = crate::auth::store::Store::open(
+            &lib_root
+                .parent()
+                .unwrap()
+                .join("state")
+                .join(coversync_core::db::LOCAL_DB),
+        )
+        .unwrap();
+        let (dev_id, _) = store
+            .add_device("DAP", crate::auth::Scope::Sync, 1_700_000_000)
+            .unwrap();
+        let dev_settings = coversync_core::sync::DeviceSettings {
+            structure: Some("{% if series %}{series}/{% endif %}{album}/{title}".into()),
+            ..Default::default()
+        };
+        store.set_device_sync(dev_id, &dev_settings).unwrap();
+
+        let mut drop_series = state.lib.library_setup().unwrap();
+        drop_series.rules.custom_tags.retain(|t| t.id != "series");
+        drop_series.rules.required_tags.clear();
+        let refused = save_library_setup(State(state.clone()), Json(drop_series.clone())).await;
+        assert!(
+            matches!(refused, Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, ref msg)) if msg.contains("DAP")),
+            "expected 422 naming DAP when removing custom tag in use by device"
+        );
+
+        // Once the device no longer references `{series}`, removal succeeds.
+        store
+            .set_device_sync(dev_id, &coversync_core::sync::DeviceSettings::default())
+            .unwrap();
+        let Json(final_setup) = save_library_setup(State(state.clone()), Json(drop_series))
+            .await
+            .unwrap();
+        assert!(!final_setup.kinds.iter().any(|k| k.id == "series"));
     }
 }

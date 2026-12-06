@@ -174,6 +174,17 @@ export interface ArtRules {
 /** Stands for album art in attention flags' `missing`. */
 export const ART = 'album_art';
 
+export type CustomTagScope = 'album' | 'track';
+
+export interface CustomTag {
+	/** Stable catalog id and folder-structure variable name (derived from label when empty). */
+	id: string;
+	/** Display name shown across setup, rules, tag editor, filters, and folder structure. */
+	label: string;
+	/** Whether this tag is normally edited once per album or per track. */
+	scope: CustomTagScope;
+}
+
 export interface LibrarySetup {
 	rules: {
 		required_tags: string[];
@@ -187,6 +198,8 @@ export interface LibrarySetup {
 		substitutions: Substitution[];
 		/** What the import dialog offers for an album's collection tag. */
 		collections: string[];
+		/** User-defined free-text tags stored in audio files. */
+		custom_tags: CustomTag[];
 	};
 	folder: string | null;
 	structure: string;

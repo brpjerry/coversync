@@ -32,15 +32,15 @@ pub struct ImportTrack {
     pub title: String,
     pub file_name: String,
     /// Current values (with edits applied) for the kinds the import needs.
-    pub values: HashMap<&'static str, String>,
+    pub values: HashMap<String, String>,
     /// Needed kinds this track still has no value for.
-    pub missing: Vec<&'static str>,
+    pub missing: Vec<String>,
     /// Where the file would land, once every folder-structure variable has a value.
     pub dest: Option<String>,
     /// What the import sets by itself, by kind: empty tags Inbox setup's
     /// autofill fills, names split at Library setup's phrases, and its
     /// substitutions (edits override these).
-    pub autofilled: HashMap<&'static str, String>,
+    pub autofilled: HashMap<String, String>,
     /// Lossless audio that isn't FLAC: the import converts it to FLAC.
     pub to_flac: bool,
 }
@@ -72,23 +72,23 @@ pub struct ImportPlan {
     pub mode: IngestMode,
     pub library_folder: Option<String>,
     /// Kinds every file needs: required by the rules or used by the folder structure.
-    pub kinds: Vec<&'static str>,
+    pub kinds: Vec<String>,
     /// Kinds at least one track is missing.
-    pub failing: Vec<&'static str>,
+    pub failing: Vec<String>,
     /// Album-wide kinds the folder structure uses that differ between
     /// tracks, so the album would be split across folders.
-    pub disagree: Vec<&'static str>,
+    pub disagree: Vec<String>,
     pub tracks: Vec<ImportTrack>,
     /// Things blocking the import other than missing tags.
     pub problems: Vec<String>,
     /// Kinds autofill sets on at least one track, in catalog order.
-    pub autofilled: Vec<&'static str>,
+    pub autofilled: Vec<String>,
     /// Kinds naming people that the import splits into one name each, at
     /// Library setup's phrases, on at least one track; in catalog order.
-    pub split: Vec<&'static str>,
+    pub split: Vec<String>,
     /// Kinds Library setup's substitutions change on at least one track, in
     /// catalog order.
-    pub substituted: Vec<&'static str>,
+    pub substituted: Vec<String>,
     pub art: ArtPlan,
     /// Smart suggestions are on: the import dialog looks the album up.
     pub suggest: bool,
@@ -173,22 +173,27 @@ pub fn writable(path: &Path) -> bool {
 
 /// Tag kinds every file must have before it can be imported: the rules'
 /// required tags plus whatever the folder structure uses.
-pub fn required_kinds(setup: &crate::LibrarySetup) -> Vec<&'static str> {
-    match Template::parse(&setup.structure) {
-        Ok(t) => needed_kinds(&setup.rules.required_tags, &t),
+pub fn required_kinds(setup: &crate::LibrarySetup) -> Vec<String> {
+    match Template::parse_with_custom(&setup.structure, &setup.rules.custom_tags) {
+        Ok(t) => needed_kinds(&setup.rules.required_tags, &setup.rules.custom_tags, &t),
         Err(_) => needed_kinds(
             &setup.rules.required_tags,
+            &setup.rules.custom_tags,
             &Template::parse(crate::template::DEFAULT).expect("default parses"),
         ),
     }
 }
 
-fn needed_kinds(required: &[String], template: &Template) -> Vec<&'static str> {
+fn needed_kinds(
+    required: &[String],
+    custom: &[rules::CustomTag],
+    template: &Template,
+) -> Vec<String> {
     let template_kinds = template.required_kinds();
-    rules::CATALOG
-        .iter()
+    rules::all_kinds(custom)
+        .into_iter()
         .map(|k| k.id)
-        .filter(|id| required.iter().any(|r| r == id) || template_kinds.contains(id))
+        .filter(|id| required.contains(id) || template_kinds.contains(id))
         .collect()
 }
 
@@ -196,7 +201,7 @@ fn needed_kinds(required: &[String], template: &Template) -> Vec<&'static str> {
 pub struct ReadTrack {
     pub path: PathBuf,
     /// The file's values with autofill's assumptions added.
-    pub values: HashMap<&'static str, String>,
+    pub values: HashMap<String, String>,
     /// Kinds autofill set.
     pub autofilled: Vec<&'static str>,
     /// Embedded art (only looked for when asked).
@@ -218,12 +223,13 @@ pub fn read_album(
     pictures: bool,
     split: &Splitter,
 ) -> Result<Vec<ReadTrack>> {
+    let custom = lib.library_setup()?.rules.custom_tags;
     let mut paths = Vec::new();
     let mut infos = Vec::new();
     let mut extra = Vec::new();
     for track in &detail.tracks {
         let (path, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
-        let read = tags::read_kinds_split(&path, pictures, split)?;
+        let read = tags::read_kinds_split_with_custom(&path, pictures, split, &custom)?;
         infos.push(autofill::TrackInfo {
             stem: path
                 .file_stem()
@@ -269,10 +275,10 @@ pub fn read_album(
 
 /// What to change so tracks stop sharing a file name, given the kinds the
 /// folder structure `uses` and whether the clashing tracks are on different discs.
-fn clash_fix(uses: &[&str], discs_differ: bool) -> &'static str {
-    if !uses.contains(&"track_number") {
+fn clash_fix(uses: &[String], discs_differ: bool) -> &'static str {
+    if !uses.iter().any(|u| u == "track_number") {
         "add something like {track_number} to the folder structure"
-    } else if discs_differ && !uses.contains(&"disc_number") {
+    } else if discs_differ && !uses.iter().any(|u| u == "disc_number") {
         "they're on different discs, so add {disc_number} to the folder structure, as in <{disc_number}->{track_number} - {title}"
     } else {
         "add a tag that tells them apart to the folder structure"
@@ -283,15 +289,18 @@ fn clash_fix(uses: &[&str], discs_differ: bool) -> &'static str {
 /// user's edits on top (an emptied value removes the tag from the copy, as
 /// the plan assumed).
 fn written_values(
-    autofilled: &HashMap<&'static str, String>,
+    autofilled: &HashMap<String, String>,
     edits: Option<&HashMap<String, String>>,
-) -> Vec<(&'static str, String)> {
-    let mut values: Vec<(&'static str, String)> =
-        autofilled.iter().map(|(k, v)| (*k, v.clone())).collect();
+    custom: &[rules::CustomTag],
+) -> Vec<(String, String)> {
+    let mut values: Vec<(String, String)> = autofilled
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     for (k, v) in edits.into_iter().flatten() {
-        if let Some(kind) = rules::kind(k) {
-            values.retain(|(x, _)| *x != kind.id);
-            values.push((kind.id, v.trim().to_string()));
+        if rules::is_known(k, custom) {
+            values.retain(|(x, _)| x != k);
+            values.push((k.clone(), v.trim().to_string()));
         }
     }
     values
@@ -306,13 +315,14 @@ pub fn plan(
     upload: Option<&Art>,
 ) -> Result<ImportPlan> {
     let setup = lib.library_setup()?;
+    let custom = &setup.rules.custom_tags;
     let inbox = lib.inbox_setup()?;
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let template = setup.template()?;
-    let mut kinds = needed_kinds(&setup.rules.required_tags, &template);
+    let mut kinds = needed_kinds(&setup.rules.required_tags, custom, &template);
     let reads = template.value_kinds();
     // Extra kinds required by a conditional branch this album actually took.
-    let mut extra_kinds: Vec<&'static str> = Vec::new();
+    let mut extra_kinds: Vec<String> = Vec::new();
     let folder = setup.folder.clone();
     let mut problems = Vec::new();
 
@@ -374,40 +384,53 @@ pub fn plan(
         let mut values = read.values;
         // After autofill, so an album artist filled from the artist is split too.
         let (split, substituted) = splitter.rewrite_all(&mut values);
-        let mut autofilled: HashMap<&'static str, String> = read
+        let mut autofilled: HashMap<String, String> = read
             .autofilled
             .iter()
-            .chain(&split)
-            .chain(&substituted)
-            .map(|k| (*k, values.get(k).cloned().unwrap_or_default()))
+            .map(|k| (*k).to_string())
+            .chain(split.iter().cloned())
+            .chain(substituted.iter().cloned())
+            .map(|k| {
+                let v = values.get(&k).cloned().unwrap_or_default();
+                (k, v)
+            })
             .collect();
         let mut typed_ok = true;
         for (kind, value) in edits.get(&track.id).into_iter().flatten() {
-            let Some(k) = rules::kind(kind) else {
+            if !rules::is_known(kind, custom) {
                 return Err(Error::Invalid(format!("unknown tag kind '{kind}'")));
-            };
-            if let Err(e) = tags::validate_kind(k.id, value) {
+            }
+            if let Err(e) = tags::validate_kind(kind, value) {
                 problems.push(format!("Track {}: {e}", track.track_no.unwrap_or(0)));
                 typed_ok = false;
             }
             let value = value.trim();
             // What the user typed (or cleared) wins over any assumption.
-            autofilled.remove(k.id);
+            autofilled.remove(kind);
             if value.is_empty() {
-                values.remove(k.id);
+                values.remove(kind);
             } else {
-                values.insert(k.id, value.to_string());
+                values.insert(kind.clone(), value.to_string());
             }
         }
         // What the copy will be written with, checked against the file as it
         // is: a value its format can't hold makes the plan unready, rather
         // than fail the import part way through the copies.
-        let to_write = written_values(&autofilled, edits.get(&track.id));
+        let to_write = written_values(&autofilled, edits.get(&track.id), custom);
+        let to_write_refs: Vec<(&str, String)> = to_write
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
         // A converted file's are checked as a FLAC's; an APE tag isn't written.
-        if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write.is_empty() {
+        if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write_refs.is_empty() {
             let checked = match to_flac {
-                true => tags::check_flac_kinds(&to_write),
-                false => tags::check_kinds(&path, &crate::model::TagEdit::default(), &to_write),
+                true => tags::check_flac_kinds_with_custom(&to_write_refs, custom),
+                false => tags::check_kinds_with_custom(
+                    &path,
+                    &crate::model::TagEdit::default(),
+                    &to_write_refs,
+                    custom,
+                ),
             };
             if let Err(e) = checked {
                 problems.push(format!("Track {}: {e}", track.track_no.unwrap_or(0)));
@@ -416,22 +439,21 @@ pub fn plan(
         filled_by.push(
             read.autofilled
                 .iter()
-                .copied()
-                .filter(|k| autofilled.contains_key(k))
+                .filter(|k| autofilled.contains_key(**k))
+                .map(|k| (*k).to_string())
                 .collect::<Vec<_>>(),
         );
-        let kept = |kinds: Vec<&'static str>| -> Vec<&'static str> {
-            kinds
-                .into_iter()
+        let kept = |ks: Vec<String>| -> Vec<String> {
+            ks.into_iter()
                 .filter(|k| autofilled.contains_key(k))
                 .collect()
         };
         split_by.push(kept(split));
         substituted_by.push(kept(substituted));
-        let mut missing: Vec<&'static str> = kinds
+        let mut missing: Vec<String> = kinds
             .iter()
-            .copied()
-            .filter(|k| !values.contains_key(k))
+            .filter(|k| !values.contains_key(*k))
+            .cloned()
             .collect();
         let extension = match to_flac {
             true => "flac".to_string(),
@@ -447,24 +469,30 @@ pub fn plan(
             // no year for {year}): surface missing tags as editable fields, and
             // anything else as a problem. Not ready, with no place.
             Err(vars) => {
-                for &v in &vars {
-                    let k = if v == template::YEAR { "date" } else { v };
+                for v in &vars {
+                    let k = if v == template::YEAR {
+                        "date"
+                    } else {
+                        v.as_str()
+                    };
                     if !values.contains_key(k) {
-                        if !missing.contains(&k) {
-                            missing.push(k);
+                        if !missing.iter().any(|x| x == k) {
+                            missing.push(k.to_string());
                         }
-                        if !kinds.contains(&k) && !extra_kinds.contains(&k) {
-                            extra_kinds.push(k);
+                        if !kinds.iter().any(|x| x == k) && !extra_kinds.iter().any(|x| x == k) {
+                            extra_kinds.push(k.to_string());
                         }
                     }
                 }
                 let problem = match values.get("date") {
-                    Some(date) if vars.contains(&template::YEAR) => {
-                        if !missing.contains(&"date") {
-                            missing.push("date");
+                    Some(date) if vars.iter().any(|v| v == template::YEAR) => {
+                        if !missing.iter().any(|x| x == "date") {
+                            missing.push("date".to_string());
                         }
-                        if !kinds.contains(&"date") && !extra_kinds.contains(&"date") {
-                            extra_kinds.push("date");
+                        if !kinds.iter().any(|x| x == "date")
+                            && !extra_kinds.iter().any(|x| x == "date")
+                        {
+                            extra_kinds.push("date".to_string());
                         }
                         Some(format!(
                             "The date “{date}” has no year for the folder structure's {{year}}: four digits in a row."
@@ -492,9 +520,9 @@ pub fn plan(
         // What's required, and what the structure reads, so that what it
         // needs alike on every track can be checked; and the collection,
         // which the import dialog picks.
-        let shown: HashMap<&'static str, String> = values
+        let shown: HashMap<String, String> = values
             .into_iter()
-            .filter(|(k, _)| kinds.contains(k) || reads.contains(k) || *k == rules::COLLECTION)
+            .filter(|(k, _)| kinds.contains(k) || reads.contains(k) || k == rules::COLLECTION)
             .collect();
         tracks.push((
             path,
@@ -558,26 +586,27 @@ pub fn plan(
         ));
     }
 
+    let all_catalog = rules::all_kinds(custom);
     if !extra_kinds.is_empty() {
-        kinds = rules::CATALOG
+        kinds = all_catalog
             .iter()
-            .map(|k| k.id)
+            .map(|k| k.id.clone())
             .filter(|id| kinds.contains(id) || extra_kinds.contains(id))
             .collect();
     }
-    let failing: Vec<&'static str> = kinds
+    let failing: Vec<String> = kinds
         .iter()
-        .copied()
-        .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(k)))
+        .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(*k)))
+        .cloned()
         .collect();
     let values: Vec<_> = tracks.iter().map(|(_, t)| &t.values).collect();
     let mut disagree = template.disagreeing(&values);
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));
-    let in_order = |per_track: &[Vec<&'static str>]| -> Vec<&'static str> {
-        rules::CATALOG
+    let in_order = |per_track: &[Vec<String>]| -> Vec<String> {
+        all_catalog
             .iter()
-            .map(|k| k.id)
+            .map(|k| k.id.clone())
             .filter(|k| per_track.iter().any(|t| t.contains(k)))
             .collect()
     };
@@ -640,23 +669,23 @@ pub fn execute(
     // The Library folder may hold its own database (with its own rules) that
     // isn't open yet.
     lib.refresh_library()?;
+    let setup = lib.library_setup()?;
+    let custom = &setup.rules.custom_tags;
+    let label_of = |k: &str| -> String {
+        rules::kind(k)
+            .map(|x| x.label.to_string())
+            .or_else(|| rules::custom_tag(k, custom).map(|c| c.label.clone()))
+            .unwrap_or_else(|| k.to_string())
+    };
     let plan = plan(lib, album_id, edits, upload.as_ref())?;
     if !plan.ready() {
         let mut reasons = plan.problems.clone();
         if !plan.failing.is_empty() {
-            let labels: Vec<&str> = plan
-                .failing
-                .iter()
-                .map(|k| rules::kind(k).map_or(*k, |k| k.label))
-                .collect();
+            let labels: Vec<String> = plan.failing.iter().map(|k| label_of(k)).collect();
             reasons.push(format!("Missing tags: {}.", labels.join(", ")));
         }
         if !plan.disagree.is_empty() {
-            let labels: Vec<&str> = plan
-                .disagree
-                .iter()
-                .map(|k| rules::kind(k).map_or(*k, |k| k.label))
-                .collect();
+            let labels: Vec<String> = plan.disagree.iter().map(|k| label_of(k)).collect();
             reasons.push(format!(
                 "The tracks differ in {}, which the folder structure needs the same for the whole album; give them all the same value.",
                 labels.join(", ")
@@ -667,7 +696,7 @@ pub fn execute(
         }
         return Err(Error::Invalid(reasons.join(" ")));
     }
-    let art_rules = lib.library_setup()?.rules.art;
+    let art_rules = setup.rules.art;
     // An image chosen for the import replaces the art the tracks have.
     let replace = upload.is_some();
     let art = upload.or_else(|| found_art(lib, album_id).map(|(a, _)| a));
@@ -702,13 +731,24 @@ pub fn execute(
                         .as_deref()
                         .expect("ready plans have destinations"),
                 );
-                let values = written_values(&track.autofilled, edits.get(&track.id));
+                let values = written_values(&track.autofilled, edits.get(&track.id), custom);
+                let value_refs: Vec<(&str, String)> = values
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.clone()))
+                    .collect();
                 let copy = |from: &Path| {
-                    tags::copy_with_tags_hashed(from, &dest, &values, picture.as_ref(), replace)
+                    tags::copy_with_tags_hashed_with_custom(
+                        from,
+                        &dest,
+                        &value_refs,
+                        custom,
+                        picture.as_ref(),
+                        replace,
+                    )
                 };
                 let (added, hash) = if track.to_flac {
                     // Converted beside its place, then copied in as any file is.
-                    let flac = crate::transcode::to_flac(&src, &dest)?;
+                    let flac = crate::transcode::to_flac_with_custom(&src, &dest, custom)?;
                     let copied = copy(&flac);
                     let _ = fs::remove_file(&flac);
                     copied?
@@ -948,10 +988,13 @@ mod tests {
 
     #[test]
     fn album_wide_values_that_differ_would_split_the_album() {
-        let track = |pairs: &[(&'static str, &str)]| -> HashMap<&'static str, String> {
-            pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+        let track = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
         };
-        let disagreeing = |vars: &[&str], tracks: &[&HashMap<&'static str, String>], sep: &str| {
+        let disagreeing = |vars: &[&str], tracks: &[&HashMap<String, String>], sep: &str| {
             let src = vars
                 .iter()
                 .map(|v| format!("{{{v}}}"))
@@ -979,7 +1022,11 @@ mod tests {
         // A track without a date differs from those with one.
         assert_eq!(disagreeing(&vars, &[&a, &b, &c], ";"), ["album", "date"]);
         // None has an album artist: that's alike.
-        assert!(!disagreeing(&vars, &[&a, &c], ";").contains(&"album_artist"));
+        assert!(
+            !disagreeing(&vars, &[&a, &c], ";")
+                .iter()
+                .any(|k| k == "album_artist")
+        );
         // The full date, when the structure shows it.
         assert_eq!(disagreeing(&["date"], &[&a, &b], ";"), ["date"]);
         // Titles are per track.
@@ -996,7 +1043,10 @@ mod tests {
 
     #[test]
     fn clash_advice_names_what_is_missing() {
-        let fix = |uses: &[&str], discs| clash_fix(uses, discs);
+        let fix = |uses: &[&str], discs| {
+            let owned: Vec<String> = uses.iter().map(|s| (*s).to_string()).collect();
+            clash_fix(&owned, discs)
+        };
         assert!(fix(&["album", "title"], false).contains("{track_number}"));
         // The structure has track numbers; the discs repeat them.
         let per_disc = fix(&["album", "track_number", "title"], true);

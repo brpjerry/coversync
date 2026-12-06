@@ -60,13 +60,13 @@
 	import { notify } from '#lib/notify.ts';
 	import { dismiss, toast, update, type ToastAction } from '#lib/toast.svelte.ts';
 	import { ImportBatch, type BatchItem } from '#lib/batch.svelte.ts';
-	import { TagSaves, type BatchKind, type SaveItem, type SaveJob } from '#lib/tag-batch.svelte.ts';
+	import { TagSaves, type SaveItem, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import { drafts } from '#lib/drafts.svelte.ts';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import SortMenu from '#lib/components/SortMenu.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
 	import LibrarySetup from '#lib/components/LibrarySetup.svelte';
-	import CollectionsSetup from '#lib/components/CollectionsSetup.svelte';
+	import CustomTagsSetup from '#lib/components/CustomTagsSetup.svelte';
 	import InboxSetup from '#lib/components/InboxSetup.svelte';
 	import AppearanceSetup from '#lib/components/AppearanceSetup.svelte';
 	import SyncSetup from '#lib/components/SyncSetup.svelte';
@@ -1574,12 +1574,12 @@
 	}
 
 	/** Whether the saved folder structure uses `kind` (as a variable or in a condition). */
-	const inStructure = (kind: BatchKind) => setup.saved.structureUses.includes(kind);
+	const inStructure = (kind: string) => setup.saved.structureUses.includes(kind);
 	/**
 	 * Library setup needs the tag on every album: a required tag, or one the
 	 * folder structure needs on every branch (`{collection}` is always optional).
 	 */
-	const needed = (kind: BatchKind) =>
+	const needed = (kind: string) =>
 		setup.saved.required.includes(kind) || setup.saved.structureRequires.includes(kind);
 
 	/** Values the Edit tags dialog suggests: the Library's album artists and genres. */
@@ -1605,7 +1605,7 @@
 			run: () => saveTags(selectedLibrary().map((album) => ({ album, set: { collection: c } })))
 		})),
 		'separator',
-		{ label: 'Collections…', icon: Settings2, run: () => setView('collections-setup') }
+		{ label: 'Collections…', icon: Settings2, run: () => setView('custom-tags-setup') }
 	]);
 	async function openCollectionMenu(e: MouseEvent) {
 		const button = e.currentTarget as HTMLElement;
@@ -2061,7 +2061,7 @@
 			dirty={{
 				'inbox-setup': inboxSetup.changes > 0,
 				'library-setup': setup.changes > 0,
-				'collections-setup': setup.changes > 0,
+				'custom-tags-setup': setup.changes > 0,
 				appearance: appearance.changes > 0,
 				'sync-setup': syncSetup.changes > 0
 			}}
@@ -2077,6 +2077,7 @@
 							back={setupBack}
 							scanning={status?.scan.running ?? false}
 							generation={dataGeneration}
+							oncustomtags={() => setView('custom-tags-setup')}
 						/>
 					{:else if view === 'appearance'}
 						<AppearanceSetup
@@ -2086,8 +2087,8 @@
 							{gridWidth}
 							albums={previewAlbums}
 						/>
-					{:else if view === 'collections-setup'}
-						<CollectionsSetup back={setupBack} />
+					{:else if view === 'custom-tags-setup'}
+						<CustomTagsSetup back={setupBack} />
 					{:else if view === 'inbox-setup'}
 						<InboxSetup
 							back={setupBack}
@@ -2308,6 +2309,7 @@
 	<TagBatchDialog
 		albums={d.albums}
 		collections={setup.saved.collections}
+		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
 		suggestions={tagSuggestions}
 		{needed}
 		moves={inStructure}

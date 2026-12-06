@@ -249,7 +249,8 @@ fn names_are_split_at_library_setups_phrases() {
     assert_eq!(plan.split, ["artist", "album_artist"]);
     // Split, not filled: autofill reports only what it filled.
     assert!(
-        !plan.autofilled.contains(&"artist") && !plan.autofilled.contains(&"album_artist"),
+        !plan.autofilled.iter().any(|k| k == "artist")
+            && !plan.autofilled.iter().any(|k| k == "album_artist"),
         "{:?}",
         plan.autofilled
     );
@@ -680,7 +681,7 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
     }
     let plan = s.plan([&[], &[]]);
     assert!(
-        plan.autofilled.contains(&"album_artist"),
+        plan.autofilled.iter().any(|k| k == "album_artist"),
         "{:?}",
         plan.autofilled
     );
@@ -1010,7 +1011,7 @@ fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement
     let plain = s.plan([&[], &[]]);
     assert!(plain.problems.is_empty(), "{:?}", plain.problems);
     assert_eq!(plain.failing, ["album_artist"]);
-    assert!(plain.kinds.contains(&"album_artist"));
+    assert!(plain.kinds.iter().any(|k| k == "album_artist"));
     assert_eq!(plain.tracks[0].missing, ["album_artist"]);
 
     // Tracks disagreeing on the condition variable itself (`collection`) are flagged.
@@ -1019,7 +1020,7 @@ fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement
         &[("album_artist", "Band")],
     ]);
     assert!(
-        split_col.disagree.contains(&"collection"),
+        split_col.disagree.iter().any(|k| k == "collection"),
         "{:?}",
         split_col.disagree
     );
@@ -1053,7 +1054,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
         &[("genre", "Pop; Jazz"), ("album_artist", "Band")],
     ]);
     assert!(
-        split_genre.disagree.contains(&"genre"),
+        split_genre.disagree.iter().any(|k| k == "genre"),
         "{:?}",
         split_genre.disagree
     );
@@ -1064,12 +1065,12 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
         &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "2")],
     ]);
     assert!(
-        split_single.disagree.contains(&"track_total"),
+        split_single.disagree.iter().any(|k| k == "track_total"),
         "{:?}",
         split_single.disagree
     );
     assert!(
-        !split_single.disagree.contains(&"disc_total"),
+        !split_single.disagree.iter().any(|k| k == "disc_total"),
         "{:?}",
         split_single.disagree
     );
@@ -1094,7 +1095,8 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
     s.lib.set_library_setup(ls.clone()).unwrap();
     let tmpl = ls.template().unwrap();
     let req = import::required_kinds(&ls);
-    assert!(!req.contains(&"album_artist"));
+    assert!(!req.iter().any(|k| k == "album_artist"));
+    let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s
         .lib
         .albums_with_structure(
@@ -1102,7 +1104,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
             &[],
             &[],
             &ls.rules.splitter(),
-            &req,
+            &req_refs,
             None,
             Some(&tmpl),
         )
@@ -1379,7 +1381,8 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     rescan(&s3);
     let tmpl = ls.template().unwrap();
     let req = import::required_kinds(&ls);
-    assert!(req.contains(&"date"));
+    assert!(req.iter().any(|k| k == "date"));
+    let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s3
         .lib
         .albums_with_structure(
@@ -1387,7 +1390,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
             &[],
             &[],
             &ls.rules.splitter(),
-            &req,
+            &req_refs,
             None,
             Some(&tmpl),
         )
@@ -1398,4 +1401,119 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         .expect("unparseable date needs attention");
     assert_eq!(att.tracks, 1, "{att:?}");
     assert!(att.missing.contains(&"date".to_string()), "{att:?}");
+}
+
+// Bugs caught: 1, False positives: 0
+#[test]
+fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
+    use coversync_core::rules::{CustomTag, CustomTagScope};
+
+    let s = setup(
+        "custom-tags-e2e",
+        "{album_artist}/{album}/<{track_number} - >{title}",
+    );
+    let dir = s.root.parent().unwrap().to_path_buf();
+    let inbox_dir = dir.join("Inbox/Record");
+    // Write a raw Vorbis comment `SERIES=Macross` BEFORE `series` is registered as a custom tag.
+    for n in [1, 2] {
+        let p = inbox_dir.join(format!("{n}.flac"));
+        tags::write_with_kinds_and_custom(
+            &p,
+            &TagEdit::default(),
+            &[("series", "Macross".to_string())],
+            &[CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: CustomTagScope::Album,
+            }],
+        )
+        .unwrap();
+    }
+    rescan(&s);
+    // Not configured yet, so `series` isn't in coverage or indexed values.
+    let cov_before = s.lib.tag_coverage(None).unwrap();
+    assert!(!cov_before.kinds.iter().any(|k| k.id == "series"));
+
+    // Configure `series` (Album) + `mood_note` (Track) and a folder structure using `{series}`.
+    let mut ls = s.lib.library_setup().unwrap();
+    ls.rules.custom_tags = vec![
+        CustomTag {
+            id: "series".into(),
+            label: "Series".into(),
+            scope: CustomTagScope::Album,
+        },
+        CustomTag {
+            id: "mood_note".into(),
+            label: "Mood note".into(),
+            scope: CustomTagScope::Track,
+        },
+    ];
+    ls.rules.required_tags = vec!["series".into()];
+    ls.structure = "{% if series %}{series}/{% endif %}{album}/<{track_number} - >{title}".into();
+    let ls = ls.normalize().unwrap();
+    let saved = s.lib.set_library_setup(ls.clone()).unwrap();
+    assert_eq!(saved.rules.required_tags, ["series"]);
+    assert_eq!(
+        s.lib.library_setup().unwrap().rules.required_tags,
+        ["series"]
+    );
+
+    // Rescan without modifying file mtimes: custom_tag_reader mismatch forces a re-read.
+    rescan(&s);
+    let cov_after = s.lib.tag_coverage(None).unwrap();
+    assert_eq!(cov_after.tracks, 2);
+    assert_eq!(
+        cov_after
+            .kinds
+            .iter()
+            .find(|k| k.id == "series")
+            .map(|k| k.tracks),
+        Some(2)
+    );
+    assert_eq!(
+        cov_after
+            .kinds
+            .iter()
+            .find(|k| k.id == "mood_note")
+            .map(|k| k.tracks),
+        Some(0)
+    );
+
+    // Import places the album under `Macross/Record/...`.
+    let plan = s.plan([&[], &[]]);
+    assert!(plan.ready(), "{plan:?}");
+    assert_eq!(
+        s.dests(&plan),
+        [
+            "Macross/Record/01 - One.flac",
+            "Macross/Record/02 - Two.flac"
+        ]
+    );
+    let covers = CoverCache::new(dir.join("cache")).unwrap();
+    let progress = Progress::default();
+    let done = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None, &progress).unwrap();
+    assert_eq!(done.files, 2);
+    assert!(s.root.join("Macross/Record/01 - One.flac").exists());
+    assert!(s.root.join("Macross/Record/02 - Two.flac").exists());
+
+    // Appearance accepts `series` in sort/filter lists, and prunes it if removed later.
+    let mut app = coversync_core::appearance::AppearanceSetup::default();
+    app.sort_tabs.push("series".into());
+    app.filter_tags.push("series".into());
+    s.lib.set_appearance(app).unwrap();
+    let loaded = s.lib.appearance().unwrap();
+    assert!(loaded.sort_tabs.contains(&"series".to_string()));
+    assert!(loaded.filter_tags.contains(&"series".to_string()));
+
+    // Removing `series` from custom tags prunes it automatically when appearance is loaded.
+    let mut stripped = ls;
+    stripped.rules.custom_tags.retain(|t| t.id != "series");
+    stripped.rules.required_tags.clear();
+    stripped.structure = "{album}/<{track_number} - >{title}".into();
+    s.lib
+        .set_library_setup(stripped.normalize().unwrap())
+        .unwrap();
+    let pruned = s.lib.appearance().unwrap();
+    assert!(!pruned.sort_tabs.contains(&"series".to_string()));
+    assert!(!pruned.filter_tags.contains(&"series".to_string()));
 }

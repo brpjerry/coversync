@@ -2,16 +2,16 @@
 
 /**
  * The inbox is the scanned on-disk files; the library is what coversync
- * manages. Each has a setup screen (the library's collections one of their
- * own), appearance covers the browser itself, and sync setup the devices
- * the library will sync to.
+ * manages. Each has a setup screen (the library's custom tags & collections
+ * one of their own), appearance covers the browser itself, and sync setup
+ * the devices the library will sync to.
  */
 export type View =
 	| 'inbox'
 	| 'inbox-setup'
 	| 'library'
 	| 'library-setup'
-	| 'collections-setup'
+	| 'custom-tags-setup'
 	| 'appearance'
 	| 'sync-setup';
 export const VIEWS: View[] = [
@@ -19,21 +19,22 @@ export const VIEWS: View[] = [
 	'inbox-setup',
 	'library',
 	'library-setup',
-	'collections-setup',
+	'custom-tags-setup',
 	'appearance',
 	'sync-setup'
 ];
 
-/** The view named in a URL's `?view=`; `setup` was Library setup's first name. */
+/** The view named in a URL's `?view=`; accepts legacy aliases `setup` and `collections-setup`. */
 export function parseView(v: string | null): View {
 	if (v === 'setup') return 'library-setup';
+	if (v === 'collections-setup' || v === 'custom-tags') return 'custom-tags-setup';
 	return VIEWS.includes(v as View) ? (v as View) : 'inbox';
 }
 
 /** The collection (top tab) a view belongs to, if any. */
 export function collection(v: View): 'inbox' | 'library' | null {
 	if (v === 'appearance' || v === 'sync-setup') return null;
-	return v.startsWith('library') || v === 'collections-setup' ? 'library' : 'inbox';
+	return v.startsWith('library') || v === 'custom-tags-setup' ? 'library' : 'inbox';
 }
 export const isSetup = (v: View) => v.endsWith('-setup') || v === 'appearance';
 

@@ -159,6 +159,38 @@ describe('batch edits', () => {
 		expect(batchEdits(tagsOf('v', { genre: 'Pop' }), { genre: 'Pop' })).toEqual({});
 		expect(batchEdits(tags, {})).toEqual({});
 	});
+
+	// Bugs caught: 0, False positives: 1
+	it('keeps and edits album-scoped custom tags alongside built-in batch kinds', () => {
+		const tags = tagsOf(
+			'v',
+			{ series: 'Macross', genre: 'Pop', lyrics: 'ignore' },
+			{ genre: 'Pop' }
+		);
+		expect(slim(tags, ['collection', 'album_artist', 'genre', 'series'])).toEqual({
+			version: 'v',
+			tracks: [
+				{
+					id: 1,
+					rel_path: '1.flac',
+					values: { collection: '', album_artist: '', genre: 'Pop', series: 'Macross' },
+					other: []
+				},
+				{
+					id: 2,
+					rel_path: '2.flac',
+					values: { collection: '', album_artist: '', genre: 'Pop', series: '' },
+					other: []
+				}
+			]
+		});
+		expect(batchEdits(tags, { series: 'Macross' })).toEqual({
+			2: { series: 'Macross' }
+		});
+		expect(batchEdits(tags, { series: '' })).toEqual({
+			1: { series: '' }
+		});
+	});
 });
 
 describe('saving', () => {

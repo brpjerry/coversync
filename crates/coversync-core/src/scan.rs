@@ -149,6 +149,13 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Vec<FileStat> {
 /// that can't be read leaves the index as it was. `moved` pairs Library
 /// tracks' old paths with their new, and `batch` names the record of those
 /// moves, which goes with them.
+#[cfg(feature = "server")]
+fn custom_tag_signature(custom: &[crate::rules::CustomTag]) -> String {
+    let mut ids: Vec<&str> = custom.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.join(",")
+}
+
 pub fn index_moved(
     lib: &Library,
     files: Vec<FileStat>,
@@ -156,10 +163,11 @@ pub fn index_moved(
     batch: Option<&str>,
     progress: &Progress,
 ) -> Result<()> {
+    let custom = lib.library_setup()?.rules.custom_tags;
     let read = files
         .par_iter()
         .map(|stat| {
-            let t = tags::read(&stat.path)?;
+            let t = tags::read_with_custom(&stat.path, &custom)?;
             let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
             let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
             Ok((stat.clone(), id, dir, t))
@@ -172,10 +180,11 @@ pub fn index_moved(
 
 /// Read tags for the given files and store them, in batches.
 pub fn index_files(lib: &Library, files: Vec<FileStat>, progress: &Progress) -> Result<()> {
+    let custom = lib.library_setup()?.rules.custom_tags;
     for chunk in files.chunks(BATCH) {
         let read: Vec<_> = chunk
             .par_iter()
-            .filter_map(|stat| match tags::read(&stat.path) {
+            .filter_map(|stat| match tags::read_with_custom(&stat.path, &custom) {
                 Ok(t) => {
                     let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
                     let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
@@ -250,14 +259,28 @@ pub fn scan(
         .collect();
     let total = files.len() as u64;
     // Files the tag reader now reads differently (since each collection's
-    // index was filled) are read again, once, keeping their audio digests:
-    // the files themselves haven't changed.
+    // index was filled, or when configured custom tags changed) are read again,
+    // once, keeping their audio digests: the files themselves haven't changed.
+    let custom_sig = custom_tag_signature(&lib.library_setup()?.rules.custom_tags);
     let readers = [
-        (Collection::Inbox, lib.tag_reader(Collection::Inbox)?),
-        (Collection::Library, lib.tag_reader(Collection::Library)?),
+        (
+            Collection::Inbox,
+            lib.tag_reader(Collection::Inbox)?,
+            lib.custom_tag_reader(Collection::Inbox)?,
+        ),
+        (
+            Collection::Library,
+            lib.tag_reader(Collection::Library)?,
+            lib.custom_tag_reader(Collection::Library)?,
+        ),
     ];
-    let since = |c: Collection| readers.iter().find(|(x, _)| *x == c).map_or(0, |(_, r)| *r);
-    let digests = if since(Collection::Library) < crate::tags::READER {
+    let needs_reread = |c: Collection| {
+        readers
+            .iter()
+            .find(|(x, _, _)| *x == c)
+            .is_some_and(|(_, r, cs)| *r < crate::tags::READER || *cs != custom_sig)
+    };
+    let digests = if needs_reread(Collection::Library) {
         lib.library_hashes()?
     } else {
         HashMap::new()
@@ -271,8 +294,7 @@ pub fn scan(
             if !unchanged {
                 return Some(f);
             }
-            let read_by = since(f.collection);
-            if read_by < crate::tags::READER {
+            if needs_reread(f.collection) {
                 // Kept by path in the Library folder.
                 let rel = f.path.strip_prefix(&f.root).unwrap_or(&f.path);
                 f.hash = digests.get(rel).cloned();
@@ -300,8 +322,8 @@ pub fn scan(
     // and after rows of files gone are removed (one coming back unchanged
     // would otherwise keep its old row).
     let mut done = Vec::new();
-    for (collection, read_by) in readers {
-        if read_by >= crate::tags::READER {
+    for (collection, read_by, custom_read) in readers {
+        if read_by >= crate::tags::READER && custom_read == custom_sig {
             continue;
         }
         let errors = progress.read().map_or(0, |p| p.errors);
@@ -316,6 +338,7 @@ pub fn scan(
     lib.remove_paths(&removed)?;
     for collection in done {
         lib.set_tag_reader(collection, crate::tags::READER)?;
+        lib.set_custom_tag_reader(collection, &custom_sig)?;
     }
     update(progress, |p| p.phase = "covers".into());
     refresh_covers(lib, covers, progress)?;

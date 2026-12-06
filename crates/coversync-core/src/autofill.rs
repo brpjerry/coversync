@@ -72,8 +72,8 @@ pub struct TrackInfo {
     pub stem: String,
     /// Name of the folder the file is in (a `CD1` folder for multi-disc albums).
     pub folder: String,
-    /// Non-empty tag values by catalog kind.
-    pub values: HashMap<&'static str, String>,
+    /// Non-empty tag values by catalog or custom tag kind.
+    pub values: HashMap<String, String>,
 }
 
 /// Leading `03`, `03.`, `03 -` or disc-track `1-03` / `2.05` in a file name,
@@ -130,7 +130,9 @@ impl Filler<'_> {
         if value.trim().is_empty() || self.has(i, kind) {
             return;
         }
-        self.tracks[i].values.insert(kind, value.trim().to_string());
+        self.tracks[i]
+            .values
+            .insert(kind.to_string(), value.trim().to_string());
         self.filled[i].push(kind);
     }
 
@@ -307,11 +309,14 @@ pub fn fill(
 mod tests {
     use super::*;
 
-    fn track(stem: &str, folder: &str, values: &[(&'static str, &str)]) -> TrackInfo {
+    fn track(stem: &str, folder: &str, values: &[(&str, &str)]) -> TrackInfo {
         TrackInfo {
             stem: stem.into(),
             folder: folder.into(),
-            values: values.iter().map(|(k, v)| (*k, v.to_string())).collect(),
+            values: values
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
         }
     }
 

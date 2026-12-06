@@ -248,7 +248,7 @@ pub struct TagCoverage {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct KindCoverage {
-    pub id: &'static str,
+    pub id: String,
     /// Tracks with a value for this kind.
     pub tracks: u32,
     /// Albums where every track has a value for this kind.

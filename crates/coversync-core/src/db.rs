@@ -951,6 +951,8 @@ const PREPARED_COPY: &str = "prepared_copy:";
 
 /// The setting holding [`Library::tag_reader`].
 const TAG_READER: &str = "tag_reader";
+/// The setting holding [`Library::custom_tag_reader`] (sorted custom tag ids).
+const CUSTOM_TAG_READER: &str = "custom_tag_reader";
 
 /// A setting stored in `schema` ("main" or "lib"). A value this build can't
 /// parse (say, from a newer one) reads as unset.
@@ -1197,11 +1199,12 @@ fn filter_values<'a>(
     album: &Album,
     tracks: impl Iterator<Item = &'a HashMap<String, String>>,
     split: &Splitter,
+    custom: &[rules::CustomTag],
 ) -> Vec<String> {
     let found: Vec<String> = match key {
         "album_artist" => vec![album.artist.clone()],
         "date" => album.year.map(|y| y.to_string()).into_iter().collect(),
-        crate::appearance::ATTENTION => return needs(album),
+        crate::appearance::ATTENTION => return needs(album, custom),
         _ => tracks.filter_map(|v| v.get(key).cloned()).collect(),
     };
     let mut out: Vec<String> = Vec::new();
@@ -1217,12 +1220,15 @@ fn filter_values<'a>(
 
 /// What an album needs, as the Needs attention filter lists it: the labels
 /// of the tags the rules want that its tracks miss, and Incomplete.
-fn needs(album: &Album) -> Vec<String> {
+fn needs(album: &Album, custom: &[rules::CustomTag]) -> Vec<String> {
     let missing = album.attention.iter().flat_map(|a| &a.missing);
     let mut out: Vec<String> = missing
         .map(|id| match id.as_str() {
             crate::art::ART => "Album art".to_string(),
-            id => rules::kind(id).map_or(id, |k| k.label).to_string(),
+            id => rules::kind(id)
+                .map(|k| k.label.to_string())
+                .or_else(|| rules::custom_tag(id, custom).map(|c| c.label.clone()))
+                .unwrap_or_else(|| id.to_string()),
         })
         .collect();
     if album.incomplete.is_some() {
@@ -1312,10 +1318,7 @@ fn track_infos(
                     .map(|(s, _)| s.to_string())
                     .unwrap_or(file),
                 folder: parent,
-                values: values[*i]
-                    .iter()
-                    .filter_map(|(k, v)| Some((rules::kind(k)?.id, v.clone())))
-                    .collect(),
+                values: values[*i].clone(),
             }
         })
         .collect()
@@ -1394,17 +1397,17 @@ fn attention_with_structure(
         }
     }
     let mut lacking = 0u32;
-    let mut extra_missing: Vec<&'static str> = Vec::new();
+    let mut extra_missing: Vec<String> = Vec::new();
     for (h, info) in have.iter_mut().zip(&mut infos) {
         if autofill.is_some() {
             split.rewrite_all(&mut info.values);
         }
         let branch_missing = structure.missing_kinds(&info.values);
         for k in &branch_missing {
-            if required.contains(k) {
-                h.remove(k);
+            if required.contains(&k.as_str()) {
+                h.remove(k.as_str());
             } else if !extra_missing.contains(k) {
-                extra_missing.push(*k);
+                extra_missing.push(k.clone());
             }
         }
         let static_missing = required.iter().any(|k| !h.contains(k));
@@ -1419,8 +1422,13 @@ fn attention_with_structure(
             .map(|k| k.to_string())
             .collect();
         for k in rules::CATALOG.iter().map(|k| k.id) {
-            if extra_missing.contains(&k) {
+            if extra_missing.iter().any(|x| x == k) {
                 missing.push(k.to_string());
+            }
+        }
+        for k in &extra_missing {
+            if !missing.contains(k) {
+                missing.push(k.clone());
             }
         }
         Attention {
@@ -2442,6 +2450,13 @@ impl Library {
         for (i, r) in rows.iter().enumerate() {
             groups.entry(r.track.album_id.as_str()).or_default().push(i);
         }
+        let custom = if filter_keys.contains(&crate::appearance::ATTENTION) {
+            self.library_setup()
+                .map(|s| s.rules.custom_tags)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let mut albums: Vec<Album> = groups
             .into_iter()
             .map(|(id, idx)| {
@@ -2487,7 +2502,8 @@ impl Library {
                 }
                 for key in filter_keys {
                     // Empty too: the page tells no value from a key not asked for.
-                    let found = filter_values(key, &album, idx.iter().map(|i| &values[*i]), split);
+                    let found =
+                        filter_values(key, &album, idx.iter().map(|i| &values[*i]), split, &custom);
                     album.filter_values.insert(key.to_string(), found);
                 }
                 album
@@ -2981,6 +2997,23 @@ impl Library {
         put_setting(&self.conn(), reader_schema(collection), TAG_READER, &reader)
     }
 
+    /// Sorted custom tag ids `collection`'s index was last filled with.
+    pub fn custom_tag_reader(&self, collection: Collection) -> Result<String> {
+        Ok(
+            get_setting(&self.conn(), reader_schema(collection), CUSTOM_TAG_READER)?
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn set_custom_tag_reader(&self, collection: Collection, sig: &str) -> Result<()> {
+        put_setting(
+            &self.conn(),
+            reader_schema(collection),
+            CUSTOM_TAG_READER,
+            &sig,
+        )
+    }
+
     /// A setting of this installation, kept in the local database.
     fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         get_setting(&self.conn(), "main", key)
@@ -3006,10 +3039,11 @@ impl Library {
             };
         }
         // A setup saved by a newer build may name kinds this one doesn't know.
+        let custom = setup.rules.custom_tags.clone();
         setup
             .rules
             .required_tags
-            .retain(|id| rules::kind(id).is_some());
+            .retain(|id| rules::is_known(id, &custom));
         Ok(setup)
     }
 
@@ -3042,13 +3076,20 @@ impl Library {
     }
 
     pub fn appearance(&self) -> Result<AppearanceSetup> {
-        // Tabs saved by another build may name keys this one doesn't know.
+        let custom = self
+            .library_setup()
+            .map(|s| s.rules.custom_tags)
+            .unwrap_or_default();
+        // Tabs saved by another build (or for a custom tag since removed) are dropped.
         let saved: Option<AppearanceSetup> = self.setting("appearance")?;
-        Ok(saved.and_then(|s| s.normalize().ok()).unwrap_or_default())
+        Ok(saved
+            .and_then(|s| s.prune_unknown(&custom).normalize_with_custom(&custom).ok())
+            .unwrap_or_default())
     }
 
     pub fn set_appearance(&self, setup: AppearanceSetup) -> Result<AppearanceSetup> {
-        let setup = setup.normalize()?;
+        let custom = self.library_setup()?.rules.custom_tags;
+        let setup = setup.normalize_with_custom(&custom)?;
         self.put_setting("appearance", &setup)?;
         Ok(setup)
     }
@@ -3145,7 +3186,7 @@ impl Library {
     /// fill in on import.
     /// Inbox tracks with a value longer than its limit in `limits` (kind,
     /// characters), as (album id, track id), the most shortened first.
-    pub fn overlong(&self, limits: &[(&str, usize)]) -> Result<Vec<(String, i64)>> {
+    pub fn overlong(&self, limits: &[(String, usize)]) -> Result<Vec<(String, i64)>> {
         let mut out: Vec<(usize, String, i64)> = self
             .all_tracks(Collection::Inbox)?
             .into_iter()
@@ -3155,7 +3196,7 @@ impl Library {
                 let cut: usize = limits
                     .iter()
                     .filter_map(|(kind, max)| {
-                        let len = values.get(*kind)?.trim().chars().count();
+                        let len = values.get(kind.as_str())?.trim().chars().count();
                         Some(len.saturating_sub(*max))
                     })
                     .sum();
@@ -3170,6 +3211,8 @@ impl Library {
     }
 
     pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
+        let custom = self.library_setup()?.rules.custom_tags;
+        let all_kinds = rules::all_kinds(&custom);
         let rows = self.all_tracks(Collection::Inbox)?;
         let values: Vec<HashMap<String, String>> = if autofill.is_some() {
             rows.iter()
@@ -3184,12 +3227,12 @@ impl Library {
         for (i, r) in rows.iter().enumerate() {
             groups.entry(r.track.album_id.as_str()).or_default().push(i);
         }
-        let index: HashMap<&str, usize> = rules::CATALOG
+        let index: HashMap<&str, usize> = all_kinds
             .iter()
             .enumerate()
-            .map(|(i, k)| (k.id, i))
+            .map(|(i, k)| (k.id.as_str(), i))
             .collect();
-        let n = rules::CATALOG.len();
+        let n = all_kinds.len();
         let mut track_counts = vec![0u32; n];
         // Per album: how many tracks it has, and per kind how many have it.
         let mut albums: HashMap<String, (u32, Vec<u32>)> = HashMap::new();
@@ -3227,8 +3270,8 @@ impl Library {
         Ok(TagCoverage {
             tracks: rows.len() as u32,
             albums: album_kinds.len() as u32,
-            kinds: rules::CATALOG
-                .iter()
+            kinds: all_kinds
+                .into_iter()
                 .enumerate()
                 .map(|(i, k)| KindCoverage {
                     id: k.id,
@@ -3305,7 +3348,7 @@ mod tests {
             added: None,
         };
         let tags = TrackTags {
-            tag_keys: keys.to_vec(),
+            tag_keys: keys.iter().map(|k| (*k).to_string()).collect(),
             format: "FLAC".into(),
             ..Default::default()
         };
@@ -3402,9 +3445,9 @@ mod tests {
     fn albums_carry_requested_sort_values() {
         let lib = Library::open(&temp_db("sortvalues")).unwrap();
         let mut a = file("/m/a/1.flac", "a", &["label"]);
-        a.3.values.insert("label", "Maltine".into());
+        a.3.values.insert("label".into(), "Maltine".into());
         let mut b = file("/m/a/2.flac", "a", &["label"]);
-        b.3.values.insert("label", "Maltine".into());
+        b.3.values.insert("label".into(), "Maltine".into());
         let c = file("/m/b/1.flac", "b", &[]);
         lib.upsert(&[a, b, c]).unwrap();
         let albums = lib
@@ -3435,19 +3478,19 @@ mod tests {
     fn albums_carry_every_filter_value() {
         let lib = Library::open(&temp_db("filtervalues")).unwrap();
         let mut a = file("/m/a/1.flac", "a", &["genre", "artist"]);
-        a.3.values.insert("genre", "Rock; Pop".into());
-        a.3.values.insert("artist", "Kano".into());
+        a.3.values.insert("genre".into(), "Rock; Pop".into());
+        a.3.values.insert("artist".into(), "Kano".into());
         a.3.artist = Some("Kano".into());
         a.3.year = Some(2003);
         let mut b = file("/m/a/2.flac", "a", &["genre", "artist"]);
-        b.3.values.insert("genre", "Pop;Jazz;".into());
-        b.3.values.insert("artist", "Guest".into());
+        b.3.values.insert("genre".into(), "Pop;Jazz;".into());
+        b.3.values.insert("artist".into(), "Guest".into());
         b.3.artist = Some("Kano".into());
         b.3.year = Some(2005);
         let c = file("/m/b/1.flac", "b", &[]);
         let mut d = file("/m/d/1.flac", "d", &["genre", "artist"]);
-        d.3.values.insert("genre", "Pop feat. Jazz".into());
-        d.3.values.insert("artist", "Ado feat. Eve".into());
+        d.3.values.insert("genre".into(), "Pop feat. Jazz".into());
+        d.3.values.insert("artist".into(), "Ado feat. Eve".into());
         d.3.artist = Some("Ado feat. Eve".into());
         lib.upsert(&[a, b, c, d]).unwrap();
         let keys = ["genre", "artist", "album_artist", "date"];
@@ -3525,8 +3568,8 @@ mod tests {
         assert_eq!(get("b"), None);
         // With autofill, a single-artist album gets its album artist assumed.
         let mut c = file("/m/c/01 Song.flac", "c", &["title", "artist"]);
-        c.3.values.insert("artist", "Kano".into());
-        c.3.values.insert("title", "Song".into());
+        c.3.values.insert("artist".into(), "Kano".into());
+        c.3.values.insert("title".into(), "Song".into());
         lib.upsert(&[c]).unwrap();
         let req = ["title", "album_artist"];
         let plain = lib

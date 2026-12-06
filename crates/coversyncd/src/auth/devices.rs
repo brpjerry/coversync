@@ -274,7 +274,11 @@ async fn save_sync_settings(
     Json(settings): Json<DeviceSettings>,
 ) -> Answer {
     password_only(&access)?;
-    let settings = settings.normalize().map_err(|e| {
+    let s = state.clone();
+    let custom = blocking(move || s.lib.library_setup().map(|l| l.rules.custom_tags))
+        .await?
+        .map_err(Refusal::failed)?;
+    let settings = settings.normalize_with_custom(&custom).map_err(|e| {
         Refusal::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "bad_settings",
