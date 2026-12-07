@@ -1360,6 +1360,61 @@ fn validate_folder_vars(
     Ok(())
 }
 
+fn nodes_folder_can_vary(
+    nodes: &[Node],
+    slash_after: bool,
+    album_custom: &HashSet<String>,
+) -> bool {
+    for (i, node) in nodes.iter().enumerate() {
+        let before_slash = slash_after || nodes_can_slash(&nodes[i + 1..]);
+        match node {
+            Node::Var(name, _, _) if before_slash => {
+                if !is_album_kind(kind_of(name), album_custom) {
+                    return true;
+                }
+            }
+            Node::Optional(parts) if before_slash => {
+                if parts.iter().any(|p| {
+                    matches!(p, Node::Var(name, _, _) if !is_album_kind(kind_of(name), album_custom))
+                }) {
+                    return true;
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let controls_folder = before_slash
+                    || branches.iter().any(|(_, b)| nodes_can_slash(b))
+                    || else_branch.as_deref().is_some_and(nodes_can_slash);
+                if controls_folder {
+                    let mut cond_vars = Vec::new();
+                    for (cond, _) in branches {
+                        expr_vars(cond, &mut cond_vars);
+                    }
+                    if cond_vars
+                        .iter()
+                        .any(|v| !is_album_kind(kind_of(v), album_custom))
+                    {
+                        return true;
+                    }
+                }
+                if branches
+                    .iter()
+                    .any(|(_, b)| nodes_folder_can_vary(b, before_slash, album_custom))
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|b| nodes_folder_can_vary(b, before_slash, album_custom))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Summary of the file-name tail (after the last `/`) of a node sequence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tail {
@@ -2002,11 +2057,26 @@ impl Template {
         Self::parse_with_pos_and_custom(source, &[])
     }
 
+    /// Parse a structure template already stored in the database, allowing
+    /// legacy folder-segment layouts saved before stricter validation so
+    /// upgrades don't break existing installations or silently reset devices.
+    pub fn parse_stored_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
+        Self::parse_inner(source, custom, false).map_err(|e| Error::Invalid(e.message))
+    }
+
     /// Parse a structure template with user-defined custom tags, reporting
     /// 1-based line and column on error.
     pub fn parse_with_pos_and_custom(
         source: &str,
         custom: &[rules::CustomTag],
+    ) -> std::result::Result<Self, ParseError> {
+        Self::parse_inner(source, custom, true)
+    }
+
+    fn parse_inner(
+        source: &str,
+        custom: &[rules::CustomTag],
+        check_folder_vars: bool,
     ) -> std::result::Result<Self, ParseError> {
         let trimmed = source.trim();
         if trimmed.is_empty() {
@@ -2032,7 +2102,9 @@ impl Template {
             return Err(err_at(source, start, "The folder structure is empty."));
         }
         validate_all(&nodes, source, end)?;
-        validate_folder_vars(&nodes, false, source, custom)?;
+        if check_folder_vars {
+            validate_folder_vars(&nodes, false, source, custom)?;
+        }
         if check_tail(&nodes) != Tail::HasVar {
             return Err(err_at(
                 source,
@@ -2050,6 +2122,14 @@ impl Template {
             separator: String::new(),
             album_custom,
         })
+    }
+
+    /// Whether any folder segment (before a reachable `/`) or any `{% if %}`
+    /// condition controlling a folder segment references a non-album variable
+    /// (such as `artist`, `composer`, `disc_number`, or `track_number`). When
+    /// false, an album whose album-wide tags agree can never split across folders.
+    pub fn folders_can_vary_within_album(&self) -> bool {
+        nodes_folder_can_vary(&self.nodes, false, &self.album_custom)
     }
 
     /// With names made from the first of the values `separator` joins, in
@@ -3420,5 +3500,31 @@ mod tests {
             Template::parse_with_pos_and_custom(good, &custom)
                 .unwrap_or_else(|e| panic!("{good} failed unexpectedly: {e:?}"));
         }
+
+        // Stored templates saved before this check still parse through `parse_stored_with_custom`.
+        assert!(Template::parse_stored_with_custom("{title}/{album}", &custom).is_ok());
+
+        // Fast-path check for whether folder segments can vary within an agreeing album.
+        assert!(
+            !Template::parse_with_custom(
+                "{% if not collection %}{album_artist}/{album}/{title}{% elif series %}{collection}/{series}/{album}/{title}{% else %}{collection}/{album}/{title}{% endif %}",
+                &custom
+            )
+            .unwrap()
+            .folders_can_vary_within_album()
+        );
+        assert!(
+            Template::parse_with_custom("{artist}/{album}/{title}", &custom)
+                .unwrap()
+                .folders_can_vary_within_album()
+        );
+        assert!(
+            Template::parse_with_custom(
+                "{% if track_number == \"01\" %}Leads/{% endif %}{album}/{title}",
+                &custom
+            )
+            .unwrap()
+            .folders_can_vary_within_album()
+        );
     }
 }

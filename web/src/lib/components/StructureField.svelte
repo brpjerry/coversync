@@ -93,7 +93,7 @@
 		const timer = setTimeout(async () => {
 			try {
 				// A device's goes by the daemon's saved separator, which this page may not have yet.
-				const p = await api.preview(structure, device ? undefined : sep, col);
+				const p = await api.preview(structure, device ? undefined : sep, col, device);
 				if (mine === seq) {
 					preview = p;
 					previewFailed = false;
@@ -326,7 +326,7 @@
 				<p class="muted">No Inbox or Library tracks available to preview.</p>
 			{/each}
 			{#if !device && preview.warning}
-				<p class="preview-warn" role="alert">
+				<p class="preview-warn" role="status">
 					<TriangleAlert size={14} />
 					<span>{preview.warning}</span>
 				</p>
@@ -855,7 +855,7 @@
 		align-items: flex-start;
 		gap: 7px;
 		margin: 4px 0 0;
-		color: var(--warn, #d97706);
+		color: var(--warn-text);
 		font-weight: 500;
 	}
 	.preview-warn :global(svg) {

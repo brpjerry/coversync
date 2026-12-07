@@ -1031,7 +1031,7 @@ mod tests {
         ]);
         let c = track(&[("album", "chiptune collection 1"), ("title", "c")]);
         let vars = ["album_artist", "album", "year", "track_number", "title"];
-        // Case alone makes another folder; one year is one folder.
+        // Case alone makes another name; one year is one name.
         assert_eq!(disagreeing(&vars, &[&a, &b], ";"), ["album"]);
         // A track without a date differs from those with one.
         assert_eq!(disagreeing(&vars, &[&a, &b, &c], ";"), ["album", "date"]);
