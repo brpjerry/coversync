@@ -269,5 +269,24 @@ describe('structure-editor', () => {
 		expect(editEnter(inlineDecl, inlineDecl.length, inlineDecl.length).value).toBe(
 			'{% set album_slug = {album}/{title} %}\n'
 		);
+
+		// Unclosed `{%` or inline `{% set =` stays lossless and does not drop later limits
+		const partial = '{% if \n{album:40}/{title}';
+		expect(tokenizeStructure(partial).map((l) => l.map((t) => t.text).join(''))).toEqual(
+			partial.split('\n')
+		);
+		expect(extractLimits(partial)).toEqual([
+			['album', '40'],
+			['title', '']
+		]);
+		const partialSet = '{% set foo = {album:20}/{title}';
+		expect(tokenizeStructure(partialSet).map((l) => l.map((t) => t.text).join(''))).toEqual([
+			partialSet
+		]);
+		expect(extractLimits(partialSet)).toEqual([
+			['album', '20'],
+			['title', '']
+		]);
+		expect(extractTemplateCollections(partialSet)).toEqual([]);
 	});
 });

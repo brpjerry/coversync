@@ -139,7 +139,7 @@
 		applyEdit(insertSnippet(text, start, end, `{${id}}`));
 	}
 
-	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single' | 'set') {
+	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single') {
 		const text = textarea?.value ?? value;
 		const start = textarea?.selectionStart ?? text.length;
 		const end = textarea?.selectionEnd ?? text.length;
@@ -163,19 +163,22 @@
 			});
 		} else if (kind === 'multi_disc') {
 			applyEdit(insertSnippet(text, start, end, '{% if multi_disc %}{disc_number}-{% endif %}'));
-		} else if (kind === 'not_single') {
-			applyEdit(insertSnippet(text, start, end, '{% if not single %}{track_number} - {% endif %}'));
 		} else {
-			applyEdit(
-				insertSnippet(
-					text,
-					start,
-					end,
-					'{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}',
-					'album_slug'
-				)
-			);
+			applyEdit(insertSnippet(text, start, end, '{% if not single %}{track_number} - {% endif %}'));
 		}
+	}
+
+	function insertDeclaration() {
+		const text = textarea?.value ?? value;
+		applyEdit(
+			insertSnippet(
+				text,
+				0,
+				0,
+				'{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}\n',
+				'album_slug'
+			)
+		);
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -427,7 +430,7 @@
 			<button
 				type="button"
 				class="cond-chip"
-				onclick={() => insertCondition('set')}
+				onclick={insertDeclaration}
 				title="Declare a reusable path fragment at the top of the structure"
 			>
 				{'{% set name = … %}'}

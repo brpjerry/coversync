@@ -49,7 +49,7 @@ function isSetDirective(source: string, at: number): boolean {
 }
 
 /**
- * Find the byte/UTF-16 index of the closing `%}` for a `{%` at `at`, or `-1`
+ * Find the UTF-16 index of the closing `%}` for a `{%` at `at`, or `-1`
  * if unclosed. Matches Rust `find_directive_end`: `{% set ... %}` scans
  * directly for `%}` so apostrophes in template literals don't open strings.
  */
@@ -147,7 +147,10 @@ function scanOutputVars(source: string): VarSpan[] {
 		while (i < to) {
 			if (source[i] === '{' && source[i + 1] === '%') {
 				const close = findDirectiveEnd(source, i);
-				if (close === -1 || close >= to) return;
+				if (close === -1 || close >= to) {
+					i += 2;
+					continue;
+				}
 				if (isSetDirective(source, i)) {
 					const parsed = parseSetDirective(source, i, close);
 					if (parsed && parsed.rhsStart !== null && parsed.rhsEnd !== null) {

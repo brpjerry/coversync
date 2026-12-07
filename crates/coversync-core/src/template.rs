@@ -521,6 +521,7 @@ fn parse_set_header(
     close: usize,
     custom: &[rules::CustomTag],
     vars: &HashMap<String, Vec<Node>>,
+    strict: bool,
 ) -> std::result::Result<SetHeader, ParseError> {
     let bytes = source.as_bytes();
     let mut i = at + 2;
@@ -555,7 +556,7 @@ fn parse_set_header(
             format!("'{name}' is a reserved name and can't be used with {{% set %}}."),
         ));
     }
-    if known(name, custom).is_some() {
+    if strict && known(name, custom).is_some() {
         return Err(err_at(
             source,
             name_start,
@@ -589,14 +590,10 @@ fn parse_set_header(
                 format!("Expected a value after '=' in {{% set {name} = ... %}}."),
             ));
         };
-        let last_non_ws = rhs_raw
-            .rfind(|c: char| !c.is_whitespace())
-            .expect("non-empty trimmed slice");
-        let last_end = last_non_ws + rhs_raw[last_non_ws..].chars().next().unwrap().len_utf8();
         return Ok(SetHeader::Inline {
             name: name.to_string(),
             rhs_start: after_eq + first_non_ws,
-            rhs_end: after_eq + last_end,
+            rhs_end: after_eq + rhs_raw.trim_end().len(),
         });
     }
     Err(err_at(
@@ -848,15 +845,7 @@ impl<'a> ExprParser<'a> {
                 }
                 if matches!(
                     name.as_str(),
-                    "if" | "elif"
-                        | "else"
-                        | "endif"
-                        | "set"
-                        | "endset"
-                        | "and"
-                        | "or"
-                        | "not"
-                        | "in"
+                    "if" | "elif" | "else" | "endif" | "and" | "or" | "not" | "in"
                 ) {
                     return Err(err_at(
                         self.source,
@@ -1261,8 +1250,14 @@ impl<'a> Parser<'a> {
                             ParseCtx::InlineSet => unreachable!(),
                             ParseCtx::TopLevel => {}
                         }
-                        let header =
-                            parse_set_header(self.source, dir_pos, close, self.custom, &self.vars)?;
+                        let header = parse_set_header(
+                            self.source,
+                            dir_pos,
+                            close,
+                            self.custom,
+                            &self.vars,
+                            self.check_folder_vars,
+                        )?;
                         self.pos = close + 2;
                         let (name, body) = match header {
                             SetHeader::Inline {
@@ -1298,7 +1293,7 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         };
-                        if body.is_empty() || is_blank_nodes(&body) {
+                        if is_blank_nodes(&body) {
                             return Err(err_at(
                                 self.source,
                                 dir_pos,
@@ -4092,6 +4087,44 @@ mod tests {
             tt.render(&base, "mp3").unwrap(),
             PathBuf::from("Nomi Yuji/Nichijou OST/Opening.mp3")
         );
+
+        // Same-line space after a top-level `{% set %}` is trimmed before output begins.
+        let same_line =
+            Template::parse_with_pos("{% set a = {album} %} {album_artist}/{a}/{title}").unwrap();
+        assert_eq!(
+            same_line.render(&base, "flac").unwrap(),
+            PathBuf::from("Nomi Yuji/Nichijou OST/Opening.flac")
+        );
+
+        // Existing custom tags named `set` or `endset` still work in conditions and paths.
+        let set_custom = vec![rules::CustomTag {
+            id: "set".into(),
+            label: "Set".into(),
+            scope: rules::CustomTagScope::Album,
+        }];
+        let with_set_tag = Template::parse_with_pos_and_custom(
+            "{% set slug = {album}/{title} %}\n{% if set == \"Live\" %}{set}/{slug}{% else %}{album_artist}/{slug}{% endif %}",
+            &set_custom,
+        )
+        .unwrap();
+        let mut live = base.clone();
+        live.insert("set".into(), "Live".into());
+        assert_eq!(
+            with_set_tag.render(&live, "flac").unwrap(),
+            PathBuf::from("Live/Nichijou OST/Opening.flac")
+        );
+
+        // `parse_stored_with_custom` expands `{% set %}` and tolerates a stored declaration
+        // whose name collides with a tag added in a later release.
+        let stored = Template::parse_stored_with_custom(
+            "{% set label = Fallback %}\n{label}/{album}/{title}",
+            &custom,
+        )
+        .unwrap();
+        assert_eq!(
+            stored.render(&base, "flac").unwrap(),
+            PathBuf::from("Fallback/Nichijou OST/Opening.flac")
+        );
     }
 
     // Bugs caught: 0, False positives: 0
@@ -4222,5 +4255,25 @@ mod tests {
         bomb.push_str("{v20}/{title}");
         let eb = Template::parse_with_pos(&bomb).unwrap_err();
         assert!(eb.message.contains("expands too many"), "{eb:?}");
+
+        // Combined `{% if %}` nesting across a block `{% set %}` respects `MAX_DEPTH`.
+        let mut deep_block = String::from("{% set inner %}\n");
+        for _ in 0..20 {
+            deep_block.push_str("{% if collection %}");
+        }
+        deep_block.push_str("{title}");
+        for _ in 0..20 {
+            deep_block.push_str("{% endif %}");
+        }
+        deep_block.push_str("\n{% endset %}\n{album}/");
+        for _ in 0..15 {
+            deep_block.push_str("{% if collection %}");
+        }
+        deep_block.push_str("{inner}");
+        for _ in 0..15 {
+            deep_block.push_str("{% endif %}");
+        }
+        let ed = Template::parse_with_pos(&deep_block).unwrap_err();
+        assert!(ed.message.contains("nested too deeply"), "{ed:?}");
     }
 }
