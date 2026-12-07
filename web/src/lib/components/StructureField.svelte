@@ -139,7 +139,7 @@
 		applyEdit(insertSnippet(text, start, end, `{${id}}`));
 	}
 
-	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single') {
+	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single' | 'set') {
 		const text = textarea?.value ?? value;
 		const start = textarea?.selectionStart ?? text.length;
 		const end = textarea?.selectionEnd ?? text.length;
@@ -163,8 +163,18 @@
 			});
 		} else if (kind === 'multi_disc') {
 			applyEdit(insertSnippet(text, start, end, '{% if multi_disc %}{disc_number}-{% endif %}'));
-		} else {
+		} else if (kind === 'not_single') {
 			applyEdit(insertSnippet(text, start, end, '{% if not single %}{track_number} - {% endif %}'));
+		} else {
+			applyEdit(
+				insertSnippet(
+					text,
+					start,
+					end,
+					'{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}',
+					'album_slug'
+				)
+			);
 		}
 	}
 
@@ -414,6 +424,14 @@
 			>
 				{'{% if not single %}'}
 			</button>
+			<button
+				type="button"
+				class="cond-chip"
+				onclick={() => insertCondition('set')}
+				title="Declare a reusable path fragment at the top of the structure"
+			>
+				{'{% set name = … %}'}
+			</button>
 		</div>
 	</div>
 
@@ -445,8 +463,10 @@
 		>
 		across one or more lines with <code>==</code>, <code>!=</code>, <code>in</code>,
 		<code>and</code>, <code>or</code>, <code>not</code>, <code>multi_disc</code>, and
-		<code>single</code>. Indentation around line breaks is ignored. Legacy <code>&lt; &gt;</code> optional
-		parts still work.
+		<code>single</code>. Declare reusable parts at the top with
+		<code>{'{% set name = ... %}'}</code>
+		or <code>{'{% set name %}'}</code>…<code>{'{% endset %}'}</code>. Indentation around line breaks
+		is ignored. Legacy <code>&lt; &gt;</code> optional parts still work.
 	</p>
 </div>
 

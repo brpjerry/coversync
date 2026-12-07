@@ -29,6 +29,20 @@
 //! Newlines and indentation around line breaks are ignored so templates can be
 //! formatted across lines; inline spaces on a single line are kept.
 //!
+//! Reusable path fragments can be declared at the top level with `{% set %}`
+//! (before use, without reassignment) in either inline or block form:
+//!
+//! ```text
+//! {% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}
+//! {% set track_name %}
+//!   {% if multi_disc %}{disc_number}-{% endif %}{title}
+//! {% endset %}
+//! ```
+//!
+//! Declared variables expand wherever `{name}` appears in a path, cannot shadow
+//! built-in or custom tags, cannot take length limits (`{name:40}`), and cannot
+//! be used inside `{% if %}` conditions or legacy `< >` parts.
+//!
 //! Legacy optional parts in `< >` are also supported: `<{disc_number}->` is
 //! left out when a variable in it has no value, when it holds `{disc_number}`
 //! and the album has one disc, or when it holds `{track_number}` and the album
@@ -89,6 +103,26 @@ pub const MAX_LIMIT: usize = 180;
 
 /// Maximum nesting depth for `{% if %}` blocks and parenthesized expressions.
 const MAX_DEPTH: usize = 32;
+
+/// Maximum total AST nodes (including expanded `{% set %}` variables) to guard
+/// against exponential macro expansion.
+const MAX_EXPANDED_NODES: usize = 4096;
+
+/// Keywords and flags that cannot be used as `{% set %}` variable names.
+const RESERVED_NAMES: &[&str] = &[
+    "if",
+    "elif",
+    "else",
+    "endif",
+    "set",
+    "endset",
+    "and",
+    "or",
+    "not",
+    "in",
+    "multi_disc",
+    "single",
+];
 
 /// A template parse error with its 1-based line and column in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,14 +277,21 @@ fn clean_literal(raw: &str, source: &str, at: usize) -> std::result::Result<Stri
     Ok(cleaned)
 }
 
+enum VarToken {
+    Tag(Node),
+    Declared(String, usize),
+}
+
 /// Parse `{name}` or `{name:limit}` starting at `at` (which points at `{`).
-/// Returns the parsed `Node::Var` and the byte offset right after `}`.
+/// Returns the parsed token (either a tag variable or a declared `{% set %}`
+/// variable) and the byte offset right after `}`.
 fn parse_var_token(
     source: &str,
     at: usize,
     end_limit: usize,
     custom: &[rules::CustomTag],
-) -> std::result::Result<(Node, usize), ParseError> {
+    vars: &HashMap<String, Vec<Node>>,
+) -> std::result::Result<(VarToken, usize), ParseError> {
     let slice = &source[at..end_limit];
     let mut close = None;
     for (i, c) in slice[1..].char_indices() {
@@ -271,6 +312,18 @@ fn parse_var_token(
         Some((name, limit)) => (name.trim(), Some(limit.trim())),
         None => (inner, None),
     };
+    if vars.contains_key(name) {
+        if let Some(lim) = limit {
+            return Err(err_at(
+                source,
+                at,
+                format!(
+                    "Length limits like {{{name}:{lim}}} only work on tag variables; put the limit inside {{% set {name} ... %}} instead."
+                ),
+            ));
+        }
+        return Ok((VarToken::Declared(name.to_string(), at), at + end + 1));
+    }
     let Some(id) = known(name, custom) else {
         return Err(err_at(source, at, format!("Unknown variable {{{name}}}.")));
     };
@@ -289,7 +342,7 @@ fn parse_var_token(
             }
         },
     };
-    Ok((Node::Var(id, limit, at), at + end + 1))
+    Ok((VarToken::Tag(Node::Var(id, limit, at)), at + end + 1))
 }
 
 /// Parse a legacy `< ... >` optional section starting at `at` (pointing at `<`).
@@ -299,6 +352,7 @@ fn parse_optional(
     at: usize,
     end_limit: usize,
     custom: &[rules::CustomTag],
+    vars: &HashMap<String, Vec<Node>>,
 ) -> std::result::Result<(Node, usize), ParseError> {
     let slice = &source[at + 1..end_limit];
     let mut close = None;
@@ -357,8 +411,19 @@ fn parse_optional(
                         parts.push(Node::Text(lit, pos));
                     }
                 }
-                let (var, next) = parse_var_token(source, pos + off, inner_end, custom)?;
-                parts.push(var);
+                let (tok, next) = parse_var_token(source, pos + off, inner_end, custom, vars)?;
+                match tok {
+                    VarToken::Tag(var) => parts.push(var),
+                    VarToken::Declared(name, var_at) => {
+                        return Err(err_at(
+                            source,
+                            var_at,
+                            format!(
+                                "Declared variable {{{name}}} can't be used inside < >; put < > inside {{% set %}} or use {{% if %}} instead."
+                            ),
+                        ));
+                    }
+                }
                 pos = next;
             }
             None => {
@@ -380,13 +445,38 @@ fn parse_optional(
     Ok((Node::Optional(parts), inner_end + 1))
 }
 
-/// Find the closing `%}` for a `{%` starting at `at`, ignoring `%}` inside quoted strings.
+/// True when the directive starting with `{%` at `at` begins with keyword `set`.
+fn is_set_directive(source: &str, at: usize, end_limit: usize) -> bool {
+    let rest = &source[at + 2..end_limit];
+    let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let Some(after) = trimmed.strip_prefix("set") else {
+        return false;
+    };
+    after
+        .as_bytes()
+        .first()
+        .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+}
+
+/// Find the closing `%}` for a `{%` starting at `at`. Condition directives ignore
+/// `%}` inside quoted strings; `{% set ... %}` holds a raw template fragment
+/// (where `'` is a valid filename character), so it scans directly for `%}`.
 fn find_directive_end(
     source: &str,
     at: usize,
     end_limit: usize,
 ) -> std::result::Result<usize, ParseError> {
     let bytes = source.as_bytes();
+    if is_set_directive(source, at, end_limit) {
+        let mut i = at + 2;
+        while i + 1 < end_limit {
+            if bytes[i] == b'%' && bytes[i + 1] == b'}' {
+                return Ok(i);
+            }
+            i += 1;
+        }
+        return Err(err_at(source, at, "Unclosed {%."));
+    }
     let mut i = at + 2;
     let mut quote: Option<u8> = None;
     while i < end_limit {
@@ -414,11 +504,114 @@ fn find_directive_end(
     Err(err_at(source, at, "Unclosed {%."))
 }
 
+enum SetHeader {
+    Inline {
+        name: String,
+        rhs_start: usize,
+        rhs_end: usize,
+    },
+    Block {
+        name: String,
+    },
+}
+
+fn parse_set_header(
+    source: &str,
+    at: usize,
+    close: usize,
+    custom: &[rules::CustomTag],
+    vars: &HashMap<String, Vec<Node>>,
+) -> std::result::Result<SetHeader, ParseError> {
+    let bytes = source.as_bytes();
+    let mut i = at + 2;
+    while i < close && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    // Caller checked `is_set_directive`, so `set` sits right here.
+    debug_assert!(source[i..close].starts_with("set"));
+    i += 3;
+    while i < close && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let name_start = i;
+    if i < close && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        i += 1;
+        while i < close && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+    }
+    if i == name_start {
+        return Err(err_at(
+            source,
+            name_start,
+            "Expected a variable name after 'set', like {% set album_slug = ... %}.",
+        ));
+    }
+    let name = &source[name_start..i];
+    if RESERVED_NAMES.contains(&name) {
+        return Err(err_at(
+            source,
+            name_start,
+            format!("'{name}' is a reserved name and can't be used with {{% set %}}."),
+        ));
+    }
+    if known(name, custom).is_some() {
+        return Err(err_at(
+            source,
+            name_start,
+            format!("'{name}' is already a tag variable and can't be redefined with {{% set %}}."),
+        ));
+    }
+    if vars.contains_key(name) {
+        return Err(err_at(
+            source,
+            name_start,
+            format!(
+                "Variable '{name}' is already declared; each {{% set %}} name can only be defined once."
+            ),
+        ));
+    }
+    while i < close && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i == close {
+        return Ok(SetHeader::Block {
+            name: name.to_string(),
+        });
+    }
+    if bytes[i] == b'=' {
+        let after_eq = i + 1;
+        let rhs_raw = &source[after_eq..close];
+        let Some(first_non_ws) = rhs_raw.find(|c: char| !c.is_whitespace()) else {
+            return Err(err_at(
+                source,
+                after_eq,
+                format!("Expected a value after '=' in {{% set {name} = ... %}}."),
+            ));
+        };
+        let last_non_ws = rhs_raw
+            .rfind(|c: char| !c.is_whitespace())
+            .expect("non-empty trimmed slice");
+        let last_end = last_non_ws + rhs_raw[last_non_ws..].chars().next().unwrap().len_utf8();
+        return Ok(SetHeader::Inline {
+            name: name.to_string(),
+            rhs_start: after_eq + first_non_ws,
+            rhs_end: after_eq + last_end,
+        });
+    }
+    Err(err_at(
+        source,
+        i,
+        "Expected '=' or '%}' after variable name in {% set %}.",
+    ))
+}
+
 enum Directive {
     If(Expr),
     Elif(Expr),
     Else,
     Endif,
+    Endset,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -550,6 +743,7 @@ struct ExprParser<'a> {
     pos: usize,
     end_pos: usize,
     custom: &'a [rules::CustomTag],
+    vars: &'a HashMap<String, Vec<Node>>,
 }
 
 impl<'a> ExprParser<'a> {
@@ -654,7 +848,15 @@ impl<'a> ExprParser<'a> {
                 }
                 if matches!(
                     name.as_str(),
-                    "if" | "elif" | "else" | "endif" | "and" | "or" | "not" | "in"
+                    "if" | "elif"
+                        | "else"
+                        | "endif"
+                        | "set"
+                        | "endset"
+                        | "and"
+                        | "or"
+                        | "not"
+                        | "in"
                 ) {
                     return Err(err_at(
                         self.source,
@@ -663,6 +865,15 @@ impl<'a> ExprParser<'a> {
                     ));
                 }
                 let Some(id) = known(&name, self.custom) else {
+                    if self.vars.contains_key(&name) {
+                        return Err(err_at(
+                            self.source,
+                            pos,
+                            format!(
+                                "'{name}' is a declared variable and can't be used in a condition; test the tags inside it instead."
+                            ),
+                        ));
+                    }
                     return Err(err_at(
                         self.source,
                         pos,
@@ -782,6 +993,7 @@ fn parse_directive(
     at: usize,
     close: usize,
     custom: &[rules::CustomTag],
+    vars: &HashMap<String, Vec<Node>>,
 ) -> std::result::Result<Directive, ParseError> {
     let inner_start = at + 2;
     let raw = &source[inner_start..close];
@@ -804,7 +1016,7 @@ fn parse_directive(
         return Err(err_at(
             source,
             first_pos,
-            "Expected 'if', 'elif', 'else' or 'endif' after '{%'.",
+            "Expected 'if', 'elif', 'else', 'endif', 'set' or 'endset' after '{%'.",
         ));
     };
     let mut parser = ExprParser {
@@ -813,6 +1025,7 @@ fn parse_directive(
         pos: 0,
         end_pos: close,
         custom,
+        vars,
     };
     match kw.as_str() {
         "if" => {
@@ -853,10 +1066,18 @@ fn parse_directive(
             }
             Ok(Directive::Endif)
         }
+        "endset" => {
+            if let Some((_, extra)) = parser.peek() {
+                return Err(err_at(source, *extra, "Unexpected text in {% endset %}."));
+            }
+            Ok(Directive::Endset)
+        }
         other => Err(err_at(
             source,
             first_pos,
-            format!("Unknown directive '{{% {other} %}}'; expected if, elif, else or endif."),
+            format!(
+                "Unknown directive '{{% {other} %}}'; expected if, elif, else, endif, set or endset."
+            ),
         )),
     }
 }
@@ -866,6 +1087,74 @@ enum Stop {
     Elif(Expr, usize),
     Else(usize),
     Endif,
+    Endset,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParseCtx {
+    TopLevel,
+    IfBranch { inside_set: bool },
+    SetBlock,
+    InlineSet,
+}
+
+fn count_nodes(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::Text(_, _) | Node::Slash(_) | Node::Var(..) => 1,
+            Node::Optional(inner) => 1 + count_nodes(inner),
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                1 + branches.iter().map(|(_, b)| count_nodes(b)).sum::<usize>()
+                    + else_branch.as_deref().map_or(0, count_nodes)
+            }
+        })
+        .sum()
+}
+
+fn max_if_depth(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| match n {
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let inner = branches
+                    .iter()
+                    .map(|(_, b)| max_if_depth(b))
+                    .chain(else_branch.as_deref().map(max_if_depth))
+                    .max()
+                    .unwrap_or(0);
+                1 + inner
+            }
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn remap_offsets(nodes: &mut [Node], at: usize) {
+    for node in nodes {
+        match node {
+            Node::Text(_, pos) | Node::Slash(pos) | Node::Var(_, _, pos) => *pos = at,
+            Node::Optional(inner) => remap_offsets(inner, at),
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                for (_, body) in branches {
+                    remap_offsets(body, at);
+                }
+                if let Some(body) = else_branch {
+                    remap_offsets(body, at);
+                }
+            }
+        }
+    }
 }
 
 struct Parser<'a> {
@@ -873,12 +1162,27 @@ struct Parser<'a> {
     pos: usize,
     end: usize,
     custom: &'a [rules::CustomTag],
+    vars: HashMap<String, Vec<Node>>,
+    node_budget: usize,
+    check_folder_vars: bool,
 }
 
 impl<'a> Parser<'a> {
+    fn spend(&mut self, cost: usize, at: usize) -> std::result::Result<(), ParseError> {
+        if cost > self.node_budget {
+            return Err(err_at(
+                self.source,
+                at,
+                "The folder structure expands too many declared variables; simplify nested {% set %} definitions.",
+            ));
+        }
+        self.node_budget -= cost;
+        Ok(())
+    }
+
     fn parse_nodes(
         &mut self,
-        in_if: bool,
+        ctx: ParseCtx,
         depth: usize,
     ) -> std::result::Result<(Vec<Node>, Stop), ParseError> {
         let mut nodes = Vec::new();
@@ -903,6 +1207,7 @@ impl<'a> Parser<'a> {
                 };
                 let lit = clean_literal(piece, self.source, at)?;
                 if !lit.is_empty() {
+                    self.spend(1, at)?;
                     nodes.push(Node::Text(lit, at));
                 }
                 self.pos += text_len;
@@ -913,21 +1218,115 @@ impl<'a> Parser<'a> {
             let b = self.source.as_bytes()[self.pos];
             match b {
                 b'/' => {
+                    self.spend(1, self.pos)?;
                     nodes.push(Node::Slash(self.pos));
                     self.pos += 1;
                 }
                 b'>' => return Err(err_at(self.source, self.pos, "Unmatched >.")),
                 b'}' => return Err(err_at(self.source, self.pos, "Unmatched }.")),
                 b'<' => {
-                    let (opt, next) = parse_optional(self.source, self.pos, self.end, self.custom)?;
+                    let opt_pos = self.pos;
+                    let (opt, next) =
+                        parse_optional(self.source, opt_pos, self.end, self.custom, &self.vars)?;
+                    self.spend(count_nodes(std::slice::from_ref(&opt)), opt_pos)?;
                     nodes.push(opt);
                     self.pos = next;
                 }
                 b'{' if self.source.as_bytes().get(self.pos + 1) == Some(&b'%') => {
                     let dir_pos = self.pos;
+                    if ctx == ParseCtx::InlineSet {
+                        return Err(err_at(
+                            self.source,
+                            dir_pos,
+                            "Inline {% set name = ... %} can't contain {% ... %}; use {% set name %}...{% endset %} instead.",
+                        ));
+                    }
                     let close = find_directive_end(self.source, dir_pos, self.end)?;
-                    let dir = parse_directive(self.source, dir_pos, close, self.custom)?;
+                    if is_set_directive(self.source, dir_pos, close) {
+                        match ctx {
+                            ParseCtx::IfBranch { .. } => {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "{% set %} must be at the top level, not inside {% if %}.",
+                                ));
+                            }
+                            ParseCtx::SetBlock => {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "{% set %} blocks can't be nested.",
+                                ));
+                            }
+                            ParseCtx::InlineSet => unreachable!(),
+                            ParseCtx::TopLevel => {}
+                        }
+                        let header =
+                            parse_set_header(self.source, dir_pos, close, self.custom, &self.vars)?;
+                        self.pos = close + 2;
+                        let (name, body) = match header {
+                            SetHeader::Inline {
+                                name,
+                                rhs_start,
+                                rhs_end,
+                            } => {
+                                let saved_pos = self.pos;
+                                let saved_end = self.end;
+                                self.pos = rhs_start;
+                                self.end = rhs_end;
+                                let parsed = self.parse_nodes(ParseCtx::InlineSet, 0);
+                                self.pos = saved_pos;
+                                self.end = saved_end;
+                                let (body, stop) = parsed?;
+                                debug_assert!(matches!(stop, Stop::End));
+                                (name, body)
+                            }
+                            SetHeader::Block { name } => {
+                                let (body, stop) = self.parse_nodes(ParseCtx::SetBlock, 0)?;
+                                match stop {
+                                    Stop::Endset => (name, body),
+                                    Stop::End => {
+                                        return Err(err_at(
+                                            self.source,
+                                            dir_pos,
+                                            "Unclosed {% set %}: missing {% endset %}.",
+                                        ));
+                                    }
+                                    Stop::Elif(_, _) | Stop::Else(_) | Stop::Endif => {
+                                        unreachable!()
+                                    }
+                                }
+                            }
+                        };
+                        if body.is_empty() || is_blank_nodes(&body) {
+                            return Err(err_at(
+                                self.source,
+                                dir_pos,
+                                format!("Empty {{% set {name} %}} declaration."),
+                            ));
+                        }
+                        if self.check_folder_vars {
+                            validate_folder_vars(&body, false, self.source, self.custom)?;
+                        }
+                        self.vars.insert(name, body);
+                        // Drop trailing whitespace after a top-level `{% set %}` at the start of
+                        // the template or right after `/` so single-line declarations stay tidy.
+                        if nodes.is_empty() || matches!(nodes.last(), Some(Node::Slash(_))) {
+                            while self.pos < self.end {
+                                let ch = self.source[self.pos..self.end].chars().next().unwrap();
+                                if ch.is_whitespace() {
+                                    self.pos += ch.len_utf8();
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let dir =
+                        parse_directive(self.source, dir_pos, close, self.custom, &self.vars)?;
                     self.pos = close + 2;
+                    let in_if = matches!(ctx, ParseCtx::IfBranch { .. });
                     match dir {
                         Directive::If(cond) => {
                             if depth >= MAX_DEPTH {
@@ -937,7 +1336,13 @@ impl<'a> Parser<'a> {
                                     "{% if %} blocks are nested too deeply.",
                                 ));
                             }
-                            let node = self.parse_if(cond, dir_pos, depth + 1)?;
+                            let inside_set = match ctx {
+                                ParseCtx::SetBlock => true,
+                                ParseCtx::IfBranch { inside_set } => inside_set,
+                                ParseCtx::TopLevel | ParseCtx::InlineSet => false,
+                            };
+                            self.spend(1, dir_pos)?;
+                            let node = self.parse_if(cond, dir_pos, inside_set, depth + 1)?;
                             nodes.push(node);
                         }
                         Directive::Elif(cond) => {
@@ -970,17 +1375,60 @@ impl<'a> Parser<'a> {
                             }
                             return Ok((nodes, Stop::Endif));
                         }
+                        Directive::Endset => match ctx {
+                            ParseCtx::SetBlock => return Ok((nodes, Stop::Endset)),
+                            ParseCtx::IfBranch { inside_set: true } => {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "Unexpected {% endset %} inside {% if %}; close {% if %} with {% endif %} first.",
+                                ));
+                            }
+                            _ => {
+                                return Err(err_at(
+                                    self.source,
+                                    dir_pos,
+                                    "Unexpected {% endset %} without a matching {% set %}.",
+                                ));
+                            }
+                        },
                     }
                 }
                 b'{' => {
-                    let (var, next) =
-                        parse_var_token(self.source, self.pos, self.end, self.custom)?;
-                    // `{collection}` outside `< >` stays auto-optional.
-                    let node = match &var {
-                        Node::Var(id, _, _) if id == rules::COLLECTION => Node::Optional(vec![var]),
-                        _ => var,
-                    };
-                    nodes.push(node);
+                    let tok_pos = self.pos;
+                    let (tok, next) =
+                        parse_var_token(self.source, tok_pos, self.end, self.custom, &self.vars)?;
+                    match tok {
+                        VarToken::Tag(var) => {
+                            // `{collection}` outside `< >` stays auto-optional.
+                            let node = match &var {
+                                Node::Var(id, _, _) if id == rules::COLLECTION => {
+                                    self.spend(2, tok_pos)?;
+                                    Node::Optional(vec![var])
+                                }
+                                _ => {
+                                    self.spend(1, tok_pos)?;
+                                    var
+                                }
+                            };
+                            nodes.push(node);
+                        }
+                        VarToken::Declared(name, use_at) => {
+                            let body = &self.vars[&name];
+                            if depth + max_if_depth(body) > MAX_DEPTH {
+                                return Err(err_at(
+                                    self.source,
+                                    use_at,
+                                    "{% if %} blocks are nested too deeply.",
+                                ));
+                            }
+                            let cost = count_nodes(body);
+                            let mut expanded = body.clone();
+                            self.spend(cost, use_at)?;
+                            remap_offsets(&mut expanded, use_at);
+                            nodes.extend(expanded);
+                        }
+                    }
                     self.pos = next;
                 }
                 _ => unreachable!(),
@@ -993,13 +1441,15 @@ impl<'a> Parser<'a> {
         &mut self,
         first_cond: Expr,
         if_pos: usize,
+        inside_set: bool,
         depth: usize,
     ) -> std::result::Result<Node, ParseError> {
+        let ctx = ParseCtx::IfBranch { inside_set };
         let mut branches = Vec::new();
         let mut cur_cond = first_cond;
         let mut else_branch = None;
         loop {
-            let (body, stop) = self.parse_nodes(true, depth)?;
+            let (body, stop) = self.parse_nodes(ctx, depth)?;
             if else_branch.is_some() {
                 unreachable!();
             }
@@ -1009,7 +1459,7 @@ impl<'a> Parser<'a> {
                     cur_cond = next_cond;
                 }
                 Stop::Else(_) => {
-                    let (else_body, stop2) = self.parse_nodes(true, depth)?;
+                    let (else_body, stop2) = self.parse_nodes(ctx, depth)?;
                     match stop2 {
                         Stop::Endif => {
                             else_branch = Some(else_body);
@@ -1036,6 +1486,7 @@ impl<'a> Parser<'a> {
                                 "Unclosed {% if %}: missing {% endif %}.",
                             ));
                         }
+                        Stop::Endset => unreachable!(),
                     }
                 }
                 Stop::Endif => break,
@@ -1046,6 +1497,7 @@ impl<'a> Parser<'a> {
                         "Unclosed {% if %}: missing {% endif %}.",
                     ));
                 }
+                Stop::Endset => unreachable!(),
             }
         }
         Ok(Node::If {
@@ -2095,11 +2547,19 @@ impl Template {
             pos: start,
             end,
             custom,
+            vars: HashMap::new(),
+            node_budget: MAX_EXPANDED_NODES,
+            check_folder_vars,
         };
-        let (nodes, stop) = parser.parse_nodes(false, 0)?;
+        let (nodes, stop) = parser.parse_nodes(ParseCtx::TopLevel, 0)?;
         debug_assert!(matches!(stop, Stop::End));
         if nodes.is_empty() {
-            return Err(err_at(source, start, "The folder structure is empty."));
+            let msg = if parser.vars.is_empty() {
+                "The folder structure is empty."
+            } else {
+                "The folder structure has no path after {% set %}."
+            };
+            return Err(err_at(source, start, msg));
         }
         validate_all(&nodes, source, end)?;
         if check_folder_vars {
@@ -3526,5 +3986,241 @@ mod tests {
             .unwrap()
             .folders_can_vary_within_album()
         );
+    }
+
+    // Bugs caught: 0, False positives: 1
+    #[test]
+    fn set_declarations_expand_inline_and_block_fragments_across_branches() {
+        let custom = vec![rules::CustomTag {
+            id: "series".into(),
+            label: "Series".into(),
+            scope: rules::CustomTagScope::Album,
+        }];
+        let inline_src = "\
+{% set album_slug = {album:40}/<{disc_number}-><{track_number} - >{title} %}
+{% if collection %}
+  {% if series %}{collection}/{series}/{album_slug}
+  {% else %}{collection}/{album_artist}/{album_slug}
+  {% endif %}
+{% else %}Uncategorized/{album_artist}/{album_slug}
+{% endif %}";
+        let t = Template::parse_with_pos_and_custom(inline_src, &custom).unwrap();
+        assert!(!t.folders_can_vary_within_album());
+        assert!(t.counts_discs());
+        assert_eq!(t.limits(), vec![("album".to_string(), 40)]);
+        assert_eq!(t.required_kinds(), vec!["album", "title"]);
+        let used = t.used_kinds();
+        for k in [
+            "collection",
+            "series",
+            "album",
+            "disc_number",
+            "track_number",
+            "title",
+            "album_artist",
+        ] {
+            assert!(used.iter().any(|u| u == k), "missing {k} in {used:?}");
+        }
+
+        let base = vals(&[
+            ("album_artist", "Nomi Yuji"),
+            ("album", "Nichijou OST"),
+            ("track_number", "3"),
+            ("track_total", "12"),
+            ("disc_number", "2"),
+            ("disc_total", "2"),
+            ("title", "Opening"),
+        ]);
+        let mut with_series = base.clone();
+        with_series.insert("collection".into(), "Anime".into());
+        with_series.insert("series".into(), "Nichijou".into());
+        assert_eq!(
+            t.render(&with_series, "flac").unwrap(),
+            PathBuf::from("Anime/Nichijou/Nichijou OST/2-03 - Opening.flac")
+        );
+
+        let mut with_coll = base.clone();
+        with_coll.insert("collection".into(), "Anime".into());
+        assert_eq!(
+            t.render(&with_coll, "flac").unwrap(),
+            PathBuf::from("Anime/Nomi Yuji/Nichijou OST/2-03 - Opening.flac")
+        );
+
+        assert_eq!(
+            t.render(&base, "flac").unwrap(),
+            PathBuf::from("Uncategorized/Nomi Yuji/Nichijou OST/2-03 - Opening.flac")
+        );
+
+        // Block `{% set %}...{% endset %}` supports `{% if %}` conditionals and chaining.
+        let block_src = "\
+{% set track_name %}
+  {% if multi_disc %}{disc_number}-{% endif %}{% if not single %}{track_number} - {% endif %}{title}
+{% endset %}
+{% set album_slug = {album}/{track_name} %}
+{% set fallback_root = O'Brien's %}
+{% if collection %}
+  {collection}/{album_artist}/{album_slug}
+{% else %}
+  {fallback_root}/{album_artist}/{album_slug}
+{% endif %}";
+        let bt = Template::parse_with_pos_and_custom(block_src, &custom).unwrap();
+        assert_eq!(
+            bt.render(&base, "flac").unwrap(),
+            PathBuf::from("O'Brien's/Nomi Yuji/Nichijou OST/2-03 - Opening.flac")
+        );
+        let single = vals(&[
+            ("album_artist", "Aimer"),
+            ("album", "Refrain"),
+            ("track_number", "1"),
+            ("track_total", "1"),
+            ("disc_number", "1"),
+            ("disc_total", "1"),
+            ("title", "Refrain"),
+            ("collection", "Anime"),
+        ]);
+        assert_eq!(
+            bt.render(&single, "flac").unwrap(),
+            PathBuf::from("Anime/Aimer/Refrain/Refrain.flac")
+        );
+
+        // Leading `/` inside a declared tail fragment is valid when appended after a folder.
+        let tail_src = "\
+{% set tail = /{album}/{title} %}
+{album_artist}{tail}";
+        let tt = Template::parse_with_pos(tail_src).unwrap();
+        assert_eq!(
+            tt.render(&base, "mp3").unwrap(),
+            PathBuf::from("Nomi Yuji/Nichijou OST/Opening.mp3")
+        );
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn set_declarations_reject_invalid_scopes_shadowing_safeguards_and_blowup() {
+        let custom = vec![rules::CustomTag {
+            id: "series".into(),
+            label: "Series".into(),
+            scope: rules::CustomTagScope::Album,
+        }];
+
+        for (bad, expect) in [
+            // Use before declaration
+            (
+                "{slug}\n{% set slug = {album}/{title} %}",
+                "Unknown variable {slug}",
+            ),
+            // Duplicate / reassignment
+            (
+                "{% set a = {album} %}\n{% set a = {artist} %}\n{a}/{title}",
+                "already declared",
+            ),
+            // Shadowing built-in, year, custom, flag, and keyword names
+            (
+                "{% set album = x %}\n{album}/{title}",
+                "already a tag variable",
+            ),
+            (
+                "{% set year = x %}\n{album}/{title}",
+                "already a tag variable",
+            ),
+            (
+                "{% set series = x %}\n{album}/{title}",
+                "already a tag variable",
+            ),
+            ("{% set multi_disc = x %}\n{album}/{title}", "reserved name"),
+            ("{% set if = x %}\n{album}/{title}", "reserved name"),
+            ("{% set set = x %}\n{album}/{title}", "reserved name"),
+            ("{% set endset = x %}\n{album}/{title}", "reserved name"),
+            // Length limit on declared variable
+            (
+                "{% set slug = {album}/{title} %}\n{album_artist}/{slug:40}",
+                "only work on tag variables",
+            ),
+            // Declared variable inside `{% if %}` condition
+            (
+                "{% set slug = {album} %}\n{% if slug %}{slug}/{title}{% endif %}",
+                "can't be used in a condition",
+            ),
+            // Declared variable inside legacy `< >`
+            (
+                "{% set slug = {album} %}\n<{slug}>/{title}",
+                "can't be used inside < >",
+            ),
+            // `{% set %}` inside `{% if %}` or nested inside `{% set %}`
+            (
+                "{% if collection %}{% set a = {album} %}{a}/{title}{% endif %}",
+                "must be at the top level",
+            ),
+            (
+                "{% set a %}{% set b = {album} %}{b}{% endset %}\n{a}/{title}",
+                "can't be nested",
+            ),
+            // Inline `{% set = %}` containing `{% if %}`
+            (
+                "{% set a = {% if multi_disc %}{disc_number}-{% endif %}{title} %}\n{album}/{a}",
+                "can't contain {% ... %}",
+            ),
+            // Unclosed / mismatched `{% set %}` / `{% endset %}`
+            ("{% set a %}\n{album}/{title}", "missing {% endset %}"),
+            (
+                "{% endset %}\n{album}/{title}",
+                "without a matching {% set %}",
+            ),
+            (
+                "{% set a %}{% if collection %}{album}{% endset %}{% endif %}\n{a}/{title}",
+                "close {% if %} with {% endif %} first",
+            ),
+            // Empty declarations and declaration-only templates
+            (
+                "{% set a =   %}\n{album}/{title}",
+                "Expected a value after '='",
+            ),
+            (
+                "{% set a %}\n  \n{% endset %}\n{album}/{title}",
+                "Empty {% set a %}",
+            ),
+            ("{% set a = {album}/{title} %}", "no path after {% set %}"),
+            // Path traversal and adjacent `/` caught after expansion
+            (
+                "{% set dot = . %}\n{dot}/{album}/{title}",
+                "'.' isn't allowed",
+            ),
+            (
+                "{% set dot = . %}\n{dot}{dot}/{album}/{title}",
+                "'..' isn't allowed",
+            ),
+            ("{% set dir = {album}/ %}\n{dir}/{title}", "two / in a row"),
+        ] {
+            let err = Template::parse_with_pos_and_custom(bad, &custom)
+                .expect_err(&format!("expected error for:\n{bad}"));
+            assert!(
+                err.message.contains(expect),
+                "for:\n{bad}\nexpected {expect:?}, got {err:?}"
+            );
+        }
+
+        // Per-track folder safeguard points at line 1 when bad inside `{% set %}` itself...
+        let bad_def = "{% set bad = {title}/{album} %}\n{album_artist}/{bad}";
+        let e1 = Template::parse_with_pos_and_custom(bad_def, &custom).unwrap_err();
+        assert_eq!(e1.line, 1, "{e1:?}");
+        assert!(e1.message.contains("{title}"), "{e1:?}");
+
+        // ...and points at the line 2 `{slug}` usage when a valid `slug` is placed before `/`.
+        let bad_use = "{% set slug = {album}/{title} %}\n{album_artist}/{slug}/{slug}";
+        let e2 = Template::parse_with_pos_and_custom(bad_use, &custom).unwrap_err();
+        assert_eq!(e2.line, 2, "{e2:?}");
+        assert!(e2.message.contains("{title}"), "{e2:?}");
+
+        // Exponential macro expansion bomb is bounded cleanly.
+        let mut bomb = String::from("{% set v0 = a %}\n");
+        for i in 1..=20 {
+            bomb.push_str(&format!(
+                "{{% set v{i} = {{v{prev}}}{{v{prev}}} %}}\n",
+                prev = i - 1
+            ));
+        }
+        bomb.push_str("{v20}/{title}");
+        let eb = Template::parse_with_pos(&bomb).unwrap_err();
+        assert!(eb.message.contains("expands too many"), "{eb:?}");
     }
 }

@@ -25,16 +25,9 @@ export interface EditResult {
 
 export const INDENT = '  ';
 
-const DIRECTIVE_KEYWORDS = new Set(['if', 'elif', 'else', 'endif']);
+const DIRECTIVE_KEYWORDS = new Set(['if', 'elif', 'else', 'endif', 'set', 'endset']);
 const DIRECTIVE_OPS = new Set(['and', 'or', 'not', 'in']);
 const DIRECTIVE_FLAGS = new Set(['multi_disc', 'single']);
-
-/**
- * Consume directives whole so quoted strings inside `{% ... %}` aren't treated
- * as output variables; only output variables capture `name` and optional `max`.
- */
-const VAR_TOKEN =
-	/\{%(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*%\}|\{\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?\}/g;
 
 /** Numbers and dates are short already. */
 const UNLIMITED = new Set([
@@ -46,21 +39,171 @@ const UNLIMITED = new Set([
 	'disc_total'
 ]);
 
-/** Text variables the structure uses, each with its limit (`''` for none). */
+/** True when a directive starting with `{%` at `at` begins with keyword `set`. */
+function isSetDirective(source: string, at: number): boolean {
+	let i = at + 2;
+	while (i < source.length && /[ \t\r\n]/.test(source[i])) i += 1;
+	if (!source.startsWith('set', i)) return false;
+	const after = source[i + 3];
+	return after === undefined || !/[A-Za-z0-9_]/.test(after);
+}
+
+/**
+ * Find the byte/UTF-16 index of the closing `%}` for a `{%` at `at`, or `-1`
+ * if unclosed. Matches Rust `find_directive_end`: `{% set ... %}` scans
+ * directly for `%}` so apostrophes in template literals don't open strings.
+ */
+function findDirectiveEnd(source: string, at: number): number {
+	const n = source.length;
+	if (isSetDirective(source, at)) {
+		return source.indexOf('%}', at + 2);
+	}
+	let i = at + 2;
+	let quote = '';
+	while (i < n) {
+		const ch = source[i];
+		if (quote) {
+			if (ch === '\\' && i + 1 < n) {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) quote = '';
+			i += 1;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			i += 1;
+		} else if (ch === '%' && source[i + 1] === '}') {
+			return i;
+		} else {
+			i += 1;
+		}
+	}
+	return -1;
+}
+
+interface ParsedSetDirective {
+	name: string;
+	/** Start/end offsets of an inline `{% set name = <rhs> %}` body, or `null` for block form. */
+	rhsStart: number | null;
+	rhsEnd: number | null;
+}
+
+function parseSetDirective(source: string, at: number, close: number): ParsedSetDirective | null {
+	let i = at + 2;
+	while (i < close && /[ \t\r\n]/.test(source[i])) i += 1;
+	if (!source.startsWith('set', i)) return null;
+	i += 3;
+	if (i < close && /[A-Za-z0-9_]/.test(source[i])) return null;
+	while (i < close && /[ \t\r\n]/.test(source[i])) i += 1;
+	const nameStart = i;
+	if (i < close && /[A-Za-z_]/.test(source[i])) {
+		i += 1;
+		while (i < close && /[A-Za-z0-9_]/.test(source[i])) i += 1;
+	}
+	if (i === nameStart) return null;
+	const name = source.slice(nameStart, i);
+	while (i < close && /[ \t\r\n]/.test(source[i])) i += 1;
+	if (i === close) {
+		return { name, rhsStart: null, rhsEnd: null };
+	}
+	if (source[i] === '=') {
+		return { name, rhsStart: i + 1, rhsEnd: close };
+	}
+	return null;
+}
+
+/** All variable names declared via `{% set name ... %}` in `source`. */
+export function extractDeclaredVars(source: string): Set<string> {
+	const declared = new Set<string>();
+	let i = 0;
+	while (i < source.length) {
+		const at = source.indexOf('{%', i);
+		if (at === -1) break;
+		const close = findDirectiveEnd(source, at);
+		if (close === -1) break;
+		if (isSetDirective(source, at)) {
+			const parsed = parseSetDirective(source, at, close);
+			if (parsed) declared.add(parsed.name);
+		}
+		i = close + 2;
+	}
+	return declared;
+}
+
+interface VarSpan {
+	start: number;
+	end: number;
+	id: string;
+	max: string;
+}
+
+/** Find every `{id}` / `{id:max}` output token outside condition directives (including inside inline `{% set %}` values). */
+function scanOutputVars(source: string): VarSpan[] {
+	const spans: VarSpan[] = [];
+	const scanRange = (from: number, to: number) => {
+		let i = from;
+		while (i < to) {
+			if (source[i] === '{' && source[i + 1] === '%') {
+				const close = findDirectiveEnd(source, i);
+				if (close === -1 || close >= to) return;
+				if (isSetDirective(source, i)) {
+					const parsed = parseSetDirective(source, i, close);
+					if (parsed && parsed.rhsStart !== null && parsed.rhsEnd !== null) {
+						scanRange(parsed.rhsStart, parsed.rhsEnd);
+					}
+				}
+				i = close + 2;
+				continue;
+			}
+			if (source[i] === '{') {
+				const close = source.indexOf('}', i + 1);
+				if (close !== -1 && close < to) {
+					const inner = source.slice(i + 1, close);
+					const m = /^\s*([a-z0-9_]+)\s*(?::\s*(\d*)\s*)?$/.exec(inner);
+					if (m) {
+						spans.push({ start: i, end: close + 1, id: m[1], max: m[2] ?? '' });
+						i = close + 1;
+						continue;
+					}
+				}
+			}
+			i += 1;
+		}
+	};
+	scanRange(0, source.length);
+	return spans;
+}
+
+/** Text tag variables the structure uses (excluding declared `{% set %}` vars), each with its limit (`''` for none). */
 export function extractLimits(source: string): [string, string][] {
+	const declared = extractDeclaredVars(source);
 	const out = new Map<string, string>();
-	for (const [, id, max] of source.matchAll(VAR_TOKEN)) {
-		if (id && !UNLIMITED.has(id) && !out.has(id)) out.set(id, max ?? '');
+	for (const { id, max } of scanOutputVars(source)) {
+		if (!UNLIMITED.has(id) && !declared.has(id) && !out.has(id)) {
+			out.set(id, max);
+		}
 	}
 	return [...out];
 }
 
 /** Rewrite every `{id}` output token with the new limit; empty or `<= 0` removes it. */
 export function rewriteLimit(source: string, id: string, raw: string): string {
+	const declared = extractDeclaredVars(source);
+	if (declared.has(id)) return source;
 	const n = parseInt(raw, 10);
-	return source.replace(VAR_TOKEN, (token, name: string) =>
-		name !== id ? token : n > 0 ? `{${id}:${n}}` : `{${id}}`
-	);
+	const replacement = n > 0 ? `{${id}:${n}}` : `{${id}}`;
+	const spans = scanOutputVars(source).filter((s) => s.id === id);
+	if (spans.length === 0) return source;
+	let out = '';
+	let cursor = 0;
+	for (const span of spans) {
+		out += source.slice(cursor, span.start) + replacement;
+		cursor = span.end;
+	}
+	out += source.slice(cursor);
+	return out;
 }
 
 /**
@@ -88,6 +231,7 @@ export function tokenizeStructure(source: string): HighlightToken[][] {
 	const n = source.length;
 	let i = 0;
 	let inDirective = false;
+	let inInlineSetRhs = false;
 	let inVar = false;
 	let varSawColon = false;
 	let inOptional = false;
@@ -152,6 +296,16 @@ export function tokenizeStructure(source: string): HighlightToken[][] {
 			continue;
 		}
 
+		if (inInlineSetRhs && source[i] === '%' && source[i + 1] === '}') {
+			push('dir-delim', '%}');
+			i += 2;
+			inInlineSetRhs = false;
+			inVar = false;
+			varSawColon = false;
+			inOptional = false;
+			continue;
+		}
+
 		if (inVar) {
 			const ch = source[i];
 			if (ch === '}') {
@@ -168,16 +322,53 @@ export function tokenizeStructure(source: string): HighlightToken[][] {
 				continue;
 			}
 			let j = i + 1;
-			while (j < n && source[j] !== '}' && source[j] !== ':') j += 1;
+			while (
+				j < n &&
+				source[j] !== '}' &&
+				source[j] !== ':' &&
+				!(inInlineSetRhs && source[j] === '%' && source[j + 1] === '}')
+			) {
+				j += 1;
+			}
 			push(varSawColon ? 'limit' : 'var', source.slice(i, j));
 			i = j;
 			continue;
 		}
 
 		const ch = source[i];
-		if (!inOptional && ch === '{' && source[i + 1] === '%') {
+		if (!inOptional && !inInlineSetRhs && ch === '{' && source[i + 1] === '%') {
 			push('dir-delim', '{%');
+			const dirStart = i;
 			i += 2;
+			if (isSetDirective(source, dirStart)) {
+				// Tokenize `set <name> =` header cleanly, then switch to inline RHS template mode if `=` is present.
+				let j = i;
+				while (j < n && /[ \t\r\n]/.test(source[j])) j += 1;
+				push('plain', source.slice(i, j));
+				push('keyword', source.slice(j, j + 3));
+				i = j + 3;
+				j = i;
+				while (j < n && /[ \t\r\n]/.test(source[j])) j += 1;
+				push('plain', source.slice(i, j));
+				i = j;
+				if (i < n && /[A-Za-z_]/.test(source[i])) {
+					j = i + 1;
+					while (j < n && /[A-Za-z0-9_]/.test(source[j])) j += 1;
+					push('var', source.slice(i, j));
+					i = j;
+					while (j < n && /[ \t\r\n]/.test(source[j])) j += 1;
+					push('plain', source.slice(i, j));
+					i = j;
+					if (source[i] === '=') {
+						push('op', '=');
+						i += 1;
+						inInlineSetRhs = true;
+						continue;
+					}
+				}
+				inDirective = true;
+				continue;
+			}
 			inDirective = true;
 			continue;
 		}
@@ -212,7 +403,8 @@ export function tokenizeStructure(source: string): HighlightToken[][] {
 			source[j] !== '{' &&
 			source[j] !== '/' &&
 			source[j] !== '<' &&
-			source[j] !== '>'
+			source[j] !== '>' &&
+			!(inInlineSetRhs && source[j] === '%' && source[j + 1] === '}')
 		) {
 			j += 1;
 		}
@@ -253,12 +445,19 @@ export function extractTemplateCollections(source: string): string[] {
 		if (s && !out.includes(s)) out.push(s);
 	};
 
-	const directiveRe = /\{%((?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*)%\}/g;
 	const tokenRe =
 		/"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|==|!=|[(),]|[A-Za-z_][A-Za-z0-9_]*/g;
 
-	for (const match of source.matchAll(directiveRe)) {
-		const toks = [...match[1].matchAll(tokenRe)].map((m) => m[0]);
+	let cursor = 0;
+	while (cursor < source.length) {
+		const at = source.indexOf('{%', cursor);
+		if (at === -1) break;
+		const close = findDirectiveEnd(source, at);
+		if (close === -1) break;
+		cursor = close + 2;
+		if (isSetDirective(source, at)) continue;
+		const inner = source.slice(at + 2, close);
+		const toks = [...inner.matchAll(tokenRe)].map((m) => m[0]);
 		for (let i = 0; i < toks.length; i++) {
 			if (toks[i] !== 'collection') continue;
 			const next = toks[i + 1];
@@ -372,9 +571,9 @@ export function editTab(value: string, start: number, end: number, shift: boolea
 	};
 }
 
-/** Matches a line ending with an opening or branch-starting directive. */
+/** Matches a line ending with an opening or branch-starting directive (`if`, `elif`, `else`, or block `set`). */
 const OPENS_BLOCK =
-	/\{%\s*(?:if\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|elif\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|else)\s*%\}$/;
+	/\{%\s*(?:if\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|elif\b(?:[^%"']|%(?!\})|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*')*|else|set\s+[A-Za-z_][A-Za-z0-9_]*)\s*%\}$/;
 
 /** Handle `Enter` with auto-indentation matching the current line (and extra indent after `{% if/elif/else %}`). */
 export function editEnter(value: string, start: number, end: number): EditResult {
