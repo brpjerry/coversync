@@ -98,7 +98,7 @@
 		}
 		if (!status.writable)
 			return purpose === 'inbox'
-				? { tone: 'warn', text: 'Found (read-only for coversyncd; only Copy ingest is supported).' }
+				? { tone: 'warn', text: 'Found. Read-only for coversyncd, so only Copy mode works.' }
 				: purpose === 'uploads'
 					? {
 							tone: 'error',

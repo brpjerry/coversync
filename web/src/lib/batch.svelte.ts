@@ -6,7 +6,7 @@ import { api, ApiError, type Album, type ImportEdits, type ImportPlan } from './
 
 export type BatchStatus = 'waiting' | 'importing' | 'imported' | 'skipped' | 'failed';
 
-/** The suggestions' quick choices: Tick all, Only empty tags, None. */
+/** The suggestions' quick choices: Select all, Empty tags only, None. */
 export type TickPreset = 'all' | 'fill' | 'none';
 
 /** Which suggestion rows a quick choice ticks. */

@@ -362,8 +362,8 @@
 					: null
 			: null;
 		const did = [file && `saved as ${file}`, into].filter(Boolean).join(', and ');
-		// "the art embedded in …" starts the sentence; a file name stays as it's spelled.
-		const what = from.startsWith('the ') ? `T${from.slice(1)}` : from;
+		// "embedded art in …" starts the sentence; a file name stays as it's spelled.
+		const what = from.startsWith('embedded ') ? `E${from.slice(1)}` : from;
 		return did ? `${what} will be ${did}.` : `${what} will be kept unchanged.`;
 	});
 

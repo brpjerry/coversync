@@ -333,7 +333,7 @@ impl<'a> Client<'a> {
     pub fn release(&self, id: &str) -> Result<Answer<Release>> {
         if !is_mbid(id) {
             return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID"
+                "'{id}' isn't a valid MusicBrainz ID."
             )));
         }
         self.get(
@@ -903,7 +903,7 @@ pub fn front_cover(
         let Some(id) = id else { continue };
         if !is_mbid(id) {
             return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID"
+                "'{id}' isn't a valid MusicBrainz ID."
             )));
         }
         for size in ["front", "front-1200"] {

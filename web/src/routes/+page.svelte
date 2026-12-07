@@ -1651,7 +1651,10 @@
 				`moved ${count(moved)} ${moved === 1 ? 'file' : 'files'} to match the folder structure`
 			);
 		if (same) parts.push(`${count(same)} unchanged`);
-		if (bad.length) parts.push(`${ok ? count(bad.length) : albumsOf(bad.length)} failed to save`);
+		if (bad.length)
+			parts.push(
+				`${ok ? count(bad.length) : albumsOf(bad.length)} ${bad.length === 1 ? 'needs' : 'need'} attention`
+			);
 		const text = parts.join(' · ');
 		toast(
 			text.charAt(0).toUpperCase() + text.slice(1),

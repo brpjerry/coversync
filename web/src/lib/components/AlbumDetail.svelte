@@ -300,7 +300,7 @@
 						>This album was modified elsewhere.{kept && editing !== 'none'
 							? ' External changes are highlighted below with your edits preserved. Save to apply.'
 							: ''}{kept && dropped
-							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track were' : 'tracks were'} discarded.`
+							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
 							: ''}</span
 					>
 					<button

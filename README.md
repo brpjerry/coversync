@@ -72,7 +72,7 @@ This is an early-stage project designed for a single user with a password (see
   in folder names) moves the album's files to the new folder, and albums
   imported under an older template move to match the current one. Saving a new
   folder structure does not move existing files automatically; **Move files to
-  fit** below it in Library setup (`POST /api/library/restructure` with `{}`)
+  match** below it in Library setup (`POST /api/library/restructure` with `{}`)
   moves every non-conforming album the same way saving each album would, and
   lists any albums that couldn't be moved along with the reason. When all tracks
   in a folder move to the same destination folder, cover images move with them
@@ -276,10 +276,10 @@ This is an early-stage project designed for a single user with a password (see
   while imports are in progress) and advances to the next album, **Skip** leaves
   the album in the Inbox, and Alt+←/→ moves between albums without deciding.
   Lookups run ahead one at a time, prioritizing the current album. The
-  suggestions quick-selection option (**Select all**, **Only empty tags**,
+  suggestions quick-selection option (**Select all**, **Empty tags only**,
   **None**) carries over to the next album, as does the selected collection (see
   Collections). Quick-selection options apply only to releases matching the
-  album's exact track count, like the default selections. **Stop** ends the
+  album's exact track count where every track pairs, like the default selections. **Stop** ends the
   batch while keeping the remaining albums selected. A summary lists each
   album's outcome with **Retry** for failed imports.
 - **Editing several albums**: use **Select** in the Library's top bar, an
@@ -597,7 +597,7 @@ no chunks for 24 hours are removed, as are in-progress uploads if the uploads
 folder setting changes.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
-click the top bar's Upload button (**A folder…** or **Files…**). Each folder
+click the top bar's Upload button (**Folder…** or **Files…**). Each folder
 becomes one upload keeping its name and internal subdirectories; loose files are
 grouped into a single upload named `Upload`. Hidden files and unsupported file
 types are skipped, with the skipped count shown in the panel. The UI uploads
@@ -916,7 +916,7 @@ underneath remains intact and playback continues. The server UI opens it with
 the `open-settings` command, offered only when `settings` is advertised.
 Currently it configures sync:
 
-- **Sync this computer** toggles the [sync agent](#sync-agent) on and off
+- **Sync this device** toggles the [sync agent](#sync-agent) on and off
   (enabling and starting, or disabling and stopping, its systemd user unit) for
   the currently displayed server. It requires the `coversync-agent` package, a
   paired device, and a selected folder. The agent's status line appears beneath
@@ -978,7 +978,7 @@ systemctl --user status coversync-agent    # what it's doing, in a line
 
 If you use the [desktop app](#desktop-app), you can replace the last three
 commands with its settings page: pick the folder there and enable **Sync this
-computer**.
+device**.
 
 - **Pairing.** A computer already paired in the desktop app needs no extra
   setup: the agent reuses the app's keychain token so the computer appears as a

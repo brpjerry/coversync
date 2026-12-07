@@ -468,7 +468,7 @@ fn plan_inner(
         let here = io(fstat(&fd))?;
         if here.st_dev != *device {
             return Err(Error::Invalid(format!(
-                "{} is on a different filesystem than {}.",
+                "{} would be on a different filesystem than {}.",
                 to.display(),
                 from.display()
             )));

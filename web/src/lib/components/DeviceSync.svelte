@@ -200,7 +200,7 @@
 				<span>
 					{files(sync.too_long)}
 					{sync.too_long === 1 ? 'has an unsupported path' : 'have unsupported paths'} (too long or reserved
-					name). Try a shorter folder structure.
+					name). Try a different folder structure.
 				</span>
 			</p>
 		{/if}
