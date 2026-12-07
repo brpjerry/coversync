@@ -3210,6 +3210,71 @@ impl Library {
             .collect())
     }
 
+    /// Check indexed Library and Inbox albums against `template` (with optional
+    /// `collection_override` for preview scenarios). Returns
+    /// `Some((album_count, sample_title, sample_folders))` when any album whose
+    /// album-wide tags agree would still scatter into multiple `scan::album_dir`
+    /// folders.
+    pub fn splitting_albums(
+        &self,
+        template: &crate::template::Template,
+        collection_override: Option<&str>,
+    ) -> Result<Option<(usize, String, usize)>> {
+        if !template.folders_can_vary_within_album() {
+            return Ok(None);
+        }
+        let mut splitting = 0usize;
+        let mut sample: Option<(String, usize)> = None;
+        for col in [Collection::Library, Collection::Inbox] {
+            let rows = self.all_tracks(col)?;
+            type Seen = (
+                String,
+                std::collections::BTreeSet<PathBuf>,
+                Vec<HashMap<String, String>>,
+            );
+            let mut by_album: std::collections::BTreeMap<String, Seen> =
+                std::collections::BTreeMap::new();
+            for r in rows {
+                let mut values: HashMap<String, String> =
+                    serde_json::from_str(&r.values).unwrap_or_default();
+                if let Some(ov) = collection_override {
+                    let ov = ov.trim();
+                    if ov.is_empty() {
+                        values.remove(rules::COLLECTION);
+                    } else {
+                        values.insert(rules::COLLECTION.to_string(), ov.to_string());
+                    }
+                }
+                let ext = Path::new(&r.track.rel_path)
+                    .extension()
+                    .map(|e| e.to_string_lossy())
+                    .unwrap_or_default();
+                let Ok(dest) = template.render(&values, &ext) else {
+                    continue;
+                };
+                let entry = by_album.entry(r.track.album_id).or_insert_with(|| {
+                    (r.track.album, std::collections::BTreeSet::new(), Vec::new())
+                });
+                entry.1.insert(crate::scan::album_dir(&dest));
+                entry.2.push(values);
+            }
+            for (_, (title, dirs, values)) in by_album {
+                // Album-wide tags that disagree are a tag problem, which import reports itself.
+                if dirs.len() > 1
+                    && template
+                        .disagreeing(&values.iter().collect::<Vec<_>>())
+                        .is_empty()
+                {
+                    splitting += 1;
+                    if sample.is_none() {
+                        sample = Some((title, dirs.len()));
+                    }
+                }
+            }
+        }
+        Ok(sample.map(|(title, folders)| (splitting, title, folders)))
+    }
+
     pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);

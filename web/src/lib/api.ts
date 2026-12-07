@@ -254,6 +254,7 @@ export interface StructurePreview {
 	/** 1-based line and column of `error`, if any. */
 	error_line: number | null;
 	error_column: number | null;
+	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
 }
@@ -940,10 +941,11 @@ export const api = {
 		request<MbArt | null>(
 			`/api/musicbrainz/art/${release_id}?front=${front}` + (group ? `&group=${group}` : '')
 		),
-	preview: (structure: string, separator?: string, collection?: string) => {
+	preview: (structure: string, separator?: string, collection?: string, device = false) => {
 		const query = new URLSearchParams({ structure });
 		if (separator !== undefined) query.set('separator', separator);
 		if (collection !== undefined) query.set('collection', collection);
+		if (device) query.set('device', 'true');
 		return request<StructurePreview>(`/api/library/preview?${query}`);
 	},
 	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */

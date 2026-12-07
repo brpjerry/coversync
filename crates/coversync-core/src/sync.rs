@@ -235,7 +235,7 @@ pub fn device_paths_with_custom(
     let template = settings
         .structure
         .as_deref()
-        .map(|s| Template::parse_with_custom(s, custom).map(|t| t.with_separator(separator)))
+        .map(|s| Template::parse_stored_with_custom(s, custom).map(|t| t.with_separator(separator)))
         .transpose()?;
     let kinds = template
         .as_ref()
@@ -386,7 +386,7 @@ impl PathCache {
             true => {
                 let rules = lib.library_setup()?.rules;
                 if let Some(structure) = effective.structure.as_deref()
-                    && Template::parse_with_custom(structure, &rules.custom_tags).is_err()
+                    && Template::parse_stored_with_custom(structure, &rules.custom_tags).is_err()
                 {
                     effective.structure = None;
                     own = false;

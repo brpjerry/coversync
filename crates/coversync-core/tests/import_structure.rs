@@ -1575,3 +1575,23 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
         ]
     );
 }
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn import_plan_refuses_structure_that_splits_album_across_folders() {
+    let s = setup("split-guard", "{artist}/{album}/{title}");
+    let plan = s.plan([&[("artist", "Alice")], &[("artist", "Bob")]]);
+    assert!(!plan.ready());
+    assert!(
+        plan.problems
+            .iter()
+            .any(|p| p.contains("split this album across 2 folders")),
+        "{:?}",
+        plan.problems
+    );
+
+    // Multi-disc subfolders share one album directory and remain allowed.
+    let discs = setup("disc-guard", "{album}/Disc {disc_number}/{title}");
+    let ok = discs.plan([&[("disc_number", "1")], &[("disc_number", "2")]]);
+    assert!(ok.ready(), "{ok:?}");
+}

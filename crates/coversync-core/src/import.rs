@@ -174,7 +174,7 @@ pub fn writable(path: &Path) -> bool {
 /// Tag kinds every file must have before it can be imported: the rules'
 /// required tags plus whatever the folder structure uses.
 pub fn required_kinds(setup: &crate::LibrarySetup) -> Vec<String> {
-    match Template::parse_with_custom(&setup.structure, &setup.rules.custom_tags) {
+    match Template::parse_stored_with_custom(&setup.structure, &setup.rules.custom_tags) {
         Ok(t) => needed_kinds(&setup.rules.required_tags, &setup.rules.custom_tags, &t),
         Err(_) => needed_kinds(
             &setup.rules.required_tags,
@@ -603,6 +603,19 @@ pub fn plan(
     let mut disagree = template.disagreeing(&values);
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));
+    if disagree.is_empty() {
+        let dest_dirs: std::collections::BTreeSet<PathBuf> = tracks
+            .iter()
+            .filter_map(|(_, t)| t.dest.as_deref())
+            .map(|d| scan::album_dir(Path::new(d)))
+            .collect();
+        if dest_dirs.len() > 1 {
+            problems.push(format!(
+                "The folder structure would split this album across {} folders; tracks of an album must share one album folder.",
+                dest_dirs.len()
+            ));
+        }
+    }
     let in_order = |per_track: &[Vec<String>]| -> Vec<String> {
         all_catalog
             .iter()
@@ -986,6 +999,7 @@ mod tests {
         assert_eq!(stats[0].root, dir);
     }
 
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn album_wide_values_that_differ_would_split_the_album() {
         let track = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
@@ -999,7 +1013,7 @@ mod tests {
                 .iter()
                 .map(|v| format!("{{{v}}}"))
                 .collect::<Vec<_>>()
-                .join("/");
+                .join(" - ");
             template::Template::parse(&src)
                 .unwrap()
                 .with_separator(sep)
@@ -1017,7 +1031,7 @@ mod tests {
         ]);
         let c = track(&[("album", "chiptune collection 1"), ("title", "c")]);
         let vars = ["album_artist", "album", "year", "track_number", "title"];
-        // Case alone makes another folder; one year is one folder.
+        // Case alone makes another name; one year is one name.
         assert_eq!(disagreeing(&vars, &[&a, &b], ";"), ["album"]);
         // A track without a date differs from those with one.
         assert_eq!(disagreeing(&vars, &[&a, &b, &c], ";"), ["album", "date"]);

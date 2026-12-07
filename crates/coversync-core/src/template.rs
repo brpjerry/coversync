@@ -131,8 +131,8 @@ enum Expr {
 enum Node {
     Text(String, usize),
     Slash(usize),
-    /// A variable, and the most characters of its value to keep.
-    Var(String, Option<usize>),
+    /// A variable, the most characters of its value to keep, and its byte offset.
+    Var(String, Option<usize>, usize),
     /// Legacy `< >` optional section (single-segment, non-nested), or `{collection}`.
     Optional(Vec<Node>),
     /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`.
@@ -289,7 +289,7 @@ fn parse_var_token(
             }
         },
     };
-    Ok((Node::Var(id, limit), at + end + 1))
+    Ok((Node::Var(id, limit, at), at + end + 1))
 }
 
 /// Parse a legacy `< ... >` optional section starting at `at` (pointing at `<`).
@@ -977,7 +977,7 @@ impl<'a> Parser<'a> {
                         parse_var_token(self.source, self.pos, self.end, self.custom)?;
                     // `{collection}` outside `< >` stays auto-optional.
                     let node = match &var {
-                        Node::Var(id, _) if id == rules::COLLECTION => Node::Optional(vec![var]),
+                        Node::Var(id, _, _) if id == rules::COLLECTION => Node::Optional(vec![var]),
                         _ => var,
                     };
                     nodes.push(node);
@@ -1272,6 +1272,149 @@ fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result
     Ok(())
 }
 
+/// Built-in tag kinds that identify individual tracks (never albums or discs)
+/// and therefore cannot appear in a folder segment before `/`.
+const TRACK_ONLY_VARS: &[&str] = &[
+    "title",
+    "title_sort",
+    "subtitle",
+    "track_number",
+    "isrc",
+    "mb_recording_id",
+    "mb_track_id",
+    "lyrics",
+    "rg_track_gain",
+    "rg_track_peak",
+    "r128_track_gain",
+];
+
+fn is_track_only(var: &str, custom: &[rules::CustomTag]) -> bool {
+    TRACK_ONLY_VARS.contains(&var)
+        || rules::custom_tag(var, custom).is_some_and(|c| c.scope == rules::CustomTagScope::Track)
+}
+
+fn nodes_can_slash(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Slash(_) => true,
+        Node::If {
+            branches,
+            else_branch,
+        } => {
+            branches.iter().any(|(_, b)| nodes_can_slash(b))
+                || else_branch.as_deref().is_some_and(nodes_can_slash)
+        }
+        Node::Text(_, _) | Node::Var(..) | Node::Optional(_) => false,
+    })
+}
+
+/// Reject per-track variables in folder segments (before any reachable `/`),
+/// which would scatter an album's tracks into separate 1-track folders and
+/// leave its album cover behind.
+fn validate_folder_vars(
+    nodes: &[Node],
+    slash_after: bool,
+    source: &str,
+    custom: &[rules::CustomTag],
+) -> std::result::Result<(), ParseError> {
+    for (i, node) in nodes.iter().enumerate() {
+        let before_slash = slash_after || nodes_can_slash(&nodes[i + 1..]);
+        match node {
+            Node::Var(name, _, at) if before_slash && is_track_only(name, custom) => {
+                return Err(err_at(
+                    source,
+                    *at,
+                    format!(
+                        "{{{name}}} is a per-track tag and can't be used in a folder name (before '/'); it would put each track in its own folder."
+                    ),
+                ));
+            }
+            Node::Optional(parts) if before_slash => {
+                for part in parts {
+                    if let Node::Var(name, _, at) = part
+                        && is_track_only(name, custom)
+                    {
+                        return Err(err_at(
+                            source,
+                            *at,
+                            format!(
+                                "{{{name}}} is a per-track tag and can't be used in a folder name (before '/'); it would put each track in its own folder."
+                            ),
+                        ));
+                    }
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                for (_, body) in branches {
+                    validate_folder_vars(body, before_slash, source, custom)?;
+                }
+                if let Some(body) = else_branch {
+                    validate_folder_vars(body, before_slash, source, custom)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn nodes_folder_can_vary(
+    nodes: &[Node],
+    slash_after: bool,
+    album_custom: &HashSet<String>,
+) -> bool {
+    for (i, node) in nodes.iter().enumerate() {
+        let before_slash = slash_after || nodes_can_slash(&nodes[i + 1..]);
+        match node {
+            Node::Var(name, _, _) if before_slash => {
+                if !is_album_kind(kind_of(name), album_custom) {
+                    return true;
+                }
+            }
+            Node::Optional(parts) if before_slash => {
+                if parts.iter().any(|p| {
+                    matches!(p, Node::Var(name, _, _) if !is_album_kind(kind_of(name), album_custom))
+                }) {
+                    return true;
+                }
+            }
+            Node::If {
+                branches,
+                else_branch,
+            } => {
+                let controls_folder = before_slash
+                    || branches.iter().any(|(_, b)| nodes_can_slash(b))
+                    || else_branch.as_deref().is_some_and(nodes_can_slash);
+                if controls_folder {
+                    let mut cond_vars = Vec::new();
+                    for (cond, _) in branches {
+                        expr_vars(cond, &mut cond_vars);
+                    }
+                    if cond_vars
+                        .iter()
+                        .any(|v| !is_album_kind(kind_of(v), album_custom))
+                    {
+                        return true;
+                    }
+                }
+                if branches
+                    .iter()
+                    .any(|(_, b)| nodes_folder_can_vary(b, before_slash, album_custom))
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|b| nodes_folder_can_vary(b, before_slash, album_custom))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Summary of the file-name tail (after the last `/`) of a node sequence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tail {
@@ -1349,7 +1492,7 @@ fn collect_vars(nodes: &[Node], out: &mut Vec<String>) {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => push_unique(out, v),
+            Node::Var(v, _, _) => push_unique(out, v),
             Node::Optional(inner) => collect_vars(inner, out),
             Node::If {
                 branches,
@@ -1371,12 +1514,12 @@ fn collect_limits(nodes: &[Node], out: &mut Vec<(String, usize)>) {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, Some(max)) => {
+            Node::Var(v, Some(max), _) => {
                 if !out.iter().any(|(x, _)| x == v) {
                     out.push((v.clone(), *max));
                 }
             }
-            Node::Var(_, None) => {}
+            Node::Var(_, None, _) => {}
             Node::Optional(inner) => collect_limits(inner, out),
             Node::If {
                 branches,
@@ -1397,7 +1540,7 @@ fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => {
+            Node::Var(v, _, _) => {
                 if in_optional && (v == "disc_number" || v == "track_number") {
                     return true;
                 }
@@ -1438,7 +1581,7 @@ fn collect_required_kinds(nodes: &[Node]) -> Vec<String> {
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) | Node::Optional(_) => {}
-            Node::Var(v, _) => push(kind_of(v)),
+            Node::Var(v, _, _) => push(kind_of(v)),
             Node::If {
                 branches,
                 else_branch,
@@ -1500,7 +1643,7 @@ fn collect_shown_vars(
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _) => push_unique(out, v),
+            Node::Var(v, _, _) => push_unique(out, v),
             Node::Optional(parts) => {
                 if optional(parts, values, separator).is_some() {
                     collect_vars(parts, out);
@@ -1732,7 +1875,7 @@ fn check_node_disagreements(
     for node in nodes {
         match node {
             Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, limit) => {
+            Node::Var(v, limit, _) => {
                 for track in tracks {
                     check_rendered_var(v, *limit, track, separator, album_custom, true, out);
                 }
@@ -1741,7 +1884,7 @@ fn check_node_disagreements(
                 if nodes_counts_discs(parts, true) {
                     let counts_tracks = !parts
                         .iter()
-                        .any(|p| matches!(p, Node::Var(v, _) if v == "disc_number"));
+                        .any(|p| matches!(p, Node::Var(v, _, _) if v == "disc_number"));
                     for track in tracks {
                         let single_disc = one_disc(track);
                         if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
@@ -1751,7 +1894,7 @@ fn check_node_disagreements(
                             let single = one_track(track);
                             if out.first_one_track != Some(single)
                                 && parts.iter().all(|p| match p {
-                                    Node::Var(v, _) => value(track, v, separator).is_some(),
+                                    Node::Var(v, _, _) => value(track, v, separator).is_some(),
                                     _ => true,
                                 })
                                 && *out.first_one_track.get_or_insert(single) != single
@@ -1764,7 +1907,7 @@ fn check_node_disagreements(
                 let vars: Vec<(&str, Option<usize>)> = parts
                     .iter()
                     .filter_map(|part| match part {
-                        Node::Var(v, limit) => Some((v.as_str(), *limit)),
+                        Node::Var(v, limit, _) => Some((v.as_str(), *limit)),
                         _ => None,
                     })
                     .collect();
@@ -1859,7 +2002,7 @@ fn eval_nodes(
                     seg.has_content = true;
                 }
             }
-            Node::Var(v, limit) => {
+            Node::Var(v, limit, _) => {
                 let seg = segs.last_mut().expect("at least one segment");
                 seg.omittable = false;
                 match value(values, v, separator) {
@@ -1914,11 +2057,26 @@ impl Template {
         Self::parse_with_pos_and_custom(source, &[])
     }
 
+    /// Parse a structure template already stored in the database, allowing
+    /// legacy folder-segment layouts saved before stricter validation so
+    /// upgrades don't break existing installations or silently reset devices.
+    pub fn parse_stored_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
+        Self::parse_inner(source, custom, false).map_err(|e| Error::Invalid(e.message))
+    }
+
     /// Parse a structure template with user-defined custom tags, reporting
     /// 1-based line and column on error.
     pub fn parse_with_pos_and_custom(
         source: &str,
         custom: &[rules::CustomTag],
+    ) -> std::result::Result<Self, ParseError> {
+        Self::parse_inner(source, custom, true)
+    }
+
+    fn parse_inner(
+        source: &str,
+        custom: &[rules::CustomTag],
+        check_folder_vars: bool,
     ) -> std::result::Result<Self, ParseError> {
         let trimmed = source.trim();
         if trimmed.is_empty() {
@@ -1944,6 +2102,9 @@ impl Template {
             return Err(err_at(source, start, "The folder structure is empty."));
         }
         validate_all(&nodes, source, end)?;
+        if check_folder_vars {
+            validate_folder_vars(&nodes, false, source, custom)?;
+        }
         if check_tail(&nodes) != Tail::HasVar {
             return Err(err_at(
                 source,
@@ -1961,6 +2122,14 @@ impl Template {
             separator: String::new(),
             album_custom,
         })
+    }
+
+    /// Whether any folder segment (before a reachable `/`) or any `{% if %}`
+    /// condition controlling a folder segment references a non-album variable
+    /// (such as `artist`, `composer`, `disc_number`, or `track_number`). When
+    /// false, an album whose album-wide tags agree can never split across folders.
+    pub fn folders_can_vary_within_album(&self) -> bool {
+        nodes_folder_can_vary(&self.nodes, false, &self.album_custom)
     }
 
     /// With names made from the first of the values `separator` joins, in
@@ -2176,7 +2345,7 @@ fn optional(parts: &[Node], values: &HashMap<String, String>, separator: &str) -
     for part in parts {
         match part {
             Node::Text(t, _) => text.push_str(t),
-            Node::Var(v, limit) => {
+            Node::Var(v, limit, _) => {
                 if hidden_optional_number(v, values) {
                     return None;
                 }
@@ -3273,5 +3442,89 @@ mod tests {
         ]);
         assert!(parsed.disagreeing(&[&t1, &t2_same_series]).is_empty());
         assert_eq!(parsed.disagreeing(&[&t1, &t2_diff_series]), ["series"]);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn per_track_variables_are_rejected_in_folder_segments() {
+        let custom = vec![
+            rules::CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: rules::CustomTagScope::Album,
+            },
+            rules::CustomTag {
+                id: "mood_note".into(),
+                label: "Mood note".into(),
+                scope: rules::CustomTagScope::Track,
+            },
+        ];
+
+        // Accidental duplicated trailing path puts branch `{track_number}`/`{title}` before `/`.
+        let duplicated = "\
+{% if not collection %}{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}
+{% elif series %}{collection}/{series}/{album}/<{disc_number}-><{track_number} - >{title}
+{% else %}{collection}/{album}/<{disc_number}-><{track_number} - >{title}
+{% endif %}
+
+{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}";
+        let err = Template::parse_with_pos_and_custom(duplicated, &custom).unwrap_err();
+        assert_eq!(err.line, 1, "{err:?}");
+        assert!(err.message.contains("{track_number}"), "{err:?}");
+        assert!(err.message.contains("per-track"), "{err:?}");
+
+        // Direct per-track variables (built-in and track-scoped custom) before `/` are rejected.
+        for (bad, expect) in [
+            ("{title}/{album}", "{title}"),
+            ("{album}/<{track_number}>/{title}", "{track_number}"),
+            ("{isrc}/{title}", "{isrc}"),
+            ("{mood_note}/{album}/{title}", "{mood_note}"),
+            (
+                "{% if mood_note %}{mood_note}/{% endif %}{album}/{title}",
+                "{mood_note}",
+            ),
+        ] {
+            let e = Template::parse_with_pos_and_custom(bad, &custom).unwrap_err();
+            assert!(
+                e.message.contains(expect),
+                "{bad}: expected {expect}, got {e:?}"
+            );
+        }
+
+        // Valid folder variables: disc_number, album-scoped custom tag, and per-track tags in the file name.
+        for good in [
+            "{album_artist}/{album}/Disc {disc_number}/<{track_number} - >{title}",
+            "{% if not collection %}{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}\n{% elif series %}{collection}/{series}/{album}/<{disc_number}-><{track_number} - >{title}\n{% else %}{collection}/{album}/<{disc_number}-><{track_number} - >{title}\n{% endif %}",
+            "{series}/{album}/{track_number} - {title}< [{mood_note}]>",
+        ] {
+            Template::parse_with_pos_and_custom(good, &custom)
+                .unwrap_or_else(|e| panic!("{good} failed unexpectedly: {e:?}"));
+        }
+
+        // Stored templates saved before this check still parse through `parse_stored_with_custom`.
+        assert!(Template::parse_stored_with_custom("{title}/{album}", &custom).is_ok());
+
+        // Fast-path check for whether folder segments can vary within an agreeing album.
+        assert!(
+            !Template::parse_with_custom(
+                "{% if not collection %}{album_artist}/{album}/{title}{% elif series %}{collection}/{series}/{album}/{title}{% else %}{collection}/{album}/{title}{% endif %}",
+                &custom
+            )
+            .unwrap()
+            .folders_can_vary_within_album()
+        );
+        assert!(
+            Template::parse_with_custom("{artist}/{album}/{title}", &custom)
+                .unwrap()
+                .folders_can_vary_within_album()
+        );
+        assert!(
+            Template::parse_with_custom(
+                "{% if track_number == \"01\" %}Leads/{% endif %}{album}/{title}",
+                &custom
+            )
+            .unwrap()
+            .folders_can_vary_within_album()
+        );
     }
 }

@@ -369,8 +369,9 @@ async fn save_library_setup(
         {
             if let Some(sync) = s.auth.device_sync(dev.id)?
                 && let Some(structure) = sync.settings.structure.as_deref()
-                && Template::parse_with_custom(structure, &before.rules.custom_tags).is_ok()
-                && let Err(e) = Template::parse_with_custom(structure, &setup.rules.custom_tags)
+                && Template::parse_stored_with_custom(structure, &before.rules.custom_tags).is_ok()
+                && let Err(e) =
+                    Template::parse_stored_with_custom(structure, &setup.rules.custom_tags)
             {
                 return Err(coversync_core::Error::Invalid(format!(
                     "Device '{}' has a folder structure that won't work with these custom tags ({e})",
@@ -700,7 +701,7 @@ async fn folder_check(
     .map(Json)
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct PreviewQuery {
     structure: String,
     /// The separator being edited; Library setup's when left out.
@@ -709,6 +710,9 @@ struct PreviewQuery {
     /// omitted keeps each track's own tag.
     #[serde(default)]
     collection: Option<String>,
+    /// True when previewing a device's folder structure (skips Library split warning).
+    #[serde(default)]
+    device: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -724,6 +728,9 @@ struct Preview {
     /// 1-based line and column of `error`, if any.
     error_line: Option<usize>,
     error_column: Option<usize>,
+    /// Non-blocking warning for valid structures that would split an indexed album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
     /// Tag kinds the structure needs on every file.
     requires: Vec<String>,
     examples: Vec<PreviewExample>,
@@ -748,6 +755,7 @@ async fn structure_preview(
                     error: Some(e.message),
                     error_line: Some(e.line),
                     error_column: Some(e.column),
+                    warning: None,
                     requires: vec![],
                     examples: vec![],
                 });
@@ -778,6 +786,23 @@ async fn structure_preview(
                 }
             }
         }
+        let warning = if q.device {
+            None
+        } else {
+            s.lib
+                .splitting_albums(&t, q.collection.as_deref())?
+                .map(|(count, title, folders)| {
+                    if count == 1 {
+                        format!(
+                            "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind); imports and Move all will refuse to split albums."
+                        )
+                    } else {
+                        format!(
+                            "This structure splits {count} albums into different folders (e.g. \"{title}\", leaving album art behind); imports and Move all will refuse to split albums."
+                        )
+                    }
+                })
+        };
         let mut fallback = None;
         for album_id in &albums {
             let Some(mut detail) = s.lib.album(album_id)? else {
@@ -825,6 +850,7 @@ async fn structure_preview(
                     error: None,
                     error_line: None,
                     error_column: None,
+                    warning,
                     requires: t.required_kinds(),
                     examples,
                 });
@@ -835,6 +861,7 @@ async fn structure_preview(
             error: None,
             error_line: None,
             error_column: None,
+            warning,
             requires: t.required_kinds(),
             examples: fallback.unwrap_or_default(),
         })
@@ -1360,24 +1387,51 @@ async fn write_tags(
                     .map(|(id, _, copy)| (*id, copy.copy.as_path()))
                     .collect();
                 let mut placed = Vec::new();
+                let mut pre_edit_dirs = std::collections::BTreeSet::new();
                 for t in &ids {
                     let (path, _) = s
                         .lib
                         .track_root(*t)?
                         .ok_or(coversync_core::Error::NotFound)?;
-                    let saved = copies.get(t).copied().unwrap_or(path.as_path());
-                    let values = tags::read_kinds_with_custom(saved, false, custom)?.values;
+                    let ext = path
+                        .extension()
+                        .map(|e| e.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let values = match copies.get(t).copied() {
+                        Some(saved) => {
+                            if let Ok(before) = tags::read_kinds_with_custom(&path, false, custom)
+                                && let Ok(dest) = template.render(&before.values, &ext)
+                            {
+                                pre_edit_dirs.insert(scan::album_dir(&dest));
+                            }
+                            tags::read_kinds_with_custom(saved, false, custom)?.values
+                        }
+                        None => {
+                            let v = tags::read_kinds_with_custom(&path, false, custom)?.values;
+                            if let Ok(dest) = template.render(&v, &ext) {
+                                pre_edit_dirs.insert(scan::album_dir(&dest));
+                            }
+                            v
+                        }
+                    };
                     placed.push((path, values));
                 }
-                let plan =
-                    relocate::plan_with_custom(template, root, &placed, custom).map_err(|e| {
-                        match e {
-                            coversync_core::Error::Invalid(m) => {
-                                coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                            }
-                            e => e,
-                        }
-                    })?;
+                // Refuse to split an album on Move all (no tag edits) or when
+                // the structure already split it before this edit (so unrelated
+                // tag edits can't split an album Move all just refused). An
+                // edit that itself causes the split (e.g. changing one track's
+                // album title) remains allowed.
+                let plan = if edits.is_empty() || pre_edit_dirs.len() > 1 {
+                    relocate::plan_keeping_album(template, root, &placed, custom)
+                } else {
+                    relocate::plan_with_custom(template, root, &placed, custom)
+                }
+                .map_err(|e| match e {
+                    coversync_core::Error::Invalid(m) => {
+                        coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
+                    }
+                    e => e,
+                })?;
                 // Moves are recorded in the Library folder's own database
                 // (see `relocate::apply`), which its first import makes.
                 if !plan.is_empty() && !s.lib.library_stored()? {
@@ -1728,7 +1782,7 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
             .strip_prefix(&root)
             .map_or_else(|_| detail.dir.clone(), |d| d.display().to_string());
         match placed
-            .and_then(|placed| relocate::plan_with_custom(&template, &root, &placed, custom))
+            .and_then(|placed| relocate::plan_keeping_album(&template, &root, &placed, custom))
         {
             Ok(plan) if plan.is_empty() => {}
             Ok(_) => to_move.push((detail, dir)),
@@ -4459,6 +4513,7 @@ mod tests {
                 structure: structure.into(),
                 separator: None,
                 collection: Some(String::new()),
+                ..Default::default()
             }),
         )
         .await
@@ -4482,6 +4537,7 @@ mod tests {
                 structure: structure.into(),
                 separator: None,
                 collection: Some("Soundtracks".into()),
+                ..Default::default()
             }),
         )
         .await
@@ -4503,6 +4559,7 @@ mod tests {
                 structure: "{album}/\n  {% if nope %}{title}{% endif %}/{title}".into(),
                 separator: None,
                 collection: None,
+                ..Default::default()
             }),
         )
         .await
@@ -4532,6 +4589,7 @@ mod tests {
                 structure: structure.into(),
                 separator: None,
                 collection: None,
+                ..Default::default()
             }),
         )
         .await
@@ -4552,6 +4610,7 @@ mod tests {
                 structure: structure.into(),
                 separator: None,
                 collection: Some(String::new()),
+                ..Default::default()
             }),
         )
         .await
@@ -4725,6 +4784,7 @@ mod tests {
                 structure: "{% if series %}{series}/{% endif %}{album}/{title}".into(),
                 separator: None,
                 collection: None,
+                ..Default::default()
             }),
         )
         .await
@@ -4773,5 +4833,188 @@ mod tests {
             .await
             .unwrap();
         assert!(!final_setup.kinds.iter().any(|k| k.id == "series"));
+    }
+
+    // Bugs caught: 2, False positives: 1
+    #[tokio::test]
+    async fn restructure_refuses_album_split_and_preview_warns() {
+        let (state, lib_root) = editing_daemon("split-guard-api");
+        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+
+        // Give Record's tracks different track artists and add a cover.jpg.
+        let rec = lib_root.join("Record");
+        std::fs::write(rec.join("cover.jpg"), b"art").unwrap();
+        tags::write(
+            &rec.join("01.flac"),
+            &TagEdit {
+                artist: Some("Alice Longname".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tags::write(
+            &rec.join("02.flac"),
+            &TagEdit {
+                artist: Some("Bob".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rescan_now(&state);
+
+        // Preview of an accidental duplicated template fails statically with line/col.
+        let Json(bad) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}".into(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(bad.error.as_deref().is_some_and(|e| e.contains("{title}")));
+        assert_eq!(bad.error_line, Some(1));
+
+        // Preview of `{artist:10}/{album}/{title}` warns that Record splits.
+        let Json(warned) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{artist:10}/{album}/{title}".into(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(warned.error.is_none());
+        assert!(
+            warned
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Record") && w.contains("different folders")),
+            "{:?}",
+            warned.warning
+        );
+
+        // Device structure preview skips the Library album-split warning.
+        let Json(dev_prev) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{artist:10}/{album}/{title}".into(),
+                device: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(dev_prev.warning.is_none(), "{:?}", dev_prev.warning);
+
+        // Disagreeing album-wide tags don't falsely trigger the structure-split warning.
+        tags::write(
+            &lib_root.join("Other/01.flac"),
+            &TagEdit {
+                album_artist: Some("Other Artist".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rescan_now(&state);
+        let Json(stock) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{album_artist}/{album}/{title}".into(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(stock.warning.is_none(), "{:?}", stock.warning);
+        // Restore Other's album_artist so Other can move cleanly in Move all below.
+        tags::write(
+            &lib_root.join("Other/01.flac"),
+            &TagEdit {
+                album_artist: Some("Artist".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rescan_now(&state);
+
+        // Save `{artist}/{album}/{title}` and run Move all: Record is refused and untouched,
+        // while Other (same artist on both tracks) moves cleanly.
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.structure = "{artist}/{album}/{title}".into();
+        let _ = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+        let moved = restructure_all(state.clone()).await.unwrap();
+        assert_eq!(moved.albums, 1);
+        assert!(
+            moved
+                .failed
+                .iter()
+                .any(|f| f.title == "Record"
+                    && f.error.contains("split this album across 3 folders")),
+            "{:?}",
+            moved
+                .failed
+                .iter()
+                .map(|f| (&f.title, &f.error))
+                .collect::<Vec<_>>()
+        );
+        // Record's tracks and cover.jpg stayed intact in place.
+        assert!(rec.join("01.flac").exists());
+        assert!(rec.join("02.flac").exists());
+        assert!(rec.join("cover.jpg").exists());
+
+        // Saving an unrelated tag edit (genre) on Record under `{artist}/{album}/{title}`
+        // is also refused rather than splitting Record and leaving cover.jpg behind.
+        let rec_detail = detail(&state, "Record");
+        let unrelated = write_tags(
+            State(state.clone()),
+            Path(rec_detail.album.id.clone()),
+            Json(TagWrite {
+                album: TagEdit {
+                    genre: Some("Electronic".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert!(
+            matches!(unrelated, Err(TagWriteError::Api(ApiError(StatusCode::UNPROCESSABLE_ENTITY, ref msg))) if msg.contains("split this album across 3 folders")),
+            "unrelated tag edit should not split an already-splitting album"
+        );
+        assert!(rec.join("01.flac").exists());
+        assert!(rec.join("cover.jpg").exists());
+
+        // Switching back to `{album_artist}/{album}/{title}`: an intentional split
+        // (changing one track's album title via TagEditor) still succeeds.
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.structure = "{album_artist}/{album}/{title}".into();
+        let _ = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+        let rec_detail = detail(&state, "Record");
+        let first_track = rec_detail.tracks[0].id;
+        let intentional = write_tags(
+            State(state.clone()),
+            Path(rec_detail.album.id.clone()),
+            Json(TagWrite {
+                tracks: HashMap::from([(
+                    first_track,
+                    TagEdit {
+                        album: Some("Split Out".into()),
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert!(
+            intentional.is_ok(),
+            "intentional album-tag split should succeed"
+        );
     }
 }
