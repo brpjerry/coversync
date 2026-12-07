@@ -194,4 +194,99 @@ describe('structure-editor', () => {
 			'{% if album == "{album:10}" %}\n  {album}/{title}\n{% endif %}'
 		);
 	});
+
+	// Bugs caught: 0, False positives: 1
+	it('tokenizes, indents, and handles limits for inline and block {% set %} declarations', () => {
+		const src = [
+			"{% set label = O'Brien's %}",
+			'{% set album_slug = {album:40}/<{disc_number}-><{track_number} - >{title} %}',
+			'{% set track_name %}',
+			'  {% if multi_disc %}{disc_number}-{% endif %}{title}',
+			'{% endset %}',
+			'{% if collection == "Anime" %}',
+			'  {collection}/{album_slug}',
+			'{% else %}',
+			'  {label}/{album_artist}/{album}/{track_name}',
+			'{% endif %}'
+		].join('\n');
+
+		const lines = tokenizeStructure(src);
+		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual(src.split('\n'));
+
+		// Inline set highlights keyword, variable name, `=`, template vars/limits/slashes/legacy, and `%}`
+		expect(lines[1].filter((t) => t.kind !== 'plain')).toEqual([
+			{ kind: 'dir-delim', text: '{%' },
+			{ kind: 'keyword', text: 'set' },
+			{ kind: 'var', text: 'album_slug' },
+			{ kind: 'op', text: '=' },
+			{ kind: 'var', text: '{album' },
+			{ kind: 'limit', text: ':40' },
+			{ kind: 'var', text: '}' },
+			{ kind: 'slash', text: '/' },
+			{ kind: 'legacy', text: '<' },
+			{ kind: 'var', text: '{disc_number}' },
+			{ kind: 'legacy', text: '><' },
+			{ kind: 'var', text: '{track_number}' },
+			{ kind: 'legacy', text: '>' },
+			{ kind: 'var', text: '{title}' },
+			{ kind: 'dir-delim', text: '%}' }
+		]);
+
+		// Block set & endset keywords
+		expect(lines[2].filter((t) => t.kind !== 'plain')).toEqual([
+			{ kind: 'dir-delim', text: '{%' },
+			{ kind: 'keyword', text: 'set' },
+			{ kind: 'var', text: 'track_name' },
+			{ kind: 'dir-delim', text: '%}' }
+		]);
+		expect(lines[4].filter((t) => t.kind !== 'plain')).toEqual([
+			{ kind: 'dir-delim', text: '{%' },
+			{ kind: 'keyword', text: 'endset' },
+			{ kind: 'dir-delim', text: '%}' }
+		]);
+
+		// Apostrophe in inline `{% set %}` does not break subsequent collection extraction
+		expect(extractTemplateCollections(src)).toEqual(['Anime']);
+
+		// Limits include tags inside inline `{% set %}` and exclude declared variable names
+		expect(extractLimits(src)).toEqual([
+			['album', '40'],
+			['title', ''],
+			['collection', ''],
+			['album_artist', '']
+		]);
+		const updated = rewriteLimit(src, 'album', '30');
+		expect(updated).toContain('{% set album_slug = {album:30}/');
+		expect(updated).toContain('{album:30}/{track_name}');
+		expect(rewriteLimit(src, 'album_slug', '20')).toBe(src);
+
+		// Enter auto-indents after block `{% set name %}` but not after inline `{% set name = ... %}`
+		const blockHeader = '{% set track_name %}';
+		expect(editEnter(blockHeader, blockHeader.length, blockHeader.length).value).toBe(
+			'{% set track_name %}\n  '
+		);
+		const inlineDecl = '{% set album_slug = {album}/{title} %}';
+		expect(editEnter(inlineDecl, inlineDecl.length, inlineDecl.length).value).toBe(
+			'{% set album_slug = {album}/{title} %}\n'
+		);
+
+		// Unclosed `{%` or inline `{% set =` stays lossless and does not drop later limits
+		const partial = '{% if \n{album:40}/{title}';
+		expect(tokenizeStructure(partial).map((l) => l.map((t) => t.text).join(''))).toEqual(
+			partial.split('\n')
+		);
+		expect(extractLimits(partial)).toEqual([
+			['album', '40'],
+			['title', '']
+		]);
+		const partialSet = '{% set foo = {album:20}/{title}';
+		expect(tokenizeStructure(partialSet).map((l) => l.map((t) => t.text).join(''))).toEqual([
+			partialSet
+		]);
+		expect(extractLimits(partialSet)).toEqual([
+			['album', '20'],
+			['title', '']
+		]);
+		expect(extractTemplateCollections(partialSet)).toEqual([]);
+	});
 });

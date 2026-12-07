@@ -119,7 +119,9 @@ used on a home server.
   `multi_disc` and `single`. For tags that hold several values, `==` and `in`
   match if any split value matches, and an absent tag satisfies `!=` and
   `not in`. Newlines and indentation around line breaks are ignored, while
-  inline spaces stay. Legacy `< >` optional parts still work: a part in `< >`
+  inline spaces stay. Reusable parts can be declared once at the top with
+  `{% set name = … %}` or `{% set name %}…{% endset %}` and used as `{name}`.
+  Legacy `< >` optional parts still work: a part in `< >`
   is left out when a variable in it has no value, when it holds `{disc_number}`
   and the album has one disc, or when it holds `{track_number}` and the album
   is a single. A folder containing only omitted parts and whitespace disappears

@@ -168,6 +168,19 @@
 		}
 	}
 
+	function insertDeclaration() {
+		const text = textarea?.value ?? value;
+		applyEdit(
+			insertSnippet(
+				text,
+				0,
+				0,
+				'{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}\n',
+				'album_slug'
+			)
+		);
+	}
+
 	function onkeydown(e: KeyboardEvent) {
 		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'Escape') {
@@ -414,6 +427,14 @@
 			>
 				{'{% if not single %}'}
 			</button>
+			<button
+				type="button"
+				class="cond-chip"
+				onclick={insertDeclaration}
+				title="Declare a reusable path fragment at the top of the structure"
+			>
+				{'{% set name = … %}'}
+			</button>
 		</div>
 	</div>
 
@@ -445,8 +466,10 @@
 		>
 		across one or more lines with <code>==</code>, <code>!=</code>, <code>in</code>,
 		<code>and</code>, <code>or</code>, <code>not</code>, <code>multi_disc</code>, and
-		<code>single</code>. Indentation around line breaks is ignored. Legacy <code>&lt; &gt;</code> optional
-		parts still work.
+		<code>single</code>. Declare reusable parts at the top with
+		<code>{'{% set name = ... %}'}</code>
+		or <code>{'{% set name %}'}</code>…<code>{'{% endset %}'}</code>. Indentation around line breaks
+		is ignored. Legacy <code>&lt; &gt;</code> optional parts still work.
 	</p>
 </div>
 

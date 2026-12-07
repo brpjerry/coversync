@@ -5017,4 +5017,51 @@ mod tests {
             "intentional album-tag split should succeed"
         );
     }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn structure_preview_and_setup_support_set_declarations() {
+        let (state, lib_root) = editing_daemon("set-decl-api");
+        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let structure = "\
+{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}
+{% if collection %}{collection}/{album_artist}/{album_slug}
+{% else %}Uncategorized/{album_artist}/{album_slug}
+{% endif %}";
+        let Json(prev) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: structure.into(),
+                separator: None,
+                collection: None,
+                device: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(prev.error.is_none(), "unexpected error: {:?}", prev.error);
+        assert!(
+            prev.warning.is_none(),
+            "unexpected warning: {:?}",
+            prev.warning
+        );
+        assert!(
+            prev.examples.iter().all(|e| e
+                .to
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Uncategorized/"))),
+            "{:?}",
+            prev.examples
+                .iter()
+                .map(|e| (&e.from, &e.to))
+                .collect::<Vec<_>>()
+        );
+
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.structure = structure.into();
+        let _ = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+        assert_eq!(state.lib.library_setup().unwrap().structure, structure);
+    }
 }
