@@ -1,6 +1,6 @@
 [package]
 name = "coversyncd"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -12,8 +12,8 @@ axum = "0.8.9"
 base64 = "0.23.1"
 blake3 = "1.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
-coversync-core = { version = "0.1.0", path = "../coversync-core" }
-coversync-protocol = { version = "0.1.0", path = "../coversync-protocol" }
+coversync-core = { path = "../coversync-core" }
+coversync-protocol = { path = "../coversync-protocol" }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 libc = "0.2.191"
@@ -32,7 +32,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
-coversync-cli = { version = "0.1.0", path = "../coversync-cli" }
-coversync-desktop-core = { version = "0.1.0", path = "../coversync-desktop-core" }
-coversync-proxy = { version = "0.1.0", path = "../coversync-proxy" }
-coversync-replica = { version = "0.1.0", path = "../coversync-replica" }
+coversync-cli = { path = "../coversync-cli" }
+coversync-desktop-core = { path = "../coversync-desktop-core" }
+coversync-proxy = { path = "../coversync-proxy" }
+coversync-replica = { path = "../coversync-replica" }

@@ -1,52 +1,56 @@
 name: Release
 
-# Push a tag vX.Y.Z, where X.Y.Z is coversyncd's version, to publish a
-# GitHub release with the pacman package.
+# Push a tag vX.Y.Z (or vX.Y.Z-N for Arch packaging rebuilds) to publish a
+# GitHub release with the Arch Linux packages.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0 or v0.1.0-2)'
+        required: true
+        type: string
+      run-ci:
+        description: 'Force full CI tests to run even on minor, patch, or Arch rebuild tags'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
-  version:
-    name: Check the version
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: The tag names coversyncd's version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/coversyncd/Cargo.toml)
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag $GITHUB_REF_NAME doesn't match coversyncd's version, $version."
-            exit 1
-          fi
+  preflight:
+    uses: brpjerry/workflows/.github/workflows/release-preflight.yml@6988ee9056ebf0b152e20ad6b1327476c2768080
+    with:
+      dispatch-tag: ${{ inputs.tag }}
+      manifest-path: Cargo.toml
+      pkgbuild-path: packaging/arch/PKGBUILD
+      allow-pkgrel-override: true
+      force-ci: ${{ inputs.run-ci == true }}
 
   ci:
-    needs: version
+    needs: [preflight]
     uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.preflight.outputs.commit }}
+      pkgver: ${{ needs.preflight.outputs.pkgver }}
+      pkgrel: ${{ needs.preflight.outputs.pkgrel }}
+      release-mode: true
+      skip-ci: ${{ needs.preflight.outputs.skip-ci == 'true' }}
 
   publish:
-    name: Publish
-    needs: ci
-    runs-on: ubuntu-latest
+    needs: [preflight, ci]
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: arch-package
-          path: dist
-      - name: Checksums
-        working-directory: dist
-        run: sha256sum *.pkg.tar.zst > SHA256SUMS
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --title "coversync ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+    uses: brpjerry/workflows/.github/workflows/release-publish.yml@6988ee9056ebf0b152e20ad6b1327476c2768080
+    with:
+      tag: ${{ needs.preflight.outputs.tag }}
+      commit: ${{ needs.preflight.outputs.commit }}
+      title: coversync ${{ needs.preflight.outputs.tag }}
+      notes-file: ${{ needs.preflight.outputs.notes-file }}
+      prerelease: ${{ needs.preflight.outputs.prerelease == 'true' }}
+      mark-latest: ${{ needs.preflight.outputs.arch-only != 'true' }}
