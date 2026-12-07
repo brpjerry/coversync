@@ -62,7 +62,10 @@ impl Unreachable {
         .then(|| {
             Self::new(
                 upstream,
-                format!("It answered {status}, so coversync behind it may be stopped."),
+                format!(
+                    "Server returned HTTP {status}. The coversync service behind the proxy may \
+                     be stopped."
+                ),
             )
         })
     }
@@ -70,7 +73,7 @@ impl Unreachable {
     /// An error status, or a redirect that says nowhere.
     pub(crate) fn answered(upstream: &Upstream, status: StatusCode) -> Self {
         Self::from_status(upstream, status)
-            .unwrap_or_else(|| Self::new(upstream, format!("It answered {status}.")))
+            .unwrap_or_else(|| Self::new(upstream, format!("Server returned HTTP {status}.")))
     }
 
     /// What `/api/hello` answered, when it isn't coversync's hello.
@@ -78,15 +81,15 @@ impl Unreachable {
         match status {
             StatusCode::NOT_FOUND => Self::new(
                 upstream,
-                "It has no /api/hello: there's no coversync at that address, or it's a \
-                 coversync too old for this app.",
+                "No /api/hello endpoint found. This address may not be a coversync server, or \
+                 the server version is too old for this app.",
             ),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Self::new(
                 upstream,
                 format!(
-                    "It answered {status} for /api/hello, which coversync leaves open: a \
-                     login in front of the server blocks the check. To open it anyway, \
-                     start the app with --server or COVERSYNC_SERVER."
+                    "Server returned HTTP {status} for /api/hello. An authentication proxy in \
+                     front of the server is blocking the check. To bypass the check, start the \
+                     app with --server or COVERSYNC_SERVER."
                 ),
             ),
             _ => Self::answered(upstream, status),
@@ -97,8 +100,7 @@ impl Unreachable {
     pub(crate) fn not_coversync(upstream: &Upstream) -> Self {
         Self::new(
             upstream,
-            "Something answers there, but it isn't coversync, or it's a coversync too \
-             old for this app.",
+            "The server at this address isn't coversync, or its version is too old for this app.",
         )
     }
 
@@ -107,9 +109,7 @@ impl Unreachable {
     pub(crate) fn redirected(upstream: &Upstream, to: &str) -> Self {
         Self::new(
             upstream,
-            format!(
-                "It sends the page on to {to}. If that's the server, enter that address instead."
-            ),
+            format!("Server redirected to {to}. If that's the server, enter that address instead."),
         )
     }
 
@@ -122,7 +122,7 @@ impl Unreachable {
         };
         Self::new(
             upstream,
-            format!("It didn't answer within {seconds} seconds."),
+            format!("Server timed out after {seconds} seconds."),
         )
     }
 }
@@ -156,22 +156,24 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
     {
         return match tls {
             rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => with_raw(
-                "The system doesn't trust its certificate. Install the CA that signed it in \
-                 the system's certificate store.",
+                "The server's certificate isn't trusted. Install its signing CA in the \
+                 system certificate store.",
             ),
             rustls::Error::InvalidCertificate(
                 CertificateError::Expired | CertificateError::ExpiredContext { .. },
-            ) => with_raw("Its certificate has expired."),
+            ) => with_raw("The server's certificate has expired."),
             rustls::Error::InvalidCertificate(
                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-            ) => with_raw("Its certificate is for another name."),
-            rustls::Error::InvalidCertificate(_) => with_raw("Its certificate isn't valid."),
-            _ => with_raw("The secure connection failed."),
+            ) => with_raw("The server's certificate doesn't match this hostname."),
+            rustls::Error::InvalidCertificate(_) => {
+                with_raw("The server's certificate isn't valid.")
+            }
+            _ => with_raw("TLS connection failed."),
         };
     }
     // hyper-util's name for a failed name lookup.
     if causes.iter().any(|e| e.to_string() == "dns error") {
-        return with_raw("No server by that name was found.");
+        return with_raw("Could not resolve hostname.");
     }
     let kind = causes
         .iter()
@@ -179,19 +181,19 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
         .map(io::Error::kind);
     match kind {
         Some(io::ErrorKind::ConnectionRefused) => {
-            alone("The connection was refused: nothing is listening at that address.")
+            alone("Connection refused. Nothing is listening at that address.")
         }
-        Some(io::ErrorKind::TimedOut) => alone("It didn't answer in time."),
+        Some(io::ErrorKind::TimedOut) => alone("Connection timed out."),
         Some(io::ErrorKind::NetworkUnreachable | io::ErrorKind::HostUnreachable) => {
-            alone("The network has no way to it.")
+            alone("Network or host is unreachable.")
         }
         Some(
             io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::UnexpectedEof,
-        ) => with_raw("The connection closed before it answered."),
-        _ => with_raw("The connection failed."),
+        ) => with_raw("Connection closed before the server responded."),
+        _ => with_raw("Connection failed."),
     }
 }
 
@@ -218,20 +220,20 @@ mod tests {
     fn says_what_went_wrong() {
         let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
         let (reason, detail) = describe(&Named("tcp connect error", Some(refused)));
-        assert!(reason.starts_with("The connection was refused"));
+        assert!(reason.starts_with("Connection refused"));
         assert_eq!(detail, None, "the OS's words add nothing");
 
         let lookup =
             io::Error::other("failed to lookup address information: Name or service not known");
         let (reason, detail) = describe(&Named("dns error", Some(lookup)));
-        assert_eq!(reason, "No server by that name was found.");
+        assert_eq!(reason, "Could not resolve hostname.");
         assert_eq!(
             detail.as_deref(),
             Some("failed to lookup address information: Name or service not known")
         );
 
         let timeout = io::Error::new(io::ErrorKind::TimedOut, "deadline has elapsed");
-        assert_eq!(describe(&timeout).0, "It didn't answer in time.");
+        assert_eq!(describe(&timeout).0, "Connection timed out.");
     }
 
     #[test]
@@ -251,11 +253,11 @@ mod tests {
         );
         assert_eq!(
             describe(&tls(CertificateError::Expired)).0,
-            "Its certificate has expired."
+            "The server's certificate has expired."
         );
         assert_eq!(
             describe(&tls(CertificateError::NotValidForName)).0,
-            "Its certificate is for another name."
+            "The server's certificate doesn't match this hostname."
         );
     }
 }

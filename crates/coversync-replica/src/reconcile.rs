@@ -46,7 +46,7 @@ pub(crate) async fn reconcile(
         Ok::<_, std::io::Error>((lines, files))
     })
     .await?
-    .map_err(|e| Error::Storage(format!("couldn't list the folder: {e}")))?;
+    .map_err(|e| Error::Storage(format!("couldn't list sync folder: {e}")))?;
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
@@ -142,7 +142,7 @@ fn sample(
                 let mut buf = vec![0; 1 << 20];
                 loop {
                     if cancel.is_cancelled() {
-                        return Err(std::io::Error::other("cancelled"));
+                        return Err(std::io::Error::other("canceled"));
                     }
                     let n = match f.read(&mut buf) {
                         Ok(n) => n,
@@ -181,7 +181,7 @@ struct Cancellable<'a, R> {
 impl<R: Read> Read for Cancellable<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.cancel.is_cancelled() {
-            return Err(std::io::Error::other("cancelled"));
+            return Err(std::io::Error::other("canceled"));
         }
         self.inner.read(buf)
     }

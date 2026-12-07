@@ -285,7 +285,7 @@
 					aria-pressed={effectivePreviewCollection === undefined}
 					onclick={() => (previewCollection = undefined)}
 				>
-					Files’ own tags
+					Current tags
 				</button>
 				<button
 					type="button"
@@ -345,19 +345,19 @@
 				</p>
 			{/if}
 			{#if device && preview.examples.length}
-				<p class="requires">Example paths are shown before the device numbers names that clash.</p>
+				<p class="requires">Example paths shown before device filename deduplication.</p>
 			{/if}
 			{#if device && (preview.requires.length || preview.examples.some((e) => e.missing.length))}
 				<p class="requires">
-					Files with missing tags still go to the device. A missing value leaves that part empty, or
-					<b>_</b> for a whole name.
+					Files with missing tags still sync. Missing values are omitted, or replaced with <b>_</b>
+					if an entire segment is empty.
 				</p>
 			{:else if preview.requires.length}
 				<p class="requires">
-					Imported files need
+					Files require
 					{#each preview.requires as id, i (id)}<b>{label(id)}</b>{i < preview.requires.length - 1
 							? ', '
-							: ''}{/each}; these count as required tags.
+							: ''}{/each} (automatically treated as required tags).
 				</p>
 			{/if}
 		{:else}
@@ -384,7 +384,7 @@
 				</label>
 			{/each}
 			<span class="limits-hint"
-				>Characters. Longer values are cut, at a word break when one is close.</span
+				>Maximum characters. Longer values are truncated, preferably at a word boundary.</span
 			>
 		</div>
 	{/if}
@@ -469,7 +469,7 @@
 		<code>single</code>. Declare reusable parts at the top with
 		<code>{'{% set name = ... %}'}</code>
 		or <code>{'{% set name %}'}</code>…<code>{'{% endset %}'}</code>. Indentation around line breaks
-		is ignored. Legacy <code>&lt; &gt;</code> optional parts still work.
+		is ignored. Legacy <code>&lt; &gt;</code> optional syntax is still supported.
 	</p>
 </div>
 

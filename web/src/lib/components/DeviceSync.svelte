@@ -39,24 +39,24 @@
 
 	const ENDED: Record<SyncResult, string> = {
 		complete: 'Synced',
-		partial: 'Sync stopped part way',
-		cancelled: 'Sync cancelled',
+		partial: 'Sync partially completed',
+		cancelled: 'Sync canceled',
 		failed: 'Sync failed'
 	};
 	const STARTED: Record<SyncReason, string | null> = {
 		user: 'on request',
 		event: 'after a change',
-		timer: 'on a regular check',
-		wake: 'when it woke',
+		timer: 'scheduled',
+		wake: 'after waking',
 		other: null
 	};
 	const WHY: Record<string, string> = {
 		no_space: 'No space left',
-		path_too_long: 'Path too long for the device',
-		protected: 'A name the device keeps for itself',
-		changed: 'Changed on the device',
-		gone: 'Changed in the Library meanwhile',
-		io: "Couldn't be written"
+		path_too_long: 'Path too long for device',
+		protected: 'Reserved device filename',
+		changed: 'Modified on device',
+		gone: 'Modified in Library during sync',
+		io: 'Write failed'
 	};
 
 	function why(f: SyncFailure) {
@@ -70,8 +70,7 @@
 		const r = sync.running;
 		if (!r) return null;
 		const t = r.totals;
-		if (!t)
-			return { text: r.reconciling ? 'looking through its files' : 'getting ready', share: null };
+		if (!t) return { text: r.reconciling ? 'scanning device files' : 'preparing', share: null };
 		const total = t.put + t.move + t.delete;
 		if (!total) return { text: null, share: null };
 		const done = Math.min(r.progress.files, total);
@@ -127,7 +126,7 @@
 			{:else}
 				<span class="icon"><Clock size={14} /></span>
 				<!-- Its folder has been looked through in a sync that never reported its end. -->
-				<b>{sync.reconciled ? 'No sync has finished yet' : 'Never synced'}</b>
+				<b>{sync.reconciled ? 'No completed sync yet' : 'Never synced'}</b>
 			{/if}
 			{#if upToDate}<span class="tag ok">Up to date</span>{/if}
 		</p>
@@ -146,7 +145,7 @@
 					class="btn sm"
 					onclick={() => devices.syncAction(id, 'check')}
 					disabled={!!busy || sync.check_requested}
-					title="Look through its whole folder at its next sync, for files changed or removed on the device."
+					title="Scan the entire device folder on the next sync to detect modified or deleted files."
 				>
 					{#if busy === 'check'}<span class="spin"><LoaderCircle size={14} /></span>
 					{:else}<FolderSearch size={14} />{/if}
@@ -178,22 +177,21 @@
 	{/if}
 	{#if sync.check_requested}
 		<p class="line muted" in:fade={{ duration: 150 }}>
-			<Clock size={14} /> Its whole folder will be checked at its next sync.
+			<Clock size={14} /> Full folder check queued for next sync.
 		</p>
 	{/if}
 
 	{#if sync.no_library}
 		<p class="line warn">
-			<TriangleAlert size={14} /> The Library folder isn't available, so there's nothing to sync.
+			<TriangleAlert size={14} /> Library folder is unavailable; sync paused.
 		</p>
 	{:else}
 		{#if sync.pending.files}
-			<p class="line tabular">Still to sync: {sized(sync.pending)}</p>
+			<p class="line tabular">Pending: {sized(sync.pending)}</p>
 		{/if}
 		{#if sync.preparing}
 			<p class="line muted tabular">
-				{files(sync.preparing)}
-				{sync.preparing === 1 ? "isn't" : "aren't"} ready to send yet.
+				{files(sync.preparing)} preparing to send.
 			</p>
 		{/if}
 		{#if sync.too_long}
@@ -201,16 +199,14 @@
 				<TriangleAlert size={14} />
 				<span>
 					{files(sync.too_long)}
-					{sync.too_long === 1 ? 'has a path' : 'have paths'} this device can't use: too long, or with
-					a name it can't hold. A different folder structure may fit {sync.too_long === 1
-						? 'it'
-						: 'them'}.
+					{sync.too_long === 1 ? 'has an unsupported path' : 'have unsupported paths'} (too long or reserved
+					name). Try a shorter folder structure.
 				</span>
 			</p>
 		{/if}
 		{#if sync.short_bytes}
 			<p class="line warn">
-				<TriangleAlert size={14} /> It needs {bytes(sync.short_bytes)} more space to hold everything.
+				<TriangleAlert size={14} /> Needs {bytes(sync.short_bytes)} more free space to sync everything.
 			</p>
 		{/if}
 	{/if}
@@ -221,8 +217,8 @@
 				<p class="line bad">
 					<CircleX size={14} />
 					<span>
-						<b>{files(sync.failed.count)} couldn't be synced.</b>
-						<span class="muted">Each is skipped until it changes or is retried.</span>
+						<b>{files(sync.failed.count)} failed to sync.</b>
+						<span class="muted">Skipped until modified or retried.</span>
 					</span>
 				</p>
 				{#if manage}
@@ -257,8 +253,7 @@
 	{#if sync.remove_other && sync.other.files}
 		<div class="row">
 			<p class="line">
-				Its folder has {sized(sync.other)} that coversync didn't put there: they're removed at its next
-				sync.
+				{sized(sync.other)} not managed by coversync will be removed on the next sync.
 			</p>
 			{#if manage}
 				<button
@@ -274,12 +269,12 @@
 	{:else if sync.other.files}
 		<div class="row">
 			<p class="line">
-				Its folder has {sized(sync.other)} that coversync didn't put there. They're left as they are.
+				{sized(sync.other)} not managed by coversync (currently kept).
 			</p>
 			{#if manage}
 				{#if confirmRemove}
 					<div class="actions" in:fade={{ duration: 150 }}>
-						<span class="muted">Remove them from the device?</span>
+						<span class="muted">Remove unmanaged files from device?</span>
 						<button class="btn sm" onclick={() => (confirmRemove = false)}>Cancel</button>
 						<button class="btn sm danger" onclick={removeOther} disabled={!!busy}>
 							{#if busy === 'remove_other'}<span class="spin"><LoaderCircle size={14} /></span>{/if}

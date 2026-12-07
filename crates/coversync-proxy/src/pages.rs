@@ -24,10 +24,7 @@ pub(crate) fn text(status: StatusCode, message: &'static str) -> Response {
 }
 
 pub(crate) fn forbidden() -> Response {
-    text(
-        StatusCode::FORBIDDEN,
-        "This is the coversync app's own connection.",
-    )
+    text(StatusCode::FORBIDDEN, "Internal coversync desktop proxy.")
 }
 
 pub(crate) fn see_other(to: &str) -> Response {

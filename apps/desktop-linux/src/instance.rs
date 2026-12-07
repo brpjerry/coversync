@@ -103,7 +103,7 @@ pub fn claim(path: &Path) -> io::Result<Claim> {
     }
     Err(io::Error::new(
         io::ErrorKind::AddrInUse,
-        "another launch took the socket meanwhile",
+        "another instance claimed the socket",
     ))
 }
 
@@ -121,7 +121,7 @@ pub fn hand_over(mut stream: UnixStream, launch: &Launch) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "the running app didn't take the launch",
+            "running instance did not acknowledge the launch",
         ))
     }
 }
@@ -140,7 +140,7 @@ impl Listening {
             {
                 Ok(listener) => listener,
                 Err(err) => {
-                    tracing::warn!("later launches won't reach this window: {err}");
+                    tracing::warn!("single-instance listener failed to start: {err}");
                     return;
                 }
             };
@@ -148,7 +148,7 @@ impl Listening {
                 let stream = match listener.accept().await {
                     Ok((stream, _)) => stream,
                     Err(err) => {
-                        tracing::warn!("couldn't take a later launch: {err}");
+                        tracing::warn!("failed to accept incoming launch: {err}");
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         continue;
                     }
@@ -160,8 +160,8 @@ impl Listening {
                             on_launch(launch);
                             let _ = stream.write_all(b"ok\n").await;
                         }
-                        Ok(Err(err)) => tracing::warn!("couldn't read a later launch: {err}"),
-                        Err(_) => tracing::warn!("a later launch didn't say what it wanted"),
+                        Ok(Err(err)) => tracing::warn!("failed to read incoming launch: {err}"),
+                        Err(_) => tracing::warn!("incoming launch timed out"),
                     }
                 });
             }

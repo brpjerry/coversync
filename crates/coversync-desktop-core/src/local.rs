@@ -122,7 +122,7 @@ impl State {
         match answer {
             Ok(held) => {
                 tracing::debug!(
-                    "this computer holds {} of {}'s tracks",
+                    "found {} synced tracks for {}",
                     held.tracks.len(),
                     held.server
                 );
@@ -134,7 +134,7 @@ impl State {
                 self.again = Some(now + FRESH);
             }
             Err(why) => {
-                tracing::debug!("not playing from this computer's copy: {why}");
+                tracing::debug!("skipping local playback: {why}");
                 self.held = None;
                 self.again = Some(now + RETRY);
             }
@@ -194,7 +194,7 @@ impl Local {
             // An agent that goes by other settings than this app's keeps
             // a copy this app knows nothing of.
             if !service.reads().is(&file) {
-                return Err("the sync agent reads other settings than this app's".to_owned());
+                return Err("sync agent uses a different settings file".to_owned());
             }
             let config = Config::load(&file)?;
             let on = service.state().enabled;
@@ -205,10 +205,10 @@ impl Local {
         let (config, on) = settings;
         let root = match (on, config.server.as_deref(), config.root) {
             (true, Some(with), Some(root)) if same_server(with, &server) => root,
-            _ => return Err("sync isn't on for this server".to_owned()),
+            _ => return Err("sync is not enabled for this server".to_owned()),
         };
         let root = std::fs::canonicalize(&root)
-            .map_err(|e| format!("the sync folder {} isn't there: {e}", root.display()))?;
+            .map_err(|e| format!("sync folder {} not found: {e}", root.display()))?;
         let mut tracks = HashMap::new();
         let mut after: Option<String> = None;
         for _ in 0..MOST_PAGES {
@@ -227,7 +227,7 @@ impl Local {
                 }
             }
         }
-        Err("the server's list of what this computer holds didn't end".to_owned())
+        Err("server inventory pagination did not terminate".to_owned())
     }
 }
 
@@ -346,7 +346,7 @@ impl LocalFiles for Local {
                 if on {
                     state.seen_on = Some(Instant::now());
                 } else {
-                    tracing::debug!("sync is no longer on here: not playing from the copy");
+                    tracing::debug!("sync disabled; stopping local playback");
                     state.start_over(Some(server.clone()), Some(device));
                     // Asked again in a while, not at every track.
                     state.again = Some(Instant::now() + RETRY);

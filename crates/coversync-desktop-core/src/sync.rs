@@ -49,9 +49,9 @@ impl Config {
     pub fn load(file: &Path) -> Result<Self, String> {
         match fs::read(file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("{} can't be read: {e}.", file.display())),
+                .map_err(|e| format!("Can't read {}: {e}.", file.display())),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{} can't be read: {e}.", file.display())),
+            Err(e) => Err(format!("Can't read {}: {e}.", file.display())),
         }
     }
 
@@ -59,11 +59,11 @@ impl Config {
     pub fn save(&self, file: &Path) -> Result<(), String> {
         let mut config = self.clone();
         config.version = VERSION;
-        let failed = |e: io::Error| format!("{} can't be written: {e}.", file.display());
+        let failed = |e: io::Error| format!("Can't write {}: {e}.", file.display());
         // A path that isn't valid UTF-8 has no place in JSON: [`path`]
         // turns those away before they get here.
         let mut text = serde_json::to_vec_pretty(&config)
-            .map_err(|e| format!("{} can't be written: {e}.", file.display()))?;
+            .map_err(|e| format!("Can't write {}: {e}.", file.display()))?;
         text.push(b'\n');
         write_whole(file, &text, 0o666).map_err(failed)
     }
@@ -136,10 +136,10 @@ pub fn same_server(kept: &str, server: &str) -> bool {
 /// runs, so it's turned away.
 pub fn path(input: &Path) -> Result<PathBuf, String> {
     let path = std::path::absolute(input)
-        .map_err(|e| format!("{} isn't a usable path: {e}.", input.display()))?;
+        .map_err(|e| format!("Invalid path {}: {e}.", input.display()))?;
     if path.to_str().is_none() {
         return Err(format!(
-            "{} can't be kept in the settings: its name isn't valid UTF-8.",
+            "Can't save {} to settings: path isn't valid UTF-8.",
             path.display()
         ));
     }
@@ -155,10 +155,10 @@ pub fn folder(input: &Path) -> Result<PathBuf, String> {
         Ok(meta) if meta.is_dir() => Ok(path),
         Ok(_) => Err(format!("{} isn't a folder.", path.display())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Err(format!(
-            "There's no folder {}. Make it first.",
+            "Folder {} doesn't exist. Create it first.",
             path.display()
         )),
-        Err(e) => Err(format!("{} can't be used: {e}.", path.display())),
+        Err(e) => Err(format!("Can't use {}: {e}.", path.display())),
     }
 }
 
@@ -358,7 +358,7 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
         .arg("--user")
         .args(args)
         .output()
-        .map_err(|e| format!("systemctl couldn't be run: {e}."))?;
+        .map_err(|e| format!("Failed to run systemctl: {e}."))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -508,18 +508,18 @@ impl Panel {
         match self.service.reads() {
             reads if reads.is(&self.file) => Ok(()),
             Reads::File(theirs) => Err(Problem::new(
-                "Sync isn't this window's to set",
+                "Sync settings managed elsewhere",
                 format!(
-                    "The sync agent on this computer reads {}, and this window was started with \
-                     settings of its own ({}). Set sync up in the app started the usual way.",
+                    "The sync agent uses {}, while this window uses {}. Configure sync from \
+                     the default app profile instead.",
                     theirs.display(),
                     self.file.display()
                 ),
             )),
             _ => Err(Problem::new(
-                "Sync can't be set just now",
-                "The app couldn't find out which settings the sync agent reads (systemd didn't \
-                 say). Try again in a moment.",
+                "Sync settings unavailable",
+                "Couldn't determine which settings file the sync agent uses (no error details \
+                 from systemd). Try again in a moment.",
             )),
         }
     }
@@ -550,25 +550,23 @@ impl Panel {
 
     /// Turns sync on, with the server the window shows, or off.
     pub fn turn(&self, on: bool, server: Option<&str>, paired: bool) -> Result<(), Problem> {
-        let cant = |why: &str| Problem::new("Sync can't be turned on yet", why);
+        let cant = |why: &str| Problem::new("Can't enable sync", why);
         self.own()?;
         if !on {
             return self
                 .service
                 .turn(false)
-                .map_err(|why| Problem::new("Sync couldn't be turned off", why));
+                .map_err(|why| Problem::new("Couldn't disable sync", why));
         }
         let state = self.service.state();
         if !state.installed {
             return Err(cant(
-                "The sync agent isn't installed on this computer (the coversync-agent package).",
+                "The sync agent isn't installed (install the coversync-agent package).",
             ));
         }
         let mut config = self.config()?;
         let Some(server) = server else {
-            return Err(cant(
-                "Open a server first: sync is with the server the app shows.",
-            ));
+            return Err(cant("Connect to a server first."));
         };
         // A token file is the token of the server it was set up with. For
         // another server it mustn't be used (that would hand this one the
@@ -580,12 +578,12 @@ impl Panel {
         let own_file = config.token_file.is_some() && !moving;
         if !paired && !own_file {
             return Err(cant(
-                "This computer isn't paired with the server. Pair it first: Add device, in the \
+                "This device isn't paired with the server. Pair it from Add device in the \
                  server's Sync setup.",
             ));
         }
         if config.root.is_none() {
-            return Err(cant("Choose the folder for the copy first."));
+            return Err(cant("Choose a sync folder first."));
         }
         if moving {
             config.server = Some(server.to_owned());
@@ -600,14 +598,14 @@ impl Panel {
                 Ok(())
             }
         });
-        started.map_err(|why| Problem::new("Sync couldn't be turned on", why))
+        started.map_err(|why| Problem::new("Couldn't enable sync", why))
     }
 
     /// Sets the folder the copy is kept in. It has to exist. A running
     /// agent starts again to take it up; what's in the old folder stays.
     pub fn set_folder(&self, chosen: &Path) -> Result<(), Problem> {
         self.own()?;
-        let root = folder(chosen).map_err(|why| Problem::new("That folder can't be used", why))?;
+        let root = folder(chosen).map_err(|why| Problem::new("Invalid sync folder", why))?;
         let mut config = self.config()?;
         if config.root.as_deref() != Some(root.as_path()) {
             config.root = Some(root);
@@ -622,17 +620,17 @@ impl Panel {
         }
         self.service
             .restart()
-            .map_err(|why| Problem::new("The sync agent couldn't be started again", why))
+            .map_err(|why| Problem::new("Couldn't restart sync agent", why))
     }
 
     fn config(&self) -> Result<Config, Problem> {
-        Config::load(&self.file).map_err(|why| Problem::new("The sync settings can't be read", why))
+        Config::load(&self.file).map_err(|why| Problem::new("Couldn't read sync settings", why))
     }
 
     fn save(&self, config: &Config) -> Result<(), Problem> {
         config
             .save(&self.file)
-            .map_err(|why| Problem::new("The sync settings can't be saved", why))
+            .map_err(|why| Problem::new("Couldn't save sync settings", why))
     }
 }
 
@@ -706,9 +704,9 @@ mod tests {
         let server = "https://music.example/";
         let why = |result: Result<(), Problem>| result.unwrap_err().message;
 
-        assert!(why(panel.turn(true, None, false)).contains("Open a server"));
+        assert!(why(panel.turn(true, None, false)).contains("Connect to a server"));
         assert!(why(panel.turn(true, Some(server), false)).contains("isn't paired"));
-        assert!(why(panel.turn(true, Some(server), true)).contains("Choose the folder"));
+        assert!(why(panel.turn(true, Some(server), true)).contains("Choose a sync folder"));
         // Nothing was started, and nothing written, for any of those.
         assert!(service.calls().is_empty());
         assert!(!file.exists());
@@ -907,7 +905,7 @@ mod tests {
             panel.set_folder(&dir),
         ] {
             let why = refused.unwrap_err();
-            assert!(why.message.contains("couldn't find out"), "{why:?}");
+            assert!(why.message.contains("Couldn't determine"), "{why:?}");
         }
         assert_eq!(fs::read(&mine).unwrap(), before);
         assert!(service.calls().is_empty());
@@ -1185,7 +1183,7 @@ mod tests {
         assert!(
             folder(&dir.join("missing"))
                 .unwrap_err()
-                .contains("Make it")
+                .contains("Create it")
         );
         fs::write(dir.join("file"), b"").unwrap();
         assert!(

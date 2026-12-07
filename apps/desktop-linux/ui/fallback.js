@@ -48,7 +48,7 @@ function show(status, problem = status.problem) {
 	title.textContent =
 		problem?.title ??
 		(pairing
-			? 'Pair this computer'
+			? 'Pair this device'
 			: status.server
 				? 'coversync'
 				: 'Connect to a coversync server');
@@ -158,8 +158,8 @@ otherButton.addEventListener('click', async () => {
 forgetButton.addEventListener('click', async () => {
 	const server = forgettable;
 	const sure = confirm(
-		`Forget ${server}?\n\nThis computer's sign-in for it is removed, and what the window kept ` +
-			'of it. If this computer is paired with it, remove it from the server’s devices too.'
+		`Forget ${server}?\n\nThis removes your saved sign-in and local app data for this server. ` +
+			'If this device is paired, also remove it from the server’s device list.'
 	);
 	if (!sure) return;
 	// Whether or not all of it could be forgotten, the page shows what is left.

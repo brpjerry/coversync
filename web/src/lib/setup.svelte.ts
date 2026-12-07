@@ -246,20 +246,20 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			if (kept) this.unmoved = r.failed;
 			if (r.albums)
 				toast(
-					`Moved ${n(r.files, 'file')} of ${n(r.albums, 'album')} to fit the folder structure`,
+					`Moved ${n(r.files, 'file')} across ${n(r.albums, 'album')} to match the folder structure`,
 					'success'
 				);
-			else if (!r.failed.length)
-				toast('Every album is already where the folder structure puts it', 'success');
+			else if (!r.failed.length) toast('All albums already match the folder structure', 'success');
 			if (r.failed.length)
 				toast(
-					`${n(r.failed.length, 'album')} couldn't be moved: ` +
-						(kept ? 'see Library setup' : 'the Library setup changed meanwhile'),
+					`${n(r.failed.length, 'album')} couldn't be moved (` +
+						(kept ? 'see Library setup' : 'Library setup changed during move') +
+						')',
 					'error',
 					8000
 				);
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : 'Moving the albums failed', 'error', 8000);
+			toast(e instanceof ApiError ? e.message : 'Failed to move albums', 'error', 8000);
 		} finally {
 			this.moving = false;
 		}
@@ -286,10 +286,10 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 				this.#apply(r);
 				this.version++;
 				if (r.adopted)
-					toast(`Opened the library in ${r.setup.folder}, with its own rules`, 'info', 6000);
+					toast(`Opened library in ${r.setup.folder} with its saved rules`, 'info', 6000);
 				else toast('Library setup saved', 'success');
 			} catch (e) {
-				toast(e instanceof ApiError ? e.message : 'Saving the library setup failed', 'error', 6000);
+				toast(e instanceof ApiError ? e.message : 'Failed to save Library setup', 'error', 6000);
 			}
 		});
 	}

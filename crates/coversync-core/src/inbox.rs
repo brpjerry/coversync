@@ -121,7 +121,7 @@ pub fn acoustid_key(key: &str) -> crate::Result<Option<String>> {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(crate::Error::Invalid(
-            "An AcoustID API key is a short code of letters and digits, like the one on acoustid.org/my-applications.".into(),
+            "Invalid AcoustID API key. Use a key from acoustid.org/my-applications.".into(),
         ));
     }
     Ok(Some(key.to_string()))
@@ -180,7 +180,7 @@ pub fn check_folders(inbox: Option<&str>, library: Option<&str>) -> crate::Resul
     let (a, b) = (resolved(Path::new(a)), resolved(Path::new(b)));
     if within(&a, &b) || within(&b, &a) {
         return Err(crate::Error::Invalid(
-            "The Inbox and Library folders can't be the same or inside one another.".into(),
+            "The Inbox and Library folders can't be the same or nested inside each other.".into(),
         ));
     }
     Ok(())
@@ -207,7 +207,7 @@ pub fn check_uploads(
         && i != u
     {
         return Err(crate::Error::Invalid(
-            "The uploads folder can't hold the Inbox folder. Choose one inside it, or apart from it."
+            "The uploads folder can't contain the Inbox folder. Choose a folder inside the Inbox folder or separate from it."
                 .into(),
         ));
     }
@@ -215,7 +215,7 @@ pub fn check_uploads(
         && (within(&u, &l) || within(&l, &u))
     {
         return Err(crate::Error::Invalid(
-            "The uploads folder and the Library folder can't be the same or inside one another."
+            "The uploads folder and the Library folder can't be the same or nested inside each other."
                 .into(),
         ));
     }
@@ -246,7 +246,7 @@ pub fn check_trash(
             && (within(&t, &f) || within(&f, &t))
         {
             return Err(crate::Error::Invalid(format!(
-                "The trash folder and the {name} folder can't be the same or inside one another."
+                "The trash folder and the {name} folder can't be the same or nested inside each other."
             )));
         }
     }

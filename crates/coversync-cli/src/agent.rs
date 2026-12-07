@@ -79,12 +79,12 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Stop::NotPaired => f.write_str(
-                "This computer isn't paired with the server. Pair it in the coversync app, or \
-                 with `coversync pair`.",
+                "This device isn't paired with the server. Pair it in the coversync app or run \
+                 `coversync pair`.",
             ),
             Stop::Refused => f.write_str(
-                "The server no longer accepts this computer: it was revoked or removed in Sync \
-                 setup. Pair it again in the coversync app, or with `coversync pair`.",
+                "The server rejected this device's token. It may have been revoked or removed in \
+                 Sync setup. Pair again in the coversync app or with `coversync pair`.",
             ),
             Stop::Setup(why) => f.write_str(why),
         }
@@ -115,11 +115,11 @@ impl Hold {
         match self {
             Hold::Off => "Auto sync is off for this device.",
             Hold::Metered => "Waiting for an unmetered network.",
-            Hold::Battery => "Waiting for this computer to be plugged in.",
-            Hold::Finding => "Finding out about the network and the power.",
+            Hold::Battery => "Waiting for this device to be plugged in.",
+            Hold::Finding => "Checking network and power status.",
             Hold::Emptied => {
-                "The folder has lost its coversync files: is its disk mounted? Sync now, in \
-                 Sync setup, fills it again."
+                "The sync folder lost its coversync files. Make sure the drive is mounted, or \
+                 use Sync now in Sync setup to sync again."
             }
         }
     }
@@ -295,9 +295,9 @@ fn summary(report: &Report) -> String {
     match (report.outcome, said) {
         (Some(Outcome::Complete), _) if did.is_empty() => "Up to date.".to_owned(),
         (Some(Outcome::Complete), _) => format!("Up to date: {did}."),
-        (_, Some(message)) => format!("Not everything is synced yet: {message}"),
-        (_, None) if did.is_empty() => "Not everything is synced yet.".to_owned(),
-        (_, None) => format!("Not everything is synced yet ({did} so far)."),
+        (_, Some(message)) => format!("Sync incomplete: {message}"),
+        (_, None) if did.is_empty() => "Sync incomplete.".to_owned(),
+        (_, None) => format!("Sync incomplete ({did} so far)."),
     }
 }
 
@@ -444,7 +444,7 @@ struct Progressing {
 impl Observer for Progressing {
     fn phase(&self, phase: Phase) {
         match phase {
-            Phase::Listing | Phase::Sampling { .. } => self.shows.status("Checking the folder."),
+            Phase::Listing | Phase::Sampling { .. } => self.shows.status("Checking sync folder."),
             Phase::Planned { .. } => self.planned.notify_one(),
             _ => {}
         }
@@ -503,7 +503,7 @@ pub async fn run(
             tls: Tls::System,
         };
         let engine = Engine::new(&server, folder.storage.clone(), settings.options.clone())
-            .map_err(|e| Stop::Setup(format!("The agent couldn't start: {e}.")))?;
+            .map_err(|e| Stop::Setup(format!("Failed to start sync agent: {e}.")))?;
         let mut session = Session {
             settings: &settings,
             engine: &engine,
@@ -542,12 +542,12 @@ async fn load_token(
                 Ok(Ok(Some(token))) => return Ok(Some(token)),
                 Ok(Ok(None)) => return Err(Stop::NotPaired),
                 Ok(Err(why)) => why,
-                Err(_) => "The keychain didn't answer.".to_owned(),
+                Err(_) => "Keychain did not respond.".to_owned(),
             },
         };
         // A keychain that's locked or not up yet (the agent starts with
         // the session) is asked again.
-        tracing::warn!("{why} Asking again in {}", wait_text(wait));
+        tracing::warn!("{why} Retrying in {}.", wait_text(wait));
         shows.status(&why);
         tokio::select! {
             _ = shutdown.cancelled() => return Ok(None),
@@ -584,10 +584,10 @@ async fn open_folder(
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!(
-                "Waiting for the folder {}: it isn't there. Is its disk mounted?",
+                "Waiting for the folder {}: not found. Make sure the drive is mounted.",
                 root.display()
             ),
-            Err(e) => format!("The folder {} can't be used: {e}.", root.display()),
+            Err(e) => format!("Can't use folder {}: {e}.", root.display()),
         };
         if said.as_ref() != Some(&why) {
             tracing::warn!("{why}");
@@ -663,7 +663,7 @@ impl Session<'_> {
                 && (reason == Reason::User || settled)
             {
                 if !self.folder.still_there() {
-                    tracing::info!("the folder isn't the one that was opened: opening it again");
+                    tracing::info!("sync folder changed; reopening");
                     return Ended::Reopen(pending.reason);
                 }
                 let marked = self.folder.has_marker().await;
@@ -949,15 +949,15 @@ impl Session<'_> {
                 // what failed it, and is there again: once more, now.
                 Err(e) if e.is_transient() && (woke || network_back) && *failures == 0 => {
                     *failures += 1;
-                    tracing::info!("the sync failed as the network changed ({e}): trying again");
+                    tracing::info!("sync failed after network change ({e}); retrying");
                     Next::Retry(reason, Duration::ZERO)
                 }
                 Err(e) => {
                     *failures += 1;
                     let wait = backoff(&e, *failures);
-                    tracing::warn!("the sync failed: {e}; again in {}", wait_text(wait));
+                    tracing::warn!("sync failed: {e}; retrying in {}", wait_text(wait));
                     self.shows.status(&format!(
-                        "The last sync failed: {e}. Trying again in {}.",
+                        "Last sync failed: {e}. Retrying in {}.",
                         wait_text(wait)
                     ));
                     Next::Retry(reason, wait)
@@ -1247,13 +1247,10 @@ mod tests {
         report.outcome = Some(Outcome::Partial);
         assert_eq!(
             summary(&report),
-            "Not everything is synced yet (1 file downloaded, 3 removed so far)."
+            "Sync incomplete (1 file downloaded, 3 removed so far)."
         );
         report.message = Some("The device is full.".into());
-        assert_eq!(
-            summary(&report),
-            "Not everything is synced yet: The device is full."
-        );
+        assert_eq!(summary(&report), "Sync incomplete: The device is full.");
     }
 
     // Bugs caught: 0, False positives: 0

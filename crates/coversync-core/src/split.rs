@@ -223,7 +223,7 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
         }
         if p.chars().count() > PHRASE_CHARS || p.chars().any(char::is_control) {
             return Err(Error::Invalid(format!(
-                "A phrase to split names at can have at most {PHRASE_CHARS} characters, and no control characters."
+                "Split phrases can be at most {PHRASE_CHARS} characters and can't contain control characters."
             )));
         }
         let folded: String = p.chars().map(fold).collect();
@@ -236,7 +236,7 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
     }
     if out.len() > MAX_PHRASES {
         return Err(Error::Invalid(format!(
-            "Names can be split at up to {MAX_PHRASES} phrases."
+            "At most {MAX_PHRASES} split phrases are allowed."
         )));
     }
     Ok(out)

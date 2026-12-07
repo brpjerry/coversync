@@ -204,7 +204,7 @@ fn print_request(duration: u32, fingerprint: &str) -> String {
 }
 
 fn unreadable(service: &str, e: impl std::fmt::Display) -> Error {
-    Error::Remote(format!("{service} sent an unreadable answer: {e}"))
+    Error::Remote(format!("{service} returned an invalid response: {e}"))
 }
 
 impl<'a> Client<'a> {
@@ -332,7 +332,9 @@ impl<'a> Client<'a> {
     /// A release with its tracks, credits, labels and genres.
     pub fn release(&self, id: &str) -> Result<Answer<Release>> {
         if !is_mbid(id) {
-            return Err(Error::Invalid(format!("'{id}' isn't a MusicBrainz id")));
+            return Err(Error::Invalid(format!(
+                "'{id}' isn't a valid MusicBrainz ID"
+            )));
         }
         self.get(
             &format!("{MUSICBRAINZ_URL}/release/{id}"),
@@ -490,7 +492,7 @@ fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Val
             .read_json()
             .map_err(|e| {
                 Error::Remote(format!(
-                    "AcoustID sent an unreadable answer (HTTP {status}): {e}"
+                    "AcoustID returned an invalid response (HTTP {status}): {e}"
                 ))
             })?;
         if body.status == "ok" {
@@ -508,9 +510,9 @@ fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Val
         });
         return Err(match err.code {
             // 4: invalid API key; 5: invalid/disabled application.
-            4 | 5 => Error::Invalid(
-                "AcoustID didn't accept the API key. Check it in Inbox setup.".into(),
-            ),
+            4 | 5 => {
+                Error::Invalid("AcoustID rejected the API key. Check it in Inbox setup.".into())
+            }
             _ => Error::Remote(format!("AcoustID: {}", err.message)),
         });
     }
@@ -794,9 +796,7 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
             // Over the rate limit, or briefly unavailable.
             429 | 503 if attempt < 2 => std::thread::sleep(Duration::from_secs(2 + attempt)),
             status => {
-                return Err(Error::Remote(format!(
-                    "MusicBrainz answered with HTTP {status}"
-                )));
+                return Err(Error::Remote(format!("MusicBrainz returned HTTP {status}")));
             }
         }
     }
@@ -850,7 +850,7 @@ fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
             let res = ART_AGENT
                 .get(url)
                 .call()
-                .map_err(unreachable("the Cover Art Archive"))?;
+                .map_err(unreachable("Cover Art Archive"))?;
             match res.status().as_u16() {
                 200 => break 'call res,
                 // 403 and 410: an image the Internet Archive no longer
@@ -860,7 +860,7 @@ fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
                 500..=599 if attempt < 2 => std::thread::sleep(Duration::from_secs(1 + attempt)),
                 status => {
                     return Err(Error::Remote(format!(
-                        "The Cover Art Archive answered with HTTP {status}"
+                        "Cover Art Archive returned HTTP {status}"
                     )));
                 }
             }
@@ -882,7 +882,7 @@ fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
     {
         Ok(bytes) => Ok(Fetched::Image(bytes)),
         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(Fetched::TooLarge),
-        Err(e) => Err(unreachable("the Cover Art Archive")(e)),
+        Err(e) => Err(unreachable("Cover Art Archive")(e)),
     }
 }
 
@@ -902,7 +902,9 @@ pub fn front_cover(
     for (path, id, from) in places {
         let Some(id) = id else { continue };
         if !is_mbid(id) {
-            return Err(Error::Invalid(format!("'{id}' isn't a MusicBrainz id")));
+            return Err(Error::Invalid(format!(
+                "'{id}' isn't a valid MusicBrainz ID"
+            )));
         }
         for size in ["front", "front-1200"] {
             match fetch_image(&format!("{COVER_ART_URL}/{path}/{id}/{size}"), limit)? {

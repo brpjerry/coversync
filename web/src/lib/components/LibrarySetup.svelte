@@ -175,16 +175,16 @@
 	];
 	function placementText(id: ArtPlacement) {
 		if (id === 'file')
-			return `${artName}.jpg beside the tracks. A folder image is renamed; art found only inside the files is saved out.`;
+			return `${artName}.jpg beside the tracks. Existing folder art is renamed; embedded-only art is extracted.`;
 		if (id === 'embedded')
-			return "Inside every audio file. Tracks without art get the album's cover; no image file is written.";
-		return `${artName}.jpg beside the tracks, and the cover embedded in every file.`;
+			return 'Embedded in every audio file. Tracks without art receive the album cover; no image file is created.';
+		return `${artName}.jpg beside the tracks, plus embedded in every audio file.`;
 	}
 	let withoutArt = $derived(
 		setup.coverage
 			? setup.coverage.without_art
-				? `${count(setup.coverage.without_art)} of ${count(setup.coverage.albums)} Inbox albums have none.`
-				: 'Every Inbox album has some.'
+				? `${count(setup.coverage.without_art)} of ${count(setup.coverage.albums)} Inbox albums have no art.`
+				: 'All Inbox albums have art.'
 			: ''
 	);
 
@@ -210,14 +210,10 @@
 	}
 </script>
 
-<SetupPane
-	{back}
-	title="Library setup"
-	description="Where coversync keeps the files it manages, how it lays them out, and the rules they follow."
->
+<SetupPane {back} title="Library setup">
 	{#if setup.failed}
 		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load the library setup from coversyncd.
+			<TriangleAlert size={18} /> Couldn't load Library setup from coversyncd.
 			<button class="btn sm" onclick={() => setup.load()}>Retry</button>
 		</div>
 	{:else if !setup.loaded}
@@ -229,9 +225,8 @@
 				<div>
 					<h2 id="location-title">Library folder</h2>
 					<p>
-						Imported albums are written here, and the library's rules and index are kept with them
-						in <code>.coversync</code>, so the folder can move as a whole. It can't be inside the
-						Inbox folder.
+						Imported albums are saved here, with rules and index stored inside
+						<code>.coversync</code> so the folder stays portable. Cannot be inside the Inbox folder.
 					</p>
 				</div>
 			</header>
@@ -248,8 +243,8 @@
 					<p class="db-problem" role="alert">
 						<TriangleAlert size={15} />
 						<span>
-							coversync can't keep the library's database in this folder ({setup.libraryProblem}),
-							so it's indexed for this session only and imports are off.
+							coversync can't store the library database in this folder ({setup.libraryProblem}).
+							The library is indexed for this session only and imports are disabled.
 						</span>
 					</p>
 				{/if}
@@ -266,8 +261,8 @@
 				<div>
 					<h2 id="structure-title">Folder structure</h2>
 					<p>
-						Where each file goes inside the library folder. Each / starts a folder, {'{variables}'}
-						are filled from tags, and the file extension is added for you.
+						Path template inside the Library folder. Use <code>/</code> for folders and
+						<code>{'{variables}'}</code> for tags; file extensions are added automatically.
 					</p>
 				</div>
 			</header>
@@ -285,12 +280,12 @@
 				/>
 				<div class="restructure">
 					<p>
-						Albums stay in the folders they were put in until their tags are saved. Move them all to
-						where this structure puts them.
+						Existing albums stay in their current folders until their tags are saved. Move all
+						albums to match the saved structure.
 					</p>
 					{#if confirmingMove && !setup.moving}
 						<div class="confirm" in:fly={{ x: 12, duration: 220 }}>
-							<span>Move every album that doesn't fit?</span>
+							<span>Move all albums that don't match?</span>
 							<button class="btn sm" onclick={() => (confirmingMove = false)}>Cancel</button>
 							<button
 								class="btn sm primary"
@@ -307,7 +302,7 @@
 							title={moveBlocked ?? undefined}
 						>
 							{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
-							{:else}<FolderSync size={16} /> Move files to fit{/if}
+							{:else}<FolderSync size={16} /> Move files to match{/if}
 						</button>
 					{/if}
 				</div>
@@ -337,9 +332,8 @@
 				<div>
 					<h2 id="separator-title">Multiple values</h2>
 					<p>
-						When MusicBrainz has several values for one tag, such as artists, genres or release
-						types, they're joined into one with this separator. Names joined by a phrase like feat.
-						are split apart with it too, so each artist can be filtered on its own.
+						Separator used to join multi-value MusicBrainz tags (such as artists, genres, or release
+						types) and split artist names for filtering.
 					</p>
 				</div>
 			</header>
@@ -367,10 +361,10 @@
 				</div>
 				<p class="name-hint" class:bad={separatorBad} id="separator-hint">
 					{#if separatorBad}
-						The separator needs a character other than a space, and at most 8 in all.
+						Separator must include a non-space character and be at most 8 characters.
 					{:else}
-						Two genres are suggested as <code class="joined">{joinedExample(setup.separator)}</code
-						>. Tags already in your files stay as they are.
+						Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file
+						tags are unchanged.
 					{/if}
 				</p>
 				<div class="phrases-field">
@@ -416,17 +410,17 @@
 				{/if}
 				<p class="name-hint" class:bad={phraseBad} id="split-hint">
 					{#if phraseBad}
-						A phrase can have at most 32 characters.
+						Phrases can be at most 32 characters.
 					{:else if setup.splitAt.length}
-						In artist, album artist and other tags naming people, a phrase between two names becomes
-						the separator, on import and in MusicBrainz's suggestions{#if phraseExamples.length}:
-							{#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined"
+						In artist, album artist, and other person tags, these phrases are replaced with the
+						separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
+							(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined"
 									>{ex.from}</code
 								>
-								becomes <code class="joined">{ex.to}</code>{/each}{/if}. A : or . right after a
-						phrase goes with it. Filters offer each name on its own.
+								→ <code class="joined">{ex.to}</code>{/each}){/if}. Trailing colons or periods are
+						included. Sidebar filters list each name separately.
 					{:else}
-						Names stay as they are.
+						Names are not split.
 					{/if}
 				</p>
 			</div>
@@ -442,8 +436,8 @@
 				<div>
 					<h2 id="subs-title">Substitutions</h2>
 					<p>
-						Regular expressions that change tags on import and in MusicBrainz's suggestions, once
-						names are split, in this order. Tags typed in the import dialog stay as typed.
+						Regular expressions applied to tags in order on import and in MusicBrainz suggestions,
+						after name splitting. Manual edits in the import dialog are not modified.
 					</p>
 				</div>
 			</header>
@@ -511,14 +505,13 @@
 					>
 				</div>
 				<p class="name-hint">
-					Written as in vim, <code>s/pattern/replacement/flags</code>, with Perl-style patterns:
-					<code>(a|b)+</code>, <code>\d{'{'}4}</code>, <code>\b</code>. Flags: <code>g</code> for
-					every match, <code>i</code> to ignore case. In the replacement, <code>&amp;</code> is the
-					match,
-					<code>\1</code>–<code>\9</code> its groups; <code>\u</code> and <code>\U…\E</code>
-					make them upper case, <code>\l</code> and <code>\L…\E</code> lower. Names, genres, release types
-					and MusicBrainz artist IDs, split by the separator, are changed one by one; other tags whole.
-					A rule that would leave a tag empty is skipped.
+					Uses vim syntax <code>s/pattern/replacement/flags</code> with Perl-style regex (<code
+						>(a|b)+</code
+					>, <code>\d{'{'}4}</code>, <code>\b</code>). Flags: <code>g</code>
+					(all matches), <code>i</code> (case-insensitive). In replacements, <code>&amp;</code> is
+					the full match, <code>\1</code>–<code>\9</code> are capture groups, and
+					<code>\u</code>/<code>\U…\E</code> or <code>\l</code>/<code>\L…\E</code> change case. Multi-value
+					tags are processed per value. Rules that would empty a tag are skipped.
 				</p>
 			</div>
 		</section>
@@ -532,7 +525,7 @@
 				<span class="card-icon"><ShieldCheck size={20} /></span>
 				<div>
 					<h2 id="rules-title">Rules</h2>
-					<p>A file has to pass every rule before coversync takes it into the Library.</p>
+					<p>Requirements files must meet before importing into the Library.</p>
 				</div>
 			</header>
 
@@ -541,7 +534,6 @@
 					<span class="rule-icon"><Tags size={17} /></span>
 					<div class="rule-text">
 						<h3>Require tags</h3>
-						<p>Each managed file needs a value for every checked tag.</p>
 					</div>
 					<div class="rule-actions">
 						<button class="btn sm" onclick={() => setup.setAll(setup.essentials, true)}>
@@ -559,20 +551,20 @@
 
 				<div class="impact" aria-live="polite">
 					{#if meeting === null}
-						<span class="impact-text muted">Checking the Inbox…</span>
+						<span class="impact-text muted">Checking Inbox…</span>
 					{:else}
 						<span class="impact-text">
 							<b class="tabular">{count(Math.round(shown.current))}</b>
 							of {count(setup.coverage?.albums ?? 0)} Inbox albums
 							{setup.required.size
-								? 'have every required tag, counting autofill'
-								: 'qualify, since no tags are required yet'}
+								? 'have all required tags (including autofill)'
+								: 'qualify (no tags required)'}
 						</span>
 						<span class="required tabular">{setup.required.size} required</span>
 					{/if}
 					<span class="meter"><span style:transform="scaleX({ratio})"></span></span>
 					{#if scanning}<span class="impact-note"
-							>The Inbox is being scanned; numbers update when it finishes.</span
+							>Scanning Inbox; counts will update when finished.</span
 						>{/if}
 				</div>
 
@@ -679,14 +671,13 @@
 					<span class="rule-icon"><ImageIcon size={17} /></span>
 					<div class="rule-text">
 						<h3>Album art</h3>
-						<p>How managed albums keep their cover. Importing puts it in place for you.</p>
 					</div>
 				</div>
 
 				<Toggle
 					bind:checked={setup.art.required}
 					label="Require album art"
-					description="Albums with no art need attention, and importing one asks for an image. {withoutArt}"
+					description={withoutArt || undefined}
 				/>
 
 				<div class="placements" role="radiogroup" aria-label="Where album art goes">
@@ -738,11 +729,11 @@
 						</div>
 						<p class="name-hint" class:bad={artNameBad}>
 							{#if artNameBad}
-								A file name can't contain / \\ : * ? &quot; &lt; &gt; |, start with a dot, or be a
-								name Windows keeps for itself, such as CON.
+								File names can't contain / \\ : * ? &quot; &lt; &gt; |, start with a dot, or use
+								Windows reserved names (such as CON).
 							{:else}
-								Whatever the image was called in the Inbox, it's saved as <code>{artName}.jpg</code
-								>, or <code>.png</code> / <code>.webp</code> to match the image. Other images stay behind.
+								Saved as <code>{artName}.jpg</code> (or <code>.png</code> / <code>.webp</code>
+								matching the source format). Other image files are not copied.
 							{/if}
 						</p>
 					</div>
@@ -814,12 +805,6 @@
 			rotate: 360deg;
 		}
 	}
-	.rule-text p {
-		margin: 2px 0 0;
-		color: var(--text-2);
-		font-size: 13.5px;
-	}
-
 	.rule {
 		display: grid;
 		gap: 14px;

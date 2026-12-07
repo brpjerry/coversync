@@ -94,8 +94,7 @@ impl System {
                 tokio::time::sleep(ANSWER_WAIT).await;
                 if conditions.send_if_modified(|c| settle(c, true, true)) {
                     tracing::info!(
-                        "the desktop didn't say in time: taking what isn't known as an unmetered \
-                         network and mains power"
+                        "system services timed out; assuming unmetered network and AC power"
                     );
                 }
             };
@@ -118,8 +117,8 @@ impl System {
                                     let why =
                                         ended.err().map_or(String::new(), |e| format!(" ({e})"));
                                     tracing::info!(
-                                        "not listening to NetworkManager{why}: every network \
-                                         counts as unmetered until it's there"
+                                        "NetworkManager unavailable{why}; treating networks as \
+                                         unmetered"
                                     );
                                 }
                                 // What it said last is no longer true to anything.
@@ -138,10 +137,7 @@ impl System {
                                 if !std::mem::replace(&mut said, true) {
                                     let why =
                                         ended.err().map_or(String::new(), |e| format!(" ({e})"));
-                                    tracing::info!(
-                                        "not listening to UPower{why}: the power counts as mains \
-                                         until it's there"
-                                    );
+                                    tracing::info!("UPower unavailable{why}; assuming AC power");
                                 }
                                 conditions.send_if_modified(|c| {
                                     c.on_battery.replace(false) != Some(false)
@@ -158,8 +154,8 @@ impl System {
                     }
                     Err(e) => {
                         tracing::info!(
-                            "no system bus ({e}): taking the network as unmetered and the power \
-                             as mains"
+                            "system D-Bus unavailable ({e}); assuming unmetered network and AC \
+                             power"
                         );
                         conditions.send_if_modified(|c| settle(c, true, true));
                     }
@@ -335,7 +331,7 @@ async fn power(bus: &Connection, conditions: &watch::Sender<Conditions>) -> zbus
 async fn within<T>(asked: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     tokio::time::timeout(ANSWER_WAIT, asked)
         .await
-        .unwrap_or_else(|_| Err(zbus::Error::Failure("no answer in time".into())))
+        .unwrap_or_else(|_| Err(zbus::Error::Failure("timed out".into())))
 }
 
 async fn sleep(bus: &Connection, nudges: &mpsc::UnboundedSender<Nudge>) -> zbus::Result<()> {

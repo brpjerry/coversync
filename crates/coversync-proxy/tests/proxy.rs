@@ -565,7 +565,7 @@ async fn reports_a_server_that_cant_be_reached() {
     let body = text(res).await;
     assert!(
         body.starts_with(&format!(
-            "{{\"error\":\"Can't reach {server}. The connection was refused"
+            "{{\"error\":\"Can't reach {server}. Connection refused"
         )),
         "{body}"
     );
@@ -627,7 +627,7 @@ async fn reports_a_server_down_behind_its_reverse_proxy() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY, "passed through");
     assert_eq!(
         reports.try_recv().unwrap().reason,
-        "It answered 502 Bad Gateway, so coversync behind it may be stopped."
+        "Server returned HTTP 502 Bad Gateway. The coversync service behind the proxy may be stopped."
     );
     assert!(window.proxy.check(&up).await.is_err());
 
@@ -742,21 +742,21 @@ async fn check_wants_coversync() {
     );
     let moved = reason("/moved/").await;
     assert!(
-        moved.contains(&format!("on to http://{addr}/coversync/api/hello")),
+        moved.contains(&format!("redirected to http://{addr}/coversync/api/hello")),
         "a redirect outside the prefix isn't: {moved}"
     );
     assert!(reason("/huge/").await.contains("isn't coversync"));
     assert!(reason("/spa/").await.contains("isn't coversync"));
     assert!(reason("/old/").await.contains("too old for this app"));
-    assert!(reason("/coversycn/").await.contains("no /api/hello"));
+    assert!(reason("/coversycn/").await.contains("No /api/hello"));
     let guarded = reason("/guarded/").await;
     assert!(
-        guarded.contains("login in front of the server") && guarded.contains("--server"),
+        guarded.contains("authentication proxy") && guarded.contains("--server"),
         "{guarded}"
     );
     let upgrade = reason("/https/").await;
     assert!(
-        upgrade.contains(&format!("on to https://{addr}/https/api/hello")),
+        upgrade.contains(&format!("redirected to https://{addr}/https/api/hello")),
         "{upgrade}"
     );
 }
@@ -819,7 +819,7 @@ async fn check_follows_five_redirects_and_no_more() {
     let proxy = Proxy::builder().start().await.unwrap();
     assert_eq!(proxy.check(&upstream(addr, "/five/")).await, Ok(()));
     let six = proxy.check(&upstream(addr, "/six/")).await.unwrap_err();
-    assert_eq!(six.reason, "It redirects too many times.");
+    assert_eq!(six.reason, "Too many redirects.");
 }
 
 #[tokio::test]
@@ -980,7 +980,7 @@ async fn a_page_load_that_gets_no_answer_is_reported() {
     let res = window.send(page_load(&window, "/coversync/")).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
     let report = reports.try_recv().unwrap();
-    assert_eq!(report.reason, "It didn't answer within 0.3 seconds.");
+    assert_eq!(report.reason, "Server timed out after 0.3 seconds.");
 
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(!api.is_finished(), "the API call still waits");
@@ -1007,7 +1007,7 @@ async fn a_page_load_sent_off_to_another_origin_is_reported() {
     assert!(
         report
             .reason
-            .contains(&format!("on to https://{addr}/coversync/")),
+            .contains(&format!("redirected to https://{addr}/coversync/")),
         "{report:?}"
     );
 }

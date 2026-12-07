@@ -34,8 +34,8 @@
 	bind:this={button}
 	class="icon-btn"
 	onclick={toggle}
-	aria-label="Upload to the Inbox"
-	title="Upload to the Inbox"
+	aria-label="Upload to Inbox"
+	title="Upload to Inbox"
 	aria-haspopup="menu"
 	aria-expanded={!!menu}
 >
@@ -50,9 +50,9 @@
 	<ContextMenu
 		x={menu.x}
 		y={menu.y}
-		title="Upload to the Inbox"
+		title="Upload to Inbox"
 		items={[
-			{ label: 'A folder…', icon: FolderUp, run: () => folders?.click() },
+			{ label: 'Folder…', icon: FolderUp, run: () => folders?.click() },
 			{ label: 'Files…', icon: FileUp, run: () => files?.click() }
 		]}
 		anchor={button}

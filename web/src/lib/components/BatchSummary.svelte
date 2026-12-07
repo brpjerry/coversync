@@ -92,7 +92,7 @@
 							{:else if item.status === 'failed'}
 								<TriangleAlert size={13} /> {item.error}
 							{:else if item.status === 'skipped'}
-								Skipped: it stays in the Inbox
+								Skipped (kept in Inbox)
 							{:else}
 								Not imported
 							{/if}

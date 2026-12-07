@@ -91,8 +91,8 @@ pub fn cover_file_name(typed: &str, used: bool) -> Result<String> {
             || name.chars().count() > 64)
     {
         return Err(Error::Invalid(
-            "The cover file name can't contain / \\ : * ? \" < > |, start with a dot, or be \
-             a name Windows keeps for itself, such as CON."
+            "The cover file name can't contain / \\ : * ? \" < > |, start with a dot, or use \
+             a Windows reserved name (such as CON)."
                 .into(),
         ));
     }
@@ -155,7 +155,7 @@ fn extension(format: ImageFormat) -> &'static str {
 impl Art {
     /// Check that `data` is an image coversync can read.
     pub fn new(data: Vec<u8>) -> Result<Self> {
-        let unreadable = || Error::Invalid("That file isn't a JPEG, PNG or WebP image.".into());
+        let unreadable = || Error::Invalid("File isn't a valid JPEG, PNG, or WebP image.".into());
         if data.len() > MAX_BYTES {
             return Err(Error::Invalid(format!(
                 "Album art can be at most {} MB.",

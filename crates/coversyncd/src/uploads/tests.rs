@@ -639,7 +639,7 @@ async fn an_uploads_folder_is_promised_only_where_an_upload_can_make_it() {
     let (status, err) = app.call(Method::PUT, "/api/inbox/setup", Some(body)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
-        err["error"].as_str().unwrap().contains("isn't there"),
+        err["error"].as_str().unwrap().contains("doesn't exist"),
         "{err}"
     );
     let body = setup_with_uploads(&app, &app.dir.join("Uploads")).await;

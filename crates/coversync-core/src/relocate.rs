@@ -88,14 +88,14 @@ fn unscanned(to: &Path) -> Option<&'static str> {
     let mut parts = to.components().peekable();
     while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
-            return Some("a name that isn't one");
+            return Some("an invalid path component");
         };
         if parts.peek().is_none() {
             if name.as_bytes().starts_with(b".") {
                 return Some("a file name starting with a dot");
             }
         } else if own(name) {
-            return Some("a folder name coversync keeps for itself");
+            return Some("a reserved coversync folder name");
         }
     }
     None
@@ -213,7 +213,7 @@ fn rename_new(
     match renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE) {
         Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the file system can't rename without the risk of replacing a file (a network share, say), which the Library isn't supported on",
+            "filesystem doesn't support atomic non-overwriting renames (such as a network share), which isn't supported for the Library",
         )),
         r => Ok(r?),
     }
@@ -240,7 +240,7 @@ fn check_moves(dir: BorrowedFd<'_>) -> io::Result<()> {
         if folds {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "names that differ only in case are one file there (FAT, or a share, say), which the Library isn't supported on",
+                "filesystem is case-insensitive (such as FAT or a network share), which isn't supported for the Library",
             ));
         }
         rename_new(dir, OsStr::new(&from), dir, OsStr::new(&to))?;
@@ -250,7 +250,7 @@ fn check_moves(dir: BorrowedFd<'_>) -> io::Result<()> {
     let kept = moved.and_then(|before| match entry(dir, OsStr::new(&to))? {
         Some(after) if after.st_dev == before.st_dev && after.st_ino == before.st_ino => Ok(()),
         _ => Err(io::Error::other(
-            "a file renamed there doesn't stay the same file to the system",
+            "filesystem doesn't preserve file inodes across renames",
         )),
     });
     unlinkat(dir, made.as_str(), AtFlags::empty())?;
@@ -351,7 +351,7 @@ fn plan_inner(
                     && let Some(why) = unscanned(&to)
                 {
                     return Err(Error::Invalid(format!(
-                        "The folder structure would put {file} at {}, where a scan wouldn't find it ({why}).",
+                        "The folder structure would move {file} to {}, which wouldn't be scanned ({why}).",
                         to.display()
                     )));
                 }
@@ -367,13 +367,13 @@ fn plan_inner(
                             .unwrap_or_else(|| v.clone())
                     })
                     .collect();
-                lacking.push(format!("{file} would have no {}", names.join(", ")));
+                lacking.push(format!("{file} is missing {}", names.join(", ")));
             }
         }
     }
     if !lacking.is_empty() {
         return Err(Error::Invalid(format!(
-            "The folder structure needs values these files wouldn't have: {}.",
+            "The folder structure requires missing tag values: {}.",
             lacking.join("; ")
         )));
     }
@@ -382,7 +382,7 @@ fn plan_inner(
         let to_dirs: BTreeSet<PathBuf> = placed.iter().map(|(_, t)| scan::album_dir(t)).collect();
         if from_dirs.len() == 1 && to_dirs.len() > 1 {
             return Err(Error::Invalid(format!(
-                "The folder structure would split this album across {} folders (leaving its cover art behind); tracks of an album must share one album folder.",
+                "The folder structure would split this album across {} folders (leaving cover art behind). All tracks in an album must share one folder.",
                 to_dirs.len()
             )));
         }
@@ -408,14 +408,14 @@ fn plan_inner(
         let (dir, name) = split(from)?;
         let fd = open_dir(root_fd, dir).map_err(|e| match Errno::from_io_error(&e) {
             Some(Errno::LOOP | Errno::NOTDIR) => Error::Invalid(format!(
-                "{} is in a linked folder, which a save doesn't move files out of.",
+                "{} is inside a symlinked folder; saving won't move files out of symlinked folders.",
                 from.display()
             )),
             _ => e.into(),
         })?;
         let st = entry(fd.as_fd(), name)?.ok_or_else(|| {
             Error::Invalid(format!(
-                "{} isn't in the Library folder now.",
+                "{} is no longer in the Library folder.",
                 from.display()
             ))
         })?;
@@ -453,13 +453,13 @@ fn plan_inner(
                 }
                 FileType::Symlink => {
                     return Err(Error::Invalid(format!(
-                        "{} is a link, which a save doesn't put files in.",
+                        "{} is a symlink; saving won't move files into symlinks.",
                         at.display()
                     )));
                 }
                 _ => {
                     return Err(Error::Invalid(format!(
-                        "{} is a file where the folder structure needs a folder.",
+                        "{} is a file, not a folder.",
                         at.display()
                     )));
                 }
@@ -468,7 +468,7 @@ fn plan_inner(
         let here = io(fstat(&fd))?;
         if here.st_dev != *device {
             return Err(Error::Invalid(format!(
-                "{} would be on another file system than {}.",
+                "{} is on a different filesystem than {}.",
                 to.display(),
                 from.display()
             )));
@@ -502,7 +502,7 @@ fn places(placed: &[(PathBuf, PathBuf)]) -> Result<(HashSet<&Path>, HashSet<&Pat
         let at: &Path = if from == to { from } else { to };
         if !finals.insert(at) {
             return Err(Error::Invalid(format!(
-                "Two files would both be {}.",
+                "Multiple files map to the same path: {}.",
                 at.display()
             )));
         }
@@ -538,8 +538,8 @@ fn unmovable(dir: BorrowedFd<'_>, name: &OsStr, st: &Stat) -> io::Result<Option<
         FileType::Symlink => (!io(readlinkat(dir, name, Vec::new()))?
             .as_bytes()
             .starts_with(b"/"))
-        .then_some("is a link to a path from its own folder, which a save doesn't move"),
-        _ => Some("isn't a file"),
+        .then_some("is a relative symlink, which saving won't move"),
+        _ => Some("isn't a regular file"),
     })
 }
 
@@ -601,7 +601,7 @@ fn companions(
                 FileType::RegularFile if cover::is_image(&path) => covers.push(name),
                 _ => {
                     return Err(Error::Invalid(format!(
-                        "{} holds {}, which a save doesn't move: an album's folder in the Library holds only its tracks and cover.",
+                        "{} contains {}, which saving won't move. Library album folders should only contain tracks and cover art.",
                         from.display(),
                         name.to_string_lossy()
                     )));
@@ -681,7 +681,7 @@ pub fn remove(
             }
             Some(_) => {
                 return Err(Error::Invalid(format!(
-                    "{} isn't a file now.",
+                    "{} is no longer a regular file.",
                     rel.display()
                 )));
             }
@@ -790,7 +790,7 @@ fn step(
     };
     match entry(fd.as_fd(), source).map_err(what)? {
         Some(st) if st.st_dev == r.dev && st.st_ino == r.ino => {}
-        _ => return Err(what(io::Error::other("it was replaced meanwhile"))),
+        _ => return Err(what(io::Error::other("file was replaced"))),
     }
     match (&r.staged, aside) {
         (Some(staged), true) => rename_new(fd.as_fd(), name, fd.as_fd(), OsStr::new(staged)),
@@ -817,7 +817,7 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     }
     if !lib.library_stored()? {
         return Err(Error::Invalid(
-            "the Library folder has no database yet (its first import makes one) to record moves in"
+            "the Library folder doesn't have a database yet (created on first import) to track file moves"
                 .into(),
         ));
     }
@@ -849,7 +849,7 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
         let fd = open_dir(root_fd, dir)?;
         let st = entry(fd.as_fd(), name)?.ok_or_else(|| {
             Error::Invalid(format!(
-                "{} isn't in the Library folder now.",
+                "{} is no longer in the Library folder.",
                 from.display()
             ))
         })?;
@@ -884,7 +884,7 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
         let unsettled = put_back(root_fd, &records, &made);
         lib.forget_moves(&batch, Some(&settled(&records, &unsettled)))?;
         let why = match e.kind() {
-            io::ErrorKind::AlreadyExists => "something took its place meanwhile".to_string(),
+            io::ErrorKind::AlreadyExists => "destination path already exists".to_string(),
             _ => e.to_string(),
         };
         return Err(Error::Invalid(format!("couldn't move {what}: {why}")));
@@ -947,7 +947,7 @@ fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord], made: &[PathBuf]) -> V
             rename_new(to_fd.as_fd(), to_name, from_fd.as_fd(), back)
         });
         if let Err(e) = moved {
-            tracing::error!(from = %r.to, to = %r.from, "couldn't put a file back: {e}");
+            tracing::error!(from = %r.to, to = %r.from, "couldn't restore file: {e}");
         }
     }
     for r in records {
@@ -961,7 +961,7 @@ fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord], made: &[PathBuf]) -> V
         let moved =
             open_dir(root, dir).and_then(|fd| rename_new(fd.as_fd(), staged, fd.as_fd(), name));
         if let Err(e) = moved {
-            tracing::error!(path = %r.from, "couldn't put a file back: {e}");
+            tracing::error!(path = %r.from, "couldn't restore file: {e}");
         }
     }
     // Back, or nowhere to be found?
@@ -1043,10 +1043,7 @@ pub fn recover(lib: &Library) -> Result<Recovered> {
     let root_fd = open_root(&root)?;
     for (batch, records) in batches {
         if !valid(&batch, &records) {
-            tracing::error!(
-                batch,
-                "a move record this coversyncd didn't make is left alone"
-            );
+            tracing::error!(batch, "ignoring unrecognized move record");
             done.stuck += records.len();
             continue;
         }
@@ -1059,7 +1056,7 @@ pub fn recover(lib: &Library) -> Result<Recovered> {
             batch,
             put_back = settled.len(),
             stuck = unsettled.len(),
-            "unindexed moves put back"
+            "restored unindexed moves"
         );
     }
     Ok(done)
@@ -1240,7 +1237,7 @@ mod tests {
         let new = s.root.join("A/New");
         touch(&new.join("02 - Two.flac"), "someone else's");
         let err = apply(&s.lib, &p).unwrap_err().to_string();
-        assert!(err.contains("took its place"), "{err}");
+        assert!(err.contains("destination path already exists"), "{err}");
         assert_eq!(read(&old.join("01 - One.flac")), "one");
         assert_eq!(read(&old.join("02 - Two.flac")), "two");
         assert_eq!(read(&old.join("cover.jpg")), "art");
@@ -1350,7 +1347,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, s.root.join("Linked")).unwrap();
         let files = vec![(s.root.join("Linked/x.flac"), track("A", "New", "1", "X"))];
         let err = refused(&structure(), &s.root, &files);
-        assert!(err.contains("linked folder"), "{err}");
+        assert!(err.contains("symlinked folder"), "{err}");
         // A linked destination folder.
         touch(&s.root.join("B/Old/01 - X.flac"), "x");
         fs::create_dir_all(s.root.join("A")).unwrap();
@@ -1360,14 +1357,14 @@ mod tests {
             track("A", "New", "1", "X"),
         )];
         let err = refused(&structure(), &s.root, &files);
-        assert!(err.contains("is a link"), "{err}");
+        assert!(err.contains("is a symlink"), "{err}");
         assert_eq!(read(&outside.join("x.flac")), "outside");
         // A link beside the album's files isn't something an import puts there.
         fs::remove_file(s.root.join("A/New")).unwrap();
         touch(&s.root.join("B/Old/cover.jpg"), "art");
         std::os::unix::fs::symlink(&outside, s.root.join("B/Old/Extras")).unwrap();
         let err = refused(&structure(), &s.root, &files);
-        assert!(err.contains("holds Extras"), "{err}");
+        assert!(err.contains("contains Extras"), "{err}");
     }
 
     #[test]
@@ -1379,7 +1376,7 @@ mod tests {
         touch(&old.join("notes.txt"), "a user's");
         let leave = [(old.join("01 - X.flac"), track("A", "New", "1", "X"))];
         let err = refused(&structure(), &s.root, &leave);
-        assert!(err.contains("holds notes.txt"), "{err}");
+        assert!(err.contains("contains notes.txt"), "{err}");
         assert_eq!(read(&old.join("01 - X.flac")), "x");
         // A rename in the folder doesn't leave it, nor a split that keeps a
         // track there.
@@ -1423,7 +1420,7 @@ mod tests {
             &s.root,
             &[(from.clone(), track("A", "New", "1", "X"))],
         );
-        assert!(err.contains("differ only in case"), "{err}");
+        assert!(err.contains("case-insensitive"), "{err}");
         assert_eq!(read(&from), "x");
     }
 
@@ -1472,7 +1469,7 @@ mod tests {
         fs::hard_link(&from, s.root.join("A/Deep")).unwrap();
         let t = Template::parse("{album_artist}/Deep/{title}").unwrap();
         let err = refused(&t, &s.root, &[(from.clone(), track("A", "x", "1", "X"))]);
-        assert!(err.contains("needs a folder"), "{err}");
+        assert!(err.contains("is a file, not a folder"), "{err}");
         // Nor one beside it, in its own folder.
         fs::remove_file(s.root.join("A/New/01 - X.flac")).unwrap();
         fs::hard_link(&from, s.root.join("A/Old/02 - X.flac")).unwrap();
@@ -1553,7 +1550,7 @@ mod tests {
             )
         };
         let err = step(s.root_fd().as_fd(), &r, true, &mut Vec::new()).unwrap_err();
-        assert!(err.0.to_string().contains("replaced meanwhile"), "{err:?}");
+        assert!(err.0.to_string().contains("file was replaced"), "{err:?}");
         assert_eq!(read(&s.root.join("A/01 - X.flac")), "x");
         assert_eq!(fs::read_dir(s.root.join("A")).unwrap().count(), 1);
     }
@@ -1570,7 +1567,7 @@ mod tests {
             &s.root,
             &[(from.clone(), track("A", "Old.flac", "1", "X"))],
         );
-        assert!(err.contains("needs a folder"), "{err}");
+        assert!(err.contains("is a file, not a folder"), "{err}");
         assert_eq!(read(&from), "x");
     }
 
@@ -1670,7 +1667,7 @@ mod tests {
         fs::remove_file(&from).unwrap();
         std::os::unix::fs::symlink("real.flac", &from).unwrap();
         let err = apply(&s.lib, &p).unwrap_err().to_string();
-        assert!(err.contains("link to a path from its own folder"), "{err}");
+        assert!(err.contains("relative symlink"), "{err}");
         assert!(fs::symlink_metadata(&from).unwrap().is_symlink());
         assert!(!s.root.join("A/New").exists());
         assert!(s.lib.recorded_moves().unwrap().is_empty());
@@ -1714,7 +1711,7 @@ mod tests {
         )
         .unwrap();
         let err = apply(&lib, &p).unwrap_err().to_string();
-        assert!(err.contains("no database yet"), "{err}");
+        assert!(err.contains("database yet"), "{err}");
         assert_eq!(read(&root.join("A/Old/01 - X.flac")), "x");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1731,11 +1728,11 @@ mod tests {
             &s.root,
             &one(values(&[("album_artist", "A"), ("title", "X")])),
         );
-        assert!(err.contains("would have no Album"), "{err}");
+        assert!(err.contains("is missing Album"), "{err}");
         // A file where a folder has to be.
         touch(&s.root.join("A/New"), "a file");
         let err = refused(&structure(), &s.root, &one(track("A", "New", "1", "X")));
-        assert!(err.contains("needs a folder"), "{err}");
+        assert!(err.contains("is a file, not a folder"), "{err}");
         // Names a scan skips: a file name starting with a dot, and coversync's
         // own folders, in any case (the structure makes `..` a `_` itself).
         let bare = Template::parse("{album_artist}/{album}/{title}").unwrap();
@@ -1743,7 +1740,10 @@ mod tests {
         assert!(err.contains("a file name starting with a dot"), "{err}");
         for album in [".coversync", ".CoverSync-Uploads", ".coversync-replica"] {
             let err = refused(&structure(), &s.root, &one(track("A", album, "1", "X")));
-            assert!(err.contains("keeps for itself"), "{album}: {err}");
+            assert!(
+                err.contains("reserved coversync folder name"),
+                "{album}: {err}"
+            );
         }
         // Other folders starting with a dot a scan looks in.
         let p = plan(
@@ -1766,7 +1766,7 @@ mod tests {
                 ),
             ],
         );
-        assert!(err.contains("both be"), "{err}");
+        assert!(err.contains("same path"), "{err}");
         // One file where another needs a folder (an optional folder there).
         let t = Template::parse("{album_artist}/<{genre}>/{title}").unwrap();
         let err = refused(

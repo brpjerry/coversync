@@ -19,7 +19,7 @@
 <div
 	class="batch-bar"
 	role="toolbar"
-	aria-label="Importing several albums"
+	aria-label="Batch import"
 	transition:fly={{ y: -16, duration: 280, easing: cubicOut }}
 >
 	<BatchStrip {batch} {onjump} {label} />

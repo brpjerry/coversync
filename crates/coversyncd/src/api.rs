@@ -374,7 +374,7 @@ async fn save_library_setup(
                     Template::parse_stored_with_custom(structure, &setup.rules.custom_tags)
             {
                 return Err(coversync_core::Error::Invalid(format!(
-                    "Device '{}' has a folder structure that won't work with these custom tags ({e})",
+                    "Device '{}' has a folder structure incompatible with these custom tags ({e}).",
                     dev.name
                 )));
             }
@@ -794,11 +794,11 @@ async fn structure_preview(
                 .map(|(count, title, folders)| {
                     if count == 1 {
                         format!(
-                            "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind); imports and Move all will refuse to split albums."
+                            "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind). Imports and Move all won't split albums."
                         )
                     } else {
                         format!(
-                            "This structure splits {count} albums into different folders (e.g. \"{title}\", leaving album art behind); imports and Move all will refuse to split albums."
+                            "This structure splits {count} albums across multiple folders (for example, \"{title}\", leaving album art behind). Imports and Move all won't split albums."
                         )
                     }
                 })
@@ -917,7 +917,7 @@ async fn import_album(
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(b64.trim())
                     .map_err(|_| {
-                        coversync_core::Error::Invalid("The album art didn't arrive intact.".into())
+                        coversync_core::Error::Invalid("Invalid base64 album art data.".into())
                     })?;
                 Art::new(bytes)
             })
@@ -960,7 +960,7 @@ async fn undo_import(
             None => return Err(coversync_core::Error::NotFound),
             Some(album) if album.version != req.version => {
                 return Err(coversync_core::Error::Conflict(
-                    "This album changed since it was shown, so its import wasn't undone: look at it again first.".into(),
+                    "This album changed since it was loaded, so the import wasn't undone. Reload the album and try again.".into(),
                 ));
             }
             Some(_) => {}
@@ -1137,7 +1137,7 @@ async fn album_tags(
             }
         }
         Err(coversync_core::Error::Invalid(
-            "the album kept changing while its tags were read; try again".into(),
+            "The album changed while reading its tags. Try again.".into(),
         ))
     })
     .await
@@ -1303,7 +1303,7 @@ async fn write_tags(
             .find(|t| !ids.contains(t))
         {
             return Err(coversync_core::Error::Tags(format!(
-                "track {stray} is not in this album"
+                "Track {stray} isn't in this album."
             )));
         }
         // Validate every edit before writing anything, so a bad field can't
@@ -1436,7 +1436,7 @@ async fn write_tags(
                 // (see `relocate::apply`), which its first import makes.
                 if !plan.is_empty() && !s.lib.library_stored()? {
                     return Err(coversync_core::Error::Invalid(
-                        "These files would move to where the folder structure puts them, which waits for the Library folder's database (its first import makes it). Nothing was saved.".into(),
+                        "Moving files to match the folder structure requires the Library database (created on first import). Nothing was saved.".into(),
                     ));
                 }
                 Some(plan)
@@ -1489,9 +1489,9 @@ async fn write_tags(
                     tracing::warn!(error = %e, "tags saved, files not moved");
                     pending = pending_moves(&s.lib)?;
                     warning = Some(match pending.len() {
-                        0 => format!("Saved, but the files weren't moved: {e}"),
+                        0 => format!("Tags saved, but files couldn't be moved: {e}"),
                         n => format!(
-                            "Saved, but the files weren't moved ({e}), and {n} couldn't be put back: see coversyncd's log."
+                            "Tags saved, but files couldn't be moved ({e}), and {n} couldn't be restored. Check coversyncd logs."
                         ),
                     });
                 }
@@ -1547,7 +1547,7 @@ async fn write_tags(
             .map(|m| m.to.clone());
         let indexed = match lost {
             Some(to) => Err(coversync_core::Error::Invalid(format!(
-                "{} can't be read where it went",
+                "{} couldn't be read at its new path",
                 to.display()
             ))),
             None => scan::index_moved(&s.lib, stats, &pairs, batch, &s.progress),
@@ -1558,12 +1558,12 @@ async fn write_tags(
             }
             // The index can't take the moves: the files go back to where it
             // has them.
-            tracing::warn!(error = %e, "moved files not indexed, putting them back");
+            tracing::warn!(error = %e, "moved files not indexed; restoring them");
             let stuck = relocate::recover(&s.lib)?.stuck;
             warning = Some(match stuck {
-                0 => format!("Saved, but the files weren't moved: {e}"),
+                0 => format!("Tags saved, but files couldn't be moved: {e}"),
                 _ => format!(
-                    "Saved, but the files weren't moved ({e}), and {stuck} couldn't be put back: see coversyncd's log."
+                    "Tags saved, but files couldn't be moved ({e}), and {stuck} couldn't be restored. Check coversyncd logs."
                 ),
             });
             moved = relocate::Applied::default();
@@ -1680,9 +1680,7 @@ async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
             // weren't looked at again.
             Err(ApiError(_, e)) => {
                 for failure in &mut done.failed {
-                    failure
-                        .error
-                        .push_str(&format!(" (Not checked again: {e})"));
+                    failure.error.push_str(&format!(" (Not rechecked: {e})"));
                 }
                 break;
             }
@@ -1804,7 +1802,7 @@ pub(crate) fn moves_put_back(s: &crate::AppState, done: &str) -> coversync_core:
     match relocate::recover(&s.lib)?.stuck {
         0 => Ok(()),
         _ => Err(coversync_core::Error::Invalid(format!(
-            "Files an earlier save moved couldn't all be put back (see coversyncd's log), so nothing was {done}."
+            "Files from an earlier incomplete move couldn't all be restored (check coversyncd logs), so nothing was {done}."
         ))),
     }
 }
@@ -2236,7 +2234,7 @@ mod tests {
         let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
             panic!("not refused");
         };
-        assert!(said.contains("would have no Title"), "{said}");
+        assert!(said.contains("is missing Title"), "{said}");
         assert!(said.ends_with("Nothing was saved."), "{said}");
         let after = tags::read(&moved.join("Song.flac")).unwrap();
         assert_eq!(after.title.as_deref(), Some("Song"));
@@ -2821,7 +2819,7 @@ mod tests {
         let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
             panic!("not refused");
         };
-        assert!(said.contains("would have no Encoder"), "{said}");
+        assert!(said.contains("is missing Encoder"), "{said}");
     }
 
     #[tokio::test]
@@ -2931,7 +2929,7 @@ mod tests {
         let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
             panic!("not refused");
         };
-        assert!(said.contains("couldn't all be put back"), "{said}");
+        assert!(said.contains("couldn't all be restored"), "{said}");
         assert_eq!(state.lib.recorded_moves().unwrap().len(), 1);
     }
 
@@ -4373,7 +4371,7 @@ mod tests {
         );
         // Not where the folder holding it isn't there (an unmounted disk).
         let err = save(dir.join("Gone/Trash")).await.err().unwrap();
-        assert!(err.1.contains("isn't there"), "{}", err.1);
+        assert!(err.1.contains("doesn't exist"), "{}", err.1);
         // A Library folder moved over the trash folder isn't saved either.
         let library = LibrarySetup {
             folder: Some(dir.join("Trash/Library").display().to_string()),

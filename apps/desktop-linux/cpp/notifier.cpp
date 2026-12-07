@@ -208,7 +208,7 @@ void Notifier::showInPortal(const QString &key)
 // the page told that it's closed. Unless another has taken its place meanwhile, which stays.
 void Notifier::failed(const QString &key, QWebEngineNotification *notification, const QString &why)
 {
-    std::fprintf(stderr, "coversync: couldn't show a notification: %s\n", qUtf8Printable(why));
+    std::fprintf(stderr, "coversync: failed to show notification: %s\n", qUtf8Printable(why));
     if (!notification || m_shown.value(key).notification != notification)
         return;
     notification->disconnect(this);

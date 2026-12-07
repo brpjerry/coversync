@@ -17,8 +17,7 @@
 			<section aria-labelledby="sync-title">
 				<h2 id="sync-title">Sync</h2>
 				<p class="lead">
-					Keeps a copy of the Library on this computer, in step with the server in the background,
-					whether or not the app is open.
+					Syncs the Library to a local folder in the background, even when the app is closed.
 				</p>
 				<p id="notice" class="problem" hidden></p>
 				<p id="failed" class="problem" role="alert" hidden></p>
@@ -29,12 +28,9 @@
 					</div>
 					<button id="choose" type="button">Choose…</button>
 				</div>
-				<p class="hint">
-					Where the copy is kept. It stays on this computer: the server is never told where it is.
-				</p>
 				<div class="setting">
 					<div class="about">
-						<span class="name" id="sync-name">Sync this computer</span>
+						<span class="name" id="sync-name">Sync this device</span>
 						<span id="server" class="value"></span>
 					</div>
 					<button id="toggle" type="button" role="switch" aria-checked="false" aria-labelledby="sync-name">
@@ -43,8 +39,7 @@
 				</div>
 				<p id="status" class="status" aria-live="polite"></p>
 				<p class="hint">
-					What this computer gets, and when it syncs by itself, is set on the server: Setup, then
-					Sync, under this computer's name.
+					Configure what to sync and auto-sync rules on the server under Setup → Sync.
 				</p>
 			</section>
 			<p id="busy" class="busy" hidden></p>

@@ -862,7 +862,7 @@ export function sendChunk(
 	signal: AbortSignal
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const lost = () => reject(new ApiError(0, 'The connection to coversyncd was lost.'));
+		const lost = () => reject(new ApiError(0, 'Lost connection to coversyncd.'));
 		if (signal.aborted) return lost();
 		const xhr = new XMLHttpRequest();
 		xhr.open(

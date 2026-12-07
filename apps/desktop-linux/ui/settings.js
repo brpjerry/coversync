@@ -42,12 +42,12 @@ function show(overview) {
 	const elsewhere =
 		overview.on && overview.syncs_with && overview.server && overview.syncs_with !== overview.server;
 	server.textContent = elsewhere
-		? `Now with ${plain(overview.syncs_with)}. Turning it on here moves it to ${plain(overview.server)}.`
+		? `Currently syncing with ${plain(overview.syncs_with)}. Enabling here switches to ${plain(overview.server)}.`
 		: overview.server
-			? `With ${plain(overview.server)}`
+			? plain(overview.server)
 			: overview.syncs_with
-				? `With ${plain(overview.syncs_with)}`
-				: 'No server is open';
+				? plain(overview.syncs_with)
+				: 'No server connected';
 	// On, for this page, is on with the server the window shows.
 	const on = overview.on && !elsewhere;
 	toggle.setAttribute('aria-checked', String(on));
@@ -55,15 +55,15 @@ function show(overview) {
 	// What stands in the way of turning it on, most basic first.
 	let blocked = null;
 	if (overview.agent_reads)
-		blocked = `Sync on this computer is set from the app started the usual way: its agent reads ${overview.agent_reads}, and this window has settings of its own.`;
+		blocked = `Sync is managed by the default app profile. The sync agent uses ${overview.agent_reads}, while this window uses a separate settings profile.`;
 	else if (!overview.installed)
-		blocked = "The sync agent isn't installed on this computer. It comes in the coversync-agent package.";
+		blocked = "The sync agent isn't installed. Install the coversync-agent package.";
 	else if (overview.unpaired)
 		blocked =
-			"The server no longer accepts this computer, so sync has stopped. Pair it again (Add device, in the server's Sync setup), then turn sync on.";
+			"The server rejected this device's token and sync has stopped. Pair again from Add device in the server's Sync setup, then re-enable sync.";
 	else if (!on && overview.server && !overview.paired)
 		blocked =
-			"This computer isn't paired with the server yet. Pair it first: Add device, in the server's Sync setup.";
+			"This device isn't paired with the server. Pair it from Add device in the server's Sync setup.";
 	notice.hidden = blocked === null;
 	notice.textContent = blocked ?? '';
 
@@ -74,10 +74,11 @@ function show(overview) {
 	toggle.disabled = working || !ready;
 	chooseButton.disabled = working || Boolean(overview.agent_reads);
 	if (on && overview.running) status.textContent = overview.status || 'Starting.';
-	else if (on) status.textContent = overview.unpaired ? '' : 'Sync is on, and not running right now.';
+	else if (on)
+		status.textContent = overview.unpaired ? '' : 'Sync is enabled, but the agent is not running.';
 	else if (elsewhere) status.textContent = overview.status;
-	else if (!overview.server) status.textContent = 'Open a server to turn sync on.';
-	else if (!overview.folder) status.textContent = 'Choose a folder to turn sync on.';
+	else if (!overview.server) status.textContent = 'Connect to a server to enable sync.';
+	else if (!overview.folder) status.textContent = 'Choose a folder to enable sync.';
 	else status.textContent = 'Sync is off.';
 }
 
@@ -159,9 +160,9 @@ async function run(cmd, args, doing) {
 
 toggle.addEventListener('click', () => {
 	const on = toggle.getAttribute('aria-checked') !== 'true';
-	run('sync_turn', { on }, on ? 'Turning sync on…' : 'Turning sync off…');
+	run('sync_turn', { on }, on ? 'Enabling sync…' : 'Disabling sync…');
 });
-chooseButton.addEventListener('click', () => run('sync_choose_folder', {}, 'Choosing a folder…'));
+chooseButton.addEventListener('click', () => run('sync_choose_folder', {}, 'Choosing folder…'));
 closeButton.addEventListener('click', () => invoke('close_settings').catch(() => {}));
 document.addEventListener('keydown', (event) => {
 	if (event.key === 'Escape') invoke('close_settings').catch(() => {});

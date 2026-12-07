@@ -184,7 +184,9 @@ impl AppearanceSetup {
     pub fn normalize_with_custom(mut self, custom: &[rules::CustomTag]) -> Result<Self> {
         self.cover_size = self.cover_size.clamp(MIN_COVER_SIZE, MAX_COVER_SIZE);
         if self.sort_tabs.is_empty() {
-            return Err(Error::Invalid("Keep at least one sort.".into()));
+            return Err(Error::Invalid(
+                "At least one sort option is required.".into(),
+            ));
         }
         // These were sorts before they were filters; moved in their order.
         self.sort_tabs.retain(|t| match t.as_str() {
@@ -210,7 +212,7 @@ impl AppearanceSetup {
         self.sort_tabs.retain(|t| seen.insert(t.clone()));
         if self.sort_tabs.len() > MAX_TABS {
             return Err(Error::Invalid(format!(
-                "Up to {MAX_TABS} sorts fit in the sort menu."
+                "At most {MAX_TABS} sort options are allowed in the sort menu."
             )));
         }
         let filterable = filterable_with_custom(custom);
@@ -219,13 +221,15 @@ impl AppearanceSetup {
             .iter()
             .find(|t| !filterable.iter().any(|s| s.id == **t))
         {
-            return Err(Error::Invalid(format!("'{bad}' can't be a tag filter")));
+            return Err(Error::Invalid(format!(
+                "'{bad}' can't be used as a tag filter."
+            )));
         }
         let mut seen = HashSet::new();
         self.filter_tags.retain(|t| seen.insert(t.clone()));
         if self.filter_tags.len() > MAX_FILTERS {
             return Err(Error::Invalid(format!(
-                "Up to {MAX_FILTERS} filters fit in the sidebar."
+                "At most {MAX_FILTERS} filters are allowed in the sidebar."
             )));
         }
         Ok(self)

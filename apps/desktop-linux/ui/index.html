@@ -36,8 +36,8 @@
 					<button id="connect" type="submit">Connect</button>
 				</div>
 				<p class="hint">
-					The address you open coversync at in a browser. A server whose certificate comes from its
-					own CA (mkcert, say) needs that CA installed in the system's certificate store.
+					If your server uses a custom CA (such as mkcert), install it in the system certificate
+					store.
 				</p>
 			</form>
 			<form id="pair-form" hidden>
@@ -56,14 +56,10 @@
 					/>
 					<button id="pair" type="submit" class="primary">Pair</button>
 				</div>
-				<p class="hint">
-					Add device, in the server's Sync setup, makes a code for this computer. Once paired, it
-					has an entry of its own among the server's devices, which can be removed there without
-					changing the password.
-				</p>
+				<p class="hint">Create a pairing code under Add device in the server's Sync setup.</p>
 				<div class="row">
-					<button id="password" type="button">Sign in with the password instead</button>
-					<button id="other" type="button">Another server</button>
+					<button id="password" type="button">Sign in with password</button>
+					<button id="other" type="button">Different server</button>
 				</div>
 			</form>
 			<div id="forget-row" class="row" hidden>

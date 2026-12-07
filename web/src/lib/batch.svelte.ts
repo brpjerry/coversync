@@ -133,7 +133,7 @@ export class ImportBatch {
 			(e) => {
 				// One made since, with edits, stands.
 				if (item.plan) return item.plan;
-				item.error = message(e, 'Could not check the album');
+				item.error = message(e, 'Could not check album');
 				return null;
 			}
 		);
@@ -221,7 +221,7 @@ export class ImportBatch {
 			item.libraryId = r.album_id;
 			item.status = 'imported';
 		} catch (e) {
-			item.error = message(e, 'The import failed');
+			item.error = message(e, 'Import failed');
 			item.status = 'failed';
 		}
 	}

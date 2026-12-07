@@ -107,7 +107,7 @@ impl Api {
         let https = match &server.tls {
             Tls::System => builder
                 .with_provider_and_platform_verifier(rustls::crypto::ring::default_provider())
-                .map_err(|e| Error::Network(format!("couldn't set up TLS: {e}")))?,
+                .map_err(|e| Error::Network(format!("TLS setup failed: {e}")))?,
             Tls::Config(config) => {
                 // The connector picks the protocol (HTTP/1.1) itself, and
                 // refuses settings that already name one.
@@ -126,7 +126,7 @@ impl Api {
         let base = server.url.trim_end_matches('/').to_string();
         if !(base.starts_with("https://") || base.starts_with("http://")) {
             return Err(Error::Protocol(format!(
-                "{base:?} isn't an http(s) address"
+                "{base:?} must use http:// or https://"
             )));
         }
         Ok(Self {
@@ -178,7 +178,7 @@ impl Api {
         match tokio::time::timeout(within, self.client.request(req)).await {
             Ok(Ok(res)) => Ok(res),
             Ok(Err(e)) => Err(Error::Network(error_chain(&e))),
-            Err(_) => Err(Error::Network("the server didn't answer in time".into())),
+            Err(_) => Err(Error::Network("server timed out".into())),
         }
     }
 
@@ -277,7 +277,7 @@ pub(crate) async fn next_chunk(
 ) -> Result<Option<Bytes>, Error> {
     loop {
         let frame = match tokio::time::timeout(idle, body.frame()).await {
-            Err(_) => return Err(Error::Network("the server went quiet".into())),
+            Err(_) => return Err(Error::Network("connection to the server was lost".into())),
             Ok(None) => return Ok(None),
             Ok(Some(Err(e))) => return Err(Error::Network(error_chain(&e))),
             Ok(Some(Ok(frame))) => frame,

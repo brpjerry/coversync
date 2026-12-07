@@ -32,7 +32,7 @@ export async function invoke(cmd, args = {}) {
 			? undefined
 			: setTimeout(() => {
 					waiting.delete(id);
-					reject({ title: 'Something went wrong', message: "The app didn't answer." });
+					reject({ title: 'Request timed out', message: "The app didn't respond." });
 				}, TIMEOUT_MS);
 		waiting.set(id, { resolve, reject, timer });
 		document.dispatchEvent(

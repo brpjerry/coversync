@@ -99,14 +99,14 @@ impl Problem {
         Self {
             detail: unreachable.detail,
             server: Some(unreachable.server),
-            ..Self::new("Can't open the server", unreachable.reason)
+            ..Self::new("Can't connect to server", unreachable.reason)
         }
     }
 
     pub fn invalid(err: UpstreamError, address: &str) -> Self {
         Self {
             server: Some(address.to_owned()),
-            ..Self::new("That address won't work", err.to_string())
+            ..Self::new("Invalid server address", err.to_string())
         }
     }
 
@@ -119,13 +119,13 @@ impl Problem {
     }
 
     fn no_proxy(err: std::io::Error, server: &Upstream) -> Self {
-        Self::new("Couldn't start the app's proxy", err.to_string()).about(server)
+        Self::new("Couldn't start local proxy", err.to_string()).about(server)
     }
 
     fn pairing(err: PairError) -> Self {
         Self {
             detail: err.detail,
-            ..Self::new("Couldn't pair with the server", err.message)
+            ..Self::new("Couldn't pair with server", err.message)
         }
     }
 
@@ -135,10 +135,10 @@ impl Problem {
         Self {
             pair: true,
             ..Self::new(
-                "This computer was removed from the server",
-                "The server no longer takes this computer's token. Pair it again with a \
-                 code from Add device (to keep its settings there, choose Replace an \
-                 existing device), or sign in with the server's password.",
+                "Device removed from server",
+                "The server rejected this device's token. Pair again with a code from Add \
+                 device (choose Replace an existing device to keep its settings), or sign in \
+                 with the server password.",
             )
         }
         .about(server)
@@ -365,14 +365,14 @@ impl Shell {
         let token = pairing.tokens.load(&url).await.map_err(|why| {
             Problem {
                 pair: true,
-                ..Problem::new("Can't get this computer's token for the server", why)
+                ..Problem::new("Can't read device token", why)
             }
             .about(&upstream)
         })?;
         match token {
             Some(token) => Ok(upstream.with_authorization(Some(token.authorization()))),
             None => {
-                tracing::warn!("the keychain has no token for {url}: no longer paired with it");
+                tracing::warn!("no keychain token for {url}; clearing paired state");
                 self.unpair(&url);
                 Ok(upstream)
             }
@@ -455,41 +455,43 @@ impl Shell {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
         let Some(pairing) = &self.pairing else {
-            return Err(
-                Problem::new("Couldn't pair with the server", "This app can't pair.")
-                    .about(&upstream),
-            );
+            return Err(Problem::new(
+                "Couldn't pair with server",
+                "Pairing isn't available in this build.",
+            )
+            .about(&upstream));
         };
         let code = code.trim();
         if code.is_empty() || code.len() > MAX_CODE || !code.chars().all(is_code_char) {
             return Err(Problem::new(
-                "That isn't a pairing code",
-                "A pairing code has 8 letters and digits, like K7QM-4ZTD. Add device, in the \
-                 server's Sync setup, makes one.",
+                "Invalid pairing code",
+                "Enter an 8-character pairing code (such as K7QM-4ZTD) from Add device in \
+                 the server's Sync setup.",
             )
             .about(&upstream));
         }
         let proxy = self.checked(&upstream).await?;
         // Before the code is spent: it works once.
-        pairing.tokens.ready().await.map_err(|why| {
-            Problem::new("Can't keep a token on this computer", why).about(&upstream)
-        })?;
+        pairing
+            .tokens
+            .ready()
+            .await
+            .map_err(|why| Problem::new("Can't store device token", why).about(&upstream))?;
         let paired = proxy
             .pair(&upstream, code, &pairing.about)
             .await
             .map_err(|err| Problem::pairing(err).about(&upstream))?;
         let listed = if paired.name.is_empty() {
-            "the device this code added".to_owned()
+            "the newly added device".to_owned()
         } else {
-            format!("“{}”", paired.name)
+            format!("\"{}\"", paired.name)
         };
         if !paired.manages {
             return Err(Problem::new(
-                "That code is for syncing only",
+                "Sync-only pairing code",
                 format!(
-                    "The app needs a code made for Management and sync, to show the \
-                     library. Make one in Add device, and remove {listed} from the \
-                     server's devices."
+                    "The desktop app requires a Management and sync code. Create one in Add \
+                     device, and remove {listed} from the server's devices."
                 ),
             )
             .about(&upstream));
@@ -502,10 +504,11 @@ impl Shell {
                 Problem {
                     detail: Some(why),
                     ..Problem::new(
-                        "Paired, but couldn't keep the token",
+                        "Couldn't save device token",
                         format!(
-                            "The keychain didn't take this computer's token, so it's lost. \
-                             Remove {listed} from the server's devices, and pair again."
+                            "Pairing succeeded, but the token couldn't be saved to the \
+                             keychain. Remove {listed} from the server's devices and pair \
+                             again."
                         ),
                     )
                 }
@@ -605,9 +608,9 @@ impl Shell {
             Problem {
                 detail: Some(why),
                 ..Problem::new(
-                    "Forgotten, except in the keychain",
-                    "This computer's token for the server couldn't be removed from the \
-                     keychain. It can be deleted there by hand.",
+                    "Server forgotten, but token remains in keychain",
+                    "Couldn't remove the device token from the keychain. You can delete it \
+                     manually.",
                 )
             }
             .about(&upstream)
@@ -664,7 +667,12 @@ impl Shell {
             }
             None => match self.current().and_then(|proxy| proxy.upstream()) {
                 Some(upstream) => (upstream, false),
-                None => return Err(Problem::new("No server is set", "Enter its address.")),
+                None => {
+                    return Err(Problem::new(
+                        "No server configured",
+                        "Enter a server address.",
+                    ));
+                }
             },
         };
         let proxy = self.started_proxy(&upstream).await?;
@@ -918,7 +926,7 @@ mod tests {
     fn a_failed_retry_becomes_the_problem() {
         let fixture = Fixture::new("retry", closed());
         let problem = block(fixture.shell.switch(None, Save::Yes)).unwrap_err();
-        assert_eq!(problem.title, "Can't open the server");
+        assert_eq!(problem.title, "Can't connect to server");
         assert!(fixture.shell.problem().is_some());
     }
 
@@ -1386,13 +1394,13 @@ mod tests {
         let before = pairing.settings_text();
 
         let refused = block(shell.pair(&server.url(), "00000000")).unwrap_err();
-        assert_eq!(refused.title, "Couldn't pair with the server");
+        assert_eq!(refused.title, "Couldn't pair with server");
         assert_eq!(refused.message, "That pairing code isn't right.");
         assert_eq!(refused.server, Some(server.url()));
         // What could never be a code isn't sent at all.
         for junk in ["", "   ", "K7QM4ZTD; rm -rf", &"A".repeat(40), "ｋ７ｑｍ"] {
             let refused = block(shell.pair(&server.url(), junk)).unwrap_err();
-            assert_eq!(refused.title, "That isn't a pairing code", "{junk:?}");
+            assert_eq!(refused.title, "Invalid pairing code", "{junk:?}");
         }
         assert_eq!(server.asked("/api/pair").len(), 1);
 
@@ -1411,9 +1419,9 @@ mod tests {
         let pairing = Pairing::new("pair-elsewhere");
         let shell = &pairing.fixture.shell;
         let refused = block(shell.pair(&url(closed()), "K7QM4ZTD")).unwrap_err();
-        assert_eq!(refused.title, "Can't open the server");
+        assert_eq!(refused.title, "Can't connect to server");
         let invalid = block(shell.pair("not a :// url", "K7QM4ZTD")).unwrap_err();
-        assert_eq!(invalid.title, "That address won't work");
+        assert_eq!(invalid.title, "Invalid server address");
         assert!(pairing.tokens.servers().is_empty());
     }
 
@@ -1425,7 +1433,7 @@ mod tests {
             .tokens
             .fail_with(Some("This desktop has no keychain."));
         let refused = block(pairing.fixture.shell.pair(&server.url(), "K7QM4ZTD")).unwrap_err();
-        assert_eq!(refused.title, "Can't keep a token on this computer");
+        assert_eq!(refused.title, "Can't store device token");
         assert_eq!(refused.message, "This desktop has no keychain.");
         assert!(server.asked("/api/pair").is_empty(), "the code still works");
         assert!(pairing.settings().paired.is_empty());
@@ -1440,8 +1448,12 @@ mod tests {
             .refuse_saves_with(Some("The keychain is full."));
         let shell = &pairing.fixture.shell;
         let refused = block(shell.pair(&server.url(), "K7QM4ZTD")).unwrap_err();
-        assert_eq!(refused.title, "Paired, but couldn't keep the token");
-        assert!(refused.message.contains("“Laptop”"), "{}", refused.message);
+        assert_eq!(refused.title, "Couldn't save device token");
+        assert!(
+            refused.message.contains("\"Laptop\""),
+            "{}",
+            refused.message
+        );
         assert_eq!(refused.detail.as_deref(), Some("The keychain is full."));
         assert!(pairing.settings().paired.is_empty());
         assert!(shell.current().is_none());
@@ -1452,8 +1464,12 @@ mod tests {
         let server = PairingServer::start();
         let pairing = Pairing::new("pair-sync");
         let refused = block(pairing.fixture.shell.pair(&server.url(), "SYNC0NLY")).unwrap_err();
-        assert_eq!(refused.title, "That code is for syncing only");
-        assert!(refused.message.contains("“Laptop”"), "{}", refused.message);
+        assert_eq!(refused.title, "Sync-only pairing code");
+        assert!(
+            refused.message.contains("\"Laptop\""),
+            "{}",
+            refused.message
+        );
         assert!(pairing.tokens.servers().is_empty());
         assert!(pairing.settings().paired.is_empty());
     }
@@ -1504,10 +1520,7 @@ mod tests {
 
         let shell = pairing.restarted();
         let problem = block(shell.open(&server.url())).unwrap_err();
-        assert_eq!(
-            problem.title,
-            "Can't get this computer's token for the server"
-        );
+        assert_eq!(problem.title, "Can't read device token");
         assert_eq!(problem.server, Some(server.url()));
         assert!(
             pairing.settings().paired.contains_key(&server.url()),
@@ -1566,7 +1579,7 @@ mod tests {
         assert_eq!(refused.len(), 1, "the proxy told the app");
 
         let problem = block(shell.rejected(refused[0].clone())).unwrap();
-        assert_eq!(problem.title, "This computer was removed from the server");
+        assert_eq!(problem.title, "Device removed from server");
         assert_eq!(problem.server, Some(server.url()));
         assert_eq!(shell.problem().map(|p| p.title), Some(problem.title));
         assert!(pairing.tokens.servers().is_empty());
@@ -1649,7 +1662,7 @@ mod tests {
             block(shell.forget_server("not a :// url"))
                 .unwrap_err()
                 .title,
-            "That address won't work"
+            "Invalid server address"
         );
     }
 
@@ -1664,7 +1677,10 @@ mod tests {
             .fail_with(Some("The keychain wasn't unlocked."));
 
         let problem = block(shell.forget_server(&server.url())).unwrap_err();
-        assert_eq!(problem.title, "Forgotten, except in the keychain");
+        assert_eq!(
+            problem.title,
+            "Server forgotten, but token remains in keychain"
+        );
         assert_eq!(
             problem.detail.as_deref(),
             Some("The keychain wasn't unlocked.")

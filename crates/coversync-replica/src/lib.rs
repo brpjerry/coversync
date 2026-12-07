@@ -56,24 +56,24 @@ pub use watch::{StatusCheck, Trigger, Watch, WatchOptions};
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     /// The token was revoked, or the device removed: pair again.
-    #[error("the server no longer accepts this device's token")]
+    #[error("the server rejected this device's token")]
     Unauthorized,
     /// The server refused a request.
-    #[error("the server refused: {message}")]
+    #[error("server error: {message}")]
     Server {
         status: u16,
         /// Its code, such as `no_library` or `preparing`.
         code: String,
         message: String,
     },
-    #[error("couldn't reach the server: {0}")]
+    #[error("network error: {0}")]
     Network(String),
-    #[error("the server's reply wasn't understood: {0}")]
+    #[error("unexpected server response: {0}")]
     Protocol(String),
     /// The sync folder as a whole: unreadable, read-only.
-    #[error("the sync folder: {0}")]
+    #[error("storage error: {0}")]
     Storage(String),
-    #[error("cancelled")]
+    #[error("canceled")]
     Cancelled,
 }
 
@@ -273,7 +273,7 @@ impl Engine {
         match worker.await {
             Ok(result) => result,
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
-            Err(e) => Err(Error::Storage(format!("the sync stopped: {e}"))),
+            Err(e) => Err(Error::Storage(format!("sync task stopped: {e}"))),
         }
     }
 
@@ -296,5 +296,5 @@ pub(crate) async fn blocking<T: Send + 'static>(
 ) -> Result<T, Error> {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| Error::Storage(format!("a storage task failed: {e}")))
+        .map_err(|e| Error::Storage(format!("storage task failed: {e}")))
 }

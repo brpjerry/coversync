@@ -240,8 +240,8 @@ impl ConfigLock {
         match file.try_lock() {
             Ok(()) => Ok(Self(Some(file))),
             Err(fs::TryLockError::WouldBlock) => Err(format!(
-                "coversync is already open with the settings in {}. Use that window, or \
-                 close it before starting another.",
+                "coversync is already running using the settings in {}. Use the open window, \
+                 or close it before starting a new instance.",
                 dir.display()
             )),
             Err(fs::TryLockError::Error(err)) => {
@@ -414,7 +414,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("coversync-lock-{}", std::process::id()));
         let first = ConfigLock::take(&dir).unwrap();
         let second = ConfigLock::take(&dir).err().unwrap();
-        assert!(second.contains("already open"), "{second}");
+        assert!(second.contains("already running"), "{second}");
         drop(first);
         assert!(
             ConfigLock::take(&dir).is_ok(),

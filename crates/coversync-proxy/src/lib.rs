@@ -310,12 +310,12 @@ impl Proxy {
     async fn hello(&self, upstream: &Upstream) -> Result<(), Unreachable> {
         let shared = &self.shared;
         let mut url = Url::parse(&format!("{}api/hello", upstream.url()))
-            .map_err(|_| Unreachable::new(upstream, "Its address isn't valid."))?;
+            .map_err(|_| Unreachable::new(upstream, "Invalid server address."))?;
         // The first request, then one for each redirect followed.
         for _ in 0..=MAX_REDIRECTS {
             let uri = upstream
                 .uri(&url[url::Position::BeforePath..])
-                .ok_or_else(|| Unreachable::new(upstream, "Its address isn't valid."))?;
+                .ok_or_else(|| Unreachable::new(upstream, "Invalid server address."))?;
             let mut req = Request::get(uri)
                 .header(HOST, upstream.host())
                 .header(ACCEPT, "application/json")
@@ -368,7 +368,7 @@ impl Proxy {
                 Err(Unreachable::not_coversync(upstream))
             };
         }
-        Err(Unreachable::new(upstream, "It redirects too many times."))
+        Err(Unreachable::new(upstream, "Too many redirects."))
     }
 }
 
@@ -386,7 +386,7 @@ async fn random_port(avoid: &[u16]) -> io::Result<TcpListener> {
         }
     }
     Err(io::Error::other(
-        "no free port that isn't kept for another server",
+        "no available port outside reserved server ports",
     ))
 }
 
@@ -599,7 +599,7 @@ async fn handle(State(proxy): State<Arc<Shared>>, req: Request) -> Response {
         .await;
     }
     let Some(upstream) = upstream else {
-        return pages::text(StatusCode::SERVICE_UNAVAILABLE, "No server is set.");
+        return pages::text(StatusCode::SERVICE_UNAVAILABLE, "No server configured.");
     };
     if !upstream.serves(path) {
         if path == "/" {
@@ -656,7 +656,7 @@ pub async fn pair(
     timeout: Duration,
 ) -> Result<Paired, PairError> {
     let client =
-        client().map_err(|e| PairError::new(format!("Couldn't set up a connection: {e}.")))?;
+        client().map_err(|e| PairError::new(format!("Failed to initialize HTTP client: {e}.")))?;
     pair::pair(&client, upstream, code, about, timeout).await
 }
 

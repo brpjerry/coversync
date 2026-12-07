@@ -94,14 +94,14 @@ pub(crate) async fn answer(
         return error(
             StatusCode::FORBIDDEN,
             "forbidden",
-            "Only the server's own pages can ask the app.",
+            "App commands are only allowed from same-origin server pages.",
         );
     }
     if req.method() != Method::POST {
         let mut refused = error(
             StatusCode::METHOD_NOT_ALLOWED,
             "method",
-            "The app's commands are POSTs.",
+            "App commands require POST.",
         );
         refused
             .headers_mut()
@@ -112,14 +112,14 @@ pub(crate) async fn answer(
         return error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "not_json",
-            "The app's commands take JSON.",
+            "App commands require a JSON body.",
         );
     }
     let unknown = || {
         error(
             StatusCode::NOT_FOUND,
             "unknown_command",
-            "The app has no such command.",
+            "Unknown app command.",
         )
     };
     let path = req.uri().path();
@@ -141,12 +141,12 @@ pub(crate) async fn answer(
             return error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_large",
-                "That's more than a command takes.",
+                "Command payload is too large.",
             );
         }
     };
     let Ok(args) = serde_json::from_slice::<Value>(&body) else {
-        return error(StatusCode::BAD_REQUEST, "invalid", "That isn't JSON.");
+        return error(StatusCode::BAD_REQUEST, "invalid", "Invalid JSON payload.");
     };
     match commands.call(upstream, &command, args).await {
         Ok(value) => json_response(StatusCode::OK, &value),

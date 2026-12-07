@@ -162,7 +162,7 @@ async fn answers_it_cant_read_are_errors() {
             .await
             .unwrap_err();
         assert!(
-            err.message.contains("understand"),
+            err.message.contains("Unexpected pairing response"),
             "{body}: {}",
             err.message
         );
@@ -222,7 +222,7 @@ async fn a_server_that_cant_be_reached_says_why() {
         .pair(&upstream(serve(silent).await, "/"), "K7QM4ZTD", &about())
         .await
         .unwrap_err();
-    assert!(err.message.contains("didn't answer"), "{}", err.message);
+    assert!(err.message.contains("timed out"), "{}", err.message);
 }
 
 /// A server that takes only the token `cst_good`, with a login that takes no

@@ -643,7 +643,7 @@
 	 * indexed some files, but uploads done before it haven't all been scanned.
 	 */
 	function scanEnded(scan: Status['scan']) {
-		if (scan.phase === 'failed') toast('The scan didn’t finish: see coversyncd’s log.', 'error');
+		if (scan.phase === 'failed') toast('Scan failed. Check coversyncd logs for details.', 'error');
 		// Uploads finished before it have their albums in the Inbox now, if any.
 		else uploads.scanFinished();
 		dataGeneration++;
@@ -963,18 +963,18 @@
 		const [fresh] = await Promise.all([fetchAlbum(to), loadAlbums()]);
 		if (!current() || saves !== before) return;
 		if (fresh === undefined) {
-			toast('Couldn’t reload the album. Try again in a moment.', 'error');
+			toast("Couldn't reload the album. Try again in a moment.", 'error');
 			return;
 		}
 		if (fresh === null && keepDraft) {
 			// The editor's Try again: its edits stay, with the sheet, for when
 			// the album's new id comes (or to be closed).
-			toast('Couldn’t find this album: it may have been renamed or removed elsewhere.', 'error');
+			toast("Couldn't find this album. It may have been renamed or removed.", 'error');
 			return;
 		}
 		if (fresh === null) {
 			// Its new id isn't known when the notice was missed (a hidden tab, the stream down).
-			toast('This album was renamed, imported or removed elsewhere', 'info');
+			toast('This album was renamed, imported, or removed.', 'info');
 			held = null;
 			return close();
 		}
@@ -1149,7 +1149,7 @@
 		},
 		lookup_finished({ album_id, state }) {
 			notify(
-				state === 'done' ? 'Suggestions are ready' : 'Looking for suggestions failed',
+				state === 'done' ? 'Suggestions ready' : 'Suggestion lookup failed',
 				named(album_id),
 				`lookup-${album_id}`
 			);
@@ -1190,7 +1190,7 @@
 		if (a.collection === 'library') {
 			if (chosen && selected.size > 1)
 				items.push('separator', {
-					label: `Edit tags of ${selected.size} selected…`,
+					label: `Edit tags (${selected.size} selected)…`,
 					icon: Tags,
 					primary: true,
 					run: editSelected
@@ -1308,12 +1308,12 @@
 			dataGeneration++;
 			const how = r.mode === 'copy' ? 'copied' : 'moved';
 			const filled = autofilled.length
-				? ` · filled in ${autofilled.map((k) => setup.label(k)).join(', ')}`
+				? ` · autofilled ${autofilled.map((k) => setup.label(k)).join(', ')}`
 				: '';
 			const placed = r.art ? ` · ${r.art}` : '';
 			const taken = [
 				suggested && `${suggested} ${suggested === 1 ? 'tag' : 'tags'}`,
-				musicbrainzArt && 'the cover'
+				musicbrainzArt && 'cover art'
 			].filter(Boolean);
 			const fromMb = taken.length ? ` · ${taken.join(' and ')} from MusicBrainz` : '';
 			toast(
@@ -1324,7 +1324,7 @@
 			);
 			return null;
 		} catch (e) {
-			const message = e instanceof ApiError ? e.message : 'The import failed';
+			const message = e instanceof ApiError ? e.message : 'Import failed';
 			if (!importing) toast(message, 'error', 8000, fixAction(message));
 			return message;
 		} finally {
@@ -1358,7 +1358,7 @@
 		// labels and fields, and whether Smart suggestions are on.
 		if (batch && !batch.ended) return false;
 		if (!setup.loaded || !inboxSetup.loaded) {
-			toast("Couldn't read the Library or Inbox setup, so nothing was imported.", 'error', 6000);
+			toast("Couldn't load Library or Inbox setup. Nothing was imported.", 'error', 6000);
 			return false;
 		}
 		batch?.close();
@@ -1557,7 +1557,7 @@
 		await setup.load();
 		if (mine !== opening) return false;
 		if (view !== 'library' || !selecting || !selected.size || overlay || sheetAlbum) return false;
-		if (!setup.loaded) toast("Couldn't read Library setup. Try again.", 'error', 6000);
+		if (!setup.loaded) toast("Couldn't load Library setup. Try again.", 'error', 6000);
 		return setup.loaded;
 	}
 
@@ -1638,8 +1638,8 @@
 		if (!ok && !bad.length) {
 			toast(
 				same === 1
-					? 'Nothing to save: the album has these tags already'
-					: `Nothing to save: the ${albumsOf(same)} have these tags already`,
+					? 'No changes: album already has these tags'
+					: `No changes: ${albumsOf(same)} already have these tags`,
 				'info'
 			);
 			return;
@@ -1648,13 +1648,10 @@
 		if (ok) parts.push(`Saved ${albumsOf(ok)}`);
 		if (moved)
 			parts.push(
-				`moved ${count(moved)} ${moved === 1 ? 'file' : 'files'} to fit the folder structure`
+				`moved ${count(moved)} ${moved === 1 ? 'file' : 'files'} to match the folder structure`
 			);
-		if (same) parts.push(`${count(same)} had these tags already`);
-		if (bad.length)
-			parts.push(
-				`${ok ? count(bad.length) : albumsOf(bad.length)} ${bad.length === 1 ? "wasn't" : "weren't"} saved as asked`
-			);
+		if (same) parts.push(`${count(same)} unchanged`);
+		if (bad.length) parts.push(`${ok ? count(bad.length) : albumsOf(bad.length)} failed to save`);
 		const text = parts.join(' · ');
 		toast(
 			text.charAt(0).toUpperCase() + text.slice(1),
@@ -1687,24 +1684,24 @@
 	 * deleted, and the Inbox album they were copied from shows again.
 	 */
 	async function undoImport(album: Detail) {
-		const asked = `Undo the import of “${album.title}”? Its files are deleted from the Library, with any changes made to them there, and the album shows in the Inbox again as it was.`;
+		const asked = `Undo import of “${album.title}”? This deletes the Library files (including any edits made there) and restores the album in the Inbox.`;
 		// Once: a second click while the first waits (behind a scan, say) would be refused.
 		if (leavingHere.has(album.id) || !confirm(asked)) return;
 		leavingHere.add(album.id);
-		const working = toast(`Undoing the import of “${album.title}”…`, 'progress', 0);
+		const working = toast(`Undoing import of “${album.title}”…`, 'progress', 0);
 		try {
 			const r = await api.undoImport(album.id, album.version);
 			if (openId === album.id) await close();
 			await loadAlbums();
 			dataGeneration++;
 			toast(
-				`Undid the import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} deleted from the Library`,
+				`Undid import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} removed from the Library`,
 				'success',
 				7000,
 				{ label: 'Show', run: () => showIn('inbox', r.inbox_id) }
 			);
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : 'The import wasn’t undone', 'error', 8000);
+			toast(e instanceof ApiError ? e.message : "Couldn't undo import", 'error', 8000);
 			// It may have been undone in part; refused as changed, the sheet shows it as it is.
 			inboxChanged();
 			if (e instanceof ApiError && e.status === 409)
@@ -1751,20 +1748,25 @@
 			if (n) {
 				const what = n === 1 ? title(r.deleted[0].album_id) : many(n);
 				const trashed = r.deleted.every((d) => d.trashed);
-				toast(trashed ? `Moved ${what} to the trash folder` : `Deleted ${what}`, 'success', 5000);
+				toast(trashed ? `Moved ${what} to trash` : `Deleted ${what}`, 'success', 5000);
 			}
 			const [first, ...rest] = r.failed;
 			if (first)
 				toast(
 					rest.length
-						? `${many(r.failed.length)} weren’t deleted. ${title(first.album_id)}: ${first.error}`
-						: `${title(first.album_id)} wasn’t deleted: ${first.error}`,
+						? `Failed to delete ${many(r.failed.length)}. ${title(first.album_id)}: ${first.error}`
+						: `Failed to delete ${title(first.album_id)}: ${first.error}`,
 					'error',
 					8000
 				);
 		} catch (e) {
-			const what = list.length === 1 ? 'The album wasn’t' : 'The albums weren’t';
-			toast(e instanceof ApiError ? e.message : `${what} deleted`, 'error', 8000);
+			toast(
+				e instanceof ApiError
+					? e.message
+					: `Failed to delete ${list.length === 1 ? 'album' : 'albums'}`,
+				'error',
+				8000
+			);
 			// Some files may have gone all the same.
 			inboxChanged();
 			if (openId && ids.includes(openId)) enqueue({ kind: 'notice', id: openId, previous: null });
@@ -1790,7 +1792,7 @@
 		await tick();
 		const album = byId.get(id);
 		if (album) open(album);
-		else toast(`That album isn't in the ${where === 'inbox' ? 'Inbox' : 'Library'} now.`, 'error');
+		else toast(`Album is no longer in the ${where === 'inbox' ? 'Inbox' : 'Library'}.`, 'error');
 	}
 
 	// Uploads: files and folders dropped on the Inbox, or picked with Upload.
@@ -1850,7 +1852,7 @@
 		try {
 			empty = await start();
 		} catch (e) {
-			const message = e instanceof Error ? e.message : 'The upload couldn’t start.';
+			const message = e instanceof Error ? e.message : "Couldn't start upload.";
 			const fix =
 				e instanceof UploadsUnavailable
 					? { label: 'Inbox setup', run: () => setView('inbox-setup') }
@@ -1860,7 +1862,7 @@
 		}
 		for (const p of empty)
 			toast(
-				`${p.folder ? `Nothing to upload in “${p.folder}”` : 'None of those files can be uploaded'}: only music, images, cue sheets and rip logs are.`,
+				`${p.folder ? `Nothing to upload in “${p.folder}”` : 'No supported files selected'}. Only audio files, images, cue sheets, and rip logs are supported.`,
 				'info',
 				7000
 			);
@@ -1872,7 +1874,7 @@
 		await tick();
 		const album = byId.get(id);
 		if (album) open(album);
-		else toast('That album isn’t in the Inbox any more', 'info');
+		else toast("That album isn't in the Inbox anymore.", 'info');
 	}
 
 	async function rescan() {
@@ -2109,13 +2111,13 @@
 								<span></span><span></span><span><LibraryBig size={30} strokeWidth={1.4} /></span>
 							</div>
 							<h2>Your library is empty</h2>
-							<p>Albums you bring in from the Inbox will be organized and managed here.</p>
+							<p>Import albums from the Inbox to organize and manage them here.</p>
 							<div class="empty-actions">
 								<button class="btn primary" onclick={() => setView('library-setup')}>
 									<Settings2 size={16} /> Set up rules
 								</button>
 								<button class="btn" onclick={() => setView('inbox')}>
-									<Inbox size={16} /> Browse the Inbox
+									<Inbox size={16} /> Browse Inbox
 								</button>
 							</div>
 						</div>
@@ -2126,18 +2128,18 @@
 								<h2>Scanning for music…</h2>
 								<p>Albums appear in the Inbox as their tags are read.</p>
 							{:else if inboxSetup.loaded && !inboxSetup.saved.folder}
-								<h2>No Inbox folder yet</h2>
-								<p>Choose the folder coversync scans for music to bring into the Library.</p>
+								<h2>No Inbox folder set</h2>
+								<p>Choose a folder for coversync to scan for new music.</p>
 								<div class="empty-actions">
 									<button class="btn primary" onclick={() => setView('inbox-setup')}>
 										<FolderCog size={16} /> Choose a folder
 									</button>
 								</div>
 							{:else if inboxSetup.folderStatus && !inboxSetup.folderStatus.exists}
-								<h2>The Inbox folder can't be found</h2>
+								<h2>Inbox folder not found</h2>
 								<p>
-									<code>{inboxSetup.saved.folder}</code> isn't there right now. Mount it and rescan, or
-									choose another folder.
+									<code>{inboxSetup.saved.folder}</code> is unavailable. Mount it and rescan, or choose
+									another folder.
 								</p>
 								<div class="empty-actions">
 									<button class="btn primary" onclick={rescan}>
@@ -2148,7 +2150,7 @@
 									</button>
 								</div>
 							{:else}
-								<h2>The Inbox is empty</h2>
+								<h2>Inbox is empty</h2>
 								<p>
 									No audio files were found in the Inbox folder. Drop album folders here to upload
 									them.
@@ -2167,7 +2169,9 @@
 						<div class="empty">
 							<h2>No albums match these filters</h2>
 							<p>
-								{query.trim() ? `Nothing with these tags matches “${query}”.` : 'Try fewer tags.'}
+								{query.trim()
+									? `No albums with these filters match “${query}”.`
+									: 'Try removing some filters.'}
 							</p>
 							<div class="empty-actions">
 								<button class="btn" onclick={clearFilters}>
@@ -2178,7 +2182,7 @@
 					{:else if visible.length === 0}
 						<div class="empty">
 							<h2>Nothing matches “{query}”</h2>
-							<p>Try an artist, album title, genre or year.</p>
+							<p>Try an artist, album title, genre, or year.</p>
 						</div>
 					{:else}
 						<AlbumGrid
@@ -2284,7 +2288,7 @@
 				disabled={!selected.size}
 				aria-haspopup="menu"
 				aria-expanded={!!collectionMenu}
-				title="Move the albums selected to a collection"
+				title="Move selected albums to a collection"
 			>
 				<FolderTree size={15} /> Collection <ChevronDown size={14} />
 			</button>
@@ -2389,8 +2393,8 @@
 	<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
 		<div class="drop-box">
 			<span class="drop-icon"><Upload size={34} strokeWidth={1.6} /></span>
-			<h2>Drop to upload to the Inbox</h2>
-			<p>Folders go up whole, with their CD1 and CD2 folders.</p>
+			<h2>Drop to upload to Inbox</h2>
+			<p>Subfolders (such as CD1 and CD2) are preserved.</p>
 		</div>
 	</div>
 {/if}

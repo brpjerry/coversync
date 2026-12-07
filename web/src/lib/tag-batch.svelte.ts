@@ -140,7 +140,7 @@ export class TagSaves {
 	}
 }
 
-const GONE = "It's no longer in the Library under this name: it may have moved or been removed.";
+const GONE = 'Album is no longer in the Library (it may have been moved or removed).';
 
 async function save(item: SaveItem) {
 	try {
@@ -168,12 +168,10 @@ async function save(item: SaveItem) {
 		if (e instanceof TagConflict) {
 			// The album as it is now, under its new id if it has one, to select again.
 			if (e.album) item.album = e.album;
-			item.problem = e.album
-				? "It changed elsewhere after its tags were read, so it wasn't saved."
-				: GONE;
+			item.problem = e.album ? 'Album changed elsewhere after tags were read; not saved.' : GONE;
 		} else if (e instanceof ApiError)
-			item.problem = e.status === 404 ? GONE : e.message || `The server answered HTTP ${e.status}.`;
+			item.problem = e.status === 404 ? GONE : e.message || `Server returned HTTP ${e.status}.`;
 		// No answer: a save the daemon had begun goes on all the same.
-		else item.problem = "Couldn't confirm the save: look at the album before trying again.";
+		else item.problem = "Couldn't confirm save. Check the album before trying again.";
 	}
 }

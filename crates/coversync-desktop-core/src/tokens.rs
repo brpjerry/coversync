@@ -79,15 +79,15 @@ fn explain(err: oo7::Error) -> String {
         _ => false,
     };
     match &err {
-        oo7::Error::DBus(Bus::Dismissed) => "The keychain wasn't unlocked.".to_owned(),
+        oo7::Error::DBus(Bus::Dismissed) => "Keychain unlock was canceled.".to_owned(),
         oo7::Error::DBus(Bus::ZBus(wire) | Bus::Service(ServiceError::ZBus(wire)))
             if absent(wire) =>
         {
-            "This desktop has no keychain to keep the token in. GNOME Keyring, KeePassXC and \
-             KWallet each provide one (the Secret Service)."
+            "No system keychain is available. Install a Secret Service provider such as \
+             GNOME Keyring, KeePassXC, or KWallet."
                 .to_owned()
         }
-        _ => format!("The keychain didn't work: {err}."),
+        _ => format!("Keychain error: {err}."),
     }
 }
 
@@ -113,7 +113,7 @@ impl Tokens for Keychain {
 
     fn save(&self, server: &str, token: &Token) -> Answer<()> {
         let attributes = self.attributes(server);
-        let label = format!("coversync: this computer's token for {server}");
+        let label = format!("coversync: device token for {server}");
         let secret = oo7::Secret::text(token.expose());
         Box::pin(async move {
             let keyring = open().await?;

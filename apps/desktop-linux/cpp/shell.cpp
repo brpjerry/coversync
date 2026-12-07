@@ -288,20 +288,20 @@ int run(const Options &options)
     context->setContextProperty(QStringLiteral("settingsUrl"), QUrl(qstring(options.settings_url)));
     engine.loadData(bytes(options.qml));
     if (engine.rootObjects().isEmpty()) {
-        std::fprintf(stderr, "coversync: the window couldn't be set up (is Qt WebEngine's QML module installed?)\n");
+        std::fprintf(stderr, "coversync: failed to initialize window (check that the Qt WebEngine QML module is installed)\n");
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     QObject *view = window ? window->findChild<QObject *>(QStringLiteral("view")) : nullptr;
     auto *profile = view ? qobject_cast<QQuickWebEngineProfile *>(view->property("profile").value<QObject *>()) : nullptr;
     if (!profile) {
-        std::fprintf(stderr, "coversync: the window has no web view\n");
+        std::fprintf(stderr, "coversync: failed to create web view\n");
         return 1;
     }
     // Said rather than left to be noticed: the view once ran on Qt's default profile unseen, and
     // fetched every cover again on each visit.
     if (profile->isOffTheRecord())
-        std::fprintf(stderr, "coversync: the web view keeps nothing on disk (its profile is off the record)\n");
+        std::fprintf(stderr, "coversync: web view is running off the record; disk cache and storage are disabled\n");
 
     // The app's own pages, before the view loads anything.
     // The page a command is taken to come from: the settings page while it's up (it is over whatever the

@@ -159,7 +159,7 @@
 		const mine = ++seq;
 		const failed = (e: unknown): IdentifyState => ({
 			state: 'failed',
-			error: e instanceof ApiError ? e.message : "coversyncd couldn't be reached."
+			error: e instanceof ApiError ? e.message : "Couldn't reach coversyncd."
 		});
 		let s: IdentifyState;
 		try {
@@ -204,7 +204,7 @@
 			if (mine !== seq) return;
 			cover = {
 				release: release.id,
-				error: e instanceof ApiError ? e.message : "coversyncd couldn't be reached."
+				error: e instanceof ApiError ? e.message : "Couldn't reach coversyncd."
 			};
 		}
 	}
@@ -227,7 +227,7 @@
 				url: musicbrainzArtUrl(cover.release),
 				width: cover.art.width,
 				height: cover.art.height,
-				note: cover.art.from === 'release' ? "the release's cover" : "the release group's cover"
+				note: cover.art.from === 'release' ? 'release cover' : 'release group cover'
 			});
 		}
 		return out;
@@ -611,25 +611,25 @@
 	}
 
 	const STAGES: Record<string, string> = {
-		reading: 'Reading the tags',
-		fingerprinting: 'Fingerprinting the audio',
-		acoustid: 'Asking AcoustID',
+		reading: 'Reading tags',
+		fingerprinting: 'Fingerprinting audio',
+		acoustid: 'Querying AcoustID',
 		searching: 'Searching MusicBrainz',
-		release: 'Fetching the release from MusicBrainz',
-		romanizing: 'Looking for romanized titles and names'
+		release: 'Fetching release from MusicBrainz',
+		romanizing: 'Looking up romanized titles and names'
 	};
 
 	/** Where the romanized values came from, in a sentence or two. */
 	let scriptNote = $derived.by(() => {
 		const r = result?.romanization;
 		if (!r) return '';
-		if (!r.applied) return 'Titles and names as the release has them, in its own script.';
+		if (!r.applied) return 'Original script titles and names from the release.';
 		const bits: string[] = [];
 		if (r.titles) {
 			bits.push(
 				r.tracklist
 					? `${r.tracklist.translated ? 'English' : 'Romanized'} titles from “${r.tracklist.title}”`
-					: 'the album title from a MusicBrainz alias'
+					: 'album title from a MusicBrainz alias'
 			);
 		}
 		if (r.names) {
@@ -639,20 +639,20 @@
 		}
 		const done = bits.length
 			? `${bits.join(', ').replace(/^./, (c) => c.toUpperCase())}.`
-			: 'MusicBrainz has no romanized titles or names for this release.';
+			: 'No romanized titles or names available on MusicBrainz for this release.';
 		const left = r.left
-			? ` ${r.left} ${r.left === 1 ? 'stays' : 'stay'} in the original script, with nothing Latin on MusicBrainz.`
+			? ` ${r.left} kept in the original script (no Latin equivalent on MusicBrainz).`
 			: '';
 		return done + left;
 	});
 
 	let how = $derived.by(() => {
 		if (!result) return '';
-		if (result.method === 'chosen') return 'Picked by you';
-		if (result.method === 'barcode') return 'Found by its barcode';
-		if (result.method === 'isrc') return 'Found by its ISRCs';
-		if (result.method === 'tags') return 'Found by title and artist';
-		return `Identified by audio: AcoustID recognized ${result.recognized} of ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
+		if (result.method === 'chosen') return 'Selected manually';
+		if (result.method === 'barcode') return 'Matched by barcode';
+		if (result.method === 'isrc') return 'Matched by ISRC';
+		if (result.method === 'tags') return 'Matched by title and artist';
+		return `Matched by audio: AcoustID recognized ${result.recognized} of ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
 	});
 
 	/** When the saved lookups shown were made, if they weren't made just now. */
@@ -694,8 +694,8 @@
 	{#if edited(row, ids)}
 		<button
 			class="reset"
-			title="Back to MusicBrainz's value"
-			aria-label="Put back MusicBrainz's {name}"
+			title="Reset to MusicBrainz value"
+			aria-label="Reset {name} to MusicBrainz value"
 			onclick={() => update(row, suggestedFor(row, ids), false)}
 			transition:fade={{ duration: 120 }}><Undo2 size={13} /></button
 		>
@@ -738,8 +738,8 @@
 		<span class="kind">Album art</span>
 		<span class="diff">
 			{#if original}
-				<button class="thumb" onclick={() => (viewing = 0)} title="Show the album's art full size">
-					<img src={original.thumb} alt="The album's art" />
+				<button class="thumb" onclick={() => (viewing = 0)} title="View original art full size">
+					<img src={original.thumb} alt="Original album art" />
 				</button>
 				<span class="was tabular">{pixels(original.width, original.height)}</span>
 			{:else}
@@ -750,20 +750,20 @@
 				<button
 					class="thumb"
 					onclick={() => (viewing = original ? 1 : 0)}
-					title="Show MusicBrainz's cover full size"
+					title="View MusicBrainz cover full size"
 				>
-					<img src={musicbrainzArtUrl(c.release)} alt="MusicBrainz's cover" />
+					<img src={musicbrainzArtUrl(c.release)} alt="MusicBrainz cover" />
 				</button>
 				<span class="now tabular">{pixels(c.art.width, c.art.height)}</span>
 			{:else if c.error}
 				<span class="art-error">{c.error}</span>
 			{:else}
 				<span class="fetching"
-					><span class="spin"><LoaderCircle size={13} /></span> Fetching from the Cover Art Archive…</span
+					><span class="spin"><LoaderCircle size={13} /></span> Fetching from Cover Art Archive…</span
 				>
 			{/if}
 		</span>
-		{#if c.art?.from === 'release_group'}<span class="scope">the release group's</span>{/if}
+		{#if c.art?.from === 'release_group'}<span class="scope">release group</span>{/if}
 	</label>
 {/snippet}
 
@@ -784,7 +784,7 @@
 					<button
 						class="others tabular"
 						aria-expanded={open}
-						title={open ? 'Hide the value for each track' : 'Edit the value for each track'}
+						title={open ? 'Hide per-track values' : 'Edit per-track values'}
 						onclick={() => (open ? opened.delete(row.key) : opened.add(row.key))}
 						>+{others} more <span class="chev" class:open><ChevronDown size={11} /></span></button
 					>
@@ -838,7 +838,7 @@
 			><Sparkles size={16} /></span
 		>
 		<div class="head-main">
-			<h3 id="suggest-title-{uid}">Suggestions from MusicBrainz</h3>
+			<h3 id="suggest-title-{uid}">MusicBrainz suggestions</h3>
 			{#if !lookup || lookup.state === 'running'}
 				{@const s = lookup?.state === 'running' ? lookup : null}
 				<p class="stage">
@@ -875,16 +875,16 @@
 					<span class="how"
 						>{how}{#if lookedUp}<span
 								class="saved"
-								title="Saved answers from AcoustID and MusicBrainz. Look up again to ask them now."
+								title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
 								>{` · looked up ${lookedUp}`}</span
 							>{/if}</span
 					>
 				</p>
 			{:else}
 				<p class="stage">
-					MusicBrainz has nothing for this album.{#if lookedUp}<span
+					No MusicBrainz match found.{#if lookedUp}<span
 							class="saved"
-							title="Saved answers from AcoustID and MusicBrainz. Look up again to ask them now."
+							title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
 							>{` · looked up ${lookedUp}`}</span
 						>{/if}
 				</p>
@@ -895,14 +895,14 @@
 				<button
 					class="btn sm"
 					onclick={() => identify(true)}
-					title="Try again, using what was looked up before the failure"
+					title="Retry using cached lookup data"
 				>
 					<RotateCcw size={14} /> Retry
 				</button>
 				<button
 					class="btn sm square"
 					onclick={() => relook(true)}
-					title="Look up again on AcoustID and MusicBrainz, instead of using what was saved"
+					title="Query AcoustID and MusicBrainz again (bypass cache)"
 					aria-label="Look up again"
 				>
 					<RefreshCw size={14} />
@@ -913,12 +913,12 @@
 					href="https://musicbrainz.org/release/{result.release.id}"
 					target="_blank"
 					rel="noreferrer"
-					title="Open the release on MusicBrainz">MusicBrainz <ExternalLink size={13} /></a
+					title="Open release on MusicBrainz">MusicBrainz <ExternalLink size={13} /></a
 				>
 				<button
 					class="btn sm square"
 					onclick={() => relook(true)}
-					title="Look up again on AcoustID and MusicBrainz, instead of using what was saved"
+					title="Query AcoustID and MusicBrainz again (bypass cache)"
 					aria-label="Look up again"
 				>
 					<RefreshCw size={14} />
@@ -927,7 +927,7 @@
 				<button
 					class="btn sm"
 					onclick={() => relook(true)}
-					title="Ask AcoustID and MusicBrainz again, instead of using what was saved"
+					title="Query AcoustID and MusicBrainz again (bypass cache)"
 				>
 					<RefreshCw size={14} /> Look up again
 				</button>
@@ -942,7 +942,7 @@
 				<select
 					value={result.release?.id}
 					onchange={(e) => switchRelease(e.currentTarget.value)}
-					aria-label="Release to take tags from"
+					aria-label="Release to use"
 				>
 					{#each result.candidates as c (c.id)}
 						<option value={c.id}>{candidateText(c)}</option>
@@ -980,12 +980,12 @@
 				<span>
 					{#if result.release.track_count !== tracks.length}
 						This release has {result.release.track_count}
-						{result.release.track_count === 1 ? 'track' : 'tracks'}; the album has {tracks.length}.
-						It may be a single, compilation or box set that includes these recordings, so nothing is
-						ticked. Pick another release above if one fits better.
+						{result.release.track_count === 1 ? 'track' : 'tracks'}, while the album has
+						{tracks.length}. It may be a single, compilation, or box set, so nothing is selected by
+						default. Pick another release above if one matches better.
 					{:else}
-						{unpaired.length} of the album's tracks couldn't be paired with this release's, so nothing
-						is ticked.
+						{unpaired.length} album {unpaired.length === 1 ? 'track' : 'tracks'} couldn't be matched to
+						this release, so nothing is selected by default.
 					{/if}
 				</span>
 			</p>
@@ -1008,10 +1008,10 @@
 				<p class="note">
 					<ListX size={14} />
 					<span
-						>{missingCount} of the release's {result.release.track_count}
+						>{missingCount} of {result.release.track_count} release
 						{result.release.track_count === 1 ? 'track' : 'tracks'}
-						{missingCount === 1 ? 'isn’t' : 'aren’t'} in this album{unpaired.length
-							? `, or ${missingCount === 1 ? 'wasn’t' : 'weren’t'} recognized`
+						{missingCount === 1 ? "isn't" : "aren't"} in this album{unpaired.length
+							? ` (or ${missingCount === 1 ? "wasn't" : "weren't"} matched)`
 							: ''}:</span
 					>
 				</p>
@@ -1036,9 +1036,9 @@
 			<div class="toolbar" in:fly={{ y: 6, duration: 240, easing: cubicOut }}>
 				<span class="tabular"
 					><b>{on.length + (artOn ? 1 : 0)}</b> of {offered}
-					{offered === 1 ? 'suggestion' : 'suggestions'} ticked</span
+					{offered === 1 ? 'suggestion' : 'suggestions'} selected</span
 				>
-				{#each [['all', 'Tick all'], ['fill', 'Only empty tags'], ['none', 'None']] as const as [p, name] (p)}
+				{#each [['all', 'Select all'], ['fill', 'Empty tags only'], ['none', 'None']] as const as [p, name] (p)}
 					<button
 						class="link"
 						onclick={() => {
@@ -1067,8 +1067,8 @@
 							<span class="track-head">
 								<span class="pos tabular">{g.match?.position ?? '–'}</span>
 								<span class="track-title">{g.track.title || g.track.file_name}</span>
-								{#if g.match?.via === 'position'}<span class="via">paired by number</span
-									>{:else if g.match?.via === 'title'}<span class="via">paired by title</span>{/if}
+								{#if g.match?.via === 'position'}<span class="via">matched by track number</span
+									>{:else if g.match?.via === 'title'}<span class="via">matched by title</span>{/if}
 							</span>
 							{#each g.rows as row (row.key)}
 								{@render suggestion(row)}
@@ -1082,7 +1082,7 @@
 				<ShowAll
 					label="Show all suggestions"
 					count={moreRows.length}
-					badge={moreOn ? `${moreOn} ticked` : undefined}
+					badge={moreOn ? `${moreOn} selected` : undefined}
 				>
 					<div class="group more">
 						{#each moreRows as row (row.key)}
@@ -1094,7 +1094,7 @@
 		{/if}
 		{#if !rows.length && result.release}
 			<p class="agree" in:fade={{ duration: 200 }}>
-				<CircleCheck size={15} /> Every tag already matches MusicBrainz.
+				<CircleCheck size={15} /> All tags already match MusicBrainz.
 			</p>
 		{/if}
 	{/if}

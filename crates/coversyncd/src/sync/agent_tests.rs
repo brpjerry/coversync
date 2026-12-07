@@ -563,8 +563,8 @@ async fn nothing_starts_by_itself_until_the_desktop_has_said_how_things_are() {
     // The device syncs on unmetered networks only (the default), and the
     // desktop hasn't answered yet.
     let a = start_with(&d, addr, &token, "laptop", Conditions::UNKNOWN);
-    until(&a.lines, "saying it's finding out", || {
-        a.lines.said("Finding out") > 0
+    until(&a.lines, "saying it's checking network/power", || {
+        a.lines.said("Checking network") > 0
     })
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;

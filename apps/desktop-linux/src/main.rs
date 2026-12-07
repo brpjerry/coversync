@@ -85,7 +85,7 @@ fn main() -> ExitCode {
     let claim = match &socket {
         Some(socket) => instance::claim(socket),
         None => Err(std::io::Error::other(
-            "no XDG_RUNTIME_DIR for the socket that hands launches over",
+            "XDG_RUNTIME_DIR is not set; single-instance socket unavailable",
         )),
     };
     let mut listening = match claim {
@@ -99,8 +99,9 @@ fn main() -> ExitCode {
             return match instance::hand_over(stream, &launch) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
-                    let message =
-                        format!("coversync is already open, but didn't take this launch: {err}");
+                    let message = format!(
+                        "coversync is already running, but didn't accept this launch: {err}"
+                    );
                     tracing::error!("{message}");
                     qt::show_error(APP_ID, &message);
                     ExitCode::FAILURE
@@ -109,7 +110,7 @@ fn main() -> ExitCode {
         }
         // Without it the settings' lock still keeps a second instance out.
         Err(err) => {
-            tracing::warn!("later launches won't reach this window: {err}");
+            tracing::warn!("single-instance socket unavailable: {err}");
             None
         }
     };

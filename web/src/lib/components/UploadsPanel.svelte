@@ -35,7 +35,7 @@
 		}
 		const left = active.reduce((n, i) => n + i.size - i.received, 0);
 		const speed = rate >= 1000 ? ` · ${bytes(rate)}/s` : '';
-		return `${bytes(left)} to go${speed}`;
+		return `${bytes(left)} remaining${speed}`;
 	});
 
 	const name = (item: UploadItem) => item.folder || 'Upload';
@@ -56,20 +56,18 @@
 			}
 			case 'retrying':
 				return item.retryAt
-					? `Can’t reach coversyncd. Trying again in ${Math.max(1, Math.ceil((item.retryAt - now) / 1000))} s`
+					? `Can't reach coversyncd. Retrying in ${Math.max(1, Math.ceil((item.retryAt - now) / 1000))} s`
 					: 'Reconnecting…';
 			case 'finishing':
-				return 'Moving it into the uploads folder…';
+				return 'Moving to uploads folder…';
 			case 'done':
-				if (item.albums.length > 1) return `${count(item.albums.length)} albums in the Inbox`;
-				if (item.albums.length) return 'In the Inbox';
-				return item.scanned
-					? 'Uploaded; no albums were found in it'
-					: 'Uploaded · adding to the Inbox…';
+				if (item.albums.length > 1) return `${count(item.albums.length)} albums in Inbox`;
+				if (item.albums.length) return 'In Inbox';
+				return item.scanned ? 'Uploaded (no albums found)' : 'Uploaded · scanning into Inbox…';
 			case 'failed':
-				return item.error ?? 'The upload failed.';
+				return item.error ?? 'Upload failed.';
 			case 'cancelled':
-				return 'Cancelled';
+				return 'Canceled';
 		}
 	}
 </script>
@@ -170,11 +168,11 @@
 						{#if item.skipped.length}
 							<div
 								class="skipped"
-								title="Hidden files, and files that aren’t music, images, cue sheets or rip logs, aren’t uploaded:
+								title="Hidden files and unsupported file types are skipped:
 {item.skipped.slice(0, 30).join('\n')}{item.skipped.length > 30 ? '\n…' : ''}"
 							>
 								{count(item.skipped.length)}
-								{item.skipped.length === 1 ? 'file' : 'files'} left out
+								{item.skipped.length === 1 ? 'file' : 'files'} skipped
 							</div>
 						{/if}
 					</li>

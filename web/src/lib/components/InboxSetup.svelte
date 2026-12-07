@@ -44,13 +44,13 @@
 			label: 'Copy',
 			icon: Copy,
 			description:
-				'The Library gets its own copy. The original stays in the Inbox folder and is hidden from the Inbox.'
+				'Copies files to the Library. Originals remain on disk and are hidden from the Inbox.'
 		},
 		{
 			id: 'move',
 			label: 'Move',
 			icon: Move,
-			description: 'The file itself moves into the Library folder and leaves the Inbox folder.'
+			description: 'Moves files directly into the Library and removes them from the Inbox.'
 		}
 	];
 
@@ -82,23 +82,17 @@
 		confirming = false;
 		if (n === null) return;
 		toast(
-			n
-				? `${count(n)} ${n === 1 ? 'file is' : 'files are'} back in the Inbox`
-				: 'Nothing was hidden',
+			n ? `${count(n)} ${n === 1 ? 'file' : 'files'} restored to the Inbox` : 'No hidden files',
 			'success'
 		);
 		if (n) onchanged();
 	}
 </script>
 
-<SetupPane
-	{back}
-	title="Inbox setup"
-	description="How coversync treats the music it finds in your Inbox folders."
->
+<SetupPane {back} title="Inbox setup">
 	{#if inboxSetup.failed}
 		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load the Inbox setup from coversyncd.
+			<TriangleAlert size={18} /> Couldn't load Inbox setup from coversyncd.
 			<button class="btn sm" onclick={() => inboxSetup.load()}>Retry</button>
 		</div>
 	{:else if !inboxSetup.loaded}
@@ -109,10 +103,7 @@
 				<span class="card-icon"><FolderSearch size={20} /></span>
 				<div>
 					<h2 id="folder-title">Inbox folder</h2>
-					<p>
-						coversyncd scans this folder for music it doesn't manage yet. Changing it rescans the
-						Inbox.
-					</p>
+					<p>Scanned for unmanaged music. Changing this folder triggers a rescan.</p>
 				</div>
 			</header>
 			<div class="card-body folders">
@@ -126,17 +117,16 @@
 				<FolderField
 					id="uploads-folder"
 					label="Uploads folder"
-					placeholder={uploadsDefault || 'Uploads, in the Inbox folder'}
+					placeholder={uploadsDefault || 'Uploads (inside Inbox folder)'}
 					purpose="uploads"
 					fallback={uploadsDefault}
 					bind:value={inboxSetup.uploads}
 				/>
 				<p class="field-help">
-					Albums uploaded to coversync land here, a folder each, and show up in the Inbox. Leave it
-					empty for Uploads in the Inbox folder, or choose a folder outside it, which is scanned
-					along with it, for an Inbox coversyncd can't write to. Albums uploaded to a folder you
-					change away from stay there on disk but leave the Inbox: move them into the new folder, or
-					import them first.
+					Uploaded albums are saved here (one folder per upload) and scanned into the Inbox. Leave
+					blank to use an Uploads subfolder inside the Inbox, or specify a separate writable folder
+					if your Inbox is read-only. Changing this folder removes previously uploaded albums from
+					the Inbox without deleting them from disk.
 				</p>
 			</div>
 		</section>
@@ -150,7 +140,7 @@
 				<span class="card-icon"><FolderInput size={20} /></span>
 				<div>
 					<h2 id="ingest-title">Ingest</h2>
-					<p>What happens to a file when it's brought from the Inbox into the Library.</p>
+					<p>How files are transferred from the Inbox to the Library.</p>
 				</div>
 			</header>
 			<div class="card-body">
@@ -179,9 +169,8 @@
 					<div class="warn" role="note" transition:slide={{ duration: 260, easing: cubicOut }}>
 						<TriangleAlert size={18} />
 						<p>
-							<strong>Move would fail here.</strong> coversyncd can't change files in
-							{inboxSetup.folderStatus?.path}, so it couldn't take them out of the Inbox folder.
-							Copy works with read-only folders.
+							<strong>Move isn't available here.</strong> coversyncd doesn't have write access to
+							{inboxSetup.folderStatus?.path}. Use Copy for read-only folders.
 						</p>
 					</div>
 				{/if}
@@ -189,7 +178,7 @@
 					<Toggle
 						bind:checked={inboxSetup.keepAdded}
 						label="Preserve modification date"
-						description="An imported album keeps its Inbox date, its newest file's modification time, as its date added. Recently added then lists the Library in the Inbox's order. Off, an album counts as added when it's imported."
+						description="Use the newest file's modification time from the Inbox as the album's date added. When off, the import time is used instead."
 					/>
 				</div>
 			</div>
@@ -206,8 +195,8 @@
 					<div>
 						<h2 id="autofill-title">Autofill empty tags</h2>
 						<p>
-							When an album is imported, fill empty tags with values that are safe to assume. Tags a
-							file already has are never changed, and anything you type in the import editor wins.
+							Fill empty tags on import using safe defaults. Existing tags are never overwritten,
+							and manual edits take precedence.
 						</p>
 					</div>
 				</header>
@@ -220,63 +209,60 @@
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.various_artists}
-						label="“Various Artists” when the artists differ"
-						description="For compilations, instead of leaving album artist empty."
+						label="“Various Artists” when artists differ"
 						disabled={!inboxSetup.autofill.album_artist_from_artist}
 						nested
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.artist_from_album_artist}
 						label="Artist from album artist"
-						description="For tracks that only have an album artist."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.album_tags_from_tracks}
-						label="Album tags from the other tracks"
-						description="Album, album artist, year, genre, label… copied to tracks missing them, when the rest agree."
+						label="Album tags from other tracks"
+						description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
 					/>
 
 					<h3>Discs and numbering</h3>
 					<Toggle
 						bind:checked={inboxSetup.autofill.single_track}
-						label="Track 1 of 1 for one-track albums"
-						description="Singles whose only track has no number."
+						label="Track 1 of 1 for single-track albums"
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.single_disc}
 						label="Disc 1 of 1 for single-disc albums"
-						description="When no track has a disc number, there are no CD1 / Disc 2 folders, and no track number repeats."
+						description="When no track has a disc number, there are no CD1 / Disc 2 folders, and no track numbers repeat."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.disc_from_folder}
 						label="Disc number from CD1 / Disc 2 folders"
-						description="Also sets the disc total."
+						description="Also sets disc total."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.totals}
 						label="Track and disc totals"
-						description="Track total when a disc is numbered 1 to N; disc total from the highest disc."
+						description="Sets track total when a disc is numbered 1 to N, and disc total from the highest disc number."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.track_from_file_name}
-						label="Track number from the file name"
+						label="Track number from filename"
 						description="“03 Title.flac” → track 3; “2-05 Title.flac” → disc 2, track 5."
 					/>
 
 					<h3>Titles and folders</h3>
 					<Toggle
 						bind:checked={inboxSetup.autofill.title_from_file_name}
-						label="Title from the file name"
+						label="Title from filename"
 						description="“03 Title.flac” → “Title”."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.album_from_folder}
-						label="Album from the folder name"
-						description="Uses the album folder's name as is; off by default since folders often include the artist."
+						label="Album from folder name"
+						description="Uses the folder name as-is. Off by default because folder names often include the artist."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.year_from_folder}
-						label="Year from the folder name"
+						label="Year from folder name"
 						description="“Thaw (2015)” → 2015."
 					/>
 				</div>
@@ -293,9 +279,8 @@
 				<div>
 					<h2 id="suggest-title">Smart suggestions</h2>
 					<p>
-						Look each album up on MusicBrainz when importing it, by its audio where AcoustID knows
-						it, and offer MusicBrainz's tags: corrections where a tag differs, and values for empty
-						ones. You pick which to keep.
+						Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when
+						available) to suggest tag fixes and fill missing values.
 					</p>
 				</div>
 			</header>
@@ -303,27 +288,27 @@
 				<Toggle
 					bind:checked={inboxSetup.suggestions}
 					label="Suggest tags from MusicBrainz"
-					description="The import dialog opens for every album, with the suggestions to review."
+					description="Opens the import dialog for every album so you can review suggestions."
 				/>
 				{#if inboxSetup.suggestions}
 					<div transition:slide={{ duration: 260, easing: cubicOut }}>
 						<Toggle
 							bind:checked={inboxSetup.preferEnglish}
 							label="Prefer English"
-							description="For albums in scripts that don't sort A⁠–⁠Z, like Japanese, Korean or Cyrillic, suggest MusicBrainz's romanized or English titles and artist names, ticked where they replace the original script. Tags that already sort A⁠–⁠Z are kept."
+							description="For non-Latin scripts (such as Japanese, Korean, or Cyrillic), suggest romanized or English titles and artist names. Already-Latin tags are kept."
 							nested
 						/>
 						<Toggle
 							bind:checked={inboxSetup.familyNameFirst}
 							label="Reverse first and last names"
-							description="Romanized Japanese, Chinese and Korean names of people put the family name first, as those languages do: “Nishikino Maki”, not “Maki Nishikino”. MusicBrainz's sort names tell which name is which; groups and single names stay as they are."
+							description="Format romanized Japanese, Chinese, and Korean personal names with family name first (e.g. “Nishikino Maki”). Uses MusicBrainz sort names; groups and single names are unchanged."
 							disabled={!inboxSetup.preferEnglish}
 							nested
 						/>
 						<Toggle
 							bind:checked={inboxSetup.saveLookups}
 							label="Save lookups"
-							description="Keep AcoustID's and MusicBrainz's answers, so an album looked up before (one imported again, say) isn't looked up again. Off, every album is looked up afresh, and answers saved before are left unused."
+							description="Cache AcoustID and MusicBrainz results so previously checked albums aren't queried again. When off, every lookup runs fresh and cached results are ignored."
 							nested
 						/>
 					</div>
@@ -356,9 +341,9 @@
 									>
 								{/if}
 							{:else if inboxSetup.keyDraft === ''}
-								<span class="key-saved removing">The saved key is removed when you save.</span>
+								<span class="key-saved removing">The saved key will be removed when you save.</span>
 								<button class="btn sm" onclick={() => (inboxSetup.keyDraft = null)}>
-									<Undo2 size={14} /> Keep it
+									<Undo2 size={14} /> Keep
 								</button>
 							{:else}
 								<span class="key-saved" id="acoustid-key">
@@ -371,7 +356,7 @@
 						</div>
 						<p class="key-help">
 							{#if !inboxSetup.keyHint && !inboxSetup.keyDraft}
-								Without a key, albums are matched by their title and artist only.
+								Without a key, albums are matched by title and artist only.
 							{/if}
 							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer"
 								>Get a free key from AcoustID <ExternalLink size={12} /></a
@@ -381,8 +366,8 @@
 							{#if inboxSetup.fpcalc}
 								<AudioWaveform size={15} /> Fingerprints with fpcalc {inboxSetup.fpcalc}.
 							{:else}
-								<TriangleAlert size={15} /> fpcalc isn't installed, so albums are matched by their title
-								and artist. It comes with the chromaprint package.
+								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package),
+								so albums are matched by title and artist only.
 							{/if}
 						</p>
 					</div>
@@ -400,8 +385,8 @@
 				<div>
 					<h2 id="trash-title">Trash</h2>
 					<p>
-						Where albums deleted from the Inbox or the Library go. coversync empties it of those
-						kept longer than the days set here, checking every hour.
+						Deleted albums from the Inbox or Library are moved here and automatically purged after
+						the retention period (checked hourly).
 					</p>
 				</div>
 			</header>
@@ -409,7 +394,7 @@
 				<FolderField
 					id="trash-folder"
 					label="Trash folder"
-					placeholder="Not set: deleted albums are deleted outright"
+					placeholder="Not set (delete permanently)"
 					purpose="trash"
 					bind:value={inboxSetup.trash}
 				/>
@@ -429,10 +414,9 @@
 					</label>
 				{/if}
 				<p class="field-help">
-					Each deleted album gets a folder there, named as its own folder was: move it back to
-					restore the album. Leave it empty to delete albums' files outright. It has to be apart
-					from the Inbox, uploads and Library folders. Albums left in a trash folder you change away
-					from stay there.
+					Each deleted album is stored in its own folder; move it back to restore. Leave blank to
+					delete files permanently. Must be outside the Inbox, uploads, and Library folders.
+					Changing this folder leaves previously trashed albums in the old location.
 				</p>
 			</div>
 		</section>
@@ -447,8 +431,7 @@
 				<div>
 					<h2 id="hidden-title">Hidden files</h2>
 					<p>
-						Files already copied into the Library are hidden here, so the Inbox only shows what is
-						left to bring in.
+						Inbox files already copied into the Library are hidden so only unimported albums appear.
 					</p>
 				</div>
 			</header>

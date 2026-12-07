@@ -68,7 +68,11 @@ impl Substitute {
             match flag {
                 'g' => global = true,
                 'i' => _ = builder.case_insensitive(true),
-                _ => return Err(bad(format!("{flag} isn't a flag; g and i are."))),
+                _ => {
+                    return Err(bad(format!(
+                        "'{flag}' isn't a valid flag (supported: g, i)."
+                    )));
+                }
             }
         }
         // The last line of a syntax error says what's wrong; the lines
@@ -86,7 +90,7 @@ impl Substitute {
             Piece::Group(n) if *n >= regex.captures_len() => Some(n),
             _ => None,
         }) {
-            return Err(bad(format!("the pattern has no group {n}.")));
+            return Err(bad(format!("pattern has no group {n}.")));
         }
         Ok(Self {
             regex,
@@ -142,7 +146,7 @@ impl Substitute {
 
 /// The pattern, replacement and flags of `expression`.
 fn parse(expression: &str) -> std::result::Result<(String, Vec<Piece>, String), String> {
-    let shape = "write it as s/pattern/replacement/flags.";
+    let shape = "use the format s/pattern/replacement/flags.";
     let mut chars = expression
         .strip_prefix('s')
         .ok_or_else(|| shape.to_string())?
@@ -170,7 +174,7 @@ fn parse(expression: &str) -> std::result::Result<(String, Vec<Piece>, String), 
                 push_text(&mut replacement, c);
             }
         } else {
-            let e = chars.next().ok_or("it ends in a lone \\.")?;
+            let e = chars.next().ok_or("ends with a trailing \\.")?;
             if field == 0 {
                 // The delimiter as itself; other escapes are the pattern's.
                 if e == delimiter {
@@ -196,7 +200,7 @@ fn parse(expression: &str) -> std::result::Result<(String, Vec<Piece>, String), 
                     push_text(&mut replacement, e);
                     continue;
                 }
-                _ => return Err(format!("\\{e} means nothing in a replacement.")),
+                _ => return Err(format!("unknown escape \\{e} in replacement.")),
             });
         }
     }
@@ -204,7 +208,7 @@ fn parse(expression: &str) -> std::result::Result<(String, Vec<Piece>, String), 
         return Err(shape.to_string());
     }
     if pattern.is_empty() {
-        return Err("the pattern is empty.".to_string());
+        return Err("pattern is empty.".to_string());
     }
     Ok((pattern, replacement, flags))
 }
@@ -246,7 +250,7 @@ pub fn normalize_with_custom(
         if expression.chars().count() > EXPRESSION_CHARS || expression.chars().any(char::is_control)
         {
             return Err(Error::Invalid(format!(
-                "A substitution can have at most {EXPRESSION_CHARS} characters, and no control characters."
+                "Substitutions can be at most {EXPRESSION_CHARS} characters and can't contain control characters."
             )));
         }
         if let Some(bad) = s
@@ -263,7 +267,7 @@ pub fn normalize_with_custom(
             .collect();
         if tags.is_empty() {
             return Err(Error::Invalid(format!(
-                "Substitution {expression}: choose the tags it changes."
+                "Substitution {expression}: select at least one tag."
             )));
         }
         let s = Substitution { expression, tags };
@@ -339,16 +343,16 @@ mod tests {
         assert!(refused("/a/b/").contains("s/pattern/replacement/flags"));
         assert!(refused("sab").contains("s/pattern/replacement/flags"));
         assert!(refused("s/a").contains("s/pattern/replacement/flags"));
-        assert!(refused("s//b/").contains("the pattern is empty"));
+        assert!(refused("s//b/").contains("pattern is empty"));
         assert!(
             refused("s/(/b/").ends_with("unclosed group"),
             "{}",
             refused("s/(/b/")
         );
-        assert!(refused("s/a/b/x").contains("x isn't a flag"));
+        assert!(refused("s/a/b/x").contains("'x' isn't a valid flag"));
         assert!(refused(r"s/a/\2/").contains("no group 2"));
-        assert!(refused(r"s/a/\n/").contains(r"\n means nothing"));
-        assert!(refused(r"s/a/b\").contains("lone"));
+        assert!(refused(r"s/a/\n/").contains(r"unknown escape \n"));
+        assert!(refused(r"s/a/b\").contains("trailing"));
         assert!(refused(r"s/\w{1000}{1000}/x/").contains("size limit"));
         // Perl-style: lookaround and backreferences need backtracking.
         assert!(refused(r"s/a(?=b)/x/").contains("look-around"));

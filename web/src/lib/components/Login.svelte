@@ -60,10 +60,10 @@
 		<div class="brand"><span class="logo" aria-hidden="true"></span>coversync</div>
 		<h1 id="login-title">{title}</h1>
 		{#if session.why === 'no_password'}
-			<p>This server has no password yet, so nothing can be opened. On the server, run:</p>
+			<p>This server has no password set. On the server, run:</p>
 			<pre><code>coversyncd set-password</code></pre>
 			<p class="note">
-				With the same <code>--state-dir</code> as the service, if it has one. Then sign in here.
+				Pass the same <code>--state-dir</code> as the service if configured, then sign in here.
 			</p>
 			<button class="btn primary wide" onclick={recheck} disabled={busy}>
 				{#if busy}<span class="spin"><LoaderCircle size={16} /></span>{:else}<RefreshCw
@@ -74,10 +74,10 @@
 		{:else}
 			<p>
 				{over
-					? 'Sign in again to carry on. Unsaved changes are kept.'
+					? 'Sign in again to continue. Your unsaved changes are preserved.'
 					: session.why === 'session_expired'
-						? 'Sign in again to carry on.'
-						: 'Enter the password set on the server.'}
+						? 'Sign in again to continue.'
+						: 'Enter the server password.'}
 			</p>
 			<form onsubmit={submit}>
 				<!-- For password managers: there's one user. -->
@@ -111,7 +111,9 @@
 					Sign in
 				</button>
 			</form>
-			<p class="note">Forgot it? Run <code>coversyncd set-password</code> on the server.</p>
+			<p class="note">
+				Forgot your password? Run <code>coversyncd set-password</code> on the server.
+			</p>
 		{/if}
 	</div>
 </div>

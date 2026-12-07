@@ -270,9 +270,9 @@ impl Denied {
                 "No password is set yet. Run `coversyncd set-password` on the server."
             }
             Denied::LoginRequired => "Sign in to continue.",
-            Denied::SessionExpired => "Your session has ended. Sign in again.",
-            Denied::InvalidToken => "This app's token isn't valid; pair it again.",
-            Denied::WrongPassword => "That password isn't right.",
+            Denied::SessionExpired => "Your session has expired. Sign in again.",
+            Denied::InvalidToken => "Invalid app token. Pair this device again.",
+            Denied::WrongPassword => "Incorrect password.",
         }
     }
 }
@@ -303,7 +303,7 @@ pub async fn refuse_cross_site(req: Request, next: Next) -> Response {
         return error(
             StatusCode::FORBIDDEN,
             "cross_site",
-            "Refused: a page of another site sent this. Use coversync's own page.",
+            "Cross-site request blocked. Use coversync directly.",
         );
     }
     next.run(req).await
@@ -334,14 +334,14 @@ fn internal(e: impl std::fmt::Display) -> Response {
     error(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        "The login check failed; see coversyncd's log.",
+        "Authentication check failed. Check coversyncd logs.",
     )
 }
 
 fn too_many(wait: std::time::Duration) -> Response {
     let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
     let body = ErrorBody {
-        error: "Too many failed attempts. Wait a little and try again.",
+        error: "Too many failed attempts. Wait a moment and try again.",
         code: "too_many_attempts",
         retry_after: Some(secs),
     };
@@ -545,7 +545,7 @@ pub async fn guard(State(state): State<Shared>, mut req: Request, next: Next) ->
             error(
                 StatusCode::FORBIDDEN,
                 "sync_only",
-                "This device may only sync; it can't use this route.",
+                "This device only has sync permissions and can't access this endpoint.",
             )
         }
         Ok(access) => {
@@ -692,7 +692,7 @@ fn bad_path() -> Response {
     error(
         StatusCode::BAD_REQUEST,
         "bad_path",
-        "The cookie path must start with / and can't hold ; , spaces or control characters.",
+        "Cookie path must start with / and can't contain ';', ',', spaces, or control characters.",
     )
 }
 
@@ -954,7 +954,7 @@ pub fn set_password(state_dir: &Path) -> anyhow::Result<()> {
     let replaced = store.set_password_hash(&hash, now())?;
     if replaced {
         println!(
-            "Password changed in {}. Browsers signed in with the old one are signed out.",
+            "Password updated in {}. Existing browser sessions have been signed out.",
             db.display()
         );
     } else {
@@ -971,10 +971,10 @@ fn read_password() -> anyhow::Result<String> {
     }
     let first = rpassword::prompt_password("New password: ")?;
     acceptable(&first)?;
-    let again = rpassword::prompt_password("Type it again: ")?;
+    let again = rpassword::prompt_password("Confirm password: ")?;
     anyhow::ensure!(
         first == again,
-        "The two don't match; the password wasn't changed."
+        "Passwords don't match; password wasn't changed."
     );
     Ok(first)
 }
@@ -983,7 +983,7 @@ fn read_password() -> anyhow::Result<String> {
 fn password_line(mut input: impl BufRead) -> anyhow::Result<String> {
     let mut line = String::new();
     input.read_line(&mut line)?;
-    anyhow::ensure!(!line.is_empty(), "No password came on standard input.");
+    anyhow::ensure!(!line.is_empty(), "No password provided on standard input.");
     let line = line.strip_suffix('\n').unwrap_or(&line);
     let line = line.strip_suffix('\r').unwrap_or(line);
     acceptable(line)?;
@@ -993,11 +993,11 @@ fn password_line(mut input: impl BufRead) -> anyhow::Result<String> {
 fn acceptable(password: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         password.chars().count() >= MIN_PASSWORD,
-        "The password needs at least {MIN_PASSWORD} characters."
+        "Password must be at least {MIN_PASSWORD} characters."
     );
     anyhow::ensure!(
         password.len() <= MAX_PASSWORD,
-        "The password can't be longer than {MAX_PASSWORD} bytes."
+        "Password can't be longer than {MAX_PASSWORD} bytes."
     );
     Ok(())
 }

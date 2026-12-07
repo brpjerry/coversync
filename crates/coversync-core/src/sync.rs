@@ -105,7 +105,7 @@ impl DeviceSettings {
         self.art.cover_name = art::cover_file_name(&self.art.cover_name, self.art.cover_file)?;
         if !AutoSync::QUIET_RANGE.contains(&self.auto.quiet_seconds) {
             return Err(Error::Invalid(format!(
-                "The wait after a change can be {} to {} seconds.",
+                "Auto-sync delay must be between {} and {} seconds.",
                 AutoSync::QUIET_RANGE.start(),
                 AutoSync::QUIET_RANGE.end()
             )));
@@ -114,7 +114,7 @@ impl DeviceSettings {
             && !ART_WIDTHS.contains(&width)
         {
             return Err(Error::Invalid(format!(
-                "Art can be limited to {} to {} pixels wide; leave it empty for no limit.",
+                "Max art width must be between {} and {} pixels, or left empty for no limit.",
                 ART_WIDTHS.start(),
                 ART_WIDTHS.end()
             )));

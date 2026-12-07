@@ -267,7 +267,7 @@ fn clean_literal(raw: &str, source: &str, at: usize) -> std::result::Result<Stri
                 source,
                 start + off,
                 format!(
-                    "{what} can't be in a file or folder name on Windows or a memory card; use - or _ instead."
+                    "{what} isn't allowed in file or folder names on Windows or removable media; use - or _ instead."
                 ),
             ));
         }
@@ -336,7 +336,7 @@ fn parse_var_token(
                     source,
                     at,
                     format!(
-                        "{{{inner}}}: a length limit is a number of characters from 1 to {MAX_LIMIT}, like {{{name}:40}}."
+                        "{{{inner}}}: length limit must be a number from 1 to {MAX_LIMIT} (e.g., {{{name}:40}})."
                     ),
                 ));
             }
@@ -368,7 +368,7 @@ fn parse_optional(
                 return Err(err_at(
                     source,
                     at + 1 + i,
-                    "A part in < > can't hold another.",
+                    "Nested < > sections aren't allowed.",
                 ));
             }
             b'/' => {
@@ -439,7 +439,7 @@ fn parse_optional(
         return Err(err_at(
             source,
             at,
-            "A part in < > needs a variable to depend on, like <{disc_number}->.",
+            "An optional < > section must contain at least one variable (e.g., <{disc_number}->).",
         ));
     }
     Ok((Node::Optional(parts), inner_end + 1))
@@ -545,7 +545,7 @@ fn parse_set_header(
         return Err(err_at(
             source,
             name_start,
-            "Expected a variable name after 'set', like {% set album_slug = ... %}.",
+            "Expected a variable name after 'set' (e.g., {% set album_slug = ... %}).",
         ));
     }
     let name = &source[name_start..i];
@@ -711,7 +711,7 @@ fn lex_expr(
                 return Err(err_at(
                     source,
                     pos,
-                    "Inside {% ... %}, write variable names without braces (e.g. 'collection', not '{collection}').",
+                    "Inside {% ... %}, write variable names without braces (e.g., 'collection', not '{collection}').",
                 ));
             }
             b if b.is_ascii_alphabetic() || b == b'_' => {
@@ -833,7 +833,7 @@ impl<'a> ExprParser<'a> {
                             self.source,
                             self.cur_pos(),
                             format!(
-                                "'{name}' is a flag, not a text tag; use it on its own (e.g. '{{% if {name} %}}')."
+                                "'{name}' is a flag, not a text tag; use it on its own (e.g., '{{% if {name} %}}')."
                             ),
                         ));
                     }
@@ -903,7 +903,7 @@ impl<'a> ExprParser<'a> {
             ExprTok::Str(_) => Err(err_at(
                 self.source,
                 pos,
-                "Put the variable name on the left of '==' (e.g. collection == \"Soundtracks\").",
+                "Put the variable name on the left of '==' (e.g., collection == \"Soundtracks\").",
             )),
             _ => Err(err_at(
                 self.source,
@@ -1005,7 +1005,7 @@ fn parse_directive(
         return Err(err_at(
             source,
             first_pos,
-            "Expected 'if', 'elif', 'else', 'endif', 'set' or 'endset' after '{%'.",
+            "Expected 'if', 'elif', 'else', 'endif', 'set', or 'endset' after '{%'.",
         ));
     };
     let mut parser = ExprParser {
@@ -1065,7 +1065,7 @@ fn parse_directive(
             source,
             first_pos,
             format!(
-                "Unknown directive '{{% {other} %}}'; expected if, elif, else, endif, set or endset."
+                "Unknown directive '{{% {other} %}}'; expected if, elif, else, endif, set, or endset."
             ),
         )),
     }
@@ -1566,14 +1566,14 @@ fn validate_paths(
                             return Err(err_at(
                                 source,
                                 *at,
-                                "The folder structure is relative to the library folder; drop the leading /.",
+                                "Folder structure must be relative to the library folder; remove the leading /.",
                             ));
                         }
                         SegState::Empty { after_slash: true } => {
                             return Err(err_at(
                                 source,
                                 *at,
-                                "The folder structure has an empty folder (two / in a row?).",
+                                "Folder structure contains an empty segment (consecutive /).",
                             ));
                         }
                         SegState::Dot { at: dot_at, .. } => {
@@ -1701,11 +1701,7 @@ fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result
     for s in exit {
         match s {
             SegState::Empty { after_slash: true } => {
-                return Err(err_at(
-                    source,
-                    end,
-                    "The folder structure has an empty folder (trailing /?).",
-                ));
+                return Err(err_at(source, end, "Folder structure can't end with /."));
             }
             SegState::Dot { at, .. } => {
                 return Err(err_at(source, at, "'.' isn't allowed as a folder."));
@@ -4222,7 +4218,7 @@ mod tests {
                 "{% set dot = . %}\n{dot}{dot}/{album}/{title}",
                 "'..' isn't allowed",
             ),
-            ("{% set dir = {album}/ %}\n{dir}/{title}", "two / in a row"),
+            ("{% set dir = {album}/ %}\n{dir}/{title}", "consecutive /"),
         ] {
             let err = Template::parse_with_pos_and_custom(bad, &custom)
                 .expect_err(&format!("expected error for:\n{bad}"));

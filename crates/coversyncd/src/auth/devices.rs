@@ -84,7 +84,7 @@ impl Refusal {
         Refusal::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
-            "That didn't work on the server; see coversyncd's log.",
+            "Server error. Check coversyncd logs.",
         )
     }
 
@@ -92,7 +92,7 @@ impl Refusal {
         Refusal::new(
             StatusCode::NOT_FOUND,
             "no_device",
-            "There's no such device; it may have been removed.",
+            "Device not found; it may have been removed.",
         )
     }
 
@@ -138,8 +138,7 @@ fn password_only(access: &Access) -> Result<(), Refusal> {
     Err(Refusal::new(
         StatusCode::FORBIDDEN,
         "password_required",
-        "Managing devices needs a password login: an app's token, or a session traded for one, \
-         can't add, change or revoke devices.",
+        "Managing devices requires a password login. App tokens can't add, edit, or revoke devices.",
     ))
 }
 
@@ -147,11 +146,11 @@ fn password_only(access: &Access) -> Result<(), Refusal> {
 fn device_name(name: &str) -> Result<String, Refusal> {
     let name = name.trim();
     let wrong = if name.is_empty() {
-        "Give the device a name."
+        "Enter a device name."
     } else if name.chars().count() > MAX_NAME {
-        "A device's name can have at most 64 characters."
+        "Device name can be at most 64 characters."
     } else if name.chars().any(char::is_control) {
-        "A device's name can't hold control characters."
+        "Device name can't contain control characters."
     } else {
         return Ok(name.to_owned());
     };
@@ -480,7 +479,7 @@ async fn create(
         return Err(Refusal::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_codes",
-            "Too many pairing codes are waiting. Close other Add device dialogs first.",
+            "Too many active pairing codes. Close other Add device dialogs first.",
         ));
     };
     tracing::info!(scope = req.scope.as_str(), replace, "made a pairing code");
@@ -531,7 +530,7 @@ async fn status(
             return Err(Refusal::new(
                 StatusCode::NOT_FOUND,
                 "no_pairing",
-                "That pairing code has ended. Make a new one.",
+                "Pairing code has expired. Generate a new one.",
             ));
         }
         Some(pairing::Status::Waiting { expires_in }) => PairingStatus::Waiting { expires_in },
@@ -649,7 +648,7 @@ async fn check_ca(Extension(access): Extension<Access>, Query(q): Query<CheckQue
     password_only(&access)?;
     let typed = q
         .path
-        .ok_or_else(|| Refusal::bad("bad_request", "Give the path to check, as ?path=."))?;
+        .ok_or_else(|| Refusal::bad("bad_request", "Missing required 'path' query parameter."))?;
     let Some(path) = ca::setting(Some(&typed)).map_err(Refusal::bad_ca)? else {
         return Ok(Json(None::<CaInfo>).into_response());
     };
@@ -667,7 +666,7 @@ async fn serve_ca(State(state): State<Shared>) -> Answer {
         None => Err(Refusal::new(
             StatusCode::NOT_FOUND,
             "no_ca",
-            "This server has no CA certificate for apps: its certificate is publicly trusted.",
+            "No custom CA certificate is configured; this server uses a publicly trusted certificate.",
         )),
         Some(Ok(cert)) => Ok((
             [
@@ -685,7 +684,7 @@ async fn serve_ca(State(state): State<Shared>) -> Answer {
             Err(Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "ca_unusable",
-                "The CA certificate for apps can't be used; Sync setup says why.",
+                "The configured CA certificate can't be used. Check Sync setup for details.",
             ))
         }
     }
@@ -755,17 +754,17 @@ impl From<Refused> for Refusal {
         match why {
             Refused::Wrong => Refusal::bad(
                 "wrong_code",
-                "That pairing code isn't right. Check it, or make a new one in Add device.",
+                "Incorrect pairing code. Check the code or generate a new one in Add device.",
             ),
             Refused::Expired => Refusal::new(
                 StatusCode::GONE,
                 "code_expired",
-                "That pairing code has expired or was cancelled. Make a new one in Add device.",
+                "Pairing code has expired or was canceled. Generate a new one in Add device.",
             ),
             Refused::Used => Refusal::new(
                 StatusCode::GONE,
                 "code_used",
-                "That pairing code has been used already. Make a new one in Add device.",
+                "Pairing code has already been used. Generate a new one in Add device.",
             ),
         }
     }
@@ -870,9 +869,9 @@ async fn pair(
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
             "https_required",
-            "Pairing over plain http:// is refused, as the token would cross the network \
-             unencrypted, and this code is cancelled. Use the server's https:// address, or allow \
-             plain http in Sync setup for a network that is encrypted already.",
+            "Pairing over plain HTTP isn't allowed because the token would be sent unencrypted, \
+             so this code has been canceled. Use the server's HTTPS address, or enable plain HTTP \
+             in Sync setup if the network is already encrypted.",
         ));
     }
     // Now strictly: `{"code", "platform"?, "app_version"?, "hostname"?}`.
@@ -880,11 +879,11 @@ async fn pair(
         return Err(Refusal::new(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "bad_request",
-            "Send the request as JSON, with Content-Type: application/json.",
+            "Request must be JSON with Content-Type: application/json.",
         ));
     }
     let body: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| Refusal::bad("bad_request", format!("The request isn't valid JSON: {e}.")))?;
+        .map_err(|e| Refusal::bad("bad_request", format!("Invalid JSON request: {e}.")))?;
     let code = body
         .get("code")
         .and_then(serde_json::Value::as_str)
@@ -892,13 +891,13 @@ async fn pair(
         .ok_or_else(|| {
             Refusal::bad(
                 "bad_code",
-                "A pairing code has 8 letters and digits, like K7QM-4ZTD.",
+                "Invalid pairing code format. Expected 8 letters and digits (for example, K7QM-4ZTD).",
             )
         })?;
     let req: AboutDevice = serde_json::from_value(body).map_err(|e| {
         Refusal::bad(
             "bad_request",
-            format!("The platform, app version and host name must be text: {e}."),
+            format!("Platform, app version, and hostname must be strings: {e}."),
         )
     })?;
     let platform = about(req.platform.as_deref(), MAX_PLATFORM, "platform")?;
