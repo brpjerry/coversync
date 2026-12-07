@@ -312,6 +312,29 @@ pub fn plan_with_custom(
     files: &[(PathBuf, HashMap<String, String>)],
     custom: &[rules::CustomTag],
 ) -> Result<Plan> {
+    plan_inner(template, root, files, custom, false)
+}
+
+/// [`plan_with_custom`], refusing any move that would split an album currently
+/// in one album directory across multiple album directories (which would split
+/// it into separate albums and leave its cover art behind). Used by Move all /
+/// restructure, where tags aren't being edited to split an album.
+pub fn plan_keeping_album(
+    template: &Template,
+    root: &Path,
+    files: &[(PathBuf, HashMap<String, String>)],
+    custom: &[rules::CustomTag],
+) -> Result<Plan> {
+    plan_inner(template, root, files, custom, true)
+}
+
+fn plan_inner(
+    template: &Template,
+    root: &Path,
+    files: &[(PathBuf, HashMap<String, String>)],
+    custom: &[rules::CustomTag],
+    keep_album_together: bool,
+) -> Result<Plan> {
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut lacking: Vec<String> = Vec::new();
     for (path, values) in files {
@@ -353,6 +376,16 @@ pub fn plan_with_custom(
             "The folder structure needs values these files wouldn't have: {}.",
             lacking.join("; ")
         )));
+    }
+    if keep_album_together {
+        let from_dirs: BTreeSet<PathBuf> = placed.iter().map(|(f, _)| scan::album_dir(f)).collect();
+        let to_dirs: BTreeSet<PathBuf> = placed.iter().map(|(_, t)| scan::album_dir(t)).collect();
+        if from_dirs.len() == 1 && to_dirs.len() > 1 {
+            return Err(Error::Invalid(format!(
+                "The folder structure would split this album across {} folders (leaving its cover art behind); tracks of an album must share one album folder.",
+                to_dirs.len()
+            )));
+        }
     }
     let mut plan = Plan {
         root: root.to_path_buf(),
@@ -1896,5 +1929,66 @@ mod tests {
         assert!(p.companions.is_empty(), "{p:?}");
         apply(&s.lib, &p).unwrap();
         assert!(own.join("library.sqlite3").is_file());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn plan_keeping_album_refuses_to_split_album_across_folders() {
+        let s = scratch("keep-album-intact");
+        let old = s.root.join("Old");
+        touch(&old.join("01.flac"), "a");
+        touch(&old.join("02.flac"), "b");
+        touch(&old.join("cover.jpg"), "art");
+
+        let by_artist = Template::parse("{artist}/{album}/{title}").unwrap();
+        let files = vec![
+            (
+                old.join("01.flac"),
+                values(&[("artist", "Alice"), ("album", "Comp"), ("title", "One")]),
+            ),
+            (
+                old.join("02.flac"),
+                values(&[("artist", "Bob"), ("album", "Comp"), ("title", "Two")]),
+            ),
+        ];
+        // Restructure mode refuses to scatter one album into multiple folders.
+        let err = plan_keeping_album(&by_artist, &s.root, &files, &[]).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("split this album across 2 folders"),
+            "{err}"
+        );
+        // Tag-edit mode still permits intentional splits.
+        assert!(plan_with_custom(&by_artist, &s.root, &files, &[]).is_ok());
+
+        // Multi-disc subfolders still share one album_dir and are allowed.
+        let by_disc =
+            Template::parse("{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}")
+                .unwrap();
+        let disc_files = vec![
+            (
+                old.join("01.flac"),
+                values(&[
+                    ("album_artist", "VA"),
+                    ("album", "Comp"),
+                    ("disc_number", "1"),
+                    ("track_number", "1"),
+                    ("title", "One"),
+                ]),
+            ),
+            (
+                old.join("02.flac"),
+                values(&[
+                    ("album_artist", "VA"),
+                    ("album", "Comp"),
+                    ("disc_number", "2"),
+                    ("track_number", "1"),
+                    ("title", "Two"),
+                ]),
+            ),
+        ];
+        let ok = plan_keeping_album(&by_disc, &s.root, &disc_files, &[]).unwrap();
+        assert_eq!(ok.tracks.len(), 2);
+        assert_eq!(ok.companions.len(), 1);
     }
 }

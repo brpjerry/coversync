@@ -254,6 +254,7 @@ export interface StructurePreview {
 	/** 1-based line and column of `error`, if any. */
 	error_line: number | null;
 	error_column: number | null;
+	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
 }

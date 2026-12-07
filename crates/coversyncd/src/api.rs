@@ -724,6 +724,9 @@ struct Preview {
     /// 1-based line and column of `error`, if any.
     error_line: Option<usize>,
     error_column: Option<usize>,
+    /// Non-blocking warning for valid structures that still split a sampled album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
     /// Tag kinds the structure needs on every file.
     requires: Vec<String>,
     examples: Vec<PreviewExample>,
@@ -748,6 +751,7 @@ async fn structure_preview(
                     error: Some(e.message),
                     error_line: Some(e.line),
                     error_column: Some(e.column),
+                    warning: None,
                     requires: vec![],
                     examples: vec![],
                 });
@@ -778,6 +782,20 @@ async fn structure_preview(
                 }
             }
         }
+        let warning = s
+            .lib
+            .splitting_albums(&t, q.collection.as_deref())?
+            .map(|(count, title, folders)| {
+                if count == 1 {
+                    format!(
+                        "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind); imports and Move all will refuse to split albums."
+                    )
+                } else {
+                    format!(
+                        "This structure splits {count} albums into different folders (e.g. \"{title}\", leaving album art behind); imports and Move all will refuse to split albums."
+                    )
+                }
+            });
         let mut fallback = None;
         for album_id in &albums {
             let Some(mut detail) = s.lib.album(album_id)? else {
@@ -825,6 +843,7 @@ async fn structure_preview(
                     error: None,
                     error_line: None,
                     error_column: None,
+                    warning,
                     requires: t.required_kinds(),
                     examples,
                 });
@@ -835,6 +854,7 @@ async fn structure_preview(
             error: None,
             error_line: None,
             error_column: None,
+            warning,
             requires: t.required_kinds(),
             examples: fallback.unwrap_or_default(),
         })
@@ -1369,15 +1389,17 @@ async fn write_tags(
                     let values = tags::read_kinds_with_custom(saved, false, custom)?.values;
                     placed.push((path, values));
                 }
-                let plan =
-                    relocate::plan_with_custom(template, root, &placed, custom).map_err(|e| {
-                        match e {
-                            coversync_core::Error::Invalid(m) => {
-                                coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                            }
-                            e => e,
-                        }
-                    })?;
+                let plan = if edits.is_empty() {
+                    relocate::plan_keeping_album(template, root, &placed, custom)
+                } else {
+                    relocate::plan_with_custom(template, root, &placed, custom)
+                }
+                .map_err(|e| match e {
+                    coversync_core::Error::Invalid(m) => {
+                        coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
+                    }
+                    e => e,
+                })?;
                 // Moves are recorded in the Library folder's own database
                 // (see `relocate::apply`), which its first import makes.
                 if !plan.is_empty() && !s.lib.library_stored()? {
@@ -1728,7 +1750,7 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
             .strip_prefix(&root)
             .map_or_else(|_| detail.dir.clone(), |d| d.display().to_string());
         match placed
-            .and_then(|placed| relocate::plan_with_custom(&template, &root, &placed, custom))
+            .and_then(|placed| relocate::plan_keeping_album(&template, &root, &placed, custom))
         {
             Ok(plan) if plan.is_empty() => {}
             Ok(_) => to_move.push((detail, dir)),
@@ -4773,5 +4795,95 @@ mod tests {
             .await
             .unwrap();
         assert!(!final_setup.kinds.iter().any(|k| k.id == "series"));
+    }
+
+    // Bugs caught: 1, False positives: 1
+    #[tokio::test]
+    async fn restructure_refuses_album_split_and_preview_warns() {
+        let (state, lib_root) = editing_daemon("split-guard-api");
+        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+
+        // Give Record's two tracks different track artists and add a cover.jpg.
+        let rec = lib_root.join("Record");
+        std::fs::write(rec.join("cover.jpg"), b"art").unwrap();
+        tags::write(
+            &rec.join("01.flac"),
+            &TagEdit {
+                artist: Some("Alice Longname".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tags::write(
+            &rec.join("02.flac"),
+            &TagEdit {
+                artist: Some("Bob".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rescan_now(&state);
+
+        // Preview of an accidental duplicated template fails statically with line/col.
+        let Json(bad) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}".into(),
+                separator: None,
+                collection: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(bad.error.as_deref().is_some_and(|e| e.contains("{title}")));
+        assert_eq!(bad.error_line, Some(1));
+
+        // Preview of `{artist:10}/{album}/{title}` samples Record first (overlong) and warns that it splits.
+        let Json(warned) = structure_preview(
+            State(state.clone()),
+            Query(PreviewQuery {
+                structure: "{artist:10}/{album}/{title}".into(),
+                separator: None,
+                collection: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(warned.error.is_none());
+        assert!(
+            warned
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("Record") && w.contains("different folders")),
+            "{:?}",
+            warned.warning
+        );
+
+        // Save `{artist}/{album}/{title}` and run Move all: Record is refused and untouched,
+        // while Other (same artist on both tracks) moves cleanly.
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.structure = "{artist}/{album}/{title}".into();
+        let _ = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+        let moved = restructure_all(state.clone()).await.unwrap();
+        assert_eq!(moved.albums, 1);
+        assert!(
+            moved
+                .failed
+                .iter()
+                .any(|f| f.title == "Record"
+                    && f.error.contains("split this album across 3 folders")),
+            "{:?}",
+            moved
+                .failed
+                .iter()
+                .map(|f| (&f.title, &f.error))
+                .collect::<Vec<_>>()
+        );
+        // Record's tracks and cover.jpg stayed intact in place.
+        assert!(rec.join("01.flac").exists());
+        assert!(rec.join("02.flac").exists());
+        assert!(rec.join("cover.jpg").exists());
     }
 }

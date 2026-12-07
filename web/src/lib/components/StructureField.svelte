@@ -4,6 +4,7 @@
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import Ruler from '@lucide/svelte/icons/ruler';
 	import Eye from '@lucide/svelte/icons/eye';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
 	import { api, type StructurePreview } from '#lib/api.ts';
 	import { fold } from '#lib/format.ts';
@@ -324,6 +325,12 @@
 			{:else}
 				<p class="muted">No Inbox or Library tracks available to preview.</p>
 			{/each}
+			{#if !device && preview.warning}
+				<p class="preview-warn" role="alert">
+					<TriangleAlert size={14} />
+					<span>{preview.warning}</span>
+				</p>
+			{/if}
 			{#if device && preview.examples.length}
 				<p class="requires">Example paths are shown before the device numbers names that clash.</p>
 			{/if}
@@ -840,6 +847,18 @@
 		color: var(--danger);
 	}
 	.error :global(svg) {
+		flex: none;
+		margin-top: 3px;
+	}
+	.preview-warn {
+		display: flex;
+		align-items: flex-start;
+		gap: 7px;
+		margin: 4px 0 0;
+		color: var(--warn, #d97706);
+		font-weight: 500;
+	}
+	.preview-warn :global(svg) {
 		flex: none;
 		margin-top: 3px;
 	}
