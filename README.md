@@ -380,7 +380,7 @@ tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
 tools/player_stall.py   the player's buffering spinner while audio stalls, in headless Firefox
 tools/upload.py         uploads an album folder through the upload API
 tools/browser_upload.py the same through the web UI, in headless Firefox or Chromium, timed
-packaging/arch/         PKGBUILD and systemd user units for the pacman packages
+packaging/arch/         PKGBUILD, systemd user units and package smoke check (`check.sh`) for the pacman packages
 packaging/notices/      third-party notices for packages: Rust crates and the UI's npm packages
 ```
 
@@ -1031,9 +1031,13 @@ page itself. Its other modes (`--save`, `--devices`, `--import`, `--suggest`,
 albums: run them only against a daemon with a scratch `--state-dir` and
 Library folder.
 
-For every pull request and push to `main`, CI (`.github/workflows/ci.yml`) runs
-`pnpm lint`, `pnpm check`, the UI's tests (`pnpm test`), rustfmt, Clippy with
-warnings as errors and the tests, and builds the pacman package.
+For every pull request, push to `main`, and manual `workflow_dispatch`, CI
+(`.github/workflows/ci.yml`) checks that `[workspace.package].version` in
+`Cargo.toml` matches `pkgver` in `packaging/arch/PKGBUILD`, runs `pnpm lint`,
+`pnpm check`, the UI's tests (`pnpm test`), rustfmt, Clippy with warnings as
+errors (with and without `server`), the workspace tests, cross-platform client
+builds, and builds and verifies both Arch packages (`packaging/arch/check.sh`)
+via `brpjerry/workflows`.
 
 Changes to the desktop app or its proxy also run
 `.github/workflows/desktop.yml`, which builds the app against Qt, in an Arch
@@ -1047,10 +1051,16 @@ Linux container, and runs rustfmt, Clippy and its tests.
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.
 2. Tag that commit on `main` and push the tag:
-   `git tag v0.2.0 && git push origin v0.2.0`.
+   `git tag v0.2.0 && git push origin v0.2.0` (or trigger `.github/workflows/release.yml`
+   via `workflow_dispatch` with a `tag` input). For an Arch packaging rebuild
+   without a new upstream version, push a `vX.Y.Z-N` tag (for example
+   `v0.2.0-2`), which overrides `pkgrel` and does not mark the release as latest.
 
-The Release workflow checks that the tag matches the version, runs CI, and
-publishes a GitHub release with the package and its SHA-256 checksum.
+The Release workflow (`brpjerry/workflows`) checks that the tag matches the
+version, skips redundant test/client jobs and `makepkg` `check()` on minor,
+patch, and Arch rebuild releases once prior commit/PR CI is green (unless
+`run-ci` is enabled on manual dispatch), builds both Arch packages, and
+publishes a GitHub release with the packages and their SHA-256 checksums.
 
 ## License
 
