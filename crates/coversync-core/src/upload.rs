@@ -106,13 +106,13 @@ fn check_folder(name: &str) -> Result<String> {
     let name = if name.is_empty() { "Upload" } else { name };
     if name.contains('/') {
         return Err(Error::Invalid(format!(
-            "The upload's folder name “{name}” must be one name, without /."
+            "Upload folder name \"{name}\" can't contain /."
         )));
     }
     check_name(name, name)?;
     if name.len() > MAX_FOLDER {
         return Err(Error::Invalid(format!(
-            "The upload's folder name is too long: at most {MAX_FOLDER} bytes."
+            "Upload folder name is too long (maximum {MAX_FOLDER} bytes)."
         )));
     }
     Ok(name.to_string())
@@ -121,26 +121,24 @@ fn check_folder(name: &str) -> Result<String> {
 /// One name in a path: not empty, `.` or `..`, not hidden, no control
 /// characters or backslashes, and no longer than a name can be.
 fn check_name(name: &str, path: &str) -> Result<()> {
-    let bad = |why: &str| Err(Error::Invalid(format!("“{path}” {why}")));
+    let bad = |why: &str| Err(Error::Invalid(format!("\"{path}\" {why}")));
     if name.is_empty() {
-        return bad("has an empty folder name in it (two / in a row, or one at the end).");
+        return bad("contains an empty path segment (consecutive or trailing /).");
     }
     if name == "." || name == ".." {
-        return bad("can't contain . or .. folders.");
+        return bad("can't contain . or .. path components.");
     }
     if name.starts_with('.') {
-        return bad(
-            "is hidden (its name starts with a dot); hidden files and folders aren't uploaded.",
-        );
+        return bad("is hidden (starts with a dot); hidden files and folders can't be uploaded.");
     }
     if name.contains('\\') {
-        return bad("has a backslash in it; use / between folders.");
+        return bad("contains a backslash; use / as the path separator.");
     }
     if name.chars().any(char::is_control) {
-        return bad("has a control character in it.");
+        return bad("contains a control character.");
     }
     if name.len() > 255 {
-        return bad("has a name longer than 255 bytes.");
+        return bad("has a component longer than 255 bytes.");
     }
     Ok(())
 }
@@ -149,11 +147,13 @@ fn check_name(name: &str, path: &str) -> Result<()> {
 /// accepted kinds, each once, none both a file and a folder.
 fn check_files(files: &[NewFile]) -> Result<()> {
     if files.is_empty() {
-        return Err(Error::Invalid("An upload needs at least one file.".into()));
+        return Err(Error::Invalid(
+            "Upload must include at least one file.".into(),
+        ));
     }
     if files.len() > MAX_FILES {
         return Err(Error::Invalid(format!(
-            "An upload can hold at most {MAX_FILES} files; split it into several."
+            "Upload can contain at most {MAX_FILES} files; split it into smaller uploads."
         )));
     }
     // Sizes are added up for the space check, and files are written with
@@ -163,7 +163,7 @@ fn check_files(files: &[NewFile]) -> Result<()> {
         .try_fold(0u64, |total, f| total.checked_add(f.size));
     if total.is_none_or(|t| t > i64::MAX as u64) {
         return Err(Error::Invalid(
-            "The upload's files add up to more than any disk holds.".into(),
+            "Total upload size exceeds maximum supported size.".into(),
         ));
     }
     let mut paths = HashSet::new();
@@ -171,16 +171,18 @@ fn check_files(files: &[NewFile]) -> Result<()> {
     for f in files {
         let path = f.path.as_str();
         if path.is_empty() {
-            return Err(Error::Invalid("A file in the upload has no path.".into()));
+            return Err(Error::Invalid(
+                "Upload contains a file with an empty path.".into(),
+            ));
         }
         if path.len() > MAX_PATH {
             return Err(Error::Invalid(format!(
-                "“{path}” is too long: at most {MAX_PATH} bytes."
+                "\"{path}\" is too long (maximum {MAX_PATH} bytes)."
             )));
         }
         if path.starts_with('/') {
             return Err(Error::Invalid(format!(
-                "“{path}” must be relative to the upload's folder, not start with /."
+                "\"{path}\" must be a relative path (no leading /)."
             )));
         }
         let names: Vec<&str> = path.split('/').collect();
@@ -189,11 +191,13 @@ fn check_files(files: &[NewFile]) -> Result<()> {
         }
         if !accepted(path) {
             return Err(Error::Invalid(format!(
-                "“{path}” isn't a kind of file uploads take: audio, images, cue sheets, rip logs and the like."
+                "\"{path}\" isn't a supported file type (supported: audio, images, cue sheets, rip logs, and text files)."
             )));
         }
         if !paths.insert(path) {
-            return Err(Error::Invalid(format!("“{path}” is in the upload twice.")));
+            return Err(Error::Invalid(format!(
+                "\"{path}\" is duplicated in the upload."
+            )));
         }
         for end in 1..names.len() {
             folders.insert(names[..end].join("/"));
@@ -201,7 +205,7 @@ fn check_files(files: &[NewFile]) -> Result<()> {
     }
     if let Some(both) = paths.iter().find(|p| folders.contains(**p)) {
         return Err(Error::Invalid(format!(
-            "“{both}” is both a file and a folder in the upload."
+            "\"{both}\" is listed as both a file and a folder."
         )));
     }
     Ok(())
@@ -575,7 +579,7 @@ impl Upload {
                 *f.state() = FileState::default();
                 self.dirty.store(true, Ordering::Relaxed);
                 return Err(Error::Conflict(format!(
-                    "“{}” changed on the server before the upload finished; send it again.",
+                    "\"{}\" changed on the server before the upload finished; re-upload it.",
                     f.path
                 )));
             }
@@ -611,7 +615,7 @@ impl Upload {
     /// progress says, starts over.
     fn load(dir: &Path, id: &str, boot: &str) -> Result<Upload> {
         let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join(MANIFEST))?)
-            .map_err(|e| Error::Invalid(format!("unreadable manifest: {e}")))?;
+            .map_err(|e| Error::Invalid(format!("invalid manifest: {e}")))?;
         check_files(&manifest.files)?;
         let folder = check_folder(&manifest.folder)?;
         let root = dir.join(FILES);
@@ -622,7 +626,7 @@ impl Upload {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
             _ => {
                 return Err(Error::Invalid(
-                    "its files are gone (finished already?)".into(),
+                    "staged files are missing (upload may have already finished)".into(),
                 ));
             }
         }
@@ -829,14 +833,14 @@ fn flush_publication(uploads: &Path) -> Result<()> {
 
 fn beyond(f: &Staged) -> Error {
     Error::Invalid(format!(
-        "That chunk goes past the end of “{}”, which is {} bytes.",
+        "Chunk exceeds the end of \"{}\" ({} bytes).",
         f.path, f.size
     ))
 }
 
 fn closed(phase: Phase) -> Error {
     match phase {
-        Phase::Finishing => Error::Conflict("This upload is being finished.".into()),
+        Phase::Finishing => Error::Conflict("Upload is already being finalized.".into()),
         _ => Error::NotFound,
     }
 }
@@ -954,7 +958,7 @@ impl Uploads {
         let mut inner = self.lock();
         let refused = if inner.folder.as_ref() != Some(&uploads) {
             Some(Error::Conflict(
-                "The uploads folder changed while the upload started; start it again.".into(),
+                "The uploads folder changed while starting this upload. Start it again.".into(),
             ))
         } else {
             let pending = inner
@@ -964,11 +968,11 @@ impl Uploads {
             let need = upload.size().saturating_add(pending).saturating_add(SPARE);
             match free_space(&dir) {
                 Ok(free) if free < need => Some(Error::NoSpace(format!(
-                    "There isn't room for this upload in {}: it needs {}{}, and {} is free.",
+                    "Not enough free space in {}: requires {}{}, but only {} is available.",
                     uploads.display(),
                     bytes(upload.size()),
                     if pending > 0 {
-                        format!(" besides the {} other uploads still need", bytes(pending))
+                        format!(" (plus {} reserved for active uploads)", bytes(pending))
                     } else {
                         String::new()
                     },
@@ -1025,7 +1029,7 @@ impl Uploads {
             .collect();
         if let Some(first) = unfinished.first() {
             return Err(Error::Conflict(format!(
-                "{} of the upload's {} files haven't arrived in full yet, such as “{}”.",
+                "{} of {} files are incomplete (for example, \"{}\").",
                 unfinished.len(),
                 upload.files.len(),
                 first.path
@@ -1149,7 +1153,7 @@ fn discard(upload: &Upload) {
     if upload.turn(Phase::Open, Phase::Closed).is_ok()
         && let Err(e) = remove_staged(&upload.dir)
     {
-        tracing::warn!(dir = %upload.dir.display(), "couldn't remove a cancelled upload: {e}");
+        tracing::warn!(dir = %upload.dir.display(), "couldn't remove canceled upload: {e}");
     }
 }
 
@@ -1167,7 +1171,7 @@ pub fn check_parent(uploads: &Path) -> Result<()> {
         return Ok(());
     }
     Err(Error::Invalid(format!(
-        "The folder holding the uploads folder {} isn't there. Check the uploads folder in Inbox setup.",
+        "Parent directory of the uploads folder {} doesn't exist. Check the uploads folder in Inbox setup.",
         uploads.display()
     )))
 }
@@ -1235,7 +1239,7 @@ fn create_files(root: &Path, files: &[NewFile]) -> Result<()> {
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 return Err(Error::Invalid(format!(
-                    "“{}” is the same file as another one in the upload, on the uploads folder's disk (are their names the same but for upper and lower case?).",
+                    "\"{}\" conflicts with another file in the upload on this filesystem (names may differ only in case).",
                     f.path
                 )));
             }
@@ -1312,7 +1316,7 @@ fn place(src: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
         }
     }
     Err(Error::Conflict(format!(
-        "The uploads folder has too many folders named “{name}”."
+        "Too many existing folders named \"{name}\" in the uploads folder."
     )))
 }
 
@@ -1334,11 +1338,11 @@ fn write_json(path: &Path, value: &impl Serialize, flush: bool) -> Result<()> {
 fn io_error(e: io::Error, folder: &Path) -> Error {
     match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't write to the uploads folder {} ({e}). Choose a folder it can write to as the uploads folder in Inbox setup.",
+            "coversyncd can't write to the uploads folder {} ({e}). Choose a writable uploads folder in Inbox setup.",
             folder.display()
         )),
         ErrorKind::StorageFull => {
-            Error::NoSpace(format!("The disk holding {} is full.", folder.display()))
+            Error::NoSpace(format!("The disk containing {} is full.", folder.display()))
         }
         _ => e.into(),
     }
@@ -1490,14 +1494,14 @@ mod tests {
         assert!(invalid(&[("/etc/x.flac", 1)]).contains("relative"));
         assert!(invalid(&[("a//x.flac", 1)]).contains("empty"));
         assert!(invalid(&[("a/", 1)]).contains("empty"));
-        assert!(invalid(&[("", 1)]).contains("no path"));
+        assert!(invalid(&[("", 1)]).contains("empty path"));
         assert!(invalid(&[(".hidden/x.flac", 1)]).contains("hidden"));
         assert!(invalid(&[("._x.flac", 1)]).contains("hidden"));
         assert!(invalid(&[("CD1\\x.flac", 1)]).contains("backslash"));
         assert!(invalid(&[("x\n.flac", 1)]).contains("control"));
-        assert!(invalid(&[("setup.exe", 1)]).contains("kind of file"));
-        assert!(invalid(&[("README", 1)]).contains("kind of file"));
-        assert!(invalid(&[("a.flac", 1), ("a.flac", 2)]).contains("twice"));
+        assert!(invalid(&[("setup.exe", 1)]).contains("supported file type"));
+        assert!(invalid(&[("README", 1)]).contains("supported file type"));
+        assert!(invalid(&[("a.flac", 1), ("a.flac", 2)]).contains("duplicated"));
         assert!(invalid(&[("a.flac", 1), ("a.flac/b.flac", 2)]).contains("both"));
         assert!(invalid(&[]).contains("at least one"));
         let long = format!("{}.flac", "a".repeat(300));
@@ -1591,7 +1595,7 @@ mod tests {
         let s = up.file_status(0).unwrap();
         assert_eq!((s.received, s.complete), (20, false));
         assert_eq!(s.ranges, [(0, 20)]);
-        assert!(matches!(u.finish(up.id()), Err(Error::Conflict(m)) if m.contains("“a.flac”")));
+        assert!(matches!(u.finish(up.id()), Err(Error::Conflict(m)) if m.contains("\"a.flac\"")));
         // The client asks how far it got, and sends the rest.
         assert!(chunk(&up, 0, 20, &data[20..]).unwrap().complete);
         let done = u.finish(up.id()).unwrap();
@@ -1630,7 +1634,7 @@ mod tests {
         let up = u.start(new("A", &[("a.flac", 10)])).unwrap();
         assert!(matches!(up.writer(0, 11), Err(Error::Invalid(_))));
         assert!(
-            matches!(chunk(&up, 0, 5, &[0; 6]), Err(Error::Invalid(m)) if m.contains("past the end"))
+            matches!(chunk(&up, 0, 5, &[0; 6]), Err(Error::Invalid(m)) if m.contains("exceeds the end"))
         );
         assert!(matches!(up.writer(1, 0), Err(Error::NotFound)));
         assert!(matches!(u.get("nope"), Err(Error::NotFound)));
@@ -1697,7 +1701,7 @@ mod tests {
         let first = u.start(new("A", &[("a.flac", free / 2)])).unwrap();
         // What the first one has still to come counts against the second.
         match u.start(new("B", &[("b.flac", free / 2)])) {
-            Err(Error::NoSpace(m)) => assert!(m.contains("other uploads still need"), "{m}"),
+            Err(Error::NoSpace(m)) => assert!(m.contains("reserved for active uploads"), "{m}"),
             other => panic!("{:?}", other.map(|u| u.id().to_owned())),
         }
         assert_eq!(fs::read_dir(folder.join(STAGING)).unwrap().count(), 1);
@@ -1800,7 +1804,7 @@ mod tests {
         let away = folder.with_file_name("Unmounted").join("Uploads");
         u.set_folder(Some(away.clone()));
         assert!(
-            matches!(u.start(new("A", &[("a.flac", 1)])), Err(Error::Invalid(m)) if m.contains("isn't there"))
+            matches!(u.start(new("A", &[("a.flac", 1)])), Err(Error::Invalid(m)) if m.contains("doesn't exist"))
         );
         assert!(!away.parent().unwrap().exists());
         u.set_folder(Some(folder.with_file_name("Fresh")));
@@ -1847,9 +1851,17 @@ mod tests {
     fn sizes_past_what_a_disk_holds_are_refused() {
         let half = 1u64 << 63;
         let message = invalid(&[("a.flac", half), ("b.flac", half)]);
-        assert!(message.contains("add up"), "{message}");
-        assert!(invalid(&[("a.flac", i64::MAX as u64 + 1)]).contains("add up"));
-        assert!(invalid(&[("a.flac", u64::MAX), ("b.flac", 2)]).contains("add up"));
+        assert!(
+            message.contains("exceeds maximum supported size"),
+            "{message}"
+        );
+        assert!(
+            invalid(&[("a.flac", i64::MAX as u64 + 1)]).contains("exceeds maximum supported size")
+        );
+        assert!(
+            invalid(&[("a.flac", u64::MAX), ("b.flac", 2)])
+                .contains("exceeds maximum supported size")
+        );
         assert!(check_files(&new("A", &[("a.flac", i64::MAX as u64)]).files).is_ok());
         // Big uploads' reservations add up without wrapping around.
         let (_, u) = uploads("huge");
@@ -1870,7 +1882,9 @@ mod tests {
         fs::write(folder.join("A.flac"), b"").unwrap();
         let files = new("A", &[("b.flac", 1), ("A.flac", 1)]).files;
         match create_files(&folder, &files) {
-            Err(Error::Invalid(m)) => assert!(m.contains("“A.flac”") && m.contains("case"), "{m}"),
+            Err(Error::Invalid(m)) => {
+                assert!(m.contains("\"A.flac\"") && m.contains("case"), "{m}")
+            }
             other => panic!("{other:?}"),
         }
     }

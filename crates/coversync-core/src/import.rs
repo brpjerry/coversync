@@ -131,7 +131,7 @@ fn found_art(lib: &Library, album_id: &str) -> Option<(Art, String)> {
         CoverSource::File(p) => (fs::read(p).ok()?, file_name(p)),
         CoverSource::Embedded(p) => (
             tags::embedded_cover(p).ok()??,
-            format!("the art embedded in {}", file_name(p)),
+            format!("embedded art in {}", file_name(p)),
         ),
     };
     match Art::new(data) {
@@ -277,11 +277,11 @@ pub fn read_album(
 /// folder structure `uses` and whether the clashing tracks are on different discs.
 fn clash_fix(uses: &[String], discs_differ: bool) -> &'static str {
     if !uses.iter().any(|u| u == "track_number") {
-        "add something like {track_number} to the folder structure"
+        "add {track_number} to the folder structure"
     } else if discs_differ && !uses.iter().any(|u| u == "disc_number") {
-        "they're on different discs, so add {disc_number} to the folder structure, as in <{disc_number}->{track_number} - {title}"
+        "they're on different discs; add {disc_number} to the folder structure (for example, <{disc_number}->{track_number} - {title})"
     } else {
-        "add a tag that tells them apart to the folder structure"
+        "add a distinguishing tag to the folder structure"
     }
 }
 
@@ -360,7 +360,7 @@ pub fn plan(
     }
     if read.iter().any(|t| t.to_flac) && !crate::transcode::available() {
         problems.push(
-            "Converting WAV, AIFF, WavPack, Monkey's Audio and ALAC files to FLAC needs ffmpeg and its ffprobe, which the server can't run."
+            "Converting WAV, AIFF, WavPack, Monkey's Audio, and ALAC files to FLAC requires ffmpeg and ffprobe, which aren't available on the server."
                 .into(),
         );
     }
@@ -495,11 +495,11 @@ pub fn plan(
                             extra_kinds.push("date".to_string());
                         }
                         Some(format!(
-                            "The date “{date}” has no year for the folder structure's {{year}}: four digits in a row."
+                            "Date \"{date}\" doesn't contain a 4-digit year for {{year}} in the folder structure."
                         ))
                     }
                     _ if missing.is_empty() => Some(format!(
-                        "{}: the folder structure's {{{}}} can't be made from its tags.",
+                        "{}: can't resolve {{{}}} in the folder structure from its tags.",
                         file_name(&path),
                         vars.join("}, {")
                     )),
@@ -548,7 +548,7 @@ pub fn plan(
         && let Some((path, _)) = tracks.first()
         && !path.parent().is_some_and(writable)
     {
-        problems.push("Move needs to delete the originals, but the Inbox folder is read-only to coversyncd. Switch to Copy in Inbox setup.".into());
+        problems.push("Move mode requires deleting original files, but the Inbox folder is read-only. Switch to Copy mode in Inbox setup.".into());
     }
     // The first track at each file name, and its disc.
     let mut first: HashMap<&str, Option<&str>> = HashMap::new();
@@ -569,7 +569,7 @@ pub fn plan(
     }
     if clashes > 0 {
         problems.push(format!(
-            "{clashes} {} would land on the same file name; {}.",
+            "{clashes} {} would have duplicate file names; {}.",
             if clashes == 1 { "track" } else { "tracks" },
             clash_fix(&template.variables(), discs_differ)
         ));
@@ -581,8 +581,12 @@ pub fn plan(
         .count();
     if existing > 0 {
         problems.push(format!(
-            "{existing} {} already exist in the Library.",
-            if existing == 1 { "file" } else { "files" }
+            "{existing} {} in the Library.",
+            if existing == 1 {
+                "file already exists"
+            } else {
+                "files already exist"
+            }
         ));
     }
 
@@ -611,7 +615,7 @@ pub fn plan(
             .collect();
         if dest_dirs.len() > 1 {
             problems.push(format!(
-                "The folder structure would split this album across {} folders; tracks of an album must share one album folder.",
+                "The folder structure would split this album across {} folders. All tracks in an album must share one folder.",
                 dest_dirs.len()
             ));
         }
@@ -629,7 +633,7 @@ pub fn plan(
 
     let found = upload.is_none().then(|| found_art(lib, album_id)).flatten();
     let art = upload
-        .map(|a| (a, "the image you chose".to_string()))
+        .map(|a| (a, "selected image".to_string()))
         .or_else(|| found.as_ref().map(|(a, from)| (a, from.clone())));
     let art = ArtPlan {
         required: art_rules.required,
@@ -700,12 +704,12 @@ pub fn execute(
         if !plan.disagree.is_empty() {
             let labels: Vec<String> = plan.disagree.iter().map(|k| label_of(k)).collect();
             reasons.push(format!(
-                "The tracks differ in {}, which the folder structure needs the same for the whole album; give them all the same value.",
+                "Tracks have different values for {}, which the folder structure requires to match across the album.",
                 labels.join(", ")
             ));
         }
         if plan.art.missing {
-            reasons.push("The library rules require album art; choose an image.".into());
+            reasons.push("Library rules require album art. Choose an image.".into());
         }
         return Err(Error::Invalid(reasons.join(" ")));
     }
@@ -941,7 +945,7 @@ pub fn undo(
 ) -> Result<Undone> {
     let links = lib.import_links(album_id)?.ok_or_else(|| {
         Error::Invalid(
-            "This album isn't one an import copied from the Inbox (or those files are showing there again), so there's no import to undo."
+            "This album wasn't copied from the Inbox (or its Inbox files are already visible again), so the import can't be undone."
                 .into(),
         )
     })?;
@@ -950,7 +954,7 @@ pub fn undo(
         .find(|l| !fs::metadata(&l.original).is_ok_and(|m| m.is_file()))
     {
         return Err(Error::Invalid(format!(
-            "{} isn't in the Inbox folder any more, so the import wasn't undone: the Library has the only copy.",
+            "{} is no longer in the Inbox folder, so the import wasn't undone (the Library has the only copy).",
             gone.original.display()
         )));
     }
@@ -971,7 +975,7 @@ pub fn undo(
             );
         }
         return Err(Error::Invalid(format!(
-            "The import was undone for {deleted} of {} files: {e}",
+            "Import undone for {deleted} of {} files: {e}",
             links.len()
         )));
     }

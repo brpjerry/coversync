@@ -246,7 +246,7 @@ impl Watch {
                 Some(Ok(Some((name, data)))) => self.heard(&name, &data),
                 Some(Ok(None)) => {
                     self.stream = None;
-                    self.dropped(&Error::Network("the event stream ended".into()));
+                    self.dropped(&Error::Network("event stream closed".into()));
                 }
                 Some(Err(e)) => {
                     self.stream = None;
@@ -440,7 +440,7 @@ impl Events {
                 }
             }
             if self.buf.len() > 1 << 20 {
-                return Err(Error::Protocol("an event too long".into()));
+                return Err(Error::Protocol("event exceeded maximum size".into()));
             }
             let left = (self.heard_at + idle).saturating_duration_since(Instant::now());
             match next_chunk(&mut self.body, left).await? {

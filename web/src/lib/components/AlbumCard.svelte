@@ -140,7 +140,7 @@
 				<span class="now" aria-hidden="true"><i></i><i></i><i></i></span>
 			{/if}
 			{#if busy === 'saving'}
-				<span class="saving" title="Saving its tags…" transition:fade={{ duration: 180 }}>
+				<span class="saving" title="Saving tags…" transition:fade={{ duration: 180 }}>
 					<LoaderCircle size={22} />
 				</span>
 			{/if}

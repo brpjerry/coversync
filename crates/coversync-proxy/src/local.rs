@@ -85,10 +85,10 @@ impl Asker {
         let upstream = &self.upstream;
         let authorization = upstream
             .authorization()
-            .ok_or("this computer isn't paired with the server")?;
+            .ok_or("device isn't paired with this server")?;
         let uri = upstream
             .uri(&format!("{}{path}", upstream.prefix()))
-            .ok_or("the address isn't valid")?;
+            .ok_or("invalid server address")?;
         let req = Request::get(uri)
             .header(HOST, upstream.host())
             .header(AUTHORIZATION, authorization)
@@ -100,19 +100,19 @@ impl Asker {
                 .client
                 .request(req)
                 .await
-                .map_err(|e| format!("the server couldn't be reached: {e}"))?;
+                .map_err(|e| format!("couldn't reach server: {e}"))?;
             if !res.status().is_success() {
-                return Err(format!("the server answered {}", res.status()));
+                return Err(format!("server returned HTTP {}", res.status()));
             }
             let body = Limited::new(res.into_body(), ANSWER_LIMIT)
                 .collect()
                 .await
-                .map_err(|e| format!("the answer couldn't be read: {e}"))?;
+                .map_err(|e| format!("couldn't read server response: {e}"))?;
             Ok(body.to_bytes().to_vec())
         };
         tokio::time::timeout(self.timeout, asked)
             .await
-            .map_err(|_| "the server took too long".to_owned())?
+            .map_err(|_| "server timed out".to_owned())?
     }
 }
 

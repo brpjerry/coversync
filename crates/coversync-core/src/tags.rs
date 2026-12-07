@@ -586,7 +586,7 @@ fn save_vorbis(
             .is_some()
         {
             return Err(Error::Tags(
-                "the file has two icons of one kind, which FLAC and Ogg allow one of, so it wasn't changed".into(),
+                "file contains duplicate icon pictures (FLAC and Ogg allow only one of each type), so it wasn't modified".into(),
             ));
         }
     }
@@ -618,29 +618,29 @@ fn unwritable(
     use lofty::id3::v2::Frame;
     let id = frame.id_str();
     if frame.id().is_outdated() {
-        return Some(format!("a {id} frame, which has no ID3v2.4 name"));
+        return Some(format!("an outdated {id} frame with no ID3v2.4 equivalent"));
     }
     let flags = frame.flags();
     if flags.compression || flags.encryption.is_some() || flags.data_length_indicator.is_some() {
         return Some(format!(
-            "a compressed, encrypted or length-prefixed {id} frame"
+            "a compressed, encrypted, or length-prefixed {id} frame"
         ));
     }
     if nested && flags.unsynchronisation {
         return Some(format!(
-            "an unsynchronised {id} frame inside a chapter or table of contents"
+            "an unsynchronized {id} frame inside a chapter or table of contents"
         ));
     }
     if id == "ASPI" {
         return Some(
-            "a seek index (ASPI) located by byte offsets, which a resized tag would leave pointing at the wrong audio".into(),
+            "a byte-offset seek index (ASPI) that resizing the tag would invalidate".into(),
         );
     }
     let children = match frame {
         Frame::Chapter(c) => {
             if c.offsets.start != u32::MAX || c.offsets.end != u32::MAX {
                 return Some(format!(
-                    "a chapter ({}) located by byte offsets, which a resized tag would leave pointing at the wrong audio",
+                    "a byte-offset chapter ({}) that resizing the tag would invalidate",
                     c.id
                 ));
             }
@@ -649,7 +649,7 @@ fn unwritable(
         Frame::TableOfContents(t) => {
             if t.flags.top_level && std::mem::replace(seen_root, true) {
                 return Some(format!(
-                    "a second root table of contents ({}), of which only one is written",
+                    "multiple root table-of-contents frames ({}), of which only one can be written",
                     t.id
                 ));
             }
@@ -736,7 +736,7 @@ fn native_of(tag: Tag) -> Result<Native> {
                 .find_map(|f| unwritable(f, false, &mut seen_root))
             {
                 return Err(Error::Tags(format!(
-                    "the file's ID3v2 tag has {why}, which can't be written back as it is, so it wasn't changed"
+                    "file's ID3v2 tag contains {why}, which can't be preserved on write, so it wasn't modified"
                 )));
             }
             // Frames lofty kept aside come flagged as unsynchronised but
@@ -1645,7 +1645,7 @@ pub fn validate_kind(id: &str, value: &str) -> Result<()> {
         "date" => {
             let wrong = || {
                 Error::Tags(format!(
-                    "{label}: '{v}' should be a year like 2003, or a date like 2003-04-01"
+                    "{label}: '{v}' must be a year (e.g., 2003) or date (e.g., 2003-04-01)"
                 ))
             };
             let read = v.parse::<Timestamp>().map_err(|_| wrong())?;
@@ -1656,7 +1656,7 @@ pub fn validate_kind(id: &str, value: &str) -> Result<()> {
             }
         }
         _ if rules::NOT_EDITABLE.contains(&id) => {
-            return Err(Error::Tags(format!("{label} can't be entered as text")));
+            return Err(Error::Tags(format!("{label} can't be edited as text")));
         }
         _ => {}
     }
@@ -1683,7 +1683,7 @@ fn apply_kinds(
     // Musepack files, and no APE tag is written. An MP3's is left as it is.
     if tag.tag_type() == TagType::Ape {
         return Err(Error::Tags(
-            "WavPack, Monkey's Audio and Musepack files keep their tags in an APE tag, which coversync doesn't write".into(),
+            "WavPack, Monkey's Audio, and Musepack files use APE tags, which coversync doesn't support writing".into(),
         ));
     }
     // The kinds given values, to check they're all still there as written.
@@ -1734,7 +1734,7 @@ fn apply_kinds(
         };
         let held_as_data = || {
             Error::Tags(format!(
-                "{}: the file holds it as data, which can't be typed over",
+                "{}: stored as binary data in this file and can't be edited as text",
                 kind.label
             ))
         };
@@ -1768,7 +1768,7 @@ fn apply_kinds(
                 langs.dedup();
                 if langs.len() > 1 {
                     return Err(Error::Tags(format!(
-                        "{}: the file has it in several languages, which one field can't hold, so it wasn't changed",
+                        "{}: file has multiple language variants, which can't be edited in a single field, so it wasn't modified",
                         kind.label
                     )));
                 }
@@ -1830,7 +1830,7 @@ fn apply_kinds(
             "{}: '{v}' can't be stored in this file's tag format{}",
             kind.label,
             if set.len() > 1 {
-                " beside the other tags set"
+                " alongside the other tags"
             } else {
                 ""
             }
@@ -2183,7 +2183,7 @@ pub fn copy_with_tags_hashed_with_custom(
                 // Some tag formats (RIFF INFO, say) silently drop pictures.
                 if !has_pictures(&probe(&tmp, true)?) {
                     return Err(Error::Tags(format!(
-                        "{} files can't hold embedded album art",
+                        "{} files don't support embedded album art",
                         format_name(file_type)
                     )));
                 }
@@ -3198,7 +3198,7 @@ mod tests {
             .unwrap();
         let genre = [("genre", "Anime".to_string())];
         let refused = copy_with_tags(&path("in.flac"), &path("out.flac"), &genre, None, false);
-        assert!(refused.unwrap_err().to_string().contains("two icons"));
+        assert!(refused.unwrap_err().to_string().contains("duplicate icon"));
         assert!(!path("out.flac").exists());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3605,7 +3605,7 @@ mod tests {
               \x00\x00\x00\x00\x00\x00\x03\xe8\x00\x00\x00\x00\x00\x00\x00\x64",
         );
         let refused = copy_with_tags(&src, &dir.join("offsets-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("byte offsets"));
+        assert!(refused.unwrap_err().to_string().contains("byte-offset"));
         assert!(!dir.join("offsets-out.wav").exists());
         // ID3v2.4: a seek index (ASPI) with no index points.
         let src = dir.join("aspi.wav");
@@ -3630,7 +3630,7 @@ mod tests {
             refused
                 .unwrap_err()
                 .to_string()
-                .contains("second root table of contents (toc2)")
+                .contains("multiple root table-of-contents frames (toc2)")
         );
         assert!(!dir.join("ctoc-out.wav").exists());
         let _ = fs::remove_dir_all(&dir);
@@ -4191,7 +4191,7 @@ mod tests {
             refused
                 .unwrap_err()
                 .to_string()
-                .contains("several languages")
+                .contains("multiple language variants")
         );
 
         // ID3v2.3: TYER and TDAT are the date, not other tags too. (Lofty
@@ -4223,7 +4223,7 @@ mod tests {
         ];
         let refused = write_with_kinds(&path("itunes.mp3"), &none, &both).unwrap_err();
         assert!(
-            refused.to_string().contains("beside the other tags set"),
+            refused.to_string().contains("alongside the other tags"),
             "{refused}"
         );
         // The same value in both is one value.

@@ -167,7 +167,7 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::new(
             ErrorKind::Unsupported,
-            format!("{} isn't a file, folder or link", from.display()),
+            format!("{} isn't a file, folder, or symlink", from.display()),
         ))
     }
 }
@@ -199,7 +199,7 @@ fn move_to(from: &Path, to: &Path) -> io::Result<()> {
             if !removable(from) {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
-                    format!("{} can't be removed from where it is", from.display()),
+                    format!("Can't remove {} from its current location", from.display()),
                 ));
             }
             if let Err(e) = copy(from, to) {
@@ -288,7 +288,7 @@ fn entry_name(album_dir: &Path, root: &Path, title: &str) -> String {
 fn album_error(e: io::Error, dir: &Path) -> Error {
     match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't change files in {} ({e}).",
+            "coversyncd can't modify files in {} ({e}).",
             dir.display()
         )),
         _ => e.into(),
@@ -299,11 +299,11 @@ fn album_error(e: io::Error, dir: &Path) -> Error {
 fn trash_error(e: io::Error, trash: &Path) -> Error {
     match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't write to the trash folder {} ({e}). Choose a folder it can write to in Inbox setup.",
+            "coversyncd can't write to the trash folder {} ({e}). Choose a writable folder in Inbox setup.",
             trash.display()
         )),
         ErrorKind::StorageFull => Error::NoSpace(format!(
-            "The disk holding the trash folder {} is full.",
+            "The disk containing the trash folder {} is full.",
             trash.display()
         )),
         _ => e.into(),
@@ -317,7 +317,7 @@ pub fn check_parent(trash: &Path) -> Result<()> {
         return Ok(());
     }
     Err(Error::Invalid(format!(
-        "The folder holding the trash folder {} isn't there. Check the trash folder in Inbox setup.",
+        "Parent directory of the trash folder {} doesn't exist. Check the trash folder in Inbox setup.",
         trash.display()
     )))
 }
@@ -449,7 +449,7 @@ pub fn delete_album(
             return Err(e);
         }
         return Err(Error::Invalid(format!(
-            "Only {} of the {} files of “{}” were deleted: {e}",
+            "Only {} of {} files in \"{}\" were deleted: {e}",
             gone.len(),
             tracks.len(),
             album.album.title

@@ -214,7 +214,7 @@ impl App {
             _lock: lock,
         };
         if APP.set(app).is_err() {
-            return Err("The app was started twice.".to_owned());
+            return Err("App was initialized more than once.".to_owned());
         }
         Ok(Start {
             first_url,
@@ -348,16 +348,16 @@ impl App {
                 Ok(upstream) => upstream.url(),
                 Err(err) => {
                     tracing::warn!("ignoring a pairing link: {err}");
-                    let message = format!("That pairing link doesn't work.\n\n{err}");
+                    let message = format!("Invalid pairing link.\n\n{err}");
                     self.ask(&message, "OK", "").await;
                     return;
                 }
             };
             tracing::info!("a pairing link for {server}: asking");
             let question = format!(
-                "Pair this computer with {server}?\n\nThe app will show that server from now \
-                 on, signed in as a device of its own. Go on only if you made this link \
-                 yourself, in that server's Add device."
+                "Pair this device with {server}?\n\nThe app will connect to this server as a \
+                 paired device. Continue only if you created this link yourself in that \
+                 server's Add device page."
             );
             if !self.ask(&question, "Pair", "Cancel").await {
                 tracing::info!("not pairing with {server}: declined");
@@ -416,7 +416,7 @@ impl App {
             tracing::warn!("refused a command from {initiator} while showing {page}");
             reply.err(Problem::new(
                 "Not allowed",
-                "A server's pages can't use the app's own commands.",
+                "Server pages can't run app commands.",
             ));
             return;
         }
@@ -512,10 +512,10 @@ impl App {
                         }
                         Chosen::Unavailable => {
                             return reply.err(Problem::new(
-                                "No folder chooser",
-                                "This desktop has no folder chooser to open (the desktop \
-                                 portal's). `coversync setup --root <folder>` sets the folder \
-                                 from a terminal.",
+                                "No folder chooser available",
+                                "No system folder chooser (desktop portal) is available. Set \
+                                 the folder from a terminal with `coversync setup --root \
+                                 <folder>`.",
                             ));
                         }
                     };
@@ -575,13 +575,13 @@ impl App {
             // The app closing its own view.
             TERMINATED_NORMALLY => return,
             TERMINATED_KILLED => {
-                "The process that shows the page was stopped by the system. It may have used \
-                 too much memory."
+                "The web renderer process was terminated by the system, possibly due to high \
+                 memory usage."
             }
-            _ => "The process that shows the page crashed.",
+            _ => "The web renderer process crashed.",
         };
         tracing::error!("{message} (status {status}, exit code {exit_code})");
-        self.show_fallback(Problem::new("The page stopped working", message));
+        self.show_fallback(Problem::new("Page crashed", message));
     }
 }
 

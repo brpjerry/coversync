@@ -37,10 +37,10 @@
 	const noop = () => {};
 </script>
 
-<SetupPane title="Appearance" description="How the album browser looks." {back}>
+<SetupPane title="Appearance" {back}>
 	{#if appearance.failed}
 		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load the appearance settings from coversyncd.
+			<TriangleAlert size={18} /> Couldn't load appearance settings from coversyncd.
 			<button class="btn sm" onclick={() => appearance.load()}>Retry</button>
 		</div>
 	{:else if !appearance.loaded}
@@ -51,10 +51,7 @@
 				<span class="card-icon"><LayoutGrid size={20} /></span>
 				<div>
 					<h2 id="size-title">Cover art size</h2>
-					<p>
-						How big album covers are in the Inbox and Library. Each row's covers stretch a little to
-						fill the window.
-					</p>
+					<p>Covers in each row scale slightly to fill the available width.</p>
 				</div>
 			</header>
 			<div class="card-body sizing">
@@ -109,7 +106,7 @@
 				<span class="card-icon"><ArrowDownUp size={20} /></span>
 				<div>
 					<h2 id="tabs-title">Sort menu</h2>
-					<p>The tags the sort menu in the top bar offers to sort albums by, in order.</p>
+					<p>Tags shown in the top bar sort menu, in order.</p>
 				</div>
 			</header>
 			<div class="card-body">
@@ -132,9 +129,8 @@
 				<div>
 					<h2 id="filters-title">Tag filters</h2>
 					<p>
-						The tags the sidebar can filter albums by, in the order its dropdown lists them. A tag
-						with several values, split by Library setup's separator (and names at its phrases, like
-						feat.), offers each of them.
+						Tags available in the sidebar filter dropdown, in order. Multi-value tags are split
+						using the separator and name-splitting phrases configured in Library setup.
 					</p>
 				</div>
 			</header>
@@ -144,7 +140,7 @@
 					choices={appearance.filterable}
 					{query}
 					place="the sidebar"
-					empty="None: the sidebar has nothing to filter by."
+					empty="No filter tags selected."
 				/>
 			</div>
 		</section>

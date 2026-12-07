@@ -297,13 +297,17 @@
 				<p class="elsewhere" role="status" transition:slide={{ duration: 200 }}>
 					<CircleAlert size={15} strokeWidth={2.2} />
 					<span
-						>This album was changed elsewhere.{kept && editing !== 'none'
-							? ' It shows those changes, marked, with your edits on top: save to apply them.'
+						>This album was modified elsewhere.{kept && editing !== 'none'
+							? ' External changes are highlighted below with your edits preserved. Save to apply.'
 							: ''}{kept && dropped
-							? ` Edits to ${dropped} ${dropped === 1 ? 'track' : 'tracks'} no longer in it were dropped.`
+							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
 							: ''}</span
 					>
-					<button class="link" title="Your edits here are dropped" onclick={() => onreload?.()}>
+					<button
+						class="link"
+						title="Discard your unsaved edits and reload"
+						onclick={() => onreload?.()}
+					>
 						Reload
 					</button>
 				</p>
@@ -323,7 +327,7 @@
 								<li class="missing" style:--i={0}>
 									<span class="row">
 										<span class="no tabular">–</span>
-										<span class="title"><span class="name">Not in this album</span></span>
+										<span class="title"><span class="name">Missing disc</span></span>
 									</span>
 								</li>
 							{:else}

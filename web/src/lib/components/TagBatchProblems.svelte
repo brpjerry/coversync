@@ -46,7 +46,7 @@
 		<header>
 			<h2 id="{uid}-title">
 				{count(items.length)}
-				{items.length === 1 ? "album wasn't" : "albums weren't"} saved as asked
+				{items.length === 1 ? 'album needs' : 'albums need'} attention
 			</h2>
 		</header>
 		<ol class="list">

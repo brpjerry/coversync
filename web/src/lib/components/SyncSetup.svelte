@@ -155,10 +155,10 @@
 			?.replace(/[ \t\r\n]+/g, (run) => (/[\r\n]/.test(run) ? ' ' : run))
 			.trim();
 		return [
-			structure ? `Folders as ${structure}` : "The Library's folders",
+			structure ? `Structure: ${structure}` : 'Library folders',
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
-			s.art.max_width && `cover at most ${s.art.max_width} px wide`,
-			!s.auto.enabled && 'syncs only when asked'
+			s.art.max_width && `max cover width ${s.art.max_width} px`,
+			!s.auto.enabled && 'manual sync only'
 		]
 			.filter(Boolean)
 			.join(' · ');
@@ -237,7 +237,7 @@
 		if (!path)
 			return {
 				tone: 'none',
-				text: "None. Apps trust the server's certificate as their system does."
+				text: 'None. Apps use system certificate trust.'
 			};
 		if (path === syncSetup.savedCaPath) {
 			if (syncSetup.ca) return { tone: 'ok', text: 'In use. SHA-256', sha: syncSetup.ca.sha256 };
@@ -250,15 +250,15 @@
 			return refused ? { tone: 'error', text: refused.why } : null;
 		if (caCheck.error) return { tone: 'error', text: caCheck.error };
 		if (caCheck.ca)
-			return { tone: 'ok', text: 'A CA certificate. SHA-256', sha: caCheck.ca.sha256 };
+			return { tone: 'ok', text: 'Valid CA certificate. SHA-256', sha: caCheck.ca.sha256 };
 		return null;
 	});
 </script>
 
-<SetupPane {back} title="Sync setup" description="Copying the Library to your devices.">
+<SetupPane {back} title="Sync setup">
 	{#if syncSetup.failed}
 		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load the sync setup from coversyncd.
+			<TriangleAlert size={18} /> Couldn't load Sync setup from coversyncd.
 			<button class="btn sm" onclick={() => syncSetup.load()}>Retry</button>
 		</div>
 	{:else if !syncSetup.loaded}
@@ -270,17 +270,16 @@
 				<div>
 					<h2 id="sync-title">Sync</h2>
 					<p>
-						Sync will keep devices such as phones and music players up to date with the Library,
-						each with its own settings. Devices can pair now; the apps that copy files to them come
-						next.
+						Keep phones, computers, and music players synced with your Library, each with its own
+						settings.
 					</p>
 				</div>
 			</header>
 			<div class="card-body toggles">
 				<Toggle
 					bind:checked={syncSetup.enabled}
-					label="Sync"
-					description="When it's off, the sidebar's Sync section is hidden."
+					label="Enable Sync"
+					description="Shows the Sync section in the sidebar."
 				/>
 			</div>
 		</section>
@@ -294,10 +293,7 @@
 				<span class="card-icon"><MonitorSmartphone size={20} /></span>
 				<div class="head-text">
 					<h2 id="devices-title">Devices</h2>
-					<p>
-						Apps and players paired with this server. Each has its own token, which can be revoked
-						without touching the others.
-					</p>
+					<p>Paired apps and players. Each device has its own revocable token.</p>
 				</div>
 				{#if devices.canManage}
 					<button class="btn primary add" onclick={() => (adding = true)}>
@@ -308,22 +304,19 @@
 			<div class="card-body devices">
 				{#if devices.loaded && !devices.canManage}
 					<p class="locked" role="note">
-						<Lock size={15} /> Adding, changing and revoking devices needs the password: sign in to coversync
-						in a browser with it. An app's own sign-in can't.
+						<Lock size={15} /> Adding, editing, and revoking devices requires a password login in a browser.
+						Device tokens can't manage devices.
 					</p>
 				{/if}
 				{#if devices.failed}
 					<div class="notice" role="alert">
-						<TriangleAlert size={18} /> Couldn't load the devices.
+						<TriangleAlert size={18} /> Couldn't load devices.
 						<button class="btn sm" onclick={() => devices.load()}>Retry</button>
 					</div>
 				{:else if devices.loaded && !devices.list.length}
 					<div class="empty">
 						<p><b>No devices yet</b></p>
-						<p>
-							Add the desktop app, your phone or a music player: it gets a code to pair with, as a
-							QR code or to type in.
-						</p>
+						<p>Add the desktop app, a phone, or a music player using a QR code or pairing code.</p>
 					</div>
 				{:else}
 					<ul class="list">
@@ -348,7 +341,7 @@
 											autocomplete="off"
 											spellcheck="false"
 										/>
-										<div class="segmented" role="radiogroup" aria-label="What it may do">
+										<div class="segmented" role="radiogroup" aria-label="Permissions">
 											{#each Object.entries(SCOPES) as [id, s] (id)}
 												<label class:on={draftScope === id} title={s.description}>
 													<input type="radio" value={id} bind:group={draftScope} />
@@ -395,8 +388,8 @@
 											<div class="actions confirm" in:fade={{ duration: 150 }}>
 												<span>
 													{confirming.action === 'revoke'
-														? 'Its token stops working at once.'
-														: 'Forget it and its settings?'}
+														? 'Revoking immediately invalidates this token.'
+														: 'Remove this device and its settings?'}
 												</span>
 												<button class="btn sm" onclick={() => (confirming = null)}>Cancel</button>
 												<button
@@ -464,11 +457,11 @@
 											<div class="segmented" role="radiogroup" aria-label="Folder structure">
 												<label class:on={!syncDraft.own}>
 													<input type="radio" value={false} bind:group={syncDraft.own} />
-													Like the Library
+													Match Library
 												</label>
 												<label class:on={syncDraft.own}>
 													<input type="radio" value={true} bind:group={syncDraft.own} />
-													Its own
+													Custom
 												</label>
 											</div>
 											{#if syncDraft.own}
@@ -484,8 +477,8 @@
 												/>
 											{:else}
 												<p class="help">
-													Each file goes where it is in the Library{setup.saved.structure
-														? `, ${setup.saved.structure}`
+													Uses the Library folder structure{setup.saved.structure
+														? `: ${setup.saved.structure}`
 														: ''}.
 												</p>
 											{/if}
@@ -493,7 +486,7 @@
 										<Toggle
 											bind:checked={syncDraft.coverFile}
 											label="Cover file"
-											description="Each album's cover as an image beside its tracks, for players that look for one."
+											description="Save album cover art as an image file alongside tracks."
 										/>
 										{#if syncDraft.coverFile}
 											<label class="inline-field" transition:slide={{ duration: 180 }}>
@@ -505,12 +498,12 @@
 													spellcheck="false"
 													autocomplete="off"
 												/>
-												<span class="muted">.jpg or .png, as the image is</span>
+												<span class="muted">.jpg or .png (matches source format)</span>
 											</label>
 										{/if}
 										<div class="width">
 											<label class="inline-field">
-												<span class="field-label"><ImageIcon size={15} /> Widest art</span>
+												<span class="field-label"><ImageIcon size={15} /> Max cover art width</span>
 												<input
 													type="number"
 													min="16"
@@ -524,20 +517,20 @@
 											</label>
 											<!-- Art inside the tracks: SYN-12. -->
 											<p class="help">
-												Wider cover art is scaled down when it's copied, keeping its shape; narrower
-												art stays as it is. For now this is the cover file only: shrinking the art
-												inside the tracks comes later.
+												Scales down larger cover art while preserving aspect ratio; smaller art is
+												unchanged. Currently applies to cover files only (embedded art resizing is
+												not yet supported).
 											</p>
 										</div>
 										<Toggle
 											bind:checked={syncDraft.auto}
-											label="Sync by itself"
-											description="When the Library changes, and from time to time. Off, it syncs only when asked."
+											label="Automatic sync"
+											description="Sync automatically when the Library changes and on a schedule. When off, sync only runs manually."
 										/>
 										{#if syncDraft.auto}
 											<div class="auto" transition:slide={{ duration: 180 }}>
 												<label class="inline-field">
-													<span class="field-label">Wait after a change</span>
+													<span class="field-label">Wait after changes</span>
 													<input
 														type="number"
 														min="0"
@@ -547,18 +540,12 @@
 														placeholder="0"
 														bind:value={syncDraft.quiet}
 													/>
-													<span class="muted">seconds, so a run of edits becomes one sync</span>
+													<span class="muted">seconds, to batch multiple edits into one sync</span>
 												</label>
-												<Toggle
-													bind:checked={syncDraft.wifiOnly}
-													label="Only on Wi-Fi"
-													description="Not over mobile data."
-													nested
-												/>
+												<Toggle bind:checked={syncDraft.wifiOnly} label="Only on Wi-Fi" nested />
 												<Toggle
 													bind:checked={syncDraft.chargingOnly}
 													label="Only while charging"
-													description="For devices with a battery."
 													nested
 												/>
 											</div>
@@ -591,7 +578,6 @@
 				<span class="card-icon"><KeyRound size={20} /></span>
 				<div>
 					<h2 id="pairing-title">Pairing</h2>
-					<p>How devices reach this server safely when they pair.</p>
 				</div>
 			</header>
 			<div class="card-body pairing">
@@ -626,24 +612,24 @@
 						</p>
 					{/if}
 					<p class="help">
-						For a server whose certificate a CA of your own signed, such as mkcert's: the path to
-						that CA's public certificate, never its key. The Android app downloads it, checks it
-						against the QR code, and trusts it for this server alone. Leave it empty when the
-						server's certificate is publicly trusted. Desktop apps use the system's certificates.
+						Path to the public CA certificate (never the private key) for self-signed or private CA
+						setups such as mkcert. The Android app downloads and verifies it against the QR code.
+						Leave blank if using a publicly trusted certificate; desktop apps use system
+						certificates.
 					</p>
 				</div>
 				<Toggle
 					bind:checked={syncSetup.allowHttp}
-					label="Allow pairing over plain http"
-					description="Only for a network that is encrypted already, such as Tailscale or WireGuard. Pairing through coversync's https:// address, or on this computer, works without it."
+					label="Allow pairing over plain HTTP"
+					description="Only for already-encrypted networks such as Tailscale or WireGuard. Not needed for HTTPS or local pairing."
 					disabled={!devices.canManage}
 				/>
 				{#if syncSetup.allowHttp}
 					<div class="warn" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
 						<TriangleAlert size={17} />
 						<p>
-							Over plain http, pairing codes and tokens cross the network unencrypted: anyone who
-							can see the traffic can take them, and with them the Library.
+							Over plain HTTP, pairing codes and tokens are sent unencrypted and can be intercepted
+							on the network.
 						</p>
 					</div>
 				{/if}

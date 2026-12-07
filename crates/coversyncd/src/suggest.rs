@@ -144,7 +144,9 @@ pub async fn start(
         .as_deref()
         .filter(|r| !musicbrainz::is_mbid(r))
     {
-        return Err(coversync_core::Error::Invalid(format!("'{r}' isn't a MusicBrainz id")).into());
+        return Err(
+            coversync_core::Error::Invalid(format!("'{r}' isn't a valid MusicBrainz ID.")).into(),
+        );
     }
     let refresh = req.refresh || req.fresh;
     let mut jobs = state.identify.lock();
@@ -268,7 +270,7 @@ pub async fn start(
                     job.state = JobState::Done(Box::new(result));
                 }
                 Err(coversync_core::Error::NotFound) => {
-                    job.state = JobState::Failed("This album isn't in the Inbox any more.".into())
+                    job.state = JobState::Failed("This album is no longer in the Inbox.".into())
                 }
                 Err(e) => job.state = JobState::Failed(e.to_string()),
             }
@@ -337,7 +339,7 @@ fn check_mbid(id: &str) -> coversync_core::Result<()> {
         Ok(())
     } else {
         Err(coversync_core::Error::Invalid(format!(
-            "'{id}' isn't a MusicBrainz id"
+            "'{id}' isn't a valid MusicBrainz ID."
         )))
     }
 }
@@ -381,7 +383,7 @@ fn fetch_art(
     };
     let art = Art::new(bytes).map_err(|_| {
         coversync_core::Error::Remote(
-            "The Cover Art Archive's image isn't a JPEG, PNG or WebP.".into(),
+            "Cover Art Archive image isn't a valid JPEG, PNG, or WebP file.".into(),
         )
     })?;
     let meta = MbArt {
@@ -430,7 +432,7 @@ pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art
     check_mbid(release)?;
     let (_, path) = cached(&state.mb_art, release).ok_or_else(|| {
         coversync_core::Error::Invalid(
-            "MusicBrainz's cover isn't downloaded any more; open the import again.".into(),
+            "MusicBrainz cover is no longer cached. Reopen the import dialog and try again.".into(),
         )
     })?;
     Art::new(fs::read(path)?)

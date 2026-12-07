@@ -57,7 +57,7 @@
 		const id = effectiveId(tag);
 		if (!label && !tag.id.trim()) return null;
 		if (!label) return 'Needs a name.';
-		if (!id) return 'Use ASCII letters or digits so it can become a {variable} and file tag.';
+		if (!id) return 'Must contain ASCII letters or digits to generate a {variable} and file tag.';
 		if (!/^[a-z][a-z0-9_]*$/.test(id)) return 'Variable name must start with a letter.';
 		if (RESERVED.has(id) || builtInIds.has(id)) return `Conflicts with built-in tag "${id}".`;
 		if (builtInLabels.has(label.toLowerCase())) return `Conflicts with built-in tag "${label}".`;
@@ -76,11 +76,11 @@
 <SetupPane
 	{back}
 	title="Custom tags"
-	description="Collections and extra free-text tags coversync reads from your files, requires on import, and uses in folder structures."
+	description="Collections and custom file tags for imports, filters, and folder structures."
 >
 	{#if setup.failed}
 		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load the library setup from coversyncd.
+			<TriangleAlert size={18} /> Couldn't load Library setup from coversyncd.
 			<button class="btn sm" onclick={() => setup.load()}>Retry</button>
 		</div>
 	{:else if !setup.loaded}
@@ -91,10 +91,7 @@
 				<span class="card-icon"><Folders size={20} /></span>
 				<div>
 					<h2 id="collections-title">Collections</h2>
-					<p>
-						Groups of albums, all of a franchise say, that the import dialog offers for each album
-						alongside None. The one picked goes in the files' Collection tag.
-					</p>
+					<p>Named album groups offered during import and stored in the Collection tag.</p>
 				</div>
 			</header>
 			<div class="card-body list">
@@ -120,10 +117,10 @@
 					>
 				</div>
 				<p class="hint">
-					In the folder structure, <code>{'{collection}'}</code> is the album's collection, and is
-					left out for albums in none: <code>{'{collection}/{album}'}</code> is just
-					<code>{'{album}'}</code> for them. Renaming or removing a collection here leaves the albums
-					already in it as they are; change those in the tag editor.
+					In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
+					collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
+					Renaming or removing a collection here doesn't update existing albums; edit those in the
+					tag editor.
 				</p>
 			</div>
 		</section>
@@ -138,9 +135,8 @@
 				<div>
 					<h2 id="custom-tags-title">Custom tags</h2>
 					<p>
-						Extra free-text tags stored in your audio files. Once saved, they appear under
-						<b>Custom</b> in Library setup's Rules, the tag editor, filters, substitutions, and folder
-						structures.
+						Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library
+						setup rules, the tag editor, filters, substitutions, and folder structures.
 					</p>
 				</div>
 			</header>

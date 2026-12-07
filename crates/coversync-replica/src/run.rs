@@ -53,7 +53,7 @@ pub(crate) async fn sync(
     let s = storage.clone();
     let unfinished = blocking(move || s.begin_changes())
         .await?
-        .map_err(|e| Error::Storage(format!("couldn't note the sync in the folder: {e}")))?;
+        .map_err(|e| Error::Storage(format!("couldn't write sync state marker: {e}")))?;
     if unfinished {
         tracing::info!("the last sync never finished: checking the folder");
     }
@@ -438,13 +438,13 @@ async fn session(
         (Err(e), _) => (Outcome::Failed, Some(e.to_string()), Again::No),
         (Ok(()), Some(Stop::Network(m))) => (
             Outcome::Partial,
-            Some(format!("lost the connection: {m}")),
+            Some(format!("connection lost: {m}")),
             Again::After(Duration::from_secs(30)),
         ),
         (Ok(()), Some(Stop::Storage(m))) => (Outcome::Failed, Some(m.clone()), Again::No),
         (Ok(()), Some(Stop::NoSpace)) => (
             Outcome::Partial,
-            Some("the device is out of room".into()),
+            Some("not enough free storage space".into()),
             Again::No,
         ),
         (Ok(()), Some(Stop::Refused)) => (
@@ -454,7 +454,7 @@ async fn session(
         ),
         (Ok(()), Some(Stop::Changing)) => (
             Outcome::Partial,
-            Some("the Library kept changing during the sync".into()),
+            Some("Library changed repeatedly during sync".into()),
             Again::After(Duration::from_secs(15)),
         ),
         // Files that changed on the server mid-sync come in a later plan,
@@ -462,7 +462,7 @@ async fn session(
         (Ok(()), None) if s.gone_last.load(Ordering::Relaxed) > 0 => (
             Outcome::Partial,
             Some(format!(
-                "{} files changed on the server during the sync",
+                "{} files changed on the server during sync",
                 s.gone_last.load(Ordering::Relaxed)
             )),
             Again::After(Duration::from_secs(15)),
@@ -470,7 +470,7 @@ async fn session(
         (Ok(()), None) if report.short_bytes > 0 => (
             Outcome::Partial,
             Some(format!(
-                "the device needs {} MB more room",
+                "need {} MB more free space",
                 report.short_bytes.div_ceil(1_000_000)
             )),
             Again::No,
@@ -607,7 +607,7 @@ async fn run_plans(
         let s = ctx.storage.clone();
         blocking(move || s.write_marker(&marker))
             .await?
-            .map_err(|e| Error::Storage(format!("couldn't write the marker: {e}")))?;
+            .map_err(|e| Error::Storage(format!("couldn't write device marker: {e}")))?;
         report.reconciled = Some(done);
     } else if ctx.facts.waiting() > 0 {
         // Facts an earlier sync couldn't send go first, so this plan
@@ -664,7 +664,9 @@ async fn page(api: Arc<Api>, base: String, after: Option<String>) -> Result<Page
         if line.trim_ascii().is_empty() {
             continue;
         }
-        match PlanLine::parse(line).map_err(|e| Error::Protocol(format!("a plan line: {e}")))? {
+        match PlanLine::parse(line)
+            .map_err(|e| Error::Protocol(format!("invalid plan line: {e}")))?
+        {
             PlanLine::Header(h) => page.header = Some(h),
             PlanLine::Op(op) => page.ops.push(op),
             PlanLine::End(e) => {
@@ -674,7 +676,7 @@ async fn page(api: Arc<Api>, base: String, after: Option<String>) -> Result<Page
         }
     }
     if !ended {
-        return Err(Error::Protocol("a plan page without its end".into()));
+        return Err(Error::Protocol("plan page missing end marker".into()));
     }
     Ok(page)
 }
@@ -691,7 +693,7 @@ async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
         while let Some(mut fetching) = next.take() {
             let page = tokio::select! {
                 page = &mut fetching => {
-                    page.map_err(|e| Error::Protocol(format!("fetching the plan: {e}")))??
+                    page.map_err(|e| Error::Protocol(format!("plan fetch task failed: {e}")))??
                 }
                 _ = ctx.cancel.cancelled() => {
                     fetching.abort();
@@ -703,7 +705,7 @@ async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
                 let header = page
                     .header
                     .as_ref()
-                    .ok_or_else(|| Error::Protocol("a plan without its header".into()))?;
+                    .ok_or_else(|| Error::Protocol("plan missing header".into()))?;
                 let t = &header.totals;
                 tracing::info!(target = header.target, totals = ?t, "planned");
                 ctx.planning.store(true, Ordering::Relaxed);
@@ -855,7 +857,7 @@ fn step(ctx: &Ctx, op: Op) -> bool {
                     &path,
                     hash,
                     e,
-                    "not a path the device changes".into(),
+                    "path is invalid or protected".into(),
                 );
             }
             match s.stat(&path) {
@@ -873,7 +875,7 @@ fn step(ctx: &Ctx, op: Op) -> bool {
                         &path,
                         hash,
                         errors::CHANGED,
-                        format!("not the file the server meant: {found:?}"),
+                        format!("local file doesn't match server state: {found:?}"),
                     );
                 }
                 Err(e) => return refuse("delete", &path, hash, errors::IO, e.to_string()),
@@ -901,7 +903,7 @@ fn step(ctx: &Ctx, op: Op) -> bool {
                     &from,
                     Some(hash),
                     e,
-                    "not a path the device changes".into(),
+                    "path is invalid or protected".into(),
                 );
             }
             let src = match s.stat(&from) {
@@ -920,7 +922,7 @@ fn step(ctx: &Ctx, op: Op) -> bool {
                     &from,
                     Some(hash),
                     errors::CHANGED,
-                    format!("not the file the server meant: {src:?}"),
+                    format!("local file doesn't match server state: {src:?}"),
                 );
             }
             ctx.facts.done(Fact::Move { from, path, hash });
@@ -1024,7 +1026,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
                 Ok(net) => match download(&c, &put, net, &mut counted).await {
                     Err(Halt::Mismatch) => Err(Halt::File(
                         errors::IO,
-                        "the bytes downloaded don't match their hash".into(),
+                        "downloaded file failed hash verification".into(),
                     )),
                     other => other,
                 },
@@ -1172,12 +1174,15 @@ async fn download(
     counted: &mut u64,
 ) -> Result<(), Halt> {
     if !valid_path(&put.path) || !is_hash(&put.hash) {
-        return Err(Halt::File(errors::IO, "not a put the device takes".into()));
+        return Err(Halt::File(
+            errors::IO,
+            "invalid path or hash in put operation".into(),
+        ));
     }
     if protected(&ctx.options, &put.path) {
         return Err(Halt::File(
             errors::PROTECTED,
-            "a name the device keeps".into(),
+            "path is protected on this device".into(),
         ));
     }
     let name = partial_name(&put.hash, &put.path);
@@ -1190,7 +1195,7 @@ async fn download(
         let mut have = blocking(move || s.partial_len(&n))
             .await
             .map_err(|e| Halt::Stop(Stop::Storage(e.to_string())))?
-            .map_err(|e| storage_halt(&e, "a partial file"))?
+            .map_err(|e| storage_halt(&e, "partial file"))?
             .unwrap_or(0);
         if have > put.size {
             let s = ctx.storage.clone();
@@ -1246,7 +1251,7 @@ async fn download(
                 if from != Some(have) {
                     return Err(Halt::File(
                         errors::IO,
-                        format!("the server resumed at {from:?}, not {have}"),
+                        format!("server resumed at offset {from:?} instead of {have}"),
                     ));
                 }
                 true
@@ -1267,7 +1272,7 @@ async fn download(
                 if tries >= DOWNLOAD_TRIES {
                     return Err(Halt::File(
                         errors::IO,
-                        "the server refused every range".into(),
+                        "server rejected range request".into(),
                     ));
                 }
                 continue;
@@ -1322,7 +1327,7 @@ async fn download(
             (Err(Streamed::TooLong), _) => {
                 return Err(Halt::File(
                     errors::IO,
-                    "the server sent more than the file".into(),
+                    "server sent more bytes than expected".into(),
                 ));
             }
             (Err(Streamed::Network(m)), Ok(_)) => {
@@ -1339,7 +1344,7 @@ async fn download(
                     tries += 1;
                     if tries >= DOWNLOAD_TRIES {
                         return Err(Halt::Stop(Stop::Network(
-                            "downloads keep ending early".into(),
+                            "download ended early repeatedly".into(),
                         )));
                     }
                     continue;
@@ -1454,7 +1459,7 @@ fn hash_into(
     let mut buf = vec![0; 1 << 20];
     loop {
         if cancel.is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "canceled"));
         }
         let n = match r.read(&mut buf) {
             Ok(n) => n,
@@ -1514,7 +1519,7 @@ fn finish(
         None => {
             let file = s
                 .write_partial(name, true)
-                .map_err(|e| storage_halt(&e, "a partial file"))?;
+                .map_err(|e| storage_halt(&e, "partial file"))?;
             let hasher = if verify {
                 let mut h = blake3::Hasher::new();
                 if let Err(e) = s
@@ -1525,7 +1530,7 @@ fn finish(
                     return Err(if ctx.cancel.is_cancelled() {
                         Halt::Cancelled
                     } else {
-                        storage_halt(&e, "a partial file")
+                        storage_halt(&e, "partial file")
                     });
                 }
                 Some(h)
@@ -1544,7 +1549,7 @@ fn finish(
     file.sync().map_err(|e| storage_halt(&e, "flushing"))?;
     drop(file);
     s.publish(name, path, replace)
-        .map_err(|e| storage_halt(&e, "putting it in place"))?;
+        .map_err(|e| storage_halt(&e, "moving file into place"))?;
     ctx.facts.done(Fact::Put {
         path: path.into(),
         hash: hash.into(),

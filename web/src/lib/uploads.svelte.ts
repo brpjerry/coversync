@@ -280,7 +280,7 @@ class Uploads {
 		this.#doneAt.set(item.key, Date.now());
 		// The scan may have shown its albums before the finish was answered.
 		void this.#look(item);
-		notify('Uploaded to the Inbox', item.folder || 'Upload', `upload-${item.key}`);
+		notify('Uploaded to Inbox', item.folder || 'Upload', `upload-${item.key}`);
 	}
 
 	/** Bring progress and rates up to date every tick while something is under way. */
@@ -330,7 +330,7 @@ class Uploads {
 			throw new UploadsUnavailable('Choose an Inbox folder in Inbox setup before uploading.');
 		if (folder.exists ? !(folder.dir && folder.writable) : !folder.creatable)
 			throw new UploadsUnavailable(
-				`coversyncd can’t write to the uploads folder ${folder.path}. Choose a folder it can write to in Inbox setup.`
+				`coversyncd can't write to the uploads folder (${folder.path}). Choose a writable folder in Inbox setup.`
 			);
 		this.#engine ??= new Uploader(transport, {
 			...limits(info.chunk_size),

@@ -36,31 +36,31 @@ use tracing_subscriber::EnvFilter;
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
-    /// Inbox folder to use until one is chosen in Inbox setup.
+    /// Default Inbox folder to use until one is configured in Inbox setup.
     #[arg(long, alias = "library")]
     inbox: Option<PathBuf>,
     /// Address to listen on.
     #[arg(long, default_value = "127.0.0.1:8770")]
     listen: SocketAddr,
-    /// Where the Inbox's database and this installation's settings live
-    /// (default: $XDG_STATE_HOME/coversync). The Library keeps its own
-    /// database in its folder.
+    /// Directory for the Inbox database and application settings
+    /// (default: $XDG_STATE_HOME/coversync). The Library stores its database
+    /// inside the Library folder.
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
-    /// Where cover thumbnails, MusicBrainz's covers and saved AcoustID and
-    /// MusicBrainz lookups are kept (default: $XDG_CACHE_HOME/coversync).
+    /// Directory for cover thumbnails, MusicBrainz cover art, and cached
+    /// AcoustID/MusicBrainz lookups (default: $XDG_CACHE_HOME/coversync).
     #[arg(long)]
     cache_dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Set or reset the password for the web UI and the API.
+    /// Set or reset the password for the web UI and API.
     ///
-    /// Prompts for it on a terminal, or reads one line from standard input.
-    /// Run it with the service's --state-dir, if it has one; it works while
-    /// the service runs. Browsers signed in with an old password are signed
-    /// out; apps keep their tokens.
+    /// Prompts on a terminal, or reads a single line from standard input.
+    /// Pass the service's --state-dir if customized; safe to run while
+    /// coversyncd is running. Existing browser sessions are signed out, while
+    /// paired apps keep their tokens.
     SetPassword,
 }
 
@@ -211,7 +211,7 @@ pub fn spawn_scan(state: Shared) {
             drop(files);
             if recovered.stuck > 0 {
                 return Err(coversync_core::Error::Invalid(format!(
-                    "{} files a save moved couldn't be put back where the index has them; no scan until they are",
+                    "{} moved files couldn't be restored to their indexed paths; scanning paused until resolved",
                     recovered.stuck
                 )));
             }

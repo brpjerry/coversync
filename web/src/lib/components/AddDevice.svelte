@@ -296,13 +296,11 @@
 	});
 
 	const ended: Record<string, string> = {
-		expired: 'This code has expired. Codes work for 10 minutes.',
-		failures:
-			'This code was cancelled: too many wrong codes were tried, so every waiting code was.',
-		insecure:
-			'This code was cancelled: a device sent it over plain http, where it could have been seen on the way.',
-		removed: 'The device this would replace was removed, so its code was cancelled.',
-		failed: "The device's token couldn't be issued; coversyncd's log says why."
+		expired: 'This code has expired. Codes are valid for 10 minutes.',
+		failures: 'Canceled after too many invalid attempts.',
+		insecure: 'Canceled because a device sent it over unencrypted HTTP.',
+		removed: 'Canceled because the device being replaced was removed.',
+		failed: "Couldn't issue device token. Check coversyncd logs for details."
 	};
 	let endedWhy = $derived(
 		status?.state === 'cancelled' ? ended[status.why] : ended[status?.state ?? 'expired']
@@ -338,7 +336,6 @@
 			<span class="badge"><Smartphone size={20} /></span>
 			<div>
 				<h2 id="add-device-title">Add device</h2>
-				<p>A phone, a computer or a music player, with a token of its own.</p>
 			</div>
 			<button bind:this={closeButton} class="icon-btn close" onclick={close} aria-label="Close"
 				><X size={19} /></button
@@ -366,7 +363,7 @@
 				</label>
 
 				<fieldset class="scopes">
-					<legend class="label">What it may do</legend>
+					<legend class="label">Permissions</legend>
 					{#each Object.entries(SCOPES) as [id, s] (id)}
 						<label class="scope" class:on={scope === id}>
 							<input type="radio" name="scope" value={id} bind:group={scope} />
@@ -386,10 +383,7 @@
 							/>
 							Replace an existing device
 						</label>
-						<p class="hint">
-							After reinstalling the app or rebuilding a computer: the device keeps its place and
-							settings, and its old token stops working.
-						</p>
+						<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
 						{#if replacing}
 							<select
 								aria-label="Device to replace"
@@ -410,10 +404,9 @@
 					<div class="warn" role="note">
 						<TriangleAlert size={17} />
 						<p>
-							This page is on plain <code>http://</code>, so a device given its address would be
-							refused: its token would cross the network unencrypted. Open coversync at its
-							<code>https://</code> address, or allow plain http in Sync setup's Pairing for a network
-							that is encrypted already.
+							This page is served over plain <code>http://</code>. Pairing is blocked unless you
+							open coversync over <code>https://</code> or allow HTTP pairing in Sync setup (only for
+							encrypted networks).
 						</p>
 					</div>
 				{/if}
@@ -450,7 +443,7 @@
 					<ul class="steps">
 						<li><b>Phone:</b> scan the QR code.</li>
 						<li>
-							<b>Computer or terminal:</b> enter the server address and the code.
+							<b>Computer or CLI:</b> enter the server address and code.
 						</li>
 					</ul>
 					<div class="server">
@@ -466,7 +459,7 @@
 					<div class="warn wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
-							The CA certificate for apps can't be used, so the QR code leaves it out: {pairing.ca_problem}
+							The CA certificate is invalid and was omitted from the QR code: {pairing.ca_problem}
 						</p>
 					</div>
 				{/if}
@@ -474,24 +467,24 @@
 					<div class="warn wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
-							Devices given this <code>http://</code> address will be refused. Use coversync's
-							<code>https://</code> address.
+							Devices cannot pair over this <code>http://</code> address. Open coversync over
+							<code>https://</code> instead.
 						</p>
 					</div>
 				{:else if loopback}
 					<div class="warn wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
-							This address only works on this computer: a phone or another computer can't reach it.
-							To pair one of those, open coversync at the address they use, such as its
-							<code>https://</code> one. Apps on this computer can use it only if it reaches
-							coversyncd directly, not through a proxy over plain <code>http://</code>.
+							This loopback address only works on this computer. To pair another device, open
+							coversync using its network or <code>https://</code> address. Local apps can only use
+							this address when connecting directly to coversyncd, not through a plain
+							<code>http://</code> proxy.
 						</p>
 					</div>
 				{/if}
 				{#if showLink}
 					<div class="link-box wide" in:fade={{ duration: 150 }}>
-						<span class="label">Pairing link (copy it from here)</span>
+						<span class="label">Pairing link</span>
 						<code class="link-text">{link}</code>
 					</div>
 				{/if}
@@ -507,14 +500,14 @@
 				{#if revoked}
 					<span class="result-icon bad"><ShieldX size={34} strokeWidth={1.6} /></span>
 					<h3>Revoked</h3>
-					<p>That device's token no longer works. Make a new code for the right one.</p>
+					<p>That device's token has been revoked. Generate a new code to pair another device.</p>
 				{:else}
 					<span class="result-icon"><CircleCheck size={34} strokeWidth={1.6} /></span>
 					<h3>{paired?.name ?? name} is paired</h3>
 					{#if paired}
 						<p class="details">{describe(paired).join(' · ')}</p>
 						<p class="not-you">
-							Not you?
+							Didn't request this?
 							<button
 								class="btn sm danger"
 								onclick={revokePaired}
@@ -582,9 +575,9 @@
 	}
 	.head {
 		display: flex;
-		align-items: flex-start;
+		align-items: center;
 		gap: 14px;
-		padding: 20px 22px 16px;
+		padding: 18px 22px 16px;
 		border-bottom: 1px solid var(--border);
 	}
 	.badge {
@@ -605,11 +598,6 @@
 		margin: 0;
 		font-size: 19px;
 		letter-spacing: -0.01em;
-	}
-	.head p {
-		margin: 2px 0 0;
-		font-size: 13.5px;
-		color: var(--text-2);
 	}
 	.close {
 		margin: -4px -6px 0 0;

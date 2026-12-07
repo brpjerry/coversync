@@ -295,11 +295,11 @@
 		if (!file) return;
 		artError = null;
 		if (!ART_TYPES.includes(file.type)) {
-			artError = 'Choose a JPEG, PNG or WebP image.';
+			artError = 'Choose a JPEG, PNG, or WebP image.';
 			return;
 		}
 		if (file.size > MAX_ART) {
-			artError = 'Album art can be at most 32 MB.';
+			artError = 'Album art must be 32 MB or smaller.';
 			return;
 		}
 		const url = await new Promise<string>((resolve, reject) => {
@@ -312,7 +312,7 @@
 		img.src = url;
 		await img.decode().catch(() => {});
 		if (!url || !img.naturalWidth) {
-			artError = "That image couldn't be read.";
+			artError = "Couldn't read that image.";
 			return;
 		}
 		upload = {
@@ -347,7 +347,7 @@
 		const a = live.art;
 		// An image chosen here replaces the art the tracks have.
 		const chosen = !!(upload || mbArt);
-		const from = upload ? 'The image you chose' : mbArt ? "MusicBrainz's cover" : a.source;
+		const from = upload ? 'Selected image' : mbArt ? 'MusicBrainz cover' : a.source;
 		if (!from) return null;
 		const ext = upload
 			? ({ 'image/png': 'png', 'image/webp': 'webp' }[upload.type] ?? 'jpg')
@@ -362,9 +362,9 @@
 					: null
 			: null;
 		const did = [file && `saved as ${file}`, into].filter(Boolean).join(', and ');
-		// "the art embedded in …" starts the sentence; a file name stays as it's spelled.
-		const what = from.startsWith('the ') ? `T${from.slice(1)}` : from;
-		return did ? `${what} is ${did}.` : `${what} is kept as it is.`;
+		// "embedded art in …" starts the sentence; a file name stays as it's spelled.
+		const what = from.startsWith('embedded ') ? `E${from.slice(1)}` : from;
+		return did ? `${what} will be ${did}.` : `${what} will be kept unchanged.`;
 	});
 
 	/** Bumped each time a batch shows it again. */
@@ -402,8 +402,7 @@
 				}
 			} catch (err) {
 				if (mine === seq) {
-					planError =
-						(err instanceof Error && err.message.trim()) || 'Could not check the import plan.';
+					planError = (err instanceof Error && err.message.trim()) || 'Could not load import plan.';
 				}
 			} finally {
 				if (mine === seq) planning = false;
@@ -502,8 +501,8 @@
 
 	function statusText() {
 		const values = `${missing} ${missing === 1 ? 'value' : 'values'}`;
-		if (missing && artMissing) return `${values} and the album art are missing.`;
-		if (artMissing) return 'The album art is missing.';
+		if (missing && artMissing) return `${values} and album art are missing.`;
+		if (artMissing) return 'Album art is missing.';
 		return `${values} ${missing === 1 ? 'is' : 'are'} missing.`;
 	}
 
@@ -615,7 +614,7 @@
 			<div class="body finished" in:fade={{ duration: 200 }}>
 				{#if batch.item.status === 'importing'}
 					<span class="finished-icon spin"><LoaderCircle size={28} /></span>
-					<p><b>Importing…</b> It carries on while you go through the other albums.</p>
+					<p><b>Importing…</b> Runs in the background while you review other albums.</p>
 				{:else}
 					<span class="finished-icon ok"><CircleCheck size={28} /></span>
 					<p><b>Imported</b> to <span class="finished-path">{batch.item.dest}</span></p>
@@ -631,13 +630,12 @@
 				</span>
 				<span class="status-text">
 					{#if outstanding === 0}
-						{artNeeded
-							? 'Every required tag has a value, and the album has art.'
-							: 'Every required tag has a value.'}
+						{artNeeded ? 'All required tags and album art are set.' : 'All required tags are set.'}
 					{:else}
 						{#key outstanding}<b in:fly={{ y: -6, duration: 200 }}>{statusText()}</b>{/key}
-						The library rules{trackCols.length || albumCols.length ? ' and folder structure' : ''} need
-						{outstanding === 1 ? 'it' : 'them'} before this album can be imported.
+						Required by Library rules{trackCols.length || albumCols.length
+							? ' and folder structure'
+							: ''} before importing.
 					{/if}
 				</span>
 				<span class="meter"
@@ -696,8 +694,8 @@
 					<p class="autofilled">
 						<WandSparkles size={14} />
 						<span>
-							Filled in automatically:
-							{live.autofilled.map((k) => label(k)).join(', ')}. Change it in Inbox setup.
+							Autofilled: {live.autofilled.map((k) => label(k)).join(', ')}. Configurable in Inbox
+							setup.
 						</span>
 					</p>
 				{/if}
@@ -705,8 +703,8 @@
 					<p class="autofilled">
 						<Split size={14} />
 						<span>
-							Split into one name each:
-							{live.split.map((k) => label(k)).join(', ')}. Change the phrases in Library setup.
+							Split names: {live.split.map((k) => label(k)).join(', ')}. Configurable in Library
+							setup.
 						</span>
 					</p>
 				{/if}
@@ -714,8 +712,8 @@
 					<p class="autofilled">
 						<Replace size={14} />
 						<span>
-							Changed by substitutions:
-							{live.substituted.map((k) => label(k)).join(', ')}. Change them in Library setup.
+							Updated by substitutions: {live.substituted.map((k) => label(k)).join(', ')}.
+							Configurable in Library setup.
 						</span>
 					</p>
 				{/if}
@@ -725,16 +723,15 @@
 						<AudioWaveform size={14} />
 						<span>
 							Converted to FLAC: {converted.length === live.tracks.length
-								? 'every track'
-								: converted.map((t) => t.file_name).join(', ')}, as the Library keeps lossless audio
-							as FLAC only.
+								? 'all tracks'
+								: converted.map((t) => t.file_name).join(', ')} (Library stores lossless audio as FLAC).
 						</span>
 					</p>
 				{/if}
 				{#if artNote}
 					<p class="autofilled">
 						<ImageIcon size={14} />
-						<span>{artNote} Change it in Library setup.</span>
+						<span>{artNote} Configurable in Library setup.</span>
 					</p>
 				{/if}
 				{#if live.problems.length}
@@ -798,11 +795,11 @@
 								<img
 									class="art-preview"
 									src={musicbrainzArtUrl(mbArt.release)}
-									alt="MusicBrainz's cover"
+									alt="MusicBrainz cover"
 									in:fade
 								/>
 								<span class="art-text">
-									<b>MusicBrainz's cover</b>
+									<b>MusicBrainz cover</b>
 									<span class="tabular">{mbArt.width} × {mbArt.height}</span>
 								</span>
 								<span class="art-actions">
@@ -812,16 +809,14 @@
 									<button
 										class="icon-btn"
 										onclick={() => (mbArt = null)}
-										aria-label="Don't use MusicBrainz's cover"><Trash2 size={16} /></button
+										aria-label="Remove MusicBrainz cover"><Trash2 size={16} /></button
 									>
 								</span>
 							{:else}
 								<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>
 								<span class="art-text">
-									<b>This album has no cover art.</b>
-									<span
-										>The library rules require it. Drop or paste an image here, or choose one.</span
-									>
+									<b>No cover art</b>
+									<span>Required by Library rules. Drop, paste, or choose an image.</span>
 									{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
 								</span>
 								<span class="art-actions">
@@ -858,7 +853,7 @@
 											{#if empty && differs}
 												{@const existing = consensus(k, live.tracks)}
 												Tracks differ. Enter one value for the album.{#if existing}
-													{' '}One existing value is “{existing}”.{/if}
+													{' '}Existing value: “{existing}”.{/if}
 											{:else if empty}
 												{@const failed = new Set(
 													live.tracks
@@ -872,9 +867,9 @@
 												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
-												differs between tracks; this is what most have
+												differs across tracks; most tracks have this
 											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
-												filled in from the other tracks
+												prefilled from other tracks
 											{:else if !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
 												not needed for this branch
 											{/if}
@@ -885,7 +880,7 @@
 										bind:value={() => albumValues[k], (v) => setField(null, k, v)}
 										disabled={notEditable.includes(k)}
 										placeholder={notEditable.includes(k)
-											? "Can't be typed in"
+											? 'Read-only'
 											: `Applies to all ${tracks.length} tracks`}
 										spellcheck="false"
 									/>
@@ -937,7 +932,7 @@
 											bind:value={trackValues[t.id][k]}
 											disabled={notEditable.includes(k)}
 											placeholder={notEditable.includes(k)
-												? "Can't be typed in"
+												? 'Read-only'
 												: neededHere
 													? 'Required'
 													: 'Optional'}
@@ -959,13 +954,13 @@
 		<footer class="foot">
 			{#if !done}<div class="dest">
 					<span class="mode">
-						{#if live.mode === 'copy'}<Copy size={13} /> Copy · the original stays untouched{:else}<Move
+						{#if live.mode === 'copy'}<Copy size={13} /> Copy · keeps original in Inbox{:else}<Move
 								size={13}
-							/> Move · the original leaves the Inbox{/if}{#if live.added}{` · keeps its Inbox date, ${addedDate(live.added)}`}{/if}
+							/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
 					</span>
 					<span class="dest-path" title={destDir ?? ''}>
 						{#if planning}<span class="spin"><LoaderCircle size={13} /></span>{/if}
-						{destDir ?? 'Destination appears once the folder-structure tags are filled in'}
+						{destDir ?? 'Destination appears once required folder-structure tags are filled in'}
 					</span>
 					{#if error}<span class="error" transition:fade>{error}</span>{/if}
 					{#if planError}

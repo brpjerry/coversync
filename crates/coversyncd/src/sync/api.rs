@@ -85,7 +85,7 @@ impl Problem {
         Problem::new(
             StatusCode::NOT_FOUND,
             "no_session",
-            "There's no such sync session; start another.",
+            "Sync session not found. Start a new session.",
         )
     }
 }
@@ -122,7 +122,7 @@ impl From<NoTarget> for Problem {
             NoTarget::NoLibrary => Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no_library",
-                "The Library folder isn't available, so there's nothing to sync to.",
+                "The Library folder isn't available for syncing.",
             ),
             NoTarget::Failed(e) => Problem::failed(e),
         }
@@ -143,7 +143,7 @@ fn device(access: &Access) -> Answer<i64> {
         Problem::new(
             StatusCode::FORBIDDEN,
             "not_a_device",
-            "Only a paired device can sync; a browser's login can't.",
+            "Only paired devices can sync; browser sessions can't.",
         )
     })
 }
@@ -168,7 +168,9 @@ fn ndjson(body: String) -> Response {
 fn lines<T: serde::de::DeserializeOwned>(body: &[u8]) -> Answer<Vec<T>> {
     body.split(|&b| b == b'\n')
         .filter(|l| !l.trim_ascii().is_empty())
-        .map(|l| serde_json::from_slice(l).map_err(|e| Problem::bad(format!("bad line: {e}"))))
+        .map(|l| {
+            serde_json::from_slice(l).map_err(|e| Problem::bad(format!("Invalid JSON line: {e}")))
+        })
         .collect()
 }
 
@@ -369,17 +371,17 @@ async fn reconcile(
             Problem::new(
                 StatusCode::CONFLICT,
                 "no_reconcile",
-                "This session has no reconcile to send.",
+                "This session doesn't require reconciliation.",
             )
         })?;
         if r.listed {
-            return Err(Problem::bad("The listing was already finished."));
+            return Err(Problem::bad("File listing was already completed."));
         }
         if r.listing.len() + listed.len() > MAX_LISTED {
             return Err(Problem::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_many_files",
-                format!("A folder can hold at most {MAX_LISTED} files to sync."),
+                format!("Sync folder exceeds the limit of {MAX_LISTED} files."),
             ));
         }
         r.listing.extend(listed);
@@ -412,7 +414,7 @@ async fn reconcile(
             return Err(Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "preparing",
-                "The server is getting files ready; try again in a minute.",
+                "Server is still preparing files. Try again shortly.",
             ));
         }
         Ok((target.clone(), to_sample(&target, &listing)))
@@ -525,11 +527,11 @@ async fn samples(
             .reconcile
             .as_ref()
             .filter(|r| r.listed)
-            .ok_or_else(|| Problem::bad("Send the whole listing first."))?;
+            .ok_or_else(|| Problem::bad("Complete the file listing first."))?;
         let target = r
             .target
             .clone()
-            .ok_or_else(|| Problem::bad("No listing yet."))?;
+            .ok_or_else(|| Problem::bad("No file listing received yet."))?;
         let work: Vec<(Sampled, Arc<Wanted>)> = sampled
             .into_iter()
             .filter_map(|x| {
@@ -708,7 +710,7 @@ async fn plan_page(
         return Err(Problem::new(
             StatusCode::CONFLICT,
             "reconcile_first",
-            "Send the folder's listing first.",
+            "Send the folder listing first.",
         ));
     }
     let start = match cursor.after.as_deref() {
@@ -716,7 +718,7 @@ async fn plan_page(
         Some(c) => c
             .strip_prefix('c')
             .and_then(|n| n.parse::<usize>().ok())
-            .ok_or_else(|| Problem::bad("That isn't a plan cursor."))?,
+            .ok_or_else(|| Problem::bad("Invalid plan cursor."))?,
     };
     let snapshot = match (cursor.after, snapshot) {
         (Some(_), Some(snapshot)) => snapshot,
@@ -830,7 +832,9 @@ async fn facts(
         coversync_protocol::Fact::Move { from, path, .. } => valid_path(from) && valid_path(path),
     });
     if !paths_ok {
-        return Err(Problem::bad("A fact names a path outside the sync folder."));
+        return Err(Problem::bad(
+            "Sync fact references a path outside the sync folder.",
+        ));
     }
     let planned = state
         .sync
@@ -1138,7 +1142,7 @@ async fn content(
         return Err(Problem::new(
             StatusCode::GONE,
             "gone",
-            "That content isn't this device's any more; ask for a new plan.",
+            "Content is no longer part of this device's target. Request a new sync plan.",
         ));
     };
     let etag = format!("\"{hash}\"");
@@ -1180,7 +1184,7 @@ async fn content(
                 Ok(0) => Some((
                     Err(std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
-                        "the file got shorter",
+                        "file was truncated",
                     )),
                     (file, 0),
                 )),

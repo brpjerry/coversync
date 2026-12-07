@@ -68,7 +68,7 @@ pub fn to_flac_with_custom(
         .any(|s| !s.ends_with(",1"));
     if extra || streams.lines().filter(|s| s.starts_with("audio")).count() != 1 {
         return Err(Error::Tags(format!(
-            "{}: a FLAC holds one audio stream and cover pictures, and this file has more, so it wasn't imported",
+            "{}: file has multiple audio streams or unsupported extra streams, so it wasn't imported",
             src.display()
         )));
     }
@@ -91,7 +91,7 @@ pub fn to_flac_with_custom(
         ffmpeg(src, &args, flac.as_os_str())?;
         if audio_md5(src)? != audio_md5(&flac)? {
             return Err(Error::Tags(format!(
-                "{}: its audio can't be converted to FLAC without loss (float or 32-bit samples, say), so it wasn't imported",
+                "{}: audio can't be converted to FLAC losslessly (such as floating-point or 32-bit audio), so it wasn't imported",
                 src.display()
             )));
         }
@@ -157,7 +157,7 @@ fn run(mut command: Command) -> Result<String> {
     let tool = command.get_program().to_string_lossy().into_owned();
     let out = command
         .output()
-        .map_err(|e| Error::Tags(format!("{tool} couldn't run: {e}")))?;
+        .map_err(|e| Error::Tags(format!("Failed to run {tool}: {e}")))?;
     if !out.status.success() {
         return Err(Error::Tags(format!(
             "{tool}: {}",
@@ -231,7 +231,7 @@ mod tests {
         let refused = to_flac(&two, &path("out/two.flac"))
             .unwrap_err()
             .to_string();
-        assert!(refused.contains("this file has more"), "{refused}");
+        assert!(refused.contains("unsupported extra streams"), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,11 +23,11 @@
 			case 'importing':
 				return { mark: 'importing', text: 'Importing…' };
 			case 'imported':
-				return { mark: 'imported', text: `Imported to ${item.dest ?? 'the Library'}` };
+				return { mark: 'imported', text: `Imported to ${item.dest ?? 'Library'}` };
 			case 'skipped':
 				return { mark: 'skipped', text: 'Skipped' };
 			case 'failed':
-				return { mark: 'failed', text: item.error ?? 'The import failed' };
+				return { mark: 'failed', text: item.error ?? 'Import failed' };
 		}
 		if (item.error) return { mark: 'failed', text: item.error };
 		if (item.lookup === 'running') return { mark: 'looking', text: 'Looking up…' };

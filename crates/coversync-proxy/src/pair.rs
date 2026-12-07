@@ -200,7 +200,7 @@ async fn redeem(
     code: &str,
     about: &AboutApp,
 ) -> Result<Paired, PairError> {
-    let invalid = || PairError::new("The server's address isn't valid.");
+    let invalid = || PairError::new("Invalid server address.");
     let uri = upstream
         .uri(&format!("{}/api/pair", upstream.prefix()))
         .ok_or_else(invalid)?;
@@ -238,7 +238,7 @@ async fn redeem(
                 code: answer["code"].as_str().map(str::to_owned),
                 ..PairError::new(message)
             },
-            None => PairError::new(format!("The server answered {status} to the pairing.")),
+            None => PairError::new(format!("Server returned HTTP {status} during pairing.")),
         });
     }
     let token = answer["token"].as_str().and_then(Token::new);
@@ -249,9 +249,7 @@ async fn redeem(
             manages: answer["scope"] == "manage",
             token,
         }),
-        _ => Err(PairError::new(
-            "The server's answer to the pairing wasn't one this app understands.",
-        )),
+        _ => Err(PairError::new("Unexpected pairing response from server.")),
     }
 }
 

@@ -581,7 +581,7 @@ def import_flow(d, out, tag, library_folder):
     d.open_setup("Library setup")
     d.wait("return !!document.querySelector('#library-folder')")
     d.clear_and_type("#library-folder", library_folder)
-    d.wait("return /created on the first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
+    d.wait("return /created on first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
     print("folder verdict:", d.js(text, ".folder-field .verdict"))
     d.click(".suggestion:nth-child(2)")
     d.wait("return !!document.querySelector('.example .path')")
@@ -635,7 +635,7 @@ def art_flow(d, out, tag, library_folder):
     d.open_setup("Library setup")
     d.wait("return !!document.querySelector('#library-folder')")
     d.clear_and_type("#library-folder", library_folder)
-    d.wait("return /created on the first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
+    d.wait("return /created on first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
     d.js("[...document.querySelectorAll('h3')].find(h => h.textContent === 'Album art').scrollIntoView({block: 'center'})")
     time.sleep(0.6)
     d.shot(out / f"9a-art-rule-{tag}.png")
@@ -820,7 +820,7 @@ def pairing_setup_follows_saves_elsewhere(d):
     """Sync setup's Pairing, while another browser saves it: a field left as
     it was follows the save, and one being edited keeps its draft."""
     switch = ("return [...document.querySelectorAll('main [role=switch]')]"
-              ".find(s => s.textContent.includes('plain http'))?.getAttribute('aria-checked')")
+              ".find(s => s.textContent.includes('plain HTTP'))?.getAttribute('aria-checked')")
     save_elsewhere = """
         const done = arguments[1];
         fetch('api/pairing/setup', {method: 'PUT', headers: {'content-type': 'application/json'},
@@ -931,7 +931,7 @@ def pairing_save_keeps_later_edits(d):
     """A pairing switch put back to its saved value while a save of it is
     under way stays as it was put, and is left to save."""
     switch_el = ("[...document.querySelectorAll('main [role=switch]')]"
-                 ".find(s => s.textContent.includes('plain http'))")
+                 ".find(s => s.textContent.includes('plain HTTP'))")
     switch = f"return {switch_el}?.getAttribute('aria-checked')"
     d.wait(f"{switch} === 'false'")
     # Pairing setup saves answer a second late.
@@ -1035,7 +1035,7 @@ def add_device_new_code(d, out, tag, base):
     d.js("fetch(arguments[0], {method: 'DELETE'})", f"{base}api/devices/{paired['device_id']}")
     d.wait("return !!document.querySelector('.dialog .result h3')", 15.0)
     shown = d.js(text, ".dialog .result")
-    check("would replace was removed" in shown, f"the dialog says why: {shown}")
+    check("device being replaced was removed" in shown, f"the dialog says why: {shown}")
     d.wait("return ![...document.querySelectorAll('.sidebar .device-name')]"
            ".some(n => n.textContent === 'Old laptop')")
     check(True, "the sidebar no longer lists it")
@@ -1110,7 +1110,7 @@ def auth_flow(d, out, tag):
     d.click(".login button[type=submit]")
     d.wait("return !!document.querySelector('.login .problem')")
     time.sleep(0.4)
-    check("isn't right" in d.js(text, ".login .problem"), "a wrong password is refused")
+    check("Incorrect password" in d.js(text, ".login .problem"), "a wrong password is refused")
     d.shot(out / f"a2-wrong-{tag}.png")
     d.clear_and_type(LOGIN_FIELD, password())
     d.click(".login button[type=submit]")
@@ -1313,7 +1313,7 @@ def suggest_flow(d, out, tag, album, superset=None):
     d.click_text("main", "Remove")
     time.sleep(0.3)
     print("removing:", d.js(text, ".key-row"), "|", d.js(summary))
-    d.click_text("main", "Keep it")
+    d.click_text("main", "Keep")
     time.sleep(0.3)
     print("kept:", d.js(text, ".key-row"), "|", d.js(summary))
 
@@ -1337,7 +1337,7 @@ def suggest_flow(d, out, tag, album, superset=None):
     other = d.js("const s = document.querySelector('.suggest select'); return [...s.options].map(o => o.textContent)")
     print("candidates:", other)
     d.js("const s = document.querySelector('.suggest select'); s.value = s.options[1].value; s.dispatchEvent(new Event('change', {bubbles: true}))")
-    d.wait("return !!document.querySelector('.suggest .match') && /Picked by you/.test(document.querySelector('.suggest .facts').textContent)", 30)
+    d.wait("return !!document.querySelector('.suggest .match') && /Selected manually/.test(document.querySelector('.suggest .facts').textContent)", 30)
     time.sleep(0.6)
     describe_suggestions(d, "switched")
     d.shot(out / f"11f-suggest-switched-{tag}.png")
@@ -1451,7 +1451,7 @@ def main():
 
         d.click_text("header", "Library")
         d.wait("return !!document.querySelector('.fan')")
-        d.click_text("main", "Browse the Inbox")
+        d.click_text("main", "Browse Inbox")
         d.wait("return document.querySelectorAll('.card').length > 0")
 
         d.open_setup("Inbox setup")
@@ -1478,7 +1478,7 @@ def main():
                 d.wait("return !!document.querySelector('.confirm')")
                 d.shot(out / f"1i-inbox-confirm-{tag}.png")
                 d.click(".confirm .btn.primary")
-                d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('back in the Inbox'))")
+                d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('restored to the Inbox'))")
                 time.sleep(0.8)
                 print("after unhide:", d.js(text, ".hidden-stat"), "| inbox badge:", d.js(text, ".tabs .badge"))
         else:

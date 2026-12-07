@@ -1704,11 +1704,11 @@ impl Library {
             Some(Attached {
                 problem: Some(p), ..
             }) => Err(Error::Invalid(format!(
-                "coversync can't keep the Library's database in {}: {p}",
+                "Can't store the Library database in {}: {p}",
                 folder.display()
             ))),
             _ => Err(Error::Invalid(format!(
-                "{} isn't the Library folder Library setup names.",
+                "{} doesn't match the Library folder configured in Library setup.",
                 folder.display()
             ))),
         }

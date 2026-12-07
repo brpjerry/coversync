@@ -39,7 +39,7 @@
 	</button>
 	<span class="summary tabular" aria-live="polite">
 		{#key selected}<b in:fly={{ y: 6, duration: 200 }}>{count(selected)}</b>{/key} selected
-		{#if hidden}<span class="hidden"> · {count(hidden)} hidden by the search or filters</span>{/if}
+		{#if hidden}<span class="hidden"> · {count(hidden)} hidden by search or filters</span>{/if}
 	</span>
 	<div class="buttons">
 		{#if !allShown && shown}

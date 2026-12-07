@@ -178,8 +178,8 @@
 		<button
 			class="icon-btn"
 			onclick={onrescan}
-			aria-label={label || 'Rescan the Inbox and Library'}
-			title={label || 'Rescan the Inbox and Library'}
+			aria-label={label || 'Rescan Inbox and Library'}
+			title={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
 			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->

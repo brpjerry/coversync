@@ -155,7 +155,7 @@
 
 	/** A value as the counts name it. */
 	function named(kind: string, value: string | null) {
-		if (value === null) return 'differs within the album';
+		if (value === null) return 'varies within album';
 		if (value === '') return kind === 'collection' ? 'None' : 'empty';
 		return value;
 	}
@@ -249,8 +249,8 @@
 				{#if unread}
 					<p class="status warn">
 						{count(unread)}
-						{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read: they're read again
-						when saved, and aren't counted below.
+						{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They will be re-read
+						on save and are excluded from the counts below.
 					</p>
 				{/if}
 				<div class="fields">
@@ -263,7 +263,7 @@
 							>
 							{#if kind === 'collection'}
 								<select id="{uid}-{kind}" bind:value={values.collection}>
-									{#if mixed.collection}<option value={null}>Keep each album's</option>{/if}
+									{#if mixed.collection}<option value={null}>Keep existing</option>{/if}
 									<option value="">None</option>
 									{#each choices as c (c)}<option value={c}>{c}</option>{/each}
 								</select>
@@ -272,7 +272,7 @@
 									id="{uid}-{kind}"
 									bind:value={values[kind]}
 									list="{uid}-{kind}-values"
-									placeholder={mixed[kind] ? 'Mixed — leave empty to keep' : ''}
+									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
 									spellcheck="false"
 									autocomplete="off"
 								/>
@@ -282,8 +282,9 @@
 							{/if}
 							{#if emptied(kind)}
 								<span class="note error"
-									>{labelOf(kind)} can't be {kind === 'collection' ? 'None' : 'left empty'}: Library
-									setup needs it.</span
+									>{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
+										? 'None'
+										: 'empty'}.</span
 								>
 							{:else if sum.more > 0}
 								<details class="note tabular">
@@ -307,7 +308,7 @@
 					<FolderTree size={14} />
 					<span
 						>{moving.join(' and ')}
-						{moving.length === 1 ? 'is' : 'are'} in the folder structure: saving may move albums.</span
+						{moving.length === 1 ? 'is' : 'are'} used in the folder structure; saving may move albums.</span
 					>
 				{/if}
 			</p>

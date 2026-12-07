@@ -132,7 +132,7 @@ async fn albums(
         let dir = q.path;
         if !dir.is_absolute() || dir.components().any(|c| c == Component::ParentDir) {
             return Err(coversync_core::Error::Invalid(format!(
-                "“{}” isn't where an upload went: an absolute path, as finishing answered.",
+                "\"{}\" isn't a valid upload path (expected an absolute path without '..').",
                 dir.display()
             )));
         }
@@ -195,7 +195,8 @@ async fn chunk(
             written?;
             Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "The chunk was cut short; ask how far the file got, and send the rest.".into(),
+                "Upload chunk was interrupted. Check upload status and resend the remaining bytes."
+                    .into(),
             ))
         }
     }
@@ -258,7 +259,7 @@ async fn pump(
 fn past_the_end(size: u64) -> ApiError {
     ApiError(
         StatusCode::UNPROCESSABLE_ENTITY,
-        format!("That chunk goes past the end of the file, which is {size} bytes."),
+        format!("Chunk exceeds the end of the file ({size} bytes)."),
     )
 }
 
@@ -312,7 +313,7 @@ pub fn follow_folder(state: &crate::AppState) {
     if cancelled > 0 {
         tracing::info!(
             cancelled,
-            "the uploads folder changed; uploads under way were cancelled"
+            "uploads folder changed; in-progress uploads were canceled"
         );
     }
     tracing::debug!(folder = ?folder, "uploads folder");

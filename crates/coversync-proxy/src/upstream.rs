@@ -49,32 +49,32 @@ impl Upstream {
     pub fn parse(input: &str) -> Result<Self, UpstreamError> {
         let input = input.trim();
         if input.is_empty() {
-            return Err(UpstreamError("Enter the server's address.".into()));
+            return Err(UpstreamError("Enter a server address.".into()));
         }
         let input = if input.contains("://") {
             input.to_owned()
         } else {
             format!("https://{input}")
         };
-        let invalid = || UpstreamError(format!("{input} isn't a valid address."));
+        let invalid = || UpstreamError(format!("{input} isn't a valid server address."));
         let url = Url::parse(&input).map_err(|_| invalid())?;
         let scheme = match url.scheme() {
             "https" => Scheme::HTTPS,
             "http" => Scheme::HTTP,
             _ => {
                 return Err(UpstreamError(format!(
-                    "{input} isn't an http:// or https:// address."
+                    "{input} must start with http:// or https://."
                 )));
             }
         };
         if !url.username().is_empty() || url.password().is_some() {
             return Err(UpstreamError(format!(
-                "{input} has a user name in it; leave it out."
+                "{input} must not include a username or password."
             )));
         }
         if url.query().is_some() || url.fragment().is_some() {
             return Err(UpstreamError(format!(
-                "{input} has a ? or # part; leave it out."
+                "{input} must not include a query string or fragment."
             )));
         }
         let host = url.host_str().ok_or_else(invalid)?;

@@ -27,7 +27,7 @@ const DIRTY: &str = "dirty";
 fn not_a_path(path: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("{path:?} isn't a path in the sync folder"),
+        format!("{path:?} is outside the sync folder"),
     )
 }
 
@@ -210,7 +210,10 @@ mod imp {
     /// A folder that is a link reads as ELOOP (or ENOTDIR): say so.
     fn link_error(e: Errno) -> io::Error {
         if e == Errno::LOOP {
-            io::Error::new(io::ErrorKind::InvalidInput, "goes through a symbolic link")
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path traverses a symbolic link",
+            )
         } else {
             e.into()
         }
@@ -576,7 +579,7 @@ mod imp {
         match fs::symlink_metadata(&path) {
             Ok(m) if m.file_type().is_symlink() => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "a symbolic link in the client's folder",
+                "symbolic link found in the sync folder",
             )),
             _ => Ok(path),
         }
@@ -609,7 +612,7 @@ mod imp {
                 if fs::symlink_metadata(p)?.file_type().is_symlink() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "the client's folder is a symbolic link",
+                        "sync metadata directory is a symbolic link",
                     ));
                 }
             }
@@ -634,7 +637,7 @@ mod imp {
                 if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "goes through a symbolic link",
+                        "path traverses a symbolic link",
                     ));
                 }
             }
@@ -755,7 +758,7 @@ mod imp {
                 Ok(m) if m.is_file() => Ok(Some(m.len())),
                 Ok(m) if m.file_type().is_symlink() => Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "a symbolic link in the client's folder",
+                    "symbolic link found in the sync folder",
                 )),
                 Ok(_) => Ok(None),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),

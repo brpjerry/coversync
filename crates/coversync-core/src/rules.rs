@@ -303,7 +303,7 @@ fn validate_custom_id(id: &str, label: &str) -> Result<()> {
     }
     if id.len() > MAX_CUSTOM_ID {
         return Err(Error::Invalid(format!(
-            "Custom tag '{label}' makes a variable name longer than {MAX_CUSTOM_ID} characters."
+            "Custom tag '{label}' produces a variable name longer than {MAX_CUSTOM_ID} characters."
         )));
     }
     let bytes = id.as_bytes();
@@ -313,7 +313,7 @@ fn validate_custom_id(id: &str, label: &str) -> Result<()> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
     {
         return Err(Error::Invalid(format!(
-            "Custom tag id '{id}' must start with a letter and use only lowercase letters, digits, and underscores."
+            "Custom tag ID '{id}' must start with a letter and use only lowercase letters, digits, and underscores."
         )));
     }
     if RESERVED_CUSTOM_IDS.contains(&id) || kind(id).is_some() {
@@ -631,7 +631,7 @@ pub fn folder_setting(value: Option<String>, what: &str) -> Result<Option<String
     }
     if !v.starts_with('/') {
         return Err(Error::Invalid(format!(
-            "The {what} must be an absolute path, like /data/Music."
+            "The {what} must be an absolute path (for example, /data/Music)."
         )));
     }
     if v.split('/').any(|c| c == ".." || c == ".") {
@@ -667,7 +667,7 @@ impl LibrarySetup {
             || separator.chars().any(char::is_control)
         {
             return Err(Error::Invalid(
-                "The separator for multiple values needs a character other than a space, and at most 8 in all."
+                "Multi-value separator must contain at least one non-space character and be at most 8 characters long."
                     .into(),
             ));
         }

@@ -80,7 +80,7 @@ const DELAYS = [1000, 2000, 4000, 8000, 15000];
 const statusOf = (e: unknown) =>
 	typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 0;
 const messageOf = (e: unknown) =>
-	e instanceof Error && e.message ? e.message : 'Something went wrong on the way to coversyncd.';
+	e instanceof Error && e.message ? e.message : 'Connection error while uploading to coversyncd.';
 
 /**
  * Whether trying again may help: no answer at all, a proxy that couldn't
@@ -358,7 +358,7 @@ export class Uploader {
 			.then((b) => b.byteLength === 1)
 			.catch(() => false);
 		if (!readable && u.phase === 'retrying')
-			this.#fail(u, `Couldn’t read “${file.path}” any more. Was it moved or changed?`);
+			this.#fail(u, `Couldn't read “${file.path}” anymore. It may have been moved or modified.`);
 	}
 
 	/**
@@ -370,7 +370,7 @@ export class Uploader {
 		if (status === 404 && u.id)
 			return this.#fail(
 				u,
-				'coversyncd no longer has this upload: it was cancelled elsewhere, the uploads folder changed, or it waited too long.'
+				'Upload no longer exists on coversyncd (canceled elsewhere, uploads folder changed, or expired).'
 			);
 		if (!again) return this.#fail(u, messageOf(e));
 		if (u.phase !== 'retrying') u.held = u.received;

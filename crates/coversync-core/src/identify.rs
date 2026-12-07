@@ -280,7 +280,7 @@ impl Evidence {
         let found = match client.release(id) {
             Err(Error::NotFound) => {
                 return Err(Error::Remote(format!(
-                    "MusicBrainz has no release {id} any more."
+                    "MusicBrainz release {id} no longer exists."
                 )));
             }
             r => r?,
@@ -356,7 +356,7 @@ fn fingerprint(path: &Path) -> Result<Fingerprint> {
         )));
     }
     serde_json::from_slice(&out.stdout)
-        .map_err(|e| Error::Tags(format!("fpcalc output for {}: {e}", path.display())))
+        .map_err(|e| Error::Tags(format!("Invalid fpcalc output for {}: {e}", path.display())))
 }
 
 /// The leading number of "3", "03" or "3/12".
@@ -1042,7 +1042,7 @@ pub fn identify(
             fingerprinted = sent.len() as u32;
             if sent.len() < tracks.len() {
                 notes.push(format!(
-                    "fpcalc couldn't read {} of the {} tracks.",
+                    "fpcalc couldn't read {} of {} tracks.",
                     tracks.len() - sent.len(),
                     tracks.len()
                 ));
@@ -1060,10 +1060,10 @@ pub fn identify(
             }
         }
         (None, _) => notes.push(
-            "No AcoustID API key is set, so the album was matched by its tags. Add one in Inbox setup to match by audio.".into(),
+            "No AcoustID API key is configured, so the album was matched by tags. Add an API key in Inbox setup to match by audio.".into(),
         ),
         (_, None) => notes.push(
-            "fpcalc isn't installed (it comes with Chromaprint), so the album was matched by its tags.".into(),
+            "fpcalc (Chromaprint) isn't installed, so the album was matched by tags.".into(),
         ),
     }
     for (track, found) in tracks.iter_mut().zip(&results) {
@@ -1105,7 +1105,7 @@ pub fn identify(
             // release with just the album's tracks, so failing leaves theirs.
             Err(e) if trusted => {
                 tracing::warn!("search: {e}");
-                notes.push("MusicBrainz couldn't be searched for a release with just the album's tracks, so its suggestions come from their fingerprints alone.".into());
+                notes.push("MusicBrainz search failed, so suggestions are based on audio fingerprints only.".into());
                 None
             }
             Err(e) => return Err(e),
@@ -1125,9 +1125,9 @@ pub fn identify(
                 let how = found_by.by();
                 if fingerprinted > 0 {
                     notes.push(if recognized == 0 {
-                        format!("AcoustID doesn't know these recordings, so the album was matched by its {how}.")
+                        format!("AcoustID didn't recognize these tracks, so the album was matched by {how}.")
                     } else {
-                        format!("AcoustID recognized only {recognized} of {n} tracks, and they don't agree on a release, so the album was matched by its {how}.")
+                        format!("AcoustID recognized only {recognized} of {n} tracks without matching a single release, so the album was matched by {how}.")
                     });
                 }
                 method = found_by;
@@ -1139,12 +1139,12 @@ pub fn identify(
                     .map(|c| c.title.clone())
                     .unwrap_or_default();
                 let why = match found_by {
-                    Method::Barcode => "has the album's barcode and track count",
-                    Method::Isrc => "has the album's ISRCs and track count",
-                    _ => "matches the album's title, artist and track count",
+                    Method::Barcode => "matches the album's barcode and track count",
+                    Method::Isrc => "matches the album's ISRCs and track count",
+                    _ => "matches the album's title, artist, and track count",
                 };
                 notes.push(format!(
-                    "The recordings are also on “{bigger}”, a release with more tracks; this one {why}."
+                    "These tracks also appear on \"{bigger}\" (a larger release), but this release {why}."
                 ));
                 method = found_by;
                 let mut tagged: Vec<Candidate> = tagged.into_iter().map(|(_, c)| c).collect();
@@ -1159,13 +1159,13 @@ pub fn identify(
     if candidates.is_empty() {
         let by = listed(&searched);
         notes.push(if recognized > 0 {
-            "AcoustID knows these recordings, but not on any release.".into()
+            "AcoustID recognized these tracks, but they aren't linked to any release.".into()
         } else if searched.is_empty() {
-            "The album has no title, barcode or ISRCs to search MusicBrainz by.".into()
+            "Album has no title, barcode, or ISRCs to search MusicBrainz.".into()
         } else if fingerprinted > 0 {
-            format!("Neither AcoustID nor a MusicBrainz search by {by} found this album.")
+            format!("No match found via AcoustID or MusicBrainz search by {by}.")
         } else {
-            format!("A MusicBrainz search by {by} found nothing.")
+            format!("MusicBrainz search by {by} returned no results.")
         });
     }
     let mut seen = HashSet::new();
@@ -1311,10 +1311,10 @@ pub fn suggest(
         let own = consensus(&evidence.tracks, "album_artist")
             .filter(|a| !various(a))
             .or_else(|| consensus(&evidence.tracks, "artist"))
-            .map(|own| format!("; the album's tags say {own}"))
+            .map(|own| format!("; album tags list {own}"))
             .unwrap_or_default();
         notes.push(format!(
-            "This release credits {by}{own}. Make sure it's the album (a cover, say, isn't) before ticking its tags."
+            "This release credits {by}{own}. Verify it's the right album (not a cover version, for example) before selecting its tags."
         ));
     }
     Ok(Identification {

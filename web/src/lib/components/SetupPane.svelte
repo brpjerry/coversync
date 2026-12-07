@@ -12,7 +12,7 @@
 
 	interface Props {
 		title: string;
-		description: string;
+		description?: string;
 		back?: Back;
 		children: Snippet;
 	}
@@ -27,7 +27,7 @@
 			</button>
 		{/if}
 		<h1>{title}</h1>
-		<p>{description}</p>
+		{#if description}<p>{description}</p>{/if}
 	</header>
 	{@render children()}
 </div>
@@ -109,6 +109,9 @@
 		align-items: flex-start;
 		padding: 22px 24px 18px;
 		border-bottom: 1px solid var(--border);
+	}
+	.setup :global(.card-head:not(:has(p))) {
+		align-items: center;
 	}
 	.setup :global(.card-icon) {
 		display: grid;

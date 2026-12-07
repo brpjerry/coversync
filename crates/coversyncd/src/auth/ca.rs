@@ -68,13 +68,13 @@ pub fn setting(typed: Option<&str>) -> Result<Option<PathBuf>, String> {
     let path = match typed.strip_prefix("~/") {
         Some(rest) => match std::env::var_os("HOME") {
             Some(home) => PathBuf::from(home).join(rest),
-            None => return Err("There's no home directory to read ~ from.".into()),
+            None => return Err("Can't expand ~: HOME environment variable isn't set.".into()),
         },
         None => PathBuf::from(typed),
     };
     if !path.is_absolute() {
         return Err(
-            "Give the certificate's full path, like /home/you/.local/share/mkcert/rootCA.pem."
+            "Enter the full path to the certificate (for example, /home/you/.local/share/mkcert/rootCA.pem)."
                 .into(),
         );
     }
@@ -87,15 +87,15 @@ pub fn load(path: &Path) -> Result<Certificate, String> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let unreadable = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::NotFound => "There's no file at that path.".to_owned(),
+        std::io::ErrorKind::NotFound => "File not found at that path.".to_owned(),
         std::io::ErrorKind::PermissionDenied => {
-            "coversyncd isn't allowed to read that file.".to_owned()
+            "coversyncd doesn't have permission to read that file.".to_owned()
         }
-        _ => format!("That file can't be read: {e}."),
+        _ => format!("Can't read file: {e}."),
     };
     // Checked before opening it: opening a FIFO would wait for a writer.
     // Opened without blocking too, in case the path changes in between.
-    let not_a_file = || "That path isn't a file.".to_owned();
+    let not_a_file = || "Path isn't a regular file.".to_owned();
     if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
         return Err(not_a_file());
     }
@@ -110,9 +110,9 @@ pub fn load(path: &Path) -> Result<Certificate, String> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("That file can't be read: {e}."))?;
+        .map_err(|e| format!("Can't read file: {e}."))?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("That file is too big to be a CA certificate.".into());
+        return Err("File is too large to be a CA certificate.".into());
     }
     check(&bytes)
 }
@@ -122,12 +122,13 @@ pub fn check(bytes: &[u8]) -> Result<Certificate, String> {
     // First, whatever else is wrong: a key is never accepted.
     if contains(bytes, b"PRIVATE KEY") {
         return Err(
-            "That file holds a private key. Give the CA's public certificate \
-             (mkcert's rootCA.pem), never its key."
+            "File contains a private key. Provide the CA's public certificate \
+             (such as mkcert's rootCA.pem), not its private key."
                 .into(),
         );
     }
-    let not_pem = || "That file isn't a PEM certificate (-----BEGIN CERTIFICATE-----).".to_owned();
+    let not_pem =
+        || "File isn't a PEM certificate (missing -----BEGIN CERTIFICATE-----).".to_owned();
     let text = std::str::from_utf8(bytes).map_err(|_| not_pem())?;
     let mut certificates = Vec::new();
     let mut rest = text;
@@ -135,7 +136,7 @@ pub fn check(bytes: &[u8]) -> Result<Certificate, String> {
         let body = &rest[start + BEGIN.len()..];
         let end = body
             .find(END)
-            .ok_or("A certificate in that file has no -----END CERTIFICATE----- line.")?;
+            .ok_or("PEM certificate is missing a -----END CERTIFICATE----- line.")?;
         certificates.push(&body[..end]);
         rest = &body[end + END.len()..];
     }
@@ -144,7 +145,7 @@ pub fn check(bytes: &[u8]) -> Result<Certificate, String> {
         [] => return Err(not_pem()),
         _ => {
             return Err(format!(
-                "That file holds {} certificates. Give the CA's own, alone.",
+                "File contains {} certificates. Provide a file with only the CA certificate.",
                 certificates.len()
             ));
         }
@@ -152,9 +153,9 @@ pub fn check(bytes: &[u8]) -> Result<Certificate, String> {
     let b64: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let der = base64::engine::general_purpose::STANDARD
         .decode(b64)
-        .map_err(|_| "The certificate in that file isn't valid base64.".to_owned())?;
+        .map_err(|_| "Certificate isn't valid base64.".to_owned())?;
     if !der_sequence(&der) {
-        return Err("The certificate in that file is damaged.".into());
+        return Err("Certificate data is invalid or truncated.".into());
     }
     Ok(Certificate { der })
 }
@@ -256,8 +257,8 @@ mod tests {
         let cases = [
             ("", "isn't a PEM certificate"),
             ("hello", "isn't a PEM certificate"),
-            (cut, "no -----END"),
-            (&damaged, "damaged"),
+            (cut, "missing a -----END"),
+            (&damaged, "invalid or truncated"),
         ];
         for (text, says) in cases {
             let err = check(text.as_bytes()).unwrap_err();
@@ -305,9 +306,9 @@ mod tests {
         assert!(
             load(&dir.join("missing.pem"))
                 .unwrap_err()
-                .contains("no file")
+                .contains("not found")
         );
-        assert!(load(&dir).unwrap_err().contains("isn't a file"));
+        assert!(load(&dir).unwrap_err().contains("isn't a regular file"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -316,12 +317,12 @@ mod tests {
             std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
             // Root reads it anyway (CI's package build doesn't run as root).
             if std::fs::read(&locked).is_err() {
-                assert!(load(&locked).unwrap_err().contains("isn't allowed"));
+                assert!(load(&locked).unwrap_err().contains("permission"));
             }
         }
         let big = dir.join("big.pem");
         std::fs::write(&big, vec![b'a'; MAX_BYTES as usize + 1]).unwrap();
-        assert!(load(&big).unwrap_err().contains("too big"));
+        assert!(load(&big).unwrap_err().contains("too large"));
         let key = dir.join("rootCA-key.pem");
         std::fs::write(&key, KEY).unwrap();
         assert!(load(&key).unwrap_err().contains("private key"));
@@ -346,6 +347,6 @@ mod tests {
         let refused = result
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("checking a FIFO doesn't wait");
-        assert!(refused.unwrap_err().contains("isn't a file"));
+        assert!(refused.unwrap_err().contains("isn't a regular file"));
     }
 }

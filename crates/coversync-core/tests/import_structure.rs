@@ -142,9 +142,7 @@ fn a_date_with_no_year_leaves_a_required_year_unplaced() {
     assert_eq!(plan.failing, ["date"]);
     assert_eq!(
         plan.problems,
-        [
-            "The date “03.05.99” has no year for the folder structure's {year}: four digits in a row."
-        ]
+        ["Date \"03.05.99\" doesn't contain a 4-digit year for {year} in the folder structure."]
     );
     // Optional, it's left out.
     let s = setup("no-year-optional", "{album}< ({year})>/{title}");
@@ -642,7 +640,7 @@ fn float_audio_isnt_imported() {
     )
     .unwrap_err()
     .to_string();
-    assert!(refused.contains("without loss"), "{refused}");
+    assert!(refused.contains("losslessly"), "{refused}");
     // Nothing is left: no copy, no conversion.
     let left = fs::read_dir(s.root.join("Record")).map_or(0, |d| d.count());
     assert_eq!(left, 0);

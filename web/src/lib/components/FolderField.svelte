@@ -76,10 +76,10 @@
 		if (purpose === 'trash') return trashVerdict();
 		if (!value.trim() && !fallback.trim())
 			return purpose === 'library'
-				? { tone: 'warn', text: 'Not set. Imports need a library folder.' }
+				? { tone: 'warn', text: 'Not set. A Library folder is required to import.' }
 				: purpose === 'uploads'
-					? { tone: 'warn', text: 'Not set. Uploads need an Inbox folder or an uploads folder.' }
-					: { tone: 'warn', text: 'Not set. Nothing is scanned.' };
+					? { tone: 'warn', text: 'Not set. Set an Inbox or uploads folder to enable uploads.' }
+					: { tone: 'warn', text: 'Not set. Scanning is disabled.' };
 		if (!status) return null;
 		if (status.exists && !status.dir)
 			return { tone: 'error', text: "That's a file, not a folder." };
@@ -87,53 +87,53 @@
 			if (purpose === 'inbox') return { tone: 'error', text: 'Folder not found.' };
 			if (purpose === 'uploads')
 				return status.creatable
-					? { tone: 'info', text: "Doesn't exist yet; created by the first upload." }
+					? { tone: 'info', text: "Doesn't exist yet; will be created on first upload." }
 					: {
 							tone: 'error',
-							text: "Doesn't exist, and coversyncd can't create it: the folder holding it has to be there, and writable to coversyncd."
+							text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
 						};
 			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; created on the first import." }
-				: { tone: 'error', text: "Doesn't exist, and coversyncd can't create it there." };
+				? { tone: 'info', text: "Doesn't exist yet; will be created on first import." }
+				: { tone: 'error', text: "Doesn't exist and coversyncd can't create it here." };
 		}
 		if (!status.writable)
 			return purpose === 'inbox'
-				? { tone: 'warn', text: 'Found. Read-only to coversyncd, so only Copy works.' }
+				? { tone: 'warn', text: 'Found. Read-only for coversyncd, so only Copy mode works.' }
 				: purpose === 'uploads'
 					? {
 							tone: 'error',
-							text: 'Read-only to coversyncd, so uploads would fail. Choose a folder it can write to.'
+							text: 'Read-only for coversyncd. Choose a writable folder for uploads.'
 						}
-					: { tone: 'error', text: 'Read-only to coversyncd; imports would fail.' };
+					: { tone: 'error', text: 'Read-only for coversyncd; imports will fail.' };
 		if (purpose === 'uploads') return { tone: 'ok', text: 'Ready for uploads.' };
 		if (purpose === 'library' && status.library !== null && value.trim() !== saved) {
 			const n = status.library;
 			const holds =
 				n === 0
-					? 'Holds a coversync library, with no tracks yet.'
-					: `Holds a coversync library of ${n} ${n === 1 ? 'track' : 'tracks'}.`;
-			return { tone: 'library', text: `${holds} Saving opens it with its own rules.` };
+					? 'Contains an existing coversync library (0 tracks).'
+					: `Contains an existing coversync library (${n} ${n === 1 ? 'track' : 'tracks'}).`;
+			return { tone: 'library', text: `${holds} Saving switches to it and loads its rules.` };
 		}
 		return { tone: 'ok', text: purpose === 'inbox' ? 'Found and writable.' : 'Ready for imports.' };
 	});
 
 	function trashVerdict(): { tone: Tone; text: string } | null {
 		if (!value.trim())
-			return { tone: 'info', text: 'Not set. Deleted albums are deleted outright.' };
+			return { tone: 'info', text: 'Not set. Deleted albums are permanently deleted.' };
 		if (!status) return null;
 		if (status.exists && !status.dir)
 			return { tone: 'error', text: "That's a file, not a folder." };
 		if (!status.exists)
 			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; created by the first delete." }
+				? { tone: 'info', text: "Doesn't exist yet; will be created on first delete." }
 				: {
 						tone: 'error',
-						text: "Doesn't exist, and coversyncd can't create it: the folder holding it has to be there, and writable to coversyncd."
+						text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
 					};
 		if (!status.writable)
 			return {
 				tone: 'error',
-				text: 'Read-only to coversyncd, so deleting would fail. Choose a folder it can write to.'
+				text: 'Read-only for coversyncd. Choose a writable folder.'
 			};
 		return { tone: 'ok', text: 'Ready for deleted albums.' };
 	}

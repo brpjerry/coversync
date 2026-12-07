@@ -27,10 +27,10 @@ describe('describeIncomplete', () => {
 
 	it('counts tracks an album-wide total asks for on no disc in particular', () => {
 		expect(describeIncomplete({ tracks: [], discs: [], unplaced: 1 })).toBe(
-			"Missing at least 1 track whose disc the tags don't say"
+			'Missing at least 1 track (disc not specified)'
 		);
 		expect(describeIncomplete({ tracks: [gap(2, 2, 1)], discs: [], unplaced: 2 })).toBe(
-			"Missing disc 1 track 2 and at least 2 more tracks whose disc the tags don't say"
+			'Missing disc 1 track 2 and at least 2 more tracks (disc not specified)'
 		);
 	});
 });

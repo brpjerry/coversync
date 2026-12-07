@@ -66,8 +66,7 @@ pub enum Request {
 
 impl Request {
     pub fn read(body: &[u8]) -> Result<Self, Problem> {
-        serde_json::from_slice(body)
-            .map_err(|err| Problem::new("Not a command the app knows", err.to_string()))
+        serde_json::from_slice(body).map_err(|err| Problem::new("Unknown command", err.to_string()))
     }
 }
 

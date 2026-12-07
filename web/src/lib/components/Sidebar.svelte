@@ -122,7 +122,7 @@
 		try {
 			await desktopApp.openSettings();
 		} catch {
-			toast("The app's settings couldn't be opened", 'error');
+			toast("Couldn't open app settings", 'error');
 		}
 	}
 
@@ -247,7 +247,7 @@
 						</button>
 					{/if}
 					{#if !values.length}
-						<p class="empty">No values on these albums.</p>
+						<p class="empty">No values in these albums.</p>
 					{:else if !found.length}
 						<p class="empty">No values match “{find}”.</p>
 					{/if}
@@ -288,7 +288,7 @@
 						>
 						<p>
 							<b>No devices yet</b>
-							Pair the desktop app, your phone or a music player in
+							Pair the desktop app, your phone, or a music player in
 							<button class="link" onclick={() => onview('sync-setup')}>Sync setup</button>.
 						</p>
 					</div>

@@ -229,7 +229,7 @@ QString Backend::openChooser(const QString &title, QVariantMap options)
         // became of this one says nothing.
         if (!reply.isError() || m_request != request)
             return;
-        std::fprintf(stderr, "coversync: the file chooser couldn't open: %s\n", qUtf8Printable(reply.error().message()));
+        std::fprintf(stderr, "coversync: failed to open file chooser: %s\n", qUtf8Printable(reply.error().message()));
         // Qt's own from now on, for a page's files.
         setFileChooser(false);
         const bool folder = m_folder != 0;

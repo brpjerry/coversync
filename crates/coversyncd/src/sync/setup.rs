@@ -67,7 +67,7 @@ fn may_read(access: &Access, id: i64) -> Result<(), Problem> {
     Err(Problem::new(
         StatusCode::FORBIDDEN,
         "other_device",
-        "An app can only read its own device's sync.",
+        "An app can only read its own sync state.",
     ))
 }
 
@@ -81,7 +81,7 @@ async fn state(
         return Err(Problem::new(
             StatusCode::NOT_FOUND,
             "no_device",
-            "There's no such device.",
+            "Device not found.",
         ));
     }
     let running = state.sync.sessions.running(id);
@@ -185,14 +185,14 @@ async fn action(
         return Err(Problem::new(
             StatusCode::FORBIDDEN,
             "password_only",
-            "Only a browser signed in with the password can change a device's sync.",
+            "Changing a device's sync state requires a password login.",
         ));
     }
     if state.auth.device_sync(id)?.is_none() {
         return Err(Problem::new(
             StatusCode::NOT_FOUND,
             "no_device",
-            "There's no such device.",
+            "Device not found.",
         ));
     }
     let s = state.clone();

@@ -43,7 +43,7 @@ export function describeIncomplete(inc: Incomplete): string {
  * might be each disc's): "at least 2 more tracks whose disc the tags don't say".
  */
 export function unplacedText(n: number, more: boolean) {
-	return `at least ${n}${more ? ' more' : ''} ${n === 1 ? 'track' : 'tracks'} whose disc the tags don't say`;
+	return `at least ${n}${more ? ' more' : ''} ${n === 1 ? 'track' : 'tracks'} (disc not specified)`;
 }
 
 /** A row of an album's tracklist: one of its tracks, or a run of missing ones. */

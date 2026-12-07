@@ -203,13 +203,13 @@
 			if (!latest()) return;
 			// The tag list always has kinds once it's loaded.
 			if (!setup.kinds.length) {
-				failed = 'The list of tags could not be read.';
+				failed = 'Could not load tag catalog.';
 				return;
 			}
 			// Read from the album as it is now: tracks and values from another
 			// version than the one shown (and saved against) can't be paired.
 			if (tags.version !== shown.version) {
-				failed = 'This album changed while its tags were read. Try again to load it as it is now.';
+				failed = 'This album was modified while loading its tags. Try again to reload.';
 				stale = true;
 				return;
 			}
@@ -237,7 +237,7 @@
 				// A track the save moved to another album (a new genre, say).
 				if (gone)
 					toast(
-						`Edits typed meanwhile to ${gone === 1 ? 'a track' : `${gone} tracks`} the save moved to another album weren't kept`,
+						`Edits made to ${gone === 1 ? '1 track' : `${gone} tracks`} moved to another album by the save couldn't be kept.`,
 						'error',
 						8000
 					);
@@ -264,12 +264,11 @@
 			showing = shown;
 		} catch (e) {
 			if (!latest()) return;
-			failed = e instanceof ApiError ? e.message : 'The tags could not be read.';
+			failed = e instanceof ApiError ? e.message : 'Could not load tags.';
 			// Gone under this id: renamed (or removed) since; the sheet may
 			// know it by its new one.
 			if (e instanceof ApiError && e.status === 404) {
-				failed =
-					'This album was renamed or removed while its tags were read. Try again to load it as it is now.';
+				failed = 'This album was renamed or removed while loading its tags. Try again to reload.';
 				stale = true;
 			}
 		} finally {
@@ -409,25 +408,25 @@
 		if (!kept || !anyElsewhere(kind)) return undefined;
 		const was = [...new Set(ids.filter(here).map((id) => kept!.base[id]?.[kind] ?? ''))].sort();
 		const now = [...new Set(ids.map((id) => valueOf(base, id, kind)))].sort();
-		return `Changed elsewhere, from ${described(was)} to ${described(now)}`;
+		return `Changed elsewhere from ${described(was)} to ${described(now)}`;
 	}
 	function trackNote(id: number, kind: string): string | undefined {
 		const was = elsewhere[id]?.[kind];
 		if (was === undefined) return undefined;
 		const now = described([valueOf(base, id, kind)]);
 		if (was === null) return `Added elsewhere: ${now}`;
-		return `Changed elsewhere, from ${described([was])} to ${now}`;
+		return `Changed elsewhere from ${described([was])} to ${now}`;
 	}
 
 	/** What an album-wide field says when it shows no single value. */
 	function placeholder(kind: string): string {
 		const now = shared(form, ids, kind);
 		if (now === '' && ids.some((id) => valueOf(base, id, kind) !== '') && anyChanged(kind))
-			return 'Cleared on every track';
+			return 'Cleared on all tracks';
 		if (now !== null) return '';
 		return ids.some((id) => changed(form, base, id, kind))
 			? 'Differs per track'
-			: 'Mixed — leave empty to keep';
+			: 'Mixed (leave blank to keep)';
 	}
 
 	function revert() {
@@ -462,7 +461,7 @@
 			toast(
 				`Saved tags to ${files(result.files_written)}` +
 					(result.files_moved
-						? `, and moved ${files(result.files_moved)} to fit the folder structure`
+						? ` and moved ${files(result.files_moved)} to match the folder structure`
 						: ''),
 				'success'
 			);
@@ -476,8 +475,8 @@
 			if (e instanceof TagConflict) {
 				toast(
 					e.album
-						? 'Not saved: this album was changed elsewhere'
-						: 'Not saved: this album is no longer in the Library. It may have been removed elsewhere.',
+						? 'Not saved: this album was modified elsewhere.'
+						: 'Not saved: this album is no longer in the Library.',
 					'error',
 					8000
 				);
@@ -551,7 +550,7 @@
 		class="per-track"
 		class:open={perTrack.has(kind)}
 		aria-expanded={perTrack.has(kind)}
-		title="Edit each track's value"
+		title="Edit value per track"
 		onclick={() => (perTrack.has(kind) ? perTrack.delete(kind) : perTrack.add(kind))}
 	>
 		<ChevronRight size={13} /> Per track
@@ -573,7 +572,7 @@
 
 <div class="editor">
 	{#if loading}
-		<p class="status"><span class="spin"><LoaderCircle size={15} /></span> Reading the tags…</p>
+		<p class="status"><span class="spin"><LoaderCircle size={15} /></span> Loading tags…</p>
 	{:else if failed}
 		<p class="status failed">
 			{failed}
@@ -739,11 +738,10 @@
 				{/if}
 				{#if others.length}
 					<div class="group other">
-						<h4>Other tags in the files</h4>
+						<h4>Other file tags</h4>
 						<p class="note">
-							Kept as they are when you save, but not editable here: tags coversync has no name for,
-							ones held as data or with a description, and the files' other tag blocks. TRACKNUM, an
-							old name for the track number, is dropped when a file with a track number is saved.
+							Preserved on save, but read-only here (unrecognized tags, binary/described tags, and
+							secondary tag blocks). Legacy TRACKNUM tags are removed when saving a track number.
 						</p>
 						<dl>
 							{#each others as o (o.key)}
@@ -785,8 +783,8 @@
 		<span class="summary tabular">
 			{#if changes > 0}
 				{#key changes}<b in:fly={{ y: 6, duration: 200 }}>{changes}</b>{/key}
-				{changes === 1 ? 'change' : 'changes'}{onimport ? '' : ' not saved'}
-				{#if onimport}<span class="hint">· written to the Library copy on import</span>{/if}
+				{changes === 1 ? 'change' : 'changes'}{onimport ? '' : ' unsaved'}
+				{#if onimport}<span class="hint">· applied to Library copy on import</span>{/if}
 			{:else}
 				No changes
 			{/if}

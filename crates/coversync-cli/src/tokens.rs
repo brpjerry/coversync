@@ -37,13 +37,14 @@ impl Source {
                 let text = match fs::read_to_string(file) {
                     Ok(text) => text,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                    Err(e) => return Err(format!("{} can't be read: {e}.", file.display())),
+                    Err(e) => return Err(format!("Can't read {}: {e}.", file.display())),
                 };
                 if let Ok(meta) = fs::metadata(file)
                     && meta.permissions().mode() & 0o077 != 0
                 {
                     tracing::warn!(
-                        "{} holds this computer's token and others can read it: chmod 600 it",
+                        "{} contains the device token and is readable by other users; run `chmod \
+                         600` on it",
                         file.display()
                     );
                 }
@@ -61,7 +62,7 @@ impl Source {
                 let mut text = token.expose().as_bytes().to_vec();
                 text.push(b'\n');
                 crate::config::write_whole(file, &text, 0o600)
-                    .map_err(|e| format!("{} can't be written: {e}.", file.display()))
+                    .map_err(|e| format!("Can't write {}: {e}.", file.display()))
             }
         }
     }
@@ -71,9 +72,9 @@ impl Source {
 /// written in, and nothing but a file is in its place. Tried with a file
 /// of another name, so a token already there stays as it is.
 fn writable(file: &std::path::Path) -> Result<(), String> {
-    let cant = |why: String| format!("A token can't be kept in {}: {why}.", file.display());
+    let cant = |why: String| format!("Can't save token to {}: {why}.", file.display());
     if file.is_dir() {
-        return Err(cant("it's a folder".into()));
+        return Err(cant("path is a directory".into()));
     }
     let dir = file
         .parent()

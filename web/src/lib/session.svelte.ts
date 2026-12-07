@@ -82,7 +82,7 @@ class Session {
 		}
 		if (res.status === 429)
 			return `Too many failed attempts. Try again ${inAbout(body.retry_after)}.`;
-		return body.error ?? `Signing in failed (${res.status}).`;
+		return body.error ?? `Sign-in failed (${res.status}).`;
 	}
 
 	/** End this browser's session, then start afresh: nothing of the library stays on screen. */

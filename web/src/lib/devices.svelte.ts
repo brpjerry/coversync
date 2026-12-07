@@ -17,11 +17,11 @@ import {
 import { toast } from './toast.svelte';
 
 const ACTION_FAILED: Record<SyncAction, string> = {
-	sync: 'Asking the device to sync failed',
-	check: 'Asking for a check of its files failed',
-	retry: 'Retrying the failed files failed',
-	remove_other: 'Asking to remove the files failed',
-	keep_other: 'Asking to keep the files failed'
+	sync: 'Failed to request sync',
+	check: 'Failed to request file check',
+	retry: 'Failed to retry failed files',
+	remove_other: 'Failed to request file removal',
+	keep_other: 'Failed to cancel file removal'
 };
 
 class DevicesStore {
@@ -185,11 +185,11 @@ class DevicesStore {
 	}
 
 	update(id: number, change: { name?: string; scope?: Scope }) {
-		return this.#change(id, () => api.updateDevice(id, change), 'Saving the device failed');
+		return this.#change(id, () => api.updateDevice(id, change), 'Failed to save device');
 	}
 
 	revoke(id: number) {
-		return this.#change(id, () => api.revokeDevice(id), 'Revoking the device failed');
+		return this.#change(id, () => api.revokeDevice(id), 'Failed to revoke device');
 	}
 
 	saveSync(id: number, settings: DeviceSettings) {
@@ -201,7 +201,7 @@ class DevicesStore {
 				// Not over newer settings a reload already brought.
 				if (device && (!device.sync || device.sync.version <= sync.version)) device.sync = sync;
 			},
-			'Saving the sync settings failed'
+			'Failed to save sync settings'
 		);
 	}
 
@@ -212,7 +212,7 @@ class DevicesStore {
 				await api.removeDevice(id);
 				this.list = this.list.filter((d) => d.id !== id);
 			},
-			'Removing the device failed'
+			'Failed to remove device'
 		);
 	}
 }
@@ -238,12 +238,11 @@ export function platformName(p: string) {
 export const SCOPES: Record<Scope, { label: string; description: string }> = {
 	manage: {
 		label: 'Manage and sync',
-		description:
-			'The desktop app or your phone: everything this page can do, except managing devices.'
+		description: 'Full access for desktop or mobile apps, except managing devices.'
 	},
 	sync: {
 		label: 'Sync only',
-		description: 'A music player: only its own files and its status.'
+		description: 'Limited to syncing files and reporting status (for music players).'
 	}
 };
 

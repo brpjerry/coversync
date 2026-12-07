@@ -26,11 +26,11 @@ const EXIT_UNPAIRED: u8 = 3;
 /// How long the server gets to answer a pairing.
 const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Keeps a copy of a coversync server's Library on this computer.
+/// Sync a coversync server's Library to a local folder.
 #[derive(Parser, Debug)]
 #[command(name = "coversync", version)]
 struct Args {
-    /// The settings file (default:
+    /// Path to the sync settings file (default:
     /// $XDG_CONFIG_HOME/io.github.brpjerry.coversync/sync.json).
     #[arg(long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
@@ -40,53 +40,52 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Sync in the background until stopped: the sync agent.
+    /// Run the background sync agent until stopped.
     ///
-    /// Syncs the folder whenever the server's Library changes, after the
-    /// quiet period set for this device in Sync setup, and at once for Sync
-    /// now. The server, the folder and the token are read from the settings
-    /// file unless given here. It is what the coversync-agent user service
-    /// runs.
+    /// Syncs the local folder whenever the server's Library changes, after the
+    /// device's quiet period in Sync setup, or immediately on Sync now. Uses
+    /// the server, folder, and token from the settings file unless overridden
+    /// here. This is the command run by the coversync-agent user service.
     Run {
-        /// The server's address, such as https://n5pro.internal/coversync.
+        /// Server URL (for example, https://n5pro.internal/coversync).
         #[arg(long, value_name = "URL")]
         server: Option<String>,
-        /// The folder the copy of the Library is in.
+        /// Local folder to sync the Library into.
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
-        /// A file holding this computer's token, instead of the keychain.
+        /// Path to a file containing the device token instead of using the keychain.
         #[arg(long, value_name = "FILE")]
         token_file: Option<PathBuf>,
     },
-    /// Show what's kept on this computer, or change it.
+    /// Show or update local sync settings.
     ///
-    /// Without options, shows the server and the folder. The folder is
-    /// never sent to the server.
+    /// Without options, prints the current server, folder, and token source.
+    /// The local folder path is never sent to the server.
     Setup {
-        /// The server to sync with.
+        /// Server URL to sync with.
         #[arg(long, value_name = "URL")]
         server: Option<String>,
-        /// The folder to keep the copy of the Library in. It must exist.
+        /// Local folder to sync the Library into (must already exist).
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
-        /// Read the token from this file: for a computer with no keychain.
+        /// Read the device token from this file instead of the keychain.
         #[arg(long, value_name = "FILE", conflicts_with = "keychain")]
         token_file: Option<PathBuf>,
-        /// Read the token from the keychain again.
+        /// Switch back to reading the device token from the keychain.
         #[arg(long)]
         keychain: bool,
     },
-    /// Pair this computer with a server, without the app.
+    /// Pair this device with a server from the command line.
     ///
-    /// Takes a code from Add device in the server's Sync setup. A computer
-    /// the coversync app has paired needs no pairing of its own: the agent
-    /// uses the app's token.
+    /// Uses a pairing code from Add device in the server's Sync setup. If this
+    /// device is already paired in the coversync desktop app, you don't need to
+    /// pair again—the sync agent shares the app's keychain token.
     Pair {
-        /// The server's address.
+        /// Server URL.
         server: String,
-        /// The code Add device shows.
+        /// Pairing code from Add device.
         code: String,
-        /// Keep the token in this file instead of the keychain.
+        /// Save the device token to this file instead of the keychain.
         #[arg(long, value_name = "FILE")]
         token_file: Option<PathBuf>,
     },
@@ -170,7 +169,7 @@ async fn run(
         root,
         tokens,
     } = resolve(config, server, root, token_file).map_err(setup_error)?;
-    tracing::info!(server, root = %root.display(), "the sync agent is starting");
+    tracing::info!(server, root = %root.display(), "starting sync agent");
 
     let status = Arc::new(Status(Notifier::from_env()));
     let shutdown = CancellationToken::new();
@@ -206,7 +205,7 @@ async fn run(
     };
     match ended {
         Ok(()) => {
-            tracing::info!("the sync agent stopped");
+            tracing::info!("sync agent stopped");
             Ok(())
         }
         Err(stop) => {
@@ -235,14 +234,14 @@ fn apps_lock(tokens: &Source, settings: Option<&Path>) -> Result<Option<ConfigLo
         return Ok(None);
     };
     let lock = ConfigLock::take(settings).map_err(|_| {
-        "The coversync app is open. Pair in its window instead, or close it first: it would \
-         undo a pairing made behind its back."
+        "The coversync app is open. Pair in the app window instead, or close it first so it \
+         doesn't overwrite the new pairing."
             .to_owned()
     })?;
     if !lock.held() {
         eprintln!(
-            "coversync: couldn't check whether the coversync app is open ({} can't be locked). \
-             If it is, close it and pair again, or pair in its window.",
+            "coversync: couldn't check whether the coversync app is open (unable to lock {}). \
+             If it's running, close it and pair again, or pair in the app window.",
             settings.display()
         );
     }
@@ -261,12 +260,12 @@ fn kept_token_file(config: &Config, url: &str) -> Result<Option<PathBuf>, String
     };
     let whose = match &config.server {
         Some(kept) if config::same_server(kept, url) => return Ok(Some(file.clone())),
-        Some(kept) => format!("is this computer's token for {kept}"),
-        None => "has no server named with it".to_owned(),
+        Some(kept) => format!("belongs to {kept}"),
+        None => "has no associated server".to_owned(),
     };
     Err(format!(
-        "The token file in the settings ({}) {whose}. Name a file for {url}'s token with \
-         --token-file.",
+        "The configured token file ({}) {whose}. Pass --token-file to specify a separate file \
+         for {url}.",
         file.display()
     ))
 }
@@ -320,18 +319,18 @@ fn resolve(
         && !config::same_server(kept, given)
     {
         return Err(format!(
-            "The token file in the settings ({}) is this computer's token for {kept}, not for \
-             {given}. Name {given}'s with --token-file, or pair with it: coversync pair.",
+            "The configured token file ({}) is for {kept}, not for {given}. Specify a token file \
+             with --token-file, or run `coversync pair` for {given}.",
             file.display()
         ));
     }
     let server = given.or(config.server).ok_or(
-        "No server is set. Turn sync on in the coversync app's settings, or run `coversync \
+        "No server is set. Enable sync in the coversync app settings, or run `coversync \
          setup --server <url> --root <folder>`.",
     )?;
     let server = config::server_url(&server)?;
     let root = root.or(config.root).ok_or(
-        "No folder is set. Choose one in the coversync app's settings, or run `coversync setup \
+        "No folder is set. Choose a folder in the coversync app settings, or run `coversync setup \
          --root <folder>`.",
     )?;
     // Not checked for being there: a folder on a disk that isn't mounted
@@ -391,22 +390,22 @@ fn setup(
     );
     println!(
         "Token:  {}",
-        config.token_file.as_ref().map_or_else(
-            || "in the keychain".to_owned(),
-            |p| format!("in {}", p.display())
-        )
+        config
+            .token_file
+            .as_ref()
+            .map_or_else(|| "keychain".to_owned(), |p| p.display().to_string())
     );
     if let Some(old) = let_go {
         println!(
-            "The token file {} was the other server's and is no longer used. Pair with this \
-             one (coversync pair), or name its token file with --token-file.",
+            "The previous token file ({}) belonged to a different server and was cleared. Run \
+             `coversync pair` for the new server, or pass --token-file.",
             old.display()
         );
     }
     if changing {
         println!("Saved to {}.", file.display());
         println!(
-            "A running agent takes it up when restarted: systemctl --user restart coversync-agent"
+            "Restart the sync agent to apply changes: systemctl --user restart coversync-agent"
         );
     }
     Ok(())
@@ -444,7 +443,7 @@ async fn pair(file: &Path, server: &str, code: &str, token_file: Option<PathBuf>
         })?;
     tokens.save(&url, &paired.token).await.map_err(|why| {
         setup_error(format!(
-            "Paired, but the token couldn't be kept: {why} Remove \"{}\" in Sync setup and pair \
+            "Paired, but couldn't save the token: {why} Remove \"{}\" in Sync setup and pair \
              again.",
             paired.name
         ))
@@ -456,8 +455,8 @@ async fn pair(file: &Path, server: &str, code: &str, token_file: Option<PathBuf>
         && let Err(e) = note_for_app(settings, &url, &paired)
     {
         eprintln!(
-            "coversync: paired, but the app's settings in {} couldn't be updated ({e}). The \
-             app may ask to pair again.",
+            "coversync: paired, but couldn't update app settings in {} ({e}). The app may ask to \
+             pair again.",
             settings.display()
         );
     }
@@ -466,8 +465,8 @@ async fn pair(file: &Path, server: &str, code: &str, token_file: Option<PathBuf>
     config.save(file).map_err(setup_error)?;
     println!("Paired with {url} as \"{}\".", paired.name);
     match &config.root {
-        Some(root) => println!("It syncs into {}.", root.display()),
-        None => println!("Choose its folder next: coversync setup --root <folder>"),
+        Some(root) => println!("Sync folder: {}", root.display()),
+        None => println!("Next, set a sync folder: coversync setup --root <folder>"),
     }
     Ok(())
 }
@@ -640,9 +639,9 @@ mod tests {
         // Another server's file, or one with no server to say whose it
         // is: never written over.
         let other = kept_token_file(&own, "https://b.example/").unwrap_err();
-        assert!(other.contains("token for a.example"), "{other}");
+        assert!(other.contains("belongs to a.example"), "{other}");
         let unowned = kept_token_file(&settings(None, Some("/keys/a")), a).unwrap_err();
-        assert!(unowned.contains("no server named"), "{unowned}");
+        assert!(unowned.contains("no associated server"), "{unowned}");
     }
 
     // Bugs caught: 0, False positives: 0
