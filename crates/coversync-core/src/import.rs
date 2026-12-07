@@ -174,7 +174,7 @@ pub fn writable(path: &Path) -> bool {
 /// Tag kinds every file must have before it can be imported: the rules'
 /// required tags plus whatever the folder structure uses.
 pub fn required_kinds(setup: &crate::LibrarySetup) -> Vec<String> {
-    match Template::parse_with_custom(&setup.structure, &setup.rules.custom_tags) {
+    match Template::parse_stored_with_custom(&setup.structure, &setup.rules.custom_tags) {
         Ok(t) => needed_kinds(&setup.rules.required_tags, &setup.rules.custom_tags, &t),
         Err(_) => needed_kinds(
             &setup.rules.required_tags,
