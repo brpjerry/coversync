@@ -28,6 +28,7 @@
 		fullCoverUrl,
 		musicbrainzArtUrl,
 		type Album,
+		type CustomTag,
 		type ImportEdits,
 		type ImportPlan
 	} from '#lib/api.ts';
@@ -35,6 +36,8 @@
 	import { readPref, writePref } from '#lib/browse.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
+	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
+	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
 
@@ -48,6 +51,10 @@
 		albumKinds: string[];
 		/** Library setup's collections, which the album can go in. */
 		collections: string[];
+		/** Custom tags configured in Library setup, always shown and editable here. */
+		customTags?: CustomTag[];
+		/** Distinct values currently used in the Library for each custom tag. */
+		customTagValues?: Record<string, string[]>;
 		notEditable: string[];
 		/** Core tag kinds, shown up front among suggestions. */
 		coreKinds: string[];
@@ -77,6 +84,8 @@
 		label,
 		albumKinds,
 		collections,
+		customTags = [],
+		customTagValues = {},
 		notEditable,
 		coreKinds,
 		kindOrder,
@@ -105,13 +114,24 @@
 	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
 	let disagree = $state(initial.disagree.filter((k) => !initial.failing.includes(k)));
-	/** The collection has a field of its own. */
-	let albumCols = $derived(
+	let albumCustomIds = $derived(customTags.filter((c) => c.scope === 'album').map((c) => c.id));
+	let trackCustomIds = $derived(customTags.filter((c) => c.scope === 'track').map((c) => c.id));
+	let customIdSet = $derived(new Set(customTags.map((c) => c.id)));
+	/** Required/disagreeing album tags (excluding collection, which has its own select). */
+	let requiredAlbumCols = $derived(
 		[...failing.filter((k) => albumKinds.includes(k)), ...disagree].filter(
 			(k) => k !== 'collection'
 		)
 	);
-	let trackCols = $derived(failing.filter((k) => !albumKinds.includes(k)));
+	/** The collection has a field of its own; album-scoped custom tags are always editable here. */
+	let albumCols = $derived([
+		...requiredAlbumCols,
+		...albumCustomIds.filter((id) => !requiredAlbumCols.includes(id))
+	]);
+	let trackCols = $derived([
+		...failing.filter((k) => !albumKinds.includes(k)),
+		...trackCustomIds.filter((id) => !failing.includes(id))
+	]);
 	/** The date added an album keeps (Preserve modification date), as a date. */
 	const addedDate = (seconds: number) =>
 		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -127,6 +147,7 @@
 		}
 		return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 	}
+	const startRequiredCols = untrack(() => requiredAlbumCols);
 	const startCols = untrack(() => albumCols);
 	const startTrackCols = untrack(() => trackCols);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
@@ -141,13 +162,22 @@
 		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
 	);
 	const prefilled = new SvelteSet(
-		startCols.filter(
+		startRequiredCols.filter(
 			(k) => prefillStart && !(k === 'track_total' && initial.disagree.includes(k)) && consensus(k)
 		)
 	);
 	const savedPrefills = new Set<string>();
 	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(startCols.map((k) => [k, prefilled.has(k) ? consensus(k) : '']))
+		Object.fromEntries(
+			startCols.map((k) => [
+				k,
+				startRequiredCols.includes(k)
+					? prefilled.has(k)
+						? consensus(k)
+						: ''
+					: sharedTrackValue(tracks, k)
+			])
+		)
 	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
@@ -195,11 +225,6 @@
 	let accepted = $state<ImportEdits>({});
 	let suggested = $state(0);
 
-	function effective(id: number, k: string) {
-		return albumCols.includes(k)
-			? (albumValues[k] ?? '').trim() || accepted[id]?.[k] || original(id, k)
-			: (trackValues[id]?.[k] ?? '').trim();
-	}
 	/** Suggestions fill in the fields above as if typed. */
 	const getField = (id: number | null, k: string) =>
 		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
@@ -222,18 +247,22 @@
 
 	// The plan's values already include the base edits; what's typed here goes on top.
 	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
-	let edits = $derived.by(() => {
-		const out: ImportEdits = structuredClone(base);
-		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
-		for (const t of tracks) {
-			for (const k of [...failing, ...disagree]) {
-				const v = effective(t.id, k);
-				if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
-			}
-			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
-		}
-		return out;
-	});
+	let edits = $derived(
+		buildImportEdits({
+			tracks,
+			base,
+			accepted,
+			failing,
+			disagree,
+			albumCols,
+			albumCustomIds,
+			trackCustomIds,
+			customIdSet,
+			albumValues,
+			trackValues,
+			collection
+		})
+	);
 
 	/** The latest plan from the server (updated as edits and collection change). */
 	let live = $state<ImportPlan>(initial);
@@ -449,6 +478,28 @@
 		});
 	});
 
+	// Keep custom tag field maps initialized if setup updates while the dialog is open.
+	$effect(() => {
+		const aIds = albumCustomIds;
+		const tIds = trackCustomIds;
+		untrack(() => {
+			for (const k of aIds) {
+				if (!(k in albumValues)) {
+					const initVal = sharedTrackValue(tracks, k);
+					albumValues[k] = initVal;
+					startAlbum[k] = initVal;
+				}
+			}
+			for (const k of tIds) {
+				for (const t of tracks) {
+					const v = t.values[k] ?? '';
+					if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
+					if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
+				}
+			}
+		});
+	});
+
 	let destDir = $derived.by(() => {
 		const dest = live.tracks[0]?.dest;
 		return dest ? dest.slice(0, dest.lastIndexOf('/')) : null;
@@ -480,7 +531,10 @@
 	let total = $derived(
 		Math.max(
 			outstanding,
-			albumCols.length + requestedTrackFields.size + Number(collectionRequired) + Number(artNeeded)
+			requiredAlbumCols.length +
+				requestedTrackFields.size +
+				Number(collectionRequired) +
+				Number(artNeeded)
 		)
 	);
 	let ready = $derived(
@@ -633,7 +687,8 @@
 						{artNeeded ? 'All required tags and album art are set.' : 'All required tags are set.'}
 					{:else}
 						{#key outstanding}<b in:fly={{ y: -6, duration: 200 }}>{statusText()}</b>{/key}
-						Required by Library rules{trackCols.length || albumCols.length
+						Required by Library rules{requiredAlbumCols.length ||
+						failing.some((k) => !albumKinds.includes(k))
 							? ' and folder structure'
 							: ''} before importing.
 					{/if}
@@ -846,6 +901,9 @@
 							{#each albumCols as k (k)}
 								{@const differs = live.disagree.includes(k)}
 								{@const empty = needsValue(k)}
+								{@const isCustom = customIdSet.has(k)}
+								{@const isOptionalCustom =
+									isCustom && !failing.includes(k) && !disagree.includes(k)}
 								<label class="field">
 									<span class="field-label">
 										{label(k)}
@@ -870,20 +928,36 @@
 												differs across tracks; most tracks have this
 											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
 												prefilled from other tracks
-											{:else if !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
+											{:else if !isOptionalCustom && !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
 												not needed for this branch
 											{/if}
 										</span>
 									</span>
-									<input
-										class:missing={empty}
-										bind:value={() => albumValues[k], (v) => setField(null, k, v)}
-										disabled={notEditable.includes(k)}
-										placeholder={notEditable.includes(k)
-											? 'Read-only'
-											: `Applies to all ${tracks.length} tracks`}
-										spellcheck="false"
-									/>
+									{#if isCustom}
+										<AutocompleteInput
+											class={empty ? 'missing' : ''}
+											bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
+											options={customTagValues[k] ?? []}
+											disabled={notEditable.includes(k)}
+											placeholder={notEditable.includes(k)
+												? 'Read-only'
+												: isOptionalCustom && !tracksAgreeOn(tracks, k)
+													? 'Mixed (leave blank to keep)'
+													: isOptionalCustom
+														? `Optional · applies to all ${tracks.length} tracks`
+														: `Applies to all ${tracks.length} tracks`}
+										/>
+									{:else}
+										<input
+											class:missing={empty}
+											bind:value={() => albumValues[k], (v) => setField(null, k, v)}
+											disabled={notEditable.includes(k)}
+											placeholder={notEditable.includes(k)
+												? 'Read-only'
+												: `Applies to all ${tracks.length} tracks`}
+											spellcheck="false"
+										/>
+									{/if}
 								</label>
 							{/each}
 						</div>
@@ -927,21 +1001,36 @@
 									</span>
 									{#each trackCols as k (k)}
 										{@const neededHere = !!liveTrackById.get(t.id)?.missing.includes(k)}
-										<input
-											class:missing={trackNeedsValue(t.id, k)}
-											bind:value={trackValues[t.id][k]}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
-												? 'Read-only'
-												: neededHere
-													? 'Required'
-													: 'Optional'}
-											aria-label="{label(k)}, {t.title}"
-											inputmode={k.endsWith('_number') || k.endsWith('_total')
-												? 'numeric'
-												: undefined}
-											spellcheck="false"
-										/>
+										{#if customIdSet.has(k)}
+											<AutocompleteInput
+												class={trackNeedsValue(t.id, k) ? 'missing' : ''}
+												bind:value={() => trackValues[t.id]?.[k] ?? '', (v) => setField(t.id, k, v)}
+												options={customTagValues[k] ?? []}
+												disabled={notEditable.includes(k)}
+												placeholder={notEditable.includes(k)
+													? 'Read-only'
+													: neededHere
+														? 'Required'
+														: 'Optional'}
+												ariaLabel="{label(k)}, {t.title}"
+											/>
+										{:else}
+											<input
+												class:missing={trackNeedsValue(t.id, k)}
+												bind:value={trackValues[t.id][k]}
+												disabled={notEditable.includes(k)}
+												placeholder={notEditable.includes(k)
+													? 'Read-only'
+													: neededHere
+														? 'Required'
+														: 'Optional'}
+												aria-label="{label(k)}, {t.title}"
+												inputmode={k.endsWith('_number') || k.endsWith('_total')
+													? 'numeric'
+													: undefined}
+												spellcheck="false"
+											/>
+										{/if}
 									{/each}
 								</div>
 							{/each}
@@ -1009,6 +1098,7 @@
 		backdrop-filter: blur(10px);
 	}
 	.dialog {
+		--ac-font-size: 14px;
 		width: min(960px, 100%);
 		max-height: calc(100dvh - 48px);
 		display: grid;

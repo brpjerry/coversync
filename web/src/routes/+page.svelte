@@ -553,6 +553,7 @@
 		// saved at once, so edits begun after Save stay. What came meanwhile is
 		// checked after it (see enqueue).
 		saves++;
+		customTagVersion++;
 		// Answered once the sheet that saved has closed (or shows another album):
 		// only the grids show it.
 		if (sheetDetail?.id !== id) return loadAlbums();
@@ -1306,6 +1307,7 @@
 			if (openId === album.id) await close();
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			const how = r.mode === 'copy' ? 'copied' : 'moved';
 			const filled = autofilled.length
 				? ` · autofilled ${autofilled.map((k) => setup.label(k)).join(', ')}`
@@ -1429,6 +1431,7 @@
 			leavingHere.delete(id);
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			batchProgress(b);
 		});
 		batchProgress(b);
@@ -1589,6 +1592,31 @@
 		return { album_artist: values((a) => a.artist), genre: values((a) => a.genre) };
 	});
 
+	/** Distinct values currently used in the Library for each configured custom tag. */
+	let customTagValues = $state<Record<string, string[]>>({});
+	let customTagSeq = 0;
+	let customTagVersion = $state(0);
+	let customTagUiOpen = $derived(!!(sheetAlbum || importing || batchShown || tagDialog));
+	$effect(() => {
+		void session.generation;
+		void customTagVersion;
+		const custom = setup.saved.customTags;
+		const open = customTagUiOpen;
+		if (session.state === 'out' || !custom.length) {
+			customTagSeq++;
+			customTagValues = {};
+			return;
+		}
+		if (!open) return;
+		const mine = ++customTagSeq;
+		api
+			.customTagValues()
+			.then((vals) => {
+				if (mine === customTagSeq) customTagValues = vals;
+			})
+			.catch(() => {});
+	});
+
 	// Collection ▾ in the Library's selection bar: move the albums selected to one.
 	let collectionMenu = $state<{ x: number; y: number } | null>(null);
 	/** Its button: the menu reads it as it closes (to give it focus back), so it outlives the menu. */
@@ -1697,6 +1725,7 @@
 			if (openId === album.id) await close();
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			toast(
 				`Undid import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} removed from the Library`,
 				'success',
@@ -2225,6 +2254,7 @@
 		detail={sheetDetail}
 		onclose={close}
 		{onsaved}
+		{customTagValues}
 		onimport={sheetAlbum.collection === 'inbox'
 			? (edits) => startImport(sheetAlbum!, edits)
 			: undefined}
@@ -2261,6 +2291,8 @@
 		label={(id) => setup.label(id)}
 		albumKinds={setup.albumKinds}
 		collections={setup.saved.collections}
+		customTags={setup.saved.customTags}
+		{customTagValues}
 		notEditable={setup.notEditable}
 		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
 		kindOrder={setup.kinds.map((k) => k.id)}
@@ -2317,6 +2349,7 @@
 		albums={d.albums}
 		collections={setup.saved.collections}
 		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
+		{customTagValues}
 		suggestions={tagSuggestions}
 		{needed}
 		moves={inStructure}
@@ -2350,6 +2383,8 @@
 				label={(id) => setup.label(id)}
 				albumKinds={setup.albumKinds}
 				collections={setup.saved.collections}
+				customTags={setup.saved.customTags}
+				{customTagValues}
 				notEditable={setup.notEditable}
 				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
 				kindOrder={setup.kinds.map((k) => k.id)}

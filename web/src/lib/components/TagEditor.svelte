@@ -61,6 +61,7 @@
 		withKept,
 		type Values
 	} from '#lib/tag-form.ts';
+	import AutocompleteInput from './AutocompleteInput.svelte';
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
@@ -105,6 +106,8 @@
 		 * kept edits and all (Try again, then).
 		 */
 		onretry?: () => void;
+		/** Distinct values currently used in the Library for each custom tag. */
+		customTagValues?: Record<string, string[]>;
 	}
 	let {
 		detail,
@@ -113,6 +116,7 @@
 		onimport,
 		ondraft,
 		kept = null,
+		customTagValues = {},
 		onrefused,
 		onrevert,
 		onretry,
@@ -144,6 +148,7 @@
 	let trackCustom = $derived(
 		setup.saved.customTags.filter((c) => c.scope === 'track').map((c) => c.id)
 	);
+	let customIdSet = $derived(new Set(setup.saved.customTags.map((c) => c.id)));
 	let upfrontAlbum = $derived([...ALBUM_CORE, ...albumCustom]);
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
@@ -492,6 +497,7 @@
 
 {#snippet input(id: number | null, kind: string, aria: string)}
 	{@const readonly = setup.notEditable.includes(kind)}
+	{@const isCustom = customIdSet.has(kind)}
 	{#if id === null}
 		{@const value = shared(form, ids, kind) ?? ''}
 		{#if MULTILINE.has(kind)}
@@ -505,6 +511,25 @@
 				aria-label={aria}
 				spellcheck="false"
 				oninput={(e) => setAll(form, base, ids, kind, e.currentTarget.value)}></textarea>
+		{:else if isCustom}
+			<AutocompleteInput
+				class={[
+					'all',
+					'italic-placeholder',
+					anyChanged(kind) && 'changed',
+					anyElsewhere(kind) && 'elsewhere',
+					ids.some((i) => wrong(i, kind)) && 'invalid'
+				]
+					.filter(Boolean)
+					.join(' ')}
+				{value}
+				options={customTagValues[kind] ?? []}
+				{readonly}
+				title={albumNote(kind)}
+				placeholder={placeholder(kind)}
+				ariaLabel={aria}
+				onchangeValue={(v) => setAll(form, base, ids, kind, v)}
+			/>
 		{:else}
 			<input
 				class="all"
@@ -529,6 +554,22 @@
 			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
 			aria-label={aria}
 			spellcheck="false"></textarea>
+	{:else if isCustom}
+		<AutocompleteInput
+			class={[
+				'italic-placeholder',
+				changed(form, base, id, kind) && 'changed',
+				elsewhere[id]?.[kind] !== undefined && 'elsewhere',
+				wrong(id, kind) && 'invalid'
+			]
+				.filter(Boolean)
+				.join(' ')}
+			options={customTagValues[kind] ?? []}
+			title={trackNote(id, kind)}
+			{readonly}
+			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
+			ariaLabel={aria}
+		/>
 	{:else}
 		<input
 			class:changed={changed(form, base, id, kind)}
@@ -820,6 +861,7 @@
 
 <style>
 	.editor {
+		--ac-height: 40px;
 		display: grid;
 		gap: 26px;
 		padding: 4px 16px 0;

@@ -8,7 +8,7 @@
 //! the same connection as `lib`, and temporary views give both collections'
 //! tracks the same shape.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -3275,6 +3275,46 @@ impl Library {
         Ok(sample.map(|(title, folders)| (splitting, title, folders)))
     }
 
+    /// Distinct non-empty values currently used in the Library for each
+    /// configured custom tag, sorted case-insensitively.
+    pub fn custom_tag_values(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let custom = self.library_setup()?.rules.custom_tags;
+        if custom.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut seen: BTreeMap<String, BTreeSet<String>> = custom
+            .iter()
+            .map(|c| (c.id.clone(), BTreeSet::new()))
+            .collect();
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT tag_values FROM {} WHERE {VISIBLE} AND tag_values != '' AND tag_values != '{{}}'",
+            source(Collection::Library)
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let raw_json: String = row.get(0)?;
+            let values: HashMap<String, String> =
+                serde_json::from_str(&raw_json).unwrap_or_default();
+            for (id, set) in &mut seen {
+                if let Some(raw) = values.get(id) {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        set.insert(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        Ok(seen
+            .into_iter()
+            .map(|(id, set)| {
+                let mut list: Vec<String> = set.into_iter().collect();
+                list.sort_by_cached_key(|s| (s.to_lowercase(), s.clone()));
+                (id, list)
+            })
+            .collect())
+    }
+
     pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);
@@ -5547,5 +5587,67 @@ mod tests {
         let other = Library::open_in(&dir.join("other")).unwrap();
         let opened = other.set_library_setup(with_folder(&root, &[])).unwrap();
         assert_eq!(opened.rules.required_tags, ["title", "genre"]);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn custom_tag_values_filters_library_visible_and_trimmed() {
+        let dir = temp_dir("custom_vals", &["state", "Lib", "Inbox"]);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let root = dir.join("Lib");
+        let inbox = dir.join("Inbox");
+
+        // Early return when no custom tags are configured.
+        let mut setup = with_folder(&root, &[]);
+        lib.set_library_setup(setup.clone()).unwrap();
+        assert!(lib.custom_tag_values().unwrap().is_empty());
+
+        setup.rules.custom_tags = vec![
+            crate::rules::CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: crate::rules::CustomTagScope::Album,
+            },
+            crate::rules::CustomTag {
+                id: "empty_tag".into(),
+                label: "Empty".into(),
+                scope: crate::rules::CustomTagScope::Track,
+            },
+        ];
+        lib.set_library_setup(setup).unwrap();
+
+        let with_series = |mut f: IndexedFile, val: &str| {
+            f.3.values.insert("series".into(), val.into());
+            f
+        };
+        let mut inbox_track = library_file(&inbox, "In/1.flac", "In", 1);
+        inbox_track.0.collection = Collection::Inbox;
+        inbox_track.1 =
+            crate::scan::album_id_in(Collection::Inbox, &inbox, &inbox.join("In"), Some("In"));
+        inbox_track = with_series(inbox_track, "InboxOnly");
+
+        let mut hidden_lib = with_series(library_file(&root, "Hid/1.flac", "Hid", 1), "HiddenVal");
+        hidden_lib.3.values.insert("empty_tag".into(), "   ".into());
+
+        lib.upsert(&[
+            with_series(library_file(&root, "A/1.flac", "A", 1), "  Nichijou  "),
+            with_series(library_file(&root, "A/2.flac", "A", 2), "Nichijou"),
+            with_series(library_file(&root, "B/1.flac", "B", 1), "aria"),
+            with_series(library_file(&root, "C/1.flac", "C", 1), "   "),
+            hidden_lib.clone(),
+            inbox_track,
+        ])
+        .unwrap();
+        // Mark hidden_lib as hidden (not visible).
+        lib.conn()
+            .execute(
+                "INSERT INTO hidden (path, hidden_at) VALUES (?1, 1)",
+                [hidden_lib.0.path.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+
+        let vals = lib.custom_tag_values().unwrap();
+        assert_eq!(vals.get("series").unwrap(), &["aria", "Nichijou"]);
+        assert!(vals.get("empty_tag").unwrap().is_empty());
     }
 }
