@@ -3275,6 +3275,44 @@ impl Library {
         Ok(sample.map(|(title, folders)| (splitting, title, folders)))
     }
 
+    /// Distinct non-empty values currently used in the Library for each
+    /// configured custom tag, sorted case-insensitively.
+    pub fn custom_tag_values(&self) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+        let custom = self.library_setup()?.rules.custom_tags;
+        if custom.is_empty() {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        let mut seen: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+            custom
+                .iter()
+                .map(|c| (c.id.clone(), std::collections::BTreeSet::new()))
+                .collect();
+        for r in self.all_tracks(Collection::Library)? {
+            let values: HashMap<String, String> =
+                serde_json::from_str(&r.values).unwrap_or_default();
+            for (id, set) in &mut seen {
+                if let Some(raw) = values.get(id) {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        set.insert(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        Ok(seen
+            .into_iter()
+            .map(|(id, set)| {
+                let mut list: Vec<String> = set.into_iter().collect();
+                list.sort_by(|a, b| {
+                    a.to_lowercase()
+                        .cmp(&b.to_lowercase())
+                        .then_with(|| a.cmp(b))
+                });
+                (id, list)
+            })
+            .collect())
+    }
+
     pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);

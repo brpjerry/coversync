@@ -49,6 +49,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/inbox/setup", get(inbox_setup).put(save_inbox_setup))
         .route("/api/inbox/unhide", post(unhide_all))
         .route("/api/library/preview", get(structure_preview))
+        .route("/api/library/custom-tag-values", get(custom_tag_values))
         .route("/api/library/restructure", post(restructure))
         .route("/api/fs/check", get(folder_check))
         .route("/api/import/plan", post(import_plan))
@@ -881,6 +882,14 @@ struct ImportRequest {
     /// Or MusicBrainz's cover for this release, as suggested.
     #[serde(default)]
     musicbrainz_art: Option<String>,
+}
+
+async fn custom_tag_values(
+    State(state): State<Shared>,
+) -> ApiResult<Json<std::collections::BTreeMap<String, Vec<String>>>> {
+    blocking(&state, |s| s.lib.custom_tag_values())
+        .await
+        .map(Json)
 }
 
 async fn import_plan(
@@ -5061,5 +5070,114 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state.lib.library_setup().unwrap().structure, structure);
+    }
+
+    // Bugs caught: 0, False positives: 2
+    #[tokio::test]
+    async fn custom_tag_values_and_optional_import_plan_values() {
+        let (state, lib_root) = editing_daemon("custom-tag-values-api");
+        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let inbox_root = lib_root.parent().unwrap().join("inbox");
+        std::fs::create_dir_all(&inbox_root).unwrap();
+        let mut is = state.lib.inbox_setup().unwrap();
+        is.folder = Some(inbox_root.display().to_string());
+        state.lib.set_inbox_setup(is).unwrap();
+        let custom = vec![
+            rules::CustomTag {
+                id: "series".into(),
+                label: "Series".into(),
+                scope: rules::CustomTagScope::Album,
+            },
+            rules::CustomTag {
+                id: "mood_note".into(),
+                label: "Mood Note".into(),
+                scope: rules::CustomTagScope::Track,
+            },
+        ];
+        let mut ls = state.lib.library_setup().unwrap();
+        ls.rules.custom_tags = custom.clone();
+        // Default structure does not mention `series` or `mood_note`; neither is required.
+        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
+            .await
+            .unwrap();
+
+        // Populate Library tracks with mixed-case custom tag values.
+        let rec = lib_root.join("Record");
+        tags::write_with_kinds_and_custom(
+            &rec.join("01.flac"),
+            &TagEdit::default(),
+            &[
+                ("series", "nichijou".into()),
+                ("mood_note", "Upbeat".into()),
+            ],
+            &custom,
+        )
+        .unwrap();
+        tags::write_with_kinds_and_custom(
+            &rec.join("02.flac"),
+            &TagEdit::default(),
+            &[
+                ("series", "Made in Abyss".into()),
+                ("mood_note", "calm".into()),
+            ],
+            &custom,
+        )
+        .unwrap();
+
+        // Add an Inbox album with its own `series` value (must NOT appear in Library values,
+        // MUST appear in `import_plan.tracks[i].values` even though `series` is optional).
+        let incoming = inbox_root.join("Incoming");
+        std::fs::create_dir_all(&incoming).unwrap();
+        std::fs::copy(rec.join("01.flac"), incoming.join("01.flac")).unwrap();
+        tags::write_with_kinds_and_custom(
+            &incoming.join("01.flac"),
+            &TagEdit {
+                album: Some("Incoming Album".into()),
+                ..Default::default()
+            },
+            &[("series", "Inbox Only Series".into())],
+            &custom,
+        )
+        .unwrap();
+        rescan_now(&state);
+
+        let Json(vals) = custom_tag_values(State(state.clone())).await.unwrap();
+        assert_eq!(vals["series"], vec!["Made in Abyss", "nichijou"]);
+        assert_eq!(vals["mood_note"], vec!["calm", "Upbeat"]);
+
+        let inbox_album = state
+            .lib
+            .albums(
+                Collection::Inbox,
+                &[],
+                &[],
+                &saved_setup.setup.rules.splitter(),
+                &[],
+                None,
+            )
+            .unwrap()
+            .into_iter()
+            .find(|a| a.title == "Incoming Album")
+            .unwrap();
+        let Json(plan) = import_plan(
+            State(state.clone()),
+            Json(ImportRequest {
+                album_id: inbox_album.id.clone(),
+                edits: HashMap::new(),
+                art: None,
+                musicbrainz_art: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(plan.failing.is_empty());
+        assert_eq!(
+            plan.tracks[0].values.get("series").map(String::as_str),
+            Some("Inbox Only Series")
+        );
+        assert_eq!(
+            plan.tracks[0].values.get("mood_note").map(String::as_str),
+            Some("Upbeat")
+        );
     }
 }

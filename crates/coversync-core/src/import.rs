@@ -517,12 +517,17 @@ pub fn plan(
             let n = v.split('/').next().unwrap_or(v).trim();
             n.trim_start_matches('0').to_string()
         }));
-        // What's required, and what the structure reads, so that what it
-        // needs alike on every track can be checked; and the collection,
-        // which the import dialog picks.
+        // What's required, what the structure reads (so album-wide agreement can
+        // be checked), the collection, and every configured custom tag so the
+        // import dialog can display and edit custom tags even when optional.
         let shown: HashMap<String, String> = values
             .into_iter()
-            .filter(|(k, _)| kinds.contains(k) || reads.contains(k) || k == rules::COLLECTION)
+            .filter(|(k, _)| {
+                kinds.contains(k)
+                    || reads.contains(k)
+                    || k == rules::COLLECTION
+                    || custom.iter().any(|c| c.id == *k)
+            })
             .collect();
         tracks.push((
             path,

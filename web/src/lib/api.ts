@@ -948,6 +948,8 @@ export const api = {
 		if (device) query.set('device', 'true');
 		return request<StructurePreview>(`/api/library/preview?${query}`);
 	},
+	/** Distinct values currently used in the Library for each configured custom tag. */
+	customTagValues: () => request<Record<string, string[]>>('/api/library/custom-tag-values'),
 	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */
 	checkFolder: (path: string, uploads = false) =>
 		request<FolderStatus | null>(

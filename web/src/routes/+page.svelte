@@ -1589,6 +1589,26 @@
 		return { album_artist: values((a) => a.artist), genre: values((a) => a.genre) };
 	});
 
+	/** Distinct values currently used in the Library for each configured custom tag. */
+	let customTagValues = $state<Record<string, string[]>>({});
+	let customTagSeq = 0;
+	$effect(() => {
+		void session.generation;
+		void library;
+		const custom = setup.saved.customTags;
+		const mine = ++customTagSeq;
+		if (session.state === 'out' || !custom.length) {
+			customTagValues = {};
+			return;
+		}
+		api
+			.customTagValues()
+			.then((vals) => {
+				if (mine === customTagSeq) customTagValues = vals;
+			})
+			.catch(() => {});
+	});
+
 	// Collection ▾ in the Library's selection bar: move the albums selected to one.
 	let collectionMenu = $state<{ x: number; y: number } | null>(null);
 	/** Its button: the menu reads it as it closes (to give it focus back), so it outlives the menu. */
@@ -2225,6 +2245,7 @@
 		detail={sheetDetail}
 		onclose={close}
 		{onsaved}
+		{customTagValues}
 		onimport={sheetAlbum.collection === 'inbox'
 			? (edits) => startImport(sheetAlbum!, edits)
 			: undefined}
@@ -2261,6 +2282,8 @@
 		label={(id) => setup.label(id)}
 		albumKinds={setup.albumKinds}
 		collections={setup.saved.collections}
+		customTags={setup.saved.customTags}
+		{customTagValues}
 		notEditable={setup.notEditable}
 		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
 		kindOrder={setup.kinds.map((k) => k.id)}
@@ -2317,6 +2340,7 @@
 		albums={d.albums}
 		collections={setup.saved.collections}
 		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
+		{customTagValues}
 		suggestions={tagSuggestions}
 		{needed}
 		moves={inStructure}
@@ -2350,6 +2374,8 @@
 				label={(id) => setup.label(id)}
 				albumKinds={setup.albumKinds}
 				collections={setup.saved.collections}
+				customTags={setup.saved.customTags}
+				{customTagValues}
 				notEditable={setup.notEditable}
 				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
 				kindOrder={setup.kinds.map((k) => k.id)}

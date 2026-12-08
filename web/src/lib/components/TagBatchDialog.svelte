@@ -9,6 +9,7 @@
 	import { api, coverUrl, type Album, type AlbumTags, type CustomTag } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
 	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
+	import AutocompleteInput from './AutocompleteInput.svelte';
 
 	interface Props {
 		/** The albums to edit, in the grid's order. */
@@ -17,6 +18,8 @@
 		collections: string[];
 		/** Album-scoped custom tags configured in Library setup. */
 		customTags?: CustomTag[];
+		/** Distinct values currently used in the Library for each custom tag. */
+		customTagValues?: Record<string, string[]>;
 		/** Values to suggest for the text fields: those already in the Library. */
 		suggestions: Record<'album_artist' | 'genre', string[]>;
 		/** Library setup needs the tag (a required tag, or in the folder structure): it can't be emptied. */
@@ -30,6 +33,7 @@
 		albums,
 		collections,
 		customTags = [],
+		customTagValues = {},
 		suggestions,
 		needed,
 		moves,
@@ -150,7 +154,8 @@
 
 	function fieldSuggestions(kind: string): string[] {
 		if (kind === 'album_artist' || kind === 'genre') return suggestions[kind];
-		return (counts[kind] ?? []).map((c) => c.value).filter((v): v is string => !!v);
+		const fromSelected = (counts[kind] ?? []).map((c) => c.value).filter((v): v is string => !!v);
+		return [...new Set([...(customTagValues[kind] ?? []), ...fromSelected])];
 	}
 
 	/** A value as the counts name it. */
@@ -267,7 +272,7 @@
 									<option value="">None</option>
 									{#each choices as c (c)}<option value={c}>{c}</option>{/each}
 								</select>
-							{:else}
+							{:else if kind === 'album_artist' || kind === 'genre'}
 								<input
 									id="{uid}-{kind}"
 									bind:value={values[kind]}
@@ -279,6 +284,20 @@
 								<datalist id="{uid}-{kind}-values">
 									{#each fieldSuggestions(kind) as v (v)}<option value={v}></option>{/each}
 								</datalist>
+							{:else}
+								<AutocompleteInput
+									id="{uid}-{kind}"
+									class={[
+										'italic-placeholder',
+										changed(kind) && 'changed',
+										emptied(kind) && 'invalid'
+									]
+										.filter(Boolean)
+										.join(' ')}
+									bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
+									options={fieldSuggestions(kind)}
+									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
+								/>
 							{/if}
 							{#if emptied(kind)}
 								<span class="note error"
@@ -420,6 +439,7 @@
 	.field {
 		display: grid;
 		gap: 6px;
+		--ac-height: 40px;
 	}
 	.label {
 		display: flex;

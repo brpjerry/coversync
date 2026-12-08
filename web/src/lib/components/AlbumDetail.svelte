@@ -58,6 +58,8 @@
 		onrefused?: (current: AlbumDetail | null, draft: () => TagDraft | null, id: string) => void;
 		/** The tag editor's edits were dropped (Revert, Done, or the Tracks view): `kept` with them. */
 		ondiscard?: () => void;
+		/** Distinct values currently used in the Library for each custom tag. */
+		customTagValues?: Record<string, string[]>;
 	}
 	let {
 		album,
@@ -71,7 +73,8 @@
 		ondraft,
 		kept = null,
 		onrefused,
-		ondiscard
+		ondiscard,
+		customTagValues = {}
 	}: Props = $props();
 
 	/**
@@ -410,6 +413,7 @@
 								onview={(v) => (editorView = v)}
 								onloading={(l) => (editorLoading = l)}
 								{onimport}
+								{customTagValues}
 								ondraft={(d) => {
 									editing = d;
 									ondraft?.(d);
