@@ -515,6 +515,7 @@
 			<AutocompleteInput
 				class={[
 					'all',
+					'italic-placeholder',
 					anyChanged(kind) && 'changed',
 					anyElsewhere(kind) && 'elsewhere',
 					ids.some((i) => wrong(i, kind)) && 'invalid'
@@ -556,6 +557,7 @@
 	{:else if isCustom}
 		<AutocompleteInput
 			class={[
+				'italic-placeholder',
 				changed(form, base, id, kind) && 'changed',
 				elsewhere[id]?.[kind] !== undefined && 'elsewhere',
 				wrong(id, kind) && 'invalid'
@@ -859,6 +861,7 @@
 
 <style>
 	.editor {
+		--ac-height: 40px;
 		display: grid;
 		gap: 26px;
 		padding: 4px 16px 0;

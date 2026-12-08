@@ -553,6 +553,7 @@
 		// saved at once, so edits begun after Save stay. What came meanwhile is
 		// checked after it (see enqueue).
 		saves++;
+		customTagVersion++;
 		// Answered once the sheet that saved has closed (or shows another album):
 		// only the grids show it.
 		if (sheetDetail?.id !== id) return loadAlbums();
@@ -1306,6 +1307,7 @@
 			if (openId === album.id) await close();
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			const how = r.mode === 'copy' ? 'copied' : 'moved';
 			const filled = autofilled.length
 				? ` · autofilled ${autofilled.map((k) => setup.label(k)).join(', ')}`
@@ -1429,6 +1431,7 @@
 			leavingHere.delete(id);
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			batchProgress(b);
 		});
 		batchProgress(b);
@@ -1592,15 +1595,20 @@
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	let customTagValues = $state<Record<string, string[]>>({});
 	let customTagSeq = 0;
+	let customTagVersion = $state(0);
+	let customTagUiOpen = $derived(!!(sheetAlbum || importing || batchShown || tagDialog));
 	$effect(() => {
 		void session.generation;
-		void library;
+		void customTagVersion;
 		const custom = setup.saved.customTags;
-		const mine = ++customTagSeq;
+		const open = customTagUiOpen;
 		if (session.state === 'out' || !custom.length) {
+			customTagSeq++;
 			customTagValues = {};
 			return;
 		}
+		if (!open) return;
+		const mine = ++customTagSeq;
 		api
 			.customTagValues()
 			.then((vals) => {
@@ -1717,6 +1725,7 @@
 			if (openId === album.id) await close();
 			await loadAlbums();
 			dataGeneration++;
+			customTagVersion++;
 			toast(
 				`Undid import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} removed from the Library`,
 				'success',

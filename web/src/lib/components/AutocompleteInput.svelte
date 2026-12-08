@@ -46,12 +46,15 @@
 		}
 	);
 
-	let filtered = $derived(filterSuggestions(options, value));
+	let menuAccent = $state('');
+
+	const MAX_SHOWN = 100;
+	let filtered = $derived(filterSuggestions(options, value).slice(0, MAX_SHOWN));
 	let shown = $derived(open && !disabled && !readonly && filtered.length > 0);
 
 	// Keep active index in bounds when filtering narrows the list.
 	$effect(() => {
-		if (active >= filtered.length) active = filtered.length - 1;
+		if (open && active >= filtered.length) active = filtered.length - 1;
 	});
 
 	function updatePos() {
@@ -62,13 +65,20 @@
 		const spaceAbove = r.top - gap - 12;
 		const above = spaceBelow < 160 && spaceAbove > spaceBelow;
 		const maxHeight = Math.max(96, Math.min(240, above ? spaceAbove : spaceBelow));
-		pos = {
-			top: above ? r.top - gap : r.bottom + gap,
-			left: Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, 160) - 8)),
-			width: Math.max(r.width, 160),
-			maxHeight,
-			above
-		};
+		const width = Math.max(r.width, 160);
+		const top = above ? r.top - gap : r.bottom + gap;
+		const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
+		if (
+			top !== pos.top ||
+			left !== pos.left ||
+			width !== pos.width ||
+			maxHeight !== pos.maxHeight ||
+			above !== pos.above
+		) {
+			pos = { top, left, width, maxHeight, above };
+		}
+		const accent = getComputedStyle(inputEl).getPropertyValue('--accent').trim();
+		if (accent !== menuAccent) menuAccent = accent;
 	}
 
 	function portal(node: HTMLElement) {
@@ -80,16 +90,15 @@
 		};
 	}
 
+	// Follow the input while open: scrolls, transitions, and reflows all move it.
 	$effect(() => {
 		if (!shown) return;
 		updatePos();
-		const onScrollOrResize = () => updatePos();
-		window.addEventListener('scroll', onScrollOrResize, true);
-		window.addEventListener('resize', onScrollOrResize);
-		return () => {
-			window.removeEventListener('scroll', onScrollOrResize, true);
-			window.removeEventListener('resize', onScrollOrResize);
-		};
+		let frame = requestAnimationFrame(function follow() {
+			updatePos();
+			frame = requestAnimationFrame(follow);
+		});
+		return () => cancelAnimationFrame(frame);
 	});
 
 	function setValue(next: string) {
@@ -131,7 +140,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (disabled || readonly) return;
+		if (disabled || readonly || e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'ArrowDown') {
 			if (!filtered.length) return;
 			e.preventDefault();
@@ -215,6 +224,7 @@
 		style:left="{pos.left}px"
 		style:width="{pos.width}px"
 		style:max-height="{pos.maxHeight}px"
+		style:--accent={menuAccent || undefined}
 		onmousedown={(e) => e.preventDefault()}
 	>
 		{#each filtered as opt, idx (opt)}
@@ -250,6 +260,7 @@
 		background: var(--surface);
 		color: var(--text);
 		font: inherit;
+		font-size: var(--ac-font-size, inherit);
 		outline: none;
 		transition:
 			border-color 180ms,
@@ -273,9 +284,19 @@
 	input.missing {
 		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
+		animation: flag 1.2s var(--ease-out) 250ms 1;
 	}
 	input.missing::placeholder {
 		color: color-mix(in oklab, var(--danger) 70%, var(--text-3));
+	}
+	@keyframes flag {
+		30% {
+			box-shadow: 0 0 0 5px color-mix(in oklab, var(--danger) 25%, transparent);
+		}
+	}
+	input.elsewhere {
+		border-color: var(--warn-border);
+		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
 	input.changed {
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);

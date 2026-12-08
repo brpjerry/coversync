@@ -36,6 +36,7 @@
 	import { readPref, writePref } from '#lib/browse.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
+	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
@@ -149,11 +150,6 @@
 	const startRequiredCols = untrack(() => requiredAlbumCols);
 	const startCols = untrack(() => albumCols);
 	const startTrackCols = untrack(() => trackCols);
-	const allTracksEqual = (k: string) => {
-		const first = tracks[0]?.values[k] ?? '';
-		return tracks.every((t) => (t.values[k] ?? '') === first);
-	};
-	const customMixed = (k: string) => !allTracksEqual(k);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
 	const hadCollection = consensus('collection');
 	/** The collection last picked, in this browser: the next dialog's. */
@@ -179,9 +175,7 @@
 					? prefilled.has(k)
 						? consensus(k)
 						: ''
-					: allTracksEqual(k)
-						? (tracks[0]?.values[k] ?? '')
-						: ''
+					: sharedTrackValue(tracks, k)
 			])
 		)
 	);
@@ -231,11 +225,6 @@
 	let accepted = $state<ImportEdits>({});
 	let suggested = $state(0);
 
-	function effective(id: number, k: string) {
-		return albumCols.includes(k)
-			? (albumValues[k] ?? '').trim() || accepted[id]?.[k] || original(id, k)
-			: (trackValues[id]?.[k] ?? '').trim();
-	}
 	/** Suggestions fill in the fields above as if typed. */
 	const getField = (id: number | null, k: string) =>
 		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
@@ -258,39 +247,22 @@
 
 	// The plan's values already include the base edits; what's typed here goes on top.
 	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
-	let edits = $derived.by(() => {
-		const out: ImportEdits = structuredClone(base);
-		for (const [id, values] of Object.entries(accepted)) Object.assign((out[+id] ??= {}), values);
-		const editable = new Set([...failing, ...disagree, ...albumCustomIds, ...trackCustomIds]);
-		for (const t of tracks) {
-			for (const k of editable) {
-				if (k === 'collection') continue;
-				const isCustom = customIdSet.has(k);
-				if (albumCols.includes(k)) {
-					const typed = (albumValues[k] ?? '').trim();
-					if (isCustom && !failing.includes(k) && !disagree.includes(k)) {
-						if (typed) {
-							if (typed !== original(t.id, k)) (out[t.id] ??= {})[k] = typed;
-						} else if (!customMixed(k) && original(t.id, k)) {
-							(out[t.id] ??= {})[k] = '';
-						}
-					} else {
-						const v = effective(t.id, k);
-						if (v && v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
-					}
-				} else {
-					const v = (trackValues[t.id]?.[k] ?? '').trim();
-					if (isCustom) {
-						if (v !== original(t.id, k)) (out[t.id] ??= {})[k] = v;
-					} else if (v && v !== original(t.id, k)) {
-						(out[t.id] ??= {})[k] = v;
-					}
-				}
-			}
-			if (collection !== (t.values.collection ?? '')) (out[t.id] ??= {}).collection = collection;
-		}
-		return out;
-	});
+	let edits = $derived(
+		buildImportEdits({
+			tracks,
+			base,
+			accepted,
+			failing,
+			disagree,
+			albumCols,
+			albumCustomIds,
+			trackCustomIds,
+			customIdSet,
+			albumValues,
+			trackValues,
+			collection
+		})
+	);
 
 	/** The latest plan from the server (updated as edits and collection change). */
 	let live = $state<ImportPlan>(initial);
@@ -513,7 +485,7 @@
 		untrack(() => {
 			for (const k of aIds) {
 				if (!(k in albumValues)) {
-					const initVal = allTracksEqual(k) ? (tracks[0]?.values[k] ?? '') : '';
+					const initVal = sharedTrackValue(tracks, k);
 					albumValues[k] = initVal;
 					startAlbum[k] = initVal;
 				}
@@ -969,7 +941,7 @@
 											disabled={notEditable.includes(k)}
 											placeholder={notEditable.includes(k)
 												? 'Read-only'
-												: isOptionalCustom && customMixed(k)
+												: isOptionalCustom && !tracksAgreeOn(tracks, k)
 													? 'Mixed (leave blank to keep)'
 													: isOptionalCustom
 														? `Optional · applies to all ${tracks.length} tracks`
@@ -1126,6 +1098,7 @@
 		backdrop-filter: blur(10px);
 	}
 	.dialog {
+		--ac-font-size: 14px;
 		width: min(960px, 100%);
 		max-height: calc(100dvh - 48px);
 		display: grid;
