@@ -99,11 +99,13 @@ fn unsort(sort: &str) -> String {
 }
 
 /// The best Latin alias: English and primary for its locale first. Search
-/// hints (misspellings and the like) never count.
+/// hints (misspellings and the like) and legal names never count.
 fn alias(aliases: &[Alias]) -> Option<&str> {
     aliases
         .iter()
-        .filter(|a| a.kind.as_deref() != Some("Search hint") && usable(&a.name))
+        .filter(|a| {
+            !matches!(a.kind.as_deref(), Some("Search hint" | "Legal name")) && usable(&a.name)
+        })
         .filter_map(|a| {
             let locale = a.locale.as_deref().unwrap_or("");
             let english = locale == "en" || locale.starts_with("en_") || locale.starts_with("en-");
@@ -119,13 +121,20 @@ fn alias(aliases: &[Alias]) -> Option<&str> {
         .map(|(_, a)| a.name.as_str())
 }
 
-/// A name in Latin script for `name`, from aliases or the sort name.
-fn latin_name(name: &str, aliases: &[Alias], sort_name: Option<&str>) -> Option<String> {
+/// A name in Latin script for `name`, from aliases, an entity's own Latin name,
+/// or the sort name.
+fn latin_name(
+    name: &str,
+    entity_name: Option<&str>,
+    aliases: &[Alias],
+    sort_name: Option<&str>,
+) -> Option<String> {
     if sorts_az(name) {
         return None;
     }
     alias(aliases)
         .map(str::to_string)
+        .or_else(|| entity_name.filter(|n| usable(n)).map(str::to_string))
         .or_else(|| sort_name.filter(|s| usable(s)).map(unsort))
 }
 
@@ -150,7 +159,7 @@ fn romanize_credit(credit: &mut [Credit], options: Options) -> u32 {
     let mut changed = 0;
     for c in credit {
         let sort = c.artist.sort_name.as_deref();
-        if let Some(name) = latin_name(&c.name, &c.artist.aliases, sort) {
+        if let Some(name) = latin_name(&c.name, c.artist.name.as_deref(), &c.artist.aliases, sort) {
             let reorder = options.family_first
                 && c.name.chars().any(family_first_script)
                 && has_family_name(c.artist.kind.as_deref());
@@ -304,7 +313,12 @@ pub fn romanize(
         names += romanize_credit(&mut track.artist_credit, options);
     }
     for label in out.label_info.iter_mut().filter_map(|l| l.label.as_mut()) {
-        if let Some(name) = latin_name(&label.name, &label.aliases, label.sort_name.as_deref()) {
+        if let Some(name) = latin_name(
+            &label.name,
+            None,
+            &label.aliases,
+            label.sort_name.as_deref(),
+        ) {
             label.name = name;
             names += 1;
         }
@@ -485,6 +499,46 @@ mod tests {
         assert_eq!(
             credit(Options { family_first: true }),
             "Nishikino Maki(CV.Pile) & Tokyo Jihen & Viktor Tsoi"
+        );
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn legal_name_aliases_are_ignored_and_artist_name_beats_sort_name() {
+        let original = release(
+            r#"{"id": "r", "title": "Finale",
+            "artist-credit": [
+                {"name": "削除", "joinphrase": " & ", "artist": {
+                    "id": "a", "type": "Person", "name": "Sakuzyo", "sort-name": "Sakuzyo",
+                    "aliases": [
+                        {"name": "Mitsuki Yoshida", "locale": "en", "primary": false, "type": "Legal name"},
+                        {"name": "Sakuzyo", "locale": "ja", "primary": false, "type": "Artist name"},
+                        {"name": "削除", "locale": "ja", "primary": true, "type": "Artist name"}
+                    ]}},
+                {"name": "ギガ", "joinphrase": " & ", "artist": {
+                    "id": "b", "type": "Person", "name": "ギガ", "sort-name": "Giga",
+                    "aliases": [
+                        {"name": "Shouta Honma", "locale": "en", "primary": true, "type": "Legal name"}
+                    ]}},
+                {"name": "澤野弘之", "joinphrase": " & ", "artist": {
+                    "id": "c", "type": "Person", "name": "SawanoHiroyuki[nZk]", "sort-name": "Sawano, Hiroyuki, nZk",
+                    "aliases": []}},
+                {"name": "坂本真綾", "artist": {
+                    "id": "d", "type": "Person", "name": "Maaya Sakamoto", "sort-name": "Sakamoto, Maaya",
+                    "aliases": []}}
+            ]}"#,
+        );
+        let credit = |options| {
+            let (r, _) = romanize(&original, None, options);
+            crate::musicbrainz::credit_name(&r.artist_credit)
+        };
+        assert_eq!(
+            credit(Options::default()),
+            "Sakuzyo & Giga & SawanoHiroyuki[nZk] & Maaya Sakamoto"
+        );
+        assert_eq!(
+            credit(Options { family_first: true }),
+            "Sakuzyo & Giga & SawanoHiroyuki[nZk] & Sakamoto Maaya"
         );
     }
 }
