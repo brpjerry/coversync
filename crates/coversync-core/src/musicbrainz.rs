@@ -1,8 +1,9 @@
 //! Clients for the AcoustID and MusicBrainz web services, each kept to the
 //! request rate the service asks for (AcoustID 3 a second, MusicBrainz 1),
-//! and for MusicBrainz's cover images on the Cover Art Archive. Answers from
-//! AcoustID and MusicBrainz are saved in a [`LookupCache`] and used instead of
-//! asking again (see [`Client`]).
+//! and for MusicBrainz's cover images on the Cover Art Archive (paced at 1 a
+//! second on its own throttle so covers don't queue behind lookups). Answers
+//! from AcoustID and MusicBrainz are saved in a [`LookupCache`] and used
+//! instead of asking again (see [`Client`]).
 
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -83,6 +84,7 @@ fn retry_delay(res: &ureq::http::Response<ureq::Body>, fallback: Duration) -> Du
 
 static ACOUSTID: Throttle = Throttle::new(Duration::from_millis(340));
 static MUSICBRAINZ: Throttle = Throttle::new(Duration::from_millis(1100));
+static COVER_ART: Throttle = Throttle::new(Duration::from_millis(1100));
 
 fn unreachable(service: &'static str) -> impl Fn(ureq::Error) -> Error {
     move |e| Error::Remote(format!("Couldn't reach {service}: {e}"))
@@ -871,12 +873,10 @@ enum Fetched {
     TooLarge,
 }
 
-fn fetch_image(url: &str, limit: usize, throttle: Option<&Throttle>) -> Result<Fetched> {
+fn fetch_image(url: &str, limit: usize, throttle: &Throttle) -> Result<Fetched> {
     let mut res = 'call: {
         for attempt in 0.. {
-            if let Some(t) = throttle {
-                t.wait();
-            }
+            throttle.wait();
             let res = ART_AGENT
                 .get(url)
                 .call()
@@ -886,21 +886,12 @@ fn fetch_image(url: &str, limit: usize, throttle: Option<&Throttle>) -> Result<F
                 // 403 and 410: an image the Internet Archive no longer
                 // serves, though the Cover Art Archive still lists it.
                 403 | 404 | 410 => return Ok(Fetched::Missing),
-                // Cover Art Archive shares MusicBrainz's rate-limiting gateway
-                // (429 with Retry-After), and the Internet Archive behind it
-                // has bad moments (5xx).
+                // Cover Art Archive sits behind MetaBrainz's rate-limiting
+                // gateway (429 with Retry-After), and the Internet Archive
+                // behind it has bad moments (5xx).
                 status @ (429 | 500..=599) if attempt < 2 => {
-                    let fallback = Duration::from_secs(if status == 429 {
-                        2 + attempt
-                    } else {
-                        1 + attempt
-                    });
-                    let delay = retry_delay(&res, fallback);
-                    if let Some(t) = throttle {
-                        t.backoff(delay);
-                    } else {
-                        std::thread::sleep(delay);
-                    }
+                    let fallback = Duration::from_secs(attempt + if status == 429 { 2 } else { 1 });
+                    throttle.backoff(retry_delay(&res, fallback));
                 }
                 status => {
                     return Err(Error::Remote(format!(
@@ -954,7 +945,7 @@ pub fn front_cover(
             match fetch_image(
                 &format!("{COVER_ART_URL}/{path}/{id}/{size}"),
                 limit,
-                Some(&MUSICBRAINZ),
+                &COVER_ART,
             )? {
                 Fetched::Image(bytes) => return Ok(Some((bytes, from))),
                 Fetched::Missing => break,
@@ -1258,7 +1249,10 @@ mod tests {
         for status in ["403 Forbidden", "410 Gone"] {
             let (url, asked) = answering(status);
             assert!(
-                matches!(fetch_image(&url, 1 << 20, None), Ok(Fetched::Missing)),
+                matches!(
+                    fetch_image(&url, 1 << 20, &Throttle::new(Duration::ZERO)),
+                    Ok(Fetched::Missing)
+                ),
                 "{status}"
             );
             assert_eq!(
@@ -1276,7 +1270,7 @@ mod tests {
         let ok = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nimg";
         let throttle = Throttle::new(Duration::ZERO);
         let (url, asked) = answering_seq(vec![too_many.into(), ok.into()]);
-        match fetch_image(&url, 1 << 20, Some(&throttle)).unwrap() {
+        match fetch_image(&url, 1 << 20, &throttle).unwrap() {
             Fetched::Image(bytes) => assert_eq!(bytes, b"img"),
             _ => panic!("expected image after 429 retry"),
         }
@@ -1284,11 +1278,11 @@ mod tests {
 
         // Persistent 429 stops after two retries (3 attempts total).
         let (url, asked) = answering_seq(vec![too_many.into()]);
-        let err = fetch_image(&url, 1 << 20, Some(&throttle)).err().unwrap();
+        let err = fetch_image(&url, 1 << 20, &throttle).err().unwrap();
         assert!(err.to_string().contains("429"), "{err}");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
 
-        // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent/invalid.
+        // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent or invalid.
         let capped = ureq::http::Response::builder()
             .status(429)
             .header("retry-after", "3600")
@@ -1298,6 +1292,14 @@ mod tests {
             retry_delay(&capped, Duration::from_secs(2)),
             MAX_RETRY_AFTER
         );
+        let missing = ureq::http::Response::builder()
+            .status(429)
+            .body(ureq::Body::builder().data(b"" as &[u8]))
+            .unwrap();
+        assert_eq!(
+            retry_delay(&missing, Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
         let invalid = ureq::http::Response::builder()
             .status(429)
             .header("retry-after", "not-a-number")
@@ -1306,6 +1308,19 @@ mod tests {
         assert_eq!(
             retry_delay(&invalid, Duration::from_secs(2)),
             Duration::from_secs(2)
+        );
+
+        // Throttle::backoff delays the next wait, and a shorter backoff never
+        // pulls an existing later slot earlier.
+        let delayed = Throttle::new(Duration::ZERO);
+        let start = Instant::now();
+        delayed.backoff(Duration::from_millis(60));
+        delayed.backoff(Duration::from_millis(5));
+        delayed.wait();
+        assert!(
+            start.elapsed() >= Duration::from_millis(50),
+            "elapsed={:?}",
+            start.elapsed()
         );
     }
 }
