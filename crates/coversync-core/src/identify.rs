@@ -2008,12 +2008,28 @@ fn track_suggestions(
             }
             let mut ours = local.values.clone();
             split.rewrite_all(&mut ours);
+            let before_for = |kind: &str, value: &str| {
+                originals
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map(|(_, v)| v.as_str())
+                    .filter(|v| *v != value)
+            };
+            let is_romanized = |current: &str, before: Option<&str>| {
+                before
+                    .is_some_and(|o| !title_key(o).is_empty() && title_key(current) == title_key(o))
+            };
             // A sort name sorts its artist: only suggest it where the artist
-            // agrees with MusicBrainz (or will be filled from it).
+            // agrees with MusicBrainz, is being romanized from it, or will be
+            // filled from it.
             let disagrees = |parent: &str| {
+                let current = ours.get(parent).filter(|v| !v.trim().is_empty());
                 let theirs = values.iter().find(|(k, _)| *k == parent).map(|(_, v)| v);
-                match (ours.get(parent), theirs) {
-                    (Some(ours), Some(theirs)) => differs(parent, ours, theirs),
+                match (current, theirs) {
+                    (Some(current), Some(theirs)) => {
+                        differs(parent, current, theirs)
+                            && !is_romanized(current, before_for(parent, theirs))
+                    }
                     _ => false,
                 }
             };
@@ -2035,20 +2051,10 @@ fn track_suggestions(
                 })
                 .filter_map(|(kind, value)| {
                     let current = ours.get(kind).filter(|v| !v.trim().is_empty());
-                    let before = originals
-                        .iter()
-                        .find(|(k, _)| *k == kind)
-                        .map(|(_, v)| v)
-                        .filter(|v| **v != value)
-                        .cloned();
+                    let before = before_for(kind, &value).map(str::to_string);
                     // The tag is MusicBrainz's original-script value, give or
                     // take case, spacing and punctuation.
-                    let romanizes = match (current, &before) {
-                        (Some(c), Some(o)) => {
-                            !title_key(o).is_empty() && title_key(c) == title_key(o)
-                        }
-                        _ => false,
-                    };
+                    let romanizes = current.is_some_and(|c| is_romanized(c, before.as_deref()));
                     let suggestion = Suggestion {
                         kind,
                         current: current.cloned(),
@@ -2826,6 +2832,64 @@ mod tests {
         // Empty artist: both come from MusicBrainz.
         assert_eq!(find(&out[1], "artist_sort").unwrap().value, "Aikai");
         assert_eq!(find(&out[1], "album_artist_sort").unwrap().value, "Aikai");
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn sort_names_are_suggested_for_romanized_artists() {
+        let credit = |name: &str, sort: &str| -> Vec<mb::Credit> {
+            serde_json::from_value(serde_json::json!([
+                {"name": name, "joinphrase": "", "artist": {"id": "a-1", "sort-name": sort}}
+            ]))
+            .unwrap()
+        };
+        let mut romanized = release();
+        romanized.artist_credit = credit("Giga", "Giga");
+        romanized.media[0].tracks[0].artist_credit = credit("Rin (CV. Riho)", "Riho");
+        romanized.media[0].tracks[1].artist_credit = credit("Giga", "Giga");
+
+        let mut original = release();
+        original.artist_credit = credit("ギガP", "Giga");
+        original.media[0].tracks[0].artist_credit = credit("凛 (CV. 里穂)", "Riho");
+        original.media[0].tracks[1].artist_credit = credit("ギガ", "Giga");
+
+        // Track 1 has MusicBrainz's original-script artist & album_artist (with fullwidth punctuation).
+        let romanized_track = local(
+            1,
+            &[
+                ("track_number", "1"),
+                ("title", "Thaw"),
+                ("album_artist", "ギガP"),
+                ("artist", "凛（CV：里穂）"),
+            ],
+        );
+        // Track 2 has a genuinely different artist ("Reol" vs "ギガ" -> "Giga"),
+        // while its album_artist is whitespace-only (treated as empty).
+        let differing_track = local(
+            2,
+            &[
+                ("track_number", "2"),
+                ("title", "Don’t Look Back"),
+                ("album_artist", "   "),
+                ("artist", "Reol"),
+            ],
+        );
+        let split = Splitter::new(";", &["(CV".into()]);
+        let out = suggestions(
+            &[romanized_track, differing_track],
+            &romanized,
+            Some(&original),
+            &split,
+        );
+        assert!(find(&out[0], "artist").unwrap().romanizes);
+        assert_eq!(find(&out[0], "artist_sort").unwrap().value, "Riho");
+        assert!(find(&out[0], "album_artist").unwrap().romanizes);
+        assert_eq!(find(&out[0], "album_artist_sort").unwrap().value, "Giga");
+
+        // Genuinely differing artist still suppresses artist_sort, while whitespace-only album_artist fills it.
+        assert!(!find(&out[1], "artist").unwrap().romanizes);
+        assert!(find(&out[1], "artist_sort").is_none());
+        assert_eq!(find(&out[1], "album_artist_sort").unwrap().value, "Giga");
     }
 
     #[test]
