@@ -175,7 +175,7 @@ fn romanize_credit(credit: &mut [Credit], options: Options) -> u32 {
     changed
 }
 
-fn recordings(release: &Release) -> HashSet<&str> {
+pub(crate) fn recordings(release: &Release) -> HashSet<&str> {
     release
         .media
         .iter()
