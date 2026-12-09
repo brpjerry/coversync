@@ -81,6 +81,9 @@ impl IntoResponse for ApiError {
 impl From<coversync_core::Error> for ApiError {
     fn from(e: coversync_core::Error) -> Self {
         use coversync_core::Error::*;
+        if let Remote(ref msg) = e {
+            tracing::warn!("upstream error: {msg}");
+        }
         let code = match e {
             NotFound => StatusCode::NOT_FOUND,
             Tags(_) | Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,

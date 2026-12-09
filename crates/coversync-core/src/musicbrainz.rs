@@ -13,7 +13,11 @@ use sha2::{Digest, Sha256};
 use crate::lookups::{self, LookupCache, Service};
 use crate::{Error, Result};
 
-const USER_AGENT: &str = concat!("coversync/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!(
+    "coversync/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/brpjerry/coversync)"
+);
 const ACOUSTID_URL: &str = "https://api.acoustid.org/v2/lookup";
 const MUSICBRAINZ_URL: &str = "https://musicbrainz.org/ws/2";
 /// Release artist credited on compilations of many artists.
@@ -54,6 +58,27 @@ impl Throttle {
         }
         *next = Some(Instant::now() + self.gap);
     }
+
+    /// Push the next request slot out by at least `delay` (for Retry-After).
+    fn backoff(&self, delay: Duration) {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let until = Instant::now() + delay;
+        if next.is_none_or(|at| until > at) {
+            *next = Some(until);
+        }
+    }
+}
+
+/// Cap server-requested Retry-After delays so a single request never stalls.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+
+fn retry_delay(res: &ureq::http::Response<ureq::Body>, fallback: Duration) -> Duration {
+    res.headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|secs| Duration::from_secs(secs).min(MAX_RETRY_AFTER))
+        .unwrap_or(fallback)
 }
 
 static ACOUSTID: Throttle = Throttle::new(Duration::from_millis(340));
@@ -794,7 +819,9 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
             }
             404 => return Err(Error::NotFound),
             // Over the rate limit, or briefly unavailable.
-            429 | 503 if attempt < 2 => std::thread::sleep(Duration::from_secs(2 + attempt)),
+            429 | 503 if attempt < 2 => {
+                MUSICBRAINZ.backoff(retry_delay(&res, Duration::from_secs(2 + attempt)));
+            }
             status => {
                 return Err(Error::Remote(format!("MusicBrainz returned HTTP {status}")));
             }
@@ -844,9 +871,12 @@ enum Fetched {
     TooLarge,
 }
 
-fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
+fn fetch_image(url: &str, limit: usize, throttle: Option<&Throttle>) -> Result<Fetched> {
     let mut res = 'call: {
         for attempt in 0.. {
+            if let Some(t) = throttle {
+                t.wait();
+            }
             let res = ART_AGENT
                 .get(url)
                 .call()
@@ -856,8 +886,22 @@ fn fetch_image(url: &str, limit: usize) -> Result<Fetched> {
                 // 403 and 410: an image the Internet Archive no longer
                 // serves, though the Cover Art Archive still lists it.
                 403 | 404 | 410 => return Ok(Fetched::Missing),
-                // The Internet Archive behind it has bad moments.
-                500..=599 if attempt < 2 => std::thread::sleep(Duration::from_secs(1 + attempt)),
+                // Cover Art Archive shares MusicBrainz's rate-limiting gateway
+                // (429 with Retry-After), and the Internet Archive behind it
+                // has bad moments (5xx).
+                status @ (429 | 500..=599) if attempt < 2 => {
+                    let fallback = Duration::from_secs(if status == 429 {
+                        2 + attempt
+                    } else {
+                        1 + attempt
+                    });
+                    let delay = retry_delay(&res, fallback);
+                    if let Some(t) = throttle {
+                        t.backoff(delay);
+                    } else {
+                        std::thread::sleep(delay);
+                    }
+                }
                 status => {
                     return Err(Error::Remote(format!(
                         "Cover Art Archive returned HTTP {status}"
@@ -907,7 +951,11 @@ pub fn front_cover(
             )));
         }
         for size in ["front", "front-1200"] {
-            match fetch_image(&format!("{COVER_ART_URL}/{path}/{id}/{size}"), limit)? {
+            match fetch_image(
+                &format!("{COVER_ART_URL}/{path}/{id}/{size}"),
+                limit,
+                Some(&MUSICBRAINZ),
+            )? {
                 Fetched::Image(bytes) => return Ok(Some((bytes, from))),
                 Fetched::Missing => break,
                 Fetched::TooLarge => continue,
@@ -1169,26 +1217,36 @@ mod tests {
         assert_eq!(credit_sort(&credit), "Beatles, The & Friend");
     }
 
-    /// A local server answering every request with `status` and no body;
-    /// its URL, and how many requests it has had.
-    fn answering(status: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    /// A local server answering requests with each raw HTTP response in
+    /// `responses` (repeating the last one); its URL and request count.
+    fn answering_seq(
+        responses: Vec<String>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         use std::sync::atomic::{AtomicUsize, Ordering};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/release/x/front", listener.local_addr().unwrap());
         let asked = std::sync::Arc::new(AtomicUsize::new(0));
         let count = asked.clone();
-        let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { return };
                 let mut request = [0u8; 4096];
                 let _ = stream.read(&mut request);
-                count.fetch_add(1, Ordering::SeqCst);
+                let i = count.fetch_add(1, Ordering::SeqCst);
+                let answer = &responses[i.min(responses.len() - 1)];
                 let _ = stream.write_all(answer.as_bytes());
             }
         });
         (url, asked)
+    }
+
+    /// A local server answering every request with `status` and no body;
+    /// its URL, and how many requests it has had.
+    fn answering(status: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        answering_seq(vec![format!(
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )])
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1200,7 +1258,7 @@ mod tests {
         for status in ["403 Forbidden", "410 Gone"] {
             let (url, asked) = answering(status);
             assert!(
-                matches!(fetch_image(&url, 1 << 20), Ok(Fetched::Missing)),
+                matches!(fetch_image(&url, 1 << 20, None), Ok(Fetched::Missing)),
                 "{status}"
             );
             assert_eq!(
@@ -1209,5 +1267,45 @@ mod tests {
                 "{status}"
             );
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn cover_art_retries_http_429_and_honors_retry_after() {
+        let too_many = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nimg";
+        let throttle = Throttle::new(Duration::ZERO);
+        let (url, asked) = answering_seq(vec![too_many.into(), ok.into()]);
+        match fetch_image(&url, 1 << 20, Some(&throttle)).unwrap() {
+            Fetched::Image(bytes) => assert_eq!(bytes, b"img"),
+            _ => panic!("expected image after 429 retry"),
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // Persistent 429 stops after two retries (3 attempts total).
+        let (url, asked) = answering_seq(vec![too_many.into()]);
+        let err = fetch_image(&url, 1 << 20, Some(&throttle)).err().unwrap();
+        assert!(err.to_string().contains("429"), "{err}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent/invalid.
+        let capped = ureq::http::Response::builder()
+            .status(429)
+            .header("retry-after", "3600")
+            .body(ureq::Body::builder().data(b"" as &[u8]))
+            .unwrap();
+        assert_eq!(
+            retry_delay(&capped, Duration::from_secs(2)),
+            MAX_RETRY_AFTER
+        );
+        let invalid = ureq::http::Response::builder()
+            .status(429)
+            .header("retry-after", "not-a-number")
+            .body(ureq::Body::builder().data(b"" as &[u8]))
+            .unwrap();
+        assert_eq!(
+            retry_delay(&invalid, Duration::from_secs(2)),
+            Duration::from_secs(2)
+        );
     }
 }
