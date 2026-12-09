@@ -175,7 +175,7 @@ fn romanize_credit(credit: &mut [Credit], options: Options) -> u32 {
     changed
 }
 
-fn recordings(release: &Release) -> HashSet<&str> {
+pub(crate) fn recordings(release: &Release) -> HashSet<&str> {
     release
         .media
         .iter()
@@ -203,6 +203,17 @@ pub fn linked_tracklists(release: &Release) -> Vec<String> {
         .collect();
     links.sort();
     links.into_iter().map(|(_, id)| id.to_string()).collect()
+}
+
+/// Original releases that `release` is linked as a translated or transliterated
+/// tracklist of (`transl-tracklisting`, direction `backward`).
+pub fn linked_originals(release: &Release) -> Vec<String> {
+    release
+        .relations
+        .iter()
+        .filter(|r| r.kind == "transl-tracklisting" && r.direction == "backward")
+        .filter_map(|r| r.release.as_ref().map(|rel| rel.id.clone()))
+        .collect()
 }
 
 /// Whether `tracklist` lists `release`'s tracks in Latin script: mostly the
