@@ -207,7 +207,7 @@ pub async fn start(
             // evidence gathered already will do.
             let best = evidence
                 .as_ref()
-                .and_then(|ev| ev.candidates.first().map(|c| c.id.clone()));
+                .and_then(|ev| ev.auto_release().map(str::to_string));
             // Saved lookups are used and kept only while Inbox setup says so.
             let lookups = setup.save_lookups.then_some(&state.lookups);
             match (release.as_deref().or(best.as_deref()), evidence) {
@@ -223,7 +223,8 @@ pub async fn start(
                         &progress,
                     )?,
                 )),
-                _ => {
+                (None, Some(ev)) => Ok((None, ev.unmatched())),
+                (_, None) => {
                     let key = state.lib.acoustid_key()?;
                     let client = musicbrainz::Client {
                         cache: lookups,

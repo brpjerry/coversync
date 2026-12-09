@@ -882,7 +882,9 @@
 				</p>
 			{:else}
 				<p class="stage">
-					No MusicBrainz match found.{#if lookedUp}<span
+					{result?.candidates.length
+						? 'No confident MusicBrainz match found.'
+						: 'No MusicBrainz match found.'}{#if lookedUp}<span
 							class="saved"
 							title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
 							>{` · looked up ${lookedUp}`}</span
@@ -936,14 +938,19 @@
 	</header>
 
 	{#if result}
-		{#if result.candidates.length > 1}
+		{#if result.candidates.length > 1 || (!result.release && result.candidates.length > 0)}
 			<label class="pick" in:fade={{ duration: 200 }}>
 				<span>Release</span>
 				<select
-					value={result.release?.id}
-					onchange={(e) => switchRelease(e.currentTarget.value)}
+					value={result.release?.id ?? ''}
+					onchange={(e) => {
+						if (e.currentTarget.value) switchRelease(e.currentTarget.value);
+					}}
 					aria-label="Release to use"
 				>
+					{#if !result.release}
+						<option value="" disabled>Choose a release…</option>
+					{/if}
 					{#each result.candidates as c (c.id)}
 						<option value={c.id}>{candidateText(c)}</option>
 					{/each}

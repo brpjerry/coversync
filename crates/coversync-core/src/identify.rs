@@ -248,6 +248,12 @@ struct Local {
 pub struct Evidence {
     tracks: Vec<Local>,
     pub candidates: Vec<Candidate>,
+    /// Release chosen automatically for this evidence; None when nothing
+    /// matched or audio candidates were too weak to auto-select.
+    auto_release: Option<String>,
+    /// Note shown only when no release is selected (weak candidates kept for
+    /// manual selection).
+    unmatched_note: Option<String>,
     method: Method,
     fingerprinted: u32,
     recognized: u32,
@@ -263,6 +269,33 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// The release chosen automatically for this evidence, if any.
+    pub fn auto_release(&self) -> Option<&str> {
+        self.auto_release.as_deref()
+    }
+
+    /// An identification with no release selected, keeping any weak candidates
+    /// available for manual selection.
+    pub fn unmatched(&self) -> Identification {
+        let mut notes = self.notes.clone();
+        if let Some(note) = &self.unmatched_note {
+            notes.push(note.clone());
+        }
+        Identification {
+            method: self.method,
+            release: None,
+            candidates: self.candidates.clone(),
+            fingerprinted: self.fingerprinted,
+            recognized: self.recognized,
+            tracks: Vec::new(),
+            missing: Vec::new(),
+            missing_discs: Vec::new(),
+            notes,
+            romanization: None,
+            saved: self.saved,
+            other_artist: None,
+        }
+    }
     fn release(&self, cache: Option<&LookupCache>, id: &str) -> Result<mb::Answer<Arc<Release>>> {
         let cached = self
             .releases
@@ -407,6 +440,7 @@ impl Evidence {
     /// `releases` if it wasn't listed yet) so subsequent automatic re-suggests
     /// (such as toggling Prefer English) stay on the resolved release.
     fn promote_candidate(&mut self, picked_id: &str) {
+        self.auto_release = Some(picked_id.to_string());
         if let Some(pos) = self.candidates.iter().position(|c| c.id == picked_id) {
             if pos > 0 {
                 let entry = self.candidates.remove(pos);
@@ -792,9 +826,15 @@ fn audio_candidates(
             })
             .then_with(|| a.1.release.id.cmp(&b.1.release.id))
     });
-    let trusted = ranked
-        .first()
-        .is_some_and(|(_, t)| !t.scores.is_empty() && t.scores.len() * 2 >= recognized);
+    // Trust an audio candidate only when it covers at least half of recognized
+    // tracks and either covers at least half of the album or is corroborated
+    // by at least two distinct tracks (a single shared track on a 3+ track
+    // album can easily belong to an unrelated solo album or compilation).
+    let trusted = ranked.first().is_some_and(|(_, t)| {
+        !t.scores.is_empty()
+            && t.scores.len() * 2 >= recognized
+            && (t.scores.len() * 2 >= tracks.len() || t.scores.len() >= 2)
+    });
     let candidates = ranked
         .into_iter()
         .take(MAX_CANDIDATES)
@@ -1280,9 +1320,30 @@ pub fn identify(
     candidates.retain(|c| seen.insert(c.id.clone()));
     candidates.truncate(MAX_CANDIDATES);
 
+    let auto_release = candidates
+        .first()
+        .filter(|best| should_auto_select(&tracks, method, trusted, best))
+        .map(|best| best.id.clone());
+    let unmatched_note = if auto_release.is_none() && !candidates.is_empty() {
+        let best_matched = candidates.first().map_or(0, |c| c.matched);
+        let by = listed(&searched);
+        let search_note = if searched.is_empty() {
+            "the album has no title, barcode, or ISRCs to search MusicBrainz".to_string()
+        } else {
+            format!("MusicBrainz search by {by} returned no results")
+        };
+        Some(format!(
+            "AcoustID matched at most {best_matched} of {n} tracks to any single release, and {search_note}. Pick a release above if one is the right album."
+        ))
+    } else {
+        None
+    };
+
     let mut evidence = Evidence {
         tracks,
         candidates,
+        auto_release,
+        unmatched_note,
         method,
         fingerprinted,
         recognized,
@@ -1291,9 +1352,8 @@ pub fn identify(
         saved,
         releases: Mutex::default(),
     };
-    let result = match evidence.candidates.first() {
-        Some(best) => {
-            let best_id = best.id.clone();
+    let result = match evidence.auto_release.clone() {
+        Some(best_id) => {
             let result = suggest(
                 &evidence,
                 client.cache,
@@ -1310,22 +1370,24 @@ pub fn identify(
             }
             result
         }
-        None => Identification {
-            method,
-            release: None,
-            candidates: Vec::new(),
-            fingerprinted,
-            recognized,
-            tracks: Vec::new(),
-            missing: Vec::new(),
-            missing_discs: Vec::new(),
-            notes: evidence.notes.clone(),
-            romanization: None,
-            saved: evidence.saved,
-            other_artist: None,
-        },
+        None => evidence.unmatched(),
     };
     Ok((evidence, result))
+}
+
+/// Whether the top candidate is strong enough to auto-select without asking the
+/// user to choose it first.
+fn should_auto_select(tracks: &[Local], method: Method, trusted: bool, best: &Candidate) -> bool {
+    if method != Method::Acoustid || trusted {
+        return true;
+    }
+    if consensus(tracks, "mb_release_id") == Some(best.id.as_str()) {
+        return true;
+    }
+    let album = consensus(tracks, "album")
+        .map(title_key)
+        .filter(|t| !t.is_empty());
+    album.is_some() && album == Some(title_key(&best.title))
 }
 
 /// Suggest tags from release `release_id`; `chosen` when picked by hand.
@@ -1483,11 +1545,10 @@ pub fn suggest(
     })
 }
 
-/// The release's artist, when the album's tags name an artist and the
-/// release credits none of its names (as credited, its own name, sort name
-/// or an alias, on the track or the release) on any track paired with it;
-/// None when they agree, or nothing could be compared. `shown` is its
-/// romanized copy, if any, laid out the same.
+/// The release's artist, when more comparable paired tracks disagree with the
+/// release's credits (as credited, its own name, sort name or an alias, on the
+/// track or the release) than agree; None when at least half agree, or nothing
+/// could be compared. `shown` is its romanized copy, if any, laid out the same.
 fn other_artist(
     tracks: &[Local],
     release: &Release,
@@ -1525,7 +1586,8 @@ fn other_artist(
     // Who the release credits, for the note: its artist, else (for a
     // compilation) a paired track's.
     let mut by = mb::credit_name(&release.artist_credit);
-    let mut flagged = false;
+    let mut agreed = 0usize;
+    let mut disagreed = 0usize;
     for (track, hit) in tracks.iter().zip(mapped) {
         let Some((m, t, _)) = hit else { continue };
         let own = own_artists(track, split);
@@ -1543,7 +1605,8 @@ fn other_artist(
             continue;
         }
         if credited_to(&own, &credited) {
-            return None;
+            agreed += 1;
+            continue;
         }
         if by.trim().is_empty() || various(&by) {
             let track = release.media.get(*m).and_then(|m| m.tracks.get(*t));
@@ -1557,9 +1620,9 @@ fn other_artist(
         {
             by = name.clone();
         }
-        flagged = true;
+        disagreed += 1;
     }
-    flagged.then(|| {
+    (disagreed > 0 && agreed < disagreed).then(|| {
         if by.trim().is_empty() {
             "another artist".into()
         } else {
@@ -1764,12 +1827,33 @@ fn map_tracks(
         }
     }
     // Numbers only mean the same thing when the release is laid out like the
-    // album; on a bigger or smaller one, track 3 is some other song.
+    // album, existing audio/ISRC matches agree with track numbering, and a
+    // lone audio/ISRC hit on a 3+ track album has corroboration; otherwise
+    // track 3 is some other song.
+    let verified = out.iter().filter(|m| m.is_some()).count();
+    let aligned = tracks.iter().zip(&out).all(|(local, hit)| match hit {
+        Some((m, t, _)) => {
+            let disc = release.media[*m].position.unwrap_or(*m as u32 + 1);
+            let pos = release.media[*m].tracks[*t]
+                .position
+                .unwrap_or(*t as u32 + 1);
+            local.track.is_none_or(|n| n == pos) && (single || local.disc.is_none_or(|d| d == disc))
+        }
+        None => true,
+    });
+    let corroborated = verified == 0
+        || verified >= 2
+        || verified * 2 >= tracks.len()
+        || consensus(tracks, "mb_release_id") == Some(release.id.as_str())
+        || album_title_matches(tracks, release, original)
+        || has_title_match(tracks, &out, &taken, &positions, release, original);
     let same_shape = positions.len() == tracks.len()
         && release
             .media
             .iter()
-            .all(|m| m.size() as usize == m.tracks.len());
+            .all(|m| m.size() as usize == m.tracks.len())
+        && aligned
+        && corroborated;
     for (i, local) in tracks.iter().enumerate() {
         let Some(pos) = local.track.filter(|_| same_shape && out[i].is_none()) else {
             continue;
@@ -1842,6 +1926,50 @@ fn map_tracks(
         }
     }
     out
+}
+
+fn album_title_matches(tracks: &[Local], release: &Release, original: Option<&Release>) -> bool {
+    let Some(album) = consensus(tracks, "album")
+        .map(title_key)
+        .filter(|t| !t.is_empty())
+    else {
+        return false;
+    };
+    title_key(&release.title) == album || original.is_some_and(|o| title_key(&o.title) == album)
+}
+
+fn has_title_match(
+    tracks: &[Local],
+    out: &[Option<(usize, usize, Via)>],
+    taken: &HashSet<(usize, usize)>,
+    positions: &[(usize, usize, u32, u32)],
+    release: &Release,
+    original: Option<&Release>,
+) -> bool {
+    let mut free_titles: HashSet<String> = HashSet::new();
+    for &(m, t, _, _) in positions {
+        if taken.contains(&(m, t)) {
+            continue;
+        }
+        let k = fold(&release.media[m].tracks[t].title).to_lowercase();
+        if !k.is_empty() {
+            free_titles.insert(k);
+        }
+        if let Some(orig) = original {
+            let ok = fold(&orig.media[m].tracks[t].title).to_lowercase();
+            if !ok.is_empty() {
+                free_titles.insert(ok);
+            }
+        }
+    }
+    tracks.iter().zip(out).any(|(local, hit)| {
+        hit.is_none()
+            && local
+                .values
+                .get("title")
+                .map(|t| fold(t).to_lowercase())
+                .is_some_and(|k| !k.is_empty() && free_titles.contains(&k))
+    })
 }
 
 /// A release track's position as tracks are shown: "3", or "2-3" for disc 2
@@ -3735,9 +3863,12 @@ mod tests {
             t1.recordings.push(("rec-1".into(), "a1".into(), 1.0));
             let mut t2 = local(2, &[("album", "Luminous"), ("track_number", "2")]);
             t2.recordings.push(("rec-2".into(), "a2".into(), 1.0));
+            let auto_release = candidates.first().map(|c| c.id.clone());
             Evidence {
                 tracks: vec![t1, t2],
                 candidates,
+                auto_release,
+                unmatched_note: None,
                 method: Method::Acoustid,
                 fingerprinted: 2,
                 recognized: 2,
@@ -4011,5 +4142,322 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.release.as_ref().unwrap().id, pseudo_id);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn sparse_single_track_acoustid_hit_is_not_trusted_or_auto_selected() {
+        let split = Splitter::new(";", &[]);
+        // 11-track compilation ("Athenarium"): track 4 ("YUC'e") matches an
+        // unrelated 11-track solo album ("Future Cαke"), track 8 matches a VA
+        // compilation, and the other 9 tracks have no linked MB recordings.
+        let mut results: Vec<Vec<AcoustResult>> = (0..11).map(|_| Vec::new()).collect();
+        results[3] = serde_json::from_str(
+            r#"[{"id": "a4", "score": 0.99, "recordings": [{"id": "rec-yuce",
+                "artists": [{"name": "YUC'e"}],
+                "releases": [{"id": "future-cake", "title": "Future Cαke", "track_count": 11}]}]}]"#,
+        )
+        .unwrap();
+        results[7] = serde_json::from_str(
+            r#"[{"id": "a8", "score": 0.98, "recordings": [{"id": "rec-other",
+                "artists": [{"name": "Someone"}],
+                "releases": [{"id": "va-comp", "title": "Some VA", "track_count": 22}]}]}]"#,
+        )
+        .unwrap();
+        let tracks: Vec<Local> = (1..=11)
+            .map(|n| {
+                let artist = if n == 4 { "YUC'e" } else { "Other Artist" };
+                local(
+                    n,
+                    &[
+                        ("album", "Athenarium"),
+                        ("album_artist", "Silence Records × NIZI-RINGO"),
+                        ("artist", artist),
+                        ("track_number", &n.to_string()),
+                    ],
+                )
+            })
+            .collect();
+
+        let (candidates, trusted) = audio_candidates(&tracks, &results, &split);
+        assert!(!trusted, "1 of 11 tracks must not be trusted");
+        assert_eq!(candidates[0].id, "future-cake");
+        assert_eq!(candidates[0].matched, 1);
+        assert!(
+            !should_auto_select(&tracks, Method::Acoustid, trusted, &candidates[0]),
+            "unrelated 1-of-11 candidate must not be auto-selected"
+        );
+
+        // Even a 3-track album with only 1 matched track isn't trusted.
+        let (c3, t3) =
+            audio_candidates(&tracks[..3], &[results[3].clone(), vec![], vec![]], &split);
+        assert_eq!(c3[0].id, "future-cake");
+        assert!(!t3);
+
+        // A 2-track single with 1 matched track (50%) IS trusted.
+        let (_, t2) = audio_candidates(&tracks[..2], &[results[3].clone(), vec![]], &split);
+        assert!(t2);
+
+        // 2 distinct agreeing tracks on an 11-track album IS trusted.
+        let mut two_hits = results.clone();
+        two_hits[4] = serde_json::from_str(
+            r#"[{"id": "a5", "score": 0.99, "recordings": [{"id": "rec-2",
+                "artists": [{"name": "YUC'e"}],
+                "releases": [{"id": "future-cake", "title": "Future Cαke", "track_count": 11}]}]}]"#,
+        )
+        .unwrap();
+        let (c_two, t_two) = audio_candidates(&tracks, &two_hits, &split);
+        assert_eq!(c_two[0].id, "future-cake");
+        assert!(t_two);
+
+        // Corroboration via tag method, album title, or mb_release_id allows auto-select.
+        assert!(should_auto_select(
+            &tracks,
+            Method::Tags,
+            false,
+            &candidates[0]
+        ));
+        let titled = vec![local(1, &[("album", "Future Cαke")]); 11];
+        assert!(should_auto_select(
+            &titled,
+            Method::Acoustid,
+            false,
+            &candidates[0]
+        ));
+        let mb_tagged = vec![local(1, &[("mb_release_id", "future-cake")]); 11];
+        assert!(should_auto_select(
+            &mb_tagged,
+            Method::Acoustid,
+            false,
+            &candidates[0]
+        ));
+
+        // Evidence::unmatched keeps candidates and unmatched_note, while manual
+        // suggest() drops unmatched_note.
+        let ev = Evidence {
+            tracks: tracks.clone(),
+            candidates: candidates.clone(),
+            auto_release: None,
+            unmatched_note: Some("Pick a release above if one is the right album.".into()),
+            method: Method::Acoustid,
+            fingerprinted: 11,
+            recognized: 2,
+            notes: Vec::new(),
+            fresh: false,
+            saved: None,
+            releases: Mutex::new(HashMap::from([(
+                "future-cake".into(),
+                mb::Answer {
+                    value: Arc::new(release()),
+                    saved: None,
+                },
+            )])),
+        };
+        assert_eq!(ev.auto_release(), None);
+        let unmatched = ev.unmatched();
+        assert!(unmatched.release.is_none());
+        assert_eq!(unmatched.candidates.len(), 2);
+        assert!(unmatched.notes.iter().any(|n| n.contains("Pick a release")));
+        let manual = suggest(&ev, None, "future-cake", true, None, &split, &|_| {}).unwrap();
+        assert!(manual.release.is_some());
+        assert!(!manual.notes.iter().any(|n| n.contains("Pick a release")));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn map_tracks_skips_position_pairing_when_unaligned_or_uncorroborated() {
+        let four_track: Release = serde_json::from_str(
+            r#"{
+                "id": "rel-4",
+                "title": "Future Cαke",
+                "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}],
+                "media": [{
+                    "position": 1,
+                    "track-count": 4,
+                    "tracks": [
+                        {"id": "t1", "position": 1, "title": "Song A", "recording": {"id": "r1"}},
+                        {"id": "t2", "position": 2, "title": "Song B", "recording": {"id": "r2"}},
+                        {"id": "t3", "position": 3, "title": "Song C", "recording": {"id": "r3"}},
+                        {"id": "t4", "position": 4, "title": "戦国HOP", "recording": {"id": "r4"}}
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        // 1. Position contradiction: local track 2 matches release track 4 by
+        // AcoustID -> no blind Via::Position pairing for tracks 1, 3, 4.
+        let mut contradicted = vec![
+            local(
+                1,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "YouMe"),
+                    ("track_number", "1"),
+                ],
+            ),
+            local(
+                2,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "戦国HOP"),
+                    ("track_number", "2"),
+                ],
+            ),
+            local(
+                3,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "Song C"),
+                    ("track_number", "3"),
+                ],
+            ),
+            local(
+                4,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "Hare"),
+                    ("track_number", "4"),
+                ],
+            ),
+        ];
+        contradicted[1]
+            .recordings
+            .push(("r4".into(), "a2".into(), 0.99));
+        let mapped = map_tracks(&contradicted, &four_track, None);
+        assert_eq!(mapped[0], None);
+        assert_eq!(mapped[1], Some((0, 3, Via::Acoustid)));
+        // Exact title match still works via Via::Title, never Via::Position.
+        assert_eq!(mapped[2], Some((0, 2, Via::Title)));
+        assert_eq!(mapped[3], None);
+
+        // 2. Same position (local track 4 -> release track 4), but lone 1-of-4
+        // hit with unrelated album title and no other matching track titles ->
+        // still no blind Via::Position pairing.
+        let mut uncorroborated = vec![
+            local(
+                1,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "YouMe"),
+                    ("track_number", "1"),
+                ],
+            ),
+            local(
+                2,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "-Yashiro-"),
+                    ("track_number", "2"),
+                ],
+            ),
+            local(
+                3,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "羽衣乃舞"),
+                    ("track_number", "3"),
+                ],
+            ),
+            local(
+                4,
+                &[
+                    ("album", "Athenarium"),
+                    ("title", "戦国HOP"),
+                    ("track_number", "4"),
+                ],
+            ),
+        ];
+        uncorroborated[3]
+            .recordings
+            .push(("r4".into(), "a4".into(), 0.99));
+        let mapped = map_tracks(&uncorroborated, &four_track, None);
+        assert_eq!(mapped[0], None);
+        assert_eq!(mapped[1], None);
+        assert_eq!(mapped[2], None);
+        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
+
+        // 3. Same lone aligned hit WITH matching album title -> Via::Position works.
+        let mut same_album = uncorroborated.clone();
+        for t in &mut same_album {
+            t.values.insert("album".into(), "Future Cαke".into());
+        }
+        let mapped = map_tracks(&same_album, &four_track, None);
+        assert_eq!(mapped[0], Some((0, 0, Via::Position)));
+        assert_eq!(mapped[1], Some((0, 1, Via::Position)));
+        assert_eq!(mapped[2], Some((0, 2, Via::Position)));
+        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
+
+        // 4. Two aligned AcoustID hits -> corroborated, so remaining tracks pair by position.
+        let mut two_aligned = uncorroborated.clone();
+        two_aligned[0]
+            .recordings
+            .push(("r1".into(), "a1".into(), 0.99));
+        let mapped = map_tracks(&two_aligned, &four_track, None);
+        assert_eq!(mapped[0], Some((0, 0, Via::Acoustid)));
+        assert_eq!(mapped[1], Some((0, 1, Via::Position)));
+        assert_eq!(mapped[2], Some((0, 2, Via::Position)));
+        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn other_artist_flags_compilation_when_most_tracks_disagree() {
+        let solo: Release = serde_json::from_str(
+            r#"{
+                "id": "rel-solo",
+                "title": "Future Cαke",
+                "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}],
+                "media": [{
+                    "position": 1,
+                    "track-count": 4,
+                    "tracks": [
+                        {"id": "t1", "position": 1, "title": "A", "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}]},
+                        {"id": "t2", "position": 2, "title": "B", "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}]},
+                        {"id": "t3", "position": 3, "title": "C", "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}]},
+                        {"id": "t4", "position": 4, "title": "D", "artist-credit": [{"name": "YUC'e", "artist": {"id": "y"}}]}
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let split = Splitter::new(";", &[]);
+        let mapped = vec![
+            Some((0, 0, Via::Position)),
+            Some((0, 1, Via::Position)),
+            Some((0, 2, Via::Position)),
+            Some((0, 3, Via::Acoustid)),
+        ];
+        // 1 track agrees ("YUC'e"), 3 tracks disagree -> flagged.
+        let tracks = vec![
+            local(
+                1,
+                &[
+                    ("album_artist", "Silence Records"),
+                    ("artist", "enzo underworld"),
+                ],
+            ),
+            local(
+                2,
+                &[("album_artist", "Silence Records"), ("artist", "banshi")],
+            ),
+            local(
+                3,
+                &[("album_artist", "Silence Records"), ("artist", "Tanchiky")],
+            ),
+            local(
+                4,
+                &[("album_artist", "Silence Records"), ("artist", "YUC'e")],
+            ),
+        ];
+        assert_eq!(
+            other_artist(&tracks, &solo, &None, &mapped, &split).as_deref(),
+            Some("YUC'e")
+        );
+
+        // Half agreeing (2 of 4) is not flagged.
+        let mut half = tracks.clone();
+        half[0].values.insert("artist".into(), "YUC'e".into());
+        assert_eq!(other_artist(&half, &solo, &None, &mapped, &split), None);
     }
 }
