@@ -207,7 +207,7 @@ pub async fn start(
             // evidence gathered already will do.
             let best = evidence
                 .as_ref()
-                .and_then(|ev| ev.candidates.first().map(|c| c.id.clone()));
+                .and_then(|ev| ev.auto_release().map(str::to_string));
             // Saved lookups are used and kept only while Inbox setup says so.
             let lookups = setup.save_lookups.then_some(&state.lookups);
             match (release.as_deref().or(best.as_deref()), evidence) {
@@ -223,7 +223,8 @@ pub async fn start(
                         &progress,
                     )?,
                 )),
-                _ => {
+                (None, Some(ev)) => Ok((None, ev.unmatched())),
+                (_, None) => {
                     let key = state.lib.acoustid_key()?;
                     let client = musicbrainz::Client {
                         cache: lookups,
@@ -492,5 +493,107 @@ mod tests {
         let running = &kept["running"];
         assert!(running.stale);
         assert_eq!(running.generation, 3);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn cached_weak_evidence_stays_unmatched_on_followup_request() {
+        let dir = std::env::temp_dir().join(format!("coversyncd-weak-ev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let inbox = dir.join("inbox/album");
+        std::fs::create_dir_all(&inbox).unwrap();
+        // Minimal valid untagged FLAC so identify() without an AcoustID key
+        // returns Evidence { auto_release: None } without any network calls.
+        let mut flac = b"fLaC".to_vec();
+        flac.extend([0x80, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
+        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
+        flac.extend(packed.to_be_bytes());
+        flac.extend([0u8; 16]);
+        flac.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
+        std::fs::write(inbox.join("01.flac"), &flac).unwrap();
+
+        let state = crate::test_state(&dir);
+        let mut setup = state.lib.inbox_setup().unwrap();
+        setup.folder = Some(dir.join("inbox").display().to_string());
+        state.lib.set_inbox_setup(setup).unwrap();
+        coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress)
+            .unwrap();
+        let albums = state
+            .lib
+            .albums(
+                coversync_core::Collection::Inbox,
+                &[],
+                &[],
+                &coversync_core::split::Splitter::default(),
+                &[],
+                None,
+            )
+            .unwrap();
+        let album_id = albums[0].id.clone();
+
+        let client = musicbrainz::Client {
+            cache: None,
+            fresh: false,
+        };
+        let split = state.lib.library_setup().unwrap().rules.splitter();
+        let (mut ev, _) =
+            identify::identify(&state.lib, client, &album_id, None, None, &split, &|_| {}).unwrap();
+        assert_eq!(ev.auto_release(), None);
+        ev.candidates.push(identify::Candidate {
+            id: "38e566a4-00d3-401e-b9c5-f07424e1097e".into(),
+            title: "Future Cαke".into(),
+            artist: Some("YUC'e".into()),
+            date: Some("2017-10-18".into()),
+            country: Some("JP".into()),
+            format: Some("CD".into()),
+            track_count: Some(11),
+            matched: 1,
+        });
+        let cached = Job {
+            release: None,
+            romanize: None,
+            generation: 0,
+            stale: false,
+            finished: Some(Instant::now()),
+            state: JobState::Done(Box::new(ev.unmatched())),
+            evidence: Some(Arc::new(ev)),
+        };
+        state.identify.lock().insert(album_id.clone(), cached);
+
+        // Follow-up non-manual request (different romanize option, release_id: None)
+        // must reuse cached Evidence via `(None, Some(ev)) => ev.unmatched()` and
+        // NOT auto-select candidates[0].
+        let _ = start(
+            State(state.clone()),
+            Json(IdentifyRequest {
+                album_id: album_id.clone(),
+                release_id: None,
+                romanize: Some(false),
+                refresh: false,
+                fresh: false,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let done = loop {
+            let Json(snap) = status(State(state.clone()), Path(album_id.clone()))
+                .await
+                .unwrap();
+            match snap {
+                Snapshot::Running { .. } => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Snapshot::Done { result } => break result,
+                Snapshot::Failed { error } => panic!("unexpected failure: {error}"),
+            }
+        };
+        assert!(done.release.is_none());
+        assert_eq!(done.candidates.len(), 1);
+        assert_eq!(
+            done.candidates[0].id,
+            "38e566a4-00d3-401e-b9c5-f07424e1097e"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
