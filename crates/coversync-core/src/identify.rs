@@ -363,9 +363,10 @@ impl Evidence {
     }
 
     /// Replace an automatically picked MusicBrainz release with an undesirable
-    /// status (Pseudo-Release, Withdrawn, Bootleg, Cancelled, or Expunged) with
-    /// an official release it transliterates/translates, or a candidate holding
-    /// the same recordings.
+    /// status (Pseudo-Release, Withdrawn, Bootleg, Promotion, Cancelled, or
+    /// Expunged) with an official release it transliterates/translates, or a
+    /// candidate holding the same recordings (trying at most 3 candidates to
+    /// bound MusicBrainz requests).
     fn resolve_official(
         &self,
         cache: Option<&LookupCache>,
@@ -406,18 +407,14 @@ impl Evidence {
         for id in &linked {
             push(id, true);
         }
-        for c in &self.candidates {
-            let same_match = top_matched.is_none_or(|m| c.matched == m);
-            let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
-            if c.date.is_some() && same_match && same_count {
-                push(&c.id, false);
-            }
-        }
-        for c in &self.candidates {
-            let same_match = top_matched.is_none_or(|m| c.matched == m);
-            let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
-            if c.date.is_none() && same_match && same_count {
-                push(&c.id, false);
+        // Dated candidates first: undated ones are often pseudo-releases.
+        for dated in [true, false] {
+            for c in &self.candidates {
+                let same_match = top_matched.is_none_or(|m| c.matched == m);
+                let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
+                if c.date.is_some() == dated && same_match && same_count {
+                    push(&c.id, false);
+                }
             }
         }
 
@@ -484,6 +481,7 @@ fn is_undesirable_status(release: &Release) -> bool {
         s.eq_ignore_ascii_case("Pseudo-Release")
             || s.eq_ignore_ascii_case("Withdrawn")
             || s.eq_ignore_ascii_case("Bootleg")
+            || s.eq_ignore_ascii_case("Promotion")
             || s.eq_ignore_ascii_case("Cancelled")
             || s.eq_ignore_ascii_case("Expunged")
     })
@@ -4183,7 +4181,7 @@ mod tests {
         .unwrap();
         assert_eq!(got.release.as_ref().unwrap().id, pseudo_id);
 
-        // 5. Solo Pseudo-Release with no links or dated alternatives stays as-is.
+        // 5. Solo Pseudo-Release with no links or alternatives stays as-is.
         let ev_solo = make_evidence(
             vec![cand(pseudo_id, "Luminous", None)],
             vec![unlinked_pseudo],
@@ -4712,6 +4710,8 @@ mod tests {
             "ご注文はうさぎですか?",
             "Nichijou Decoration",
         );
+        // Mark script=Latn with a Latin track title so the test verifies the
+        // replaced-pseudo tracklist fallback does NOT reuse a Withdrawn release.
         withdrawn.text = Some(mb::TextRepresentation {
             language: Some("jpn".into()),
             script: Some("Latn".into()),
@@ -4840,8 +4840,9 @@ mod tests {
         let solo = suggest(&ev_solo, None, withdrawn_id, false, None, &split, &noop).unwrap();
         assert_eq!(solo.release.as_ref().unwrap().id, withdrawn_id);
 
-        // 5. Cancelled and Expunged statuses are also treated as undesirable.
-        for status in ["Cancelled", "Expunged", "Bootleg"] {
+        // 5. Promotion, Cancelled, Expunged, and Bootleg also redirect to Official,
+        // including when the Official replacement candidate is undated.
+        for status in ["Promotion", "Cancelled", "Expunged", "Bootleg"] {
             let bad = make_rel(
                 bootleg_id,
                 status,
@@ -4850,8 +4851,10 @@ mod tests {
                 "ご注文はうさぎですか?",
                 "日常デコレーション",
             );
+            let mut undated_official_cand = cand(official_id, "JP");
+            undated_official_cand.date = None;
             let ev_bad = make_ev(
-                vec![cand(bootleg_id, "XW"), cand(official_id, "JP")],
+                vec![cand(bootleg_id, "XW"), undated_official_cand],
                 vec![bad, official.clone()],
                 None,
             );
