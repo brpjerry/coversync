@@ -703,6 +703,13 @@ fn consensus<'a>(tracks: &'a [Local], kind: &str) -> Option<&'a str> {
         .map(|(v, _)| v)
 }
 
+/// A distinct track slot on an AcoustID candidate release.
+#[derive(Hash, Eq, PartialEq)]
+enum ReleaseSlot<'a> {
+    Position(u32, u32),
+    Recording(&'a str),
+}
+
 /// A release AcoustID's recordings appear on, with the tracks found there.
 struct Tally<'a> {
     release: &'a mb::AcoustRelease,
@@ -714,32 +721,57 @@ struct Tally<'a> {
     /// The best score of a local track's recordings on it credited to its
     /// own artist, by track.
     same: BTreeMap<usize, f64>,
+    /// Distinct release track slots (or recordings when AcoustID omits
+    /// positions) hit on this release, so two local tracks colliding on one
+    /// recording cannot count as two matched tracks on the release.
+    slots: HashSet<ReleaseSlot<'a>>,
 }
 
 impl Tally<'_> {
+    /// Distinct tracks matched on this release: never more than the local
+    /// tracks hitting it, the distinct release slots hit, or its track count.
+    fn matched_count(&self) -> usize {
+        let distinct = self.scores.len().min(self.slots.len());
+        match self.release.track_count {
+            Some(c) if c > 0 => distinct.min(c as usize),
+            _ => distinct,
+        }
+    }
+
     /// `recognized`: tracks AcoustID linked to recordings at all.
     fn rank(&self, tracks: &[Local], recognized: usize) -> f64 {
         let n = tracks.len() as f64;
+        let cap = self.matched_count();
         // A recording here credited to its track's own artist counts more
         // (see [`SAME_ARTIST`]); on a release holding at least half the
         // recognized tracks, in the track count bonus's units, so however
         // few were recognized, agreeing ones outweigh an exact count.
-        let bonus = if self.scores.len() * 2 >= recognized {
+        let bonus = if cap * 2 >= recognized {
             SAME_ARTIST * n / recognized.max(1) as f64
         } else {
             SAME_ARTIST
         };
         // Each track by its best recording here, counting the bonus; the
         // bonuses added after, so equal releases still add up exactly alike.
+        let mut contributions: Vec<(f64, bool)> = self
+            .scores
+            .iter()
+            .map(|(i, best)| match self.same.get(i) {
+                Some(s) if s + bonus > *best => (*s, true),
+                _ => (*best, false),
+            })
+            .collect();
+        if contributions.len() > cap {
+            let total = |&(s, eq): &(f64, bool)| s + if eq { bonus } else { 0.0 };
+            contributions.sort_by(|a, b| total(b).total_cmp(&total(a)));
+            contributions.truncate(cap);
+        }
         let mut agreeing = 0;
         let mut score = 0.0;
-        for (i, best) in &self.scores {
-            match self.same.get(i) {
-                Some(s) if s + bonus > *best => {
-                    score += s;
-                    agreeing += 1;
-                }
-                _ => score += best,
+        for (s, eq) in contributions {
+            score += s;
+            if eq {
+                agreeing += 1;
             }
         }
         score += bonus * agreeing as f64;
@@ -772,7 +804,7 @@ impl Tally<'_> {
             country: r.country.clone(),
             format: format_summary(r.mediums.iter().map(|m| m.format.as_deref())),
             track_count: r.track_count,
-            matched: self.scores.len() as u32,
+            matched: self.matched_count() as u32,
         }
     }
 }
@@ -814,7 +846,21 @@ fn audio_candidates(
                         scores: BTreeMap::new(),
                         credit: None,
                         same: BTreeMap::new(),
+                        slots: HashSet::new(),
                     });
+                    let mut had_pos = false;
+                    for (m_idx, medium) in release.mediums.iter().enumerate() {
+                        let disc = medium.position.unwrap_or(m_idx as u32 + 1);
+                        for track in &medium.tracks {
+                            if let Some(pos) = track.position {
+                                tally.slots.insert(ReleaseSlot::Position(disc, pos));
+                                had_pos = true;
+                            }
+                        }
+                    }
+                    if !had_pos {
+                        tally.slots.insert(ReleaseSlot::Recording(rec.id.as_str()));
+                    }
                     if same {
                         let best = tally.same.entry(i).or_default();
                         *best = best.max(result.score);
@@ -857,9 +903,8 @@ fn audio_candidates(
     // by at least two distinct tracks (a single shared track on a 3+ track
     // album can easily belong to an unrelated solo album or compilation).
     let trusted = ranked.first().is_some_and(|(_, t)| {
-        !t.scores.is_empty()
-            && t.scores.len() * 2 >= recognized
-            && (t.scores.len() * 2 >= tracks.len() || t.scores.len() >= 2)
+        let matched = t.matched_count();
+        matched > 0 && matched * 2 >= recognized && (matched * 2 >= tracks.len() || matched >= 2)
     });
     let candidates = ranked
         .into_iter()
@@ -1824,27 +1869,82 @@ fn map_tracks(
     let mut taken: HashSet<(usize, usize)> = HashSet::new();
     let mut out = vec![None; tracks.len()];
 
-    for (i, local) in tracks.iter().enumerate() {
-        let recordings: HashSet<&str> = local.recordings.iter().map(|r| r.0.as_str()).collect();
-        let same_place = |disc: u32, pos: u32| {
-            local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single)
-        };
-        let hit = positions
+    let local_title_keys: Vec<String> = tracks
+        .iter()
+        .map(|l| {
+            l.values
+                .get("title")
+                .map(String::as_str)
+                .map(title_key)
+                .unwrap_or_default()
+        })
+        .collect();
+    let slot_title_keys = |r: &Release| -> Vec<String> {
+        positions
             .iter()
-            .filter(|(m, t, _, _)| {
-                !taken.contains(&(*m, *t))
-                    && track_at(*m, *t)
-                        .recording
-                        .as_ref()
-                        .is_some_and(|r| recordings.contains(r.id.as_str()))
-            })
-            // A recording on the release twice (a reprise): prefer the same spot.
-            .min_by_key(|(_, _, disc, pos)| !same_place(*disc, *pos));
-        if let Some(&(m, t, _, _)) = hit {
-            taken.insert((m, t));
+            .map(|(m, t, _, _)| title_key(&r.media[*m].tracks[*t].title))
+            .collect()
+    };
+    let rel_title_keys = slot_title_keys(release);
+    let orig_title_keys = original.map(slot_title_keys);
+    let title_matches = |i: usize, p: usize| -> bool {
+        let lt = &local_title_keys[i];
+        !lt.is_empty()
+            && (rel_title_keys[p] == *lt || orig_title_keys.as_ref().is_some_and(|o| o[p] == *lt))
+    };
+
+    // Priority-ordered AcoustID assignment: prefer exact title matches, exact
+    // disc+track position, matching track number (for bonus discs without a
+    // disc_number tag), unambiguous tracks over multi-hit collisions, and
+    // higher AcoustID scores. This prevents a track with a colliding recording
+    // earlier in the album from stealing another track's true slot.
+    let mut acoustid_edges: Vec<(usize, usize, f64)> = Vec::new();
+    let mut acoustid_choices = vec![0usize; tracks.len()];
+    for (i, local) in tracks.iter().enumerate() {
+        let mut by_rec: HashMap<&str, f64> = HashMap::new();
+        for (rec_id, _, score) in &local.recordings {
+            let entry = by_rec.entry(rec_id.as_str()).or_insert(*score);
+            *entry = entry.max(*score);
+        }
+        for (p, &(m, t, _, _)) in positions.iter().enumerate() {
+            if let Some(&score) = track_at(m, t)
+                .recording
+                .as_ref()
+                .and_then(|r| by_rec.get(r.id.as_str()))
+            {
+                acoustid_edges.push((i, p, score));
+                acoustid_choices[i] += 1;
+            }
+        }
+    }
+    acoustid_edges.sort_by(|&(i1, p1, s1), &(i2, p2, s2)| {
+        let key = |i: usize, p: usize| {
+            let local = &tracks[i];
+            let (_, _, disc, pos) = positions[p];
+            let same_place =
+                local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single);
+            let same_track = local.track == Some(pos);
+            (
+                !title_matches(i, p),
+                !same_place,
+                !same_track,
+                acoustid_choices[i] > 1,
+            )
+        };
+        key(i1, p1)
+            .cmp(&key(i2, p2))
+            .then_with(|| s2.total_cmp(&s1))
+            .then_with(|| (i1, p1).cmp(&(i2, p2)))
+    });
+    for (i, p, _) in acoustid_edges {
+        let (m, t, _, _) = positions[p];
+        if out[i].is_none() && taken.insert((m, t)) {
             out[i] = Some((m, t, Via::Acoustid));
         }
     }
+
+    let mut isrc_edges: Vec<(usize, usize)> = Vec::new();
+    let mut isrc_choices = vec![0usize; tracks.len()];
     for (i, local) in tracks.iter().enumerate() {
         let Some(code) = local
             .values
@@ -1854,21 +1954,35 @@ fn map_tracks(
         else {
             continue;
         };
-        let same_place = |disc: u32, pos: u32| {
-            local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single)
-        };
-        let hit = positions
-            .iter()
-            .filter(|(m, t, _, _)| {
-                !taken.contains(&(*m, *t))
-                    && track_at(*m, *t)
-                        .recording
-                        .as_ref()
-                        .is_some_and(|r| r.isrcs.iter().any(|c| c.eq_ignore_ascii_case(&code)))
-            })
-            .min_by_key(|(_, _, disc, pos)| !same_place(*disc, *pos));
-        if let Some(&(m, t, _, _)) = hit {
-            taken.insert((m, t));
+        for (p, &(m, t, _, _)) in positions.iter().enumerate() {
+            if !taken.contains(&(m, t))
+                && track_at(m, t)
+                    .recording
+                    .as_ref()
+                    .is_some_and(|r| r.isrcs.iter().any(|c| c.eq_ignore_ascii_case(&code)))
+            {
+                isrc_edges.push((i, p));
+                isrc_choices[i] += 1;
+            }
+        }
+    }
+    isrc_edges.sort_by_key(|&(i, p)| {
+        let local = &tracks[i];
+        let (_, _, disc, pos) = positions[p];
+        let same_place = local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single);
+        let same_track = local.track == Some(pos);
+        (
+            !title_matches(i, p),
+            !same_place,
+            !same_track,
+            isrc_choices[i] > 1,
+            i,
+            p,
+        )
+    });
+    for (i, p) in isrc_edges {
+        let (m, t, _, _) = positions[p];
+        if out[i].is_none() && taken.insert((m, t)) {
             out[i] = Some((m, t, Via::Isrc));
         }
     }
@@ -3459,6 +3573,7 @@ mod tests {
             scores: BTreeMap::from([(0, 0.9), (1, 0.95)]),
             credit: None,
             same: BTreeMap::from([(agrees, [0.9, 0.95][agrees])]),
+            slots: HashSet::from([ReleaseSlot::Position(1, 1), ReleaseSlot::Position(1, 2)]),
         };
         let tracks = [local(1, &[]), local(2, &[])];
         assert_eq!(tally(0).rank(&tracks, 2), tally(1).rank(&tracks, 2));
@@ -4915,5 +5030,177 @@ mod tests {
             let res = suggest(&ev_bad, None, bootleg_id, false, None, &split, &noop).unwrap();
             assert_eq!(res.release.as_ref().unwrap().id, official_id);
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn map_tracks_resolves_acoustid_recording_collisions_without_stealing() {
+        let two_disc: Release = serde_json::from_str(
+            r#"{
+                "id": "rel-2cd",
+                "title": "やっぱり雨は降るんだね",
+                "status": "Official",
+                "artist-credit": [{"name": "ツユ", "artist": {"id": "tuyu"}}],
+                "media": [
+                    {"position": 1, "format": "CD", "track-count": 3, "tracks": [
+                        {"id": "d1t1", "position": 1, "title": "やっぱり雨は降るんだね", "recording": {"id": "rec-1"}},
+                        {"id": "d1t2", "position": 2, "title": "夏浅し", "recording": {"id": "rec-2"}},
+                        {"id": "d1t3", "position": 3, "title": "風薫る空の下", "recording": {"id": "rec-3"}}
+                    ]},
+                    {"position": 2, "format": "CD", "track-count": 1, "tracks": [
+                        {"id": "d2t1", "position": 1, "title": "やっぱり雨は降るんだね acoustic arrange ver.", "recording": {"id": "rec-ac1"}}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let one_disc: Release = serde_json::from_str(
+            r#"{
+                "id": "rel-1cd",
+                "title": "やっぱり雨は降るんだね",
+                "status": "Official",
+                "artist-credit": [{"name": "ツユ", "artist": {"id": "tuyu"}}],
+                "media": [
+                    {"position": 1, "format": "CD", "track-count": 3, "tracks": [
+                        {"id": "d1t1", "position": 1, "title": "やっぱり雨は降るんだね", "recording": {"id": "rec-1"}},
+                        {"id": "d1t2", "position": 2, "title": "夏浅し", "recording": {"id": "rec-2"}},
+                        {"id": "d1t3", "position": 3, "title": "風薫る空の下", "recording": {"id": "rec-3"}}
+                    ]}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        // Bonus acoustic track sorts first alphabetically with track_number=1 and no disc_number,
+        // and AcoustID returns both its true recording (rec-ac1) and a colliding recording (rec-3).
+        let mut ac1 = local(
+            1,
+            &[
+                ("track_number", "1"),
+                ("title", "やっぱり雨は降るんだね Acoustic arrange ver."),
+            ],
+        );
+        ac1.recordings
+            .push(("rec-ac1".into(), "aid-ac1".into(), 1.0));
+        ac1.recordings.push(("rec-3".into(), "aid-ac1".into(), 1.0));
+        let mut t1 = local(
+            2,
+            &[("track_number", "1"), ("title", "やっぱり雨は降るんだね")],
+        );
+        t1.recordings.push(("rec-1".into(), "aid-1".into(), 1.0));
+        let mut t2 = local(3, &[("track_number", "2"), ("title", "夏浅し")]);
+        t2.recordings.push(("rec-2".into(), "aid-2".into(), 1.0));
+        let mut t3 = local(4, &[("track_number", "3"), ("title", "風薫る空の下")]);
+        t3.recordings.push(("rec-3".into(), "aid-3".into(), 1.0));
+
+        let tracks = [ac1, t1, t2, t3];
+
+        // 1. On the 2-disc release, ac1 must take d2t1 and t3 must keep d1t3.
+        let paired_2cd = map_tracks(&tracks, &two_disc, None, true);
+        assert_eq!(paired_2cd[0], Some((1, 0, Via::Acoustid)));
+        assert_eq!(paired_2cd[1], Some((0, 0, Via::Acoustid)));
+        assert_eq!(paired_2cd[2], Some((0, 1, Via::Acoustid)));
+        assert_eq!(paired_2cd[3], Some((0, 2, Via::Acoustid)));
+
+        // 2. On the 1-disc release, t3 still keeps d1t3 and ac1 stays unpaired.
+        let paired_1cd = map_tracks(&tracks, &one_disc, None, true);
+        assert_eq!(paired_1cd[0], None);
+        assert_eq!(paired_1cd[1], Some((0, 0, Via::Acoustid)));
+        assert_eq!(paired_1cd[2], Some((0, 1, Via::Acoustid)));
+        assert_eq!(paired_1cd[3], Some((0, 2, Via::Acoustid)));
+
+        // 3. Untagged tracks: unambiguous track 1 gets slot 0 before ambiguous track 0.
+        let mut ambig = local(10, &[]);
+        ambig.recordings.push(("rec-1".into(), "a".into(), 1.0));
+        ambig.recordings.push(("rec-2".into(), "a".into(), 1.0));
+        let mut exact = local(11, &[]);
+        exact.recordings.push(("rec-1".into(), "b".into(), 1.0));
+        let paired_untagged = map_tracks(&[ambig, exact], &one_disc, None, true);
+        assert_eq!(paired_untagged[0], Some((0, 1, Via::Acoustid)));
+        assert_eq!(paired_untagged[1], Some((0, 0, Via::Acoustid)));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn audio_candidates_deduplicates_colliding_slots_and_keeps_reprises() {
+        let hit = |score: f64, recs: serde_json::Value| -> Vec<AcoustResult> {
+            serde_json::from_value(serde_json::json!([{
+                "id": "aid",
+                "score": score,
+                "recordings": recs,
+            }]))
+            .unwrap()
+        };
+        let rel_1cd = |pos: u32| {
+            serde_json::json!({
+                "id": "rel-2track",
+                "title": "Album",
+                "track_count": 2,
+                "mediums": [{"position": 1, "format": "CD", "tracks": [{"position": pos}]}]
+            })
+        };
+        let rel_2cd = |disc: u32, pos: u32| {
+            serde_json::json!({
+                "id": "rel-3track",
+                "title": "Album",
+                "track_count": 3,
+                "mediums": [{"position": disc, "format": "CD", "tracks": [{"position": pos}]}]
+            })
+        };
+
+        // Track 0 (bonus acoustic) hits rel-3track d2t1 AND collides with Track 2 on rel-2track d1t2.
+        let r0 = hit(
+            1.0,
+            serde_json::json!([
+                {"id": "rec-ac1", "artists": [{"name": "TUYU"}], "releases": [rel_2cd(2, 1)]},
+                {"id": "rec-2", "artists": [{"name": "TUYU"}], "releases": [rel_1cd(2), rel_2cd(1, 2)]}
+            ]),
+        );
+        let r1 = hit(
+            1.0,
+            serde_json::json!([
+                {"id": "rec-1", "artists": [{"name": "TUYU"}], "releases": [rel_1cd(1), rel_2cd(1, 1)]}
+            ]),
+        );
+        let r2 = hit(
+            1.0,
+            serde_json::json!([
+                {"id": "rec-2", "artists": [{"name": "TUYU"}], "releases": [rel_1cd(2), rel_2cd(1, 2)]}
+            ]),
+        );
+        let tracks = [
+            local(1, &[("artist", "TUYU"), ("album", "Album")]),
+            local(2, &[("artist", "TUYU"), ("album", "Album")]),
+            local(3, &[("artist", "TUYU"), ("album", "Album")]),
+        ];
+        let (cands, trusted) = audio_candidates(&tracks, &[r0, r1, r2], &Splitter::default());
+        assert!(trusted);
+        assert_eq!(cands[0].id, "rel-3track");
+        assert_eq!(cands[0].matched, 3);
+        let two_track = cands.iter().find(|c| c.id == "rel-2track").unwrap();
+        // Must count at most 2 distinct matched slots on a 2-track release, never 3.
+        assert_eq!(two_track.matched, 2);
+
+        // Reprise: one recording appearing at two distinct track positions counts both.
+        let reprise_hit = hit(
+            1.0,
+            serde_json::json!([{
+                "id": "rec-reprise",
+                "artists": [{"name": "TUYU"}],
+                "releases": [{
+                    "id": "rel-reprise",
+                    "title": "Album",
+                    "track_count": 2,
+                    "mediums": [{"position": 1, "format": "CD", "tracks": [{"position": 1}, {"position": 2}]}]
+                }]
+            }]),
+        );
+        let (rep_cands, rep_trusted) = audio_candidates(
+            &tracks[..2],
+            &[reprise_hit.clone(), reprise_hit],
+            &Splitter::default(),
+        );
+        assert!(rep_trusted);
+        assert_eq!(rep_cands[0].matched, 2);
     }
 }
