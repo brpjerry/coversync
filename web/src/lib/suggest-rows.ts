@@ -87,15 +87,11 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 				const typedParent = base[t.id][parent];
 				const parentSug = t.suggestions.find((x) => x.kind === parent);
 				if (parentSug) {
-					if (
+					followsArtist = !(
 						!typedParent.trim() ||
 						sameSuggestionValue(parent, typedParent, parentSug.value) ||
 						(!!parentSug.original && sameSuggestionValue(parent, typedParent, parentSug.original))
-					) {
-						followsArtist = false;
-					} else {
-						followsArtist = true;
-					}
+					);
 				}
 			}
 			const list = byKind.get(s.kind) ?? [];
@@ -113,7 +109,14 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 				? 'album'
 				: null;
 		const uniform = entries.every((e) => e.value === entries[0].value);
-		const sameFollows = entries.every((e) => e.followsArtist === entries[0].followsArtist);
+		const parentKind = sortParent(kind);
+		// A sort name following its artist goes with the artist row its track is
+		// in (built already, as sort kinds come after artists in `order`).
+		const parentOf = (e: Entry) =>
+			e.followsArtist && parentKind
+				? `follows:${out.find((r) => r.kind === parentKind && r.ids.includes(e.id))?.key ?? ''}`
+				: '';
+		const sameFollows = new Set(entries.map(parentOf)).size === 1;
 		const core = coreKinds.includes(kind) || field !== null;
 		const values = (list: Entry[]) => Object.fromEntries(list.map((e) => [e.id, e.value]));
 		const script = (list: Entry[]) => {
@@ -170,26 +173,32 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 		} else {
 			for (const followsArtist of [false, true]) {
 				for (const fill of [true, false]) {
-					const part = entries.filter(
-						(e) => !e.current === fill && e.followsArtist === followsArtist
-					);
-					if (!part.length) continue;
-					out.push({
-						key: `bundle:${kind}:${fill}${followsArtist ? ':follows' : ''}`,
-						kind,
-						scope: 'bundle',
-						ids: part.map((e) => e.id),
-						values: values(part),
-						suggested: values(part),
-						value: part[0].value,
-						current: null,
-						mixed: false,
-						fill,
-						core,
-						field: null,
-						...script(part),
-						followsArtist
-					});
+					const groups = new Map<string, Entry[]>();
+					for (const e of entries) {
+						if (!e.current !== fill || e.followsArtist !== followsArtist) continue;
+						const by = parentOf(e);
+						const list = groups.get(by) ?? [];
+						list.push(e);
+						groups.set(by, list);
+					}
+					for (const [by, part] of groups) {
+						out.push({
+							key: `bundle:${kind}:${fill}${by ? `:${by}` : ''}`,
+							kind,
+							scope: 'bundle',
+							ids: part.map((e) => e.id),
+							values: values(part),
+							suggested: values(part),
+							value: part[0].value,
+							current: null,
+							mixed: false,
+							fill,
+							core,
+							field: null,
+							...script(part),
+							followsArtist
+						});
+					}
 				}
 			}
 		}
@@ -233,12 +242,10 @@ export function linkedSortRowsToSync(
 	on: boolean,
 	isOn: (row: Row) => boolean
 ): Row[] {
-	if (artistRow.kind !== 'artist' && artistRow.kind !== 'album_artist') return [];
-	const sortKind = `${artistRow.kind}_sort`;
 	const touched = new Set(artistRow.ids);
 	const out: Row[] = [];
 	for (const sortRow of rows) {
-		if (sortRow.kind !== sortKind || !sortRow.followsArtist) continue;
+		if (sortParent(sortRow.kind) !== artistRow.kind || !sortRow.followsArtist) continue;
 		if (!sortRow.ids.some((id) => touched.has(id))) continue;
 		if (on) {
 			if (!isOn(sortRow) && allParentsAccepted(rows, sortRow, isOn)) out.push(sortRow);

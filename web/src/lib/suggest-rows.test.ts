@@ -181,7 +181,55 @@ describe('suggest-rows sort name linkage', () => {
 	});
 
 	// Bugs caught: 0, False positives: 0
-	it('clears followsArtist when base edits before opening already match MusicBrainz', () => {
+	it('splits deferred sort rows per parent artist row so tracks toggle independently', () => {
+		const r = makeResult([
+			{
+				id: 1,
+				via: 'acoustid',
+				position: '1',
+				suggestions: [
+					{ kind: 'artist', current: 'Foo', value: 'Baz' },
+					{ kind: 'artist_sort', current: null, value: 'Baz', follows_artist: true }
+				]
+			},
+			{
+				id: 2,
+				via: 'acoustid',
+				position: '2',
+				suggestions: [
+					{ kind: 'artist', current: 'Bar', value: 'Baz' },
+					{ kind: 'artist_sort', current: null, value: 'Baz', follows_artist: true }
+				]
+			}
+		]);
+		const rows = buildSuggestionRows(r, baseOpts(2));
+		const artist1 = rows.find((x) => x.key === '1:artist')!;
+		const artist2 = rows.find((x) => x.key === '2:artist')!;
+		const sortRows = rows.filter((x) => x.kind === 'artist_sort');
+		expect(sortRows).toHaveLength(2);
+		const sort1 = sortRows.find((x) => x.ids.includes(1))!;
+		const sort2 = sortRows.find((x) => x.ids.includes(2))!;
+		expect(sort1.ids).toEqual([1]);
+		expect(sort2.ids).toEqual([2]);
+
+		const on = new Set<string>();
+		const isOn = (row: Row) => on.has(row.key);
+
+		// Accepting only track 1's artist ticks only track 1's sort row.
+		on.add(artist1.key);
+		expect(linkedSortRowsToSync(rows, artist1, true, isOn)).toEqual([sort1]);
+		on.add(sort1.key);
+
+		// Accepting track 2's artist then unticking track 1's leaves track 2's sort row on.
+		on.add(artist2.key);
+		expect(linkedSortRowsToSync(rows, artist2, true, isOn)).toEqual([sort2]);
+		on.add(sort2.key);
+		on.delete(artist1.key);
+		expect(linkedSortRowsToSync(rows, artist1, false, isOn)).toEqual([sort1]);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('reconciles followsArtist both off and on from pre-dialog base edits', () => {
 		const r = makeResult([
 			{
 				id: 1,
@@ -196,12 +244,33 @@ describe('suggest-rows sort name linkage', () => {
 						follows_artist: true
 					}
 				]
+			},
+			{
+				id: 2,
+				via: 'acoustid',
+				position: '2',
+				suggestions: [
+					{ kind: 'artist', current: null, value: 'Kajiura Yuki' },
+					{
+						kind: 'artist_sort',
+						current: null,
+						value: 'Kajiura, Yuki'
+					}
+				]
 			}
 		]);
-		const rows = buildSuggestionRows(r, baseOpts(1, { 1: { artist: 'Kajiura Yuki' } }));
-		expect(rows.find((x) => x.kind === 'artist')).toBeUndefined();
-		const sortRow = rows.find((x) => x.kind === 'artist_sort')!;
-		expect(sortRow.followsArtist).toBe(false);
-		expect(shouldAutoTick(rows, sortRow, undefined, () => false)).toBe(true);
+		const rows = buildSuggestionRows(
+			r,
+			baseOpts(2, { 1: { artist: 'Kajiura Yuki' }, 2: { artist: 'Custom Artist' } })
+		);
+		expect(rows.find((x) => x.key === '1:artist')).toBeUndefined();
+		expect(rows.find((x) => x.key === '2:artist')).toBeDefined();
+		const sortRows = rows.filter((x) => x.kind === 'artist_sort');
+		const sort1 = sortRows.find((x) => x.ids.includes(1))!;
+		const sort2 = sortRows.find((x) => x.ids.includes(2))!;
+		expect(sort1.followsArtist).toBe(false);
+		expect(shouldAutoTick(rows, sort1, undefined, () => false)).toBe(true);
+		expect(sort2.followsArtist).toBe(true);
+		expect(shouldAutoTick(rows, sort2, undefined, () => false)).toBe(false);
 	});
 });

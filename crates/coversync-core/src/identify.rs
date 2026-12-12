@@ -3166,17 +3166,28 @@ mod tests {
 
     #[test]
     fn sort_names_follow_their_artist() {
-        let mut ours = local(1, &[("artist", "Someone Else"), ("track_number", "1")]);
+        let mut ours = local(
+            1,
+            &[
+                ("artist", "Someone Else"),
+                ("album_artist", "Another Artist"),
+                ("track_number", "1"),
+            ],
+        );
         ours.recordings.push(("rec-1".into(), "a".into(), 1.0));
         let theirs = local(2, &[("track_number", "2")]);
         let out = suggestions(&[ours, theirs], &release(), None, &Splitter::new(";", &[]));
-        // The artist differs: sort name is still offered so accepting the
-        // artist writes it too, but marked `follows_artist` so it isn't
-        // auto-ticked on its own.
+        // The artist and album_artist differ: sort names are still offered so
+        // accepting the artist writes them too, but marked `follows_artist` so
+        // they aren't auto-ticked on their own.
         assert!(find(&out[0], "artist").is_some());
         let sort0 = find(&out[0], "artist_sort").unwrap();
         assert_eq!(sort0.value, "Aikai");
         assert!(sort0.follows_artist);
+        assert!(find(&out[0], "album_artist").is_some());
+        let aa_sort0 = find(&out[0], "album_artist_sort").unwrap();
+        assert_eq!(aa_sort0.value, "Aikai");
+        assert!(aa_sort0.follows_artist);
         // Empty artist: both come from MusicBrainz as standalone fills.
         let sort1 = find(&out[1], "artist_sort").unwrap();
         assert_eq!(sort1.value, "Aikai");
