@@ -1,32 +1,5 @@
 <script lang="ts" module>
-	/** What a suggestion row covers: one album-wide value, one track's, or one kind across tracks. */
-	export type Scope = 'album' | 'track' | 'bundle';
-
-	export interface Row {
-		key: string;
-		kind: string;
-		scope: Scope;
-		/** Tracks it applies to, with the value for each, as edited here. */
-		ids: number[];
-		values: Record<number, string>;
-		/** MusicBrainz's value for each track, before any edits. */
-		suggested: Record<number, string>;
-		/** The value shown: the album-wide one, or an example for a bundle. */
-		value: string;
-		current: string | null;
-		/** Album rows whose tracks have different current values. */
-		mixed: boolean;
-		/** Every track it covers has the tag empty. */
-		fill: boolean;
-		/** Shown up front, rather than under "More tags". */
-		core: boolean;
-		/** The import dialog has fields for it: accepting fills them in. */
-		field: 'track' | 'album' | null;
-		/** A romanized value: MusicBrainz's in the original script. */
-		original: string | null;
-		/** Every track it covers has `original` now: it only romanizes the tag. */
-		romanizes: boolean;
-	}
+	export type { Row, Scope } from '#lib/suggest-rows.ts';
 
 	/** The album's own art, to set MusicBrainz's beside. */
 	export interface OriginalArt {
@@ -74,6 +47,12 @@
 	} from '#lib/api.ts';
 	import { duration } from '#lib/format.ts';
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
+	import {
+		buildSuggestionRows,
+		linkedSortRowsToSync,
+		shouldAutoTick,
+		type Row
+	} from '#lib/suggest-rows.ts';
 	import ShowAll from './ShowAll.svelte';
 	import ArtViewer, { type ViewedArt } from './ArtViewer.svelte';
 
@@ -176,7 +155,7 @@
 		if (mine !== seq) return;
 		lookup = s;
 		if (s.state === 'done') {
-			rows = buildRows(s.result);
+			rows = buildSuggestionRows(s.result, { tracks, base, order, albumKinds, coreKinds, fields });
 			applyDefaults(s.result);
 			loadCover(s.result, mine);
 		}
@@ -244,120 +223,6 @@
 			cover.art.width * cover.art.height < original.width * original.height
 	);
 
-	const num = (v: string) => /^\d+/.exec(v.trim())?.[0];
-	/** Whether a value typed before the dialog already says what MusicBrainz does. */
-	function same(kind: string, a: string, b: string) {
-		if (/_(number|total)$/.test(kind)) return num(a) === num(b);
-		return a.trim() === b.trim();
-	}
-
-	function buildRows(r: Identification): Row[] {
-		type Entry = {
-			id: number;
-			current: string | null;
-			value: string;
-			original: string | null;
-			romanizes: boolean;
-		};
-		const byKind = new Map<string, Entry[]>();
-		for (const t of r.tracks) {
-			for (const s of t.suggestions) {
-				const typed = base[t.id]?.[s.kind];
-				if (typed !== undefined && same(s.kind, typed, s.value)) continue;
-				const current = (typed ?? s.current)?.trim() || null;
-				const original = s.original ?? null;
-				const romanizes =
-					typed === undefined ? !!s.romanizes : !!original && same(s.kind, typed, original);
-				const list = byKind.get(s.kind) ?? [];
-				list.push({ id: t.id, current, value: s.value, original, romanizes });
-				byKind.set(s.kind, list);
-			}
-		}
-		const kinds = [...byKind.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-		const out: Row[] = [];
-		for (const kind of kinds) {
-			const entries = byKind.get(kind)!;
-			const field = fields.track.includes(kind)
-				? 'track'
-				: fields.album.includes(kind)
-					? 'album'
-					: null;
-			const uniform = entries.every((e) => e.value === entries[0].value);
-			const core = coreKinds.includes(kind) || field !== null;
-			const values = (list: Entry[]) => Object.fromEntries(list.map((e) => [e.id, e.value]));
-			const script = (list: Entry[]) => {
-				const originals = new Set(list.map((e) => e.original));
-				return {
-					original: originals.size === 1 ? list[0].original : null,
-					romanizes: list.every((e) => e.romanizes)
-				};
-			};
-			const currents = new Set(entries.map((e) => e.current ?? ''));
-			// One row for the album when every track gets the same value: album
-			// tags, and track tags making the same change everywhere (an artist).
-			const shared =
-				uniform &&
-				(albumKinds.includes(kind) ? field !== 'track' : currents.size === 1 && entries.length > 1);
-			if (shared) {
-				out.push({
-					key: `album:${kind}`,
-					kind,
-					scope: 'album',
-					ids: entries.map((e) => e.id),
-					values: values(entries),
-					suggested: values(entries),
-					value: entries[0].value,
-					current: currents.size === 1 ? entries[0].current : null,
-					mixed: currents.size > 1,
-					fill: entries.every((e) => !e.current),
-					core,
-					// One album field holds one value for every track.
-					field: field === 'album' ? (entries.length === tracks.length ? 'album' : null) : field,
-					...script(entries)
-				});
-			} else if (core) {
-				for (const e of entries) {
-					out.push({
-						key: `${e.id}:${kind}`,
-						kind,
-						scope: 'track',
-						ids: [e.id],
-						values: values([e]),
-						suggested: values([e]),
-						value: e.value,
-						current: e.current,
-						mixed: false,
-						fill: !e.current,
-						core,
-						field: field === 'track' ? 'track' : null,
-						...script([e])
-					});
-				}
-			} else {
-				for (const fill of [true, false]) {
-					const part = entries.filter((e) => !e.current === fill);
-					if (!part.length) continue;
-					out.push({
-						key: `bundle:${kind}:${fill}`,
-						kind,
-						scope: 'bundle',
-						ids: part.map((e) => e.id),
-						values: values(part),
-						suggested: values(part),
-						value: part[0].value,
-						current: null,
-						mixed: false,
-						fill,
-						core,
-						field: null,
-						...script(part)
-					});
-				}
-			}
-		}
-		return out;
-	}
-
 	// Connect suggestions to fields added after lookup, preserving ticked choices.
 	$effect(() => {
 		const { album, track } = fields;
@@ -376,7 +241,7 @@
 					continue;
 				}
 				row.core = row.scope !== 'bundle';
-				if (chosen.delete(row.key)) toggle(row, true);
+				if (chosen.delete(row.key)) toggle(row, true, false);
 			}
 		});
 	});
@@ -390,7 +255,7 @@
 		return chosen.has(row.key);
 	}
 
-	function toggle(row: Row, on: boolean) {
+	function toggle(row: Row, on: boolean, sync: boolean | ((row: Row) => boolean) = true) {
 		if (row.field) {
 			const ids = row.field === 'album' ? [null] : row.ids;
 			for (const id of ids) {
@@ -407,6 +272,11 @@
 			chosen.add(row.key);
 		} else {
 			chosen.delete(row.key);
+		}
+		if (sync) {
+			for (const sortRow of linkedSortRowsToSync(rows, row, on, isOn)) {
+				if (sync === true || sync(sortRow)) toggle(sortRow, on, false);
+			}
 		}
 	}
 
@@ -457,7 +327,7 @@
 	}
 	function applyDefaults(r: Identification) {
 		if (!surely(r)) return;
-		for (const row of rows) {
+		const freeFor = (row: Row) => {
 			// Never over what was typed in a field. A quick choice carried from the
 			// batch's album before may replace what the files have, though.
 			const untouched = (id: number | null) => {
@@ -465,14 +335,17 @@
 				if (preset) return pristine(id, row.kind);
 				return !v.trim() || (row.romanizes && v.trim() === row.current);
 			};
-			const free =
-				row.field === 'album'
-					? untouched(null)
-					: row.field === 'track'
-						? row.ids.every((id) => untouched(id))
-						: true;
-			const want = preset ? presetPick[preset](row) : row.fill || row.romanizes;
-			if (want && free) toggle(row, true);
+			return row.field === 'album'
+				? untouched(null)
+				: row.field === 'track'
+					? row.ids.every((id) => untouched(id))
+					: true;
+		};
+		for (const row of rows) {
+			if (isOn(row)) continue;
+			if (shouldAutoTick(rows, row, preset, isOn) && freeFor(row)) {
+				toggle(row, true, freeFor);
+			}
 		}
 	}
 
@@ -480,10 +353,10 @@
 	 * Tick or untick every row, the album art's included; a cover smaller
 	 * than the album's own is left as it is rather than ticked.
 	 */
-	function setAll(pick: (row: { fill: boolean }) => boolean) {
+	function setAll(pick: (row: { fill: boolean; followsArtist?: boolean }) => boolean) {
 		for (const row of rows) {
 			const want = pick(row);
-			if (want !== isOn(row)) toggle(row, want);
+			if (want !== isOn(row)) toggle(row, want, false);
 		}
 		const want = pick({ fill: !original });
 		if (cover?.art && want !== artOn && !(want && artSmaller)) toggleArt(want);

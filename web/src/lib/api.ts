@@ -444,6 +444,8 @@ export interface Suggestion {
 	original?: string;
 	/** The current value is `original`, so the suggestion only romanizes it. */
 	romanizes?: boolean;
+	/** Sort name for a differing artist/album_artist: follows accepting that artist. */
+	follows_artist?: boolean;
 }
 
 export interface Identification {

@@ -10,9 +10,12 @@ export type BatchStatus = 'waiting' | 'importing' | 'imported' | 'skipped' | 'fa
 export type TickPreset = 'all' | 'fill' | 'none';
 
 /** Which suggestion rows a quick choice ticks. */
-export const presetPick: Record<TickPreset, (row: { fill: boolean }) => boolean> = {
+export const presetPick: Record<
+	TickPreset,
+	(row: { fill: boolean; followsArtist?: boolean }) => boolean
+> = {
 	all: () => true,
-	fill: (row) => row.fill,
+	fill: (row) => row.fill && !row.followsArtist,
 	none: () => false
 };
 
