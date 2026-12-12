@@ -144,6 +144,11 @@ pub struct Suggestion {
     /// The current value is `original`: the suggestion only romanizes it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub romanizes: bool,
+    /// Sort name for an `artist` or `album_artist` that differs from
+    /// MusicBrainz (and isn't merely being romanized): shouldn't be ticked by
+    /// default unless the parent artist suggestion is accepted too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub follows_artist: bool,
 }
 
 /// Romanized tags, for a release whose titles or names don't sort A–Z.
@@ -2345,9 +2350,13 @@ fn track_suggestions(
                 before
                     .is_some_and(|o| !title_key(o).is_empty() && title_key(current) == title_key(o))
             };
-            // A sort name sorts its artist: only suggest it where the artist
-            // agrees with MusicBrainz, is being romanized from it, or will be
-            // filled from it.
+            // A sort name sorts its artist: when the track's artist differs
+            // from MusicBrainz (and isn't just being romanized), mark the sort
+            // name as following that artist change rather than dropping it so
+            // the UI doesn't auto-tick it on its own, yet applies it if the
+            // user accepts MusicBrainz's artist. If the differing parent artist
+            // isn't suggested at all (e.g. kept in Latin over non-Latin), the
+            // sort name is dropped too.
             let disagrees = |parent: &str| {
                 let current = ours.get(parent).filter(|v| !v.trim().is_empty());
                 let theirs = values.iter().find(|(k, _)| *k == parent).map(|(_, v)| v);
@@ -2359,17 +2368,15 @@ fn track_suggestions(
                     _ => false,
                 }
             };
-            let unsorted: Vec<&str> = [
+            let deferred_sort: Vec<(&str, &str)> = [
                 ("artist", "artist_sort"),
                 ("album_artist", "album_artist_sort"),
             ]
             .into_iter()
             .filter(|(parent, _)| disagrees(parent))
-            .map(|(_, sort)| sort)
             .collect();
-            let suggestions = values
+            let mut suggestions: Vec<Suggestion> = values
                 .into_iter()
-                .filter(|(kind, _)| !unsorted.contains(kind))
                 // A substitution can make a value the import would refuse.
                 .filter(|(kind, value)| {
                     tags::can_store(local.tag_type, kind)
@@ -2381,12 +2388,14 @@ fn track_suggestions(
                     // The tag is MusicBrainz's original-script value, give or
                     // take case, spacing and punctuation.
                     let romanizes = current.is_some_and(|c| is_romanized(c, before.as_deref()));
+                    let follows_artist = deferred_sort.iter().any(|(_, sort)| *sort == kind);
                     let suggestion = Suggestion {
                         kind,
                         current: current.cloned(),
                         value,
                         original: before,
                         romanizes,
+                        follows_artist,
                     };
                     match current {
                         None => Some(suggestion),
@@ -2409,6 +2418,15 @@ fn track_suggestions(
                     }
                 })
                 .collect();
+            if !deferred_sort.is_empty() {
+                let emitted: HashSet<&str> = suggestions.iter().map(|s| s.kind).collect();
+                suggestions.retain(|s| {
+                    !s.follows_artist
+                        || deferred_sort
+                            .iter()
+                            .any(|(parent, sort)| *sort == s.kind && emitted.contains(parent))
+                });
+            }
             TrackSuggestions {
                 id: local.id,
                 via: mapped.map(|(_, _, via)| via),
@@ -3152,12 +3170,32 @@ mod tests {
         ours.recordings.push(("rec-1".into(), "a".into(), 1.0));
         let theirs = local(2, &[("track_number", "2")]);
         let out = suggestions(&[ours, theirs], &release(), None, &Splitter::new(";", &[]));
-        // The artist differs: no sort name for an artist the track may keep.
+        // The artist differs: sort name is still offered so accepting the
+        // artist writes it too, but marked `follows_artist` so it isn't
+        // auto-ticked on its own.
         assert!(find(&out[0], "artist").is_some());
-        assert!(find(&out[0], "artist_sort").is_none());
-        // Empty artist: both come from MusicBrainz.
-        assert_eq!(find(&out[1], "artist_sort").unwrap().value, "Aikai");
-        assert_eq!(find(&out[1], "album_artist_sort").unwrap().value, "Aikai");
+        let sort0 = find(&out[0], "artist_sort").unwrap();
+        assert_eq!(sort0.value, "Aikai");
+        assert!(sort0.follows_artist);
+        // Empty artist: both come from MusicBrainz as standalone fills.
+        let sort1 = find(&out[1], "artist_sort").unwrap();
+        assert_eq!(sort1.value, "Aikai");
+        assert!(!sort1.follows_artist);
+        let aa_sort1 = find(&out[1], "album_artist_sort").unwrap();
+        assert_eq!(aa_sort1.value, "Aikai");
+        assert!(!aa_sort1.follows_artist);
+
+        // When a differing parent artist isn't suggested at all (local Latin
+        // kept over non-Latin MusicBrainz credit), its sort name is dropped.
+        let mut jp = release();
+        jp.media[0].tracks[0].artist_credit = serde_json::from_str(
+            r#"[{"name": "ぎが", "joinphrase": "", "artist": {"id": "g", "sort-name": "Giga"}}]"#,
+        )
+        .unwrap();
+        let latin = local(1, &[("artist", "Reol"), ("track_number", "1")]);
+        let kept = suggestions(&[latin], &jp, Some(&jp), &Splitter::new(";", &[]));
+        assert!(find(&kept[0], "artist").is_none());
+        assert!(find(&kept[0], "artist_sort").is_none());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -3212,10 +3250,15 @@ mod tests {
         assert!(find(&out[0], "album_artist").unwrap().romanizes);
         assert_eq!(find(&out[0], "album_artist_sort").unwrap().value, "Giga");
 
-        // Genuinely differing artist still suppresses artist_sort, while whitespace-only album_artist fills it.
+        // Genuinely differing artist marks artist_sort as follows_artist, while
+        // whitespace-only album_artist fills album_artist_sort standalone.
         assert!(!find(&out[1], "artist").unwrap().romanizes);
-        assert!(find(&out[1], "artist_sort").is_none());
-        assert_eq!(find(&out[1], "album_artist_sort").unwrap().value, "Giga");
+        let diff_sort = find(&out[1], "artist_sort").unwrap();
+        assert_eq!(diff_sort.value, "Giga");
+        assert!(diff_sort.follows_artist);
+        let aa_sort = find(&out[1], "album_artist_sort").unwrap();
+        assert_eq!(aa_sort.value, "Giga");
+        assert!(!aa_sort.follows_artist);
     }
 
     #[test]
