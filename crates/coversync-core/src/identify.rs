@@ -362,25 +362,30 @@ impl Evidence {
         })
     }
 
-    /// Replace an automatically picked MusicBrainz Pseudo-Release with an
-    /// official (non-pseudo) release it transliterates/translates, or a dated
-    /// candidate holding the same recordings.
-    fn resolve_pseudo(
+    /// Replace an automatically picked MusicBrainz release with an undesirable
+    /// status (Pseudo-Release, Withdrawn, Bootleg, Cancelled, or Expunged) with
+    /// an official release it transliterates/translates, or a candidate holding
+    /// the same recordings.
+    fn resolve_official(
         &self,
         cache: Option<&LookupCache>,
-        pseudo: &Release,
+        source: &Release,
     ) -> Option<mb::Answer<Arc<Release>>> {
-        let pseudo_tracks: u32 = pseudo.media.iter().map(Medium::size).sum();
-        let linked = romanize::linked_originals(pseudo);
+        let source_tracks: u32 = source.media.iter().map(Medium::size).sum();
+        let linked = if is_pseudo(source) {
+            romanize::linked_originals(source)
+        } else {
+            Vec::new()
+        };
         let linked_set: HashSet<&str> = linked.iter().map(String::as_str).collect();
         let top_matched = self
             .candidates
             .iter()
-            .find(|c| c.id == pseudo.id)
+            .find(|c| c.id == source.id)
             .map(|c| c.matched);
 
         let mut order: Vec<(String, bool)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::from([pseudo.id.clone()]);
+        let mut seen: HashSet<String> = HashSet::from([source.id.clone()]);
         let mut push = |id: &str, is_linked: bool| {
             if seen.insert(id.to_string()) {
                 order.push((id.to_string(), is_linked));
@@ -388,7 +393,7 @@ impl Evidence {
         };
         for c in &self.candidates {
             if linked_set.contains(c.id.as_str())
-                && (pseudo_tracks == 0 || c.track_count == Some(pseudo_tracks))
+                && (source_tracks == 0 || c.track_count == Some(source_tracks))
             {
                 push(&c.id, true);
             }
@@ -403,8 +408,15 @@ impl Evidence {
         }
         for c in &self.candidates {
             let same_match = top_matched.is_none_or(|m| c.matched == m);
-            let same_count = pseudo_tracks > 0 && c.track_count == Some(pseudo_tracks);
+            let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
             if c.date.is_some() && same_match && same_count {
+                push(&c.id, false);
+            }
+        }
+        for c in &self.candidates {
+            let same_match = top_matched.is_none_or(|m| c.matched == m);
+            let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
+            if c.date.is_none() && same_match && same_count {
                 push(&c.id, false);
             }
         }
@@ -414,7 +426,7 @@ impl Evidence {
                 .release(cache, &id)
                 .inspect_err(|e| tracing::warn!("official release {id}: {e}"))
                 .ok()?;
-            if is_pseudo(&found.value) {
+            if is_undesirable_status(&found.value) {
                 return None;
             }
             let total: u32 = found.value.media.iter().map(Medium::size).sum();
@@ -425,8 +437,8 @@ impl Evidence {
                 .map(|m| m.tracks.len() as u32)
                 .sum();
             let same_tracks =
-                pseudo_tracks > 0 && (total == pseudo_tracks || listed == pseudo_tracks);
-            let overlap = shares_recordings(pseudo, &found.value);
+                source_tracks > 0 && (total == source_tracks || listed == source_tracks);
+            let overlap = shares_recordings(source, &found.value);
             let ok = if is_linked {
                 overlap || same_tracks
             } else {
@@ -465,6 +477,16 @@ fn is_pseudo(release: &Release) -> bool {
         .status
         .as_deref()
         .is_some_and(|s| s.eq_ignore_ascii_case("Pseudo-Release"))
+}
+
+fn is_undesirable_status(release: &Release) -> bool {
+    release.status.as_deref().is_some_and(|s| {
+        s.eq_ignore_ascii_case("Pseudo-Release")
+            || s.eq_ignore_ascii_case("Withdrawn")
+            || s.eq_ignore_ascii_case("Bootleg")
+            || s.eq_ignore_ascii_case("Cancelled")
+            || s.eq_ignore_ascii_case("Expunged")
+    })
 }
 
 fn shares_recordings(a: &Release, b: &Release) -> bool {
@@ -1417,8 +1439,8 @@ pub fn suggest(
     let found = evidence.release(cache, release_id)?;
     // Picked by hand, or already the album's tagged release: kept as is.
     let keep = chosen || consensus(&evidence.tracks, "mb_release_id") == Some(release_id);
-    let (release, release_saved, replaced_pseudo) = if !keep && is_pseudo(&found.value) {
-        if let Some(official) = evidence.resolve_pseudo(cache, &found.value) {
+    let (release, release_saved, replaced) = if !keep && is_undesirable_status(&found.value) {
+        if let Some(official) = evidence.resolve_official(cache, &found.value) {
             (official.value, official.saved, Some(found))
         } else {
             (found.value, found.saved, None)
@@ -1438,9 +1460,11 @@ pub fn suggest(
         let list = evidence
             .tracklist(cache, &release)
             .or_else(|| {
-                replaced_pseudo
+                replaced
                     .as_ref()
-                    .filter(|p| romanize::is_tracklist_for(&p.value, &release))
+                    .filter(|p| {
+                        is_pseudo(&p.value) && romanize::is_tracklist_for(&p.value, &release)
+                    })
                     .cloned()
             })
             .map(|list| {
@@ -1475,7 +1499,7 @@ pub fn suggest(
     };
     let mut candidates = evidence.candidates.clone();
     if let Some(pos) = candidates.iter().position(|c| c.id == release.id) {
-        if replaced_pseudo.is_some() && pos > 0 {
+        if replaced.is_some() && pos > 0 {
             let picked = candidates.remove(pos);
             candidates.insert(0, picked);
         }
@@ -1513,11 +1537,24 @@ pub fn suggest(
     let (missing, missing_discs) = unpaired(displayed, &mapped);
     let other_artist = other_artist(&evidence.tracks, &release, &shown, &mapped, split);
     let mut notes = evidence.notes.clone();
-    if let Some(p) = &replaced_pseudo {
-        notes.push(format!(
-            "\"{}\" is a MusicBrainz pseudo-release, so a matching release was suggested instead.",
-            p.value.title
-        ));
+    if let Some(p) = &replaced {
+        if is_pseudo(&p.value) {
+            notes.push(format!(
+                "\"{}\" is a MusicBrainz pseudo-release, so a matching release was suggested instead.",
+                p.value.title
+            ));
+        } else {
+            let status = p
+                .value
+                .status
+                .as_deref()
+                .unwrap_or("non-official")
+                .to_ascii_lowercase();
+            notes.push(format!(
+                "\"{}\" is marked {status} on MusicBrainz, so a matching release was suggested instead.",
+                p.value.title
+            ));
+        }
     }
     if let Some(by) = &other_artist {
         let own = consensus(&evidence.tracks, "album_artist")
@@ -4635,5 +4672,191 @@ mod tests {
         let mut half = tracks.clone();
         half[0].values.insert("artist".into(), "YUC'e".into());
         assert_eq!(other_artist(&half, &solo, &None, &mapped, &split), None);
+    }
+
+    // Bugs caught: 0, False positives: 1
+    #[test]
+    fn auto_pick_replaces_withdrawn_and_other_non_official_releases() {
+        let withdrawn_id = "53b4035a-d519-4644-a97b-28c5f6da94bb";
+        let bootleg_id = "11111111-1111-4111-8111-111111111111";
+        let official_id = "69558e9d-4c27-4e3a-9114-3e9c09bf9c03";
+        let make_rel = |id: &str,
+                        status: &str,
+                        country: &str,
+                        cat: &str,
+                        title: &str,
+                        t2: &str|
+         -> Release {
+            serde_json::from_str(&format!(
+                    r#"{{
+                    "id": "{id}",
+                    "title": "{title}",
+                    "status": "{status}",
+                    "date": "2014-05-28",
+                    "country": "{country}",
+                    "artist-credit": [{{"name": "Petit Rabbit's", "artist": {{"id": "pr", "sort-name": "Petit Rabbit's"}}}}],
+                    "label-info": [{{"catalog-number": "{cat}", "label": {{"name": "NBCUniversal"}}}}],
+                    "media": [{{"position": 1, "format": "CD", "track-count": 2, "tracks": [
+                        {{"id": "{id}-t1", "position": 1, "title": "Daydream café", "recording": {{"id": "rec-1"}}}},
+                        {{"id": "{id}-t2", "position": 2, "title": "{t2}", "recording": {{"id": "rec-2"}}}}
+                    ]}}]
+                }}"#
+                ))
+                .unwrap()
+        };
+        let mut withdrawn = make_rel(
+            withdrawn_id,
+            "Withdrawn",
+            "XW",
+            "GNCA-0330",
+            "ご注文はうさぎですか?",
+            "Nichijou Decoration",
+        );
+        withdrawn.text = Some(mb::TextRepresentation {
+            language: Some("jpn".into()),
+            script: Some("Latn".into()),
+        });
+        let bootleg = make_rel(
+            bootleg_id,
+            "Bootleg",
+            "XW",
+            "BOOT-01",
+            "ご注文はうさぎですか?",
+            "日常デコレーション",
+        );
+        let official = make_rel(
+            official_id,
+            "Official",
+            "JP",
+            "GNCA-0331",
+            "ご注文はうさぎですか?",
+            "日常デコレーション",
+        );
+
+        let make_ev =
+            |candidates: Vec<Candidate>, stored: Vec<Release>, tagged_id: Option<&str>| {
+                let mut releases = HashMap::new();
+                for r in stored {
+                    releases.insert(
+                        r.id.clone(),
+                        mb::Answer {
+                            value: Arc::new(r),
+                            saved: None,
+                        },
+                    );
+                }
+                let mut t1 = local(1, &[("album", "Daydream café"), ("track_number", "1")]);
+                t1.recordings.push(("rec-1".into(), "a1".into(), 1.0));
+                let mut t2 = local(2, &[("album", "Daydream café"), ("track_number", "2")]);
+                t2.recordings.push(("rec-2".into(), "a2".into(), 1.0));
+                if let Some(id) = tagged_id {
+                    t1.values.insert("mb_release_id".into(), id.into());
+                    t2.values.insert("mb_release_id".into(), id.into());
+                }
+                let auto_release = candidates.first().map(|c| c.id.clone());
+                Evidence {
+                    tracks: vec![t1, t2],
+                    candidates,
+                    auto_release,
+                    unmatched_note: None,
+                    method: Method::Acoustid,
+                    fingerprinted: 2,
+                    recognized: 2,
+                    notes: Vec::new(),
+                    fresh: false,
+                    saved: None,
+                    releases: Mutex::new(releases),
+                }
+            };
+        let cand = |id: &str, country: &str| Candidate {
+            id: id.into(),
+            title: "ご注文はうさぎですか?".into(),
+            artist: Some("Petit Rabbit's".into()),
+            date: Some("2014-05-28".into()),
+            country: Some(country.into()),
+            format: Some("CD".into()),
+            track_count: Some(2),
+            matched: 2,
+        };
+        let split = Splitter::default();
+        let noop = |_: Step| {};
+
+        // 1. Withdrawn top pick skips Bootleg candidate and switches to Official,
+        // promoting Official to candidates[0] with an explanatory note.
+        let ev = make_ev(
+            vec![
+                cand(withdrawn_id, "XW"),
+                cand(bootleg_id, "XW"),
+                cand(official_id, "JP"),
+            ],
+            vec![withdrawn.clone(), bootleg.clone(), official.clone()],
+            None,
+        );
+        let got = suggest(
+            &ev,
+            None,
+            withdrawn_id,
+            false,
+            Some(romanize::Options::default()),
+            &split,
+            &noop,
+        )
+        .unwrap();
+        assert_eq!(got.release.as_ref().unwrap().id, official_id);
+        assert_eq!(got.candidates[0].id, official_id);
+        assert!(
+            got.notes.iter().any(|n| n.contains("marked withdrawn")),
+            "notes={:?}",
+            got.notes
+        );
+        assert_eq!(
+            find(&got.tracks[0], "catalog_number").unwrap().value,
+            "GNCA-0331"
+        );
+        // Withdrawn release is never reused via the replaced-pseudo tracklist fallback.
+        assert!(
+            got.romanization
+                .as_ref()
+                .and_then(|r| r.tracklist.as_ref())
+                .is_none()
+        );
+
+        // 2. Manual selection (chosen=true) respects picking the Withdrawn release.
+        let manual = suggest(&ev, None, withdrawn_id, true, None, &split, &noop).unwrap();
+        assert_eq!(manual.release.as_ref().unwrap().id, withdrawn_id);
+        assert!(manual.notes.is_empty());
+
+        // 3. Existing mb_release_id tag keeps the Withdrawn release.
+        let ev_tagged = make_ev(
+            vec![cand(withdrawn_id, "XW"), cand(official_id, "JP")],
+            vec![withdrawn.clone(), official.clone()],
+            Some(withdrawn_id),
+        );
+        let kept = suggest(&ev_tagged, None, withdrawn_id, false, None, &split, &noop).unwrap();
+        assert_eq!(kept.release.as_ref().unwrap().id, withdrawn_id);
+
+        // 4. Solo Withdrawn release with no Official alternative stays as-is.
+        let ev_solo = make_ev(vec![cand(withdrawn_id, "XW")], vec![withdrawn], None);
+        let solo = suggest(&ev_solo, None, withdrawn_id, false, None, &split, &noop).unwrap();
+        assert_eq!(solo.release.as_ref().unwrap().id, withdrawn_id);
+
+        // 5. Cancelled and Expunged statuses are also treated as undesirable.
+        for status in ["Cancelled", "Expunged", "Bootleg"] {
+            let bad = make_rel(
+                bootleg_id,
+                status,
+                "XW",
+                "BAD-1",
+                "ご注文はうさぎですか?",
+                "日常デコレーション",
+            );
+            let ev_bad = make_ev(
+                vec![cand(bootleg_id, "XW"), cand(official_id, "JP")],
+                vec![bad, official.clone()],
+                None,
+            );
+            let res = suggest(&ev_bad, None, bootleg_id, false, None, &split, &noop).unwrap();
+            assert_eq!(res.release.as_ref().unwrap().id, official_id);
+        }
     }
 }
