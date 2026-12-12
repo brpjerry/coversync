@@ -722,14 +722,15 @@ struct Tally<'a> {
     /// own artist, by track.
     same: BTreeMap<usize, f64>,
     /// Distinct release track slots (or recordings when AcoustID omits
-    /// positions) hit on this release, so two local tracks colliding on one
-    /// recording cannot count as two matched tracks on the release.
+    /// positions) hit on this release, to keep local tracks colliding on one
+    /// recording from each counting as a matched track.
     slots: HashSet<ReleaseSlot<'a>>,
 }
 
 impl Tally<'_> {
-    /// Distinct tracks matched on this release: never more than the local
-    /// tracks hitting it, the distinct release slots hit, or its track count.
+    /// At most how many tracks matched on this release: the fewest of the
+    /// local tracks hitting it, the distinct slots hit, and its track count.
+    /// Can be one too many when a track hitting two slots hides two sharing one.
     fn matched_count(&self) -> usize {
         let distinct = self.scores.len().min(self.slots.len());
         match self.release.track_count {
@@ -1892,6 +1893,14 @@ fn map_tracks(
         !lt.is_empty()
             && (rel_title_keys[p] == *lt || orig_title_keys.as_ref().is_some_and(|o| o[p] == *lt))
     };
+    // How badly a track's tags fit a position; the lowest is the best fit.
+    let misfit = |i: usize, p: usize| {
+        let local = &tracks[i];
+        let (_, _, disc, pos) = positions[p];
+        let same_track = local.track == Some(pos);
+        let same_place = same_track && (local.disc.unwrap_or(1) == disc || single);
+        (!title_matches(i, p), !same_place, !same_track)
+    };
 
     // Priority-ordered AcoustID assignment: prefer exact title matches, exact
     // disc+track position, matching track number (for bonus discs without a
@@ -1900,6 +1909,7 @@ fn map_tracks(
     // earlier in the album from stealing another track's true slot.
     let mut acoustid_edges: Vec<(usize, usize, f64)> = Vec::new();
     let mut acoustid_choices = vec![0usize; tracks.len()];
+    let mut acoustid_best = vec![0f64; tracks.len()];
     for (i, local) in tracks.iter().enumerate() {
         let mut by_rec: HashMap<&str, f64> = HashMap::new();
         for (rec_id, _, score) in &local.recordings {
@@ -1914,26 +1924,25 @@ fn map_tracks(
             {
                 acoustid_edges.push((i, p, score));
                 acoustid_choices[i] += 1;
+                acoustid_best[i] = acoustid_best[i].max(score);
             }
         }
     }
+    // A track with several hits compares each hit against its best hit on this
+    // release, so two similar tracks hitting the same slots stay in album order
+    // rather than swapping on a slight raw-score difference.
+    let fit = |i: usize, score: f64| {
+        if acoustid_choices[i] > 1 {
+            score - acoustid_best[i]
+        } else {
+            score
+        }
+    };
     acoustid_edges.sort_by(|&(i1, p1, s1), &(i2, p2, s2)| {
-        let key = |i: usize, p: usize| {
-            let local = &tracks[i];
-            let (_, _, disc, pos) = positions[p];
-            let same_place =
-                local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single);
-            let same_track = local.track == Some(pos);
-            (
-                !title_matches(i, p),
-                !same_place,
-                !same_track,
-                acoustid_choices[i] > 1,
-            )
-        };
+        let key = |i: usize, p: usize| (misfit(i, p), acoustid_choices[i] > 1);
         key(i1, p1)
             .cmp(&key(i2, p2))
-            .then_with(|| s2.total_cmp(&s1))
+            .then_with(|| fit(i2, s2).total_cmp(&fit(i1, s1)))
             .then_with(|| (i1, p1).cmp(&(i2, p2)))
     });
     for (i, p, _) in acoustid_edges {
@@ -1966,20 +1975,7 @@ fn map_tracks(
             }
         }
     }
-    isrc_edges.sort_by_key(|&(i, p)| {
-        let local = &tracks[i];
-        let (_, _, disc, pos) = positions[p];
-        let same_place = local.track == Some(pos) && (local.disc.unwrap_or(1) == disc || single);
-        let same_track = local.track == Some(pos);
-        (
-            !title_matches(i, p),
-            !same_place,
-            !same_track,
-            isrc_choices[i] > 1,
-            i,
-            p,
-        )
-    });
+    isrc_edges.sort_by_key(|&(i, p)| (misfit(i, p), isrc_choices[i] > 1, i, p));
     for (i, p) in isrc_edges {
         let (m, t, _, _) = positions[p];
         if out[i].is_none() && taken.insert((m, t)) {
@@ -5032,7 +5028,7 @@ mod tests {
         }
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn map_tracks_resolves_acoustid_recording_collisions_without_stealing() {
         let two_disc: Release = serde_json::from_str(
@@ -5118,6 +5114,63 @@ mod tests {
         let paired_untagged = map_tracks(&[ambig, exact], &one_disc, None, true);
         assert_eq!(paired_untagged[0], Some((0, 1, Via::Acoustid)));
         assert_eq!(paired_untagged[1], Some((0, 0, Via::Acoustid)));
+
+        // 4. Score tie-break: a single track with a stronger hit takes its stronger slot,
+        // while two untagged tracks hitting the same two slots keep album order despite
+        // slightly different raw fingerprint scores.
+        let mut weighted = local(12, &[]);
+        weighted.recordings.push(("rec-1".into(), "w1".into(), 0.7));
+        weighted
+            .recordings
+            .push(("rec-2".into(), "w2".into(), 0.98));
+        let paired_weighted = map_tracks(&[weighted], &one_disc, None, true);
+        assert_eq!(paired_weighted[0], Some((0, 1, Via::Acoustid)));
+
+        let mut sim_a = local(13, &[]);
+        sim_a.recordings.push(("rec-1".into(), "sa".into(), 0.95));
+        sim_a.recordings.push(("rec-2".into(), "sa".into(), 0.95));
+        let mut sim_b = local(14, &[]);
+        sim_b.recordings.push(("rec-1".into(), "sb".into(), 0.99));
+        sim_b.recordings.push(("rec-2".into(), "sb".into(), 0.99));
+        let paired_similar = map_tracks(&[sim_a, sim_b], &one_disc, None, true);
+        assert_eq!(paired_similar[0], Some((0, 0, Via::Acoustid)));
+        assert_eq!(paired_similar[1], Some((0, 1, Via::Acoustid)));
+
+        // 5. ISRC collision: a better-fitting local track keeps the shared ISRC slot.
+        let isrc_release: Release = serde_json::from_str(
+            r#"{
+                "id": "rel-isrc",
+                "title": "Album",
+                "status": "Official",
+                "artist-credit": [{"name": "TUYU", "artist": {"id": "tuyu"}}],
+                "media": [{
+                    "position": 1, "format": "CD", "track-count": 2, "tracks": [
+                        {"id": "t1", "position": 1, "title": "First", "recording": {"id": "r1", "isrcs": ["JPXX00000001"]}},
+                        {"id": "t2", "position": 2, "title": "Second", "recording": {"id": "r2", "isrcs": ["JPXX00000002"]}}
+                    ]
+                }]
+            }"#,
+        )
+        .unwrap();
+        let wrong_isrc = local(
+            20,
+            &[
+                ("track_number", "1"),
+                ("title", "Bonus"),
+                ("isrc", "JPXX00000002"),
+            ],
+        );
+        let right_isrc = local(
+            21,
+            &[
+                ("track_number", "2"),
+                ("title", "Second"),
+                ("isrc", "JPXX00000002"),
+            ],
+        );
+        let paired_isrc = map_tracks(&[wrong_isrc, right_isrc], &isrc_release, None, true);
+        assert_eq!(paired_isrc[0], Some((0, 0, Via::Position)));
+        assert_eq!(paired_isrc[1], Some((0, 1, Via::Isrc)));
     }
 
     // Bugs caught: 0, False positives: 0
