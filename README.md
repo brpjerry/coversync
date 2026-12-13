@@ -320,7 +320,8 @@ This is an early-stage project designed for a single user with a password (see
   Chromaprint fingerprints on AcoustID when available, falling back to tagged
   barcode/UPC and ISRCs or album title and artist. Artists credited under
   another name on MusicBrainz (such as 汐れいら for "Ushio Reira") are matched
-  through sort names and aliases. Among releases matched by fingerprint, those
+  through sort names and aliases, with each name in a joint credit looked up
+  separately. Among releases matched by fingerprint, those
   whose recordings credit the album's own artist rank first, so another artist's
   cover merged by AcoustID doesn't win solely by matching the track count. A
   release that credits none of the album's artists on paired tracks is flagged

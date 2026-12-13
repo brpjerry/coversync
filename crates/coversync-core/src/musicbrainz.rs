@@ -389,6 +389,36 @@ impl<'a> Client<'a> {
 
     /// Releases titled `album` credited to any of the artists `ids`.
     pub fn search_releases_by(&self, album: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
+        self.release_search_by(&phrase(album), ids)
+    }
+
+    /// Releases matching words of `album` credited to any of the artists `ids`.
+    /// Used when an exact phrase search finds nothing (e.g. a local tag adding
+    /// "Single" or using different punctuation). Returns empty when `album` has
+    /// fewer than two terms, since a single-word title matches the phrase search.
+    pub fn search_releases_by_terms(
+        &self,
+        album: &str,
+        ids: &[&str],
+    ) -> Result<Answer<Vec<Release>>> {
+        let terms: Vec<String> = album
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .take(20)
+            .map(phrase)
+            .collect();
+        if terms.len() < 2 {
+            return Ok(Answer {
+                value: Vec::new(),
+                saved: None,
+            });
+        }
+        self.release_search_by(&format!("({})", terms.join(" ")), ids)
+    }
+
+    /// Releases whose title matches `title` (already formatted for Lucene),
+    /// credited to any of the artists `ids`.
+    fn release_search_by(&self, title: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
         let ids: Vec<String> = ids
             .iter()
             .filter(|id| is_mbid(id))
@@ -400,8 +430,7 @@ impl<'a> Client<'a> {
                 saved: None,
             });
         }
-        let query = format!("release:{} AND arid:({})", phrase(album), ids.join(" OR "));
-        self.release_search(&query)
+        self.release_search(&format!("release:{title} AND arid:({})", ids.join(" OR ")))
     }
 
     /// Releases with this barcode. A 12-digit UPC is also asked for as the
