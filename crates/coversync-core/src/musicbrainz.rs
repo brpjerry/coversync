@@ -389,19 +389,7 @@ impl<'a> Client<'a> {
 
     /// Releases titled `album` credited to any of the artists `ids`.
     pub fn search_releases_by(&self, album: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| is_mbid(id))
-            .map(|id| format!("\"{id}\""))
-            .collect();
-        if ids.is_empty() {
-            return Ok(Answer {
-                value: Vec::new(),
-                saved: None,
-            });
-        }
-        let query = format!("release:{} AND arid:({})", phrase(album), ids.join(" OR "));
-        self.release_search(&query)
+        self.release_search_by(&phrase(album), ids)
     }
 
     /// Releases matching words of `album` credited to any of the artists `ids`.
@@ -419,23 +407,30 @@ impl<'a> Client<'a> {
             .take(20)
             .map(phrase)
             .collect();
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| is_mbid(id))
-            .map(|id| format!("\"{id}\""))
-            .collect();
-        if terms.len() < 2 || ids.is_empty() {
+        if terms.len() < 2 {
             return Ok(Answer {
                 value: Vec::new(),
                 saved: None,
             });
         }
-        let query = format!(
-            "release:({}) AND arid:({})",
-            terms.join(" "),
-            ids.join(" OR ")
-        );
-        self.release_search(&query)
+        self.release_search_by(&format!("({})", terms.join(" ")), ids)
+    }
+
+    /// Releases whose title matches `title` (already formatted for Lucene),
+    /// credited to any of the artists `ids`.
+    fn release_search_by(&self, title: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter(|id| is_mbid(id))
+            .map(|id| format!("\"{id}\""))
+            .collect();
+        if ids.is_empty() {
+            return Ok(Answer {
+                value: Vec::new(),
+                saved: None,
+            });
+        }
+        self.release_search(&format!("release:{title} AND arid:({})", ids.join(" OR ")))
     }
 
     /// Releases with this barcode. A 12-digit UPC is also asked for as the

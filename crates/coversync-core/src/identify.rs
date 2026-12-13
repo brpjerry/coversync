@@ -560,6 +560,14 @@ fn title_key(v: &str) -> String {
         .collect()
 }
 
+/// A title's words, each compared as [`title_key`] does.
+fn title_words(v: &str) -> HashSet<String> {
+    v.split(|c: char| !c.is_alphanumeric())
+        .map(title_key)
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
 /// A name's keys for comparing: case, punctuation and spacing ignored, and
 /// a name of several words either way round ("Suzuki Masayuki" is "Masayuki
 /// Suzuki").
@@ -1158,29 +1166,20 @@ fn tag_candidates(
             } else {
                 vec![artist]
             };
-            let per_query_limit = if compound { 2 } else { 3 };
             let mut alias_ids: Vec<String> = Vec::new();
             let mut all_ids: Vec<String> = Vec::new();
             for query in queries {
                 let artists = or_nothing("artist search", client.search_artists(query));
                 saved = oldest(saved, artists.saved);
-                let mut added_alias = 0;
-                let mut added_all = 0;
                 for a in artists.value {
-                    if !known_as(&a, query) || !mb::is_mbid(&a.id) {
+                    if !known_as(&a, query) || !mb::is_mbid(&a.id) || all_ids.contains(&a.id) {
                         continue;
                     }
-                    if (compound || title_key(&a.name) != title_key(query))
-                        && added_alias < per_query_limit
-                        && !alias_ids.contains(&a.id)
-                    {
+                    // The first search already matched a lone artist by name.
+                    if compound || title_key(&a.name) != title_key(query) {
                         alias_ids.push(a.id.clone());
-                        added_alias += 1;
                     }
-                    if added_all < per_query_limit && !all_ids.contains(&a.id) {
-                        all_ids.push(a.id);
-                        added_all += 1;
-                    }
+                    all_ids.push(a.id);
                 }
             }
             if !alias_ids.is_empty() {
@@ -1190,12 +1189,25 @@ fn tag_candidates(
                 saved = oldest(saved, search.saved);
                 found = well_matched(tracks, search.value);
             }
+            // Nearly any words match some Various Artists compilation.
+            all_ids.retain(|id| id != mb::VARIOUS_ARTISTS);
             if found.is_empty() && !all_ids.is_empty() {
                 let id_refs: Vec<&str> = all_ids.iter().map(String::as_str).collect();
                 let search = client.search_releases_by_terms(album, &id_refs);
-                let search = or_nothing("release term search by artist", search);
+                let mut search = or_nothing("release term search by artist", search);
                 saved = oldest(saved, search.saved);
+                // One shared word is enough to be returned, so keep only titles
+                // whose words are a subset of the album's or vice versa.
+                let ours = title_words(album);
+                search.value.retain(|r| {
+                    let theirs = title_words(&r.title);
+                    !theirs.is_empty() && (theirs.is_subset(&ours) || ours.is_subset(&theirs))
+                });
                 found = well_matched(tracks, search.value);
+                // Not an exact match, so trusted fingerprints stay ahead of it.
+                for (score, _) in &mut found {
+                    *score = (*score).min(99);
+                }
             }
         }
     }
@@ -2979,29 +2991,10 @@ mod tests {
         let split = Splitter::new("; ", &["(CV:".into()]);
         let album = "Sora no Woto Character Image Song Single - Negaigoto Kimi to";
         let poor = serde_json::json!({"releases": [found("e5555555-5555-4555-8555-555555555555", "Other", 40, 1, "")]});
-        let tracks = [
-            local(
-                1,
-                &[
-                    ("album", album),
-                    ("album_artist", "Kanata; Kanemoto Hisako"),
-                ],
-            ),
-            local(
-                2,
-                &[
-                    ("album", album),
-                    ("album_artist", "Kanata; Kanemoto Hisako"),
-                ],
-            ),
-            local(
-                3,
-                &[
-                    ("album", album),
-                    ("album_artist", "Kanata; Kanemoto Hisako"),
-                ],
-            ),
-        ];
+        let credit = "Kanata; Kanemoto Hisako";
+        let tracks: Vec<Local> = (1..=3)
+            .map(|i| local(i, &[("album", album), ("album_artist", credit)]))
+            .collect();
 
         // Exact phrase search with the compound credit returns nothing.
         mb::save_search(
@@ -3010,8 +3003,8 @@ mod tests {
             r#"release:"Sora no Woto Character Image Song Single \- Negaigoto Kimi to" AND (artist:"Kanata; Kanemoto Hisako" OR artistname:"Kanata; Kanemoto Hisako")"#,
             &poor.to_string(),
         );
-        // First part ("Kanata") returns 3 matching artists, capped at 2 so the
-        // second part ("Kanemoto Hisako") is still resolved and included.
+        // Each part is looked up on its own: "Kanata" matches three artists,
+        // and "Kanemoto Hisako" resolves 金元寿子 via sort name.
         mb::save_search(
             &cache,
             "artist",
@@ -3036,10 +3029,12 @@ mod tests {
         mb::save_search(
             &cache,
             "release",
-            r#"release:"Sora no Woto Character Image Song Single \- Negaigoto Kimi to" AND arid:("11111111-1111-4111-8111-111111111111" OR "22222222-2222-4222-8222-222222222222" OR "542b9bd8-fd5b-4d40-b9dc-f7b37650086a")"#,
+            r#"release:"Sora no Woto Character Image Song Single \- Negaigoto Kimi to" AND arid:("11111111-1111-4111-8111-111111111111" OR "22222222-2222-4222-8222-222222222222" OR "33333333-3333-4333-8333-333333333333" OR "542b9bd8-fd5b-4d40-b9dc-f7b37650086a")"#,
             &poor.to_string(),
         );
-        // Tokenized term search scoped to the resolved artist IDs finds it.
+        // Tokenized term search returns both "Negaigoto Kimi to" (100) and
+        // unrelated "Adoration" (80); title-word subset filtering keeps only
+        // "Negaigoto Kimi to" and caps its score at 99.
         let hit = serde_json::json!({"releases": [
             found("1197e477-d345-4fe6-be16-1f11c2822f0c", "Sora no Woto Character Image Song \"Negaigoto Kimi to\"", 100, 3, "2010-03-24"),
             found("8eaefe48-c0ea-43e2-b12f-c772f010e06a", "Sora no Woto Character Image Song \"Adoration\"", 80, 3, "2010-03-24"),
@@ -3047,20 +3042,20 @@ mod tests {
         mb::save_search(
             &cache,
             "release",
-            r#"release:("Sora" "no" "Woto" "Character" "Image" "Song" "Single" "Negaigoto" "Kimi" "to") AND arid:("11111111-1111-4111-8111-111111111111" OR "22222222-2222-4222-8222-222222222222" OR "542b9bd8-fd5b-4d40-b9dc-f7b37650086a")"#,
+            r#"release:("Sora" "no" "Woto" "Character" "Image" "Song" "Single" "Negaigoto" "Kimi" "to") AND arid:("11111111-1111-4111-8111-111111111111" OR "22222222-2222-4222-8222-222222222222" OR "33333333-3333-4333-8333-333333333333" OR "542b9bd8-fd5b-4d40-b9dc-f7b37650086a")"#,
             &hit.to_string(),
         );
 
         let s = tag_candidates(searching(&cache), &tracks, None, &split).unwrap();
         assert_eq!(s.value.method, Method::Tags);
-        let ids: Vec<&str> = s.value.found.iter().map(|(_, c)| c.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            [
-                "1197e477-d345-4fe6-be16-1f11c2822f0c",
-                "8eaefe48-c0ea-43e2-b12f-c772f010e06a",
-            ]
-        );
+        let scored: Vec<(u32, &str)> = s
+            .value
+            .found
+            .iter()
+            .map(|(score, c)| (*score, c.id.as_str()))
+            .collect();
+        // "Adoration" shares most words, but it's another single.
+        assert_eq!(scored, [(99, "1197e477-d345-4fe6-be16-1f11c2822f0c")]);
 
         // Single artist already matching MusicBrainz's canonical name still gets
         // the relaxed term fallback for a multi-word title (without re-running
@@ -3089,10 +3084,74 @@ mod tests {
         );
         let s = tag_candidates(searching(&cache), &single_tracks, None, &split).unwrap();
         assert_eq!(s.value.method, Method::Tags);
+        assert_eq!(s.value.found.len(), 1);
+        assert_eq!(s.value.found[0].0, 99);
         assert_eq!(
             s.value.found[0].1.id,
             "1197e477-d345-4fe6-be16-1f11c2822f0c"
         );
+
+        // Missing album whose artist has another release sharing only some words
+        // (e.g. "Love Song" vs "Love Letter") must return empty rather than match.
+        let missing_tracks = [local(
+            1,
+            &[("album", "Love Song"), ("album_artist", "金元寿子")],
+        )];
+        mb::save_search(
+            &cache,
+            "release",
+            r#"release:"Love Song" AND (artist:"金元寿子" OR artistname:"金元寿子")"#,
+            &poor.to_string(),
+        );
+        mb::save_search(
+            &cache,
+            "release",
+            r#"release:("Love" "Song") AND arid:("542b9bd8-fd5b-4d40-b9dc-f7b37650086a")"#,
+            &serde_json::json!({"releases": [
+                found("99999999-9999-4999-8999-999999999999", "Love Letter", 100, 1, "2020-01-01"),
+            ]})
+            .to_string(),
+        );
+        let s = tag_candidates(searching(&cache), &missing_tracks, None, &split).unwrap();
+        assert!(s.value.found.is_empty());
+
+        // "Various Artists" must never run the loose term search across compilations.
+        let va_tracks = [local(
+            1,
+            &[
+                ("album", "Summer Hits 2020"),
+                ("album_artist", "Various Artists"),
+            ],
+        )];
+        mb::save_search(
+            &cache,
+            "release",
+            r#"release:"Summer Hits 2020" AND (artist:"Various Artists" OR artistname:"Various Artists")"#,
+            &poor.to_string(),
+        );
+        mb::save_search(
+            &cache,
+            "artist",
+            r#"artist:"Various Artists" OR sortname:"Various Artists" OR alias:"Various Artists""#,
+            &serde_json::json!({"artists": [
+                {"id": mb::VARIOUS_ARTISTS, "name": "Various Artists", "sort-name": "Various Artists"},
+            ]})
+            .to_string(),
+        );
+        mb::save_search(
+            &cache,
+            "release",
+            &format!(
+                r#"release:("Summer" "Hits" "2020") AND arid:("{}")"#,
+                mb::VARIOUS_ARTISTS
+            ),
+            &serde_json::json!({"releases": [
+                found("88888888-8888-4888-8888-888888888888", "Summer Hits", 100, 1, "2020-01-01"),
+            ]})
+            .to_string(),
+        );
+        let s = tag_candidates(searching(&cache), &va_tracks, None, &split).unwrap();
+        assert!(s.value.found.is_empty());
     }
 
     #[test]
