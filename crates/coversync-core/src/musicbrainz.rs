@@ -404,6 +404,40 @@ impl<'a> Client<'a> {
         self.release_search(&query)
     }
 
+    /// Releases matching words of `album` credited to any of the artists `ids`.
+    /// Used when an exact phrase search finds nothing (e.g. a local tag adding
+    /// "Single" or using different punctuation). Returns empty when `album` has
+    /// fewer than two terms, since a single-word title matches the phrase search.
+    pub fn search_releases_by_terms(
+        &self,
+        album: &str,
+        ids: &[&str],
+    ) -> Result<Answer<Vec<Release>>> {
+        let terms: Vec<String> = album
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .take(20)
+            .map(phrase)
+            .collect();
+        let ids: Vec<String> = ids
+            .iter()
+            .filter(|id| is_mbid(id))
+            .map(|id| format!("\"{id}\""))
+            .collect();
+        if terms.len() < 2 || ids.is_empty() {
+            return Ok(Answer {
+                value: Vec::new(),
+                saved: None,
+            });
+        }
+        let query = format!(
+            "release:({}) AND arid:({})",
+            terms.join(" "),
+            ids.join(" OR ")
+        );
+        self.release_search(&query)
+    }
+
     /// Releases with this barcode. A 12-digit UPC is also asked for as the
     /// 13-digit EAN it's written as elsewhere, and the other way round.
     pub fn search_barcode(&self, barcode: &str) -> Result<Answer<Vec<Release>>> {
