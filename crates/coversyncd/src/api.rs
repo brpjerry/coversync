@@ -8,18 +8,16 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::Engine;
 use coversync_core::appearance::{self, AppearanceSetup};
-use coversync_core::art::{self, Art};
+use coversync_core::art;
 use coversync_core::db::{CoverSource, FileStat, PreparedCopy};
 use coversync_core::import::{self, ImportPlan, ImportResult};
 use coversync_core::scan;
-use coversync_core::scan::Progress;
 use coversync_core::sync::SyncSetup;
 use coversync_core::template::{self, Template};
 use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, IndexVersions, LibrarySetup, TagCoverage,
-    TagEdit, inbox, relocate, rules, tags, upload,
+    TagEdit, relocate, rules, tags, upload,
 };
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -176,27 +174,17 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
     let collection = Collection::parse(q.collection.as_deref().unwrap_or("inbox"));
     let albums = blocking(&state, move |s| {
         let appearance = s.lib.appearance()?;
-        // Flag albums that couldn't be imported (or kept) as they are.
-        let setup = s.lib.library_setup()?;
-        let mut required = import::required_kinds(&setup);
-        if setup.rules.art.required {
-            required.push(art::ART.to_string());
-        }
-        let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
-        // Autofill only applies to Inbox albums, the ones still to be imported.
-        let autofill = (collection == Collection::Inbox)
-            .then(|| s.lib.inbox_setup().map(|i| i.autofill))
-            .transpose()?;
-        let template = setup.template().ok();
-        s.lib.albums_with_structure(
-            collection,
-            &appearance.extra_sort_keys(),
-            &appearance.filter_keys(),
-            &setup.rules.splitter(),
-            &required_refs,
-            autofill.as_ref(),
-            template.as_ref(),
-        )
+        let sort_keys: Vec<String> = appearance
+            .extra_sort_keys()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let filter_keys: Vec<String> = appearance
+            .filter_keys()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        crate::ops::albums::load_albums(s, collection, &sort_keys, &filter_keys)
     })
     .await?;
     let mut res = Json(albums).into_response();
@@ -217,11 +205,11 @@ async fn album(
 }
 
 #[derive(Serialize)]
-struct Variable {
-    id: String,
-    label: String,
+pub(crate) struct Variable {
+    pub id: String,
+    pub label: String,
     /// Tag group, as in the rule catalog; `{year}` counts as core.
-    group: String,
+    pub group: String,
 }
 
 /// What a configured folder looks like on disk, as coversyncd sees it.
@@ -260,29 +248,29 @@ pub(crate) fn uploads_folder_status(path: &str) -> FolderStatus {
 }
 
 #[derive(Serialize)]
-struct SetupResponse {
-    setup: LibrarySetup,
-    folder: Option<FolderStatus>,
+pub(crate) struct SetupResponse {
+    pub setup: LibrarySetup,
+    pub folder: Option<FolderStatus>,
     /// Saving opened a Library that has its own setup, which replaced the
     /// one sent.
-    adopted: bool,
+    pub adopted: bool,
     /// Why the Library folder can't hold its database, if it can't.
-    library_problem: Option<String>,
-    groups: Vec<rules::GroupInfo>,
-    kinds: Vec<rules::KindInfo>,
-    essentials: &'static [&'static str],
-    album_kinds: Vec<String>,
-    not_editable: &'static [&'static str],
-    suggestions: &'static [&'static str],
-    variables: Vec<Variable>,
-    art_file_names: &'static [&'static str],
+    pub library_problem: Option<String>,
+    pub groups: Vec<rules::GroupInfo>,
+    pub kinds: Vec<rules::KindInfo>,
+    pub essentials: &'static [&'static str],
+    pub album_kinds: Vec<String>,
+    pub not_editable: &'static [&'static str],
+    pub suggestions: &'static [&'static str],
+    pub variables: Vec<Variable>,
+    pub art_file_names: &'static [&'static str],
     /// Catalog kinds the saved folder structure uses (variables and conditions).
-    structure_uses: Vec<String>,
+    pub structure_uses: Vec<String>,
     /// Catalog kinds the saved folder structure needs on every file.
-    structure_requires: Vec<String>,
+    pub structure_requires: Vec<String>,
 }
 
-fn setup_response(
+pub(crate) fn setup_response(
     setup: LibrarySetup,
     adopted: bool,
     library_problem: Option<String>,
@@ -342,7 +330,7 @@ async fn library_setup(State(state): State<Shared>) -> ApiResult<Json<SetupRespo
     .map(Json)
 }
 
-fn must_be_folder(path: Option<&str>, what: &str) -> coversync_core::Result<()> {
+pub(crate) fn must_be_folder(path: Option<&str>, what: &str) -> coversync_core::Result<()> {
     if let Some(p) = path
         && std::path::Path::new(p).exists()
         && !std::path::Path::new(p).is_dir()
@@ -359,69 +347,9 @@ async fn save_library_setup(
     State(state): State<Shared>,
     Json(setup): Json<LibrarySetup>,
 ) -> ApiResult<Json<SetupResponse>> {
-    // Switching the Library mustn't happen under a scan, import or tag write.
-    save_exclusively(&state, Setup::Library, move |s| {
-        let before = s.lib.library_setup()?;
-        let setup = setup.normalize()?;
-        // Don't break an active paired device whose folder structure currently works
-        // with `before`'s custom tags.
-        for dev in s
-            .auth
-            .devices()?
-            .into_iter()
-            .filter(|d| d.revoked_at.is_none())
-        {
-            if let Some(sync) = s.auth.device_sync(dev.id)?
-                && let Some(structure) = sync.settings.structure.as_deref()
-                && Template::parse_stored_with_custom(structure, &before.rules.custom_tags).is_ok()
-                && let Err(e) =
-                    Template::parse_stored_with_custom(structure, &setup.rules.custom_tags)
-            {
-                return Err(coversync_core::Error::Invalid(format!(
-                    "Device '{}' has a folder structure incompatible with these custom tags ({e}).",
-                    dev.name
-                )));
-            }
-        }
-        must_be_folder(setup.folder.as_deref(), "library folder")?;
-        let inbox_setup = s.lib.inbox_setup()?;
-        inbox::check_folders(inbox_setup.folder.as_deref(), setup.folder.as_deref())?;
-        inbox::check_uploads(
-            inbox_setup.uploads.as_deref(),
-            inbox_setup.folder.as_deref(),
-            setup.folder.as_deref(),
-        )?;
-        inbox::check_trash(
-            inbox_setup.trash.as_deref(),
-            inbox_setup.folder.as_deref(),
-            inbox_setup.uploads_folder().as_deref(),
-            setup.folder.as_deref(),
-        )?;
-        let saved = s.lib.set_library_setup(setup.clone())?;
-        // Suggestions joined, split or substituted the old way shouldn't linger.
-        if before.rules.separator != saved.rules.separator
-            || before.rules.split_at != saved.rules.split_at
-            || before.rules.substitutions != saved.rules.substitutions
-        {
-            s.identify.clear();
-        }
-        let custom_ids = |l: &LibrarySetup| -> std::collections::BTreeSet<String> {
-            l.rules.custom_tags.iter().map(|c| c.id.clone()).collect()
-        };
-        let rescan = before.folder != saved.folder || custom_ids(&before) != custom_ids(&saved);
-        if before.rules.custom_tags != saved.rules.custom_tags {
-            s.events.publish(Notice::SetupSaved {
-                setup: Setup::Appearance,
-            });
-        }
-        let adopted = saved != setup;
-        Ok((
-            setup_response(saved, adopted, s.lib.library_problem()?),
-            rescan,
-        ))
-    })
-    .await
-    .map(Json)
+    crate::ops::setup::save_library_setup(&state, setup)
+        .await
+        .map(Json)
 }
 
 /// Run a setup save on a blocking thread, holding the jobs lock: not under
@@ -431,7 +359,7 @@ async fn save_library_setup(
 /// it (`setup_saved`); then a scan runs if the save moved a folder (the
 /// `bool` it returns). A scan asked for meanwhile has been waiting for the
 /// lock, and runs either way (see `spawn_scan`).
-async fn save_exclusively<T: Send + 'static>(
+pub(crate) async fn save_exclusively<T: Send + 'static>(
     state: &Shared,
     setup: Setup,
     save: impl FnOnce(&crate::AppState) -> coversync_core::Result<(T, bool)> + Send + 'static,
@@ -462,26 +390,26 @@ async fn inbox_coverage(State(state): State<Shared>) -> ApiResult<Json<TagCovera
 }
 
 #[derive(Serialize)]
-struct InboxSetupResponse {
-    setup: InboxSetup,
-    folder: Option<FolderStatus>,
+pub(crate) struct InboxSetupResponse {
+    pub setup: InboxSetup,
+    pub folder: Option<FolderStatus>,
     /// Where uploads go: the uploads folder, or the Inbox folder's
     /// `Uploads`.
-    uploads: Option<FolderStatus>,
-    hidden: HiddenStats,
-    suggest: SuggestStatus,
+    pub uploads: Option<FolderStatus>,
+    pub hidden: HiddenStats,
+    pub suggest: SuggestStatus,
 }
 
 /// What smart suggestions have to work with. The key itself stays here.
 #[derive(Serialize)]
-struct SuggestStatus {
+pub(crate) struct SuggestStatus {
     /// The saved AcoustID key's last characters, to recognize it by.
-    key_hint: Option<String>,
+    pub key_hint: Option<String>,
     /// The installed fpcalc's version.
-    fpcalc: Option<String>,
+    pub fpcalc: Option<String>,
 }
 
-fn inbox_response(
+pub(crate) fn inbox_response(
     s: &crate::AppState,
     setup: InboxSetup,
 ) -> coversync_core::Result<InboxSetupResponse> {
@@ -527,55 +455,9 @@ async fn save_inbox_setup(
     State(state): State<Shared>,
     Json(body): Json<SaveInboxSetup>,
 ) -> ApiResult<Json<InboxSetupResponse>> {
-    let key = body
-        .acoustid_key
-        .as_deref()
-        .map(inbox::acoustid_key)
-        .transpose()?;
-    let setup = body.setup;
-    save_exclusively(&state, Setup::Inbox, move |s| {
-        let before = s.lib.inbox_setup()?;
-        let setup = setup.normalize()?;
-        if let Some(f) = &setup.folder
-            && !std::path::Path::new(f).is_dir()
-        {
-            return Err(coversync_core::Error::Invalid(format!(
-                "The Inbox folder {f} doesn't exist or isn't a folder."
-            )));
-        }
-        must_be_folder(setup.uploads.as_deref(), "uploads folder")?;
-        if let Some(u) = &setup.uploads {
-            upload::check_parent(std::path::Path::new(u))?;
-        }
-        let library = s.lib.library_setup()?.folder;
-        inbox::check_folders(setup.folder.as_deref(), library.as_deref())?;
-        inbox::check_uploads(
-            setup.uploads.as_deref(),
-            setup.folder.as_deref(),
-            library.as_deref(),
-        )?;
-        must_be_folder(setup.trash.as_deref(), "trash folder")?;
-        if let Some(t) = &setup.trash {
-            coversync_core::trash::check_parent(std::path::Path::new(t))?;
-        }
-        inbox::check_trash(
-            setup.trash.as_deref(),
-            setup.folder.as_deref(),
-            setup.uploads_folder().as_deref(),
-            library.as_deref(),
-        )?;
-        if let Some(key) = key {
-            s.lib.set_acoustid_key(key.as_deref())?;
-        }
-        let saved = s.lib.set_inbox_setup(setup)?;
-        // Suggestions found with the old key (or settings) shouldn't linger.
-        s.identify.clear();
-        crate::uploads::follow_folder(s);
-        let moved = before.folder != saved.folder || before.uploads != saved.uploads;
-        Ok((inbox_response(s, saved)?, moved))
-    })
-    .await
-    .map(Json)
+    crate::ops::setup::save_inbox_setup(&state, body.setup, body.acoustid_key)
+        .await
+        .map(Json)
 }
 
 #[derive(Serialize)]
@@ -706,38 +588,38 @@ async fn folder_check(
 }
 
 #[derive(Deserialize, Default)]
-struct PreviewQuery {
-    structure: String,
+pub(crate) struct PreviewQuery {
+    pub structure: String,
     /// The separator being edited; Library setup's when left out.
-    separator: Option<String>,
+    pub separator: Option<String>,
     /// Pretend the previewed tracks are in this collection (`""` for none);
     /// omitted keeps each track's own tag.
     #[serde(default)]
-    collection: Option<String>,
+    pub collection: Option<String>,
     /// True when previewing a device's folder structure (skips Library split warning).
     #[serde(default)]
-    device: bool,
+    pub device: bool,
 }
 
 #[derive(Debug, Serialize)]
-struct PreviewExample {
-    from: String,
-    to: Option<String>,
-    missing: Vec<String>,
+pub(crate) struct PreviewExample {
+    pub from: String,
+    pub to: Option<String>,
+    pub missing: Vec<String>,
 }
 
 #[derive(Serialize)]
-struct Preview {
-    error: Option<String>,
+pub(crate) struct Preview {
+    pub error: Option<String>,
     /// 1-based line and column of `error`, if any.
-    error_line: Option<usize>,
-    error_column: Option<usize>,
+    pub error_line: Option<usize>,
+    pub error_column: Option<usize>,
     /// Non-blocking warning for valid structures that would split an indexed album.
     #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
+    pub warning: Option<String>,
     /// Tag kinds the structure needs on every file.
-    requires: Vec<String>,
-    examples: Vec<PreviewExample>,
+    pub requires: Vec<String>,
+    pub examples: Vec<PreviewExample>,
 }
 
 /// Render a folder structure against real Inbox (or Library) tracks, preferring
@@ -746,7 +628,11 @@ async fn structure_preview(
     State(state): State<Shared>,
     Query(q): Query<PreviewQuery>,
 ) -> ApiResult<Json<Preview>> {
-    blocking(&state, move |s| {
+    preview_structure(&state, q).await.map(Json)
+}
+
+pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiResult<Preview> {
+    blocking(state, move |s| {
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
         let t = match Template::parse_with_pos_and_custom(&q.structure, custom) {
@@ -871,7 +757,6 @@ async fn structure_preview(
         })
     })
     .await
-    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -911,45 +796,16 @@ async fn import_album(
     State(state): State<Shared>,
     Json(req): Json<ImportRequest>,
 ) -> ApiResult<Json<ImportResult>> {
-    // Under the jobs lock, in a task of its own: a scan asked for meanwhile
-    // waits for the whole import, even if the request is dropped.
-    let result = exclusively(&state, move |s| {
-        // Not onto a path a track an earlier save moved has to come back to
-        // (nor while the tag editor reads a file there). The jobs lock keeps
-        // a save from recording moves meanwhile.
-        if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-            moves_put_back(s, "imported")?;
-        }
-        // Keep import bookkeeping out of the scan progress the UI shows.
-        let progress = Progress::default();
-        let art = req
-            .art
-            .map(|b64| {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64.trim())
-                    .map_err(|_| {
-                        coversync_core::Error::Invalid("Invalid base64 album art data.".into())
-                    })?;
-                Art::new(bytes)
-            })
-            .transpose()?;
-        let art = match (art, &req.musicbrainz_art) {
-            (None, Some(release)) => Some(crate::suggest::chosen_art(s, release)?),
-            (art, _) => art,
-        };
-        let imported =
-            import::execute(&s.lib, &s.covers, &req.album_id, &req.edits, art, &progress)?;
-        s.identify.forget(&req.album_id);
-        s.events.publish(Notice::Imported {
-            album_id: imported.album_id.clone(),
-            inbox_id: req.album_id,
-        });
-        Ok(imported)
-    })
-    .await;
-    crate::release_memory();
-    result.map(Json)
+    crate::ops::import::execute_import(
+        &state,
+        req.album_id,
+        req.edits,
+        req.art,
+        req.musicbrainz_art,
+        false,
+    )
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -967,31 +823,9 @@ async fn undo_import(
     Path(id): Path<String>,
     Json(req): Json<UndoImport>,
 ) -> ApiResult<Json<import::Undone>> {
-    exclusively(&state, move |s| {
-        match s.lib.album(&id)? {
-            None => return Err(coversync_core::Error::NotFound),
-            Some(album) if album.version != req.version => {
-                return Err(coversync_core::Error::Conflict(
-                    "This album changed since it was loaded, so the import wasn't undone. Reload the album and try again.".into(),
-                ));
-            }
-            Some(_) => {}
-        }
-        // The album's files are where the index says: none of them left
-        // part way by a save that stopped (as an import makes sure).
-        if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-            moves_put_back(s, "undone")?;
-        }
-        let undone = import::undo(&s.lib, &s.covers, &id, &Progress::default())?;
-        s.events.publish(Notice::Unimported {
-            album_id: id,
-            inbox_id: undone.inbox_id.clone(),
-        });
-        Ok(undone)
-    })
-    .await
-    .map(Json)
+    crate::ops::import::undo_import(&state, id, req.version)
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1160,20 +994,20 @@ async fn album_tags(
 type TrackEdit<'a> = (i64, TagEdit, Vec<(&'a str, String)>);
 
 #[derive(Deserialize, Default)]
-struct TagWrite {
+pub(crate) struct TagWrite {
     /// Applied to every track in the album.
     #[serde(default)]
-    album: TagEdit,
+    pub album: TagEdit,
     /// Per-track edits keyed by track id; applied after the album edit.
     #[serde(default)]
-    tracks: HashMap<i64, TagEdit>,
+    pub tracks: HashMap<i64, TagEdit>,
     /// The album's `version` (from its details) the edits were made on.
     /// If the album has changed since, nothing is written and the answer
     /// is 409 Conflict, with the album as it is now (see [`TagConflict`]).
     /// Without one, the edits are written whatever changed since, as for
     /// clients from before versions.
     #[serde(default)]
-    version: Option<String>,
+    pub version: Option<String>,
     /// The album's tracks the edits were made on, from the same details:
     /// their ids and paths. With a version, the album is found by these, so
     /// an edit elsewhere that gave it a new id (a new title does) is
@@ -1183,48 +1017,48 @@ struct TagWrite {
     /// them is left (its files were all re-created or renamed, say), or
     /// without them, the album is the one its id names now.
     #[serde(default)]
-    base_tracks: Option<Vec<BaseTrack>>,
+    pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag kinds (catalog ids) to set, by track id, after `album` and
     /// `tracks`; an empty value removes the kind.
     #[serde(default)]
-    kinds: HashMap<i64, HashMap<String, String>>,
+    pub kinds: HashMap<i64, HashMap<String, String>>,
 }
 
 /// A track a tag save's edits were made on.
-#[derive(Deserialize)]
-struct BaseTrack {
-    id: i64,
+#[derive(Clone, Deserialize)]
+pub(crate) struct BaseTrack {
+    pub id: i64,
     /// As the album's details give it.
-    rel_path: String,
+    pub rel_path: String,
 }
 
 #[derive(Serialize)]
-struct TagWriteResult {
+pub(crate) struct TagWriteResult {
     /// The album's id after the edit; it changes when the album title does.
-    album_id: String,
-    files_written: usize,
+    pub album_id: String,
+    pub files_written: usize,
     /// Files moved to where the folder structure puts them (Library albums),
     /// the album's other files among them.
-    files_moved: usize,
+    pub files_moved: usize,
     /// Saved, but the files couldn't all be moved: why.
     #[serde(skip_serializing_if = "Option::is_none")]
-    warning: Option<String>,
-    album: Option<AlbumDetail>,
+    pub warning: Option<String>,
+    pub album: Option<AlbumDetail>,
 }
 
 /// The answer to a tag save made on a version of the album that is no
 /// longer current: nothing was written.
 #[derive(Debug, Serialize)]
-struct TagConflict {
-    error: &'static str,
+pub(crate) struct TagConflict {
+    pub error: &'static str,
     /// The album as it is now, with its current version; null when neither
     /// its tracks nor its id name an album in the Inbox or Library any more.
-    album: Option<AlbumDetail>,
+    pub album: Option<AlbumDetail>,
 }
 
 /// Why a tag save wrote nothing.
 #[derive(Debug)]
-enum TagWriteError {
+pub(crate) enum TagWriteError {
     Api(ApiError),
     Conflict(Box<TagConflict>),
 }
@@ -1265,12 +1099,20 @@ async fn write_tags(
     Path(id): Path<String>,
     Json(body): Json<TagWrite>,
 ) -> Result<Json<TagWriteResult>, TagWriteError> {
+    write_tags_inner(&state, id, body).await.map(Json)
+}
+
+pub(crate) async fn write_tags_inner(
+    state: &Shared,
+    id: String,
+    body: TagWrite,
+) -> Result<TagWriteResult, TagWriteError> {
     // The jobs lock, from before resolving the album (saving Library setup
     // can switch the Library) until the files are written and indexed, so
     // nothing can change the album between the version check and the
     // write: everything that writes tracks, or shows or hides them, takes
     // it. The write, once begun, goes on if the request is dropped.
-    let saved = exclusively(&state, move |s| {
+    let saved = exclusively(state, move |s| {
         // The album the edits are for, as it is now: found by its tracks, at
         // the paths the editor had them or ones a save moved them from. With
         // none of them left, the one its id names, whose version then can't
@@ -1641,24 +1483,24 @@ async fn write_tags(
     })
     .await;
     crate::release_memory();
-    saved?.map(Json)
+    saved?
 }
 
 #[derive(Serialize, Default)]
-struct Restructured {
+pub(crate) struct Restructured {
     /// Albums moved, and the files moved with them (tracks and covers).
-    albums: usize,
-    files: usize,
+    pub albums: usize,
+    pub files: usize,
     /// Albums left where they were, each with why.
-    failed: Vec<Unmoved>,
+    pub failed: Vec<Unmoved>,
 }
 
-#[derive(Serialize)]
-struct Unmoved {
-    title: String,
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Unmoved {
+    pub title: String,
     /// Its folder, under the Library folder: albums can share a title.
-    dir: String,
-    error: String,
+    pub dir: String,
+    pub error: String,
 }
 
 /// Put every Library album where the folder structure says, as saving its
@@ -1671,10 +1513,12 @@ async fn restructure(
     State(state): State<Shared>,
     _: Json<serde_json::Value>,
 ) -> ApiResult<Json<Restructured>> {
-    Ok(Json(tokio::spawn(restructure_all(state)).await??))
+    crate::ops::maintenance::apply_restructure(&state)
+        .await
+        .map(Json)
 }
 
-async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
+pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
     let mut done = Restructured::default();
     // A second pass for albums another one was in the way of.
     for pass in 0..2 {

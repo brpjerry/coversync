@@ -2519,6 +2519,36 @@ impl Library {
         Ok(albums)
     }
 
+    /// Album IDs in `collection` where any visible track matches `query`
+    /// (case-insensitively) across title, artist, album, album artist, genre,
+    /// folder/relative path, or indexed tag values.
+    pub fn search_album_ids(&self, collection: Collection, query: &str) -> Result<HashSet<String>> {
+        let needle = query.trim().to_lowercase();
+        let rows = self.all_tracks(collection)?;
+        if needle.is_empty() {
+            return Ok(rows.into_iter().map(|r| r.track.album_id).collect());
+        }
+        let matches = |s: &str| s.to_lowercase().contains(&needle);
+        let mut out = HashSet::new();
+        for r in rows {
+            if out.contains(&r.track.album_id) {
+                continue;
+            }
+            let hit = matches(&r.track.album)
+                || matches(&r.track.title)
+                || matches(&r.track.artist)
+                || r.track.album_artist.as_deref().is_some_and(matches)
+                || r.track.genre.as_deref().is_some_and(matches)
+                || matches(&r.track.rel_path)
+                || matches(&r.dir)
+                || matches(&r.values);
+            if hit {
+                out.insert(r.track.album_id);
+            }
+        }
+        Ok(out)
+    }
+
     /// The Inbox albums with a file in `dir` or under it, as the last scan
     /// found them: the albums an upload became, its disc folders and all,
     /// including one in a `CD1` folder, whose album is the folder above.

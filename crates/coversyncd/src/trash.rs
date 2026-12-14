@@ -27,15 +27,26 @@ pub struct DeleteRequest {
 
 #[derive(Serialize)]
 pub struct NotDeleted {
-    album_id: String,
-    error: String,
+    pub album_id: String,
+    pub error: String,
 }
 
 #[derive(Serialize)]
 pub struct DeleteResult {
-    deleted: Vec<Deleted>,
+    pub deleted: Vec<Deleted>,
     /// Albums that weren't, or not whole, and why.
-    failed: Vec<NotDeleted>,
+    pub failed: Vec<NotDeleted>,
+}
+
+/// Outcome returned to callers (like MCP) that also want trash metadata.
+#[allow(dead_code)] // Used by MCP-03.
+#[derive(Serialize)]
+pub struct DeleteOutcome {
+    pub trashed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_days: Option<u32>,
+    pub deleted: Vec<Deleted>,
+    pub failed: Vec<NotDeleted>,
 }
 
 /// The folders deleting never takes with an album, nor leaves out once
@@ -66,7 +77,21 @@ pub async fn delete(
     State(state): State<Shared>,
     Json(req): Json<DeleteRequest>,
 ) -> ApiResult<Json<DeleteResult>> {
-    exclusively(&state, move |s| {
+    let outcome = delete_albums(&state, req.albums, true).await?;
+    Ok(Json(DeleteResult {
+        deleted: outcome.deleted,
+        failed: outcome.failed,
+    }))
+}
+
+/// Shared deletion helper. When `allow_permanent` is false and no trash folder
+/// is configured in Inbox setup, refuses before modifying anything.
+pub async fn delete_albums(
+    state: &Shared,
+    albums: Vec<String>,
+    allow_permanent: bool,
+) -> ApiResult<DeleteOutcome> {
+    exclusively(state, move |s| {
         // The albums' files are where the index says: none left part way
         // by a save that stopped (as an import makes sure).
         if !s.lib.recorded_moves()?.is_empty() {
@@ -75,9 +100,16 @@ pub async fn delete(
         }
         let setup = s.lib.inbox_setup()?;
         let trash = setup.trash.as_deref().map(Path::new);
+        if trash.is_none() && !allow_permanent {
+            return Err(coversync_core::Error::Invalid(
+                "No trash folder is configured in Inbox setup, so deleting albums would be permanent. Pass confirm_permanent: true to delete permanently, or configure a trash folder first.".into(),
+            ));
+        }
+        let trashed = trash.is_some();
+        let trash_days = trashed.then_some(setup.trash_days);
         let keep = kept_folders(s, &setup)?;
         let now = upload::now();
-        let mut ids = req.albums;
+        let mut ids = albums;
         let mut seen = std::collections::HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
         let mut deleted = Vec::new();
@@ -117,11 +149,15 @@ pub async fn delete(
         }
         match first_error {
             Some(e) if deleted.is_empty() => Err(e),
-            _ => Ok(DeleteResult { deleted, failed }),
+            _ => Ok(DeleteOutcome {
+                trashed,
+                trash_days,
+                deleted,
+                failed,
+            }),
         }
     })
     .await
-    .map(Json)
 }
 
 /// Empty the trash folder set in Inbox setup of the albums kept their days.
