@@ -7,7 +7,7 @@ pub fn list_prompts() -> Vec<Prompt> {
     vec![
         Prompt::new(
             "triage_inbox",
-            Some("Review Inbox albums, identify them on MusicBrainz, inspect covers, and plan imports."),
+            Some("Review Inbox albums, identify them on MusicBrainz, inspect covers, then plan and run imports."),
             Some(vec![
                 PromptArgument::new("focus")
                     .with_title("Focus")

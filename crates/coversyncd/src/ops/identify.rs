@@ -129,6 +129,12 @@ where
             .into());
         }
     };
+    on_progress(ScanProgress {
+        running: true,
+        phase: "queued".into(),
+        ..Default::default()
+    })
+    .await;
     loop {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Ok(Notice::Scan(p))) => on_progress(p).await,

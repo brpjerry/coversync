@@ -357,7 +357,14 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
         "restructure_library",
         "trigger_rescan",
     ];
-    let destructive = ["undo_import", "delete_albums"];
+    let destructive = [
+        "undo_import",
+        "update_album_tags",
+        "batch_update_albums",
+        "delete_albums",
+        "update_library_setup",
+        "update_inbox_setup",
+    ];
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     for expected in read_only.iter().chain(mutating.iter()) {
         assert!(
@@ -938,18 +945,33 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
     assert_eq!(conflict_json["conflict"], json!(true));
     assert!(conflict_json["album"].is_object());
 
-    // batch_update_albums dry-run then apply across both Library albums.
-    let batch = call_tool(
-        &router,
-        &token,
-        "batch_update_albums",
-        json!({
-            "album_ids": [renamed_id, lib2_id],
-            "album_tags": { "genre": "Pop" },
-            "dry_run": false
-        }),
-    )
-    .await;
+    // batch_update_albums applies across both Library albums (and emits progress when requested).
+    let batch_req = json!({
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {
+            "name": "batch_update_albums",
+            "arguments": {
+                "album_ids": [renamed_id, lib2_id],
+                "album_tags": { "genre": "Pop" },
+                "dry_run": false
+            },
+            "_meta": { "progressToken": "batch-tok-1" }
+        }
+    });
+    let (status, headers, raw_batch_body) =
+        post_mcp(&router, Some(&token), "n5pro.internal", None, batch_req).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "batch_update_albums: {raw_batch_body}"
+    );
+    assert!(
+        raw_batch_body.contains("notifications/progress"),
+        "expected SSE progress notifications on batch_update_albums: {raw_batch_body}"
+    );
+    let batch = parse_mcp_response(&headers, &raw_batch_body)["result"].clone();
     assert_eq!(batch["isError"], json!(false));
     let batch_json: Value =
         serde_json::from_str(batch["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1009,8 +1031,33 @@ async fn mcp_setup_patch_restructure_rescan_and_delete() {
     );
     let router = app(state.clone());
 
-    // trigger_rescan(wait: true) indexes the new file.
-    let scan_res = call_tool(&router, &token, "trigger_rescan", json!({ "wait": true })).await;
+    // trigger_rescan(wait: false) returns an explicit queued acknowledgement.
+    let queued = call_tool(&router, &token, "trigger_rescan", json!({})).await;
+    assert_eq!(queued["isError"], json!(false));
+    let queued_json: Value =
+        serde_json::from_str(queued["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(queued_json["queued"], json!(true));
+
+    // trigger_rescan(wait: true) with a progressToken emits SSE progress frames and indexes the file.
+    let scan_req = json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {
+            "name": "trigger_rescan",
+            "arguments": { "wait": true },
+            "_meta": { "progressToken": "scan-tok-1" }
+        }
+    });
+    let (status, headers, raw_scan_body) =
+        post_mcp(&router, Some(&token), "n5pro.internal", None, scan_req).await;
+    assert_eq!(status, StatusCode::OK, "trigger_rescan: {raw_scan_body}");
+    assert!(
+        raw_scan_body.contains("notifications/progress"),
+        "expected SSE progress notifications on trigger_rescan: {raw_scan_body}"
+    );
+    let scan_rpc = parse_mcp_response(&headers, &raw_scan_body);
+    let scan_res = &scan_rpc["result"];
     assert_eq!(scan_res["isError"], json!(false));
     let scan_json: Value =
         serde_json::from_str(scan_res["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -1110,6 +1157,24 @@ async fn mcp_setup_patch_restructure_rescan_and_delete() {
     .unwrap();
     let del_a = inbox_after["albums"][0]["id"].as_str().unwrap().to_string();
     let del_b = inbox_after["albums"][1]["id"].as_str().unwrap().to_string();
+
+    // Refuses unknown fields on mutating tools (e.g. accidental dry_run on delete_albums).
+    let bad_field = call_tool(
+        &router,
+        &token,
+        "delete_albums",
+        json!({ "album_ids": [del_a], "dry_run": true }),
+    )
+    .await;
+    assert_eq!(bad_field["isError"], json!(true));
+    assert!(
+        bad_field["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field"),
+        "expected unknown field error, got: {bad_field}"
+    );
+    assert!(inbox.join("DelA/01.flac").exists());
 
     // Refuses permanent delete without confirm_permanent: true.
     let refused = call_tool(

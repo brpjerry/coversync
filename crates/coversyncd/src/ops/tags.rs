@@ -2,6 +2,7 @@
 //! album updates.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::path::Path as FsPath;
 
 use axum::http::StatusCode;
@@ -320,12 +321,19 @@ pub struct BatchUpdateResult {
 
 /// Apply `album_tags` across up to `MAX_BATCH_ALBUMS` Library albums,
 /// skipping albums that already match every requested tag value.
-pub async fn batch_update_albums(
+/// Runs inside a detached task so a dropped HTTP request does not abort an
+/// in-flight batch partway through; sends per-album progress over `on_progress`.
+pub async fn batch_update_albums_with_progress<F, Fut>(
     state: &Shared,
     album_ids: Vec<String>,
     album_tags: HashMap<String, String>,
     dry_run: bool,
-) -> ApiResult<BatchUpdateResult> {
+    mut on_progress: F,
+) -> ApiResult<BatchUpdateResult>
+where
+    F: FnMut(usize, usize, String) -> Fut,
+    Fut: Future<Output = ()>,
+{
     if album_tags.is_empty() {
         return Err(coversync_core::Error::Invalid(
             "Provide at least one tag in album_tags to update.".into(),
@@ -369,130 +377,73 @@ pub async fn batch_update_albums(
         .await?;
     }
 
-    let mut results = Vec::with_capacity(ids.len());
-    let mut updated = 0usize;
-    let mut unchanged = 0usize;
-    let mut failed = 0usize;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize, String)>();
+    let state_bg = state.clone();
+    let mut handle = tokio::spawn(async move {
+        let state = &state_bg;
+        let total = ids.len();
+        let mut results = Vec::with_capacity(total);
+        let mut updated = 0usize;
+        let mut unchanged = 0usize;
+        let mut failed = 0usize;
 
-    for album_id in ids {
-        let id_c = album_id.clone();
-        let tags_c = album_tags.clone();
-        let inspection = blocking(state, move |s| {
-            let Some(detail) = s.lib.album(&id_c)? else {
-                return Ok(None);
-            };
-            if detail.album.collection == Collection::Inbox {
-                return Err(coversync_core::Error::ReadOnly(
-                    "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-                ));
-            }
-            let lib_setup = s.lib.library_setup()?;
-            let sep = &lib_setup.rules.separator;
-            let custom = &lib_setup.rules.custom_tags;
-            let mut already_matches = true;
-            for t in &detail.tracks {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
-                let ft = tags::file_tags_with_custom(&path, sep, custom)?;
-                for (k, v) in &tags_c {
-                    let want = v.trim();
-                    let cur = ft.values.get(k).map(|s| s.trim()).unwrap_or("");
-                    if cur != want {
-                        already_matches = false;
+        for (idx, album_id) in ids.into_iter().enumerate() {
+            let _ = tx.send((idx + 1, total, album_id.clone()));
+            let id_c = album_id.clone();
+            let tags_c = album_tags.clone();
+            let inspection = blocking(state, move |s| {
+                let Some(detail) = s.lib.album(&id_c)? else {
+                    return Ok(None);
+                };
+                if detail.album.collection == Collection::Inbox {
+                    return Err(coversync_core::Error::ReadOnly(
+                        "Inbox files are read-only. Import the album to edit its Library copy."
+                            .into(),
+                    ));
+                }
+                let lib_setup = s.lib.library_setup()?;
+                let sep = &lib_setup.rules.separator;
+                let custom = &lib_setup.rules.custom_tags;
+                let mut already_matches = true;
+                for t in &detail.tracks {
+                    let (path, _) = s
+                        .lib
+                        .track_root(t.id)?
+                        .ok_or(coversync_core::Error::NotFound)?;
+                    let ft = tags::file_tags_with_custom(&path, sep, custom)?;
+                    for (k, v) in &tags_c {
+                        let want = v.trim();
+                        let cur = ft.values.get(k).map(|s| s.trim()).unwrap_or("");
+                        if cur != want {
+                            already_matches = false;
+                            break;
+                        }
+                    }
+                    if !already_matches {
                         break;
                     }
                 }
-                if !already_matches {
-                    break;
-                }
-            }
-            Ok(Some((detail, already_matches)))
-        })
-        .await;
-
-        let (detail, already_matches) = match inspection {
-            Ok(Some(v)) => v,
-            Ok(None) => {
-                failed += 1;
-                results.push(BatchAlbumOutcome {
-                    album_id,
-                    new_album_id: None,
-                    status: BatchItemStatus::Failed,
-                    files_written: 0,
-                    files_moved: 0,
-                    planned_moves: Vec::new(),
-                    warning: None,
-                    error: Some("Album not found.".into()),
-                });
-                continue;
-            }
-            Err(ApiError(_, e)) => {
-                failed += 1;
-                results.push(BatchAlbumOutcome {
-                    album_id,
-                    new_album_id: None,
-                    status: BatchItemStatus::Failed,
-                    files_written: 0,
-                    files_moved: 0,
-                    planned_moves: Vec::new(),
-                    warning: None,
-                    error: Some(e),
-                });
-                continue;
-            }
-        };
-
-        if already_matches {
-            unchanged += 1;
-            results.push(BatchAlbumOutcome {
-                album_id,
-                new_album_id: None,
-                status: BatchItemStatus::Unchanged,
-                files_written: 0,
-                files_moved: 0,
-                planned_moves: Vec::new(),
-                warning: None,
-                error: None,
-            });
-            continue;
-        }
-
-        let base_tracks: Vec<BaseTrack> = detail
-            .tracks
-            .iter()
-            .map(|t| BaseTrack {
-                id: t.id,
-                rel_path: t.rel_path.clone(),
+                Ok(Some((detail, already_matches)))
             })
-            .collect();
+            .await;
 
-        if dry_run {
-            match dry_run_album_tags(
-                state,
-                album_id.clone(),
-                detail.version,
-                Some(base_tracks),
-                album_tags.clone(),
-                HashMap::new(),
-            )
-            .await
-            {
-                Ok(dr) => {
-                    updated += 1;
+            let (detail, already_matches) = match inspection {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    failed += 1;
                     results.push(BatchAlbumOutcome {
                         album_id,
                         new_album_id: None,
-                        status: BatchItemStatus::WouldUpdate,
-                        files_written: dr.files_to_write,
-                        files_moved: dr.planned_moves.len(),
-                        planned_moves: dr.planned_moves,
+                        status: BatchItemStatus::Failed,
+                        files_written: 0,
+                        files_moved: 0,
+                        planned_moves: Vec::new(),
                         warning: None,
-                        error: None,
+                        error: Some("Album not found.".into()),
                     });
+                    continue;
                 }
-                Err(TagWriteError::Api(ApiError(_, e))) => {
+                Err(ApiError(_, e)) => {
                     failed += 1;
                     results.push(BatchAlbumOutcome {
                         album_id,
@@ -504,82 +455,164 @@ pub async fn batch_update_albums(
                         warning: None,
                         error: Some(e),
                     });
+                    continue;
                 }
-                Err(TagWriteError::Conflict(c)) => {
-                    failed += 1;
-                    results.push(BatchAlbumOutcome {
-                        album_id,
-                        new_album_id: None,
-                        status: BatchItemStatus::Failed,
-                        files_written: 0,
-                        files_moved: 0,
-                        planned_moves: Vec::new(),
-                        warning: None,
-                        error: Some(c.error.into()),
-                    });
-                }
+            };
+
+            if already_matches {
+                unchanged += 1;
+                results.push(BatchAlbumOutcome {
+                    album_id,
+                    new_album_id: None,
+                    status: BatchItemStatus::Unchanged,
+                    files_written: 0,
+                    files_moved: 0,
+                    planned_moves: Vec::new(),
+                    warning: None,
+                    error: None,
+                });
+                continue;
             }
-        } else {
-            match update_album_tags(
-                state,
-                album_id.clone(),
-                detail.version,
-                Some(base_tracks),
-                album_tags.clone(),
-                HashMap::new(),
-            )
-            .await
-            {
-                Ok(saved) => {
-                    updated += 1;
-                    let new_id = (saved.album_id != album_id).then_some(saved.album_id);
-                    results.push(BatchAlbumOutcome {
-                        album_id,
-                        new_album_id: new_id,
-                        status: BatchItemStatus::Updated,
-                        files_written: saved.files_written,
-                        files_moved: saved.files_moved,
-                        planned_moves: Vec::new(),
-                        warning: saved.warning,
-                        error: None,
-                    });
+
+            let base_tracks: Vec<BaseTrack> = detail
+                .tracks
+                .iter()
+                .map(|t| BaseTrack {
+                    id: t.id,
+                    rel_path: t.rel_path.clone(),
+                })
+                .collect();
+
+            if dry_run {
+                match dry_run_album_tags(
+                    state,
+                    album_id.clone(),
+                    detail.version,
+                    Some(base_tracks),
+                    album_tags.clone(),
+                    HashMap::new(),
+                )
+                .await
+                {
+                    Ok(dr) => {
+                        updated += 1;
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: None,
+                            status: BatchItemStatus::WouldUpdate,
+                            files_written: dr.files_to_write,
+                            files_moved: dr.planned_moves.len(),
+                            planned_moves: dr.planned_moves,
+                            warning: None,
+                            error: None,
+                        });
+                    }
+                    Err(TagWriteError::Api(ApiError(_, e))) => {
+                        failed += 1;
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: None,
+                            status: BatchItemStatus::Failed,
+                            files_written: 0,
+                            files_moved: 0,
+                            planned_moves: Vec::new(),
+                            warning: None,
+                            error: Some(e),
+                        });
+                    }
+                    Err(TagWriteError::Conflict(c)) => {
+                        failed += 1;
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: None,
+                            status: BatchItemStatus::Failed,
+                            files_written: 0,
+                            files_moved: 0,
+                            planned_moves: Vec::new(),
+                            warning: None,
+                            error: Some(c.error.into()),
+                        });
+                    }
                 }
-                Err(TagWriteError::Api(ApiError(_, e))) => {
-                    failed += 1;
-                    results.push(BatchAlbumOutcome {
-                        album_id,
-                        new_album_id: None,
-                        status: BatchItemStatus::Failed,
-                        files_written: 0,
-                        files_moved: 0,
-                        planned_moves: Vec::new(),
-                        warning: None,
-                        error: Some(e),
-                    });
-                }
-                Err(TagWriteError::Conflict(c)) => {
-                    failed += 1;
-                    results.push(BatchAlbumOutcome {
-                        album_id,
-                        new_album_id: None,
-                        status: BatchItemStatus::Failed,
-                        files_written: 0,
-                        files_moved: 0,
-                        planned_moves: Vec::new(),
-                        warning: None,
-                        error: Some(c.error.into()),
-                    });
+            } else {
+                match update_album_tags(
+                    state,
+                    album_id.clone(),
+                    detail.version,
+                    Some(base_tracks),
+                    album_tags.clone(),
+                    HashMap::new(),
+                )
+                .await
+                {
+                    Ok(saved) => {
+                        updated += 1;
+                        let new_id = (saved.album_id != album_id).then_some(saved.album_id);
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: new_id,
+                            status: BatchItemStatus::Updated,
+                            files_written: saved.files_written,
+                            files_moved: saved.files_moved,
+                            planned_moves: Vec::new(),
+                            warning: saved.warning,
+                            error: None,
+                        });
+                    }
+                    Err(TagWriteError::Api(ApiError(_, e))) => {
+                        failed += 1;
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: None,
+                            status: BatchItemStatus::Failed,
+                            files_written: 0,
+                            files_moved: 0,
+                            planned_moves: Vec::new(),
+                            warning: None,
+                            error: Some(e),
+                        });
+                    }
+                    Err(TagWriteError::Conflict(c)) => {
+                        failed += 1;
+                        results.push(BatchAlbumOutcome {
+                            album_id,
+                            new_album_id: None,
+                            status: BatchItemStatus::Failed,
+                            files_written: 0,
+                            files_moved: 0,
+                            planned_moves: Vec::new(),
+                            warning: None,
+                            error: Some(c.error.into()),
+                        });
+                    }
                 }
             }
         }
-    }
 
-    Ok(BatchUpdateResult {
-        dry_run,
-        total: results.len(),
-        updated,
-        unchanged,
-        failed,
-        results,
-    })
+        BatchUpdateResult {
+            dry_run,
+            total: results.len(),
+            updated,
+            unchanged,
+            failed,
+            results,
+        }
+    });
+
+    while let Some((done, total, id)) = rx.recv().await {
+        on_progress(done, total, id).await;
+    }
+    let result = (&mut handle).await?;
+    Ok(result)
+}
+
+#[cfg(test)]
+pub async fn batch_update_albums(
+    state: &Shared,
+    album_ids: Vec<String>,
+    album_tags: HashMap<String, String>,
+    dry_run: bool,
+) -> ApiResult<BatchUpdateResult> {
+    batch_update_albums_with_progress(state, album_ids, album_tags, dry_run, |_, _, _| async {})
+        .await
 }

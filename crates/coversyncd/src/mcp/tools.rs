@@ -1,5 +1,5 @@
-//! MCP tool definitions and handlers (read-only discovery, cover art
-//! inspection, Smart suggestions identification, and folder structure preview).
+//! MCP tool definitions and handlers (discovery, cover art, Smart suggestions
+//! identification, import, tag editing, setup, and maintenance).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -36,7 +36,7 @@ use crate::ops::setup::{
     ArtRulesPatch, AutofillPatch, InboxSetupPatch, LibrarySetupPatch, SuggestionsPatch,
     patch_inbox_setup, patch_library_setup,
 };
-use crate::ops::tags::{batch_update_albums, dry_run_album_tags, update_album_tags};
+use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::suggest::{IdentifyRequest, Snapshot};
 
 pub(crate) fn json_ok<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {
@@ -258,6 +258,7 @@ pub struct PlanImportToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ImportAlbumToolParams {
     /// Inbox album ID to import into the Library.
     pub album_id: String,
@@ -280,6 +281,7 @@ pub struct ImportAlbumToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UndoImportToolParams {
     /// Library album ID whose Copy-mode import should be undone.
     pub album_id: String,
@@ -296,6 +298,7 @@ pub struct BaseTrackInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateAlbumTagsToolParams {
     /// Library album ID to edit.
     pub album_id: String,
@@ -319,6 +322,7 @@ pub struct UpdateAlbumTagsToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BatchUpdateAlbumsToolParams {
     /// Library album IDs to update (1–50 albums per call).
     pub album_ids: Vec<String>,
@@ -332,6 +336,7 @@ pub struct BatchUpdateAlbumsToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeleteAlbumsToolParams {
     /// Album IDs (Inbox or Library) to delete. Moves to the configured trash folder when set.
     pub album_ids: Vec<String>,
@@ -342,6 +347,7 @@ pub struct DeleteAlbumsToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ArtRulesInput {
     /// Whether cover art is required before an album can be imported.
     #[serde(default)]
@@ -376,6 +382,7 @@ pub struct CustomTagInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateLibrarySetupToolParams {
     /// Absolute path to the managed Library folder ("" clears it).
     #[serde(default)]
@@ -419,6 +426,7 @@ pub struct UpdateLibrarySetupToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutofillInput {
     #[serde(default)]
     pub album_artist_from_artist: Option<bool>,
@@ -447,6 +455,7 @@ pub struct AutofillInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SuggestionsInput {
     /// Enable Smart suggestions during import.
     #[serde(default)]
@@ -463,6 +472,7 @@ pub struct SuggestionsInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateInboxSetupToolParams {
     /// Ingest mode: "copy" or "move".
     #[serde(default)]
@@ -500,6 +510,7 @@ pub struct RestructureLibraryToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TriggerRescanToolParams {
     /// If true, wait for the scan to finish and emit progress notifications when a
     /// progressToken is supplied. Defaults to false (returns immediately after queueing).
@@ -1113,7 +1124,7 @@ impl CoversyncMcp {
     #[tool(annotations(
         title = "Update Library album tags",
         read_only_hint = false,
-        destructive_hint = false,
+        destructive_hint = true,
         idempotent_hint = true,
         open_world_hint = false
     ))]
@@ -1167,19 +1178,44 @@ impl CoversyncMcp {
 
     /// Apply album-wide tag updates (e.g. `collection`, `genre`, `album_artist`,
     /// or custom tags) across up to 50 Library albums. Albums that already match
-    /// are skipped; supports `dry_run: true` to preview changes first.
+    /// are skipped; supports `dry_run: true` to preview changes first and streams
+    /// progress notifications when a progressToken is supplied.
     #[tool(annotations(
         title = "Batch update Library album tags",
         read_only_hint = false,
-        destructive_hint = false,
+        destructive_hint = true,
         idempotent_hint = true,
         open_world_hint = false
     ))]
     async fn batch_update_albums(
         &self,
+        ctx: RequestContext<RoleServer>,
         Parameters(p): Parameters<BatchUpdateAlbumsToolParams>,
     ) -> Result<CallToolResult, McpError> {
-        match batch_update_albums(&self.state, p.album_ids, p.album_tags, p.dry_run).await {
+        let progress_token = ctx.meta.get_progress_token();
+        let peer = ctx.peer.clone();
+        match batch_update_albums_with_progress(
+            &self.state,
+            p.album_ids,
+            p.album_tags,
+            p.dry_run,
+            move |done, total, album_id| {
+                let token = progress_token.clone();
+                let peer = peer.clone();
+                async move {
+                    if let Some(token) = token {
+                        let param = ProgressNotificationParam::new(token, done as f64)
+                            .with_total(total as f64)
+                            .with_message(format!(
+                                "batch_update_albums: {done}/{total} ({album_id})"
+                            ));
+                        let _ = peer.notify_progress(param).await;
+                    }
+                }
+            },
+        )
+        .await
+        {
             Ok(res) => json_ok(&res),
             Err(e) => Ok(api_err_result(e)),
         }
@@ -1211,7 +1247,7 @@ impl CoversyncMcp {
     #[tool(annotations(
         title = "Update Library setup",
         read_only_hint = false,
-        destructive_hint = false,
+        destructive_hint = true,
         idempotent_hint = true,
         open_world_hint = false
     ))]
@@ -1293,7 +1329,7 @@ impl CoversyncMcp {
     #[tool(annotations(
         title = "Update Inbox setup",
         read_only_hint = false,
-        destructive_hint = false,
+        destructive_hint = true,
         idempotent_hint = true,
         open_world_hint = false
     ))]
@@ -1428,6 +1464,7 @@ impl CoversyncMcp {
         )
         .await;
         match result {
+            Ok(_) if !p.wait => json_ok(&json!({ "queued": true })),
             Ok(progress) => json_ok(&progress),
             Err(e) => Ok(api_err_result(e)),
         }

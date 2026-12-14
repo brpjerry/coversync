@@ -728,8 +728,8 @@ and organize the library while keeping open browser tabs updated live over
     `delete_albums` (moves to trash when configured; requires
     `confirm_permanent: true` if no trash folder is set),
     `update_library_setup` and `update_inbox_setup` (partial patches; the
-    AcoustID API key is never exposed or modified), `restructure_library`
-    (`dry_run: true` by default), `trigger_rescan`.
+    AcoustID API key is never modified, and only its last four characters are
+    shown), `restructure_library` (`dry_run: true` by default), `trigger_rescan`.
 - **Resources & prompts**: Read-only resources `coversync://status`,
   `coversync://setup/library`, `coversync://setup/inbox`, and
   `coversync://catalog/tags`; workflow prompts `triage_inbox`, `audit_library`,
