@@ -23,10 +23,10 @@ coversync manages a two-stage music library:
 
 Recommended workflow:
 1. Call `get_setup` or read `coversync://setup/library` to see required tags, folder structure, collections, custom tags, and the multi-value separator.
-2. Use `list_albums` (with query, tag filters, `needs_attention`, `incomplete_only`, `missing_cover`, pagination) and `list_tag_values` for auditing instead of fetching every album.
-3. Inspect albums with `get_album` (returns compacted `shared_tags`, `mixed_tags`, per-track tags, and `version`) and visually verify covers with `get_album_cover` / `get_musicbrainz_cover`.
-4. For Inbox albums, use `identify_album` for AcoustID/MusicBrainz Smart suggestions before planning/importing.
-5. Pass the album's `version` from `get_album` on Library writes so concurrent web UI edits are never silently overwritten.";
+2. Use `list_albums` (filters given together are ANDed) and `list_tag_values` for auditing instead of fetching every album.
+3. Inspect albums with `get_album` (compacted tags + `version`) and visually verify covers with `get_album_cover` / `get_musicbrainz_cover`.
+4. For Inbox albums, use `identify_album` for Smart suggestions, call `plan_import` to verify `ready: true`, then `import_album`.
+5. For Library edits, preview file moves with `dry_run: true` (`update_album_tags`, `batch_update_albums`, `restructure_library`) and pass the album's `version` from `get_album` so concurrent web UI edits are never silently overwritten.";
 
 #[derive(Clone)]
 pub struct CoversyncMcp {

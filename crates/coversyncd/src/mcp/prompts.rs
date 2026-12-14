@@ -65,11 +65,11 @@ pub fn get_prompt(name: &str, args: Option<&JsonObject>) -> Result<GetPromptResu
                  2. Call `list_albums` with `collection: \"inbox\"` (apply `needs_attention: true`, `sort: \"recent\"`, or `query` based on the focus).\n\
                  3. For candidate albums, inspect tags with `get_album` and cover art with `get_album_cover`.\n\
                  4. Run `identify_album` to check AcoustID/MusicBrainz Smart suggestions; inspect `get_musicbrainz_cover` when cover art is missing or looks low quality.\n\
-                 5. Summarize your proposed tag fixes, collection/custom-tag choices, and any ambiguous matches or missing tracks before importing."
+                 5. Call `plan_import` with your proposed tag edits and art to verify `ready: true`, summarize any ambiguous choices or missing tracks for confirmation, then run `import_album`."
             );
             Ok(
                 GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
-                    .with_description("Guided Inbox triage and import planning workflow"),
+                    .with_description("Guided Inbox triage and import workflow"),
             )
         }
         "audit_library" => {
@@ -80,7 +80,8 @@ pub fn get_prompt(name: &str, args: Option<&JsonObject>) -> Result<GetPromptResu
                  1. Call `get_status` and `get_setup` to check overall counts and active rules.\n\
                  2. Call `list_tag_values` on `collection: \"library\"` for `needs_attention`, `genre`, `collection`, and any configured custom tags to spot inconsistencies (casing variants, near-duplicates, uncategorized albums).\n\
                  3. Call `list_albums` on `collection: \"library\"` with `needs_attention: true` (this includes incomplete albums), then separately with `missing_cover: true`, to find problem albums.\n\
-                 4. Present a prioritized report grouped by issue type and propose concrete cleanup steps before making any edits."
+                 4. Call `restructure_library` with `dry_run: true` to find albums whose folders don't match the current folder structure.\n\
+                 5. Present a prioritized report grouped by issue type and propose concrete cleanup steps (previewing edits with `dry_run: true` before applying)."
             );
             Ok(
                 GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
@@ -94,9 +95,9 @@ pub fn get_prompt(name: &str, args: Option<&JsonObject>) -> Result<GetPromptResu
             let text = format!(
                 "Help me organize my coversync Library for this goal: {goal}\n\n\
                  Follow this workflow:\n\
-                 1. Call `get_setup` to see existing `collections` and `custom_tags`.\n\
+                 1. Call `get_setup` to see existing `collections` and `custom_tags` (add a new collection via `update_library_setup` with `add_collections` if needed).\n\
                  2. Use `list_tag_values` and `list_albums` (with `collection: \"library\"`) to find every matching album and check what collection/custom tag values they already have.\n\
-                 3. List the matched albums (with any borderline cases called out separately) and propose the exact collection/custom tag updates before applying changes."
+                 3. Preview updates with `batch_update_albums` (`dry_run: true`), list matched and borderline albums for confirmation, then apply with `dry_run: false`."
             );
             Ok(
                 GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])

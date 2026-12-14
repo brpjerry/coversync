@@ -1,7 +1,5 @@
 //! Shared import planning, execution, and undo helpers.
 
-#![allow(dead_code)] // MCP-03 wires the unified entrypoints.
-
 use std::collections::HashMap;
 
 use base64::Engine;

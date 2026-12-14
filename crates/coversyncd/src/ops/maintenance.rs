@@ -1,8 +1,6 @@
 //! Shared maintenance operations: restructure preview/apply and guarded album
 //! deletion.
 
-#![allow(dead_code)] // MCP-03 wires these entrypoints.
-
 use serde::Serialize;
 
 use crate::Shared;

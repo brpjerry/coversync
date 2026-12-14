@@ -39,7 +39,6 @@ pub struct DeleteResult {
 }
 
 /// Outcome returned to callers (like MCP) that also want trash metadata.
-#[allow(dead_code)] // Used by MCP-03.
 #[derive(Serialize)]
 pub struct DeleteOutcome {
     pub trashed: bool,

@@ -1,12 +1,10 @@
 //! Awaitable wrappers for Smart suggestions identification, MusicBrainz cover
 //! art, and library rescans with streaming progress callbacks.
 
-#![allow(dead_code)] // MCP-02/03 wires these entrypoints.
-
 use std::future::Future;
 use std::time::Duration;
 
-use coversync_core::{ScanProgress, art, identify::Stage};
+use coversync_core::{ScanProgress, identify::Stage};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::api::{ApiResult, blocking};
@@ -64,10 +62,9 @@ where
     }
 }
 
-/// MusicBrainz cover art metadata + raw image bytes and MIME type.
+/// MusicBrainz cover art metadata + raw image bytes.
 pub struct MbCoverBytes {
     pub meta: MbArt,
-    pub mime_type: &'static str,
     pub bytes: Vec<u8>,
 }
 
@@ -84,12 +81,7 @@ pub async fn fetch_mb_cover_bytes(
             return Ok(None);
         };
         let bytes = std::fs::read(&path)?;
-        let mime_type = art::media_type(&bytes);
-        Ok(Some(MbCoverBytes {
-            meta,
-            mime_type,
-            bytes,
-        }))
+        Ok(Some(MbCoverBytes { meta, bytes }))
     })
     .await
 }

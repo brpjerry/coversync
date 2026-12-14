@@ -1,8 +1,6 @@
 //! Shared tag editing, dry-run validation + relocation preview, and batch
 //! album updates.
 
-#![allow(dead_code)] // MCP-03 wires the remaining entrypoints.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path as FsPath;
 
