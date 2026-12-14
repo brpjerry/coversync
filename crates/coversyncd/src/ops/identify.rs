@@ -3,6 +3,7 @@
 
 #![allow(dead_code)] // MCP-02/03 wires these entrypoints.
 
+use std::future::Future;
 use std::time::Duration;
 
 use coversync_core::{ScanProgress, art, identify::Stage};
@@ -19,15 +20,17 @@ pub const DEFAULT_RESCAN_TIMEOUT_SECS: u64 = 120;
 pub const MAX_RESCAN_TIMEOUT_SECS: u64 = 300;
 
 /// Start or reuse an identification job and await completion up to `timeout`,
-/// invoking `on_progress` on each running step transition.
-pub async fn identify_and_wait<F>(
+/// awaiting `on_progress` on each running step transition so progress frames
+/// are delivered strictly in order before the final result returns.
+pub async fn identify_and_wait<F, Fut>(
     state: &Shared,
     req: IdentifyRequest,
     timeout: Duration,
     mut on_progress: F,
 ) -> ApiResult<Snapshot>
 where
-    F: FnMut(Stage, u32, u32),
+    F: FnMut(Stage, u32, u32) -> Fut,
+    Fut: Future<Output = ()>,
 {
     let (initial, rx) = suggest::start_job(state, req)?;
     let Some(mut rx) = rx else {
@@ -39,7 +42,7 @@ where
         match current {
             Snapshot::Done { .. } | Snapshot::Failed { .. } => return Ok(current),
             Snapshot::Running { stage, done, total } => {
-                on_progress(stage, done, total);
+                on_progress(stage, done, total).await;
             }
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {
@@ -93,14 +96,15 @@ pub async fn fetch_mb_cover_bytes(
 
 /// Trigger a rescan; when `wait` is true, forward scan progress notices until
 /// `ScanFinished` (or `timeout`).
-pub async fn rescan_and_wait<F>(
+pub async fn rescan_and_wait<F, Fut>(
     state: &Shared,
     wait: bool,
     timeout: Duration,
     mut on_progress: F,
 ) -> ApiResult<ScanProgress>
 where
-    F: FnMut(&ScanProgress),
+    F: FnMut(ScanProgress) -> Fut,
+    Fut: Future<Output = ()>,
 {
     if !wait {
         spawn_scan(state.clone());
@@ -114,11 +118,18 @@ where
     let deadline = tokio::time::Instant::now() + timeout;
     // A scan under way tells of its end before it lets go of the jobs lock:
     // subscribed with the lock held, the next ScanFinished heard is the
-    // requested scan's.
-    let idle = match tokio::time::timeout_at(deadline, state.jobs.lock()).await {
-        Ok(guard) => guard,
+    // requested scan's. Run in a task of its own so the scan is still queued
+    // even if the caller disconnects or times out.
+    let s = state.clone();
+    let asked = tokio::spawn(async move {
+        let _idle = s.jobs.lock().await;
+        let rx = s.events.subscribe();
+        spawn_scan(s.clone());
+        rx
+    });
+    let mut rx = match tokio::time::timeout_at(deadline, asked).await {
+        Ok(rx) => rx?,
         Err(_) => {
-            spawn_scan(state.clone());
             return Err(coversync_core::Error::Invalid(format!(
                 "Rescan timed out after {} seconds (still queued in the background).",
                 timeout.as_secs()
@@ -126,12 +137,9 @@ where
             .into());
         }
     };
-    let mut rx = state.events.subscribe();
-    spawn_scan(state.clone());
-    drop(idle);
     loop {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
-            Ok(Ok(Notice::Scan(p))) => on_progress(&p),
+            Ok(Ok(Notice::Scan(p))) => on_progress(p).await,
             Ok(Ok(Notice::ScanFinished(p))) => return Ok(p),
             Ok(Ok(_)) => continue,
             Ok(Err(RecvError::Lagged(_))) => {

@@ -71,10 +71,13 @@ pub async fn execute_import(
         // Not onto a path a track an earlier save moved has to come back to
         // (nor while the tag editor reads a file there). The jobs lock keeps
         // a save from recording moves meanwhile.
+        // The album's files are where the index says: none of them left
+        // part way by a save that stopped (as an import makes sure).
         if !s.lib.recorded_moves()?.is_empty() {
             let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "imported")?;
         }
+        // Keep import bookkeeping out of the scan progress the UI shows.
         let progress = Progress::default();
         let art = decode_art(art_base64)?;
         let art = match (art, musicbrainz_art.as_deref()) {
@@ -136,6 +139,8 @@ pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResu
             }
             Some(_) => {}
         }
+        // The album's files are where the index says: none of them left
+        // part way by a save that stopped (as an import makes sure).
         if !s.lib.recorded_moves()?.is_empty() {
             let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "undone")?;
