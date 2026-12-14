@@ -1083,3 +1083,95 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
         .expect("must fail when forgotten");
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn batch_update_albums_finishes_when_caller_aborts() {
+    let tmp = Scratch::new("batch-detach");
+    let state = setup_state(tmp.path());
+    let inbox = tmp.path().join("inbox");
+    flac(
+        &inbox.join("A/01.flac"),
+        &["ALBUM=Alpha", "ARTIST=X", "TITLE=One", "GENRE=Pop"],
+    );
+    flac(
+        &inbox.join("B/01.flac"),
+        &["ALBUM=Beta", "ARTIST=Y", "TITLE=Two", "GENRE=Rock"],
+    );
+    scan_now(&state);
+
+    let inbox_albums = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Inbox,
+            sort: Some("title".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let imp_a = execute_import_unified(
+        &state,
+        inbox_albums.albums[0].id.clone(),
+        HashMap::new(),
+        HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let imp_b = execute_import_unified(
+        &state,
+        inbox_albums.albums[1].id.clone(),
+        HashMap::new(),
+        HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
+    // Hold the jobs lock while launching batch_update_albums, then abort the
+    // caller task before releasing the lock.
+    let guard = state.jobs.lock().await;
+    let s = state.clone();
+    let ids = vec![imp_a.album_id.clone(), imp_b.album_id.clone()];
+    let caller = tokio::spawn(async move {
+        batch_update_albums(
+            &s,
+            ids,
+            HashMap::from([("genre".into(), "Ambient".into())]),
+            false,
+        )
+        .await
+    });
+    // Yield so the spawned batch task blocks on `state.jobs` after upfront validation.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    caller.abort();
+    let _ = caller.await;
+    drop(guard);
+
+    for _ in 0..50 {
+        let a_genre = state
+            .lib
+            .album(&imp_a.album_id)
+            .unwrap()
+            .unwrap()
+            .album
+            .genre;
+        let b_genre = state
+            .lib
+            .album(&imp_b.album_id)
+            .unwrap()
+            .unwrap()
+            .album
+            .genre;
+        if a_genre.as_deref() == Some("Ambient") && b_genre.as_deref() == Some("Ambient") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("detached batch_update_albums did not finish updating both albums");
+}

@@ -708,11 +708,11 @@ and organize the library while keeping open browser tabs updated live over
 ```
 
 - **Proxy buffering**: Fast tool calls return `application/json`, while
-  long-running calls (`identify_album`, `trigger_rescan` with `wait: true`)
-  upgrade to `text/event-stream` when the client sends a `progressToken`.
-  `/api/mcp` sends `X-Accel-Buffering: no` and `Cache-Control: private,
-  no-store`; ensure any reverse proxy streams this path unbuffered (Caddy does
-  by default).
+  long-running calls (`identify_album`, `batch_update_albums`, `trigger_rescan`
+  with `wait: true`) upgrade to `text/event-stream` when the client sends a
+  `progressToken`. `/api/mcp` sends `X-Accel-Buffering: no` and
+  `Cache-Control: private, no-store`; ensure any reverse proxy streams this path
+  unbuffered (Caddy does by default).
 - **Tools**:
   - *Discovery & inspection*: `get_status`, `get_setup`, `list_albums`
     (server-side search, tag/attention/incomplete/cover filters, sorting,

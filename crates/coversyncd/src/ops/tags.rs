@@ -379,7 +379,7 @@ where
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize, String)>();
     let state_bg = state.clone();
-    let mut handle = tokio::spawn(async move {
+    let handle = tokio::spawn(async move {
         let state = &state_bg;
         let total = ids.len();
         let mut results = Vec::with_capacity(total);
@@ -388,7 +388,7 @@ where
         let mut failed = 0usize;
 
         for (idx, album_id) in ids.into_iter().enumerate() {
-            let _ = tx.send((idx + 1, total, album_id.clone()));
+            let _ = tx.send((idx, total, album_id.clone()));
             let id_c = album_id.clone();
             let tags_c = album_tags.clone();
             let inspection = blocking(state, move |s| {
@@ -602,8 +602,7 @@ where
     while let Some((done, total, id)) = rx.recv().await {
         on_progress(done, total, id).await;
     }
-    let result = (&mut handle).await?;
-    Ok(result)
+    Ok(handle.await?)
 }
 
 #[cfg(test)]
