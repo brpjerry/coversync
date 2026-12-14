@@ -510,7 +510,6 @@ pub fn fetch_or_cached_art(
 
 /// MusicBrainz's cover for `release`, downloading from Cover Art Archive if
 /// not already cached (falling back to `group` when provided).
-#[allow(dead_code)] // Used by MCP-03.
 pub fn chosen_or_fetched_art(
     state: &AppState,
     release: &str,

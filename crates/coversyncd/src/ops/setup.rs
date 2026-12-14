@@ -1,10 +1,7 @@
 //! Shared Library and Inbox setup save + atomic patch helpers.
 
-#![allow(dead_code)] // MCP-03 wires the patch entrypoints.
-
-use coversync_core::art::ArtRules;
-use coversync_core::autofill::Autofill;
-use coversync_core::inbox::{IngestMode, Suggestions};
+use coversync_core::art::Placement;
+use coversync_core::inbox::IngestMode;
 use coversync_core::rules::CustomTag;
 use coversync_core::substitute::Substitution;
 use coversync_core::template::Template;
@@ -89,6 +86,14 @@ pub async fn save_library_setup(state: &Shared, setup: LibrarySetup) -> ApiResul
     .await
 }
 
+/// Partial patch for album art rules; omitted fields remain unchanged.
+#[derive(Debug, Default)]
+pub struct ArtRulesPatch {
+    pub required: Option<bool>,
+    pub placement: Option<Placement>,
+    pub file_name: Option<String>,
+}
+
 /// Partial patch for Library setup. Omitted fields remain unchanged.
 /// For `folder`, `Some("")` clears the folder setting.
 #[derive(Debug, Default)]
@@ -96,7 +101,7 @@ pub struct LibrarySetupPatch {
     pub folder: Option<String>,
     pub structure: Option<String>,
     pub required_tags: Option<Vec<String>>,
-    pub art: Option<ArtRules>,
+    pub art: Option<ArtRulesPatch>,
     pub separator: Option<String>,
     pub split_at: Option<Vec<String>>,
     pub substitutions: Option<Vec<Substitution>>,
@@ -142,7 +147,15 @@ pub async fn patch_library_setup(
             setup.rules.required_tags = required_tags;
         }
         if let Some(art) = patch.art {
-            setup.rules.art = art;
+            if let Some(required) = art.required {
+                setup.rules.art.required = required;
+            }
+            if let Some(placement) = art.placement {
+                setup.rules.art.placement = placement;
+            }
+            if let Some(file_name) = art.file_name {
+                setup.rules.art.file_name = file_name;
+            }
         }
         if let Some(separator) = patch.separator {
             setup.rules.separator = separator;
@@ -259,6 +272,32 @@ pub async fn save_inbox_setup(
     .await
 }
 
+/// Partial patch for Inbox autofill rules; omitted fields remain unchanged.
+#[derive(Debug, Default)]
+pub struct AutofillPatch {
+    pub album_artist_from_artist: Option<bool>,
+    pub various_artists: Option<bool>,
+    pub artist_from_album_artist: Option<bool>,
+    pub album_tags_from_tracks: Option<bool>,
+    pub single_track: Option<bool>,
+    pub single_disc: Option<bool>,
+    pub disc_from_folder: Option<bool>,
+    pub totals: Option<bool>,
+    pub track_from_file_name: Option<bool>,
+    pub title_from_file_name: Option<bool>,
+    pub album_from_folder: Option<bool>,
+    pub year_from_folder: Option<bool>,
+}
+
+/// Partial patch for Smart suggestion toggles; omitted fields remain unchanged.
+#[derive(Debug, Default)]
+pub struct SuggestionsPatch {
+    pub enabled: Option<bool>,
+    pub prefer_english: Option<bool>,
+    pub family_name_first: Option<bool>,
+    pub save_lookups: Option<bool>,
+}
+
 /// Partial patch for Inbox setup (never exposes or modifies the AcoustID key).
 /// For folder paths (`folder`, `uploads`, `trash`), `Some("")` clears the setting.
 #[derive(Debug, Default)]
@@ -266,8 +305,8 @@ pub struct InboxSetupPatch {
     pub ingest: Option<IngestMode>,
     pub folder: Option<String>,
     pub uploads: Option<String>,
-    pub autofill: Option<Autofill>,
-    pub suggestions: Option<Suggestions>,
+    pub autofill: Option<AutofillPatch>,
+    pub suggestions: Option<SuggestionsPatch>,
     pub keep_added: Option<bool>,
     pub trash: Option<String>,
     pub trash_days: Option<u32>,
@@ -290,11 +329,57 @@ pub async fn patch_inbox_setup(
         if let Some(uploads) = patch.uploads {
             setup.uploads = Some(uploads);
         }
-        if let Some(autofill) = patch.autofill {
-            setup.autofill = autofill;
+        if let Some(a) = patch.autofill {
+            if let Some(v) = a.album_artist_from_artist {
+                setup.autofill.album_artist_from_artist = v;
+            }
+            if let Some(v) = a.various_artists {
+                setup.autofill.various_artists = v;
+            }
+            if let Some(v) = a.artist_from_album_artist {
+                setup.autofill.artist_from_album_artist = v;
+            }
+            if let Some(v) = a.album_tags_from_tracks {
+                setup.autofill.album_tags_from_tracks = v;
+            }
+            if let Some(v) = a.single_track {
+                setup.autofill.single_track = v;
+            }
+            if let Some(v) = a.single_disc {
+                setup.autofill.single_disc = v;
+            }
+            if let Some(v) = a.disc_from_folder {
+                setup.autofill.disc_from_folder = v;
+            }
+            if let Some(v) = a.totals {
+                setup.autofill.totals = v;
+            }
+            if let Some(v) = a.track_from_file_name {
+                setup.autofill.track_from_file_name = v;
+            }
+            if let Some(v) = a.title_from_file_name {
+                setup.autofill.title_from_file_name = v;
+            }
+            if let Some(v) = a.album_from_folder {
+                setup.autofill.album_from_folder = v;
+            }
+            if let Some(v) = a.year_from_folder {
+                setup.autofill.year_from_folder = v;
+            }
         }
-        if let Some(suggestions) = patch.suggestions {
-            setup.suggestions = suggestions;
+        if let Some(sg) = patch.suggestions {
+            if let Some(v) = sg.enabled {
+                setup.suggestions.enabled = v;
+            }
+            if let Some(v) = sg.prefer_english {
+                setup.suggestions.prefer_english = v;
+            }
+            if let Some(v) = sg.family_name_first {
+                setup.suggestions.family_name_first = v;
+            }
+            if let Some(v) = sg.save_lookups {
+                setup.suggestions.save_lookups = v;
+            }
         }
         if let Some(keep_added) = patch.keep_added {
             setup.keep_added = keep_added;

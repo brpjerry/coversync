@@ -680,6 +680,61 @@ without affecting other devices, and only the browser ever handles the password.
   rejected. Leave this setting empty for publicly trusted certificates; the
   desktop app uses the system certificate store either way.
 
+### MCP server
+
+`coversyncd` exposes a stateless Streamable HTTP Model Context Protocol (MCP)
+server at `/api/mcp` so LLM clients can browse, audit, identify, import, edit,
+and organize the library while keeping open browser tabs updated live over
+`/api/events`.
+
+1. Pair a device in Sync setup (**Add device → Manage and sync**) to obtain a
+   `manage`-scoped bearer token (`cst_…`). `sync`-only tokens are rejected with
+   `403`, and revoking the device immediately cuts off MCP access.
+2. Point any Streamable HTTP MCP client at `http://127.0.0.1:8770/api/mcp` (or
+   your reverse-proxied address such as
+   `https://n5pro.internal/coversync/api/mcp`):
+
+```json
+{
+  "mcpServers": {
+    "coversync": {
+      "url": "https://n5pro.internal/coversync/api/mcp",
+      "headers": {
+        "Authorization": "Bearer cst_…"
+      }
+    }
+  }
+}
+```
+
+- **Proxy buffering**: Fast tool calls return `application/json`, while
+  long-running calls (`identify_album`, `batch_update_albums`, `trigger_rescan`
+  with `wait: true`) upgrade to `text/event-stream` when the client sends a
+  `progressToken`. `/api/mcp` sends `X-Accel-Buffering: no` and
+  `Cache-Control: private, no-store`; ensure any reverse proxy streams this path
+  unbuffered (Caddy does by default).
+- **Tools**:
+  - *Discovery & inspection*: `get_status`, `get_setup`, `list_albums`
+    (server-side search, tag/attention/incomplete/cover filters, sorting,
+    pagination), `list_tag_values` (facet counts), `get_album` (compacted shared
+    vs. per-track tags + `version`), `get_album_cover` (MCP image content),
+    `get_inbox_coverage`, `preview_folder_structure`.
+  - *Identification & art*: `identify_album` (awaits AcoustID/MusicBrainz Smart
+    suggestions with progress notifications), `get_musicbrainz_cover` (scaled
+    MCP image content).
+  - *Import, editing & maintenance*: `plan_import`, `import_album`,
+    `undo_import`, `update_album_tags` (requires `version`, supports
+    `dry_run`), `batch_update_albums` (up to 50 albums, supports `dry_run`),
+    `delete_albums` (moves to trash when configured; requires
+    `confirm_permanent: true` if no trash folder is set),
+    `update_library_setup` and `update_inbox_setup` (partial patches; the
+    AcoustID API key is never modified, and only its last four characters are
+    shown), `restructure_library` (`dry_run: true` by default), `trigger_rescan`.
+- **Resources & prompts**: Read-only resources `coversync://status`,
+  `coversync://setup/library`, `coversync://setup/inbox`, and
+  `coversync://catalog/tags`; workflow prompts `triage_inbox`, `audit_library`,
+  and `organize_collection`.
+
 ### Moving the Library
 
 The Library stores its own database inside the Library folder at
