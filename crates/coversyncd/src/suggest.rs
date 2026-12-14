@@ -491,7 +491,6 @@ pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art
 }
 
 /// Download (if not already cached) MusicBrainz's front cover for `release`.
-#[allow(dead_code)] // Used by MCP-02/03.
 pub fn fetch_or_cached_art(
     state: &AppState,
     release: &str,
@@ -518,17 +517,10 @@ pub fn chosen_or_fetched_art(
     group: Option<&str>,
 ) -> coversync_core::Result<Art> {
     check_mbid(release)?;
-    if let Some(g) = group {
-        check_mbid(g)?;
-    }
     if let Some((_, path)) = cached(&state.mb_art, release) {
         return Art::new(fs::read(path)?);
     }
-    let q = ArtQuery {
-        group: group.map(str::to_owned),
-        front: true,
-    };
-    let (_, path) = fetch_art(&state.mb_art, release, &q)?.ok_or_else(|| {
+    let (_, path) = fetch_or_cached_art(state, release, group, true)?.ok_or_else(|| {
         coversync_core::Error::Invalid(format!(
             "Cover Art Archive has no front cover for release '{release}'."
         ))

@@ -160,7 +160,7 @@ pub async fn patch_library_setup(
                 setup
                     .rules
                     .collections
-                    .retain(|c| !remove.iter().any(|r| r.eq_ignore_ascii_case(c)));
+                    .retain(|c| !remove.iter().any(|r| r.to_lowercase() == c.to_lowercase()));
             }
             if let Some(add) = patch.add_collections {
                 for name in add {
@@ -170,7 +170,7 @@ pub async fn patch_library_setup(
                             .rules
                             .collections
                             .iter()
-                            .any(|c| c.eq_ignore_ascii_case(&trimmed))
+                            .any(|c| c.to_lowercase() == trimmed.to_lowercase())
                     {
                         setup.rules.collections.push(trimmed);
                     }

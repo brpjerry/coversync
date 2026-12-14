@@ -1,8 +1,6 @@
 //! Album discovery, server-side filtering/sorting/pagination, tag faceting,
 //! status counts, and compacted album tag views.
 
-#![allow(dead_code)] // MCP-02 wires the remaining entrypoints.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use coversync_core::model::{Attention, Incomplete};
@@ -33,6 +31,7 @@ pub fn load_albums(
         required.push(art::ART.to_string());
     }
     let required_refs: Vec<&str> = required.iter().map(String::as_str).collect();
+    // Autofill only applies to Inbox albums, the ones still to be imported.
     let autofill = (collection == Collection::Inbox)
         .then(|| s.lib.inbox_setup().map(|i| i.autofill))
         .transpose()?;

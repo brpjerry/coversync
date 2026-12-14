@@ -57,7 +57,6 @@ pub struct PlannedMove {
 pub struct DryRunTagResult {
     pub album_id: String,
     pub version: String,
-    pub valid: bool,
     pub files_to_write: usize,
     pub planned_moves: Vec<PlannedMove>,
 }
@@ -215,7 +214,6 @@ pub async fn dry_run_album_tags(
         Ok(Ok(DryRunTagResult {
             album_id: current.album.id,
             version: current.version,
-            valid: true,
             files_to_write: edits.len(),
             planned_moves,
         }))

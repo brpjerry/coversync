@@ -7,6 +7,7 @@ compile_error!("coversyncd runs on Linux");
 mod api;
 mod auth;
 mod events;
+mod mcp;
 mod ops;
 mod suggest;
 mod sync;
@@ -158,6 +159,7 @@ pub type Shared = Arc<AppState>;
 /// The API, the login routes and the UI, behind the login guard.
 fn app(state: Shared) -> Router {
     api::router()
+        .merge(mcp::router(state.clone()))
         .merge(uploads::router())
         .merge(sync::router())
         .merge(auth::router())

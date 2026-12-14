@@ -153,6 +153,21 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
             "GENRE=Jazz",
         ],
     );
+    // Give each album a distinct modification time so `sort: "recent"` ordering is unambiguous.
+    let base_time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (rel, offset) in [
+        ("AlbumA/01.flac", 100),
+        ("AlbumB/01.flac", 300),
+        ("AlbumB/03.flac", 300),
+        ("AlbumC/01.flac", 200),
+    ] {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(inbox.join(rel))
+            .unwrap()
+            .set_modified(base_time + Duration::from_secs(offset))
+            .unwrap();
+    }
     scan_now(&state);
 
     let counts = status_counts(&state).await.unwrap();
@@ -191,7 +206,7 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
         );
     }
 
-    // Filter by custom tag not in Appearance sidebar defaults, including Unicode case folding.
+    // Filter by custom tag not in Appearance sidebar defaults.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -269,7 +284,8 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(page2.albums.len(), 1);
     assert_eq!(page2.albums[0].year, Some(2020));
 
-    // Sorting by "recent" without explicit order returns newest added_at first.
+    // Sorting by "recent" without explicit order returns newest added_at first
+    // (AlbumB=300, AlbumC=200, AlbumA=100).
     let recent = list_albums(
         &state,
         ListAlbumsParams {
@@ -280,12 +296,8 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     )
     .await
     .unwrap();
-    assert!(
-        recent
-            .albums
-            .windows(2)
-            .all(|w| w[0].added_at >= w[1].added_at)
-    );
+    let recent_titles: Vec<&str> = recent.albums.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(recent_titles, vec!["Moonbeam", "Daybreak", "Starlight"]);
 }
 
 // Bugs caught: 0, False positives: 0
@@ -483,7 +495,6 @@ async fn dry_run_write_conflict_and_batch_update_tags() {
     )
     .await
     .unwrap();
-    assert!(dry.valid);
     assert_eq!(dry.files_to_write, 1);
     assert_eq!(dry.planned_moves.len(), 1);
     assert!(dry.planned_moves[0].to.contains("New Title"));
@@ -879,7 +890,7 @@ async fn rescan_and_identify_await_completion() {
     let inbox = tmp.path().join("inbox");
     flac(&inbox.join("Untagged/01.flac"), &[]);
 
-    let progress = rescan_and_wait(&state, true, Duration::from_secs(10), |_| {})
+    let progress = rescan_and_wait(&state, true, Duration::from_secs(10), |_| async {})
         .await
         .unwrap();
     assert!(!progress.running);
@@ -908,7 +919,7 @@ async fn rescan_and_identify_await_completion() {
             fresh: false,
         },
         Duration::from_secs(10),
-        |_, _, _| {},
+        |_, _, _| async {},
     )
     .await
     .unwrap();
@@ -985,9 +996,9 @@ async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
     let guard = state.jobs.lock().await;
     let waiter = {
         let s = state.clone();
-        tokio::spawn(
-            async move { rescan_and_wait(&s, true, Duration::from_secs(10), |_| {}).await },
-        )
+        tokio::spawn(async move {
+            rescan_and_wait(&s, true, Duration::from_secs(10), |_| async {}).await
+        })
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
     // Publish an earlier scan's ScanFinished while still holding the lock,
@@ -1058,7 +1069,7 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
                 fresh: false,
             },
             Duration::from_secs(5),
-            |_, _, _| {},
+            |_, _, _| async {},
         )
         .await
     });

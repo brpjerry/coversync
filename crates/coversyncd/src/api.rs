@@ -1561,14 +1561,8 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
                 dir: dir.clone(),
                 error,
             };
-            match write_tags(
-                State(state.clone()),
-                Path(detail.album.id.clone()),
-                Json(body),
-            )
-            .await
-            {
-                Ok(Json(saved)) => {
+            match write_tags_inner(&state, detail.album.id.clone(), body).await {
+                Ok(saved) => {
                     if saved.files_moved > 0 {
                         done.albums += 1;
                         done.files += saved.files_moved;
