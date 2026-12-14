@@ -20,6 +20,7 @@ use coversync_core::identify::{self, Evidence, Identification, Stage, Step};
 use coversync_core::musicbrainz::CoverFrom;
 use coversync_core::{musicbrainz, romanize};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::api::{ApiResult, blocking, serve_file};
 use crate::events::Notice;
@@ -55,14 +56,38 @@ impl Jobs {
 impl Jobs {
     /// A finished identification of `album_id`, standing in for a real one.
     pub fn finished(&self, album_id: &str) {
+        let state = JobState::Failed("stand-in".into());
+        let (tx, _) = watch::channel(Snapshot::from_state(&state));
         let job = Job {
             release: None,
             romanize: None,
             generation: 0,
             stale: false,
             finished: Some(Instant::now()),
-            state: JobState::Failed("stand-in".into()),
+            state,
             evidence: None,
+            watch: tx,
+        };
+        self.lock().insert(album_id.into(), job);
+    }
+
+    /// A running identification of `album_id`, standing in for an in-flight one.
+    pub fn running(&self, album_id: &str) {
+        let state = JobState::Running(Step {
+            stage: Stage::Reading,
+            done: 0,
+            total: 1,
+        });
+        let (tx, _) = watch::channel(Snapshot::from_state(&state));
+        let job = Job {
+            release: None,
+            romanize: None,
+            generation: 0,
+            stale: false,
+            finished: None,
+            state,
+            evidence: None,
+            watch: tx,
         };
         self.lock().insert(album_id.into(), job);
     }
@@ -86,6 +111,8 @@ struct Job {
     state: JobState,
     /// Kept from the first identification so other releases come quickly.
     evidence: Option<Arc<Evidence>>,
+    /// Broadcasts progress and final outcome to async waiters (e.g. MCP).
+    watch: watch::Sender<Snapshot>,
 }
 
 enum JobState {
@@ -94,7 +121,7 @@ enum JobState {
     Failed(String),
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Snapshot {
     Running { stage: Stage, done: u32, total: u32 },
@@ -102,9 +129,9 @@ pub enum Snapshot {
     Failed { error: String },
 }
 
-impl From<&Job> for Snapshot {
-    fn from(job: &Job) -> Self {
-        match &job.state {
+impl Snapshot {
+    fn from_state(state: &JobState) -> Self {
+        match state {
             JobState::Running(s) => Snapshot::Running {
                 stage: s.stage,
                 done: s.done,
@@ -116,29 +143,37 @@ impl From<&Job> for Snapshot {
     }
 }
 
+impl From<&Job> for Snapshot {
+    fn from(job: &Job) -> Self {
+        Self::from_state(&job.state)
+    }
+}
+
 #[derive(Deserialize)]
 pub struct IdentifyRequest {
-    album_id: String,
+    pub album_id: String,
     /// Suggest from this release instead of the best match.
     #[serde(default)]
-    release_id: Option<String>,
+    pub release_id: Option<String>,
     /// Romanize titles and names that don't sort A–Z; None: as Inbox setup says.
     #[serde(default)]
-    romanize: Option<bool>,
+    pub romanize: Option<bool>,
     /// Start over even if a recent result exists.
     #[serde(default)]
-    refresh: bool,
+    pub refresh: bool,
     /// Ask AcoustID and MusicBrainz again rather than use their saved
     /// answers, and save the new ones; implies `refresh`.
     #[serde(default)]
-    fresh: bool,
+    pub fresh: bool,
 }
 
-/// Start identifying an album, or report on the job already under way.
-pub async fn start(
-    State(state): State<Shared>,
-    Json(req): Json<IdentifyRequest>,
-) -> ApiResult<Json<Snapshot>> {
+/// Start identifying an album, or reuse an in-flight / recent job.
+/// Returns the current snapshot and, if the job is still running, a watch
+/// receiver that yields every progress update through completion.
+pub fn start_job(
+    state: &Shared,
+    req: IdentifyRequest,
+) -> ApiResult<(Snapshot, Option<watch::Receiver<Snapshot>>)> {
     if let Some(r) = req
         .release_id
         .as_deref()
@@ -161,29 +196,34 @@ pub async fn start(
             JobState::Failed(_) => false,
         };
         if fresh {
-            return Ok(Json(job.into()));
+            let rx = matches!(job.state, JobState::Running(_)).then(|| job.watch.subscribe());
+            return Ok((job.into(), rx));
         }
     }
     let evidence = reusable.and_then(|j| j.evidence.clone());
     // Counted on from a stale job too, so it can't overwrite this one.
     let generation = previous.map_or(0, |j| j.generation + 1);
+    let initial_state = JobState::Running(Step {
+        stage: Stage::Reading,
+        done: 0,
+        total: 0,
+    });
+    let snapshot = Snapshot::from_state(&initial_state);
+    let (tx, rx) = watch::channel(snapshot.clone());
     let job = Job {
         release: req.release_id.clone(),
         romanize: req.romanize,
         generation,
         stale: false,
         finished: None,
-        state: JobState::Running(Step {
-            stage: Stage::Reading,
-            done: 0,
-            total: 0,
-        }),
+        state: initial_state,
         evidence: evidence.clone(),
+        watch: tx,
     };
-    let snapshot = Snapshot::from(&job);
     jobs.insert(req.album_id.clone(), job);
     drop(jobs);
 
+    let state = state.clone();
     let album_id = req.album_id;
     let release = req.release_id;
     let asked = req.romanize;
@@ -192,7 +232,8 @@ pub async fn start(
         let started = Instant::now();
         let progress = |step: Step| {
             update(&state, &album_id, generation, |job| {
-                job.state = JobState::Running(step)
+                job.state = JobState::Running(step);
+                job.watch.send_replace(Snapshot::from_state(&job.state));
             });
         };
         let outcome = (|| -> coversync_core::Result<(Option<Evidence>, Identification)> {
@@ -275,6 +316,7 @@ pub async fn start(
                 }
                 Err(e) => job.state = JobState::Failed(e.to_string()),
             }
+            job.watch.send_replace(Snapshot::from_state(&job.state));
         });
         // A newer lookup for the album tells of its own end.
         if current {
@@ -284,6 +326,15 @@ pub async fn start(
             });
         }
     });
+    Ok((snapshot, Some(rx)))
+}
+
+/// Start identifying an album, or report on the job already under way.
+pub async fn start(
+    State(state): State<Shared>,
+    Json(req): Json<IdentifyRequest>,
+) -> ApiResult<Json<Snapshot>> {
+    let (snapshot, _) = start_job(&state, req)?;
     Ok(Json(snapshot))
 }
 
@@ -312,11 +363,11 @@ pub async fn status(
 /// MusicBrainz's front cover for a release, as downloaded into the cache.
 #[derive(Serialize, Deserialize)]
 pub struct MbArt {
-    width: u32,
-    height: u32,
+    pub width: u32,
+    pub height: u32,
     /// The image file's extension: "jpg", "png" or "webp".
-    extension: String,
-    from: CoverFrom,
+    pub extension: String,
+    pub from: CoverFrom,
 }
 
 #[derive(Deserialize)]
@@ -439,11 +490,58 @@ pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art
     Art::new(fs::read(path)?)
 }
 
+/// Download (if not already cached) MusicBrainz's front cover for `release`.
+#[allow(dead_code)] // Used by MCP-02/03.
+pub fn fetch_or_cached_art(
+    state: &AppState,
+    release: &str,
+    group: Option<&str>,
+    front: bool,
+) -> coversync_core::Result<Option<(MbArt, PathBuf)>> {
+    check_mbid(release)?;
+    if let Some(g) = group {
+        check_mbid(g)?;
+    }
+    let q = ArtQuery {
+        group: group.map(str::to_owned),
+        front,
+    };
+    fetch_art(&state.mb_art, release, &q)
+}
+
+/// MusicBrainz's cover for `release`, downloading from Cover Art Archive if
+/// not already cached (falling back to `group` when provided).
+#[allow(dead_code)] // Used by MCP-03.
+pub fn chosen_or_fetched_art(
+    state: &AppState,
+    release: &str,
+    group: Option<&str>,
+) -> coversync_core::Result<Art> {
+    check_mbid(release)?;
+    if let Some(g) = group {
+        check_mbid(g)?;
+    }
+    if let Some((_, path)) = cached(&state.mb_art, release) {
+        return Art::new(fs::read(path)?);
+    }
+    let q = ArtQuery {
+        group: group.map(str::to_owned),
+        front: true,
+    };
+    let (_, path) = fetch_art(&state.mb_art, release, &q)?.ok_or_else(|| {
+        coversync_core::Error::Invalid(format!(
+            "Cover Art Archive has no front cover for release '{release}'."
+        ))
+    })?;
+    Art::new(fs::read(path)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn job(state: JobState) -> Job {
+        let (tx, _) = watch::channel(Snapshot::from_state(&state));
         Job {
             release: None,
             romanize: None,
@@ -452,6 +550,7 @@ mod tests {
             finished: None,
             state,
             evidence: None,
+            watch: tx,
         }
     }
 
@@ -549,14 +648,17 @@ mod tests {
             track_count: Some(11),
             matched: 1,
         });
+        let done_state = JobState::Done(Box::new(ev.unmatched()));
+        let (tx, _) = watch::channel(Snapshot::from_state(&done_state));
         let cached = Job {
             release: None,
             romanize: None,
             generation: 0,
             stale: false,
             finished: Some(Instant::now()),
-            state: JobState::Done(Box::new(ev.unmatched())),
+            state: done_state,
             evidence: Some(Arc::new(ev)),
+            watch: tx,
         };
         state.identify.lock().insert(album_id.clone(), cached);
 

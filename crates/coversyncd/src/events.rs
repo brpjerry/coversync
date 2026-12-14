@@ -148,7 +148,6 @@ impl Events {
     }
 
     /// Notices from now on, as published.
-    #[cfg(test)]
     pub fn subscribe(&self) -> broadcast::Receiver<Notice> {
         self.notices.subscribe()
     }

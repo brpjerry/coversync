@@ -7,6 +7,7 @@ compile_error!("coversyncd runs on Linux");
 mod api;
 mod auth;
 mod events;
+mod ops;
 mod suggest;
 mod sync;
 mod trash;
