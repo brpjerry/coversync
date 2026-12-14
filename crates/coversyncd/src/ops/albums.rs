@@ -91,7 +91,8 @@ pub struct ListAlbumsParams {
     pub incomplete_only: bool,
     pub missing_cover: bool,
     pub sort: Option<String>,
-    pub order: SortOrder,
+    /// When left out: newest first for `recent`/`added`, ascending otherwise.
+    pub order: Option<SortOrder>,
     pub limit: Option<usize>,
     pub offset: usize,
 }
@@ -243,10 +244,10 @@ fn list_albums_sync(
                 if wanted == NONE_VALUE {
                     return labels.is_empty();
                 }
-                let w = wanted.trim();
-                labels.iter().any(|l| l.eq_ignore_ascii_case(w))
-                    || missing_ids.iter().any(|id| id.eq_ignore_ascii_case(w))
-                    || (w.eq_ignore_ascii_case("incomplete") && album.incomplete.is_some())
+                let w = wanted.trim().to_lowercase();
+                labels.iter().any(|l| l.to_lowercase() == w)
+                    || missing_ids.iter().any(|id| id.to_lowercase() == w)
+                    || (w == "incomplete" && album.incomplete.is_some())
             });
             if !matched {
                 return false;
@@ -266,7 +267,8 @@ fn list_albums_sync(
                 if wanted == NONE_VALUE {
                     present.is_empty()
                 } else {
-                    present.iter().any(|v| v.eq_ignore_ascii_case(wanted))
+                    let wanted = wanted.to_lowercase();
+                    present.iter().any(|v| v.to_lowercase() == wanted)
                 }
             });
             if !matched {
@@ -276,8 +278,11 @@ fn list_albums_sync(
         true
     });
 
-    // Sort albums. For `recent`/`added`, default to descending unless caller asked asc;
-    // actually respect explicit `order`, while `sort_albums` orders ascending and reverses for Desc.
+    let order = params.order.unwrap_or(if sort_key == appearance::ADDED {
+        SortOrder::Desc
+    } else {
+        SortOrder::Asc
+    });
     albums.sort_by(|a, b| {
         let ord = match sort_key {
             "added" => a
@@ -316,7 +321,7 @@ fn list_albums_sync(
                 .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
                 .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
         };
-        match params.order {
+        match order {
             SortOrder::Asc => ord,
             SortOrder::Desc => ord.reverse(),
         }

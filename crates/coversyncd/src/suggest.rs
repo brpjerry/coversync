@@ -71,6 +71,27 @@ impl Jobs {
         self.lock().insert(album_id.into(), job);
     }
 
+    /// A running identification of `album_id`, standing in for an in-flight one.
+    pub fn running(&self, album_id: &str) {
+        let state = JobState::Running(Step {
+            stage: Stage::Reading,
+            done: 0,
+            total: 1,
+        });
+        let (tx, _) = watch::channel(Snapshot::from_state(&state));
+        let job = Job {
+            release: None,
+            romanize: None,
+            generation: 0,
+            stale: false,
+            finished: None,
+            state,
+            evidence: None,
+            watch: tx,
+        };
+        self.lock().insert(album_id.into(), job);
+    }
+
     pub fn count(&self) -> usize {
         self.lock().len()
     }
@@ -489,15 +510,22 @@ pub fn fetch_or_cached_art(
 }
 
 /// MusicBrainz's cover for `release`, downloading from Cover Art Archive if
-/// not already cached.
+/// not already cached (falling back to `group` when provided).
 #[allow(dead_code)] // Used by MCP-03.
-pub fn chosen_or_fetched_art(state: &AppState, release: &str) -> coversync_core::Result<Art> {
+pub fn chosen_or_fetched_art(
+    state: &AppState,
+    release: &str,
+    group: Option<&str>,
+) -> coversync_core::Result<Art> {
     check_mbid(release)?;
+    if let Some(g) = group {
+        check_mbid(g)?;
+    }
     if let Some((_, path)) = cached(&state.mb_art, release) {
         return Art::new(fs::read(path)?);
     }
     let q = ArtQuery {
-        group: None,
+        group: group.map(str::to_owned),
         front: true,
     };
     let (_, path) = fetch_art(&state.mb_art, release, &q)?.ok_or_else(|| {

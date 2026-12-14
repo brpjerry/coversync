@@ -173,7 +173,25 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Moonbeam");
 
-    // Filter by custom tag not in Appearance sidebar defaults.
+    // Search must not match tag key names ("title") or the Inbox root folder name ("inbox").
+    for noise in ["title", "inbox", "album_artist"] {
+        let res = list_albums(
+            &state,
+            ListAlbumsParams {
+                collection: Collection::Inbox,
+                query: Some(noise.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            res.total, 0,
+            "query '{noise}' should not match metadata keys or root path"
+        );
+    }
+
+    // Filter by custom tag not in Appearance sidebar defaults, including Unicode case folding.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -222,7 +240,7 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
         ListAlbumsParams {
             collection: Collection::Inbox,
             sort: Some("year".into()),
-            order: SortOrder::Desc,
+            order: Some(SortOrder::Desc),
             limit: Some(2),
             offset: 0,
             ..Default::default()
@@ -240,7 +258,7 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
         ListAlbumsParams {
             collection: Collection::Inbox,
             sort: Some("year".into()),
-            order: SortOrder::Desc,
+            order: Some(SortOrder::Desc),
             limit: Some(2),
             offset: 2,
             ..Default::default()
@@ -250,6 +268,24 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     .unwrap();
     assert_eq!(page2.albums.len(), 1);
     assert_eq!(page2.albums[0].year, Some(2020));
+
+    // Sorting by "recent" without explicit order returns newest added_at first.
+    let recent = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Inbox,
+            sort: Some("recent".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        recent
+            .albums
+            .windows(2)
+            .all(|w| w[0].added_at >= w[1].added_at)
+    );
 }
 
 // Bugs caught: 0, False positives: 0
@@ -413,6 +449,7 @@ async fn dry_run_write_conflict_and_batch_update_tags() {
         HashMap::new(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -421,6 +458,7 @@ async fn dry_run_write_conflict_and_batch_update_tags() {
         inbox_albums.albums[1].id.clone(),
         HashMap::new(),
         HashMap::new(),
+        None,
         None,
         None,
     )
@@ -474,14 +512,15 @@ async fn dry_run_write_conflict_and_batch_update_tags() {
     }
     assert!(saw_change, "tag write must publish AlbumChanged notice");
 
-    // Reusing the stale version returns a conflict without writing.
+    // Reusing the stale version (even with a removed track id in track_tags)
+    // returns a Conflict rather than a 422 "Track isn't in this album".
     let conflict = update_album_tags(
         &state,
         saved.album_id.clone(),
         detail_a.version.clone(),
         None,
         HashMap::from([("genre".into(), "Jazz".into())]),
-        HashMap::new(),
+        HashMap::from([(999_999, HashMap::from([("title".into(), "Gone".into())]))]),
     )
     .await;
     assert!(matches!(conflict, Err(TagWriteError::Conflict(_))));
@@ -569,6 +608,7 @@ async fn plan_import_execute_and_undo_unified() {
         HashMap::new(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -584,15 +624,23 @@ async fn plan_import_execute_and_undo_unified() {
         HashMap::new(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
     assert!(plan_ok.ready());
 
-    let imported =
-        execute_import_unified(&state, inbox_id.clone(), edits, HashMap::new(), None, None)
-            .await
-            .unwrap();
+    let imported = execute_import_unified(
+        &state,
+        inbox_id.clone(),
+        edits,
+        HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let lib_album = state.lib.album(&imported.album_id).unwrap().unwrap();
     assert!(lib_album.undo_import);
 
@@ -782,9 +830,17 @@ async fn restructure_preview_and_apply() {
     .albums[0]
         .id
         .clone();
-    execute_import_unified(&state, inbox_id, HashMap::new(), HashMap::new(), None, None)
-        .await
-        .unwrap();
+    execute_import_unified(
+        &state,
+        inbox_id,
+        HashMap::new(),
+        HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 
     // Change folder structure so existing Library album is misplaced.
     patch_library_setup(
@@ -857,4 +913,162 @@ async fn rescan_and_identify_await_completion() {
     .await
     .unwrap();
     assert!(matches!(snap, Snapshot::Done { .. }));
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn dry_run_refuses_move_without_stored_library_db() {
+    let tmp = Scratch::new("dry-run-unstored");
+    let state = setup_state(tmp.path());
+    let library = tmp.path().join("library");
+    // Place a track directly in Library before any import (so no .coversync DB exists).
+    flac(
+        &library.join("Artist/Old/01.flac"),
+        &[
+            "ALBUM=Old",
+            "ALBUMARTIST=Artist",
+            "ARTIST=Artist",
+            "TITLE=Song",
+            "TRACKNUMBER=1",
+        ],
+    );
+    scan_now(&state);
+    assert!(!state.lib.library_stored().unwrap());
+
+    let album_id = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Library,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap()
+    .albums[0]
+        .id
+        .clone();
+    let detail = state.lib.album(&album_id).unwrap().unwrap();
+    let rename = HashMap::from([("album".into(), "Renamed".into())]);
+
+    let dry = dry_run_album_tags(
+        &state,
+        album_id.clone(),
+        detail.version.clone(),
+        None,
+        rename.clone(),
+        HashMap::new(),
+    )
+    .await;
+    let real = update_album_tags(
+        &state,
+        album_id,
+        detail.version,
+        None,
+        rename,
+        HashMap::new(),
+    )
+    .await;
+    assert!(matches!(dry, Err(TagWriteError::Api(_))));
+    assert!(matches!(real, Err(TagWriteError::Api(_))));
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
+    let tmp = Scratch::new("rescan-busy");
+    let state = setup_state(tmp.path());
+    let inbox = tmp.path().join("inbox");
+    scan_now(&state);
+
+    // Hold the jobs lock to simulate a scan already in progress that publishes
+    // ScanFinished before releasing the lock.
+    let guard = state.jobs.lock().await;
+    let waiter = {
+        let s = state.clone();
+        tokio::spawn(
+            async move { rescan_and_wait(&s, true, Duration::from_secs(10), |_| {}).await },
+        )
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Publish an earlier scan's ScanFinished while still holding the lock,
+    // then add a new file and release the lock so the queued scan picks it up.
+    state
+        .events
+        .publish(Notice::ScanFinished(coversync_core::ScanProgress::default()));
+    flac(
+        &inbox.join("NewArrival/01.flac"),
+        &["ALBUM=New", "ARTIST=A", "TITLE=T"],
+    );
+    drop(guard);
+
+    let progress = waiter.await.unwrap().unwrap();
+    assert!(!progress.running);
+    assert_eq!(progress.albums, 1);
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn list_albums_filter_matches_unicode_case_insensitively() {
+    let tmp = Scratch::new("unicode-filter");
+    let state = setup_state(tmp.path());
+    let inbox = tmp.path().join("inbox");
+    flac(
+        &inbox.join("Bjork/01.flac"),
+        &[
+            "ALBUM=Homogenic",
+            "ALBUMARTIST=Björk",
+            "ARTIST=Björk",
+            "TITLE=Hunter",
+        ],
+    );
+    scan_now(&state);
+
+    let res = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Inbox,
+            filters: HashMap::from([("album_artist".into(), vec!["BJÖRK".into()])]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.albums[0].title, "Homogenic");
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn identify_and_wait_errors_when_job_is_forgotten() {
+    let tmp = Scratch::new("identify-forgotten");
+    let state = setup_state(tmp.path());
+    let album_id = "album-replaced".to_string();
+    state.identify.running(&album_id);
+
+    let s = state.clone();
+    let id_c = album_id.clone();
+    let waiter = tokio::spawn(async move {
+        identify_and_wait(
+            &s,
+            IdentifyRequest {
+                album_id: id_c,
+                release_id: None,
+                romanize: None,
+                refresh: false,
+                fresh: false,
+            },
+            Duration::from_secs(5),
+            |_, _, _| {},
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    state.identify.forget(&album_id);
+
+    let err = waiter
+        .await
+        .unwrap()
+        .err()
+        .expect("must fail when forgotten");
+    assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }

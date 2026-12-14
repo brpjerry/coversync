@@ -802,7 +802,6 @@ async fn import_album(
         req.edits,
         req.art,
         req.musicbrainz_art,
-        false,
     )
     .await
     .map(Json)
@@ -1541,7 +1540,7 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
                 break;
             }
         };
-        for (detail, dir) in to_move {
+        for (detail, dir, _) in to_move {
             // Saved on the version found, so one changed meanwhile is reported, not moved.
             let body = TagWrite {
                 version: Some(detail.version.clone()),
@@ -1591,11 +1590,11 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
 }
 
 /// Albums with files to move, each with its folder under the Library
-/// folder, and those that can't be placed, with why.
-type Misplaced = (Vec<(AlbumDetail, String)>, Vec<Unmoved>);
+/// folder and its moves, and those that can't be placed, with why.
+pub(crate) type Misplaced = (Vec<(AlbumDetail, String, relocate::Plan)>, Vec<Unmoved>);
 
 /// The Library's albums the folder structure puts elsewhere (see [`Misplaced`]).
-fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
+pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
     let root = s
         .lib
         .library_folder()?
@@ -1639,7 +1638,7 @@ fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
             .and_then(|placed| relocate::plan_keeping_album(&template, &root, &placed, custom))
         {
             Ok(plan) if plan.is_empty() => {}
-            Ok(_) => to_move.push((detail, dir)),
+            Ok(plan) => to_move.push((detail, dir, plan)),
             Err(e) => failed.push(Unmoved {
                 title: detail.album.title,
                 dir,

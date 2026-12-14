@@ -58,6 +58,7 @@ fn apply_library_setup(
         setup.folder.as_deref(),
     )?;
     let saved = s.lib.set_library_setup(setup.clone())?;
+    // Suggestions joined, split or substituted the old way shouldn't linger.
     if before.rules.separator != saved.rules.separator
         || before.rules.split_at != saved.rules.split_at
         || before.rules.substitutions != saved.rules.substitutions
@@ -235,6 +236,7 @@ fn apply_inbox_setup(
         s.lib.set_acoustid_key(key.as_deref())?;
     }
     let saved = s.lib.set_inbox_setup(setup)?;
+    // Suggestions found with the old key (or settings) shouldn't linger.
     s.identify.clear();
     crate::uploads::follow_folder(s);
     let moved = before.folder != saved.folder || before.uploads != saved.uploads;

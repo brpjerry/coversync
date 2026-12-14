@@ -33,9 +33,6 @@ where
     let Some(mut rx) = rx else {
         return Ok(initial);
     };
-    if let Snapshot::Running { stage, done, total } = &initial {
-        on_progress(*stage, *done, *total);
-    }
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let current = rx.borrow_and_update().clone();
@@ -47,7 +44,12 @@ where
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {
             Ok(Ok(())) => continue,
-            Ok(Err(_)) => return Ok(rx.borrow().clone()),
+            Ok(Err(_)) => {
+                return Err(coversync_core::Error::Conflict(
+                    "This lookup was replaced by a newer one, or the album left the Inbox.".into(),
+                )
+                .into());
+            }
             Err(_) => {
                 return Err(coversync_core::Error::Invalid(format!(
                     "Identification timed out after {} seconds (still running in the background).",
@@ -100,9 +102,8 @@ pub async fn rescan_and_wait<F>(
 where
     F: FnMut(&ScanProgress),
 {
-    let mut rx = wait.then(|| state.events.subscribe());
-    spawn_scan(state.clone());
     if !wait {
+        spawn_scan(state.clone());
         let current = state
             .progress
             .read()
@@ -110,8 +111,24 @@ where
             .clone();
         return Ok(current);
     }
-    let rx = rx.as_mut().expect("subscribed when wait is true");
     let deadline = tokio::time::Instant::now() + timeout;
+    // A scan under way tells of its end before it lets go of the jobs lock:
+    // subscribed with the lock held, the next ScanFinished heard is the
+    // requested scan's.
+    let idle = match tokio::time::timeout_at(deadline, state.jobs.lock()).await {
+        Ok(guard) => guard,
+        Err(_) => {
+            spawn_scan(state.clone());
+            return Err(coversync_core::Error::Invalid(format!(
+                "Rescan timed out after {} seconds (still queued in the background).",
+                timeout.as_secs()
+            ))
+            .into());
+        }
+    };
+    let mut rx = state.events.subscribe();
+    spawn_scan(state.clone());
+    drop(idle);
     loop {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Ok(Notice::Scan(p))) => on_progress(&p),

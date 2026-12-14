@@ -60,8 +60,6 @@ pub struct DryRunTagResult {
     pub valid: bool,
     pub files_to_write: usize,
     pub planned_moves: Vec<PlannedMove>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
 }
 
 pub fn format_plan_moves(root: &FsPath, plan: &relocate::Plan) -> Vec<PlannedMove> {
@@ -167,7 +165,6 @@ pub async fn dry_run_album_tags(
 
         let template = lib_setup.template()?;
         let mut planned_moves = Vec::new();
-        let mut warning = None;
         if let Some(root) = s.lib.library_folder()? {
             let mut placed = Vec::new();
             let mut pre_edit_dirs = BTreeSet::new();
@@ -208,9 +205,9 @@ pub async fn dry_run_album_tags(
                 e => e,
             })?;
             if !plan.is_empty() && !s.lib.library_stored()? {
-                warning = Some(
-                    "Moving files to match the folder structure requires the Library database (created on first import).".into(),
-                );
+                return Err(coversync_core::Error::Invalid(
+                    "Moving files to match the folder structure requires the Library database (created on first import). Nothing would be saved.".into(),
+                ));
             }
             planned_moves = format_plan_moves(&root, &plan);
         }
@@ -221,7 +218,6 @@ pub async fn dry_run_album_tags(
             valid: true,
             files_to_write: edits.len(),
             planned_moves,
-            warning,
         }))
     })
     .await;
@@ -243,6 +239,7 @@ pub async fn update_album_tags(
     // the jobs lock and returns the current album state without writing.
     let (track_ids, resolved_base_tracks) = {
         let id_c = id.clone();
+        let version_c = version.clone();
         let base_c = base_tracks.as_ref().map(|v| {
             v.iter()
                 .map(|t| (t.id, t.rel_path.clone()))
@@ -256,7 +253,7 @@ pub async fn update_album_tags(
                 },
                 None => s.lib.album(&id_c)?,
             };
-            Ok(current.map(|d| {
+            Ok(current.filter(|d| d.version == version_c).map(|d| {
                 let ids: Vec<i64> = d.tracks.iter().map(|t| t.id).collect();
                 let base: Vec<BaseTrack> = d
                     .tracks
@@ -495,7 +492,7 @@ pub async fn batch_update_albums(
                         files_written: dr.files_to_write,
                         files_moved: dr.planned_moves.len(),
                         planned_moves: dr.planned_moves,
-                        warning: dr.warning,
+                        warning: None,
                         error: None,
                     });
                 }
