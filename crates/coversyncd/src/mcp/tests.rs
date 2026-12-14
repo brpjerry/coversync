@@ -619,9 +619,85 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
     let (status, headers, body) =
         post_mcp(&router, Some(&token), "n5pro.internal", None, id_req).await;
     assert_eq!(status, StatusCode::OK, "identify_album: {body}");
+    assert!(
+        body.contains("notifications/progress"),
+        "expected SSE progress notifications on identify_album with progressToken: {body}"
+    );
     let rpc = parse_mcp_response(&headers, &body);
     assert_eq!(rpc["result"]["isError"], json!(false));
     let id_out: Value =
         serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(id_out["candidates"].is_array());
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn compact_identification_hoists_shared_suggestions_to_album_level() {
+    use coversync_core::identify::{Identification, Method, Suggestion, TrackSuggestions, Via};
+
+    let shared = Suggestion {
+        kind: "album",
+        current: Some("Old".into()),
+        value: "Canonical".into(),
+        original: None,
+        romanizes: false,
+        follows_artist: false,
+    };
+    let id = Identification {
+        method: Method::Tags,
+        release: None,
+        candidates: vec![],
+        fingerprinted: 0,
+        recognized: 0,
+        tracks: vec![
+            TrackSuggestions {
+                id: 1,
+                via: Some(Via::Position),
+                position: Some("1".into()),
+                suggestions: vec![
+                    shared.clone(),
+                    Suggestion {
+                        kind: "title",
+                        current: Some("Track 1".into()),
+                        value: "Opening".into(),
+                        original: None,
+                        romanizes: false,
+                        follows_artist: false,
+                    },
+                ],
+            },
+            TrackSuggestions {
+                id: 2,
+                via: Some(Via::Position),
+                position: Some("2".into()),
+                suggestions: vec![
+                    shared,
+                    Suggestion {
+                        kind: "title",
+                        current: Some("Track 2".into()),
+                        value: "Ending".into(),
+                        original: None,
+                        romanizes: false,
+                        follows_artist: false,
+                    },
+                ],
+            },
+        ],
+        missing: vec![],
+        missing_discs: vec![],
+        notes: vec![],
+        romanization: None,
+        saved: None,
+        other_artist: None,
+    };
+
+    let compact = super::tools::compact_identification(id);
+    assert_eq!(compact.album_suggestions.len(), 1);
+    assert_eq!(compact.album_suggestions[0].kind, "album");
+    assert_eq!(compact.album_suggestions[0].value, "Canonical");
+    assert_eq!(compact.tracks.len(), 2);
+    assert_eq!(compact.tracks[0].suggestions.len(), 1);
+    assert_eq!(compact.tracks[0].suggestions[0].kind, "title");
+    assert_eq!(compact.tracks[1].suggestions.len(), 1);
+    assert_eq!(compact.tracks[1].suggestions[0].kind, "title");
 }

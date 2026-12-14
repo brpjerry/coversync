@@ -1,9 +1,9 @@
 //! Stateless Streamable HTTP MCP server mounted at `/api/mcp`.
 //!
 //! Authentication (`Scope::Manage` bearer token or browser session) is
-//! enforced by `auth::guard` on `/api/*`. On top of that, this module enforces
-//! `Origin` header validation (DNS rebinding defense per the MCP Streamable
-//! HTTP spec) and sets `X-Accel-Buffering: no` + `Cache-Control: private, no-store`.
+//! enforced by `auth::guard` on `/api/*`. On top of that, this module refuses
+//! cross-origin browser requests and sets `X-Accel-Buffering: no` +
+//! `Cache-Control: private, no-store`.
 
 mod prompts;
 mod resources;
@@ -56,8 +56,9 @@ pub fn router(state: Shared) -> Router<Shared> {
 }
 
 /// Reject browser requests whose `Origin` authority does not match the
-/// request's `Host` (DNS rebinding defense). Non-browser MCP clients do not
-/// send `Origin` and pass normally.
+/// request's `Host`. Non-browser MCP clients do not send `Origin` and pass
+/// normally. A DNS-rebound page passes too (its `Origin` and `Host` match),
+/// but has no session cookie for that name, so `auth::guard` refuses it.
 async fn validate_origin(req: Request, next: Next) -> Response {
     if let Some(origin) = req.headers().get(header::ORIGIN) {
         let expected_https = req

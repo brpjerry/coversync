@@ -491,7 +491,6 @@ pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art
 }
 
 /// Download (if not already cached) MusicBrainz's front cover for `release`.
-#[allow(dead_code)] // Used by MCP-02/03.
 pub fn fetch_or_cached_art(
     state: &AppState,
     release: &str,

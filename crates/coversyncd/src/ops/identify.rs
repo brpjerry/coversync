@@ -55,7 +55,7 @@ where
             }
             Err(_) => {
                 return Err(coversync_core::Error::Invalid(format!(
-                    "Identification timed out after {} seconds (still running in the background).",
+                    "Identification timed out after {} seconds (still running in the background; ask again without refresh or fresh to wait for it).",
                     timeout.as_secs()
                 ))
                 .into());

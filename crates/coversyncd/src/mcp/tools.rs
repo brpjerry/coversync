@@ -194,29 +194,29 @@ fn default_true() -> bool {
 /// Compact identification view: pulls suggestions shared across all paired tracks
 /// into `album_suggestions` so multi-track releases stay concise for LLM context.
 #[derive(Serialize)]
-struct CompactIdentification {
-    method: identify::Method,
-    release: Option<identify::ReleaseSummary>,
-    candidates: Vec<identify::Candidate>,
-    fingerprinted: u32,
-    recognized: u32,
+pub(super) struct CompactIdentification {
+    pub(super) method: identify::Method,
+    pub(super) release: Option<identify::ReleaseSummary>,
+    pub(super) candidates: Vec<identify::Candidate>,
+    pub(super) fingerprinted: u32,
+    pub(super) recognized: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    romanization: Option<identify::Romanization>,
+    pub(super) romanization: Option<identify::Romanization>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    other_artist: Option<String>,
+    pub(super) other_artist: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    notes: Vec<String>,
+    pub(super) notes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    saved: Option<i64>,
-    album_suggestions: Vec<identify::Suggestion>,
-    tracks: Vec<identify::TrackSuggestions>,
+    pub(super) saved: Option<i64>,
+    pub(super) album_suggestions: Vec<identify::Suggestion>,
+    pub(super) tracks: Vec<identify::TrackSuggestions>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    missing_tracks: Vec<identify::ReleaseTrack>,
+    pub(super) missing_tracks: Vec<identify::ReleaseTrack>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    missing_discs: Vec<identify::ReleaseDisc>,
+    pub(super) missing_discs: Vec<identify::ReleaseDisc>,
 }
 
-fn compact_identification(id: identify::Identification) -> CompactIdentification {
+pub(super) fn compact_identification(id: identify::Identification) -> CompactIdentification {
     let mut album_suggestions = Vec::new();
     let mut tracks = id.tracks;
     if tracks.len() > 1 {
@@ -310,6 +310,7 @@ impl CoversyncMcp {
     }
 
     /// Search, filter, sort, and paginate albums in the Inbox or Library.
+    /// Filters given together are ANDed.
     #[tool(annotations(
         title = "List and search albums",
         read_only_hint = true,
@@ -380,8 +381,9 @@ impl CoversyncMcp {
 
     /// Get full details for a single album: tracks, audio properties, folder,
     /// `version` (for optimistic concurrency on edits/undo), `undo_import`,
-    /// `attention`, `incomplete`, and compacted file tags (`shared_tags`,
-    /// `mixed_tags`, and per-track tags).
+    /// `incomplete`, and compacted file tags (`shared_tags`, `mixed_tags`, and
+    /// per-track tags). Missing required tags (`attention`) are only reported
+    /// by `list_albums`.
     #[tool(annotations(
         title = "Get album details and tags",
         read_only_hint = true,
@@ -530,6 +532,8 @@ impl CoversyncMcp {
         };
         let progress_token = ctx.meta.get_progress_token();
         let peer = ctx.peer.clone();
+        // MCP progress has to keep increasing, but each stage counts from 0.
+        let mut step = 0u32;
         let snap = identify_and_wait(
             &self.state,
             req,
@@ -537,13 +541,11 @@ impl CoversyncMcp {
             move |stage, done, total| {
                 let token = progress_token.clone();
                 let peer = peer.clone();
+                step += 1;
                 async move {
                     if let Some(token) = token {
-                        let mut param = ProgressNotificationParam::new(token, f64::from(done))
-                            .with_message(format!("identify: {stage:?}"));
-                        if total > 0 {
-                            param = param.with_total(f64::from(total));
-                        }
+                        let param = ProgressNotificationParam::new(token, f64::from(step))
+                            .with_message(format!("identify: {stage:?} ({done}/{total})"));
                         let _ = peer.notify_progress(param).await;
                     }
                 }
@@ -593,12 +595,12 @@ impl CoversyncMcp {
         };
         let scaled = blocking(&self.state, move |_| {
             let art = Art::new(cover.bytes)?;
-            let (bytes, ext) = art.device_file(Some(max_width))?;
+            let (bytes, _) = art.device_file(Some(max_width))?;
             let mime = coversync_core::art::media_type(&bytes);
-            Ok((cover.meta, bytes, ext, mime))
+            Ok((cover.meta, bytes, mime))
         })
         .await;
-        let (meta, bytes, _ext, mime) = match scaled {
+        let (meta, bytes, mime) = match scaled {
             Ok(v) => v,
             Err(e) => return Ok(api_err_result(e)),
         };

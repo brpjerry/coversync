@@ -1,8 +1,6 @@
 //! Album discovery, server-side filtering/sorting/pagination, tag faceting,
 //! status counts, and compacted album tag views.
 
-#![allow(dead_code)] // MCP-02 wires the remaining entrypoints.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use coversync_core::model::{Attention, Incomplete};

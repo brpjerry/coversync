@@ -79,7 +79,7 @@ pub fn get_prompt(name: &str, args: Option<&JsonObject>) -> Result<GetPromptResu
                  Follow this workflow:\n\
                  1. Call `get_status` and `get_setup` to check overall counts and active rules.\n\
                  2. Call `list_tag_values` on `collection: \"library\"` for `needs_attention`, `genre`, `collection`, and any configured custom tags to spot inconsistencies (casing variants, near-duplicates, uncategorized albums).\n\
-                 3. Call `list_albums` on `collection: \"library\"` with `needs_attention: true`, `incomplete_only: true`, and `missing_cover: true` to find problem albums.\n\
+                 3. Call `list_albums` on `collection: \"library\"` with `needs_attention: true` (this includes incomplete albums), then separately with `missing_cover: true`, to find problem albums.\n\
                  4. Present a prioritized report grouped by issue type and propose concrete cleanup steps before making any edits."
             );
             Ok(
