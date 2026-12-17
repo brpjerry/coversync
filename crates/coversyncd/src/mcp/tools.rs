@@ -33,8 +33,8 @@ use crate::ops::identify::{
 use crate::ops::import::{execute_import_unified, plan_import_unified, undo_import};
 use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
 use crate::ops::setup::{
-    ArtRulesPatch, AutofillPatch, InboxSetupPatch, LibrarySetupPatch, SuggestionsPatch,
-    patch_inbox_setup, patch_library_setup,
+    ArtRulesPatch, AutofillPatch, HideTracksPatch, InboxSetupPatch, LibrarySetupPatch,
+    SuggestionsPatch, patch_inbox_setup, patch_library_setup,
 };
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::suggest::{IdentifyRequest, Snapshot};
@@ -423,6 +423,20 @@ pub struct UpdateLibrarySetupToolParams {
     /// Incrementally remove custom tags by ID.
     #[serde(default)]
     pub remove_custom_tag_ids: Option<Vec<String>>,
+    /// Partial patch to hide-tracks rules (enabled toggle and/or regex patterns).
+    #[serde(default)]
+    pub hide_tracks: Option<HideTracksInput>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HideTracksInput {
+    /// Enable or disable hiding matching tracks in the Library (and excluding them from sync).
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Full replacement list of case-insensitive regular expressions matched against track titles.
+    #[serde(default)]
+    pub patterns: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1294,6 +1308,10 @@ impl CoversyncMcp {
             },
             None => None,
         };
+        let hide_tracks = p.hide_tracks.map(|h| HideTracksPatch {
+            enabled: h.enabled,
+            patterns: h.patterns,
+        });
         let patch = LibrarySetupPatch {
             folder: p.folder,
             structure: p.structure,
@@ -1308,6 +1326,7 @@ impl CoversyncMcp {
             custom_tags,
             add_custom_tags,
             remove_custom_tag_ids: p.remove_custom_tag_ids,
+            hide_tracks,
         };
         match patch_library_setup(&self.state, patch).await {
             Ok((resp, rescan_triggered)) => {

@@ -28,6 +28,8 @@
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import { onDestroy, untrack } from 'svelte';
 	import { fly, slide } from 'svelte/transition';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -108,6 +110,10 @@
 		onretry?: () => void;
 		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
+		/** Show tracks hidden by Library setup's hide-tracks rules in per-track rows. */
+		showHidden?: boolean;
+		/** Toggle showing hidden tracks in this album sheet. */
+		ontogglehidden?: () => void;
 	}
 	let {
 		detail,
@@ -117,6 +123,8 @@
 		ondraft,
 		kept = null,
 		customTagValues = {},
+		showHidden = false,
+		ontogglehidden,
 		onrefused,
 		onrevert,
 		onretry,
@@ -160,6 +168,8 @@
 	// svelte-ignore state_referenced_locally
 	let tracks = $state(detail.tracks);
 	let ids = $derived(tracks.map((t) => t.id));
+	let hiddenCount = $derived(tracks.filter((t) => t.hidden).length);
+	let shownTracks = $derived(showHidden ? tracks : tracks.filter((t) => !t.hidden));
 	const here = (id: number) => (kept ? stillHere(kept, detail.tracks, id) : true);
 
 	let loading = $state(true);
@@ -600,8 +610,8 @@
 
 {#snippet tracksOf(kind: string)}
 	<div class="track-values" transition:slide={{ duration: 200 }}>
-		{#each tracks as t, i (t.id)}
-			<label class="track-value">
+		{#each shownTracks as t, i (t.id)}
+			<label class="track-value" class:hidden-track={t.hidden}>
 				<span class="which tabular" title={t.title}
 					><b>{t.track_no ?? i + 1}</b> {t.title || t.rel_path}</span
 				>
@@ -703,15 +713,31 @@
 		{/if}
 
 		<section>
-			<h3>Tracks</h3>
+			<div class="tracks-head">
+				<h3>Tracks</h3>
+				{#if hiddenCount > 0 && ontogglehidden}
+					<button
+						type="button"
+						class="hidden-toggle"
+						aria-pressed={showHidden}
+						onclick={ontogglehidden}
+					>
+						{#if showHidden}
+							<EyeOff size={13} /> Hide {hiddenCount} hidden
+						{:else}
+							<Eye size={13} /> Show {hiddenCount} hidden
+						{/if}
+					</button>
+				{/if}
+			</div>
 			<div class="table" role="table" aria-label="Track tags">
 				<div class="thead" role="row">
 					{#each TRACK_CORE as kind (kind)}<span role="columnheader" class="col-{kind}"
 							>{label(kind)}</span
 						>{/each}
 				</div>
-				{#each tracks as t, i (t.id)}
-					<div class="tr" role="row" style:--i={Math.min(i, 24)}>
+				{#each shownTracks as t, i (t.id)}
+					<div class="tr" class:hidden-track={t.hidden} role="row" style:--i={Math.min(i, 24)}>
 						{#each TRACK_CORE as kind (kind)}
 							<input
 								class="cell col-{kind}"
@@ -978,6 +1004,41 @@
 	.tr {
 		animation: row-in 420ms var(--ease-out) both;
 		animation-delay: calc(var(--i) * 18ms);
+	}
+	.tr.hidden-track,
+	.track-value.hidden-track {
+		opacity: 0.68;
+	}
+	.tr.hidden-track:focus-within,
+	.track-value.hidden-track:focus-within {
+		opacity: 1;
+	}
+	.tracks-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
+	}
+	.hidden-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 3px 10px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		font-size: 12px;
+		font-weight: 540;
+		color: var(--text-2);
+		transition:
+			background 140ms,
+			border-color 140ms,
+			color 140ms;
+	}
+	.hidden-toggle:hover {
+		background: var(--surface-hover);
+		border-color: var(--border-strong);
+		color: var(--text);
 	}
 	@keyframes row-in {
 		from {

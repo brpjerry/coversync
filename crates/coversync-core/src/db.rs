@@ -991,6 +991,26 @@ fn put_setting<T: serde::Serialize>(
     Ok(())
 }
 
+/// Library setup as stored across the local and attached Library databases.
+fn library_setup_on(conn: &Connection) -> Result<LibrarySetup> {
+    let mut setup: LibrarySetup = get_setting(conn, "main", "library_setup")?.unwrap_or_default();
+    if attached(conn)?.is_some_and(|a| a.stored)
+        && let Some(own) = get_setting::<LibrarySetup>(conn, "lib", "library_setup")?
+    {
+        setup = LibrarySetup {
+            folder: setup.folder,
+            ..own
+        };
+    }
+    // A setup saved by a newer build may name kinds this one doesn't know.
+    let custom = setup.rules.custom_tags.clone();
+    setup
+        .rules
+        .required_tags
+        .retain(|id| rules::is_known(id, &custom));
+    Ok(setup)
+}
+
 /// Library setup as the Library's own database stores it: everything but
 /// the folder, which is where the database itself is.
 fn own_setup(setup: &LibrarySetup) -> LibrarySetup {
@@ -1117,6 +1137,7 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String)> {
             rel_path: rel,
             collection: Collection::parse(&row.get::<_, String>("collection")?),
             moved_from: Vec::new(),
+            hidden: false,
         },
         row.get("album_dir")?,
     ))
@@ -1148,7 +1169,14 @@ fn album_added(collection: Collection, times: impl Iterator<Item = i64>) -> i64 
     .unwrap_or(0)
 }
 
-fn summarize(id: &str, tracks: &[&Track], added: i64, cover: Option<&CoverRow>) -> Album {
+fn summarize(id: &str, all_tracks: &[&Track], added: i64, cover: Option<&CoverRow>) -> Album {
+    let hidden_tracks = all_tracks.iter().filter(|t| t.hidden).count() as u32;
+    let visible: Vec<&Track> = all_tracks.iter().copied().filter(|t| !t.hidden).collect();
+    let tracks: &[&Track] = if visible.is_empty() {
+        all_tracks
+    } else {
+        &visible
+    };
     let title = consensus(tracks.iter().map(|t| t.album.as_str())).unwrap_or_default();
     let album_artist = consensus(tracks.iter().filter_map(|t| t.album_artist.as_deref()));
     let artist = album_artist.map(str::to_string).unwrap_or_else(|| {
@@ -1182,7 +1210,10 @@ fn summarize(id: &str, tracks: &[&Track], added: i64, cover: Option<&CoverRow>) 
         sort_values: HashMap::new(),
         filter_values: HashMap::new(),
         attention: None,
-        incomplete: crate::incomplete::incomplete(tracks),
+        // Completeness checks every track on the album so hidden tracks
+        // (e.g. off-vocal versions) don't mark a complete album incomplete.
+        incomplete: crate::incomplete::incomplete(all_tracks),
+        hidden_tracks,
     }
 }
 
@@ -1865,34 +1896,60 @@ impl Library {
         let (Some(library), Some(a)) = (library_version(&tx)?, attached(&tx)?) else {
             return Ok(None);
         };
-        let tracks = tx
+        let hide_tracks = library_setup_on(&tx)?.rules.hide_tracks;
+        let hider = hide_tracks.matcher();
+        let rows: Vec<(CatalogTrack, String)> = tx
             .prepare(
                 "SELECT id, path, album_id, CASE WHEN ?1 THEN tag_values ELSE '' END,
                     size, mtime_ns, added_at,
-                    CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END
+                    CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END,
+                    title
                 FROM lib.tracks ORDER BY path",
             )?
             .query_map([values], |r| {
-                Ok(CatalogTrack {
-                    id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
-                    path: r.get(1)?,
-                    album_id: r.get(2)?,
-                    values: r.get(3)?,
-                    content: Content {
-                        size: r.get::<_, i64>(4)? as u64,
-                        mtime_ns: r.get(5)?,
-                        added_at: r.get(6)?,
-                        hash: r
-                            .get::<_, Option<String>>(7)?
-                            .and_then(|h| h.strip_prefix("blake3:").map(str::to_string)),
+                Ok((
+                    CatalogTrack {
+                        id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
+                        path: r.get(1)?,
+                        album_id: r.get(2)?,
+                        values: r.get(3)?,
+                        content: Content {
+                            size: r.get::<_, i64>(4)? as u64,
+                            mtime_ns: r.get(5)?,
+                            added_at: r.get(6)?,
+                            hash: r
+                                .get::<_, Option<String>>(7)?
+                                .and_then(|h| h.strip_prefix("blake3:").map(str::to_string)),
+                        },
                     },
-                })
+                    r.get::<_, String>(8)?,
+                ))
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
+        let tracks = if hider.is_active() {
+            let mut hidden = vec![false; rows.len()];
+            let mut by_album: HashMap<&str, Vec<usize>> = HashMap::new();
+            for (i, (t, _)) in rows.iter().enumerate() {
+                by_album.entry(t.album_id.as_str()).or_default().push(i);
+            }
+            for idx in by_album.values() {
+                let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].1.as_str()));
+                for (&i, is_hidden) in idx.iter().zip(mask) {
+                    hidden[i] = is_hidden;
+                }
+            }
+            rows.into_iter()
+                .zip(hidden)
+                .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
+                .collect()
+        } else {
+            rows.into_iter().map(|(t, _)| t).collect()
+        };
         Ok(Some(Catalog {
             library,
             root: a.root,
+            hide_tracks,
             tracks,
         }))
     }
@@ -2428,7 +2485,7 @@ impl Library {
         autofill: Option<&Autofill>,
         structure: Option<&crate::template::Template>,
     ) -> Result<Vec<Album>> {
-        let rows = self.all_tracks(collection)?;
+        let mut rows = self.all_tracks(collection)?;
         let covers = self.covers()?;
         let conditional = structure.filter(|t| t.has_conditionals());
         // Only parse the stored values when a sort tab, filter, autofill or
@@ -2444,16 +2501,31 @@ impl Library {
         } else {
             Vec::new()
         };
+        let lib_setup = (collection == Collection::Library
+            || filter_keys.contains(&crate::appearance::ATTENTION))
+        .then(|| self.library_setup().ok())
+        .flatten();
+        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            groups.entry(r.track.album_id.clone()).or_default().push(i);
+        }
+        if collection == Collection::Library
+            && let Some(hider) = lib_setup
+                .as_ref()
+                .map(|s| s.rules.track_hider())
+                .filter(|h| h.is_active())
+        {
+            for idx in groups.values() {
+                let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].track.title.as_str()));
+                for (&i, is_hidden) in idx.iter().zip(mask) {
+                    rows[i].track.hidden = is_hidden;
+                }
+            }
+        }
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
-        let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (i, r) in rows.iter().enumerate() {
-            groups.entry(r.track.album_id.as_str()).or_default().push(i);
-        }
         let custom = if filter_keys.contains(&crate::appearance::ATTENTION) {
-            self.library_setup()
-                .map(|s| s.rules.custom_tags)
-                .unwrap_or_default()
+            lib_setup.map(|s| s.rules.custom_tags).unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -2469,10 +2541,20 @@ impl Library {
                         t.rel_path.as_str(),
                     )
                 });
+                let visible_idx: Vec<usize> = idx
+                    .iter()
+                    .copied()
+                    .filter(|&i| !rows[i].track.hidden)
+                    .collect();
+                let shown_idx: &[usize] = if visible_idx.is_empty() {
+                    &idx
+                } else {
+                    &visible_idx
+                };
                 let added = album_added(collection, idx.iter().map(|i| rows[*i].added));
-                let mut album = summarize(id, &ts, added, covers.get(id));
+                let mut album = summarize(&id, &ts, added, covers.get(&id));
                 for key in sort_keys {
-                    let found = idx
+                    let found = shown_idx
                         .iter()
                         .filter_map(|i| values[*i].get(*key).map(String::as_str));
                     if let Some(v) = consensus(found) {
@@ -2502,8 +2584,13 @@ impl Library {
                 }
                 for key in filter_keys {
                     // Empty too: the page tells no value from a key not asked for.
-                    let found =
-                        filter_values(key, &album, idx.iter().map(|i| &values[*i]), split, &custom);
+                    let found = filter_values(
+                        key,
+                        &album,
+                        shown_idx.iter().map(|i| &values[*i]),
+                        split,
+                        &custom,
+                    );
                     album.filter_values.insert(key.to_string(), found);
                 }
                 album
@@ -2524,14 +2611,29 @@ impl Library {
     /// path under the collection's folder, or indexed tag values.
     pub fn search_album_ids(&self, collection: Collection, query: &str) -> Result<HashSet<String>> {
         let needle = query.trim().to_lowercase();
-        let rows = self.all_tracks(collection)?;
+        let mut rows = self.all_tracks(collection)?;
         if needle.is_empty() {
             return Ok(rows.into_iter().map(|r| r.track.album_id).collect());
+        }
+        if collection == Collection::Library {
+            let hider = self.library_setup()?.rules.track_hider();
+            if hider.is_active() {
+                let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+                for (i, r) in rows.iter().enumerate() {
+                    groups.entry(r.track.album_id.clone()).or_default().push(i);
+                }
+                for idx in groups.values() {
+                    let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].track.title.as_str()));
+                    for (&i, is_hidden) in idx.iter().zip(mask) {
+                        rows[i].track.hidden = is_hidden;
+                    }
+                }
+            }
         }
         let matches = |s: &str| s.to_lowercase().contains(&needle);
         let mut out = HashSet::new();
         for r in rows {
-            if out.contains(&r.track.album_id) {
+            if r.track.hidden || out.contains(&r.track.album_id) {
                 continue;
             }
             let hit = matches(&r.track.album)
@@ -2615,6 +2717,13 @@ impl Library {
             }
         }
         sort_tracks(&mut tracks);
+        if collection == Collection::Library {
+            let hider = self.library_setup()?.rules.track_hider();
+            let mask = hider.hidden_mask(tracks.iter().map(|t| t.title.as_str()));
+            for (t, is_hidden) in tracks.iter_mut().zip(mask) {
+                t.hidden = is_hidden;
+            }
+        }
         let cover: Option<CoverRow> = self
             .conn()
             .query_row(
@@ -3057,24 +3166,7 @@ impl Library {
     /// from the Library's own database once one is attached (the local
     /// database keeps a copy for while none is).
     pub fn library_setup(&self) -> Result<LibrarySetup> {
-        let conn = self.conn();
-        let mut setup: LibrarySetup =
-            get_setting(&conn, "main", "library_setup")?.unwrap_or_default();
-        if attached(&conn)?.is_some_and(|a| a.stored)
-            && let Some(own) = get_setting::<LibrarySetup>(&conn, "lib", "library_setup")?
-        {
-            setup = LibrarySetup {
-                folder: setup.folder,
-                ..own
-            };
-        }
-        // A setup saved by a newer build may name kinds this one doesn't know.
-        let custom = setup.rules.custom_tags.clone();
-        setup
-            .rules
-            .required_tags
-            .retain(|id| rules::is_known(id, &custom));
-        Ok(setup)
+        library_setup_on(&self.conn())
     }
 
     /// Save Library setup. Pointing it at another folder that already holds
@@ -5679,5 +5771,219 @@ mod tests {
         let vals = lib.custom_tag_values().unwrap();
         assert_eq!(vals.get("series").unwrap(), &["aria", "Nichijou"]);
         assert!(vals.get("empty_tag").unwrap().is_empty());
+    }
+
+    // Enabling hide_tracks hides matching tracks on mixed Library albums (not Inbox,
+    // not all-instrumental albums), preserves completeness checks, filters search and
+    // sync catalog, and disabling restores all tracks immediately.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn hide_tracks_hides_matching_library_tracks_and_restores_when_disabled() {
+        let dir = temp_dir("hide_tracks", &["state", "Lib", "Inbox"]);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let root = dir.join("Lib");
+        let inbox = dir.join("Inbox");
+
+        let mut setup = with_folder(&root, &["genre"]);
+        setup.rules.hide_tracks.enabled = true;
+        lib.set_library_setup(setup.clone()).unwrap();
+
+        let track = |base: &Path,
+                     col: Collection,
+                     rel: &str,
+                     album: &str,
+                     title: &str,
+                     no: u32,
+                     total: u32,
+                     genre: Option<&str>| {
+            let mut f = library_file(base, rel, album, 1);
+            f.0.collection = col;
+            f.1 = crate::scan::album_id_in(col, base, f.0.path.parent().unwrap(), Some(album));
+            f.3.title = Some(title.into());
+            f.3.track_no = Some(no);
+            f.3.track_total = Some(total);
+            f.3.duration_ms = 120_000;
+            f.3.genre = genre.map(str::to_string);
+            if let Some(g) = genre {
+                f.3.tag_keys.push("genre".into());
+                f.3.values.insert("genre".into(), g.into());
+            }
+            f.3.values.insert("title".into(), title.into());
+            f
+        };
+
+        // Mixed Library album: 2 vocal tracks + 2 hidden off-vocal/instrumental tracks.
+        let mixed_1 = track(
+            &root,
+            Collection::Library,
+            "Single/01.flac",
+            "Single",
+            "Opening",
+            1,
+            4,
+            Some("Anime"),
+        );
+        let mixed_2 = track(
+            &root,
+            Collection::Library,
+            "Single/02.flac",
+            "Single",
+            "Ending",
+            2,
+            4,
+            Some("Anime"),
+        );
+        // Hidden track missing required genre still triggers album attention,
+        // while its different genre doesn't pollute visible album filter values.
+        let mixed_3 = track(
+            &root,
+            Collection::Library,
+            "Single/03.flac",
+            "Single",
+            "Opening (off vocal)",
+            3,
+            4,
+            Some("Instrumental"),
+        );
+        let mixed_4 = track(
+            &root,
+            Collection::Library,
+            "Single/04.flac",
+            "Single",
+            "Ending (Instrumental)",
+            4,
+            4,
+            None,
+        );
+        let mixed_id = mixed_1.1.clone();
+
+        // Purely instrumental Library album: stays fully visible.
+        let ost_1 = track(
+            &root,
+            Collection::Library,
+            "OST/01.flac",
+            "OST",
+            "Theme (Instrumental)",
+            1,
+            2,
+            Some("Soundtrack"),
+        );
+        let ost_2 = track(
+            &root,
+            Collection::Library,
+            "OST/02.flac",
+            "OST",
+            "Finale (off vocal)",
+            2,
+            2,
+            Some("Soundtrack"),
+        );
+        let ost_id = ost_1.1.clone();
+
+        // Mixed Inbox album: hide_tracks never hides Inbox tracks.
+        let in_1 = track(
+            &inbox,
+            Collection::Inbox,
+            "In/01.flac",
+            "In",
+            "Song",
+            1,
+            2,
+            Some("Pop"),
+        );
+        let in_2 = track(
+            &inbox,
+            Collection::Inbox,
+            "In/02.flac",
+            "In",
+            "Song (off vocal)",
+            2,
+            2,
+            Some("Pop"),
+        );
+        let in_id = in_1.1.clone();
+
+        lib.upsert(&[mixed_1, mixed_2, mixed_3, mixed_4, ost_1, ost_2, in_1, in_2])
+            .unwrap();
+
+        let split = Splitter::default();
+        let albums = lib
+            .albums(
+                Collection::Library,
+                &[],
+                &["genre"],
+                &split,
+                &["genre"],
+                None,
+            )
+            .unwrap();
+        let single = albums.iter().find(|a| a.id == mixed_id).unwrap();
+        assert_eq!(single.track_count, 2);
+        assert_eq!(single.hidden_tracks, 2);
+        assert_eq!(single.duration_ms, 240_000);
+        // Complete across all 4 tracks even with tracks 3–4 hidden.
+        assert_eq!(single.incomplete, None);
+        // Filter values come from visible tracks only, while attention checks all tracks.
+        assert_eq!(single.filter_values.get("genre").unwrap(), &["Anime"]);
+        assert_eq!(single.attention.as_ref().unwrap().tracks, 1);
+
+        let ost = albums.iter().find(|a| a.id == ost_id).unwrap();
+        assert_eq!(ost.track_count, 2);
+        assert_eq!(ost.hidden_tracks, 0);
+
+        // Detail includes all tracks (for edits/deletes/moves) with `hidden` flagged.
+        let detail = lib.album(&mixed_id).unwrap().unwrap();
+        assert_eq!(detail.album.track_count, 2);
+        assert_eq!(detail.album.hidden_tracks, 2);
+        assert_eq!(detail.tracks.len(), 4);
+        assert_eq!(
+            detail.tracks.iter().map(|t| t.hidden).collect::<Vec<_>>(),
+            vec![false, false, true, true]
+        );
+        let ost_detail = lib.album(&ost_id).unwrap().unwrap();
+        assert_eq!(
+            ost_detail
+                .tracks
+                .iter()
+                .map(|t| t.hidden)
+                .collect::<Vec<_>>(),
+            vec![false, false]
+        );
+
+        // Inbox is untouched.
+        let in_detail = lib.album(&in_id).unwrap().unwrap();
+        assert_eq!(in_detail.album.track_count, 2);
+        assert_eq!(in_detail.album.hidden_tracks, 0);
+        assert!(in_detail.tracks.iter().all(|t| !t.hidden));
+
+        // Search skips hidden Library tracks (so "off vocal" finds OST, not Single).
+        let hits = lib
+            .search_album_ids(Collection::Library, "off vocal")
+            .unwrap();
+        assert!(!hits.contains(&mixed_id));
+        assert!(hits.contains(&ost_id));
+
+        // Sync catalog excludes hidden tracks from mixed albums, keeps OST tracks.
+        let catalog = lib.sync_catalog(false).unwrap().unwrap();
+        let paths: Vec<&str> = catalog.tracks.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "OST/01.flac",
+                "OST/02.flac",
+                "Single/01.flac",
+                "Single/02.flac"
+            ]
+        );
+
+        // Unchecking hide_tracks shows everything again and restores sync catalog.
+        setup.rules.hide_tracks.enabled = false;
+        lib.set_library_setup(setup).unwrap();
+        let restored = lib.album(&mixed_id).unwrap().unwrap();
+        assert_eq!(restored.album.track_count, 4);
+        assert_eq!(restored.album.hidden_tracks, 0);
+        assert!(restored.tracks.iter().all(|t| !t.hidden));
+        let catalog = lib.sync_catalog(false).unwrap().unwrap();
+        assert_eq!(catalog.tracks.len(), 6);
     }
 }

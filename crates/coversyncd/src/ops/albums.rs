@@ -104,6 +104,10 @@ pub enum SortOrder {
     Desc,
 }
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CompactAlbum {
     pub id: String,
@@ -114,6 +118,8 @@ pub struct CompactAlbum {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_tag: Option<String>,
     pub track_count: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden_tracks: u32,
     pub duration_ms: u64,
     pub format: String,
     pub has_cover: bool,
@@ -345,6 +351,7 @@ fn list_albums_sync(
                 genre: a.genre,
                 collection_tag,
                 track_count: a.track_count,
+                hidden_tracks: a.hidden_tracks,
                 duration_ms: a.duration_ms,
                 format: a.format,
                 has_cover: a.has_cover,

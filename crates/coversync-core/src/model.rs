@@ -64,6 +64,10 @@ pub struct Album {
     /// (see [`crate::incomplete`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<Incomplete>,
+    /// Library tracks hidden by Library setup's hide-tracks rules (excluded
+    /// from `track_count` and `duration_ms`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden_tracks: u32,
 }
 
 /// What an album's numbering says it lacks.
@@ -131,6 +135,9 @@ pub struct Track {
     /// Only an album's details list them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved_from: Vec<String>,
+    /// True when hidden in the Library by Library setup's hide-tracks rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

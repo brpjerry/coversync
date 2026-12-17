@@ -7,6 +7,7 @@ pub mod autofill;
 pub mod cover;
 pub mod db;
 pub mod hashes;
+pub mod hide;
 #[cfg(feature = "server")]
 pub mod identify;
 #[cfg(feature = "server")]

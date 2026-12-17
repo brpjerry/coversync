@@ -28,6 +28,8 @@ export interface Album {
 	attention?: { missing: string[]; tracks: number };
 	/** Present when the album's own track and disc numbers say some are missing. */
 	incomplete?: Incomplete;
+	/** Library tracks hidden by Library setup's hide-tracks rules. */
+	hidden_tracks?: number;
 }
 
 /** What an album's numbering says it lacks. */
@@ -67,6 +69,8 @@ export interface Track {
 	rel_path: string;
 	/** Paths a tag save moved this Library track from (album details only). */
 	moved_from?: string[];
+	/** Hidden in the Library by Library setup's hide-tracks rules. */
+	hidden?: boolean;
 }
 
 export interface AlbumDetail extends Album {
@@ -185,6 +189,13 @@ export interface CustomTag {
 	scope: CustomTagScope;
 }
 
+export interface HideTracks {
+	/** Hide matching tracks in the Library (and exclude them from sync). */
+	enabled: boolean;
+	/** Case-insensitive regular expressions matched against track titles. */
+	patterns: string[];
+}
+
 export interface LibrarySetup {
 	rules: {
 		required_tags: string[];
@@ -200,6 +211,8 @@ export interface LibrarySetup {
 		collections: string[];
 		/** User-defined free-text tags stored in audio files. */
 		custom_tags: CustomTag[];
+		/** Rules for hiding matching tracks (off-vocal, instrumental, etc.) in the Library. */
+		hide_tracks: HideTracks;
 	};
 	folder: string | null;
 	structure: string;
@@ -243,6 +256,8 @@ export interface SetupResponse {
 	variables: { id: string; label: string; group: string }[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
+	/** Default regular expressions for hiding off-vocal/instrumental tracks. */
+	hide_track_defaults: string[];
 	/** Catalog kinds the saved folder structure uses (variables and conditions). */
 	structure_uses: string[];
 	/** Catalog kinds the saved folder structure needs on every file. */

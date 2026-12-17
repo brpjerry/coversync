@@ -513,9 +513,17 @@ pub struct Rules {
     /// rules, folder structures, tag editors, filters, and substitutions.
     #[serde(default)]
     pub custom_tags: Vec<CustomTag>,
+    /// Case-insensitive title patterns for automatically hiding tracks
+    /// (such as off-vocal or instrumental versions) in the Library.
+    #[serde(default)]
+    pub hide_tracks: crate::hide::HideTracks,
 }
 
 impl Rules {
+    /// Compiled matcher for hiding matching Library tracks.
+    pub fn track_hider(&self) -> crate::hide::TrackHider {
+        self.hide_tracks.matcher()
+    }
     /// How these rules split tags that hold several values, and substitute
     /// in them. A substitution that no longer compiles (all did when saved)
     /// is left out.
@@ -539,6 +547,7 @@ impl Default for Rules {
             substitutions: Vec::new(),
             collections: Vec::new(),
             custom_tags: Vec::new(),
+            hide_tracks: crate::hide::HideTracks::default(),
         }
     }
 }
@@ -677,6 +686,7 @@ impl LibrarySetup {
             std::mem::take(&mut self.rules.substitutions),
             &self.rules.custom_tags,
         )?;
+        self.rules.hide_tracks = std::mem::take(&mut self.rules.hide_tracks).normalize()?;
         let names = std::mem::take(&mut self.rules.collections);
         let mut seen = HashSet::new();
         for name in &names {

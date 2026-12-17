@@ -9,6 +9,7 @@ import {
 	type ArtRules,
 	type CustomTag,
 	type FolderStatus,
+	type HideTracks,
 	type Restructured,
 	type SetupResponse,
 	type Substitution,
@@ -26,6 +27,13 @@ const copySubs = (subs: Substitution[]) => subs.map((s) => ({ ...s, tags: [...s.
 const sameSubs = (a: Substitution[], b: Substitution[]) => JSON.stringify(a) === JSON.stringify(b);
 const copyCustom = (tags: CustomTag[]) => tags.map((t) => ({ ...t }));
 const sameCustom = (a: CustomTag[], b: CustomTag[]) => JSON.stringify(a) === JSON.stringify(b);
+const copyHide = (h: HideTracks): HideTracks => ({ enabled: h.enabled, patterns: [...h.patterns] });
+const sameHide = (a: HideTracks, b: HideTracks) =>
+	a.enabled === b.enabled && sameList(a.patterns, b.patterns);
+const defaultHide = (defaults: string[]): HideTracks => ({
+	enabled: false,
+	patterns: [...defaults]
+});
 
 class LibrarySetupStore extends SetupStore<SetupResponse> {
 	groups = $state<TagGroup[]>([]);
@@ -36,6 +44,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	suggestions = $state<string[]>([]);
 	variables = $state<{ id: string; label: string; group: string }[]>([]);
 	artFileNames = $state<string[]>([]);
+	hideTrackDefaults = $state<string[]>([]);
 	coverage = $state<TagCoverage | null>(null);
 
 	/** As last saved on the daemon. */
@@ -49,6 +58,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		substitutions: [] as Substitution[],
 		collections: [] as string[],
 		customTags: [] as CustomTag[],
+		hideTracks: { enabled: false, patterns: [] } as HideTracks,
 		structureUses: [] as string[],
 		structureRequires: [] as string[]
 	});
@@ -67,6 +77,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	collections = $state<string[]>([]);
 	/** User-defined free-text tags, in order. */
 	customTags = $state<CustomTag[]>([]);
+	/** Rules for automatically hiding matching tracks in the Library. */
+	hideTracks = $state<HideTracks>({ enabled: false, patterns: [] });
 	/** The saved folder as the daemon sees it. */
 	folderStatus = $state<FolderStatus | null>(null);
 	/** Why the saved folder can't hold the library's database, if it can't. */
@@ -91,7 +103,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			(sameList(this.splitAt, this.saved.splitAt) ? 0 : 1) +
 			(sameSubs(this.substitutions, this.saved.substitutions) ? 0 : 1) +
 			(sameList(this.collections, this.saved.collections) ? 0 : 1) +
-			(sameCustom(this.customTags, this.saved.customTags) ? 0 : 1)
+			(sameCustom(this.customTags, this.saved.customTags) ? 0 : 1) +
+			(sameHide(this.hideTracks, this.saved.hideTracks) ? 0 : 1)
 	);
 
 	protected fetch() {
@@ -104,6 +117,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			this.notEditable = r.not_editable;
 			this.suggestions = r.suggestions;
 			this.artFileNames = r.art_file_names;
+			this.hideTrackDefaults = r.hide_track_defaults ?? [];
 		}
 		// With unsaved edits, the setup as saved (elsewhere, say) still moves
 		// under them, so Revert goes back to it.
@@ -129,6 +143,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.albumKinds = r.album_kinds;
 		this.variables = r.variables;
 		const customTags = s.rules.custom_tags ?? [];
+		const hideTracks = s.rules.hide_tracks
+			? copyHide(s.rules.hide_tracks)
+			: defaultHide(r.hide_track_defaults ?? this.hideTrackDefaults);
 		this.saved = {
 			required: s.rules.required_tags,
 			folder: s.folder ?? '',
@@ -139,6 +156,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			substitutions: s.rules.substitutions,
 			collections: s.rules.collections,
 			customTags,
+			hideTracks,
 			structureUses: r.structure_uses,
 			structureRequires: r.structure_requires
 		};
@@ -168,6 +186,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			this.substitutions = copySubs(s.rules.substitutions);
 		if (sameList(this.collections, was.collections)) this.collections = [...s.rules.collections];
 		if (sameCustom(this.customTags, was.customTags)) this.customTags = copyCustom(customTags);
+		if (sameHide(this.hideTracks, was.hideTracks)) this.hideTracks = copyHide(hideTracks);
 		this.folderStatus = r.folder;
 		this.libraryProblem = r.library_problem;
 	}
@@ -185,6 +204,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.substitutions = copySubs(s.rules.substitutions);
 		this.collections = [...s.rules.collections];
 		this.customTags = copyCustom(s.rules.custom_tags ?? []);
+		this.hideTracks = copyHide(this.saved.hideTracks);
 	}
 
 	label(id: string) {
@@ -228,6 +248,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.substitutions = copySubs(this.saved.substitutions);
 		this.collections = [...this.saved.collections];
 		this.customTags = copyCustom(this.saved.customTags);
+		this.hideTracks = copyHide(this.saved.hideTracks);
 	}
 
 	/** Move every album the saved folder structure puts elsewhere, and say what moved. */
@@ -278,7 +299,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 						split_at: this.splitAt,
 						substitutions: this.substitutions,
 						collections: this.collections,
-						custom_tags: this.customTags
+						custom_tags: this.customTags,
+						hide_tracks: copyHide(this.hideTracks)
 					},
 					folder: this.folder.trim() || null,
 					structure: this.structure.trim()

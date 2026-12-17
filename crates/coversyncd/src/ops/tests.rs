@@ -13,7 +13,9 @@ use super::albums::{
 use super::identify::{identify_and_wait, rescan_and_wait};
 use super::import::{execute_import_unified, plan_import_unified, undo_import};
 use super::maintenance::{apply_restructure, delete_albums, preview_restructure};
-use super::setup::{InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup};
+use super::setup::{
+    HideTracksPatch, InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
+};
 use super::tags::{BatchItemStatus, batch_update_albums, dry_run_album_tags, update_album_tags};
 use crate::Shared;
 use crate::api::TagWriteError;
@@ -1174,4 +1176,160 @@ async fn batch_update_albums_finishes_when_caller_aborts() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("detached batch_update_albums did not finish updating both albums");
+}
+
+// Importing a single copies off-vocal tracks into the Library, hides them when
+// hide_tracks is enabled, keeps album-wide tag edits applied to hidden files,
+// and reveals them again when unchecked.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn hide_tracks_imports_copies_hides_edits_and_unhides() {
+    let tmp = Scratch::new("hide-tracks-ops");
+    let state = setup_state(tmp.path());
+    let inbox = tmp.path().join("inbox");
+
+    flac(
+        &inbox.join("Single/01.flac"),
+        &[
+            "ALBUM=Starlight",
+            "ALBUMARTIST=Singer",
+            "ARTIST=Singer",
+            "TITLE=Starlight",
+            "TRACKNUMBER=1",
+            "TRACKTOTAL=2",
+            "DATE=2025",
+            "GENRE=Anime",
+        ],
+    );
+    flac(
+        &inbox.join("Single/02.flac"),
+        &[
+            "ALBUM=Starlight",
+            "ALBUMARTIST=Singer",
+            "ARTIST=Singer",
+            "TITLE=Starlight (off vocal)",
+            "TRACKNUMBER=2",
+            "TRACKTOTAL=2",
+            "DATE=2025",
+            "GENRE=Anime",
+        ],
+    );
+    scan_now(&state);
+
+    let (resp, rescan) = patch_library_setup(
+        &state,
+        LibrarySetupPatch {
+            hide_tracks: Some(HideTracksPatch {
+                enabled: Some(true),
+                patterns: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!rescan);
+    assert!(resp.setup.rules.hide_tracks.enabled);
+
+    // Inbox still shows both tracks before import.
+    let inbox_list = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Inbox,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(inbox_list.albums.len(), 1);
+    assert_eq!(inbox_list.albums[0].track_count, 2);
+    assert_eq!(inbox_list.albums[0].hidden_tracks, 0);
+
+    // Import copies both tracks into the Library.
+    let imported = execute_import_unified(
+        &state,
+        inbox_list.albums[0].id.clone(),
+        HashMap::new(),
+        HashMap::new(),
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(imported.files, 2);
+
+    // Library list reports 1 visible track, 1 hidden track, and complete.
+    let lib_list = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Library,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(lib_list.albums.len(), 1);
+    assert_eq!(lib_list.albums[0].track_count, 1);
+    assert_eq!(lib_list.albums[0].hidden_tracks, 1);
+    assert!(lib_list.albums[0].incomplete.is_none());
+
+    // Album view includes both tracks with the off-vocal marked hidden.
+    let view = get_album_view(&state, imported.album_id.clone(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(view.detail.tracks.len(), 2);
+    assert!(!view.detail.tracks[0].hidden);
+    assert!(view.detail.tracks[1].hidden);
+
+    // Album-wide tag edit writes to both visible and hidden files.
+    let write = update_album_tags(
+        &state,
+        imported.album_id.clone(),
+        view.detail.version.clone(),
+        None,
+        HashMap::from([("genre".into(), "J-Pop".into())]),
+        HashMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(write.files_written, 2);
+    let updated = get_album_view(&state, write.album_id.clone(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        updated
+            .tags
+            .unwrap()
+            .shared_tags
+            .get("genre")
+            .map(String::as_str),
+        Some("J-Pop")
+    );
+
+    // Unchecking hide_tracks reveals the off-vocal track again.
+    let (resp, _) = patch_library_setup(
+        &state,
+        LibrarySetupPatch {
+            hide_tracks: Some(HideTracksPatch {
+                enabled: Some(false),
+                patterns: None,
+            }),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!resp.setup.rules.hide_tracks.enabled);
+    let unhidden = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Library,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(unhidden.albums[0].track_count, 2);
+    assert_eq!(unhidden.albums[0].hidden_tracks, 0);
 }

@@ -334,6 +334,7 @@ mod tests {
             settings_version: 1,
             separator: ";".into(),
             custom_tags: Vec::new(),
+            hide_tracks: coversync_core::hide::HideTracks::default(),
             incomplete: 0,
             renamed: 0,
             files,
