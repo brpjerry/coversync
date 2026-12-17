@@ -358,10 +358,10 @@ pub fn spawn_watcher(state: Shared) {
             let now = tokio::task::spawn_blocking(move || {
                 let library = s.lib.sync_location().ok()?;
                 let devices = s.auth.device_syncs().ok()?;
-                let lib_rules = library
-                    .is_some()
-                    .then(|| s.lib.library_setup().ok().map(|setup| setup.rules))
-                    .flatten();
+                let lib_rules = match library {
+                    Some(_) => Some(s.lib.library_setup().ok()?.rules),
+                    None => None,
+                };
                 // Only a device's own structure names folders by tag values.
                 let separator = match devices
                     .iter()

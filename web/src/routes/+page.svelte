@@ -316,9 +316,11 @@
 		const text = [];
 		const title = [];
 		if (at) {
+			// Attention checks every track on the album, hidden tracks included.
+			const total = a.track_count + (a.hidden_tracks ?? 0);
 			text.push(names.length === 1 ? names[0] : `${names.length} missing`);
 			title.push(
-				`Missing ${names.join(', ')} on ${at.tracks} of ${a.track_count} ${a.track_count === 1 ? 'track' : 'tracks'}`
+				`Missing ${names.join(', ')} on ${at.tracks} of ${total} ${total === 1 ? 'track' : 'tracks'}`
 			);
 		}
 		if (a.incomplete) {

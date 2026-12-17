@@ -66,7 +66,7 @@ pub struct Album {
     pub incomplete: Option<Incomplete>,
     /// Library tracks hidden by Library setup's hide-tracks rules (excluded
     /// from `track_count` and `duration_ms`).
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub hidden_tracks: u32,
 }
 
@@ -136,7 +136,7 @@ pub struct Track {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub moved_from: Vec<String>,
     /// True when hidden in the Library by Library setup's hide-tracks rules.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
 }
 

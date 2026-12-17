@@ -991,6 +991,30 @@ fn put_setting<T: serde::Serialize>(
     Ok(())
 }
 
+/// Per-item hidden flags grouped by album id (see [`crate::hide::TrackHider::hidden_mask`]).
+fn hidden_flags<'a, T>(
+    hider: &crate::hide::TrackHider,
+    items: &'a [T],
+    album_id: impl Fn(&'a T) -> &'a str,
+    title: impl Fn(&'a T) -> &'a str,
+) -> Vec<bool> {
+    let mut flags = vec![false; items.len()];
+    if !hider.is_active() {
+        return flags;
+    }
+    let mut by_album: HashMap<&'a str, Vec<usize>> = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        by_album.entry(album_id(item)).or_default().push(i);
+    }
+    for idx in by_album.values() {
+        let mask = hider.hidden_mask(idx.iter().map(|&i| title(&items[i])));
+        for (&i, is_hidden) in idx.iter().zip(mask) {
+            flags[i] = is_hidden;
+        }
+    }
+    flags
+}
+
 /// Library setup as stored across the local and attached Library databases.
 fn library_setup_on(conn: &Connection) -> Result<LibrarySetup> {
     let mut setup: LibrarySetup = get_setting(conn, "main", "library_setup")?.unwrap_or_default();
@@ -1928,17 +1952,12 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
         let tracks = if hider.is_active() {
-            let mut hidden = vec![false; rows.len()];
-            let mut by_album: HashMap<&str, Vec<usize>> = HashMap::new();
-            for (i, (t, _)) in rows.iter().enumerate() {
-                by_album.entry(t.album_id.as_str()).or_default().push(i);
-            }
-            for idx in by_album.values() {
-                let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].1.as_str()));
-                for (&i, is_hidden) in idx.iter().zip(mask) {
-                    hidden[i] = is_hidden;
-                }
-            }
+            let hidden = hidden_flags(
+                &hider,
+                &rows,
+                |(t, _)| t.album_id.as_str(),
+                |(_, s)| s.as_str(),
+            );
             rows.into_iter()
                 .zip(hidden)
                 .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
@@ -2505,22 +2524,25 @@ impl Library {
             || filter_keys.contains(&crate::appearance::ATTENTION))
         .then(|| self.library_setup().ok())
         .flatten();
-        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, r) in rows.iter().enumerate() {
-            groups.entry(r.track.album_id.clone()).or_default().push(i);
-        }
         if collection == Collection::Library
             && let Some(hider) = lib_setup
                 .as_ref()
                 .map(|s| s.rules.track_hider())
                 .filter(|h| h.is_active())
         {
-            for idx in groups.values() {
-                let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].track.title.as_str()));
-                for (&i, is_hidden) in idx.iter().zip(mask) {
-                    rows[i].track.hidden = is_hidden;
-                }
+            let hidden = hidden_flags(
+                &hider,
+                &rows,
+                |r| r.track.album_id.as_str(),
+                |r| r.track.title.as_str(),
+            );
+            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
+                row.track.hidden = is_hidden;
             }
+        }
+        let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            groups.entry(r.track.album_id.as_str()).or_default().push(i);
         }
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
@@ -2552,7 +2574,7 @@ impl Library {
                     &visible_idx
                 };
                 let added = album_added(collection, idx.iter().map(|i| rows[*i].added));
-                let mut album = summarize(&id, &ts, added, covers.get(&id));
+                let mut album = summarize(id, &ts, added, covers.get(id));
                 for key in sort_keys {
                     let found = shown_idx
                         .iter()
@@ -2617,17 +2639,14 @@ impl Library {
         }
         if collection == Collection::Library {
             let hider = self.library_setup()?.rules.track_hider();
-            if hider.is_active() {
-                let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-                for (i, r) in rows.iter().enumerate() {
-                    groups.entry(r.track.album_id.clone()).or_default().push(i);
-                }
-                for idx in groups.values() {
-                    let mask = hider.hidden_mask(idx.iter().map(|&i| rows[i].track.title.as_str()));
-                    for (&i, is_hidden) in idx.iter().zip(mask) {
-                        rows[i].track.hidden = is_hidden;
-                    }
-                }
+            let hidden = hidden_flags(
+                &hider,
+                &rows,
+                |r| r.track.album_id.as_str(),
+                |r| r.track.title.as_str(),
+            );
+            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
+                row.track.hidden = is_hidden;
             }
         }
         let matches = |s: &str| s.to_lowercase().contains(&needle);
