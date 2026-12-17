@@ -358,15 +358,19 @@ pub fn spawn_watcher(state: Shared) {
             let now = tokio::task::spawn_blocking(move || {
                 let library = s.lib.sync_location().ok()?;
                 let devices = s.auth.device_syncs().ok()?;
+                let lib_rules = match library {
+                    Some(_) => Some(s.lib.library_setup().ok()?.rules),
+                    None => None,
+                };
                 // Only a device's own structure names folders by tag values.
-                let separator = match library.is_some()
-                    && devices
-                        .iter()
-                        .any(|(_, sync)| sync.settings.structure.is_some())
+                let separator = match devices
+                    .iter()
+                    .any(|(_, sync)| sync.settings.structure.is_some())
                 {
-                    true => Some(s.lib.library_setup().ok()?.rules.separator),
+                    true => lib_rules.as_ref().map(|r| r.separator.clone()),
                     false => None,
                 };
+                let hide_tracks = lib_rules.map(|r| r.hide_tracks);
                 let mut settings: Vec<(i64, i64)> = devices
                     .into_iter()
                     .map(|(id, sync)| (id, sync.version))
@@ -388,7 +392,7 @@ pub fn spawn_watcher(state: Shared) {
                     digest.update(version.as_bytes());
                     digest.update(b"\n");
                 }
-                Some((library, settings, digest.finalize(), separator))
+                Some((library, settings, digest.finalize(), separator, hide_tracks))
             })
             .await
             .ok()

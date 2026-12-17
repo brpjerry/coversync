@@ -204,6 +204,14 @@ This is an early-stage project designed for a single user with a password (see
   substitutions, sorted and filtered by, and edited in both the single-album and
   batch tag editors. Adding or removing a custom tag re-reads files on rescan so
   existing values appear automatically.
+- **Hide tracks** (Library setup): case-insensitive regular expressions
+  (by default `\boff[\s-]*vocal\b` and `\binstrumental\b`) matched against
+  Library track titles. When enabled, matching tracks on an album that also has
+  non-matching tracks are left out of its track count, duration, filters,
+  search, and playback, and are removed from synced devices; the files stay in
+  the Library folder, and albums where every track matches stay fully visible.
+  An album sheet can reveal its hidden tracks, and turning the rule off shows
+  them everywhere again.
 - **Import** (click **Import** on an Inbox album, or right-click it): Inbox
   files are read-only, so tag edits are applied while importing into the
   Library. With Smart suggestions off, Import opens the album's tag editor and

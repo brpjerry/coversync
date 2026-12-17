@@ -8,6 +8,8 @@
 	import X from '@lucide/svelte/icons/x';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
+	import Eye from '@lucide/svelte/icons/eye';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import { tick, untrack } from 'svelte';
 	import { expoOut } from 'svelte/easing';
 	import { fade, slide } from 'svelte/transition';
@@ -134,6 +136,8 @@
 	}
 
 	let mode = $state<'tracks' | 'edit'>('tracks');
+	/** Reveal tracks hidden by Library setup's hide-tracks rules for this album only. */
+	let showHidden = $state(false);
 	/** Open the tag editor: where an Inbox album's import can start. */
 	export function edit() {
 		mode = 'edit';
@@ -145,6 +149,7 @@
 		void albumId;
 		untrack(() => {
 			if (onimport) mode = 'tracks';
+			showHidden = false;
 		});
 	});
 	/** The tag editor's edits, for the notice. */
@@ -154,9 +159,16 @@
 	let closeButton: HTMLButtonElement;
 	let heroLoaded = $state(false);
 
+	let allTracks = $derived(detail?.tracks ?? []);
+	let visibleTracks = $derived(allTracks.filter((t) => !t.hidden));
+	let hiddenCount = $derived(
+		detail ? allTracks.length - visibleTracks.length : (album.hidden_tracks ?? 0)
+	);
+	let displayedTracks = $derived(showHidden ? allTracks : visibleTracks);
+
 	let discs = $derived.by(() => {
 		const groups = new Map<number, AlbumDetail['tracks']>();
-		for (const t of detail?.tracks ?? []) {
+		for (const t of displayedTracks) {
 			// Disc 0 is no disc, as the server sorts it.
 			const d = t.disc_no || 1;
 			if (!groups.has(d)) groups.set(d, []);
@@ -166,15 +178,35 @@
 	});
 	/** What the album's numbering says it lacks, as it is now. */
 	let incomplete = $derived(detail ? detail.incomplete : album.incomplete);
+	let trackCount = $derived(detail ? detail.track_count : album.track_count);
+	let totalDuration = $derived(detail ? detail.duration_ms : album.duration_ms);
 	/** The discs' tracks with rows for the numbers missing between them, and missing discs. */
 	let rows = $derived(withGaps(discs, incomplete));
 	let isThisAlbum = $derived(player.album?.id === album.id);
-	let first = $derived(detail?.tracks[0]);
+	let first = $derived(visibleTracks[0] ?? allTracks[0]);
 
-	function play(index = 0) {
+	function playHero() {
 		if (!detail) return;
-		if (isThisAlbum && index === player.index) player.toggle();
-		else player.playAlbum(album, detail.tracks, index);
+		if (isThisAlbum) player.toggle();
+		else {
+			const queue = visibleTracks.length ? visibleTracks : detail.tracks;
+			player.playAlbum(album, queue, 0);
+		}
+	}
+
+	function playTrack(t: AlbumDetail['tracks'][number]) {
+		if (!detail) return;
+		if (player.isCurrent(t)) {
+			player.toggle();
+			return;
+		}
+		if (t.hidden) {
+			const idx = detail.tracks.indexOf(t);
+			player.playAlbum(album, detail.tracks, idx >= 0 ? idx : 0);
+		} else {
+			const idx = visibleTracks.indexOf(t);
+			player.playAlbum(album, visibleTracks, idx >= 0 ? idx : 0);
+		}
 	}
 
 	$effect(() => closeButton?.focus({ preventScroll: true }));
@@ -239,8 +271,8 @@
 				<p class="facts tabular">
 					{#if album.year}<span>{album.year}</span>{/if}
 					{#if album.genre}<span>{album.genre}</span>{/if}
-					<span>{album.track_count} {album.track_count === 1 ? 'track' : 'tracks'}</span>
-					<span>{longDuration(album.duration_ms)}</span>
+					<span>{trackCount} {trackCount === 1 ? 'track' : 'tracks'}</span>
+					<span>{longDuration(totalDuration)}</span>
 					{#if incomplete}
 						<span class="incomplete" title={describeIncomplete(incomplete)}>
 							<CircleAlert size={13} strokeWidth={2.2} /> Incomplete
@@ -248,11 +280,7 @@
 					{/if}
 				</p>
 				<div class="actions">
-					<button
-						class="btn primary"
-						onclick={() => play(isThisAlbum ? player.index : 0)}
-						disabled={!detail}
-					>
+					<button class="btn primary" onclick={playHero} disabled={!detail}>
 						{#if isThisAlbum && player.playing}
 							<Pause size={16} fill="currentColor" strokeWidth={0} /> Pause
 						{:else}
@@ -337,10 +365,15 @@
 								{#each items as item, j ('track' in item ? item.track.id : `gap ${item.from}`)}
 									{#if 'track' in item}
 										{@const t = item.track}
-										{@const index = detail.tracks.indexOf(t)}
+										{@const index = displayedTracks.indexOf(t)}
 										{@const current = player.isCurrent(t)}
 										<li style:--i={Math.min(index, 24)}>
-											<button class="row" class:current onclick={() => play(index)}>
+											<button
+												class="row"
+												class:current
+												class:hidden-track={t.hidden}
+												onclick={() => playTrack(t)}
+											>
 												<span class="no tabular">
 													{#if current && player.playing}
 														<span class="eq" aria-label="Playing"><i></i><i></i><i></i></span>
@@ -352,7 +385,10 @@
 													{/if}
 												</span>
 												<span class="title">
-													<span class="name">{t.title}</span>
+													<span class="name-line">
+														<span class="name">{t.title}</span>
+														{#if t.hidden}<span class="hidden-pill">Hidden</span>{/if}
+													</span>
 													{#if t.artist !== album.artist}<span class="sub">{t.artist}</span>{/if}
 												</span>
 												<span class="dur tabular">{duration(t.duration_ms)}</span>
@@ -397,6 +433,25 @@
 							</li>
 						</ol>
 					{/if}
+					{#if hiddenCount > 0}
+						<div class="hidden-bar">
+							<button
+								class="hidden-toggle"
+								aria-pressed={showHidden}
+								onclick={() => (showHidden = !showHidden)}
+							>
+								{#if showHidden}
+									<EyeOff size={14} /> Hide {hiddenCount} hidden {hiddenCount === 1
+										? 'track'
+										: 'tracks'}
+								{:else}
+									<Eye size={14} /> Show {hiddenCount} hidden {hiddenCount === 1
+										? 'track'
+										: 'tracks'}
+								{/if}
+							</button>
+						</div>
+					{/if}
 					<p class="path" title={detail.dir}>{`\u200e${detail.dir}\u200e`}</p>
 				</div>
 			{:else}
@@ -423,6 +478,8 @@
 								onrevert={() => ondiscard?.()}
 								onretry={onreload && (() => onreload?.(true, detail ?? undefined))}
 								oncancel={showTracks}
+								{showHidden}
+								ontogglehidden={() => (showHidden = !showHidden)}
 							/>
 						</div>
 					{/key}
@@ -749,11 +806,58 @@
 		display: grid;
 		min-width: 0;
 	}
+	.name-line {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+	}
 	.name {
 		font-weight: 520;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.row.hidden-track {
+		opacity: 0.62;
+	}
+	.row.hidden-track:hover,
+	.row.hidden-track.current {
+		opacity: 1;
+	}
+	.hidden-pill {
+		flex: none;
+		padding: 1px 7px;
+		border-radius: 999px;
+		font-size: 11px;
+		font-weight: 560;
+		color: var(--text-3);
+		background: var(--surface);
+		border: 1px solid var(--border);
+	}
+	.hidden-bar {
+		margin: 14px 16px 0;
+	}
+	.hidden-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 5px 11px;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		font-size: 12.5px;
+		font-weight: 540;
+		color: var(--text-2);
+		transition:
+			background 140ms,
+			border-color 140ms,
+			color 140ms;
+	}
+	.hidden-toggle:hover {
+		background: var(--surface-hover);
+		border-color: var(--border-strong);
+		color: var(--text);
 	}
 	.sub {
 		font-size: 13px;

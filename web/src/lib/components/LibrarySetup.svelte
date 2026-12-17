@@ -21,6 +21,8 @@
 	import X from '@lucide/svelte/icons/x';
 	import Replace from '@lucide/svelte/icons/replace';
 	import Plus from '@lucide/svelte/icons/plus';
+	import EyeOff from '@lucide/svelte/icons/eye-off';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import FolderSync from '@lucide/svelte/icons/folder-sync';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Toggle from './Toggle.svelte';
@@ -208,6 +210,11 @@
 		const on = kinds.filter((k) => setup.required.has(k.id)).length;
 		return { on, all: on === kinds.length, some: on > 0 && on < kinds.length };
 	}
+
+	let hidePatternsAtDefault = $derived(
+		setup.hideTracks.patterns.length === setup.hideTrackDefaults.length &&
+			setup.hideTracks.patterns.every((p, i) => p === setup.hideTrackDefaults[i])
+	);
 </script>
 
 <SetupPane {back} title="Library setup">
@@ -512,6 +519,68 @@
 					the full match, <code>\1</code>–<code>\9</code> are capture groups, and
 					<code>\u</code>/<code>\U…\E</code> or <code>\l</code>/<code>\L…\E</code> change case. Multi-value
 					tags are processed per value. Rules that would empty a tag are skipped.
+				</p>
+			</div>
+		</section>
+
+		<section
+			class="card"
+			aria-labelledby="hide-tracks-title"
+			in:fly={{ y: 12, duration: 420, delay: 112 }}
+		>
+			<header class="card-head">
+				<span class="card-icon"><EyeOff size={20} /></span>
+				<div>
+					<h2 id="hide-tracks-title">Hide tracks</h2>
+					<p>
+						Hide matching tracks (such as off-vocal or instrumental versions) in the Library and
+						exclude them from device sync. Files stay in the Library folder; turning this off shows
+						them again.
+					</p>
+				</div>
+			</header>
+			<div class="card-body subs">
+				<Toggle
+					bind:checked={setup.hideTracks.enabled}
+					label="Hide matching tracks"
+					description="Albums where every track matches stay visible."
+				/>
+				<div class="hide-patterns" class:dim={!setup.hideTracks.enabled}>
+					{#each setup.hideTracks.patterns as _, i}
+						<div class="sub" transition:slide={{ duration: 160 }}>
+							<span class="name-input sub-input">
+								<input
+									bind:value={setup.hideTracks.patterns[i]}
+									placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
+									spellcheck="false"
+									autocomplete="off"
+									aria-label={`Hide pattern ${i + 1}`}
+								/>
+							</span>
+							<button
+								class="phrase-remove"
+								aria-label={`Remove hide pattern ${i + 1}`}
+								onclick={() => setup.hideTracks.patterns.splice(i, 1)}><X size={15} /></button
+							>
+						</div>
+					{/each}
+					<div class="hide-actions">
+						<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}
+							><Plus size={14} /> Add pattern</button
+						>
+						{#if setup.hideTrackDefaults.length && !hidePatternsAtDefault}
+							<button
+								class="btn sm"
+								onclick={() => (setup.hideTracks.patterns = [...setup.hideTrackDefaults])}
+								><RotateCcw size={14} /> Defaults</button
+							>
+						{/if}
+					</div>
+				</div>
+				<p class="name-hint">
+					Case-insensitive regular expressions matched against track titles (e.g.
+					<code>\boff[\s-]*vocal\b</code>, <code>\binstrumental\b</code>, <code>karaoke</code>).
+					Hidden tracks can still be revealed per album from the album sheet.
 				</p>
 			</div>
 		</section>
@@ -1115,6 +1184,19 @@
 	.sub-input input {
 		width: 100%;
 		text-align: left;
+	}
+	.hide-patterns {
+		display: grid;
+		gap: 10px;
+		transition: opacity 160ms;
+	}
+	.hide-patterns.dim {
+		opacity: 0.65;
+	}
+	.hide-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 	.phrase.tag {
 		font-family: inherit;

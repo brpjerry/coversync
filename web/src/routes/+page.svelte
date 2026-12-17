@@ -316,9 +316,11 @@
 		const text = [];
 		const title = [];
 		if (at) {
+			// Attention checks every track on the album, hidden tracks included.
+			const total = a.track_count + (a.hidden_tracks ?? 0);
 			text.push(names.length === 1 ? names[0] : `${names.length} missing`);
 			title.push(
-				`Missing ${names.join(', ')} on ${at.tracks} of ${a.track_count} ${a.track_count === 1 ? 'track' : 'tracks'}`
+				`Missing ${names.join(', ')} on ${at.tracks} of ${total} ${total === 1 ? 'track' : 'tracks'}`
 			);
 		}
 		if (a.incomplete) {
@@ -541,7 +543,8 @@
 	async function playAlbum(album: Album) {
 		try {
 			const d = detail?.id === album.id ? detail : await api.album(album.id);
-			player.playAlbum(album, d.tracks, 0);
+			const visibleTracks = d.tracks.filter((t) => !t.hidden);
+			player.playAlbum(album, visibleTracks.length ? visibleTracks : d.tracks, 0);
 		} catch {
 			toast('Could not load album', 'error');
 		}
@@ -1157,8 +1160,13 @@
 		},
 		setup_saved({ setup: saved }) {
 			// Each can change which albums need attention, or what sorts and filters show.
-			if (saved === 'library') setup.refresh();
-			else if (saved === 'inbox') {
+			if (saved === 'library') {
+				setup.refresh();
+				// Hide-tracks changes affect which tracks an open Library sheet shows.
+				if (openId && sheetAlbum?.collection === 'library' && draft === 'none') {
+					enqueue({ kind: 'open' });
+				}
+			} else if (saved === 'inbox') {
 				// Hidden files may be back in the Inbox.
 				inboxSetup.refresh();
 				dataGeneration++;

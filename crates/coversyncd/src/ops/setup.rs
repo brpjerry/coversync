@@ -94,6 +94,13 @@ pub struct ArtRulesPatch {
     pub file_name: Option<String>,
 }
 
+/// Partial patch for Library hide-tracks rules; omitted fields remain unchanged.
+#[derive(Debug, Default)]
+pub struct HideTracksPatch {
+    pub enabled: Option<bool>,
+    pub patterns: Option<Vec<String>>,
+}
+
 /// Partial patch for Library setup. Omitted fields remain unchanged.
 /// For `folder`, `Some("")` clears the folder setting.
 #[derive(Debug, Default)]
@@ -111,6 +118,7 @@ pub struct LibrarySetupPatch {
     pub custom_tags: Option<Vec<CustomTag>>,
     pub add_custom_tags: Option<Vec<CustomTag>>,
     pub remove_custom_tag_ids: Option<Vec<String>>,
+    pub hide_tracks: Option<HideTracksPatch>,
 }
 
 /// Atomically read, patch, validate, and save Library setup under the jobs lock.
@@ -201,6 +209,14 @@ pub async fn patch_library_setup(
             }
             if let Some(add) = patch.add_custom_tags {
                 setup.rules.custom_tags.extend(add);
+            }
+        }
+        if let Some(hide) = patch.hide_tracks {
+            if let Some(enabled) = hide.enabled {
+                setup.rules.hide_tracks.enabled = enabled;
+            }
+            if let Some(patterns) = hide.patterns {
+                setup.rules.hide_tracks.patterns = patterns;
             }
         }
         let (resp, rescan) = apply_library_setup(s, setup)?;

@@ -264,6 +264,8 @@ pub(crate) struct SetupResponse {
     pub suggestions: &'static [&'static str],
     pub variables: Vec<Variable>,
     pub art_file_names: &'static [&'static str],
+    /// Default regular expressions for hiding tracks (off-vocal, instrumental).
+    pub hide_track_defaults: &'static [&'static str],
     /// Catalog kinds the saved folder structure uses (variables and conditions).
     pub structure_uses: Vec<String>,
     /// Catalog kinds the saved folder structure needs on every file.
@@ -313,6 +315,7 @@ pub(crate) fn setup_response(
         suggestions: template::SUGGESTIONS,
         variables,
         art_file_names: art::FILE_NAMES,
+        hide_track_defaults: coversync_core::hide::DEFAULT_PATTERNS,
         structure_uses,
         structure_requires,
     }

@@ -137,6 +137,8 @@ pub struct Catalog {
     pub library: LibraryVersion,
     /// The Library folder.
     pub root: PathBuf,
+    /// Hide-tracks rules that filtered `tracks` inside the same snapshot.
+    pub hide_tracks: crate::hide::HideTracks,
     /// In order of their paths.
     pub tracks: Vec<CatalogTrack>,
 }
@@ -194,6 +196,9 @@ pub struct DevicePaths {
     /// Library setup's custom tag ids, when the device uses its own structure.
     #[serde(skip)]
     pub custom_tags: Vec<String>,
+    /// Library setup's hide-tracks rules used to filter the catalog.
+    #[serde(skip)]
+    pub hide_tracks: crate::hide::HideTracks,
     /// Tracks with no value for a variable of the device's own folder
     /// structure, which was left empty.
     pub incomplete: usize,
@@ -272,6 +277,7 @@ pub fn device_paths_with_custom(
         settings_version,
         separator: separator.to_string(),
         custom_tags: custom.iter().map(|t| t.id.clone()).collect(),
+        hide_tracks: catalog.hide_tracks,
         incomplete,
         renamed,
         files,
@@ -376,15 +382,17 @@ impl PathCache {
         let Some((library, root)) = lib.sync_location()? else {
             return Ok(None);
         };
-        // Only a device's own structure names folders by tag values. If a
+        // Only a device's own structure names folders by tag values, while
+        // hide-tracks rules always filter which Library tracks sync. If a
         // stored structure no longer parses against the current Library's
         // custom tags (e.g. after adopting another Library's rules), fall back
         // to following the Library's structure rather than failing every sync.
+        let rules = lib.library_setup()?.rules;
+        let hide_tracks = rules.hide_tracks;
         let mut effective = sync.settings.clone();
         let mut own = effective.structure.is_some();
         let (separator, custom) = match own {
             true => {
-                let rules = lib.library_setup()?.rules;
                 if let Some(structure) = effective.structure.as_deref()
                     && Template::parse_stored_with_custom(structure, &rules.custom_tags).is_err()
                 {
@@ -404,6 +412,7 @@ impl PathCache {
             && paths.root == root
             && paths.separator == separator
             && paths.custom_tags == custom_ids
+            && paths.hide_tracks == hide_tracks
         {
             return Ok(Some(paths.clone()));
         }
@@ -447,6 +456,7 @@ mod tests {
                 generation: 1,
             },
             root: PathBuf::from("/library"),
+            hide_tracks: crate::hide::HideTracks::default(),
             tracks: tracks
                 .iter()
                 .enumerate()
@@ -633,6 +643,71 @@ mod tests {
         add("two");
         let more = cache.paths(&lib, 1, &sync).unwrap().unwrap();
         assert_eq!(files(&more), ["Own/one.flac", "Own/two.flac"]);
+        drop(lib);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Enabling, changing, or disabling hide_tracks invalidates PathCache and updates
+    // which Library tracks sync to devices without needing a Library generation change.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn path_cache_updates_when_hide_tracks_changes() {
+        let dir = std::env::temp_dir().join(format!("coversync-sync-hide-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Library")).unwrap();
+        let root = dir.join("Library").canonicalize().unwrap();
+        let lib = Library::open(&dir.join("state/inbox.sqlite3")).unwrap();
+        let mut setup = LibrarySetup {
+            folder: Some(root.display().to_string()),
+            ..Default::default()
+        };
+        lib.set_library_setup(setup.clone()).unwrap();
+        for (file, title) in [
+            ("01.flac", "Song"),
+            ("02.flac", "Song (off vocal)"),
+            ("03.flac", "Song (karaoke)"),
+        ] {
+            let stat = FileStat {
+                mtime_ns: -1,
+                hash: None,
+                path: root.join(file),
+                root: root.clone(),
+                mtime: 1,
+                size: 1,
+                collection: Collection::Library,
+                added: None,
+            };
+            let tags = TrackTags {
+                title: Some(title.into()),
+                values: [("title".to_string(), title.to_string())].into(),
+                format: "FLAC".into(),
+                ..Default::default()
+            };
+            lib.upsert(&[(stat, "album".into(), root.clone(), tags)])
+                .unwrap();
+        }
+        let cache = PathCache::default();
+        let sync = DeviceSync::default();
+        let files = |p: &DevicePaths| p.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+
+        let all = cache.paths(&lib, 1, &sync).unwrap().unwrap();
+        assert_eq!(files(&all), ["01.flac", "02.flac", "03.flac"]);
+
+        setup.rules.hide_tracks.enabled = true;
+        lib.set_library_setup(setup.clone()).unwrap();
+        let hidden = cache.paths(&lib, 1, &sync).unwrap().unwrap();
+        assert_eq!(files(&hidden), ["01.flac", "03.flac"]);
+
+        setup.rules.hide_tracks.patterns.push("karaoke".into());
+        lib.set_library_setup(setup.clone()).unwrap();
+        let custom = cache.paths(&lib, 1, &sync).unwrap().unwrap();
+        assert_eq!(files(&custom), ["01.flac"]);
+
+        setup.rules.hide_tracks.enabled = false;
+        lib.set_library_setup(setup).unwrap();
+        let restored = cache.paths(&lib, 1, &sync).unwrap().unwrap();
+        assert_eq!(files(&restored), ["01.flac", "02.flac", "03.flac"]);
+
         drop(lib);
         std::fs::remove_dir_all(&dir).unwrap();
     }

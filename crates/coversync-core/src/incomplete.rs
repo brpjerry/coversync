@@ -189,6 +189,7 @@ mod tests {
             rel_path: String::new(),
             collection: Collection::Inbox,
             moved_from: Vec::new(),
+            hidden: false,
         }
     }
 
