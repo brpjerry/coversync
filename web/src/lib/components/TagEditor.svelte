@@ -64,6 +64,7 @@
 		type Values
 	} from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
+	import Listbox from './Listbox.svelte';
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
@@ -660,17 +661,20 @@
 							>Collection{#if anyChanged(COLLECTION)}<i class="dot" in:fly={{ y: -4 }}
 								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}</span
 						>
-						<select
-							bind:value={() => value, setCollection}
+						<Listbox
+							class={[anyChanged(COLLECTION) && 'changed', anyElsewhere(COLLECTION) && 'elsewhere']}
+							label="Collection"
 							title={albumNote(COLLECTION)}
-							aria-label="Collection"
-						>
-							{#if value === null || shared(base, ids, COLLECTION) === null}<option value={null}
-									>Differs per track</option
-								>{/if}
-							<option value="">None</option>
-							{#each collections as c (c)}<option value={c}>{c}</option>{/each}
-						</select>
+							{value}
+							options={[
+								...(value === null || shared(base, ids, COLLECTION) === null
+									? [{ value: null, label: 'Differs per track' }]
+									: []),
+								{ value: '', label: 'None' },
+								...collections.map((c) => ({ value: c, label: c }))
+							]}
+							onchoose={setCollection}
+						/>
 					</div>
 				{/if}
 				{#each albumCustom as kind (kind)}
@@ -788,19 +792,18 @@
 				{#if addable.length}
 					<label class="add">
 						<span>Add a tag</span>
-						<select
-							onchange={(e) => {
-								addKind(e.currentTarget.value);
-								e.currentTarget.value = '';
-							}}
-						>
-							<option value="">Choose a tag…</option>
-							{#each addable as g (g.id)}
-								<optgroup label={g.label}>
-									{#each g.kinds as k (k.id)}<option value={k.id}>{k.label}</option>{/each}
-								</optgroup>
-							{/each}
-						</select>
+						<Listbox
+							label="Add a tag"
+							value=""
+							options={[
+								{ value: '', label: 'Choose a tag…', disabled: true },
+								...addable.map((g) => ({
+									label: g.label,
+									options: g.kinds.map((k) => ({ value: k.id, label: k.label }))
+								}))
+							]}
+							onchoose={addKind}
+						/>
 					</label>
 				{/if}
 				{#if others.length}
@@ -926,8 +929,7 @@
 		border-radius: 999px;
 		background: var(--accent);
 	}
-	input,
-	.field select {
+	input {
 		width: 100%;
 		height: 40px;
 		padding: 0 12px;
@@ -944,36 +946,27 @@
 		color: var(--text-3);
 		font-style: italic;
 	}
-	.field select {
-		color: var(--text);
-		font: inherit;
-	}
-	input:hover,
-	.field select:hover {
+	input:hover {
 		border-color: var(--border-strong);
 	}
-	input:focus,
-	.field select:focus {
+	input:focus {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	/* Changed elsewhere since kept edits were made (see TagDraft). */
 	.elsewhere input,
-	.elsewhere select,
 	input.elsewhere {
 		border-color: var(--warn-border);
 		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
 	.changed input,
-	.changed select,
 	input.changed {
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
 	}
 	/* Edited here and changed elsewhere too: the edit is on top. */
 	.changed.elsewhere input,
-	.changed.elsewhere select,
 	input.changed.elsewhere {
 		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
@@ -1212,15 +1205,8 @@
 		gap: 10px;
 		font-size: 13px;
 		color: var(--text-2);
-	}
-	.add select {
-		height: 36px;
-		padding: 0 10px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
+		--listbox-width: auto;
+		--listbox-height: 36px;
 	}
 	.other .note {
 		margin: 0;

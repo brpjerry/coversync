@@ -10,6 +10,7 @@
 	import { count } from '#lib/format.ts';
 	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
+	import Listbox from './Listbox.svelte';
 
 	interface Props {
 		/** The albums to edit, in the grid's order. */
@@ -267,11 +268,19 @@
 									></i>{/if}</label
 							>
 							{#if kind === 'collection'}
-								<select id="{uid}-{kind}" bind:value={values.collection}>
-									{#if mixed.collection}<option value={null}>Keep existing</option>{/if}
-									<option value="">None</option>
-									{#each choices as c (c)}<option value={c}>{c}</option>{/each}
-								</select>
+								<Listbox
+									id="{uid}-{kind}"
+									class={[changed(kind) && 'changed']}
+									label={labelOf(kind)}
+									value={values.collection}
+									options={[
+										...(mixed.collection ? [{ value: null, label: 'Keep existing' }] : []),
+										{ value: '', label: 'None' },
+										...choices.map((c) => ({ value: c, label: c }))
+									]}
+									onchoose={(v) => (values.collection = v)}
+									invalid={emptied(kind)}
+								/>
 							{:else if kind === 'album_artist' || kind === 'genre'}
 								<input
 									id="{uid}-{kind}"
@@ -455,8 +464,7 @@
 		border-radius: 999px;
 		background: var(--accent);
 	}
-	input,
-	select {
+	input {
 		width: 100%;
 		height: 40px;
 		padding: 0 12px;
@@ -475,23 +483,19 @@
 		color: var(--text-3);
 		font-style: italic;
 	}
-	input:hover,
-	select:hover {
+	input:hover {
 		border-color: var(--border-strong);
 	}
-	input:focus,
-	select:focus {
+	input:focus {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
-	.changed input,
-	.changed select {
+	.changed input {
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
 	}
-	.invalid input,
-	.invalid select {
+	.invalid input {
 		border-color: var(--danger);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
 	}

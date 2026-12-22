@@ -4,7 +4,6 @@
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 	import Check from '@lucide/svelte/icons/check';
-	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import Settings2 from '@lucide/svelte/icons/settings-2';
 	import Tags from '@lucide/svelte/icons/tags';
@@ -35,6 +34,7 @@
 	import { desktopApp } from '#lib/desktop.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import Listbox from './Listbox.svelte';
 
 	interface Props {
 		/** Tags to filter by, in the dropdown's order (configured in Appearance). */
@@ -190,17 +190,19 @@
 				</div>
 			{:else}
 				{@const Icon = sortIcon(kind)}
-				<label class="field kind">
-					<span class="sr-only">Tag to filter by</span>
+				<div class="field kind">
 					<span class="lead" aria-hidden="true"><Icon size={16} strokeWidth={1.8} /></span>
-					<select value={kind} onchange={(e) => choose(e.currentTarget.value)}>
-						{#each kinds as k (k)}
-							{@const n = filters[k]?.length ?? 0}
-							<option value={k}>{label(k)}{n ? ` (${n})` : ''}</option>
-						{/each}
-					</select>
-					<span class="chev" aria-hidden="true"><ChevronDown size={16} /></span>
-				</label>
+					<Listbox
+						class="bare"
+						label="Tag to filter by"
+						value={kind}
+						options={kinds.map((k) => {
+							const n = filters[k]?.length ?? 0;
+							return { value: k, label: `${label(k)}${n ? ` (${n})` : ''}` };
+						})}
+						onchoose={choose}
+					/>
+				</div>
 
 				<label class="field find">
 					<span class="lead" aria-hidden="true"><Search size={15} /></span>
@@ -482,7 +484,11 @@
 	.kind .lead {
 		color: var(--accent);
 	}
-	select,
+	.kind {
+		--listbox-padding: 0 10px 0 38px;
+		--listbox-font-size: 14px;
+		--listbox-font-weight: 560;
+	}
 	input {
 		width: 100%;
 		height: 100%;
@@ -492,27 +498,6 @@
 		background: none;
 		color: var(--text);
 		font: inherit;
-		font-size: 14px;
-	}
-	select {
-		appearance: none;
-		padding: 0 34px 0 38px;
-		font-weight: 560;
-		text-overflow: ellipsis;
-		cursor: pointer;
-	}
-	/* The native list takes the page's colours. */
-	option {
-		background: var(--bg-raised);
-		color: var(--text);
-	}
-	.chev {
-		position: absolute;
-		right: 10px;
-		display: grid;
-		pointer-events: none;
-	}
-	input {
 		padding: 0 34px 0 36px;
 		font-size: 13.5px;
 	}

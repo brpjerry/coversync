@@ -45,6 +45,8 @@ function bundledPackages(): Plugin {
 }
 
 export default defineConfig({
+	// Tests that show components run Svelte's browser side, not its server's.
+	resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined,
 	server: {
 		proxy: { '/api': 'http://127.0.0.1:8770' }
 	},
