@@ -40,8 +40,9 @@ const MAX_APP_VERSION: usize = 64;
 const MAX_PLATFORM: usize = 32;
 /// Longest host name a device may report, as DNS allows.
 const MAX_HOSTNAME: usize = 253;
-/// The longest pairing request read: several times one with every field at
-/// its longest.
+/// The longest pairing request read, in bytes. The clients send at most about
+/// 1.5 KB, with every field at its longest and no character escaped. A longer
+/// one is refused before a code sent over plain HTTP can be cancelled.
 const MAX_PAIR_BODY: usize = 4 * 1024;
 
 pub fn router() -> Router<Shared> {
