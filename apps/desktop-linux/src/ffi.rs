@@ -22,8 +22,6 @@ pub mod qt {
         clear_cache: bool,
         /// Print pages' console messages (debug builds).
         console: bool,
-        /// The window, in QML.
-        qml: String,
         /// The script that passes the fallback page's commands on.
         relay_script: String,
         /// The Content-Security-Policy of the app's own pages.

@@ -1,5 +1,6 @@
 // The app's window: one web view, the app's settings page in a view of its own over it, and the little the
-// window draws itself (a page's alert, confirm and prompt, the app's own questions, and a page's tooltips).
+// window draws itself: a page's alert, confirm and prompt and the app's own questions (PageDialog.qml), a page's
+// tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
 // cpp/shell.cpp loads this, with these names set:
 //   backend         what the view's signals are passed to, and the desktop's file chooser (cpp/backend.h)
 //   appStoragePath  where the view keeps local storage and the like
@@ -8,23 +9,17 @@
 //   settingsUrl     the app's settings page
 // and then gives the view its first page.
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Window
 import QtWebEngine
 
 Window {
     id: window
 
-    // The fallback page's colours (ui/fallback.css), for what shows before a page has drawn and
-    // for the dialogs.
-    // Dark only when the desktop says dark: with no preference (or no portal to ask) the page gets light, and
-    // what the window draws goes with the page.
-    readonly property bool dark: Qt.styleHints.colorScheme === Qt.Dark
-    readonly property color pageColor: dark ? "#0a0b0e" : "#f5f5f7"
-    readonly property color cardColor: dark ? "#17181c" : "#ffffff"
-    readonly property color lineColor: dark ? "#29ffffff" : "#29000000"
-    readonly property color textColor: dark ? "#eef0f4" : "#14161b"
-    readonly property color accentColor: dark ? "#9b84f5" : "#6040dd"
-    readonly property color accentTextColor: dark ? "#0a0b0e" : "#ffffff"
+    // The fallback page's colours (ui/fallback.css), for what shows before a page has drawn, and the settings
+    // page's (ui/settings.css), for the card it's on.
+    readonly property color pageColor: uiLook.dark ? "#0a0b0e" : "#f5f5f7"
+    readonly property color cardColor: uiLook.dark ? "#17181c" : "#ffffff"
 
     width: 1280
     height: 860
@@ -33,6 +28,10 @@ Window {
     visible: true
     title: "coversync"
     color: pageColor
+
+    Look {
+        id: uiLook
+    }
 
     // The web view, once there is one (see viewLoader).
     readonly property Item view: viewLoader.item
@@ -45,6 +44,7 @@ Window {
         // Not over a question that's waiting for its answer: the settings would take the keyboard from it.
         if (dialog.visible)
             return;
+        menu.close();
         settingsPane.open();
     }
     function closeSettings() {
@@ -54,7 +54,7 @@ Window {
     // The app's own question (whether to pair, from a link), in the dialog a page's confirm() gets. The backend
     // hears the answer, with `id`. Without `cancel` it only tells: there is one button.
     function askForApp(id, message, accept, cancel) {
-        dialog.ask({
+        window.showDialog({
             "fromApp": true,
             "type": cancel === "" ? JavaScriptDialogRequest.DialogTypeAlert : JavaScriptDialogRequest.DialogTypeConfirm,
             "message": message,
@@ -69,6 +69,31 @@ Window {
             }
         });
     }
+
+    // The page's tooltip and menu, if they're up, go: nothing of the page's sits by the question.
+    function showDialog(request) {
+        tip.hide();
+        menu.close();
+        dialog.ask(request);
+    }
+    // The context menu for `view`, which is at `x`, `y` in the window. Always this one, never Qt's own.
+    function showMenu(request, view, x, y) {
+        request.accepted = true;
+        // The page is out of reach while the dialog shows.
+        if (dialog.visible)
+            return;
+        tip.hide();
+        menu.ask(request, view, x + request.position.x, y + request.position.y);
+    }
+    // The keyboard goes back to the page the window shows.
+    function focusPage() {
+        (settingsPane.visible && settingsLoader.item ? settingsLoader.item : view).forceActiveFocus();
+    }
+
+    // A menu is for where it was opened.
+    onActiveChanged: menu.close()
+    onWidthChanged: menu.close()
+    onHeightChanged: menu.close()
 
     // The view's profile. Named, so the HTTP cache (the covers) and local storage are kept on disk.
     WebEngineProfilePrototype {
@@ -122,7 +147,7 @@ Window {
             // A page's alert(), confirm() and prompt(): drawn here, so Enter and Escape answer them.
             onJavaScriptDialogRequested: function (request) {
                 request.accepted = true;
-                dialog.ask(request);
+                window.showDialog(request);
             }
             // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
             onFileDialogRequested: function (request) {
@@ -145,7 +170,7 @@ Window {
                 else
                     permission.deny();
             }
-            // A tooltip (an element's title): drawn here, in the window's colours. Qt's own is a pale yellow box
+            // A tooltip (an element's title): drawn here, in the web UI's style. Qt's own is a pale yellow box
             // with black text, whatever the page looks like.
             onTooltipRequested: function (request) {
                 request.accepted = true;
@@ -155,10 +180,8 @@ Window {
                 else
                     tip.hide();
             }
-            // A menu only where it has something for the app's user: text to edit or copy, a link.
             onContextMenuRequested: function (request) {
-                if (!request.isContentEditable && request.selectedText === "" && request.linkUrl.toString() === "")
-                    request.accepted = true;
+                window.showMenu(request, this, 0, 0);
             }
 
             Component.onCompleted: {
@@ -208,7 +231,7 @@ Window {
     }
 
     // The settings page: a view of its own, made when it's opened and gone when it's closed, so the page
-    // under it is never moved away from. Declared before the tooltip and the dialog, which are drawn over it.
+    // under it is never moved away from. Declared before the tooltip, the menu and the dialog, which are drawn over it.
     Shortcut {
         sequences: [StandardKey.Preferences, "Ctrl+,"]
         context: Qt.ApplicationShortcut
@@ -216,7 +239,7 @@ Window {
     }
     Shortcut {
         sequence: "Escape"
-        enabled: settingsPane.visible && !dialog.visible
+        enabled: settingsPane.visible && !dialog.visible && !menu.visible
         onActivated: window.closeSettings()
     }
 
@@ -237,6 +260,7 @@ Window {
             // The page goes with its view: opened again, it reads everything anew.
             settingsLoader.active = false;
             tip.hide();
+            menu.close();
             if (view)
                 view.forceActiveFocus();
         }
@@ -260,13 +284,23 @@ Window {
             }
         }
 
+        RectangularShadow {
+            anchors.fill: settingsCard
+            radius: settingsCard.radius
+            offset.y: 40
+            blur: 120
+            spread: -30
+            color: "#bf000000"
+        }
         Rectangle {
+            id: settingsCard
+
             anchors.centerIn: parent
             width: Math.min(600, parent.width - 48)
             height: Math.min(640, parent.height - 48)
-            radius: 12
+            radius: 24
             color: window.cardColor
-            border.color: window.lineColor
+            border.color: uiLook.borderStrong
 
             // Keeps clicks on the card's edge from closing it.
             MouseArea {
@@ -303,7 +337,7 @@ Window {
             }
             onJavaScriptDialogRequested: function (request) {
                 request.accepted = true;
-                dialog.ask(request);
+                window.showDialog(request);
             }
             onTooltipRequested: function (request) {
                 request.accepted = true;
@@ -313,8 +347,7 @@ Window {
                     tip.hide();
             }
             onContextMenuRequested: function (request) {
-                if (!request.isContentEditable && request.selectedText === "")
-                    request.accepted = true;
+                window.showMenu(request, this, parent.x + settingsLoader.parent.x, parent.y + settingsLoader.parent.y);
             }
             // The page is the app's own and never leaves: anything else it's sent to is refused.
             onNavigationRequested: function (request) {
@@ -339,244 +372,27 @@ Window {
         }
     }
 
-    // A page's tooltip, by the pointer, until the page takes it back, a dialog comes up or a while has passed.
-    // Declared before the dialog, which is drawn over it.
-    Rectangle {
+    // In the order they're drawn over each other.
+    PageTooltip {
         id: tip
 
-        // Below the pointer and a little right of it, as tooltips sit, and kept inside the window.
-        function show(text, x, y) {
-            tipText.text = text;
-            tip.x = Math.max(8, Math.min(x + 12, window.width - width - 8));
-            const below = y + 22;
-            tip.y = below + height + 8 <= window.height ? below : Math.max(8, y - height - 10);
-            visible = text !== "";
-            tipTimer.restart();
-        }
-
-        function hide() {
-            visible = false;
-            tipTimer.stop();
-        }
-
-        visible: false
-        width: Math.min(tipText.implicitWidth, 360) + 18
-        height: tipText.height + 12
-        radius: 7
-        color: window.cardColor
-        border.color: window.lineColor
-
-        Text {
-            id: tipText
-
-            x: 9
-            y: 6
-            width: Math.min(implicitWidth, 360)
-            color: window.textColor
-            // As written: a title is the page's to choose, and is never markup.
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            // A title can be as long as the page likes (a tag's whole value): no taller than fits the window,
-            // and cut short with an ellipsis beyond that.
-            maximumLineCount: Math.max(1, Math.min(12, Math.floor((window.height - 36) / tipLine.height)))
-            elide: Text.ElideRight
-            font.pixelSize: 13
-        }
-        // One line of the tooltip's text, for counting how many fit.
-        Text {
-            id: tipLine
-
-            visible: false
-            text: "x"
-            font.pixelSize: tipText.font.pixelSize
-        }
-        Timer {
-            id: tipTimer
-
-            interval: 8000
-            onTriggered: tip.hide()
-        }
+        look: uiLook
     }
-
-    component DialogButton: Rectangle {
-        id: button
-
-        property alias text: label.text
-        property bool primary: false
-        signal clicked
-
-        width: Math.max(84, label.implicitWidth + 32)
-        height: 34
-        radius: 9
-        color: primary ? window.accentColor : "transparent"
-        border.color: primary ? "transparent" : window.lineColor
-        opacity: area.pressed ? 0.75 : 1
-
-        Text {
-            id: label
-            anchors.centerIn: parent
-            color: button.primary ? window.accentTextColor : window.textColor
-            textFormat: Text.PlainText
-            font.pixelSize: 14
-            font.weight: Font.Medium
-        }
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            onClicked: button.clicked()
-        }
-    }
-
-    // A page's alert(), confirm() or prompt(), or a question of the app's own, over the page until it's answered.
-    Item {
-        id: dialog
-
-        // A page's request (a JavaScriptDialogRequest), or the app's (see askForApp), which has the same parts.
-        property var request: null
-        // When it came up. The app's question can't be agreed to in its first second: a key or a click meant for
-        // the page mustn't answer it.
-        property double shownAt: 0
-        readonly property bool fromApp: request !== null && request.fromApp === true
-        readonly property int kind: request ? request.type : -1
-        readonly property bool isAlert: kind === JavaScriptDialogRequest.DialogTypeAlert
-        readonly property bool isPrompt: kind === JavaScriptDialogRequest.DialogTypePrompt
-        readonly property bool isLeave: kind === JavaScriptDialogRequest.DialogTypeBeforeUnload
-
-        function ask(asked) {
-            // A page can't put a dialog of its own in place of the app's question.
-            if (fromApp && asked.fromApp !== true) {
-                asked.dialogReject();
-                return;
-            }
-            if (request)
-                request.dialogReject();
-            // The page's tooltip, if one is up, goes: nothing of the page's sits by the question.
-            tip.hide();
-            request = asked;
-            shownAt = Date.now();
-            input.text = asked.defaultText;
-            (isPrompt ? input : card).forceActiveFocus();
-        }
-
-        function answer(accept) {
-            if (accept && fromApp && !isAlert && Date.now() - shownAt < 1000)
-                return;
-            const asked = request;
-            request = null;
-            if (!asked)
-                return;
-            if (accept)
-                asked.dialogAccept(input.text);
-            else
-                asked.dialogReject();
-            (settingsPane.visible && settingsLoader.item ? settingsLoader.item : view).forceActiveFocus();
-        }
+    PageMenu {
+        id: menu
 
         anchors.fill: parent
-        visible: request !== null
-
-        // The page behind, dimmed and out of reach.
-        Rectangle {
-            anchors.fill: parent
-            color: "#80000000"
-
-            MouseArea {
-                anchors.fill: parent
-                acceptedButtons: Qt.AllButtons
-                hoverEnabled: true
-                onWheel: function (wheel) {
-                    wheel.accepted = true;
-                }
-            }
+        look: uiLook
+        onLinkOpened: function (link) {
+            backend.openInBrowser(link);
         }
+        onClosed: window.focusPage()
+    }
+    PageDialog {
+        id: dialog
 
-        Rectangle {
-            id: card
-
-            anchors.centerIn: parent
-            width: Math.min(440, parent.width - 48)
-            height: column.implicitHeight + 44
-            radius: 12
-            color: window.cardColor
-            border.color: window.lineColor
-            Keys.onPressed: function (event) {
-                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                    dialog.answer(true);
-                else if (event.key === Qt.Key_Escape)
-                    dialog.answer(dialog.isAlert);
-                event.accepted = true;
-            }
-
-            Column {
-                id: column
-
-                x: 22
-                y: 22
-                width: parent.width - 44
-                spacing: 18
-
-                Text {
-                    width: parent.width
-                    text: {
-                        if (!dialog.request)
-                            return "";
-                        if (dialog.request.message !== "")
-                            return dialog.request.message;
-                        return dialog.isLeave ? "Leave this page? Changes you made may not be saved." : "";
-                    }
-                    color: window.textColor
-                    // As written: a page's message, or a pairing link's address, is never markup (which could
-                    // also fetch an image).
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    font.pixelSize: 15
-                    lineHeight: 1.25
-                }
-
-                Rectangle {
-                    visible: dialog.isPrompt
-                    width: parent.width
-                    height: 36
-                    radius: 9
-                    color: "transparent"
-                    border.color: input.activeFocus ? window.accentColor : window.lineColor
-
-                    TextInput {
-                        id: input
-
-                        anchors.fill: parent
-                        anchors.leftMargin: 10
-                        anchors.rightMargin: 10
-                        verticalAlignment: TextInput.AlignVCenter
-                        clip: true
-                        color: window.textColor
-                        selectionColor: window.accentColor
-                        selectedTextColor: window.accentTextColor
-                        font.pixelSize: 14
-                        selectByMouse: true
-                        Keys.onReturnPressed: dialog.answer(true)
-                        Keys.onEnterPressed: dialog.answer(true)
-                        Keys.onEscapePressed: dialog.answer(false)
-                    }
-                }
-
-                Row {
-                    anchors.right: parent.right
-                    spacing: 10
-                    layoutDirection: Qt.RightToLeft
-
-                    DialogButton {
-                        text: dialog.fromApp ? dialog.request.acceptLabel : dialog.isLeave ? "Leave" : "OK"
-                        primary: true
-                        onClicked: dialog.answer(true)
-                    }
-                    DialogButton {
-                        visible: !dialog.isAlert
-                        text: dialog.fromApp ? dialog.request.cancelLabel : dialog.isLeave ? "Stay" : "Cancel"
-                        onClicked: dialog.answer(false)
-                    }
-                }
-            }
-        }
+        anchors.fill: parent
+        look: uiLook
+        onClosed: window.focusPage()
     }
 }
