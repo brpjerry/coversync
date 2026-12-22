@@ -21,11 +21,11 @@ It signs in with the password in COVERSYNC_PASSWORD, or the one after --password
     path prefix, or the one a desktop app's proxy names, and ca= when Sync setup has a CA
     certificate), and makes no device: for a UI built with BASE_PATH behind a proxy.
 --save clicks Save in the tag editor and library setup: only use it against a scratch library.
---covered-import opens the list of albums whose tags weren't saved over an import, one
-    album's and then a batch's: keys must not reach the import dialog under it, which
-    must be as it was once the list closes. Needs an album in the Library, and two in the
-    Inbox without a tag the Library rules require. The page's saves and imports are refused
-    before they're sent, so nothing changes.
+--covered opens the list of albums whose tags weren't saved over another edit: Edit tags,
+    one album's import (with its sheet under it) and a batch's. Keys must not reach what's
+    under the list, which must be as it was once the list closes. Needs an album in the
+    Library, and two in the Inbox that miss only text tags the Library rules require. The
+    page's saves, imports and lookups are refused before they're sent, so nothing changes.
 --cover-size tries Appearance's cover size slider instead of the full tour.
 --suggest ALBUM [--superset ALBUM] tries Smart suggestions on an Inbox album
     (scratch daemons only: it imports the album); --superset names one that
@@ -985,38 +985,87 @@ def chord(d, modifier, key):
     d.s("DELETE", "/actions")
 
 
-def covered_import_flow(d, out, tag):
-    """The tag problems list open over an import dialog takes every key."""
-    # Every tag save and import fails here, unsent, and imports are counted.
+def covered_flow(d, out, tag):
+    """The tag problems list open over another edit takes every key."""
+    # Every tag save, import and lookup fails here, unsent; saves and imports are counted.
     d.js("""
         const send = window.fetch;
-        window.confirm = () => true;  // Leaving the batch asks.
-        window.importsAsked = 0;
+        window.confirm = () => true;  // Leaving edits or the batch asks.
+        window.asked = 0;
         window.fetch = (url, init = {}) => {
             const path = new URL(url, location.href).pathname;
-            const importing = /\\/api\\/import$/.test(path);
-            if (importing) window.importsAsked++;
-            if (importing || (init.method === 'PUT' && /\\/tags$/.test(path)))
+            const writes = /\\/api\\/import$/.test(path) || (init.method === 'PUT' && /\\/tags$/.test(path));
+            if (writes) window.asked++;
+            if (writes || path.endsWith('/api/identify'))
                 return Promise.resolve(new Response('{"error": "Refused by the smoke test."}',
                     { status: 500, headers: { 'content-type': 'application/json' } }));
             return send(url, init);
         };
     """)
+
+    def edit_tags():
+        """Edit tags of the Library's first album, with a genre typed."""
+        d.click(".cell:nth-child(1) .card button")
+        d.click_xpath("//button[normalize-space(.)='Edit tags…']")
+        d.wait("return !!document.querySelector('[role=dialog] .fields')")
+        genre = "//div[@role='dialog']//div[contains(@class, 'field')][label[normalize-space(.)='Genre']]//input"
+        field = d.s("POST", "/element", {"using": "xpath", "value": genre})[ELEMENT]
+        d.s("POST", f"/element/{field}/value", {"text": "Smoke"})
+
+    def covered(what, name, shown):
+        """Open the list over the dialog `shown` finds, and try the keys."""
+        d.wait(f"return !!{shown}")
+        d.js(f"window.under = {shown}")
+        # Filled in, so that Ctrl+Enter there would save or import.
+        for field in d.js("return [...under.querySelectorAll('input.missing')]"):
+            d.s("POST", f"/element/{field[ELEMENT]}/value", {"text": "Smoke"})
+        d.wait("return [...under.querySelectorAll('.btn.primary')].some(b => !b.disabled)")
+        kept = "return [...under.querySelectorAll('input, select')].map(e => e.value)"
+        before, asked = d.js(kept), d.js("return asked")
+        # Another toast may cover this one's, so not a pointer click.
+        d.js("[...document.querySelectorAll('.toast button')].find(b => b.textContent.trim() === 'Show').click()")
+        d.wait("return !!document.querySelector('[role=dialog] ol.list')")
+        time.sleep(1.0)
+        d.shot(out / f"covered-{name}-{tag}.png")
+        d.js("window.list = document.querySelector('[role=dialog] ol.list').closest('[role=dialog]')")
+        reached = []
+        # Each way from the list's Done: edits before the list in the page, and after it.
+        for keys in (lambda: press(d, TAB), lambda: chord(d, SHIFT, TAB)):
+            d.js("list.querySelector('.btn.primary').focus()")
+            for _ in range(6):
+                keys()
+                on = d.js("""
+                    const at = document.activeElement, on = at.closest('[role=dialog], .toast');
+                    if (on === list || on?.matches('.toast')) return 'its own';
+                    return on && `${on.className}: ${at.textContent.trim()}`;
+                """)
+                if on not in (None, "its own"):
+                    reached.append(on)
+                # On the list's Done or the toast's Show, it would close or open the list, as it should.
+                if on != "its own":
+                    chord(d, CONTROL, ENTER)
+        check(not reached, f"Tab from the list never reaches {what} under it {reached or ''}".rstrip())
+        check(d.js("return asked") == asked, "Ctrl+Enter there saves and imports nothing")
+        # Tab can have left focus on a toast, or outside the page.
+        d.js("list.querySelector('.btn.primary').focus()")
+        press(d, ESCAPE)
+        d.wait("return !document.querySelector('[role=dialog] ol.list')")
+        check(d.js(f"return {shown} === under") and d.js(kept) == before,
+              "Escape closes the list only, and leaves the rest as it was")
+        d.js("under.querySelector('input:not([type=file]), select').focus()")
+        check(d.js("return under.contains(document.activeElement)"), "it can be used again")
+        press(d, ESCAPE)
+        d.wait(f"return !{shown}")
+
     d.click_text("header", "Library")
     d.wait("return document.querySelectorAll('.card').length > 0")
     d.click("button[aria-label='Select albums']")
-    d.click(".cell:nth-child(1) .card button")
-    d.click_xpath("//button[normalize-space(.)='Edit tags…']")
-    genre = "//div[@role='dialog']//div[contains(@class, 'field')][label[normalize-space(.)='Genre']]//input"
-    d.wait("return !!document.querySelector('[role=dialog] .fields')")
-    d.s("POST", f"/element/{d.s('POST', '/element', {'using': 'xpath', 'value': genre})[ELEMENT]}/value",
-        {"text": "Smoke"})
+    edit_tags()
     d.click("[role=dialog] .btn.primary")
     d.wait("return [...document.querySelectorAll('.toast button')].some(b => b.textContent.trim() === 'Show')")
-
-    # Another toast may cover this one's, so not a pointer click.
-    open_list = lambda: d.js("[...document.querySelectorAll('.toast button')]"
-                             ".find(b => b.textContent.trim() === 'Show').click()")
+    d.wait("return !document.querySelector('[role=dialog]')")
+    edit_tags()
+    covered("Edit tags", "tags", "document.querySelector('[role=dialog] .fields')?.closest('[role=dialog]')")
 
     d.click_text("header", "Inbox")
     d.wait("return !!document.querySelector(`button[title='Select albums to import']`)")
@@ -1024,53 +1073,19 @@ def covered_import_flow(d, out, tag):
     time.sleep(0.8)
     # Imports shown (several at once keep each album's dialog, the others hidden).
     shown = "[...document.querySelectorAll('.dialog')].find(e => e.offsetParent && e.querySelector('.dest-path'))"
-    for what, albums in (("one album's import", 1), ("a batch", 2)):
-        if albums == 1:
-            d.right_click(".cell:nth-child(1) .cover")
-            d.wait("return !!document.querySelector('[role=menu]')")
-            import_from_menu(d)
-        else:
-            d.click("button[aria-label='Select albums']")
-            for i in range(1, albums + 1):
-                d.click(f".cell:nth-child({i}) .card button")
-            d.click_xpath("//button[starts-with(normalize-space(.), 'Import 2')]")
-        d.wait(f"return !!{shown}")
-        d.js(f"window.under = {shown}")
-        kept = "return [...under.querySelectorAll('input, select')].map(e => e.value)"
-        before = d.js(kept)
-        open_list()
-        list_shown = "return !!document.querySelector('[role=dialog] ol.list')"
-        d.wait(list_shown)
-        time.sleep(1.0)
-        d.shot(out / f"covered-import-{albums}-{tag}.png")
-        reached = []
-        # Backwards leads to a dialog before the list in the page, forwards to one after it.
-        for back in [True, False] * 6:
-            if back:
-                chord(d, SHIFT, TAB)
-            else:
-                press(d, TAB)
-            reached.append(d.js("return under.contains(document.activeElement)"))
-            # Pressed on the list's own Done, it would close the list, as it should.
-            if not d.js("return !!document.activeElement.closest('[role=dialog]')?.querySelector('ol.list')"):
-                chord(d, CONTROL, ENTER)
-        check(not any(reached), f"Tab from the list never reaches {what} under it")
-        check(d.js("return importsAsked") == 0, "Ctrl+Enter there imports nothing")
-        # Tab can have left focus on a toast, or outside the page.
-        d.js("document.querySelector('[role=dialog] ol.list').closest('.dialog').querySelector('.btn').focus()")
-        press(d, ESCAPE)
-        d.wait("return !document.querySelector('[role=dialog] ol.list')")
-        check(d.js(f"return {shown} === under") and d.js(kept) == before,
-              "Escape closes the list only, and leaves the import as it was")
-        d.click_xpath("//div[contains(@class, 'dialog')][.//*[contains(@class, 'dest-path')]]//input[not(@type='checkbox')]")
-        check(d.js("return under.contains(document.activeElement)"), "the import can be used again")
-        press(d, ESCAPE)
-        d.wait(f"return !{shown}")
-        if albums == 1:
-            # Then the album's sheet, which it was imported from.
-            press(d, ESCAPE)
-            d.wait("return !document.querySelector('.sheet, .page [inert], .page[inert]')")
-            time.sleep(0.8)
+    d.right_click(".cell:nth-child(1) .cover")
+    d.wait("return !!document.querySelector('[role=menu]')")
+    import_from_menu(d)
+    covered("one album's import", "import", shown)
+    # Then the album's sheet, which it was imported from.
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.sheet, .page [inert], .page[inert]')")
+    time.sleep(0.8)
+    d.click("button[aria-label='Select albums']")
+    for i in (1, 2):
+        d.click(f".cell:nth-child({i}) .card button")
+    d.click_xpath("//button[starts-with(normalize-space(.), 'Import 2')]")
+    covered("a batch", "batch", shown)
 
 
 def add_device_keyboard(d):
@@ -1505,8 +1520,8 @@ def main():
             superset = option("--superset") if "--superset" in sys.argv else None
             suggest_flow(d, out, tag, option("--suggest"), superset)
             return
-        if "--covered-import" in sys.argv:
-            covered_import_flow(d, out, tag)
+        if "--covered" in sys.argv:
+            covered_flow(d, out, tag)
             return
         if "--cover-size" in sys.argv:
             cover_size_flow(d, out, tag, "--save" in sys.argv)

@@ -2268,26 +2268,29 @@
 	></button>
 {/if}
 
-{#if sheetAlbum}
-	<AlbumDetail
-		bind:this={sheet}
-		album={sheetAlbum}
-		detail={sheetDetail}
-		onclose={close}
-		{onsaved}
-		{customTagValues}
-		onimport={sheetAlbum.collection === 'inbox'
-			? (edits) => startImport(sheetAlbum!, edits)
-			: undefined}
-		onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
-		changed={holding?.changed ?? false}
-		onreload={reloadHeld}
-		{ondraft}
-		kept={holding?.kept ?? null}
-		{onrefused}
-		{ondiscard}
-	/>
-{/if}
+<!-- The problems list can open over an album, an import or Edit tags: until it closes, keys don't reach what's under it. -->
+<div inert={!!problems}>
+	{#if sheetAlbum}
+		<AlbumDetail
+			bind:this={sheet}
+			album={sheetAlbum}
+			detail={sheetDetail}
+			onclose={close}
+			{onsaved}
+			{customTagValues}
+			onimport={sheetAlbum.collection === 'inbox'
+				? (edits) => startImport(sheetAlbum!, edits)
+				: undefined}
+			onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
+			changed={holding?.changed ?? false}
+			onreload={reloadHeld}
+			{ondraft}
+			kept={holding?.kept ?? null}
+			{onrefused}
+			{ondiscard}
+		/>
+	{/if}
+</div>
 
 <!-- Not while a batch is up: an album opened under it would have an Import of its own. -->
 <PlayerBar onopen={batchShown ? undefined : (id) => byId.get(id) && open(byId.get(id)!)} />
@@ -2304,7 +2307,7 @@
 	{/key}
 {/if}
 
-<!-- The problems list can open over an import: until it closes, keys don't reach the dialog under it. -->
+<!-- Inert under the problems list, too. -->
 <div inert={!!problems}>
 	{#if importing}
 		<ImportDialog
@@ -2367,20 +2370,23 @@
 		onclose={() => (collectionMenu = null)}
 	/>
 {/if}
-<!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
-{#each tagDialog ? [tagDialog] : [] as d (d)}
-	<TagBatchDialog
-		albums={d.albums}
-		collections={setup.saved.collections}
-		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
-		{customTagValues}
-		suggestions={tagSuggestions}
-		{needed}
-		moves={inStructure}
-		onsave={saveTags}
-		onclose={() => (tagDialog = null)}
-	/>
-{/each}
+<!-- Inert under the problems list, too. -->
+<div inert={!!problems}>
+	<!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
+	{#each tagDialog ? [tagDialog] : [] as d (d)}
+		<TagBatchDialog
+			albums={d.albums}
+			collections={setup.saved.collections}
+			customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
+			{customTagValues}
+			suggestions={tagSuggestions}
+			{needed}
+			moves={inStructure}
+			onsave={saveTags}
+			onclose={() => (tagDialog = null)}
+		/>
+	{/each}
+</div>
 {#each problems ? [problems] : [] as items (items)}
 	<TagBatchProblems
 		{items}
@@ -2395,7 +2401,7 @@
 	/>
 {/each}
 
-<!-- Under the problems list too (see above). -->
+<!-- Inert under the problems list, too. -->
 <div inert={!!problems}>
 	{#if batch}
 		{@const b = batch}
