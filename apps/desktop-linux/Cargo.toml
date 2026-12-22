@@ -20,7 +20,7 @@ coversync-proxy = { path = "../../crates/coversync-proxy" }
 # The window is Qt's, in C++ (`cpp/`); this is the bridge to it.
 cxx = "1.0.205"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["io-util", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

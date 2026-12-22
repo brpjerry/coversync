@@ -567,6 +567,51 @@ async fn a_code_sent_in_the_clear_is_cancelled_however_the_body_is_written() {
     paired(res).await;
 }
 
+/// JSON that nests far past serde_json's depth limit by hiding each layer in
+/// a string its `Value` parser opened again (RUSTSEC-2026-0650), which ran
+/// the stack out and took the server down with it.
+fn nested_out_of_sight(layers: usize) -> String {
+    let mut nested = "1".to_owned();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
+    use super::super::devices::codes_in;
+    let app = App::with_password("nested");
+    let cookie = app.cookie().await;
+    let json = |body: String| raw_pair(Some("application/json"), body);
+    // As deep as a request may carry: refused as a bad request, or for
+    // plain HTTP before it's read as one.
+    let small = nested_out_of_sight(10);
+    let res = app.pair_from(LOCAL, json(small.clone())).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app.pair_from("192.168.3.1:1000", json(small)).await;
+    assert_eq!(
+        code_of(res).await,
+        (StatusCode::FORBIDDEN, "https_required".into())
+    );
+    // Deep enough to have overflowed the stack: too long to be read at all.
+    let deep = nested_out_of_sight(400);
+    for peer in [LOCAL, "192.168.3.1:1000"] {
+        let res = app.pair_from(peer, json(deep.clone())).await;
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE, "{peer}");
+    }
+    // The parser itself is safe too, whatever the limit.
+    let deep = format!(r#"{{"code": "K7QM-4ZTD", "x": {deep}}}"#);
+    assert!(codes_in(deep.as_bytes()).contains(&"K7QM4ZTD".to_owned()));
+    // And a device can still pair.
+    let (_, code) = app.new_code(&cookie, phone()).await;
+    paired(app.pair_from(LOCAL, pair(&code)).await).await;
+}
+
 /// A body as big as is read, all of it distinct code-shaped words: found
 /// at once, as they're sorted once rather than checked against each other.
 #[test]
