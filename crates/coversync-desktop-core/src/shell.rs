@@ -779,12 +779,14 @@ mod tests {
         addr
     }
 
-    /// A port nothing listens on.
+    /// A port nothing listens on. It stays bound, without listening, so that
+    /// no other test's server can take it.
     fn closed() -> SocketAddr {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::mem::forget(socket);
+        addr
     }
 
     fn url(addr: SocketAddr) -> String {
@@ -902,6 +904,9 @@ mod tests {
         assert!(!fixture.shell.shows(&url(shown)));
     }
 
+    // Bugs caught: 0, False positives: 1
+    // (Another test's server took the port `closed` gave, which it didn't
+    // keep bound then.)
     #[test]
     fn keeps_the_old_server_when_the_new_one_fails() {
         let old = server("200 OK");
@@ -922,6 +927,9 @@ mod tests {
         }
     }
 
+    // Bugs caught: 0, False positives: 1
+    // (Another test's server took the port `closed` gave, which it didn't
+    // keep bound then.)
     #[test]
     fn a_failed_retry_becomes_the_problem() {
         let fixture = Fixture::new("retry", closed());
@@ -1410,10 +1418,9 @@ mod tests {
         assert!(shell.problem().is_none());
     }
 
-    // Bugs caught: 0, False positives: 1
-    // (Failed once in a full run and passed six times after: the port it
-    // takes for closed is only just freed, and another test running beside
-    // it can have bound it again by then.)
+    // Bugs caught: 0, False positives: 2
+    // (Another test's server took the port `closed` gave, which it didn't
+    // keep bound then.)
     #[test]
     fn an_address_that_isnt_coversync_never_gets_the_code() {
         let pairing = Pairing::new("pair-elsewhere");
@@ -1740,6 +1747,9 @@ mod tests {
         }
     }
 
+    // Bugs caught: 0, False positives: 2
+    // (Another test's server took the port `closed` gave, which it didn't
+    // keep bound then.)
     #[test]
     fn only_the_shown_server_reaches_the_window() {
         // A is down; B is up.
