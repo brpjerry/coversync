@@ -159,6 +159,16 @@ impl Walked {
     }
 }
 
+/// A link in `folder` to a folder that can't be opened, other than those in
+/// `known`. None as well if `folder` can't be listed to the end.
+#[cfg(feature = "server")]
+fn shut_link(folder: &Path, known: &HashSet<PathBuf>) -> Option<PathBuf> {
+    let entries: std::io::Result<Vec<_>> = std::fs::read_dir(folder).ok()?.collect();
+    entries.ok()?.iter().map(|e| e.path()).find(|p| {
+        !known.contains(p) && p.is_symlink() && p.is_dir() && std::fs::File::open(p).is_err()
+    })
+}
+
 #[cfg(feature = "server")]
 fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
     let mut found = Walked::default();
@@ -178,7 +188,14 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
                 Err(e) if e.loop_ancestor().is_some() => continue,
                 Err(e) => {
                     let folder = inside.get(e.depth().saturating_sub(1)).unwrap_or(root);
-                    found.missed(e.path().unwrap_or(folder), &e, progress);
+                    // The walk doesn't name a link to a folder it can't open.
+                    // The rest of the folder it's in was read all the same.
+                    let link = match e.path() {
+                        Some(_) => None,
+                        None => shut_link(folder, &found.unreadable),
+                    };
+                    let path = e.path().or(link.as_deref()).unwrap_or(folder);
+                    found.missed(path, &e, progress);
                     continue;
                 }
             };
@@ -446,9 +463,13 @@ pub fn refresh_covers(lib: &Library, covers: &CoverCache, progress: &Progress) -
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
     let run = || {
         jobs.par_iter().for_each(|job| {
-            let cover = covers.analyze(job);
-            if let Err(e) = lib.set_cover(&job.album_id, cover.as_ref(), &job.signature) {
-                tracing::warn!(album = job.album_id, "cover: {e}");
+            // An album whose files can't be looked at just now keeps the cover
+            // it has, and stays due for another look.
+            if job.first_track.metadata().is_ok() {
+                let cover = covers.analyze(job);
+                if let Err(e) = lib.set_cover(&job.album_id, cover.as_ref(), &job.signature) {
+                    tracing::warn!(album = job.album_id, "cover: {e}");
+                }
             }
             update(progress, |p| p.covers_done += 1);
         });

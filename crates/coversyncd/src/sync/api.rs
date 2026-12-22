@@ -16,6 +16,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use coversync_core::scan::is_gone;
 use coversync_protocol::{
     Count, EndReport, FactsBatch, FactsReply, HEARTBEAT_RANGE, HEARTBEAT_SECONDS, Held, LastSync,
     Listed, Op, PAGE_BYTES, PAGE_OPS, PlanEnd, PlanHeader, PlanLine, Progress, Reason,
@@ -1127,8 +1128,13 @@ async fn content(
         let opened = source_file(&target, &h);
         match target.source(&h) {
             // The file changed since it was indexed: a scan reads it again,
-            // and the hash pass after it hashes it.
-            Some(Source::Library { .. }) if opened.is_none() => crate::spawn_scan(s.clone()),
+            // and the hash pass after it hashes it. One that can't be read
+            // would only be kept as it is.
+            Some(Source::Library { path, .. })
+                if opened.is_none() && File::open(path).map_or_else(|e| is_gone(&e), |_| true) =>
+            {
+                crate::spawn_scan(s.clone())
+            }
             // The cover file has gone from the cache: it's made again once
             // the target is worked out afresh.
             Some(Source::Cover { .. }) if opened.is_none() => s.sync.forget(device),

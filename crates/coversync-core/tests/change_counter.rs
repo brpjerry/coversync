@@ -587,6 +587,81 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     assert_eq!(s.lib.track_path(linked[0].0).unwrap(), None);
 }
 
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn a_link_a_scan_cant_open_keeps_only_what_it_leads_to() {
+    use std::os::unix::fs::symlink;
+    let s = setup("shut-link");
+    s.lib.prepare_library(&s.root).unwrap();
+    let disk = s.root.with_file_name("Disk");
+    track(&disk.join("1.flac"), "One", "A", 1);
+    symlink(&disk, s.root.join("A")).unwrap();
+    track(&s.root.join("B/1.flac"), "One", "B", 1);
+    s.scan();
+    let (a, b) = (
+        s.album(Collection::Library, "A"),
+        s.album(Collection::Library, "B"),
+    );
+    let linked = s.tracks_of(&a);
+    while_unreadable(&disk, || {
+        // Beside the link, a deleted album goes.
+        fs::remove_dir_all(s.root.join("B")).unwrap();
+        s.scan();
+        assert_eq!(s.progress.read().unwrap().errors, 1);
+        assert_eq!(s.tracks_of(&a), linked);
+        assert!(s.lib.album(&b).unwrap().is_none());
+    });
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("listed-only");
+    s.lib.prepare_library(&s.root).unwrap();
+    track(&s.root.join("A/1.flac"), "One", "A", 1);
+    s.scan();
+    let album = s.album(Collection::Library, "A");
+    let tracks = s.tracks_of(&album);
+    let folder = s.root.join("A");
+    let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o400);
+    // Root looks at them all the same.
+    let locked = fs::metadata(folder.join("1.flac")).is_err();
+    s.scan();
+    mode(0o755);
+    assert_eq!(s.tracks_of(&album), tracks);
+    assert_eq!(s.progress.read().unwrap().errors, u64::from(locked));
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
+    let s = setup("shut-disc");
+    s.lib.prepare_library(&s.root).unwrap();
+    let (cd1, cd2) = (s.root.join("A/CD1"), s.root.join("A/CD2"));
+    track(&cd1.join("1.flac"), "One", "A", 1);
+    track(&cd2.join("1.flac"), "Two", "A", 1);
+    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 40, 40]))
+        .save(cd1.join("cover.png"))
+        .unwrap();
+    s.scan();
+    let album = s.album(Collection::Library, "A");
+    let cover = || s.lib.cover(&album).unwrap().and_then(|(source, _)| source);
+    assert!(cover().is_some());
+    while_unreadable(&cd1, || {
+        // The other disc changes, so the album's cover is due for a look.
+        regenre(&cd2.join("1.flac"), "Jazz");
+        s.scan();
+        assert!(cover().is_some());
+    });
+    s.scan();
+    assert!(cover().is_some());
+}
+
 /// Retag a file with a genre, as an edit made outside coversync would.
 fn regenre(path: &Path, genre: &str) {
     retag(

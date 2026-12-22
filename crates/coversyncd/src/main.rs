@@ -25,6 +25,7 @@ use anyhow::Context;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use coversync_core::cover::CoverCache;
+use coversync_core::inbox::resolved;
 use coversync_core::lookups::{self, LookupCache};
 use coversync_core::scan::{self, Progress};
 use coversync_core::upload::Uploads;
@@ -123,7 +124,8 @@ impl AppState {
 /// The folders to index: the Inbox and Library folders that are there, and
 /// an uploads folder outside the Inbox folder, indexed as part of the Inbox
 /// (one inside it is anyway). One that's there but can't be looked at is
-/// among them, for the scan to report and keep what it knows of it.
+/// among them, for the scan to report and keep what it knows of it. All
+/// have their links resolved, as the paths in the index do.
 fn index_roots(
     inbox: Option<String>,
     uploads: Option<String>,
@@ -135,7 +137,7 @@ fn index_roots(
             let path = PathBuf::from(folder?);
             match path.canonicalize() {
                 Ok(p) => Some((p, c)),
-                Err(e) if !scan::is_gone(&e) => Some((path, c)),
+                Err(e) if !scan::is_gone(&e) => Some((resolved(&path), c)),
                 Err(e) => {
                     // A library folder is created on first import.
                     if c == Collection::Inbox {
@@ -152,7 +154,7 @@ fn index_roots(
         .map(PathBuf::from)
         .and_then(|u| match u.canonicalize() {
             Ok(p) => Some(p),
-            Err(e) => (!scan::is_gone(&e)).then_some(u),
+            Err(e) => (!scan::is_gone(&e)).then(|| resolved(&u)),
         });
     if let Some(uploads) = uploads
         && !roots.iter().any(|(r, _)| uploads.starts_with(r))
@@ -514,7 +516,11 @@ mod tests {
             std::fs::create_dir_all(shut.join(sub)).unwrap();
         }
         let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
-        let s = |p: &str| Some(shut.join(p).display().to_string());
+        // Configured through a link, while the index has the real paths.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&shut, &link).unwrap();
+        let shut = shut.canonicalize().unwrap();
+        let s = |p: &str| Some(link.join(p).display().to_string());
         mode(0o000);
         // Root looks at it all the same.
         let locked = std::fs::read_dir(&shut).is_err();
