@@ -221,7 +221,9 @@ This is an early-stage project designed for a single user with a password (see
   (and the collection, if collections are defined), and copies or moves the
   files into place with the new tags and art. Original files are never modified:
   in Copy mode they are hidden from the Inbox afterward, and in Move mode they
-  are deleted. A read-only original produces a writable copy in the Library.
+  are deleted once the new files and their folders are safely on disk. If that
+  can't be confirmed, the originals are kept and hidden as in Copy mode, and a
+  notice says so. A read-only original produces a writable copy in the Library.
   Unrecognized tags (`TITLE_JP`, `CDTOC`, ripper-specific tags) are preserved as
   is, along with FLAC/Ogg ratings and the file's vendor string. Recognized tags
   are written in coversync's standard format: `ORGANIZATION` as `LABEL`,

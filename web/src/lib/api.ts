@@ -336,6 +336,8 @@ export interface ImportResult {
 	files: number;
 	dest_dir: string;
 	mode: IngestMode;
+	/** Why the originals were kept, as in Copy mode, by an import that was to move them. */
+	not_moved: string | null;
 	/** What happened to the album art, e.g. "cover.jpg". */
 	art: string | null;
 }
