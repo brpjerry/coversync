@@ -118,7 +118,7 @@ pub struct ImportResult {
     pub mode: IngestMode,
     /// Why the originals were kept (and hidden, as in Copy mode) by an
     /// import that was to move them: they're deleted only once the copies
-    /// are sure to be on disk.
+    /// are on disk. (A filesystem that can't sync folders moves them anyway.)
     pub not_moved: Option<String>,
     /// What happened to the album art, e.g. "cover.jpg" or "embedded in 12 files".
     pub art: Option<String>,
@@ -829,7 +829,9 @@ pub fn execute(
                 }
                 let target = dir.join(art_rules.file_for(art));
                 let tmp = dir.join(format!(".coversync-tmp-{}", file_name(&target)));
+                // On disk before it has its name, as the audio files are.
                 fs::write(&tmp, &bytes)
+                    .and_then(|_| fs::File::open(&tmp)?.sync_all())
                     .and_then(|_| fs::rename(&tmp, &target))
                     .inspect_err(|_| {
                         let _ = fs::remove_file(&tmp);

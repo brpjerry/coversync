@@ -221,9 +221,11 @@ This is an early-stage project designed for a single user with a password (see
   (and the collection, if collections are defined), and copies or moves the
   files into place with the new tags and art. Original files are never modified:
   in Copy mode they are hidden from the Inbox afterward, and in Move mode they
-  are deleted once the new files and their folders are safely on disk. If that
-  can't be confirmed, the originals are kept and hidden as in Copy mode, and a
-  notice says so. A read-only original produces a writable copy in the Library.
+  are deleted once the new files and their folders are safely on disk. If
+  writing them to disk fails, the originals are kept and hidden as in Copy mode,
+  and a notice says so. Some network filesystems can't do this for folders; there,
+  the originals are deleted without that check. A read-only original produces a
+  writable copy in the Library.
   Unrecognized tags (`TITLE_JP`, `CDTOC`, ripper-specific tags) are preserved as
   is, along with FLAC/Ogg ratings and the file's vendor string. Recognized tags
   are written in coversync's standard format: `ORGANIZATION` as `LABEL`,
@@ -253,7 +255,8 @@ This is an early-stage project designed for a single user with a password (see
   any other files (such as booklet scans) remain in place. The untouched
   originals reappear in the Inbox. Undo is blocked if any original is missing
   from the Inbox, since the Library then holds the only copy. Albums imported
-  before this feature existed, or imported in Move mode, can't be undone.
+  before this feature existed, or whose originals Move mode deleted, can't be
+  undone.
 - **Delete** (right-click an album in the Inbox or Library; with multiple
   selected, click **Delete N selected** on any of them): executes immediately
   with no confirmation prompt. The album's tracks are removed, along with any of

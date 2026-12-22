@@ -1349,7 +1349,7 @@
 	function tellNotMoved(album: Album, r: ImportResult) {
 		if (!r.not_moved) return;
 		toast(
-			`“${album.title}” was copied, not moved. ${r.not_moved} The originals are still in the Inbox folder, hidden.`,
+			`“${album.title}” was copied, not moved. ${r.not_moved} The originals are still where they were, hidden from the Inbox.`,
 			'error',
 			0
 		);

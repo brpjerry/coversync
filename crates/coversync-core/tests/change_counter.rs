@@ -306,12 +306,14 @@ fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
     assert_eq!(result.mode, IngestMode::Copy);
     assert!(s.inbox.join("Rec/1.flac").is_file());
     assert!(folder.join("01 - One.flac").is_file());
-    // Hidden from the Inbox and linked, as a copied album is.
-    assert_eq!(
-        s.lib.import_links(&result.album_id).unwrap().unwrap().len(),
-        1
-    );
+    // Hidden from the Inbox, as a copied album is, and undone like one now
+    // that the folder can be opened.
     assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
+    import::undo(&s.lib, &s.covers, &result.album_id, &s.progress).unwrap();
+    assert!(!folder.exists());
+    assert!(s.inbox.join("Rec/1.flac").is_file());
+    assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
+    s.inbox_album();
 }
 
 #[test]
