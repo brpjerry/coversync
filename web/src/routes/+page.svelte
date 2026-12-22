@@ -2304,24 +2304,27 @@
 	{/key}
 {/if}
 
-{#if importing}
-	<ImportDialog
-		album={importing.album}
-		plan={importing.plan}
-		baseEdits={importing.edits}
-		label={(id) => setup.label(id)}
-		albumKinds={setup.albumKinds}
-		collections={setup.saved.collections}
-		customTags={setup.saved.customTags}
-		{customTagValues}
-		notEditable={setup.notEditable}
-		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-		kindOrder={setup.kinds.map((k) => k.id)}
-		onclose={() => (importing = null)}
-		onimport={(edits, art, suggested, mbArt) =>
-			runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
-	/>
-{/if}
+<!-- The problems list can open over an import: until it closes, keys don't reach the dialog under it. -->
+<div inert={!!problems}>
+	{#if importing}
+		<ImportDialog
+			album={importing.album}
+			plan={importing.plan}
+			baseEdits={importing.edits}
+			label={(id) => setup.label(id)}
+			albumKinds={setup.albumKinds}
+			collections={setup.saved.collections}
+			customTags={setup.saved.customTags}
+			{customTagValues}
+			notEditable={setup.notEditable}
+			coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
+			kindOrder={setup.kinds.map((k) => k.id)}
+			onclose={() => (importing = null)}
+			onimport={(edits, art, suggested, mbArt) =>
+				runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
+		/>
+	{/if}
+</div>
 
 {#if selecting && gridShown && !sheetAlbum && !overlay}
 	<SelectionBar
@@ -2392,61 +2395,64 @@
 	/>
 {/each}
 
-{#if batch}
-	{@const b = batch}
-	<!-- Each album's dialog stays once shown, hidden while another is, with what was done in it. -->
-	{#each b.items as item, i (item.album.id)}
-		{#if item.opened && item.plan && (item.status !== 'imported' || (i === b.index && !b.ended))}
-			<ImportDialog
-				hidden={b.ended || i !== b.index}
-				album={item.album}
-				plan={item.plan}
+<!-- Under the problems list too (see above). -->
+<div inert={!!problems}>
+	{#if batch}
+		{@const b = batch}
+		<!-- Each album's dialog stays once shown, hidden while another is, with what was done in it. -->
+		{#each b.items as item, i (item.album.id)}
+			{#if item.opened && item.plan && (item.status !== 'imported' || (i === b.index && !b.ended))}
+				<ImportDialog
+					hidden={b.ended || i !== b.index}
+					album={item.album}
+					plan={item.plan}
+					label={(id) => setup.label(id)}
+					albumKinds={setup.albumKinds}
+					collections={setup.saved.collections}
+					customTags={setup.saved.customTags}
+					{customTagValues}
+					notEditable={setup.notEditable}
+					coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
+					kindOrder={setup.kinds.map((k) => k.id)}
+					onclose={stopBatch}
+					onimport={(edits, art, _suggested, mbArt) => batchImport(b, item, edits, art, mbArt)}
+					batch={{
+						batch: b,
+						item,
+						onjump: jumpBatch,
+						onskip: skipBatchItem,
+						onstop: stopBatch
+					}}
+				/>
+			{/if}
+		{/each}
+		<!-- While the album's dialog waits for its plan: the strip, Skip and Stop. -->
+		{#if !b.ended && !b.current.opened}
+			<BatchBar
+				batch={b}
+				onjump={jumpBatch}
+				onskip={skipBatchItem}
+				onstop={stopBatch}
 				label={(id) => setup.label(id)}
-				albumKinds={setup.albumKinds}
-				collections={setup.saved.collections}
-				customTags={setup.saved.customTags}
-				{customTagValues}
-				notEditable={setup.notEditable}
-				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-				kindOrder={setup.kinds.map((k) => k.id)}
-				onclose={stopBatch}
-				onimport={(edits, art, _suggested, mbArt) => batchImport(b, item, edits, art, mbArt)}
-				batch={{
-					batch: b,
-					item,
-					onjump: jumpBatch,
-					onskip: skipBatchItem,
-					onstop: stopBatch
-				}}
 			/>
 		{/if}
-	{/each}
-	<!-- While the album's dialog waits for its plan: the strip, Skip and Stop. -->
-	{#if !b.ended && !b.current.opened}
-		<BatchBar
-			batch={b}
-			onjump={jumpBatch}
-			onskip={skipBatchItem}
-			onstop={stopBatch}
-			label={(id) => setup.label(id)}
-		/>
+		{#if b.ended && !b.dismissed}
+			<BatchSummary
+				batch={b}
+				onretry={retryBatchItem}
+				onshow={(item) => {
+					closeSummary();
+					if (item.libraryId) showInLibrary(item.libraryId);
+				}}
+				onlibrary={() => {
+					closeSummary();
+					setView('library');
+				}}
+				ondone={closeSummary}
+			/>
+		{/if}
 	{/if}
-	{#if b.ended && !b.dismissed}
-		<BatchSummary
-			batch={b}
-			onretry={retryBatchItem}
-			onshow={(item) => {
-				closeSummary();
-				if (item.libraryId) showInLibrary(item.libraryId);
-			}}
-			onlibrary={() => {
-				closeSummary();
-				setView('library');
-			}}
-			ondone={closeSummary}
-		/>
-	{/if}
-{/if}
+</div>
 
 {#if dragging && canDrop}
 	<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
