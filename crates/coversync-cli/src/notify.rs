@@ -60,7 +60,7 @@ fn one_line(text: &str) -> String {
 mod tests {
     use super::*;
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn says_it_to_the_socket_it_was_given() {
         let dir = std::env::temp_dir().join(format!("coversync-cli-notify-{}", std::process::id()));
