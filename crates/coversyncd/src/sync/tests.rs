@@ -596,6 +596,43 @@ async fn a_device_follows_the_library() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[tokio::test]
+async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::new("unreadable");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(phone.sync().await.count("put"), 4);
+
+    let folder = d.library.join("Artist A");
+    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads it all the same.
+    let locked = std::fs::read_dir(&folder).is_err();
+    d.scan();
+    let ran = phone.sync().await;
+    // What was deleted from a folder that can be read still goes.
+    std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
+    d.scan();
+    let after = phone.sync().await;
+    mode(0o755);
+    if locked {
+        assert_eq!(d.state.progress.read().unwrap().errors, 1);
+    }
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(
+        after.ops,
+        [
+            "delete Artist B/Album Two/01 - Three.flac",
+            "rmdir Artist B/Album Two",
+            "rmdir Artist B"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_copied_folder_is_adopted_by_samples() {
     let d = Daemon::new("adopt");

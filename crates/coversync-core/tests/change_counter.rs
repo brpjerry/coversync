@@ -421,6 +421,172 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
     assert_eq!(s.library().generation, now);
 }
 
+/// Take every permission from `path` while `during` runs. False, with nothing
+/// run, for a user who reads files whatever their permissions (root).
+#[cfg(unix)]
+fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let before = fs::metadata(path).unwrap().permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = fs::read_dir(path).is_err();
+    if locked {
+        during();
+    }
+    fs::set_permissions(path, before).unwrap();
+    locked
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn a_folder_a_scan_cant_read_keeps_its_tracks() {
+    let s = setup("unreadable");
+    track(&s.inbox.join("A/1.flac"), "One", "A", 1);
+    track(&s.inbox.join("A/2.flac"), "Two", "A", 2);
+    track(&s.inbox.join("B/1.flac"), "One", "B", 1);
+    s.scan();
+    let a = s.import(&s.album(Collection::Inbox, "A")).album_id;
+    let b = s.import(&s.album(Collection::Inbox, "B")).album_id;
+    s.scan();
+    let known = |album: &str| {
+        let detail = s.lib.album(album).unwrap().unwrap();
+        let links = s.lib.import_links(album).unwrap().expect("can be undone");
+        (s.tracks_of(album), detail.album.added_at, links.len())
+    };
+    let before = known(&a);
+    let generation = s.library().generation;
+
+    let folder = s.root.join("A");
+    let gone = s.root.join("B/01 - One.flac");
+    assert!(gone.is_file());
+    let ran = while_unreadable(&folder, || {
+        s.scan();
+        assert!(known(&a) == before, "ids, dates and links are kept");
+        assert_eq!(s.progress.read().unwrap().errors, 1, "one folder unread");
+        assert_eq!(s.library().generation, generation);
+        // What was deleted from a folder that can be read still goes.
+        fs::remove_file(&gone).unwrap();
+        s.scan();
+        assert!(known(&a) == before);
+        assert!(s.lib.album(&b).unwrap().is_none());
+    });
+    if !ran {
+        return;
+    }
+
+    // Readable again: nothing to report, and a file deleted meanwhile goes.
+    fs::remove_file(s.root.join("A/02 - Two.flac")).unwrap();
+    s.scan();
+    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.tracks_of(&a), before.0[..1]);
+    // The folder itself deleted goes with all it held.
+    fs::remove_dir_all(&folder).unwrap();
+    s.scan();
+    assert!(s.lib.album(&a).unwrap().is_none());
+    assert_eq!(s.progress.read().unwrap().errors, 0);
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
+    let s = setup("unreadable-root");
+    track(&s.inbox.join("A/1.flac"), "One", "A", 1);
+    s.scan();
+    let inbox = s.album(Collection::Inbox, "A");
+    let album = s.import(&inbox).album_id;
+    s.scan();
+    let tracks = s.tracks_of(&album);
+    let undo = || {
+        s.lib
+            .import_links(&album)
+            .unwrap()
+            .is_some_and(|l| l.len() == 1)
+    };
+    assert!(undo());
+    for root in [&s.root, &s.inbox] {
+        while_unreadable(root, || {
+            s.scan();
+            assert_eq!(s.tracks_of(&album), tracks);
+            assert!(undo());
+            assert_eq!(s.progress.read().unwrap().errors, 1);
+        });
+    }
+
+    // A folder that isn't there (a disk not mounted): the Library's index is
+    // in it, and comes back with it; so does the way back to the Inbox file.
+    for root in [&s.root, &s.inbox] {
+        let away = root.with_extension("away");
+        fs::rename(root, &away).unwrap();
+        s.lib.refresh_library().unwrap();
+        s.scan();
+        fs::rename(&away, root).unwrap();
+        s.lib.refresh_library().unwrap();
+        s.scan();
+        assert_eq!(s.tracks_of(&album), tracks);
+        assert!(undo());
+    }
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
+    let s = setup("unreadable-reader");
+    s.lib.prepare_library(&s.root).unwrap();
+    track(&s.root.join("A/1.flac"), "One", "A", 1);
+    track(&s.root.join("B/1.flac"), "One", "B", 1);
+    s.scan();
+    let marker = || s.lib.tag_reader(Collection::Library).unwrap();
+    s.lib.set_tag_reader(Collection::Library, 0).unwrap();
+    let ran = while_unreadable(&s.root.join("A"), || {
+        s.scan();
+        assert_eq!(marker(), 0, "A's files are still to be read again");
+    });
+    if ran {
+        let generation = s.library().generation;
+        s.scan();
+        assert_eq!(marker(), coversync_core::tags::READER);
+        assert!(
+            s.changed_paths(generation)
+                .iter()
+                .any(|(p, _)| p == "A/1.flac")
+        );
+    }
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn links_in_the_library_are_scanned_for_what_they_lead_to() {
+    use std::os::unix::fs::symlink;
+    let s = setup("links");
+    s.lib.prepare_library(&s.root).unwrap();
+    let disk = s.root.with_file_name("Disk");
+    track(&disk.join("1.flac"), "One", "A", 1);
+    symlink(&disk, s.root.join("A")).unwrap();
+    // A folder linking to one it's in is walked once, and is no error.
+    track(&s.root.join("B/1.flac"), "One", "B", 1);
+    symlink(&s.root, s.root.join("B/up")).unwrap();
+    s.scan();
+    assert_eq!(s.progress.read().unwrap().errors, 0);
+    let linked = s.tracks_of(&s.album(Collection::Library, "A"));
+    assert_eq!(linked.len(), 1);
+
+    // The link leads nowhere while its disk isn't mounted.
+    let away = disk.with_extension("away");
+    fs::rename(&disk, &away).unwrap();
+    s.scan();
+    assert_eq!(s.progress.read().unwrap().errors, 1);
+    assert_eq!(s.tracks_of(&s.album(Collection::Library, "A")), linked);
+    fs::rename(&away, &disk).unwrap();
+    // The link itself removed: gone.
+    fs::remove_file(s.root.join("A")).unwrap();
+    s.scan();
+    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.lib.track_path(linked[0].0).unwrap(), None);
+}
+
 /// Retag a file with a genre, as an edit made outside coversync would.
 fn regenre(path: &Path, genre: &str) {
     retag(
