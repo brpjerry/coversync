@@ -159,13 +159,18 @@ impl Walked {
     }
 }
 
-/// A link in `folder` to a folder that can't be opened, other than those in
-/// `known`. None as well if `folder` can't be listed to the end.
+/// A link in `folder` to a folder that can't be opened, for the same reason
+/// as `error`, other than those in `known`. With none, `error` may be about
+/// the folder's own listing, cut short.
 #[cfg(feature = "server")]
-fn shut_link(folder: &Path, known: &HashSet<PathBuf>) -> Option<PathBuf> {
+fn shut_link(folder: &Path, error: &walkdir::Error, known: &HashSet<PathBuf>) -> Option<PathBuf> {
+    let reason = error.io_error()?.raw_os_error()?;
     let entries: std::io::Result<Vec<_>> = std::fs::read_dir(folder).ok()?.collect();
     entries.ok()?.iter().map(|e| e.path()).find(|p| {
-        !known.contains(p) && p.is_symlink() && p.is_dir() && std::fs::File::open(p).is_err()
+        !known.contains(p)
+            && p.is_symlink()
+            && p.is_dir()
+            && std::fs::File::open(p).is_err_and(|e| e.raw_os_error() == Some(reason))
     })
 }
 
@@ -192,7 +197,7 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
                     // The rest of the folder it's in was read all the same.
                     let link = match e.path() {
                         Some(_) => None,
-                        None => shut_link(folder, &found.unreadable),
+                        None => shut_link(folder, &e, &found.unreadable),
                     };
                     let path = e.path().or(link.as_deref()).unwrap_or(folder);
                     found.missed(path, &e, progress);
