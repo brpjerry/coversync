@@ -604,6 +604,14 @@ async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
         let res = app.pair_from(peer, json(deep.clone())).await;
         assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE, "{peer}");
     }
+    // Up to 4 KiB is read, and no more.
+    for (length, status) in [
+        (4096, StatusCode::BAD_REQUEST),
+        (4097, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let res = app.pair_from(LOCAL, json(" ".repeat(length))).await;
+        assert_eq!(res.status(), status, "{length} bytes");
+    }
     // The parser itself is safe too, whatever the limit.
     let deep = format!(r#"{{"code": "K7QM-4ZTD", "x": {deep}}}"#);
     assert!(codes_in(deep.as_bytes()).contains(&"K7QM4ZTD".to_owned()));

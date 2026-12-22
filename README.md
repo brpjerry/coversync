@@ -675,7 +675,8 @@ without affecting other devices, and only the browser ever handles the password.
   in the request—both the JSON `code` field and any code-shaped token in the
   first 4 KiB, regardless of formatting or client attempt count—since it may
   have been exposed in transit. Rejected requests also count against the invalid
-  code rate limit. Sync setup includes an option to allow plain HTTP on networks
+  code rate limit. A request over 4 KiB, far longer than any app sends, gets 413
+  unread; close the dialog to cancel a code sent in one. Sync setup includes an option to allow plain HTTP on networks
   that are already encrypted (such as Tailscale or WireGuard).
 - **CA certificate for apps.** If your server uses a certificate signed by a
   private CA (such as mkcert), set Sync setup's CA certificate path to that CA's
