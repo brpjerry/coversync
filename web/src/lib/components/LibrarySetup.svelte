@@ -7,6 +7,7 @@
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import FolderField from './FolderField.svelte';
+	import Listbox from './Listbox.svelte';
 	import StructureField from './StructureField.svelte';
 	import ShowAll from './ShowAll.svelte';
 	import Tags from '@lucide/svelte/icons/tags';
@@ -478,28 +479,35 @@
 								</li>
 							{/each}
 							<li>
-								<select
-									class:bad={sub.expression.trim() && !sub.tags.length}
-									aria-label={`Add a tag substitution ${i + 1} changes`}
-									onchange={(e) => {
-										const id = e.currentTarget.value;
-										e.currentTarget.value = '';
+								<Listbox
+									label={`Add a tag substitution ${i + 1} changes`}
+									value=""
+									options={[
+										{
+											value: '',
+											label: sub.tags.length ? 'Add a tag…' : 'Choose tags…',
+											disabled: true
+										},
+										...setup.groups.map((g) => ({
+											label: g.label,
+											options: setup.kinds
+												.filter(
+													(k) =>
+														k.group === g.id &&
+														!setup.notEditable.includes(k.id) &&
+														!sub.tags.includes(k.id)
+												)
+												.map((k) => ({ value: k.id, label: k.label }))
+										}))
+									]}
+									onchoose={(id) => {
 										// In catalog order, as the daemon saves them.
-										if (id)
-											sub.tags = setup.kinds
-												.map((k) => k.id)
-												.filter((k) => k === id || sub.tags.includes(k));
+										sub.tags = setup.kinds
+											.map((k) => k.id)
+											.filter((k) => k === id || sub.tags.includes(k));
 									}}
-								>
-									<option value="">{sub.tags.length ? 'Add a tag…' : 'Choose tags…'}</option>
-									{#each setup.groups as g (g.id)}
-										<optgroup label={g.label}>
-											{#each setup.kinds.filter((k) => k.group === g.id && !setup.notEditable.includes(k.id) && !sub.tags.includes(k.id)) as k (k.id)}
-												<option value={k.id}>{k.label}</option>
-											{/each}
-										</optgroup>
-									{/each}
-								</select>
+									invalid={!!sub.expression.trim() && !sub.tags.length}
+								/>
 							</li>
 						</ul>
 					</div>
@@ -1179,6 +1187,11 @@
 		align-items: center;
 	}
 	.sub .phrases {
+		--listbox-width: auto;
+		--listbox-height: 30px;
+		--listbox-padding: 0 8px 0 10px;
+		--listbox-radius: 8px;
+		--listbox-font-size: 12.5px;
 		grid-column: 1 / -1;
 	}
 	.sub-input input {
@@ -1200,19 +1213,6 @@
 	}
 	.phrase.tag {
 		font-family: inherit;
-	}
-	.sub select {
-		height: 30px;
-		padding: 0 8px;
-		border-radius: 8px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text-2);
-		font: inherit;
-		font-size: 12.5px;
-	}
-	.sub select.bad {
-		border-color: color-mix(in oklab, var(--danger) 60%, transparent);
 	}
 	/* Spaces in a separator are part of it, so they show. */
 	.joined {

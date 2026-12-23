@@ -55,6 +55,7 @@
 	} from '#lib/suggest-rows.ts';
 	import ShowAll from './ShowAll.svelte';
 	import ArtViewer, { type ViewedArt } from './ArtViewer.svelte';
+	import Listbox from './Listbox.svelte';
 
 	interface Props {
 		albumId: string;
@@ -814,20 +815,15 @@
 		{#if result.candidates.length > 1 || (!result.release && result.candidates.length > 0)}
 			<label class="pick" in:fade={{ duration: 200 }}>
 				<span>Release</span>
-				<select
+				<Listbox
+					label="Release to use"
 					value={result.release?.id ?? ''}
-					onchange={(e) => {
-						if (e.currentTarget.value) switchRelease(e.currentTarget.value);
-					}}
-					aria-label="Release to use"
-				>
-					{#if !result.release}
-						<option value="" disabled>Choose a release…</option>
-					{/if}
-					{#each result.candidates as c (c.id)}
-						<option value={c.id}>{candidateText(c)}</option>
-					{/each}
-				</select>
+					options={[
+						...(result.release ? [] : [{ value: '', label: 'Choose a release…', disabled: true }]),
+						...result.candidates.map((c) => ({ value: c.id, label: candidateText(c) }))
+					]}
+					onchoose={switchRelease}
+				/>
 			</label>
 		{/if}
 		{#if result.romanization}
@@ -1127,21 +1123,10 @@
 		gap: 10px;
 		font-size: 12.5px;
 		color: var(--text-3);
-	}
-	.pick select {
-		/* A select is as wide as its longest option unless told otherwise. */
-		flex: 1 1 0;
-		width: 0;
-		min-width: 0;
-		text-overflow: ellipsis;
-		height: 32px;
-		padding: 0 10px;
-		border-radius: 9px;
-		border: 1px solid var(--border-strong);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		font-size: 13px;
+		--listbox-height: 32px;
+		--listbox-padding: 0 8px 0 10px;
+		--listbox-radius: 9px;
+		--listbox-font-size: 13px;
 	}
 	.note {
 		display: flex;

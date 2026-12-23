@@ -25,6 +25,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import Listbox from './Listbox.svelte';
 	import QrCode from './QrCode.svelte';
 
 	interface Props {
@@ -236,7 +237,7 @@
 	function controls() {
 		if (!dialog) return [];
 		const all = dialog.querySelectorAll<HTMLElement>(
-			'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'
+			'button, input, textarea, a[href], [tabindex]:not([tabindex="-1"])'
 		);
 		return [...all].filter(
 			(el) => !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0
@@ -385,17 +386,20 @@
 						</label>
 						<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
 						{#if replacing}
-							<select
-								aria-label="Device to replace"
-								value={replace ?? ''}
-								onchange={(e) => pick(Number(e.currentTarget.value) || null)}
-								in:fade={{ duration: 150 }}
-							>
-								<option value="" disabled>Choose a device</option>
-								{#each candidates as d (d.id)}
-									<option value={d.id}>{d.name}{d.revoked_at ? ' (revoked)' : ''}</option>
-								{/each}
-							</select>
+							<div in:fade={{ duration: 150 }}>
+								<Listbox
+									label="Device to replace"
+									value={replace}
+									options={[
+										{ value: null, label: 'Choose a device', disabled: true },
+										...candidates.map((d) => ({
+											value: d.id,
+											label: `${d.name}${d.revoked_at ? ' (revoked)' : ''}`
+										}))
+									]}
+									onchoose={pick}
+								/>
+							</div>
 						{/if}
 					</div>
 				{/if}
@@ -619,8 +623,13 @@
 		font-weight: 550;
 		color: var(--text-2);
 	}
-	.field input,
-	select {
+	.replace {
+		--listbox-height: 44px;
+		--listbox-padding: 0 12px 0 14px;
+		--listbox-radius: 12px;
+		--listbox-font-size: 14.5px;
+	}
+	.field input {
 		width: 100%;
 		height: 44px;
 		padding: 0 14px;
@@ -636,15 +645,10 @@
 			background 160ms,
 			box-shadow 200ms;
 	}
-	.field input:focus,
-	select:focus {
+	.field input:focus {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	option {
-		background: var(--bg-raised);
-		color: var(--text);
 	}
 	.scopes {
 		display: grid;

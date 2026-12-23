@@ -27,6 +27,11 @@ It signs in with the password in COVERSYNC_PASSWORD, or the one after --password
     closes. Needs an album in the Library, and two in the Inbox that miss only text tags the
     Library rules require. The page's saves, imports, lookups and uploads are refused before
     they're sent, and nothing is played, so nothing changes.
+--lists goes through every listbox the UI has by keyboard alone: its role and name in the
+    accessibility tree, opening, moving, typing, Escape, Tab and choosing, and that the list
+    is on top of everything and inside the window. Scratch daemons only: it pairs a
+    device. Needs collections set up, an album in the Library and one in the Inbox with
+    something to fill in; --phone does it at a phone's size.
 --cover-size tries Appearance's cover size slider instead of the full tour.
 --suggest ALBUM [--superset ALBUM] tries Smart suggestions on an Inbox album
     (scratch daemons only: it imports the album); --superset names one that
@@ -170,17 +175,35 @@ class Driver:
         self.click_xpath(f"//div[@role='menu']//button[@role='menuitemradio'][.//span[contains(concat(' ', normalize-space(@class), ' '), ' label ')][normalize-space(.)='{label}']]")
 
     def filter_by(self, kind, value=None):
-        """Show a tag's values in the sidebar's filter, and tick `value` if given."""
-        self.wait("return [...document.querySelectorAll('aside select option')].some(o => o.value === arguments[0])",
-                  15, kind)
-        self.js("const s = document.querySelector('aside select'); s.value = arguments[0];"
-                "s.dispatchEvent(new Event('change', {bubbles: true}))", kind)
+        """Show a tag's values in the sidebar's filter (its name there), and tick `value` if given."""
+        self.wait("return !!document.querySelector('aside [role=combobox]')")
+        self.choose("aside", kind)
         # The first value, or the one asked for once the albums have it.
         row = ("return [...document.querySelectorAll('aside button.value')].find(b => "
                "arguments[0] === null || b.querySelector('.name').textContent.trim() === arguments[0])")
         self.wait(row, 15, value)
         if value is not None:
             self._click(self.js(row, value))
+
+    def options(self, within):
+        """What the listbox in `within` offers, in order."""
+        self.click(f"{within} [role=combobox]")
+        self.wait("return !!document.querySelector('[role=listbox] [role=option]')")
+        labels = self.js("return [...document.querySelectorAll('[role=listbox] [role=option]')].map(o => o.textContent.trim())")
+        press(self, ESCAPE)
+        self.wait("return !document.querySelector('[role=listbox]')")
+        return labels
+
+    def choose(self, within, which):
+        """Choose an option of the listbox in `within`: by its place, its label or how that starts."""
+        self.click(f"{within} [role=combobox]")
+        option = ("const all = [...document.querySelectorAll('[role=listbox] [role=option]')], which = arguments[0];"
+                  "const text = o => o.textContent.trim();"
+                  "return typeof which === 'number' ? all[which]"
+                  " : all.find(o => text(o) === which) ?? all.find(o => text(o).startsWith(which))")
+        self.wait(option, 15, which)
+        self._click(self.js(option, which))
+        self.wait("return !document.querySelector('[role=listbox]')")
 
     def open_setup(self, label):
         """Open a setup screen (Inbox setup, Library setup, Appearance, Sync setup) from the sidebar."""
@@ -358,17 +381,16 @@ def filter_flow(d, out, tag):
     stats = "return document.querySelector('.stats')?.textContent.trim()"
     values = ("return [...document.querySelectorAll('aside .value')]"
               ".map(v => v.querySelector('.name').textContent + ' ' + v.querySelector('.n').textContent)")
-    print("filter tags:", d.js("return [...document.querySelectorAll('aside option')].map(o => o.textContent)"),
-          "| values:", d.js(values)[:8])
+    tags = d.options("aside")
+    print("filter tags:", tags, "| values:", d.js(values)[:8])
     d.click("aside .value")
     time.sleep(0.6)
     print("picked:", d.js(cards), "cards |", d.js(stats), "| chips:",
           d.js("return [...document.querySelectorAll('aside .chip')].map(c => c.textContent.trim())"))
     # Another tag's counts only cover the albums the first one leaves.
-    d.js("const s = document.querySelector('aside select'); s.value = s.options[s.options.length - 1].value;"
-         "s.dispatchEvent(new Event('change', {bubbles: true}))")
+    d.choose("aside", tags[-1])
     time.sleep(0.4)
-    print("other tag:", d.js("return document.querySelector('aside select').value"), "| values:", d.js(values)[:8])
+    print("other tag:", d.js("return document.querySelector('aside [role=combobox]').textContent.trim()"), "| values:", d.js(values)[:8])
     d.shot(out / f"1b-filter-{tag}.png")
     d.click(".toggle")
     time.sleep(0.7)
@@ -480,7 +502,7 @@ def cover_size_flow(d, out, tag, save):
 
 def attention_flow(d, out, tag):
     """The sidebar's Needs attention filter: what albums need, and their cards saying it."""
-    d.filter_by("attention")
+    d.filter_by("Needs attention")
     print("needs attention:", d.js("return [...document.querySelectorAll('aside .value')]"
                                    ".map(v => v.querySelector('.name').textContent + ' ' + v.querySelector('.n').textContent)"))
     d.click("aside .value")
@@ -672,7 +694,7 @@ def art_flow(d, out, tag, library_folder):
 
     d.click_text("header", "Inbox")
     d.wait("return document.querySelectorAll('.card').length > 0")
-    d.filter_by("attention", "Album art")
+    d.filter_by("Needs attention", "Album art")
     d.wait("return !!document.querySelector('.card .flag')")
     time.sleep(0.8)
     print("needs attention:", d.js("return [...document.querySelectorAll('.card')].map(c => c.querySelector('.title').textContent + ' [' + c.querySelector('.flag')?.textContent.trim() + ']')"))
@@ -974,6 +996,7 @@ def press(d, key):
 
 TAB, ENTER, ESCAPE = "", "", ""
 SHIFT, CONTROL = "", ""
+UP, DOWN, HOME, END = "", "", "", ""
 
 
 def chord(d, modifier, key):
@@ -1022,7 +1045,7 @@ def covered_flow(d, out, tag):
         for field in d.js("return [...under.querySelectorAll('input.missing')]"):
             d.s("POST", f"/element/{field[ELEMENT]}/value", {"text": "Smoke"})
         d.wait("return [...under.querySelectorAll('.btn.primary')].some(b => !b.disabled)")
-        kept = "return [...under.querySelectorAll('input, select')].map(e => e.value)"
+        kept = "return [...under.querySelectorAll('input, [role=combobox]')].map(e => e.value || e.textContent)"
         before, asked = d.js(kept), d.js("return asked")
         # Another toast may cover this one's, so not a pointer click.
         d.js("[...document.querySelectorAll('.toast button')].find(b => b.textContent.trim() === 'Show').click()")
@@ -1055,7 +1078,7 @@ def covered_flow(d, out, tag):
         d.wait("return !document.querySelector('[role=dialog] ol.list')")
         check(d.js(f"return {shown} === under") and d.js(kept) == before,
               "Escape closes the list only, and leaves the rest as it was")
-        d.js("under.querySelector('input:not([type=file]), select').focus()")
+        d.js("under.querySelector('input:not([type=file]), [role=combobox]').focus()")
         check(d.js("return under.contains(document.activeElement)"), "it can be used again")
         press(d, ESCAPE)
         d.wait(f"return !{shown}")
@@ -1101,6 +1124,191 @@ def covered_flow(d, out, tag):
         d.click(f".cell:nth-child({i}) .card button")
     d.click_xpath("//button[starts-with(normalize-space(.), 'Import 2')]")
     covered("a batch", "batch", shown)
+
+
+# A lookup's answer, for the release list without asking MusicBrainz.
+LOOKUP = """
+    const candidate = (n) => ({ id: `release-${n}`, title: 'Field Notes', artist: 'June Fields', date: `${2001 + n}-05-01`,
+        country: ['JP', 'US', 'XE'][n % 3], format: n % 2 ? 'CD' : 'Digital Media', track_count: 3 + (n % 4), matched: n < 2 ? 3 : 0 });
+    const candidates = [...Array(24).keys()].map(candidate);
+    const answer = (id) => {
+        const c = candidates.find((c) => c.id === id);
+        return { state: 'done', result: { method: id ? 'chosen' : 'tags', release: c ? { ...c, disambiguation: null, front_art: false,
+            release_group: null } : null, candidates, fingerprinted: 3, recognized: 0, tracks: [], missing: [], missing_discs: [],
+            notes: [], saved: null, romanization: null } };
+    };
+    const json = (body) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    const send = window.fetch;
+    window.fetch = async (url, init = {}) => {
+        const path = new URL(url, location.href).pathname;
+        if (/\\/api\\/identify$/.test(path)) return json(answer(JSON.parse(init.body).release_id));
+        if (/\\/api\\/musicbrainz\\//.test(path)) return json(null);
+        const response = await send(url, init);
+        return /\\/api\\/import\\/plan$/.test(path) ? json({ ...(await response.json()), suggest: true }) : response;
+    };
+"""
+
+
+def lists_flow(d, out, tag, base):
+    """Every listbox: labels, keys, and where its list goes."""
+    if "--phone" in sys.argv:
+        tag = f"phone-{tag}"
+        d.resize(390, 844)
+        time.sleep(0.8)
+        print("window:", d.js("return [innerWidth, innerHeight]"))
+
+    def drawer(open_):
+        # The sidebar is a drawer over the page on a phone.
+        shown = d.js("return document.querySelector('.sidebar').getBoundingClientRect().right > 0")
+        if shown != open_ and "--phone" in sys.argv:
+            # The drawer covers the button that opened it.
+            d.click(".toggle") if open_ else press(d, ESCAPE)
+            time.sleep(0.6)
+
+    def try_list(within, label, shot):
+        css = f"{within} [role=combobox]"
+        d.wait("return !!document.querySelector(arguments[0])", 15, css)
+        d.js("const b = document.querySelector(arguments[0]); b.scrollIntoView({block: 'center'}); b.focus()", css)
+        time.sleep(0.4)
+        el = d.s("POST", "/element", {"using": "css selector", "value": css})[ELEMENT]
+        check((d.s("GET", f"/element/{el}/computedrole"), d.s("GET", f"/element/{el}/computedlabel")) == ("combobox", label),
+              f"{label}: named for screen readers")
+        value = "return document.querySelector(arguments[0]).textContent.trim()"
+        current = ("const id = document.querySelector(arguments[0]).getAttribute('aria-activedescendant');"
+                   "return id && document.getElementById(id).textContent.trim()")
+        is_open = "return document.querySelector(arguments[0]).getAttribute('aria-expanded') === 'true'"
+        before = d.js(value, css)
+        press(d, DOWN)
+        check(d.js(is_open, css), "an arrow opens it")
+        time.sleep(0.5)
+        options = d.js("return [...document.querySelectorAll('[role=listbox] [role=option]')]"
+                       ".map(o => [o.textContent.trim(), o.getAttribute('aria-disabled') === 'true', o.getAttribute('aria-selected') === 'true'])")
+        check([o[0] for o in options if o[2]] == [before], f"it marks the value in use of {len(options)}: {before}")
+        d.shot(out / f"list-{shot}-{tag}.png")
+        # Each option at its place in the scrolled list: seen, and not under anything.
+        can = [o[0] for o in options if not o[1]]
+        for key, want in ((END, can[-1]), (UP, can[max(len(can) - 2, 0)]), (HOME, can[0])):
+            press(d, key)
+            time.sleep(0.1)
+            check(d.js(current, css) == want, f"on {want}")
+            spot = d.js("""
+                const list = document.querySelector('[role=listbox]'), l = list.getBoundingClientRect();
+                const o = document.getElementById(document.querySelector(arguments[0]).getAttribute('aria-activedescendant'));
+                const r = o.getBoundingClientRect(), top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                return { inside: l.left >= 0 && l.top >= 0 && l.right <= innerWidth && l.bottom <= innerHeight,
+                    seen: r.top >= l.top && r.bottom <= l.bottom && o.contains(top), wide: list.scrollWidth <= list.clientWidth };
+            """, css)
+            check(all(spot.values()), f"the list is inside the window and the option in sight: {spot}")
+        press(d, can[-1][0].lower())
+        check((d.js(current, css) or "")[0].lower() == can[-1][0].lower(), f"typing {can[-1][0]!r} jumps")
+        press(d, ESCAPE)
+        d.wait("return !document.querySelector('[role=listbox]')")
+        check(not d.js(is_open, css) and d.js(value, css) == before and d.js("return document.activeElement === document.querySelector(arguments[0])", css),
+              "Escape closes only the list, with nothing chosen")
+        # The last one, or the first when it has that already: another value either way.
+        key, target = (HOME, can[0]) if before == can[-1] else (END, can[-1])
+        press(d, ENTER)
+        press(d, key)
+        press(d, ENTER)
+        d.wait("return !document.querySelector('[role=listbox]')")
+        return target
+
+    def value(within):
+        return d.js("return document.querySelector(arguments[0])?.textContent.trim()", f"{within} [role=combobox]")
+
+    d.click_text("header", "Library")
+    d.wait("return document.querySelectorAll('.card').length > 0")
+    time.sleep(0.8)
+    drawer(True)
+    last = try_list("aside", "Tag to filter by", "1-filter")
+    check(value("aside") == last, f"{last} chosen")
+    on = "return document.activeElement === document.querySelector('aside [role=combobox]')"
+    away = UP if d.options("aside")[-1] == last else DOWN
+    press(d, ENTER)
+    press(d, away)
+    press(d, TAB)
+    d.wait("return !document.querySelector('[role=listbox]')")
+    check(value("aside") != last and not d.js(on), f"Tab chooses {value('aside')} and moves on")
+    chord(d, SHIFT, TAB)
+    check(d.js(on), "Shift+Tab comes back")
+    drawer(False)
+
+    d.click(".cell:nth-child(1) .card button")
+    d.wait("return !!document.querySelector('.sheet .mode')")
+    time.sleep(0.8)
+    edit_tags(d)
+    last = try_list(".editor .album-grid", "Collection", "2-tag-editor")
+    check(value(".editor .album-grid") == last, f"{last} chosen")
+    d.click_text("*[contains(@class, 'editor')]", "Show all tags")
+    d.wait("return !!document.querySelector('.editor .add')")
+    last = try_list(".editor .add", "Add a tag", "3-add-tag")
+    check(value(".editor .add") == "Choose a tag…"
+          and d.js("return [...document.querySelectorAll('.editor .all-tags .row .label')].some(l => l.textContent.trim().startsWith(arguments[0]))", last),
+          f"{last} added")
+    d.click_text("*[contains(@class, 'savebar')]", "Revert")
+    d.click_text("*[contains(@class, 'savebar')]", "Done")
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.sheet')")
+    time.sleep(0.8)
+
+    d.click("button[aria-label='Select albums']")
+    d.click(".cell:nth-child(1) .card button")
+    d.click_xpath("//button[normalize-space(.)='Edit tags…']")
+    last = try_list(".dialog", "Collection", "4-edit-albums")
+    check(value(".dialog") == last, f"{last} chosen")
+    d.js("window.confirm = () => true")
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.dialog')")
+    press(d, ESCAPE)
+
+    d.js(LOOKUP)
+    d.click_text("header", "Inbox")
+    d.wait("return !!document.querySelector(`button[title='Select albums to import']`)")
+    time.sleep(0.8)
+    d.right_click(".cell:nth-child(1) .cover")
+    d.wait("return !!document.querySelector('[role=menu]')")
+    import_from_menu(d)
+    last = try_list(".suggest .pick", "Release to use", "5-release")
+    d.wait("return document.querySelector('.suggest .pick [role=combobox]')?.textContent.trim() === arguments[0]", 15, last)
+    check(True, f"{last} chosen")
+    last = try_list(".dialog .collection", "Collection", "6-import")
+    check(value(".dialog .collection") == last, f"{last} chosen")
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.dialog')")
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.sheet')")
+    time.sleep(0.8)
+
+    d.open_setup("Library setup")
+    time.sleep(0.8)
+    d.wait("return !!document.querySelector('#library-folder')")
+    # Added after those there are.
+    rules = "[aria-labelledby=subs-title] .subs > .sub"
+    n = d.js("return document.querySelectorAll(arguments[0]).length", rules) + 1
+    d.click_text("main", "Add substitution")
+    rule = f"{rules}:nth-child({n})"
+    last = try_list(rule, f"Add a tag substitution {n} changes", "7-substitution")
+    check(value(rule) == "Add a tag…" and last in d.js("return document.querySelector(arguments[0]).textContent", f"{rule} .phrase.tag"),
+          f"{last} added")
+    d.click_text("main", "Revert")
+
+    # A device to replace, paired as an app would.
+    code = d.s("POST", "/execute/async", {"args": [], "script": """
+        const done = arguments[0];
+        fetch('api/pairings', {method: 'POST', headers: {'content-type': 'application/json'},
+            body: JSON.stringify({name: 'Old laptop', scope: 'sync', replace: null})}).then(r => r.json()).then(done)"""})
+    status, _ = api_call(base + "api/pair", body={"code": code["code"]})
+    check(status == 200, "a device to replace paired")
+    d.open_setup("Sync setup")
+    time.sleep(0.8)
+    d.wait("return [...document.querySelectorAll('.device .name b')].some(b => b.textContent === 'Old laptop')")
+    d.click_text("main", "Add device")
+    d.wait("return !!document.querySelector('.dialog .check input')")
+    d.click(".dialog .check input")
+    last = try_list(".dialog", "Device to replace", "8-device")
+    check(value(".dialog") == last, f"{last} chosen")
+    press(d, ESCAPE)
+    d.wait("return !document.querySelector('.dialog')")
 
 
 def add_device_keyboard(d):
@@ -1162,10 +1370,8 @@ def add_device_new_code(d, out, tag, base):
     d.click_text("main", "Add device")
     d.wait("return !!document.querySelector('.dialog .check input')")
     d.click(".dialog .check input")
-    d.wait("return !!document.querySelector('.dialog select')")
-    d.js("const s = document.querySelector('.dialog select');"
-         "s.value = [...s.options].find(o => o.text.startsWith('Old laptop')).value;"
-         "s.dispatchEvent(new Event('change', {bubbles: true}))")
+    d.wait("return !!document.querySelector('.dialog [role=combobox]')")
+    d.choose(".dialog", "Old laptop")
     d.click_text("div[@role='dialog']", "Show code")
     d.wait("return !!document.querySelector('.dialog .code')")
     # Removed elsewhere (another tab) while its replacement code waits.
@@ -1471,9 +1677,9 @@ def suggest_flow(d, out, tag, album, superset=None):
     d.js("document.querySelector('.suggest .more')?.scrollIntoView({block: 'start'})")
     time.sleep(0.4)
     d.shot(out / f"11e-suggest-more-{tag}.png")
-    other = d.js("const s = document.querySelector('.suggest select'); return [...s.options].map(o => o.textContent)")
+    other = d.options(".suggest")
     print("candidates:", other)
-    d.js("const s = document.querySelector('.suggest select'); s.value = s.options[1].value; s.dispatchEvent(new Event('change', {bubbles: true}))")
+    d.choose(".suggest", 1)  # Two releases can read the same.
     d.wait("return !!document.querySelector('.suggest .match') && /Selected manually/.test(document.querySelector('.suggest .facts').textContent)", 30)
     time.sleep(0.6)
     describe_suggestions(d, "switched")
@@ -1534,6 +1740,9 @@ def main():
         if "--suggest" in sys.argv:
             superset = option("--superset") if "--superset" in sys.argv else None
             suggest_flow(d, out, tag, option("--suggest"), superset)
+            return
+        if "--lists" in sys.argv:
+            lists_flow(d, out, tag, url)
             return
         if "--covered" in sys.argv:
             covered_flow(d, out, tag)

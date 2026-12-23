@@ -40,6 +40,7 @@
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
+	import Listbox from './Listbox.svelte';
 
 	interface Props {
 		album: Album;
@@ -611,7 +612,7 @@
 			);
 		const field =
 			usable('input.missing, .art-choose') ??
-			usable('.collection select') ??
+			usable('.collection [role=combobox]') ??
 			usable('.foot .btn.primary') ??
 			dialog;
 		field?.focus({ preventScroll: true });
@@ -798,13 +799,16 @@
 				{#if collectionChoices.length || collectionRequired}
 					<label class="field collection">
 						<span class="field-label">Collection</span>
-						<select
-							bind:value={() => collection, pickCollection}
-							class:missing={collectionRequired && !collection}
-						>
-							<option value="">None</option>
-							{#each collectionChoices as c (c)}<option value={c}>{c}</option>{/each}
-						</select>
+						<Listbox
+							label="Collection"
+							value={collection}
+							options={[
+								{ value: '', label: 'None' },
+								...collectionChoices.map((c) => ({ value: c, label: c }))
+							]}
+							onchoose={pickCollection}
+							invalid={collectionRequired && !collection}
+						/>
 						{#if collectionRequired && !collectionChoices.length}
 							<span class="note bad">Add one in Library › Custom tags to import this album.</span>
 						{/if}
@@ -1413,9 +1417,10 @@
 
 	.collection {
 		max-width: 360px;
+		--listbox-height: 38px;
+		--listbox-font-size: 14px;
 	}
-	input,
-	select {
+	input {
 		width: 100%;
 		height: 38px;
 		padding: 0 12px;
@@ -1429,15 +1434,13 @@
 			background 200ms,
 			box-shadow 200ms;
 	}
-	input:focus,
-	select:focus {
+	input:focus {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	/* Failures stand out, with one pulse when the dialog opens. */
-	input.missing,
-	select.missing {
+	input.missing {
 		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
 		animation: flag 1.2s var(--ease-out) 250ms 1;
