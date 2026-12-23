@@ -2259,17 +2259,17 @@
 	</div>
 </div>
 
-{#if narrow && drawerOpen}
-	<button
-		class="scrim"
-		aria-label="Close sidebar"
-		onclick={() => (drawerOpen = false)}
-		transition:fade={{ duration: 260 }}
-	></button>
-{/if}
-
-<!-- The problems list can open over an album, an import or Edit tags: until it closes, keys don't reach what's under it. -->
+<!-- The problems list can open over anything here and after it: until it closes, keys reach only it and the toasts. -->
 <div inert={!!problems}>
+	{#if narrow && drawerOpen}
+		<button
+			class="scrim"
+			aria-label="Close sidebar"
+			onclick={() => (drawerOpen = false)}
+			transition:fade={{ duration: 260 }}
+		></button>
+	{/if}
+
 	{#if sheetAlbum}
 		<AlbumDetail
 			bind:this={sheet}
@@ -2290,25 +2290,22 @@
 			{ondiscard}
 		/>
 	{/if}
-</div>
 
-<!-- Not while a batch is up: an album opened under it would have an Import of its own. -->
-<PlayerBar onopen={batchShown ? undefined : (id) => byId.get(id) && open(byId.get(id)!)} />
-{#if menu}
-	<!-- Keyed so a right-click on another card places a fresh menu. -->
-	{#key menu}
-		<ContextMenu
-			x={menu.x}
-			y={menu.y}
-			title={menu.album.title}
-			items={menuItems}
-			onclose={() => (menu = null)}
-		/>
-	{/key}
-{/if}
+	<!-- Not while a batch is up: an album opened under it would have an Import of its own. -->
+	<PlayerBar onopen={batchShown ? undefined : (id) => byId.get(id) && open(byId.get(id)!)} />
+	{#if menu}
+		<!-- Keyed so a right-click on another card places a fresh menu. -->
+		{#key menu}
+			<ContextMenu
+				x={menu.x}
+				y={menu.y}
+				title={menu.album.title}
+				items={menuItems}
+				onclose={() => (menu = null)}
+			/>
+		{/key}
+	{/if}
 
-<!-- Inert under the problems list, too. -->
-<div inert={!!problems}>
 	{#if importing}
 		<ImportDialog
 			album={importing.album}
@@ -2327,51 +2324,48 @@
 				runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
 		/>
 	{/if}
-</div>
 
-{#if selecting && gridShown && !sheetAlbum && !overlay}
-	<SelectionBar
-		selected={selected.size}
-		hidden={selectedHidden}
-		shown={visible.length}
-		allShown={visible.every((a) => selected.has(a.id))}
-		onclose={stopSelecting}
-		onall={() => visible.forEach((a) => selected.add(a.id))}
-		onclear={() => selected.clear()}
-	>
-		{#if view === 'inbox'}
-			<button class="btn primary" onclick={importSelected} disabled={!selected.size}>
-				<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
-			</button>
-		{:else}
-			<button
-				class="btn wide-only"
-				onclick={openCollectionMenu}
-				disabled={!selected.size}
-				aria-haspopup="menu"
-				aria-expanded={!!collectionMenu}
-				title="Move selected albums to a collection"
-			>
-				<FolderTree size={15} /> Collection <ChevronDown size={14} />
-			</button>
-			<button class="btn primary" onclick={editSelected} disabled={!selected.size}>
-				<Tags size={15} /> Edit tags…
-			</button>
-		{/if}
-	</SelectionBar>
-{/if}
-{#if collectionMenu && selected.size}
-	<ContextMenu
-		x={collectionMenu.x}
-		y={collectionMenu.y}
-		title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
-		items={collectionItems}
-		anchor={collectionButton}
-		onclose={() => (collectionMenu = null)}
-	/>
-{/if}
-<!-- Inert under the problems list, too. -->
-<div inert={!!problems}>
+	{#if selecting && gridShown && !sheetAlbum && !overlay}
+		<SelectionBar
+			selected={selected.size}
+			hidden={selectedHidden}
+			shown={visible.length}
+			allShown={visible.every((a) => selected.has(a.id))}
+			onclose={stopSelecting}
+			onall={() => visible.forEach((a) => selected.add(a.id))}
+			onclear={() => selected.clear()}
+		>
+			{#if view === 'inbox'}
+				<button class="btn primary" onclick={importSelected} disabled={!selected.size}>
+					<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
+				</button>
+			{:else}
+				<button
+					class="btn wide-only"
+					onclick={openCollectionMenu}
+					disabled={!selected.size}
+					aria-haspopup="menu"
+					aria-expanded={!!collectionMenu}
+					title="Move selected albums to a collection"
+				>
+					<FolderTree size={15} /> Collection <ChevronDown size={14} />
+				</button>
+				<button class="btn primary" onclick={editSelected} disabled={!selected.size}>
+					<Tags size={15} /> Edit tags…
+				</button>
+			{/if}
+		</SelectionBar>
+	{/if}
+	{#if collectionMenu && selected.size}
+		<ContextMenu
+			x={collectionMenu.x}
+			y={collectionMenu.y}
+			title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
+			items={collectionItems}
+			anchor={collectionButton}
+			onclose={() => (collectionMenu = null)}
+		/>
+	{/if}
 	<!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
 	{#each tagDialog ? [tagDialog] : [] as d (d)}
 		<TagBatchDialog
@@ -2401,7 +2395,6 @@
 	/>
 {/each}
 
-<!-- Inert under the problems list, too. -->
 <div inert={!!problems}>
 	{#if batch}
 		{@const b = batch}
@@ -2458,19 +2451,19 @@
 			/>
 		{/if}
 	{/if}
-</div>
 
-{#if dragging && canDrop}
-	<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
-		<div class="drop-box">
-			<span class="drop-icon"><Upload size={34} strokeWidth={1.6} /></span>
-			<h2>Drop to upload to Inbox</h2>
-			<p>Subfolders (such as CD1 and CD2) are preserved.</p>
+	{#if dragging && canDrop}
+		<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
+			<div class="drop-box">
+				<span class="drop-icon"><Upload size={34} strokeWidth={1.6} /></span>
+				<h2>Drop to upload to Inbox</h2>
+				<p>Subfolders (such as CD1 and CD2) are preserved.</p>
+			</div>
 		</div>
-	</div>
-{/if}
+	{/if}
 
-<UploadsPanel onshow={batchShown ? undefined : showUploaded} />
+	<UploadsPanel onshow={batchShown ? undefined : showUploaded} />
+</div>
 <Toasts />
 
 <style>

@@ -23,9 +23,10 @@ It signs in with the password in COVERSYNC_PASSWORD, or the one after --password
 --save clicks Save in the tag editor and library setup: only use it against a scratch library.
 --covered opens the list of albums whose tags weren't saved over another edit: Edit tags,
     one album's import (with its sheet under it) and a batch's. Keys must not reach what's
-    under the list, which must be as it was once the list closes. Needs an album in the
-    Library, and two in the Inbox that miss only text tags the Library rules require. The
-    page's saves, imports and lookups are refused before they're sent, so nothing changes.
+    under the list, nor the player and the uploads, and all must be as it was once the list
+    closes. Needs an album in the Library, and two in the Inbox that miss only text tags the
+    Library rules require. The page's saves, imports, lookups and uploads are refused before
+    they're sent, and nothing is played, so nothing changes.
 --cover-size tries Appearance's cover size slider instead of the full tour.
 --suggest ALBUM [--superset ALBUM] tries Smart suggestions on an Inbox album
     (scratch daemons only: it imports the album); --superset names one that
@@ -987,16 +988,17 @@ def chord(d, modifier, key):
 
 def covered_flow(d, out, tag):
     """The tag problems list open over another edit takes every key."""
-    # Every tag save, import and lookup fails here, unsent; saves and imports are counted.
+    # Every tag save, import, lookup and upload fails here, unsent; saves and imports are counted.
     d.js("""
         const send = window.fetch;
         window.confirm = () => true;  // Leaving edits or the batch asks.
+        HTMLMediaElement.prototype.play = async () => {};
         window.asked = 0;
         window.fetch = (url, init = {}) => {
             const path = new URL(url, location.href).pathname;
             const writes = /\\/api\\/import$/.test(path) || (init.method === 'PUT' && /\\/tags$/.test(path));
             if (writes) window.asked++;
-            if (writes || path.endsWith('/api/identify'))
+            if (writes || path.endsWith('/api/identify') || (init.method === 'POST' && path.endsWith('/api/uploads')))
                 return Promise.resolve(new Response('{"error": "Refused by the smoke test."}',
                     { status: 500, headers: { 'content-type': 'application/json' } }));
             return send(url, init);
@@ -1035,9 +1037,10 @@ def covered_flow(d, out, tag):
             for _ in range(6):
                 keys()
                 on = d.js("""
-                    const at = document.activeElement, on = at.closest('[role=dialog], .toast');
+                    const at = document.activeElement, on = at.closest('[role=dialog], [role=region], .toast');
+                    if (at === document.body || at === document.documentElement) return null;
                     if (on === list || on?.matches('.toast')) return 'its own';
-                    return on && `${on.className}: ${at.textContent.trim()}`;
+                    return `${(on ?? at).className}: ${at.ariaLabel || at.textContent.trim()}`;
                 """)
                 if on not in (None, "its own"):
                     reached.append(on)
@@ -1057,8 +1060,20 @@ def covered_flow(d, out, tag):
         press(d, ESCAPE)
         d.wait(f"return !{shown}")
 
+    # The uploads and the player, which stay on screen over everything but the list.
+    d.click_text("header", "Inbox")
+    d.wait("return !!document.querySelector('header input[type=file][multiple]:not([webkitdirectory])')")
+    d.js("""
+        const files = new DataTransfer(), input = document.querySelector('header input[type=file][multiple]:not([webkitdirectory])');
+        files.items.add(new File(['smoke'], 'smoke.flac'));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    """)
+    d.wait("return !!document.querySelector('[aria-label=\"Hide uploads\"]')")
     d.click_text("header", "Library")
-    d.wait("return document.querySelectorAll('.card').length > 0")
+    d.wait("return !!document.querySelector('.card button[aria-label^=\"Play \"]')")
+    d.js("document.querySelector('.card button[aria-label^=\"Play \"]').click()")
+    d.wait("return !!document.querySelector('[role=region][aria-label=Player]')")
     d.click("button[aria-label='Select albums']")
     edit_tags()
     d.click("[role=dialog] .btn.primary")
