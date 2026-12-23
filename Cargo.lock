@@ -456,7 +456,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "coversync-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "coversync-desktop-core",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "coversync-protocol",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-desktop-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "coversync-proxy",
  "oo7",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "serde",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-proxy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bytes",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "coversync-replica"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -565,7 +565,7 @@ dependencies = [
 
 [[package]]
 name = "coversyncd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
