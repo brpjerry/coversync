@@ -4,3 +4,32 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # The workspace and the desktop app have a lockfile each, and the app builds
+  # some of the workspace's crates. An update that raised a version in one of
+  # those crates' Cargo.toml would leave the app's lockfile behind and fail
+  # its --locked build, so only the lockfiles are updated.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    groups:
+      cargo:
+        update-types: [minor, patch]
+  - package-ecosystem: cargo
+    directory: /apps/desktop-linux
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    groups:
+      cargo-desktop:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        update-types: [minor, patch]
