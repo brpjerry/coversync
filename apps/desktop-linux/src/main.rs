@@ -166,7 +166,6 @@ fn main() -> ExitCode {
         clear_cache: start.clear_cache,
         // Pages' console messages on stdout.
         console: cfg!(debug_assertions),
-        qml: include_str!("window.qml").to_owned(),
         relay_script: include_str!("relay.js").to_owned(),
         csp: pages::CSP.to_owned(),
         scheme: pages::SCHEME.to_owned(),

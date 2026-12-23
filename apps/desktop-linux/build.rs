@@ -1,7 +1,7 @@
 //! Compiles the Qt side of the app (`cpp/`) and the bridge between it and
 //! the Rust side (`src/ffi.rs`), against the system's Qt 6.
 
-use cxx_qt_build::CxxQtBuilder;
+use cxx_qt_build::{CxxQtBuilder, QResource, QResources};
 
 fn main() {
     CxxQtBuilder::new()
@@ -22,6 +22,19 @@ fn main() {
         .cpp_file("cpp/notifier.cpp")
         .cpp_file("cpp/pages.cpp")
         .cpp_file("cpp/shell.cpp")
+        // As in the source tree, so that the window's files find each other and the font from both.
+        .qrc_resources(
+            QResources::new().resource(QResource::new().prefix("/app").files([
+                "src/Look.qml",
+                "src/LookText.qml",
+                "src/PageDialog.qml",
+                "src/PageMenu.qml",
+                "src/PageTooltip.qml",
+                "src/PillButton.qml",
+                "src/window.qml",
+                "ui/fonts/inter-latin-wght-normal.woff2",
+            ])),
+        )
         .build();
     // cxx-qt-build watches what it compiles; the headers those include are ours to name.
     for file in ["momentum.h", "pages.h", "shell.h"] {

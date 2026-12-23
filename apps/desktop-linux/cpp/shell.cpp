@@ -286,7 +286,8 @@ int run(const Options &options)
     context->setContextProperty(QStringLiteral("appCachePath"), qstring(options.cache_dir));
     context->setContextProperty(QStringLiteral("relayScript"), qstring(options.relay_script));
     context->setContextProperty(QStringLiteral("settingsUrl"), QUrl(qstring(options.settings_url)));
-    engine.loadData(bytes(options.qml));
+    // Built in, with what it's made of and the font (build.rs).
+    engine.load(QUrl(QStringLiteral("qrc:/app/src/window.qml")));
     if (engine.rootObjects().isEmpty()) {
         std::fprintf(stderr, "coversync: failed to initialize window (check that the Qt WebEngine QML module is installed)\n");
         return 1;

@@ -913,7 +913,7 @@ cargo run                    # or cargo run -- --server https://n5pro.internal/c
 cargo build --release        # builds target/release/coversync-desktop
 ```
 
-The window is implemented in C++ and QML (`cpp/`, `src/window.qml`) and the rest
+The window is implemented in C++ and QML (`cpp/`, `src/*.qml`) and the rest
 in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
 Wayland. Single-instance launches forward their arguments to the running process
 over a socket and exit. The fallback page is served from `coversync://app/` and
