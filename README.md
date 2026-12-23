@@ -422,7 +422,7 @@ copy of a server's Library to another computer; see [Sync agent](#sync-agent)).
 Install the server and enable it as a user service:
 
 ```sh
-sudo pacman -U coversync-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-0.2.0-1-x86_64.pkg.tar.zst
 sudo pacman -S --asdeps chromaprint                # optional: fpcalc for Smart suggestions
 sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import
 systemctl --user enable --now coversyncd
@@ -1047,7 +1047,7 @@ engine (`crates/coversync-replica`); the CLI lives in `crates/coversync-cli`,
 and the `coversync-agent` package bundles it with a systemd user unit:
 
 ```sh
-sudo pacman -U coversync-agent-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-agent-0.2.0-1-x86_64.pkg.tar.zst
 coversync setup --server https://n5pro.internal/coversync --root ~/Music/Library
 systemctl --user enable --now coversync-agent
 systemctl --user status coversync-agent    # what it's doing, in a line
@@ -1133,8 +1133,10 @@ Linux container and runs rustfmt, Clippy, and its tests.
 
 ### Release
 
-1. Set `[workspace.package].version` in the root `Cargo.toml` and `pkgver` in
-   `packaging/arch/PKGBUILD` to the new version, with `pkgrel=1`. Run
+1. Set `[workspace.package].version` in the root `Cargo.toml`, `version` in
+   `apps/desktop-linux/Cargo.toml` (outside the workspace; the Linux app reports
+   it when it pairs) and `pkgver` in `packaging/arch/PKGBUILD` to the new
+   version, with `pkgrel=1`. Run
    `cargo metadata --format-version 1 > /dev/null` from the repository root and
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.
