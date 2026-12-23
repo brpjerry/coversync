@@ -27,9 +27,9 @@ It signs in with the password in COVERSYNC_PASSWORD, or the one after --password
     closes. Needs an album in the Library, and two in the Inbox that miss only text tags the
     Library rules require. The page's saves, imports, lookups and uploads are refused before
     they're sent, and nothing is played, so nothing changes.
---lists goes through every listbox the UI has by keyboard alone: its label and value as
-    screen readers get them, opening, moving, typing, Escape and choosing, and that the
-    list is on top of everything and inside the window. Scratch daemons only: it pairs a
+--lists goes through every listbox the UI has by keyboard alone: its role and name in the
+    accessibility tree, opening, moving, typing, Escape, Tab and choosing, and that the list
+    is on top of everything and inside the window. Scratch daemons only: it pairs a
     device. Needs collections set up, an album in the Library and one in the Inbox with
     something to fill in; --phone does it at a phone's size.
 --cover-size tries Appearance's cover size slider instead of the full tour.
@@ -194,13 +194,15 @@ class Driver:
         self.wait("return !document.querySelector('[role=listbox]')")
         return labels
 
-    def choose(self, within, start):
-        """Choose the option that starts with `start` from the listbox in `within`."""
+    def choose(self, within, which):
+        """Choose an option of the listbox in `within`: by its place, its label or how that starts."""
         self.click(f"{within} [role=combobox]")
-        option = ("return [...document.querySelectorAll('[role=listbox] [role=option]')]"
-                  ".find(o => o.textContent.trim().startsWith(arguments[0]))")
-        self.wait(option, 15, start)
-        self._click(self.js(option, start))
+        option = ("const all = [...document.querySelectorAll('[role=listbox] [role=option]')], which = arguments[0];"
+                  "const text = o => o.textContent.trim();"
+                  "return typeof which === 'number' ? all[which]"
+                  " : all.find(o => text(o) === which) ?? all.find(o => text(o).startsWith(which))")
+        self.wait(option, 15, which)
+        self._click(self.js(option, which))
         self.wait("return !document.querySelector('[role=listbox]')")
 
     def open_setup(self, label):
@@ -1163,7 +1165,7 @@ def lists_flow(d, out, tag, base):
             d.click(".toggle") if open_ else press(d, ESCAPE)
             time.sleep(0.6)
 
-    def try_list(within, label, shot, choose=True):
+    def try_list(within, label, shot):
         css = f"{within} [role=combobox]"
         d.wait("return !!document.querySelector(arguments[0])", 15, css)
         d.js("const b = document.querySelector(arguments[0]); b.scrollIntoView({block: 'center'}); b.focus()", css)
@@ -1203,12 +1205,13 @@ def lists_flow(d, out, tag, base):
         d.wait("return !document.querySelector('[role=listbox]')")
         check(not d.js(is_open, css) and d.js(value, css) == before and d.js("return document.activeElement === document.querySelector(arguments[0])", css),
               "Escape closes only the list, with nothing chosen")
-        if choose:
-            press(d, ENTER)
-            press(d, END)
-            press(d, ENTER)
-            d.wait("return !document.querySelector('[role=listbox]')")
-        return can[-1]
+        # The last one, or the first when it has that already: another value either way.
+        key, target = (HOME, can[0]) if before == can[-1] else (END, can[-1])
+        press(d, ENTER)
+        press(d, key)
+        press(d, ENTER)
+        d.wait("return !document.querySelector('[role=listbox]')")
+        return target
 
     def value(within):
         return d.js("return document.querySelector(arguments[0])?.textContent.trim()", f"{within} [role=combobox]")
@@ -1219,6 +1222,15 @@ def lists_flow(d, out, tag, base):
     drawer(True)
     last = try_list("aside", "Tag to filter by", "1-filter")
     check(value("aside") == last, f"{last} chosen")
+    on = "return document.activeElement === document.querySelector('aside [role=combobox]')"
+    away = UP if d.options("aside")[-1] == last else DOWN
+    press(d, ENTER)
+    press(d, away)
+    press(d, TAB)
+    d.wait("return !document.querySelector('[role=listbox]')")
+    check(value("aside") != last and not d.js(on), f"Tab chooses {value('aside')} and moves on")
+    chord(d, SHIFT, TAB)
+    check(d.js(on), "Shift+Tab comes back")
     drawer(False)
 
     d.click(".cell:nth-child(1) .card button")
@@ -1270,9 +1282,13 @@ def lists_flow(d, out, tag, base):
     d.open_setup("Library setup")
     time.sleep(0.8)
     d.wait("return !!document.querySelector('#library-folder')")
+    # Added after those there are.
+    rules = "[aria-labelledby=subs-title] .subs > .sub"
+    n = d.js("return document.querySelectorAll(arguments[0]).length", rules) + 1
     d.click_text("main", "Add substitution")
-    last = try_list(".sub", "Add a tag substitution 1 changes", "7-substitution")
-    check(value(".sub") == "Add a tag…" and last in d.js("return document.querySelector('.sub .phrase.tag').textContent"),
+    rule = f"{rules}:nth-child({n})"
+    last = try_list(rule, f"Add a tag substitution {n} changes", "7-substitution")
+    check(value(rule) == "Add a tag…" and last in d.js("return document.querySelector(arguments[0]).textContent", f"{rule} .phrase.tag"),
           f"{last} added")
     d.click_text("main", "Revert")
 
@@ -1663,7 +1679,7 @@ def suggest_flow(d, out, tag, album, superset=None):
     d.shot(out / f"11e-suggest-more-{tag}.png")
     other = d.options(".suggest")
     print("candidates:", other)
-    d.choose(".suggest", other[1])
+    d.choose(".suggest", 1)  # Two releases can read the same.
     d.wait("return !!document.querySelector('.suggest .match') && /Selected manually/.test(document.querySelector('.suggest .facts').textContent)", 30)
     time.sleep(0.6)
     describe_suggestions(d, "switched")

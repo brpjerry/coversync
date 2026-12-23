@@ -39,8 +39,10 @@
 	let button = $state<HTMLButtonElement>();
 	let list = $state<HTMLElement>();
 	let open = $state(false);
-	/** The option Enter chooses, -1 for none. */
-	let at = $state(-1);
+	/** The value of the option Enter chooses: the options can change while it's open. */
+	let active = $state<V>();
+	/** Where that option is, -1 for none. Never on a prompt: Tab would choose the option after it unseen. */
+	let at = $derived(all.findIndex((o) => !o.disabled && o.value === active));
 	/** Letters typed to jump to an option; a pause starts over. */
 	let text = '';
 	let textAt = 0;
@@ -50,8 +52,7 @@
 		// Safari doesn't focus a button it clicks.
 		button?.focus({ preventScroll: true });
 		text = '';
-		// Not on a prompt: Tab would choose the option after it unseen.
-		at = all[start]?.disabled ? -1 : start;
+		active = all[start]?.value;
 		open = true;
 	}
 	function choose(i: number) {
@@ -59,15 +60,19 @@
 		const option = all[i];
 		if (option && !option.disabled && i !== chosen) onchoose(option.value);
 	}
-	function go(to: number) {
-		at = to;
+	/** Move to an option, by what was typed or (starting that over) by another key. */
+	function go(to: number, by = '') {
+		active = all[to]?.value;
+		text = by;
 		reveal(false);
 	}
+	/** Go to the option typed, with this key; false when there's none. */
 	function jump(e: KeyboardEvent) {
 		text = e.timeStamp - textAt < PAUSE ? text + e.key : e.key;
 		textAt = e.timeStamp;
 		const to = typed(all, text, at);
-		if (to >= 0) go(to);
+		if (to >= 0) go(to, text);
+		return to >= 0;
 	}
 
 	/** Scroll the current option into the list's view, or to its middle. */
@@ -88,9 +93,14 @@
 		if (e.isComposing) return;
 		const chord = e.ctrlKey || e.metaKey;
 		const letter = e.key.length === 1 && !chord && !e.altKey;
-		if (!open) {
-			// Such as Ctrl+Enter, which saves.
-			if (chord) return;
+		if (e.repeat && ['Enter', ' ', 'Escape'].includes(e.key)) {
+			// Held down, it has done its work: the dialog would save what was just chosen, or close.
+		} else if (!open) {
+			if (chord) {
+				// Such as Ctrl+Enter, which saves, and would click the button too.
+				if (e.key === 'Enter') e.preventDefault();
+				return;
+			}
 			if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp')
 				show();
 			else if (e.key === 'Home') show(move(all, -1, 1));
@@ -104,9 +114,11 @@
 			choose(at);
 			return;
 		} else if (e.key === 'Escape') open = false;
-		else if (e.key === ' ' && text && e.timeStamp - textAt < PAUSE) jump(e);
-		else if (e.key === 'Enter' || e.key === ' ') choose(at);
-		else if (e.key === 'ArrowDown') go(move(all, at, 1));
+		else if (e.key === 'Enter' || e.key === ' ') {
+			// A space can be typed as well, where an option has one there.
+			const typing = e.key === ' ' && text && e.timeStamp - textAt < PAUSE;
+			if (!typing || !jump(e)) choose(at);
+		} else if (e.key === 'ArrowDown') go(move(all, at, 1));
 		else if (e.key === 'ArrowUp') go(at < 0 ? move(all, all.length, -1) : move(all, at, -1));
 		else if (e.key === 'PageDown') go(move(all, at, 10));
 		else if (e.key === 'PageUp') go(move(all, at, -10));
@@ -201,7 +213,7 @@
 		aria-selected={i === chosen}
 		aria-disabled={option.disabled}
 		onclick={() => !option.disabled && choose(i)}
-		onpointermove={() => !option.disabled && at !== i && (at = i)}
+		onpointermove={() => !option.disabled && at !== i && (active = option.value)}
 	>
 		<span>{option.label}</span>
 		{#if i === chosen && !option.disabled}
@@ -291,15 +303,16 @@
 	.listbox.changed.elsewhere {
 		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
-	.listbox.invalid {
-		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
-		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
-	}
 	.listbox:focus,
 	.listbox[aria-expanded='true'] {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		background: var(--bg-raised);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+	}
+	/* Focused too: the dialog opens on it. */
+	.listbox.invalid {
+		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
+		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
 	}
 	.listbox.bare {
 		height: 100%;
@@ -377,6 +390,14 @@
 	}
 	.option.at {
 		background: var(--surface-hover);
+	}
+	/* High contrast drops the backgrounds and shadows that show where the keys are. */
+	@media (forced-colors: active) {
+		.listbox:focus,
+		.option.at {
+			outline: 2px solid Highlight;
+			outline-offset: -2px;
+		}
 	}
 	.option[aria-selected='true'] {
 		font-weight: 600;

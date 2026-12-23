@@ -177,6 +177,58 @@ it('leaves its keys to the dialog around it when they are not its own', () => {
 });
 
 // Bugs caught: 0, False positives: 0
+it('acts once on a key held down', () => {
+	show('');
+	const held = { key: 'Enter', ctrlKey: true };
+	// The dialog around it would save what was only just chosen.
+	press('Enter', 'ArrowDown', held, { ...held, repeat: true });
+	expect(chosen).toEqual(['Albums']);
+	expect(outer).toEqual([]);
+	press('Enter', { key: 'Enter', repeat: true });
+	expect(isOpen()).toBe(true);
+	press('Escape', { key: 'Escape', repeat: true });
+	expect(isOpen()).toBe(false);
+	expect(outer).toEqual([]);
+	// Pressed anew it's the dialog's, and never a click on the button as well.
+	expect(press(held)).toEqual([false]);
+	expect(outer).toEqual(['Enter']);
+	expect(isOpen()).toBe(false);
+	// Moving is what holding a key is for.
+	press('Enter', 'Home', { key: 'ArrowDown', repeat: true }, { key: 'ArrowDown', repeat: true });
+	expect(current()).toBe('Albums');
+});
+
+// Bugs caught: 0, False positives: 0
+it('starts typing over once moved, and chooses with a Space no option has there', () => {
+	show('');
+	press('l', 'ArrowDown');
+	expect(current()).toBe('Live sets');
+	press('a');
+	expect(current()).toBe('Albums');
+	press(' ');
+	expect(chosen).toEqual(['Albums']);
+	expect(isOpen()).toBe(false);
+	press('l', 'ArrowDown', ' ');
+	expect(chosen).toEqual(['Albums', 'Live sets']);
+});
+
+// Bugs caught: 0, False positives: 0
+it('stays on its option when the options change under it', () => {
+	show('');
+	press('Enter', 'ArrowDown', 'ArrowDown');
+	expect(current()).toBe('Live recordings');
+	props.options = collections.filter((o) => o.value !== 'Albums');
+	flushSync();
+	expect(current()).toBe('Live recordings');
+	// Gone itself, it leaves none to choose.
+	props.options = collections.filter((o) => o.value !== 'Live recordings');
+	flushSync();
+	expect(current()).toBeNull();
+	press('Tab');
+	expect(chosen).toEqual([]);
+});
+
+// Bugs caught: 0, False positives: 0
 it('never chooses a prompt, nor an option not looked at yet', () => {
 	show('', [
 		{ value: '', label: 'Choose a device', disabled: true },
