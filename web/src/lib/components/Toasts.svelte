@@ -20,7 +20,7 @@
 					size={16}
 				/>{/if}
 			{#if t.kind === 'progress'}<span class="spin"><LoaderCircle size={16} /></span>{/if}
-			<span>{t.message}</span>
+			<span class="message">{t.message}</span>
 			{#if t.action}
 				<button
 					class="action"
@@ -60,6 +60,15 @@
 		border: 1px solid var(--border-strong);
 		box-shadow: var(--shadow);
 		font-size: 13.5px;
+	}
+	/* Only the message gives way when space is short, breaking even a long path. */
+	.toast > :global(*) {
+		flex: none;
+	}
+	.toast > .message {
+		flex: 0 1 auto;
+		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 	.success :global(svg:first-child) {
 		color: var(--success);
