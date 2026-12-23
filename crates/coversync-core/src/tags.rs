@@ -3880,7 +3880,7 @@ mod tests {
             write_with_kinds(
                 &path("lyrics.mp3"),
                 &TagEdit::default(),
-                &vec![("title", title.to_string())],
+                &[("title", title.to_string())],
             )
             .unwrap();
             let tags = file_tags(&path("lyrics.mp3"), "; ").unwrap();
