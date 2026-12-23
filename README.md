@@ -422,7 +422,7 @@ copy of a server's Library to another computer; see [Sync agent](#sync-agent)).
 Install the server and enable it as a user service:
 
 ```sh
-sudo pacman -U coversync-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-0.2.0-1-x86_64.pkg.tar.zst
 sudo pacman -S --asdeps chromaprint                # optional: fpcalc for Smart suggestions
 sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import
 systemctl --user enable --now coversyncd
@@ -1047,7 +1047,7 @@ engine (`crates/coversync-replica`); the CLI lives in `crates/coversync-cli`,
 and the `coversync-agent` package bundles it with a systemd user unit:
 
 ```sh
-sudo pacman -U coversync-agent-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-agent-0.2.0-1-x86_64.pkg.tar.zst
 coversync setup --server https://n5pro.internal/coversync --root ~/Music/Library
 systemctl --user enable --now coversync-agent
 systemctl --user status coversync-agent    # what it's doing, in a line
