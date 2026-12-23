@@ -798,6 +798,12 @@ in `/api/status` (`scan.errors`), and the log names each one. This can't cover a
 link to the mount point of a disk that isn't mounted: that is an empty folder
 like any other, and a scan removes the tracks that were in it.
 
+After an update that reads tags differently, the next scan reads every file
+again. If an unchanged file it indexed before can't be read, or a folder holding
+such files, every scan reads the whole Inbox or Library again until it can. The
+log names the path: repair or remove the file, or restore access to the folder.
+New and changed files that can't be read don't cause this.
+
 Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
 hexadecimal characters), paired with the file size and nanosecond modification
 time it covers. Imports copy tracks in parallel, preserving filesystem reflinks
