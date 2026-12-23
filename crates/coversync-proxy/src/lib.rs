@@ -668,11 +668,19 @@ fn client() -> io::Result<HttpsClient> {
     // The system's certificate store: a LAN server's CA (mkcert's, say) is
     // trusted once it's installed there.
     let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_provider_and_platform_verifier(rustls::crypto::ring::default_provider())?
+        .with_provider_and_platform_verifier(tls_provider())?
         .https_or_http()
         .enable_http1()
         .wrap_connector(http);
     Ok(Client::builder(TokioExecutor::new()).build(https))
+}
+
+/// ring's TLS code. rustls calls it deprecated because it has no post-quantum
+/// key exchange; aws-lc-rs, which has, is a large C library to build for
+/// phones and ARM, so the clients stay with ring.
+#[allow(deprecated)]
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 fn random_hex() -> io::Result<String> {

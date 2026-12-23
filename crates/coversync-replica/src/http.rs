@@ -106,7 +106,7 @@ impl Api {
         let builder = hyper_rustls::HttpsConnectorBuilder::new();
         let https = match &server.tls {
             Tls::System => builder
-                .with_provider_and_platform_verifier(rustls::crypto::ring::default_provider())
+                .with_provider_and_platform_verifier(tls_provider())
                 .map_err(|e| Error::Network(format!("TLS setup failed: {e}")))?,
             Tls::Config(config) => {
                 // The connector picks the protocol (HTTP/1.1) itself, and
@@ -306,19 +306,25 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     out
 }
 
+/// ring's TLS code. rustls calls it deprecated because it has no post-quantum
+/// key exchange; aws-lc-rs, which has, is a large C library to build for
+/// phones and ARM, so the clients stay with ring.
+#[allow(deprecated)]
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_tls_config_naming_a_protocol_is_taken() {
-        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_no_client_auth();
+        let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let server = Server {
             url: "https://example.invalid".into(),
