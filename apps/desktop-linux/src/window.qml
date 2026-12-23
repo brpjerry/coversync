@@ -174,8 +174,8 @@ Window {
             // with black text, whatever the page looks like.
             onTooltipRequested: function (request) {
                 request.accepted = true;
-                // None over the window's dialog: the page is out of reach while it shows.
-                if (request.type === TooltipRequest.Show && !dialog.visible)
+                // None over the window's dialog or menu: the page is out of reach while they show.
+                if (request.type === TooltipRequest.Show && !dialog.visible && !menu.visible)
                     tip.show(request.text, request.x, request.y);
                 else
                     tip.hide();
@@ -341,7 +341,7 @@ Window {
             }
             onTooltipRequested: function (request) {
                 request.accepted = true;
-                if (request.type === TooltipRequest.Show && !dialog.visible)
+                if (request.type === TooltipRequest.Show && !dialog.visible && !menu.visible)
                     tip.show(request.text, request.x + parent.x + settingsLoader.parent.x, request.y + parent.y + settingsLoader.parent.y);
                 else
                     tip.hide();

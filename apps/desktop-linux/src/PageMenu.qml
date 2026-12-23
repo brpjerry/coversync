@@ -45,7 +45,8 @@ Item {
             if (can(ContextMenuRequest.CanCut))
                 edits.push(action("Cut", WebEngineView.Cut));
         }
-        if (request.selectedText !== "" && can(ContextMenuRequest.CanCopy))
+        // A field scrolled out of sight doesn't say what's selected in it, only that it can be copied.
+        if ((request.isContentEditable || request.selectedText !== "") && can(ContextMenuRequest.CanCopy))
             edits.push(action("Copy", WebEngineView.Copy));
         if (request.isContentEditable && can(ContextMenuRequest.CanPaste))
             edits.push(action("Paste", WebEngineView.Paste));
@@ -64,8 +65,11 @@ Item {
             return;
         entries = all;
         current = -1;
-        card.x = x + card.width > width - 8 ? Math.max(8, x - card.width) : x;
-        card.y = y + card.height > height - 8 ? Math.max(8, y - card.height) : y;
+        // To the other side of `x`, `y` where there's no room, and inside the window even if they aren't: the
+        // keyboard asks where the text is, which can be scrolled out of sight.
+        const place = (at, size, room) => Math.max(8, Math.min(at + size > room - 8 ? at - size : at, room - size - 8));
+        card.x = place(x, card.width, width);
+        card.y = place(y, card.height, height);
         visible = true;
         forceActiveFocus();
     }
@@ -107,7 +111,7 @@ Item {
             move(0, -1);
         else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
             choose(current);
-        else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab)
+        else if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
             close();
         event.accepted = true;
     }

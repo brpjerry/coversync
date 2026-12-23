@@ -132,6 +132,11 @@ Item {
             dialog.shownAt -= 1000;
             keyClick(Qt.Key_Return);
             compare(answers, [true]);
+
+            // Turning it down needs no wait.
+            dialog.ask(request(JavaScriptDialogRequest.DialogTypeConfirm, own));
+            keyClick(Qt.Key_Escape);
+            compare(answers, [true, false]);
         }
     }
 }

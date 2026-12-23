@@ -100,6 +100,13 @@ Item {
             }), view, 10, 10);
             compare(offered(), ["Paste"]);
 
+            // Asked for with the keyboard in a field out of sight: its selected text isn't told.
+            menu.ask(request({
+                "isContentEditable": true,
+                "editFlags": ContextMenuRequest.CanCut | ContextMenuRequest.CanCopy
+            }), view, 10, 10);
+            compare(offered(), ["Cut", "Copy"]);
+
             menu.ask(request({
                 "linkUrl": Qt.url("https://example.com/a"),
                 "selectedText": "words"
@@ -162,6 +169,20 @@ Item {
             verify(!menu.visible);
             compare(closed.count, 1);
             compare(ran, []);
+
+            for (const key of [Qt.Key_Tab, Qt.Key_Backtab]) {
+                menu.ask(text, view, 10, 10);
+                keyClick(key);
+                verify(!menu.visible);
+            }
+            // With nothing picked out, there's nothing to do yet.
+            menu.ask(text, view, 10, 10);
+            keyClick(Qt.Key_Return);
+            keyClick(Qt.Key_Space);
+            verify(menu.visible);
+            keyClick(Qt.Key_Down);
+            keyClick(Qt.Key_Space);
+            compare(ran, [WebEngineView.Undo]);
         }
 
         // Bugs caught: 0, False positives: 0
@@ -184,6 +205,26 @@ Item {
             menu.ask(text, view, 790, 590);
             mouseClick(menu, 700, 560);
             compare(ran, [WebEngineView.Copy, WebEngineView.SelectAll]);
+
+            // A click on its own edge isn't one outside it.
+            menu.ask(text, view, 100, 100);
+            mouseClick(menu, 103, 103);
+            verify(menu.visible);
+            menu.close();
+        }
+
+        // Bugs caught: 0, False positives: 0
+        function test_stays_inside_the_window() {
+            // The keyboard asks for it where the text is, which can be scrolled out of sight.
+            const text = request({
+                "selectedText": "words"
+            });
+            menu.ask(text, view, -50, 2);
+            mouseClick(menu, 220, 47);
+            compare(ran, [WebEngineView.Copy]);
+            menu.ask(text, view, 2000, 2000);
+            mouseClick(menu, 700, 540);
+            compare(ran, [WebEngineView.Copy, WebEngineView.Copy]);
         }
     }
 }
