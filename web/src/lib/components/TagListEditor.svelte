@@ -64,21 +64,27 @@
 								class="mini"
 								onclick={() => list.move(id, -1)}
 								disabled={i === 0}
-								aria-label="Move {appearance.label(id)} up"><ChevronUp size={16} /></button
+								aria-label="Move {appearance.label(id)} up"
 							>
+								<ChevronUp size={16} />
+							</button>
 							<button
 								class="mini"
 								onclick={() => list.move(id, 1)}
 								disabled={i === list.items.length - 1}
-								aria-label="Move {appearance.label(id)} down"><ChevronDown size={16} /></button
+								aria-label="Move {appearance.label(id)} down"
 							>
+								<ChevronDown size={16} />
+							</button>
 							<button
 								class="mini remove"
 								onclick={() => list.remove(id)}
 								disabled={!list.removable(id)}
 								title={list.removable(id) ? undefined : 'Keep at least one'}
-								aria-label="Remove {appearance.label(id)}"><X size={16} /></button
+								aria-label="Remove {appearance.label(id)}"
 							>
+								<X size={16} />
+							</button>
 						</span>
 					</li>
 				{/each}

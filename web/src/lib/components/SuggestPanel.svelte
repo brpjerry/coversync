@@ -571,8 +571,10 @@
 			title="Reset to MusicBrainz value"
 			aria-label="Reset {name} to MusicBrainz value"
 			onclick={() => update(row, suggestedFor(row, ids), false)}
-			transition:fade={{ duration: 120 }}><Undo2 size={13} /></button
+			transition:fade={{ duration: 120 }}
 		>
+			<Undo2 size={13} />
+		</button>
 	{/if}
 {/snippet}
 
@@ -632,9 +634,9 @@
 			{:else if c.error}
 				<span class="art-error">{c.error}</span>
 			{:else}
-				<span class="fetching"
-					><span class="spin"><LoaderCircle size={13} /></span> Fetching from Cover Art Archive…</span
-				>
+				<span class="fetching">
+					<span class="spin"><LoaderCircle size={13} /></span> Fetching from Cover Art Archive…
+				</span>
 			{/if}
 		</span>
 		{#if c.art?.from === 'release_group'}<span class="scope">release group</span>{/if}
@@ -653,15 +655,17 @@
 				<span class="was" class:empty={row.fill}>{row.fill ? 'empty' : 'differs'}</span>
 				<ArrowRight size={13} />
 				{#if others > 0}
-					<span class="now" class:mono={ID_KINDS.test(row.kind)} title={row.value}>{row.value}</span
-					>
+					<span class="now" class:mono={ID_KINDS.test(row.kind)} title={row.value}>
+						{row.value}
+					</span>
 					<button
 						class="others tabular"
 						aria-expanded={open}
 						title={open ? 'Hide per-track values' : 'Edit per-track values'}
 						onclick={() => (open ? opened.delete(row.key) : opened.add(row.key))}
-						>+{others} more <span class="chev" class:open><ChevronDown size={11} /></span></button
 					>
+						+{others} more <span class="chev" class:open><ChevronDown size={11} /></span>
+					</button>
 					{@render reset(row, row.ids, `${label(row.kind)} for every track`)}
 				{:else}
 					{@render editor(row, row.ids, label(row.kind))}
@@ -673,9 +677,9 @@
 					<s class="was" title={row.current ?? ''}>{row.mixed ? 'varies' : row.current}</s>
 				{/if}
 				<ArrowRight size={13} />
-				{#if row.original}<span class="roman" title="Romanized from {row.original}"
-						><Languages size={12} /></span
-					>{/if}
+				{#if row.original}<span class="roman" title="Romanized from {row.original}">
+						<Languages size={12} />
+					</span>{/if}
 				{@render editor(row, row.ids, label(row.kind))}
 			{/if}
 		</span>
@@ -692,8 +696,9 @@
 				{@const t = tracks.find((x) => x.id === id)}
 				{@const name = t?.title || t?.file_name || ''}
 				<div class="track-value">
-					<span class="pos tabular">{result?.tracks.find((x) => x.id === id)?.position ?? '–'}</span
-					>
+					<span class="pos tabular">
+						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
+					</span>
 					<span class="track-title" title={name}>{name}</span>
 					<span class="diff">{@render editor(row, [id], `${label(row.kind)}, ${name}`)}</span>
 				</div>
@@ -708,26 +713,26 @@
 	aria-busy={lookup?.state === 'running'}
 >
 	<header class="suggest-head">
-		<span class="badge" class:busy={!lookup || lookup.state === 'running'}
-			><Sparkles size={16} /></span
-		>
+		<span class="badge" class:busy={!lookup || lookup.state === 'running'}>
+			<Sparkles size={16} />
+		</span>
 		<div class="head-main">
 			<h3 id="suggest-title-{uid}">MusicBrainz suggestions</h3>
 			{#if !lookup || lookup.state === 'running'}
 				{@const s = lookup?.state === 'running' ? lookup : null}
 				<p class="stage">
-					{#key s?.stage}<span in:fade={{ duration: 160 }}
-							>{STAGES[s?.stage ?? 'reading']}{#if s?.stage === 'fingerprinting' && s.total}
-								· {s.done} of {s.total}{/if}…</span
-						>{/key}
+					{#key s?.stage}<span in:fade={{ duration: 160 }}>
+							{STAGES[s?.stage ?? 'reading']}{#if s?.stage === 'fingerprinting' && s.total}
+								· {s.done} of {s.total}{/if}…
+						</span>{/key}
 				</p>
-				<span class="progress" class:known={s?.stage === 'fingerprinting' && !!s.total}
-					><span
+				<span class="progress" class:known={s?.stage === 'fingerprinting' && !!s.total}>
+					<span
 						style:transform={s?.stage === 'fingerprinting' && s.total
 							? `scaleX(${s.done / s.total})`
 							: undefined}
-					></span></span
-				>
+					></span>
+				</span>
 			{:else if lookup.state === 'failed'}
 				<p class="stage error"><TriangleAlert size={14} /> {lookup.error}</p>
 			{:else if result?.release}
@@ -746,13 +751,14 @@
 					]
 						.filter(Boolean)
 						.join(' · ')}
-					<span class="how"
-						>{how}{#if lookedUp}<span
+					<span class="how">
+						{how}{#if lookedUp}<span
 								class="saved"
 								title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-								>{` · looked up ${lookedUp}`}</span
-							>{/if}</span
-					>
+							>
+								{` · looked up ${lookedUp}`}
+							</span>{/if}
+					</span>
 				</p>
 			{:else}
 				<p class="stage">
@@ -761,8 +767,9 @@
 						: 'No MusicBrainz match found.'}{#if lookedUp}<span
 							class="saved"
 							title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-							>{` · looked up ${lookedUp}`}</span
-						>{/if}
+						>
+							{` · looked up ${lookedUp}`}
+						</span>{/if}
 				</p>
 			{/if}
 		</div>
@@ -789,8 +796,10 @@
 					href="https://musicbrainz.org/release/{result.release.id}"
 					target="_blank"
 					rel="noreferrer"
-					title="Open release on MusicBrainz">MusicBrainz <ExternalLink size={13} /></a
+					title="Open release on MusicBrainz"
 				>
+					MusicBrainz <ExternalLink size={13} />
+				</a>
 				<button
 					class="btn sm square"
 					onclick={() => relook(true)}
@@ -872,24 +881,24 @@
 		{#if unpaired.length && unpaired.length < tracks.length}
 			<p class="note">
 				<Info size={14} />
-				<span
-					>Not matched on this release, so only album-wide tags are suggested for {unpaired
+				<span>
+					Not matched on this release, so only album-wide tags are suggested for {unpaired
 						.map((t) => t.title || t.file_name)
-						.join(', ')}.</span
-				>
+						.join(', ')}.
+				</span>
 			</p>
 		{/if}
 		{#if result.release && missingRows.length}
 			<div class="missing" transition:slide={{ duration: 200 }}>
 				<p class="note">
 					<ListX size={14} />
-					<span
-						>{missingCount} of {result.release.track_count} release
+					<span>
+						{missingCount} of {result.release.track_count} release
 						{result.release.track_count === 1 ? 'track' : 'tracks'}
 						{missingCount === 1 ? "isn't" : "aren't"} in this album{unpaired.length
 							? ` (or ${missingCount === 1 ? "wasn't" : "weren't"} matched)`
-							: ''}:</span
-					>
+							: ''}:
+					</span>
 				</p>
 				<ol class="missing-list">
 					{#each missingRows.slice(0, MISSING_SHOWN) as m (m.key)}
@@ -910,18 +919,20 @@
 
 		{#if rows.length || artRow}
 			<div class="toolbar" in:fly={{ y: 6, duration: 240, easing: cubicOut }}>
-				<span class="tabular"
-					><b>{on.length + (artOn ? 1 : 0)}</b> of {offered}
-					{offered === 1 ? 'suggestion' : 'suggestions'} selected</span
-				>
+				<span class="tabular">
+					<b>{on.length + (artOn ? 1 : 0)}</b> of {offered}
+					{offered === 1 ? 'suggestion' : 'suggestions'} selected
+				</span>
 				{#each [['all', 'Select all'], ['fill', 'Empty tags only'], ['none', 'None']] as const as [p, name] (p)}
 					<button
 						class="link"
 						onclick={() => {
 							setAll(presetPick[p]);
 							onpreset?.(p);
-						}}>{name}</button
+						}}
 					>
+						{name}
+					</button>
 				{/each}
 			</div>
 
@@ -943,8 +954,11 @@
 							<span class="track-head">
 								<span class="pos tabular">{g.match?.position ?? '–'}</span>
 								<span class="track-title">{g.track.title || g.track.file_name}</span>
-								{#if g.match?.via === 'position'}<span class="via">matched by track number</span
-									>{:else if g.match?.via === 'title'}<span class="via">matched by title</span>{/if}
+								{#if g.match?.via === 'position'}<span class="via">
+										matched by track number
+									</span>{:else if g.match?.via === 'title'}<span class="via">
+										matched by title
+									</span>{/if}
 							</span>
 							{#each g.rows as row (row.key)}
 								{@render suggestion(row)}

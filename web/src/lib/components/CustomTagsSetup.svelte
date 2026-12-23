@@ -107,14 +107,16 @@
 						<button
 							class="remove"
 							aria-label={`Remove collection ${i + 1}`}
-							onclick={() => setup.collections.splice(i, 1)}><X size={15} /></button
+							onclick={() => setup.collections.splice(i, 1)}
 						>
+							<X size={15} />
+						</button>
 					</div>
 				{/each}
 				<div>
-					<button class="btn sm" onclick={() => setup.collections.push('')}
-						><Plus size={14} /> Add collection</button
-					>
+					<button class="btn sm" onclick={() => setup.collections.push('')}>
+						<Plus size={14} /> Add collection
+					</button>
 				</div>
 				<p class="hint">
 					In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
@@ -159,20 +161,26 @@
 									type="button"
 									class="scope-btn"
 									aria-pressed={tag.scope === 'album'}
-									onclick={() => (tag.scope = 'album')}>Album</button
+									onclick={() => (tag.scope = 'album')}
 								>
+									Album
+								</button>
 								<button
 									type="button"
 									class="scope-btn"
 									aria-pressed={tag.scope === 'track'}
-									onclick={() => (tag.scope = 'track')}>Track</button
+									onclick={() => (tag.scope = 'track')}
 								>
+									Track
+								</button>
 							</div>
 							<button
 								class="remove"
 								aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
-								onclick={() => setup.removeCustomTag(i)}><X size={15} /></button
+								onclick={() => setup.removeCustomTag(i)}
 							>
+								<X size={15} />
+							</button>
 						</div>
 						{#if err}
 							<p class="row-err" role="alert">{err}</p>
@@ -188,8 +196,9 @@
 					<button
 						class="btn sm"
 						onclick={() => setup.customTags.push({ id: '', label: '', scope: 'album' })}
-						><Plus size={14} /> Add custom tag</button
 					>
+						<Plus size={14} /> Add custom tag
+					</button>
 				</div>
 				<p class="hint">
 					Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,

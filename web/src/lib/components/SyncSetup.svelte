@@ -324,8 +324,9 @@
 							{@const Icon = icon(d)}
 							{@const revoked = d.revoked_at !== null}
 							<li class="device" class:revoked transition:slide={{ duration: 220 }}>
-								<span class="dev-icon" aria-hidden="true"><Icon size={18} strokeWidth={1.8} /></span
-								>
+								<span class="dev-icon" aria-hidden="true">
+									<Icon size={18} strokeWidth={1.8} />
+								</span>
 								{#if editing === d.id}
 									<form
 										class="edit"
@@ -397,9 +398,9 @@
 													onclick={() => confirm(d)}
 													disabled={devices.busy[d.id]}
 												>
-													{#if devices.busy[d.id]}<span class="spin"
-															><LoaderCircle size={14} /></span
-														>{/if}
+													{#if devices.busy[d.id]}<span class="spin">
+															<LoaderCircle size={14} />
+														</span>{/if}
 													{confirming.action === 'revoke' ? 'Revoke' : 'Remove'}
 												</button>
 											</div>
@@ -555,8 +556,9 @@
 												Cancel
 											</button>
 											<button class="btn sm primary" disabled={devices.busy[d.id]}>
-												{#if devices.busy[d.id]}<span class="spin"><LoaderCircle size={14} /></span
-													>{/if}
+												{#if devices.busy[d.id]}<span class="spin">
+														<LoaderCircle size={14} />
+													</span>{/if}
 												Save
 											</button>
 										</div>

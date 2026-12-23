@@ -89,13 +89,13 @@
 					{#if player.buffering}
 						<span class="spin"><LoaderCircle size={20} /></span>
 					{:else if player.playing}
-						<span in:scale={{ duration: 220, start: 0.5 }}
-							><Pause size={20} fill="currentColor" strokeWidth={0} /></span
-						>
+						<span in:scale={{ duration: 220, start: 0.5 }}>
+							<Pause size={20} fill="currentColor" strokeWidth={0} />
+						</span>
 					{:else}
-						<span class="nudge" in:scale={{ duration: 220, start: 0.5 }}
-							><Play size={20} fill="currentColor" strokeWidth={0} /></span
-						>
+						<span class="nudge" in:scale={{ duration: 220, start: 0.5 }}>
+							<Play size={20} fill="currentColor" strokeWidth={0} />
+						</span>
 					{/if}
 				</button>
 				<button class="icon-btn" onclick={() => player.next()} aria-label="Next">
@@ -103,9 +103,9 @@
 				</button>
 			</div>
 			<div class="timeline">
-				<span class="t tabular"
-					>{duration((scrubbing !== null ? scrubbing * player.duration : player.time) * 1000)}</span
-				>
+				<span class="t tabular">
+					{duration((scrubbing !== null ? scrubbing * player.duration : player.time) * 1000)}
+				</span>
 				<div
 					class="bar"
 					class:active={scrubbing !== null}

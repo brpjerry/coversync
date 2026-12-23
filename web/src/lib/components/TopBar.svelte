@@ -102,9 +102,9 @@
 		>
 			{#if sidebarOpen}<PanelLeftClose size={19} />{:else}<PanelLeftOpen size={19} />{/if}
 			{#if filtered && !sidebarOpen && !setup}
-				<span class="filtered tabular" aria-hidden="true" transition:fade={{ duration: 160 }}
-					>{filtered}</span
-				>
+				<span class="filtered tabular" aria-hidden="true" transition:fade={{ duration: 160 }}>
+					{filtered}
+				</span>
 			{/if}
 		</button>
 		<div class="brand">

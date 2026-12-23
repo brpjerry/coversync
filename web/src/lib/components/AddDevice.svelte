@@ -338,9 +338,9 @@
 			<div>
 				<h2 id="add-device-title">Add device</h2>
 			</div>
-			<button bind:this={closeButton} class="icon-btn close" onclick={close} aria-label="Close"
-				><X size={19} /></button
-			>
+			<button bind:this={closeButton} class="icon-btn close" onclick={close} aria-label="Close">
+				<X size={19} />
+			</button>
 		</header>
 
 		{#if phase === 'form'}
@@ -494,9 +494,9 @@
 				{/if}
 			</div>
 			<footer class="foot">
-				<button class="btn sm link-btn" onclick={copyLink} data-focus
-					><Copy size={14} /> Copy link</button
-				>
+				<button class="btn sm link-btn" onclick={copyLink} data-focus>
+					<Copy size={14} /> Copy link
+				</button>
 				<button class="btn" onclick={close}>Cancel</button>
 			</footer>
 		{:else if phase === 'paired'}
@@ -532,9 +532,9 @@
 							/>{/if} New code
 					</button>
 				{/if}
-				<button class="btn primary" onclick={close} data-focus={revoked ? undefined : true}
-					>Done</button
-				>
+				<button class="btn primary" onclick={close} data-focus={revoked ? undefined : true}>
+					Done
+				</button>
 			</footer>
 		{:else}
 			<div class="body result" in:fade={{ duration: 200 }}>
