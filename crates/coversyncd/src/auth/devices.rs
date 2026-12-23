@@ -18,7 +18,7 @@
 use std::net::IpAddr;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -40,6 +40,10 @@ const MAX_APP_VERSION: usize = 64;
 const MAX_PLATFORM: usize = 32;
 /// Longest host name a device may report, as DNS allows.
 const MAX_HOSTNAME: usize = 253;
+/// The longest pairing request read, in bytes. The clients send at most about
+/// 1.5 KB, with every field at its longest and no character escaped. A longer
+/// one is refused before a code sent over plain HTTP can be cancelled.
+const MAX_PAIR_BODY: usize = 4 * 1024;
 
 pub fn router() -> Router<Shared> {
     Router::new()
@@ -55,7 +59,11 @@ pub fn router() -> Router<Shared> {
         .route("/api/pairings/{id}", get(status).delete(close))
         .route("/api/pairing/setup", get(setup).put(save_setup))
         .route("/api/pairing/check-ca", get(check_ca))
-        .route("/api/pair", post(pair))
+        // Open to all, so no more is read than a real request could need.
+        .route(
+            "/api/pair",
+            post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
+        )
         .route("/api/hello/ca", get(serve_ca))
 }
 
