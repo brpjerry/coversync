@@ -2259,125 +2259,128 @@
 	</div>
 </div>
 
-{#if narrow && drawerOpen}
-	<button
-		class="scrim"
-		aria-label="Close sidebar"
-		onclick={() => (drawerOpen = false)}
-		transition:fade={{ duration: 260 }}
-	></button>
-{/if}
+<!-- The problems list can open over anything here and after it: until it closes, keys reach only it and the toasts. -->
+<div inert={!!problems}>
+	{#if narrow && drawerOpen}
+		<button
+			class="scrim"
+			aria-label="Close sidebar"
+			onclick={() => (drawerOpen = false)}
+			transition:fade={{ duration: 260 }}
+		></button>
+	{/if}
 
-{#if sheetAlbum}
-	<AlbumDetail
-		bind:this={sheet}
-		album={sheetAlbum}
-		detail={sheetDetail}
-		onclose={close}
-		{onsaved}
-		{customTagValues}
-		onimport={sheetAlbum.collection === 'inbox'
-			? (edits) => startImport(sheetAlbum!, edits)
-			: undefined}
-		onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
-		changed={holding?.changed ?? false}
-		onreload={reloadHeld}
-		{ondraft}
-		kept={holding?.kept ?? null}
-		{onrefused}
-		{ondiscard}
-	/>
-{/if}
-
-<!-- Not while a batch is up: an album opened under it would have an Import of its own. -->
-<PlayerBar onopen={batchShown ? undefined : (id) => byId.get(id) && open(byId.get(id)!)} />
-{#if menu}
-	<!-- Keyed so a right-click on another card places a fresh menu. -->
-	{#key menu}
-		<ContextMenu
-			x={menu.x}
-			y={menu.y}
-			title={menu.album.title}
-			items={menuItems}
-			onclose={() => (menu = null)}
+	{#if sheetAlbum}
+		<AlbumDetail
+			bind:this={sheet}
+			album={sheetAlbum}
+			detail={sheetDetail}
+			onclose={close}
+			{onsaved}
+			{customTagValues}
+			onimport={sheetAlbum.collection === 'inbox'
+				? (edits) => startImport(sheetAlbum!, edits)
+				: undefined}
+			onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
+			changed={holding?.changed ?? false}
+			onreload={reloadHeld}
+			{ondraft}
+			kept={holding?.kept ?? null}
+			{onrefused}
+			{ondiscard}
 		/>
-	{/key}
-{/if}
+	{/if}
 
-{#if importing}
-	<ImportDialog
-		album={importing.album}
-		plan={importing.plan}
-		baseEdits={importing.edits}
-		label={(id) => setup.label(id)}
-		albumKinds={setup.albumKinds}
-		collections={setup.saved.collections}
-		customTags={setup.saved.customTags}
-		{customTagValues}
-		notEditable={setup.notEditable}
-		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-		kindOrder={setup.kinds.map((k) => k.id)}
-		onclose={() => (importing = null)}
-		onimport={(edits, art, suggested, mbArt) =>
-			runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
-	/>
-{/if}
+	<!-- Not while a batch is up: an album opened under it would have an Import of its own. -->
+	<PlayerBar onopen={batchShown ? undefined : (id) => byId.get(id) && open(byId.get(id)!)} />
+	{#if menu}
+		<!-- Keyed so a right-click on another card places a fresh menu. -->
+		{#key menu}
+			<ContextMenu
+				x={menu.x}
+				y={menu.y}
+				title={menu.album.title}
+				items={menuItems}
+				onclose={() => (menu = null)}
+			/>
+		{/key}
+	{/if}
 
-{#if selecting && gridShown && !sheetAlbum && !overlay}
-	<SelectionBar
-		selected={selected.size}
-		hidden={selectedHidden}
-		shown={visible.length}
-		allShown={visible.every((a) => selected.has(a.id))}
-		onclose={stopSelecting}
-		onall={() => visible.forEach((a) => selected.add(a.id))}
-		onclear={() => selected.clear()}
-	>
-		{#if view === 'inbox'}
-			<button class="btn primary" onclick={importSelected} disabled={!selected.size}>
-				<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
-			</button>
-		{:else}
-			<button
-				class="btn wide-only"
-				onclick={openCollectionMenu}
-				disabled={!selected.size}
-				aria-haspopup="menu"
-				aria-expanded={!!collectionMenu}
-				title="Move selected albums to a collection"
-			>
-				<FolderTree size={15} /> Collection <ChevronDown size={14} />
-			</button>
-			<button class="btn primary" onclick={editSelected} disabled={!selected.size}>
-				<Tags size={15} /> Edit tags…
-			</button>
-		{/if}
-	</SelectionBar>
-{/if}
-{#if collectionMenu && selected.size}
-	<ContextMenu
-		x={collectionMenu.x}
-		y={collectionMenu.y}
-		title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
-		items={collectionItems}
-		anchor={collectionButton}
-		onclose={() => (collectionMenu = null)}
-	/>
-{/if}
-<!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
-{#each tagDialog ? [tagDialog] : [] as d (d)}
-	<TagBatchDialog
-		albums={d.albums}
-		collections={setup.saved.collections}
-		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
-		{customTagValues}
-		suggestions={tagSuggestions}
-		{needed}
-		moves={inStructure}
-		onsave={saveTags}
-		onclose={() => (tagDialog = null)}
-	/>
-{/each}
+	{#if importing}
+		<ImportDialog
+			album={importing.album}
+			plan={importing.plan}
+			baseEdits={importing.edits}
+			label={(id) => setup.label(id)}
+			albumKinds={setup.albumKinds}
+			collections={setup.saved.collections}
+			customTags={setup.saved.customTags}
+			{customTagValues}
+			notEditable={setup.notEditable}
+			coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
+			kindOrder={setup.kinds.map((k) => k.id)}
+			onclose={() => (importing = null)}
+			onimport={(edits, art, suggested, mbArt) =>
+				runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
+		/>
+	{/if}
+
+	{#if selecting && gridShown && !sheetAlbum && !overlay}
+		<SelectionBar
+			selected={selected.size}
+			hidden={selectedHidden}
+			shown={visible.length}
+			allShown={visible.every((a) => selected.has(a.id))}
+			onclose={stopSelecting}
+			onall={() => visible.forEach((a) => selected.add(a.id))}
+			onclear={() => selected.clear()}
+		>
+			{#if view === 'inbox'}
+				<button class="btn primary" onclick={importSelected} disabled={!selected.size}>
+					<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
+				</button>
+			{:else}
+				<button
+					class="btn wide-only"
+					onclick={openCollectionMenu}
+					disabled={!selected.size}
+					aria-haspopup="menu"
+					aria-expanded={!!collectionMenu}
+					title="Move selected albums to a collection"
+				>
+					<FolderTree size={15} /> Collection <ChevronDown size={14} />
+				</button>
+				<button class="btn primary" onclick={editSelected} disabled={!selected.size}>
+					<Tags size={15} /> Edit tags…
+				</button>
+			{/if}
+		</SelectionBar>
+	{/if}
+	{#if collectionMenu && selected.size}
+		<ContextMenu
+			x={collectionMenu.x}
+			y={collectionMenu.y}
+			title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
+			items={collectionItems}
+			anchor={collectionButton}
+			onclose={() => (collectionMenu = null)}
+		/>
+	{/if}
+	<!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
+	{#each tagDialog ? [tagDialog] : [] as d (d)}
+		<TagBatchDialog
+			albums={d.albums}
+			collections={setup.saved.collections}
+			customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
+			{customTagValues}
+			suggestions={tagSuggestions}
+			{needed}
+			moves={inStructure}
+			onsave={saveTags}
+			onclose={() => (tagDialog = null)}
+		/>
+	{/each}
+</div>
 {#each problems ? [problems] : [] as items (items)}
 	<TagBatchProblems
 		{items}
@@ -2392,73 +2395,75 @@
 	/>
 {/each}
 
-{#if batch}
-	{@const b = batch}
-	<!-- Each album's dialog stays once shown, hidden while another is, with what was done in it. -->
-	{#each b.items as item, i (item.album.id)}
-		{#if item.opened && item.plan && (item.status !== 'imported' || (i === b.index && !b.ended))}
-			<ImportDialog
-				hidden={b.ended || i !== b.index}
-				album={item.album}
-				plan={item.plan}
+<div inert={!!problems}>
+	{#if batch}
+		{@const b = batch}
+		<!-- Each album's dialog stays once shown, hidden while another is, with what was done in it. -->
+		{#each b.items as item, i (item.album.id)}
+			{#if item.opened && item.plan && (item.status !== 'imported' || (i === b.index && !b.ended))}
+				<ImportDialog
+					hidden={b.ended || i !== b.index}
+					album={item.album}
+					plan={item.plan}
+					label={(id) => setup.label(id)}
+					albumKinds={setup.albumKinds}
+					collections={setup.saved.collections}
+					customTags={setup.saved.customTags}
+					{customTagValues}
+					notEditable={setup.notEditable}
+					coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
+					kindOrder={setup.kinds.map((k) => k.id)}
+					onclose={stopBatch}
+					onimport={(edits, art, _suggested, mbArt) => batchImport(b, item, edits, art, mbArt)}
+					batch={{
+						batch: b,
+						item,
+						onjump: jumpBatch,
+						onskip: skipBatchItem,
+						onstop: stopBatch
+					}}
+				/>
+			{/if}
+		{/each}
+		<!-- While the album's dialog waits for its plan: the strip, Skip and Stop. -->
+		{#if !b.ended && !b.current.opened}
+			<BatchBar
+				batch={b}
+				onjump={jumpBatch}
+				onskip={skipBatchItem}
+				onstop={stopBatch}
 				label={(id) => setup.label(id)}
-				albumKinds={setup.albumKinds}
-				collections={setup.saved.collections}
-				customTags={setup.saved.customTags}
-				{customTagValues}
-				notEditable={setup.notEditable}
-				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-				kindOrder={setup.kinds.map((k) => k.id)}
-				onclose={stopBatch}
-				onimport={(edits, art, _suggested, mbArt) => batchImport(b, item, edits, art, mbArt)}
-				batch={{
-					batch: b,
-					item,
-					onjump: jumpBatch,
-					onskip: skipBatchItem,
-					onstop: stopBatch
-				}}
 			/>
 		{/if}
-	{/each}
-	<!-- While the album's dialog waits for its plan: the strip, Skip and Stop. -->
-	{#if !b.ended && !b.current.opened}
-		<BatchBar
-			batch={b}
-			onjump={jumpBatch}
-			onskip={skipBatchItem}
-			onstop={stopBatch}
-			label={(id) => setup.label(id)}
-		/>
+		{#if b.ended && !b.dismissed}
+			<BatchSummary
+				batch={b}
+				onretry={retryBatchItem}
+				onshow={(item) => {
+					closeSummary();
+					if (item.libraryId) showInLibrary(item.libraryId);
+				}}
+				onlibrary={() => {
+					closeSummary();
+					setView('library');
+				}}
+				ondone={closeSummary}
+			/>
+		{/if}
 	{/if}
-	{#if b.ended && !b.dismissed}
-		<BatchSummary
-			batch={b}
-			onretry={retryBatchItem}
-			onshow={(item) => {
-				closeSummary();
-				if (item.libraryId) showInLibrary(item.libraryId);
-			}}
-			onlibrary={() => {
-				closeSummary();
-				setView('library');
-			}}
-			ondone={closeSummary}
-		/>
-	{/if}
-{/if}
 
-{#if dragging && canDrop}
-	<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
-		<div class="drop-box">
-			<span class="drop-icon"><Upload size={34} strokeWidth={1.6} /></span>
-			<h2>Drop to upload to Inbox</h2>
-			<p>Subfolders (such as CD1 and CD2) are preserved.</p>
+	{#if dragging && canDrop}
+		<div class="drop" transition:fade={{ duration: 140 }} aria-hidden="true">
+			<div class="drop-box">
+				<span class="drop-icon"><Upload size={34} strokeWidth={1.6} /></span>
+				<h2>Drop to upload to Inbox</h2>
+				<p>Subfolders (such as CD1 and CD2) are preserved.</p>
+			</div>
 		</div>
-	</div>
-{/if}
+	{/if}
 
-<UploadsPanel onshow={batchShown ? undefined : showUploaded} />
+	<UploadsPanel onshow={batchShown ? undefined : showUploaded} />
+</div>
 <Toasts />
 
 <style>
