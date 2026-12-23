@@ -238,9 +238,9 @@
 							/>{:else}<Disc3 size={16} strokeWidth={1.4} />{/if}
 					</span>
 				{/each}
-				{#if albums.length > COVERS}<span class="more tabular"
-						>+{count(albums.length - COVERS)}</span
-					>{/if}
+				{#if albums.length > COVERS}<span class="more tabular">
+						+{count(albums.length - COVERS)}
+					</span>{/if}
 			</div>
 		</header>
 
@@ -263,10 +263,9 @@
 					{#each allKinds as kind (kind)}
 						{@const sum = summary(kind)}
 						<div class="field" class:changed={changed(kind)} class:invalid={emptied(kind)}>
-							<label class="label" for="{uid}-{kind}"
-								>{labelOf(kind)}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}
-									></i>{/if}</label
-							>
+							<label class="label" for="{uid}-{kind}">
+								{labelOf(kind)}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}></i>{/if}
+							</label>
 							{#if kind === 'collection'}
 								<Listbox
 									id="{uid}-{kind}"
@@ -309,16 +308,16 @@
 								/>
 							{/if}
 							{#if emptied(kind)}
-								<span class="note error"
-									>{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
+								<span class="note error">
+									{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
 										? 'None'
-										: 'empty'}.</span
-								>
+										: 'empty'}.
+								</span>
 							{:else if sum.more > 0}
 								<details class="note tabular">
-									<summary
-										>{changed(kind) ? 'Was ' : ''}{sum.shown} · +{count(sum.more)} more</summary
-									>
+									<summary>
+										{changed(kind) ? 'Was ' : ''}{sum.shown} · +{count(sum.more)} more
+									</summary>
 									{sum.rest}
 								</details>
 							{:else if sum.shown}
@@ -334,10 +333,10 @@
 			<p class="moves">
 				{#if moving.length}
 					<FolderTree size={14} />
-					<span
-						>{moving.join(' and ')}
-						{moving.length === 1 ? 'is' : 'are'} used in the folder structure; saving may move albums.</span
-					>
+					<span>
+						{moving.join(' and ')}
+						{moving.length === 1 ? 'is' : 'are'} used in the folder structure; saving may move albums.
+					</span>
 				{/if}
 			</p>
 			<div class="buttons">

@@ -613,9 +613,10 @@
 	<div class="track-values" transition:slide={{ duration: 200 }}>
 		{#each shownTracks as t, i (t.id)}
 			<label class="track-value" class:hidden-track={t.hidden}>
-				<span class="which tabular" title={t.title}
-					><b>{t.track_no ?? i + 1}</b> {t.title || t.rel_path}</span
-				>
+				<span class="which tabular" title={t.title}>
+					<b>{t.track_no ?? i + 1}</b>
+					{t.title || t.rel_path}
+				</span>
 				{@render input(t.id, kind, `${label(kind)}, track ${i + 1}`)}
 			</label>
 		{/each}
@@ -642,11 +643,11 @@
 						class:elsewhere={anyElsewhere(kind)}
 						class:invalid={ids.some((id) => wrong(id, kind))}
 					>
-						<span class="label"
-							>{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+						<span class="label">
+							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
 								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
-							{@render toggle(kind)}</span
-						>
+							{@render toggle(kind)}
+						</span>
 						{@render input(null, kind, label(kind))}
 					</div>
 				{/each}
@@ -657,10 +658,10 @@
 						class:changed={anyChanged(COLLECTION)}
 						class:elsewhere={anyElsewhere(COLLECTION)}
 					>
-						<span class="label"
-							>Collection{#if anyChanged(COLLECTION)}<i class="dot" in:fly={{ y: -4 }}
-								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}</span
-						>
+						<span class="label">
+							Collection{#if anyChanged(COLLECTION)}<i class="dot" in:fly={{ y: -4 }}
+								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}
+						</span>
 						<Listbox
 							class={[anyChanged(COLLECTION) && 'changed', anyElsewhere(COLLECTION) && 'elsewhere']}
 							label="Collection"
@@ -684,11 +685,11 @@
 						class:elsewhere={anyElsewhere(kind)}
 						class:invalid={ids.some((id) => wrong(id, kind))}
 					>
-						<span class="label"
-							>{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+						<span class="label">
+							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
 								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
-							{@render toggle(kind)}</span
-						>
+							{@render toggle(kind)}
+						</span>
 						{@render input(null, kind, label(kind))}
 					</div>
 				{/each}
@@ -736,9 +737,9 @@
 			</div>
 			<div class="table" role="table" aria-label="Track tags">
 				<div class="thead" role="row">
-					{#each TRACK_CORE as kind (kind)}<span role="columnheader" class="col-{kind}"
-							>{label(kind)}</span
-						>{/each}
+					{#each TRACK_CORE as kind (kind)}<span role="columnheader" class="col-{kind}">
+							{label(kind)}
+						</span>{/each}
 				</div>
 				{#each shownTracks as t, i (t.id)}
 					<div class="tr" class:hidden-track={t.hidden} role="row" style:--i={Math.min(i, 24)}>
@@ -778,10 +779,10 @@
 								class:elsewhere={anyElsewhere(kind)}
 								class:invalid={ids.some((id) => wrong(id, kind))}
 							>
-								<span class="label"
-									>{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
-										></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}</span
-								>
+								<span class="label">
+									{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+										></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+								</span>
 								{@render input(null, kind, label(kind))}
 								{#if tracks.length > 1}{@render toggle(kind)}{/if}
 							</div>
@@ -830,10 +831,10 @@
 												{#each o.tracks as t (t.id)}
 													{@const track = tracks.find((x) => x.id === t.id)}
 													<li>
-														<span class="which tabular"
-															><b>{track?.track_no ?? '–'}</b>
-															{track?.title ?? ''}</span
-														>
+														<span class="which tabular">
+															<b>{track?.track_no ?? '–'}</b>
+															{track?.title ?? ''}
+														</span>
 														{#each t.values as v, n (n)}<span class="value">{v}</span>{/each}
 													</li>
 												{/each}

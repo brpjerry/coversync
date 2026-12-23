@@ -155,8 +155,10 @@
 									? (item.error ?? undefined)
 									: item.phase === 'done'
 										? (item.path ?? undefined)
-										: undefined}>{line(item)}</span
+										: undefined}
 							>
+								{line(item)}
+							</span>
 							{#if item.phase === 'retrying'}
 								<button class="act" onclick={() => uploads.retry(item.key)}>Retry now</button>
 							{:else if item.phase === 'failed'}

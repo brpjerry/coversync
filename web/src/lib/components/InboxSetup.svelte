@@ -337,8 +337,10 @@
 										onclick={() => {
 											replacing = false;
 											inboxSetup.keyDraft = null;
-										}}>Keep the saved key</button
+										}}
 									>
+										Keep the saved key
+									</button>
 								{/if}
 							{:else if inboxSetup.keyDraft === ''}
 								<span class="key-saved removing">The saved key will be removed when you save.</span>
@@ -358,9 +360,9 @@
 							{#if !inboxSetup.keyHint && !inboxSetup.keyDraft}
 								Without a key, albums are matched by title and artist only.
 							{/if}
-							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer"
-								>Get a free key from AcoustID <ExternalLink size={12} /></a
-							>
+							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
+								Get a free key from AcoustID <ExternalLink size={12} />
+							</a>
 						</p>
 						<p class="fpcalc" class:missing={!inboxSetup.fpcalc}>
 							{#if inboxSetup.fpcalc}
@@ -442,8 +444,8 @@
 					{#if inboxSetup.hidden.albums}
 						<span class="sub">
 							across {count(inboxSetup.hidden.albums)}
-							{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}</span
-						>
+							{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}
+						</span>
 					{/if}
 				</p>
 				{#if confirming}

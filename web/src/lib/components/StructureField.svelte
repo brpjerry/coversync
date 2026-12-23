@@ -383,9 +383,9 @@
 					/>
 				</label>
 			{/each}
-			<span class="limits-hint"
-				>Maximum characters. Longer values are truncated, preferably at a word boundary.</span
-			>
+			<span class="limits-hint">
+				Maximum characters. Longer values are truncated, preferably at a word boundary.
+			</span>
 		</div>
 	{/if}
 
@@ -455,15 +455,17 @@
 				type="button"
 				class="suggestion"
 				class:on={value.trim() === s}
-				onclick={() => (value = s)}>{s}</button
+				onclick={() => (value = s)}
 			>
+				{s}
+			</button>
 		{/each}
 	</div>
 
 	<p class="requires">
-		Use <code>{'{% if ... %}'}</code><code>{'{% elif ... %}'}</code><code>{'{% else %}'}</code><code
-			>{'{% endif %}'}</code
-		>
+		Use <code>{'{% if ... %}'}</code><code>{'{% elif ... %}'}</code><code>
+			{'{% else %}'}
+		</code><code>{'{% endif %}'}</code>
 		across one or more lines with <code>==</code>, <code>!=</code>, <code>in</code>,
 		<code>and</code>, <code>or</code>, <code>not</code>, <code>multi_disc</code>, and
 		<code>single</code>. Declare reusable parts at the top with

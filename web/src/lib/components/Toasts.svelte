@@ -27,8 +27,10 @@
 					onclick={() => {
 						t.action?.run();
 						if (!t.action?.keep) dismiss(t.id);
-					}}>{t.action.label}</button
+					}}
 				>
+					{t.action.label}
+				</button>
 			{/if}
 			<button class="x" onclick={() => dismiss(t.id)} aria-label="Dismiss"><X size={14} /></button>
 		</div>

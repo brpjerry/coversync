@@ -327,13 +327,13 @@
 			{#if changed}
 				<p class="elsewhere" role="status" transition:slide={{ duration: 200 }}>
 					<CircleAlert size={15} strokeWidth={2.2} />
-					<span
-						>This album was modified elsewhere.{kept && editing !== 'none'
+					<span>
+						This album was modified elsewhere.{kept && editing !== 'none'
 							? ' External changes are highlighted below with your edits preserved. Save to apply.'
 							: ''}{kept && dropped
 							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
-							: ''}</span
-					>
+							: ''}
+					</span>
 					<button
 						class="link"
 						title="Discard your unsaved edits and reload"
@@ -379,9 +379,9 @@
 														<span class="eq" aria-label="Playing"><i></i><i></i><i></i></span>
 													{:else}
 														<span class="num">{t.track_no ?? index + 1}</span>
-														<span class="hover-play"
-															><Play size={14} fill="currentColor" strokeWidth={0} /></span
-														>
+														<span class="hover-play">
+															<Play size={14} fill="currentColor" strokeWidth={0} />
+														</span>
 													{/if}
 												</span>
 												<span class="title">
@@ -398,15 +398,15 @@
 										<!-- A run of numbers the album's numbering says it lacks. -->
 										<li class="missing" style:--i={Math.min(j, 24)}>
 											<span class="row">
-												<span class="no tabular"
-													>{item.from === item.to ? item.from : `${item.from}–${item.to}`}</span
-												>
+												<span class="no tabular">
+													{item.from === item.to ? item.from : `${item.from}–${item.to}`}
+												</span>
 												<span class="title">
-													<span class="name"
-														>{item.from === item.to
+													<span class="name">
+														{item.from === item.to
 															? 'Missing'
-															: `${item.to - item.from + 1} tracks missing`}</span
-													>
+															: `${item.to - item.from + 1} tracks missing`}
+													</span>
 												</span>
 											</span>
 										</li>
@@ -422,12 +422,12 @@
 								<span class="row">
 									<span class="no tabular">–</span>
 									<span class="title">
-										<span class="name"
-											>Missing {unplacedText(
+										<span class="name">
+											Missing {unplacedText(
 												incomplete.unplaced,
 												incomplete.tracks.length > 0 || incomplete.discs.length > 0
-											)}</span
-										>
+											)}
+										</span>
 									</span>
 								</span>
 							</li>

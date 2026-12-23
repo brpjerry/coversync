@@ -694,9 +694,9 @@
 							: ''} before importing.
 					{/if}
 				</span>
-				<span class="meter"
-					><span style:transform="scaleX({total ? 1 - outstanding / total : 1})"></span></span
-				>
+				<span class="meter">
+					<span style:transform="scaleX({total ? 1 - outstanding / total : 1})"></span>
+				</span>
 			</div>
 
 			<div class="body" style:display={done ? 'none' : undefined}>
@@ -847,8 +847,10 @@
 									<button
 										class="icon-btn"
 										onclick={() => (upload = null)}
-										aria-label="Remove the chosen image"><Trash2 size={16} /></button
+										aria-label="Remove the chosen image"
 									>
+										<Trash2 size={16} />
+									</button>
 								</span>
 							{:else if mbArt}
 								<img
@@ -868,8 +870,10 @@
 									<button
 										class="icon-btn"
 										onclick={() => (mbArt = null)}
-										aria-label="Remove MusicBrainz cover"><Trash2 size={16} /></button
+										aria-label="Remove MusicBrainz cover"
 									>
+										<Trash2 size={16} />
+									</button>
 								</span>
 							{:else}
 								<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>

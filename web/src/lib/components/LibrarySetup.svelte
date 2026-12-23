@@ -299,8 +299,10 @@
 								class="btn sm primary"
 								onclick={moveAll}
 								disabled={!!moveBlocked}
-								title={moveBlocked ?? undefined}>Move files</button
+								title={moveBlocked ?? undefined}
 							>
+								Move files
+							</button>
 						</div>
 					{:else}
 						<button
@@ -363,8 +365,10 @@
 						<button
 							class="suggestion joined"
 							class:on={setup.separator === s}
-							onclick={() => (setup.separator = s)}>{joinedExample(s)}</button
+							onclick={() => (setup.separator = s)}
 						>
+							{joinedExample(s)}
+						</button>
 					{/each}
 				</div>
 				<p class="name-hint" class:bad={separatorBad} id="separator-hint">
@@ -384,8 +388,10 @@
 								<button
 									class="phrase-remove"
 									aria-label={`Don't split at ${p}`}
-									onclick={() => removePhrase(p)}><X size={13} /></button
+									onclick={() => removePhrase(p)}
 								>
+									<X size={13} />
+								</button>
 							</li>
 						{/each}
 						<li class="phrase-new" class:bad={phraseBad}>
@@ -422,9 +428,9 @@
 					{:else if setup.splitAt.length}
 						In artist, album artist, and other person tags, these phrases are replaced with the
 						separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
-							(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined"
-									>{ex.from}</code
-								>
+							(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined">
+									{ex.from}
+								</code>
 								→ <code class="joined">{ex.to}</code>{/each}){/if}. Trailing colons or periods are
 						included. Sidebar filters list each name separately.
 					{:else}
@@ -464,8 +470,10 @@
 						<button
 							class="phrase-remove"
 							aria-label={`Remove substitution ${i + 1}`}
-							onclick={() => setup.substitutions.splice(i, 1)}><X size={15} /></button
+							onclick={() => setup.substitutions.splice(i, 1)}
 						>
+							<X size={15} />
+						</button>
 						<ul class="phrases" aria-label={`Tags substitution ${i + 1} changes`}>
 							{#each sub.tags as t (t)}
 								<li class="phrase tag">
@@ -474,8 +482,9 @@
 										class="phrase-remove"
 										aria-label={`Don't change ${setup.label(t)}`}
 										onclick={() => (sub.tags = sub.tags.filter((x) => x !== t))}
-										><X size={13} /></button
 									>
+										<X size={13} />
+									</button>
 								</li>
 							{/each}
 							<li>
@@ -516,13 +525,14 @@
 					<button
 						class="btn sm"
 						onclick={() => setup.substitutions.push({ expression: '', tags: [] })}
-						><Plus size={14} /> Add substitution</button
 					>
+						<Plus size={14} /> Add substitution
+					</button>
 				</div>
 				<p class="name-hint">
-					Uses vim syntax <code>s/pattern/replacement/flags</code> with Perl-style regex (<code
-						>(a|b)+</code
-					>, <code>\d{'{'}4}</code>, <code>\b</code>). Flags: <code>g</code>
+					Uses vim syntax <code>s/pattern/replacement/flags</code> with Perl-style regex (<code>
+						(a|b)+
+					</code>, <code>\d{'{'}4}</code>, <code>\b</code>). Flags: <code>g</code>
 					(all matches), <code>i</code> (case-insensitive). In replacements, <code>&amp;</code> is
 					the full match, <code>\1</code>–<code>\9</code> are capture groups, and
 					<code>\u</code>/<code>\U…\E</code> or <code>\l</code>/<code>\L…\E</code> change case. Multi-value
@@ -568,20 +578,23 @@
 							<button
 								class="phrase-remove"
 								aria-label={`Remove hide pattern ${i + 1}`}
-								onclick={() => setup.hideTracks.patterns.splice(i, 1)}><X size={15} /></button
+								onclick={() => setup.hideTracks.patterns.splice(i, 1)}
 							>
+								<X size={15} />
+							</button>
 						</div>
 					{/each}
 					<div class="hide-actions">
-						<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}
-							><Plus size={14} /> Add pattern</button
-						>
+						<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}>
+							<Plus size={14} /> Add pattern
+						</button>
 						{#if setup.hideTrackDefaults.length && !hidePatternsAtDefault}
 							<button
 								class="btn sm"
 								onclick={() => (setup.hideTracks.patterns = [...setup.hideTrackDefaults])}
-								><RotateCcw size={14} /> Defaults</button
 							>
+								<RotateCcw size={14} /> Defaults
+							</button>
 						{/if}
 					</div>
 				</div>
@@ -640,9 +653,9 @@
 						<span class="required tabular">{setup.required.size} required</span>
 					{/if}
 					<span class="meter"><span style:transform="scaleX({ratio})"></span></span>
-					{#if scanning}<span class="impact-note"
-							>Scanning Inbox; counts will update when finished.</span
-						>{/if}
+					{#if scanning}<span class="impact-note">
+							Scanning Inbox; counts will update when finished.
+						</span>{/if}
 				</div>
 
 				{#snippet tagGroup(g: (typeof groups)[number])}
@@ -769,9 +782,9 @@
 							<span class="glyph" aria-hidden="true">
 								<span class="audio">
 									<FileMusic size={22} strokeWidth={1.6} />
-									{#if p.embedded}<span class="badge"
-											><ImageIcon size={11} strokeWidth={2.4} /></span
-										>{/if}
+									{#if p.embedded}<span class="badge">
+											<ImageIcon size={11} strokeWidth={2.4} />
+										</span>{/if}
 								</span>
 								{#if p.file}<FileImage size={22} strokeWidth={1.6} />{/if}
 							</span>
@@ -800,8 +813,10 @@
 								<button
 									class="suggestion"
 									class:on={artName === n}
-									onclick={() => (setup.art.file_name = n)}>{n}</button
+									onclick={() => (setup.art.file_name = n)}
 								>
+									{n}
+								</button>
 							{/each}
 						</div>
 						<p class="name-hint" class:bad={artNameBad}>

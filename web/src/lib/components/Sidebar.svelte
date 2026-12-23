@@ -184,9 +184,9 @@
 			{#if !kind}
 				<div class="none">
 					<p>No tags to filter by.</p>
-					<button class="btn" onclick={() => onview('appearance')}
-						><Palette size={14} /> Choose in Appearance</button
-					>
+					<button class="btn" onclick={() => onview('appearance')}>
+						<Palette size={14} /> Choose in Appearance
+					</button>
 				</div>
 			{:else}
 				{@const Icon = sortIcon(kind)}
@@ -232,13 +232,13 @@
 						{@const on = isPicked(filters, kind, t.value)}
 						<button class="value" class:on aria-pressed={on} onclick={() => pick(kind, t.value)}>
 							<span class="box" aria-hidden="true">
-								{#if on}<span class="tick" in:fade={{ duration: 120 }}
-										><Check size={12} strokeWidth={3} /></span
-									>{/if}
+								{#if on}<span class="tick" in:fade={{ duration: 120 }}>
+										<Check size={12} strokeWidth={3} />
+									</span>{/if}
 							</span>
-							<span class="name" class:blank={t.value === NONE} title={valueLabel(t.value)}
-								>{valueLabel(t.value)}</span
-							>
+							<span class="name" class:blank={t.value === NONE} title={valueLabel(t.value)}>
+								{valueLabel(t.value)}
+							</span>
 							{#if t.value === NONE}<span class="sr-only">(no value)</span>{/if}
 							<span class="n tabular">{count(t.count)}</span>
 						</button>
@@ -274,9 +274,9 @@
 									onclick={() => onview('sync-setup')}
 									title={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
 								>
-									<span class="icon" aria-hidden="true"
-										><MonitorSmartphone size={16} strokeWidth={1.8} /></span
-									>
+									<span class="icon" aria-hidden="true">
+										<MonitorSmartphone size={16} strokeWidth={1.8} />
+									</span>
 									<span class="device-name">{d.name}</span>
 									{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
 								</button>
@@ -285,9 +285,9 @@
 					</ul>
 				{:else}
 					<div class="devices">
-						<span class="icon" aria-hidden="true"
-							><MonitorSmartphone size={17} strokeWidth={1.8} /></span
-						>
+						<span class="icon" aria-hidden="true">
+							<MonitorSmartphone size={17} strokeWidth={1.8} />
+						</span>
 						<p>
 							<b>No devices yet</b>
 							Pair the desktop app, your phone, or a music player in
