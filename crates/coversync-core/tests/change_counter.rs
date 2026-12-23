@@ -270,12 +270,50 @@ fn a_move_import_counts_the_inbox_files_it_takes() {
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     s.scan();
     assert_eq!(s.inbox_generation(), 1);
-    s.import(&s.inbox_album());
+    let result = s.import(&s.inbox_album());
+    assert_eq!((result.mode, result.not_moved), (IngestMode::Move, None));
     assert!(!s.inbox.join("Rec/1.flac").exists());
     assert_eq!(s.inbox_generation(), 2);
     assert_eq!(s.library().generation, 1);
     s.scan();
     assert_eq!((s.inbox_generation(), s.library().generation), (2, 1));
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[test]
+fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("importmovekept");
+    let mut setup = s.lib.inbox_setup().unwrap();
+    setup.ingest = IngestMode::Move;
+    s.lib.set_inbox_setup(setup).unwrap();
+    track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
+    s.scan();
+    // Files can be added to the folder, but it can't be opened to sync it.
+    let folder = s.root.join("Record");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    let shut = fs::File::open(&folder).is_err();
+    let result = s.import(&s.inbox_album());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    // Root opens it all the same.
+    if !shut {
+        return;
+    }
+    let why = result.not_moved.expect("says why");
+    assert!(why.contains("Record"), "{why}");
+    assert_eq!(result.mode, IngestMode::Copy);
+    assert!(s.inbox.join("Rec/1.flac").is_file());
+    assert!(folder.join("01 - One.flac").is_file());
+    // Hidden from the Inbox, as a copied album is, and undone like one now
+    // that the folder can be opened.
+    assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
+    import::undo(&s.lib, &s.covers, &result.album_id, &s.progress).unwrap();
+    assert!(!folder.exists());
+    assert!(s.inbox.join("Rec/1.flac").is_file());
+    assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
+    s.inbox_album();
 }
 
 #[test]

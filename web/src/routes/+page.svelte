@@ -30,6 +30,7 @@
 		type AlbumDetail as Detail,
 		type ImportEdits,
 		type ImportPlan,
+		type ImportResult,
 		type Status,
 		type TagWriteResult
 	} from '#lib/api.ts';
@@ -1332,6 +1333,7 @@
 				7000,
 				{ label: 'Show', run: () => showInLibrary(r.album_id) }
 			);
+			tellNotMoved(album, r);
 			return null;
 		} catch (e) {
 			const message = e instanceof ApiError ? e.message : 'Import failed';
@@ -1341,6 +1343,16 @@
 			leavingHere.delete(album.id);
 			dismiss(working);
 		}
+	}
+
+	/** An import that was to move an album's files may have had to keep the originals. */
+	function tellNotMoved(album: Album, r: ImportResult) {
+		if (!r.not_moved) return;
+		toast(
+			`“${album.title}” was copied, not moved. ${r.not_moved} The originals are still where they were, hidden from the Inbox.`,
+			'error',
+			0
+		);
 	}
 
 	// Several Inbox albums imported one after another: each one's import
@@ -1434,8 +1446,9 @@
 		const id = item.album.id;
 		leavingHere.add(id);
 		importRequests++;
-		void b.import(item, edits, art, musicbrainzArt).then(async () => {
+		void b.import(item, edits, art, musicbrainzArt).then(async (r) => {
 			importRequests--;
+			if (r) tellNotMoved(item.album, r);
 			leavingHere.delete(id);
 			await loadAlbums();
 			dataGeneration++;

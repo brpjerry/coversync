@@ -2,7 +2,14 @@
 // dialog, one after another, and each import runs in the background while
 // the next album is reviewed.
 
-import { api, ApiError, type Album, type ImportEdits, type ImportPlan } from './api';
+import {
+	api,
+	ApiError,
+	type Album,
+	type ImportEdits,
+	type ImportPlan,
+	type ImportResult
+} from './api';
 
 export type BatchStatus = 'waiting' | 'importing' | 'imported' | 'skipped' | 'failed';
 
@@ -214,8 +221,13 @@ export class ImportBatch {
 		}
 	}
 
-	/** Import `item`; resolves once the daemon has done it, or failed to. */
-	async import(item: BatchItem, edits: ImportEdits, art?: string, musicbrainzArt?: string) {
+	/** Import `item`; resolves once the daemon has done it, or failed to (null). */
+	async import(
+		item: BatchItem,
+		edits: ImportEdits,
+		art?: string,
+		musicbrainzArt?: string
+	): Promise<ImportResult | null> {
 		item.status = 'importing';
 		item.error = null;
 		try {
@@ -223,9 +235,11 @@ export class ImportBatch {
 			item.dest = r.dest_dir;
 			item.libraryId = r.album_id;
 			item.status = 'imported';
+			return r;
 		} catch (e) {
 			item.error = message(e, 'Import failed');
 			item.status = 'failed';
+			return null;
 		}
 	}
 

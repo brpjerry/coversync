@@ -5,7 +5,7 @@ import type { Album } from './api';
 const asked: string[] = [];
 const planned: string[] = [];
 let polls = 0;
-const imports: { id: string; fail?: string }[] = [];
+const imports: { id: string; fail?: string; kept?: string }[] = [];
 /** Albums whose plan says Smart suggestions don't apply (hybrid WavPack, say). */
 const noSuggest = new Set<string>();
 
@@ -25,10 +25,15 @@ vi.mock('./api', () => {
 			},
 			identifyStatus: () => Promise.resolve({ state: --polls > 0 ? 'running' : 'done' }),
 			importAlbum: (id: string) => {
-				const fail = imports.find((i) => i.id === id)?.fail;
+				const { fail, kept } = imports.find((i) => i.id === id) ?? {};
 				return fail
 					? Promise.reject(new ApiError(fail))
-					: Promise.resolve({ album_id: `lib-${id}`, dest_dir: `/lib/${id}`, files: 1 });
+					: Promise.resolve({
+							album_id: `lib-${id}`,
+							dest_dir: `/lib/${id}`,
+							files: 1,
+							not_moved: kept ?? null
+						});
 			}
 		}
 	};
@@ -147,5 +152,15 @@ describe('a batch', () => {
 		b.index = 1;
 		b.skip();
 		expect(b.waiting).toBe(0);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('says why an import that worked had to keep the originals', async () => {
+		imports.push({ id: 'k', kept: 'The disk said no.' }, { id: 'f', fail: 'No room' });
+		const b = new ImportBatch(albums('k', 'f'), true);
+		const [kept, failed] = b.items;
+		expect((await b.import(kept, {}))?.not_moved).toBe('The disk said no.');
+		expect(kept.status).toBe('imported');
+		expect(await b.import(failed, {})).toBe(null);
 	});
 });

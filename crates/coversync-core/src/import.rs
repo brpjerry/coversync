@@ -6,7 +6,7 @@
 //! and, if nothing is missing, copies each file into place with the new tags,
 //! then places the album art as Library setup's art rule says.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -113,7 +113,13 @@ pub struct ImportResult {
     pub album_id: String,
     pub files: usize,
     pub dest_dir: String,
+    /// What was done with the originals: Copy, whatever the setting, when
+    /// `not_moved` says why.
     pub mode: IngestMode,
+    /// Why the originals were kept (and hidden, as in Copy mode) by an
+    /// import that was to move them: they're deleted only once the copies
+    /// are on disk. (A filesystem that can't sync folders moves them anyway.)
+    pub not_moved: Option<String>,
     /// What happened to the album art, e.g. "cover.jpg" or "embedded in 12 files".
     pub art: Option<String>,
 }
@@ -731,6 +737,12 @@ pub fn execute(
             .as_deref()
             .expect("ready plans have a folder"),
     );
+    // Where the folders the import creates start, for `sync_folders`.
+    let base = folder
+        .ancestors()
+        .find(|p| p.is_dir())
+        .unwrap_or(&folder)
+        .to_path_buf();
     // The first import creates the Library folder and its database; nothing
     // is copied, hidden or deleted unless the database is there to index it.
     lib.prepare_library(&folder)?;
@@ -817,7 +829,9 @@ pub fn execute(
                 }
                 let target = dir.join(art_rules.file_for(art));
                 let tmp = dir.join(format!(".coversync-tmp-{}", file_name(&target)));
+                // On disk before it has its name, as the audio files are.
                 fs::write(&tmp, &bytes)
+                    .and_then(|_| fs::File::open(&tmp)?.sync_all())
                     .and_then(|_| fs::rename(&tmp, &target))
                     .inspect_err(|_| {
                         let _ = fs::remove_file(&tmp);
@@ -866,7 +880,20 @@ pub fn execute(
         }
         return Err(e);
     }
-    match plan.mode {
+    // The files are on disk, but their names may not be yet: were the power
+    // to go once the originals are deleted, neither might be left.
+    let not_moved = match plan.mode {
+        IngestMode::Copy => None,
+        IngestMode::Move => sync_folders(&written, &base).err().map(|e| {
+            tracing::warn!("originals kept, the Library's folders can't be written to disk: {e}");
+            format!("Couldn't confirm the new files are safely on disk ({e}).")
+        }),
+    };
+    let mode = match not_moved {
+        Some(_) => IngestMode::Copy,
+        None => plan.mode,
+    };
+    match mode {
         IngestMode::Copy => {
             let copied: Vec<(PathBuf, PathBuf)> = sources.iter().cloned().zip(copies).collect();
             lib.hide_copied(&copied, now)?
@@ -893,9 +920,36 @@ pub fn execute(
         ),
         files: written.len(),
         dest_dir: dest_dir.display().to_string(),
-        mode: plan.mode,
+        mode,
+        not_moved,
         art: art_summary(art_files.first(), embedded),
     })
+}
+
+/// Write the folders holding `files` to disk, and each above them down from
+/// `base` (some may be new too), so the files' names are there should the
+/// power go. A filesystem without a way to (some network ones say so) has
+/// done all it can.
+fn sync_folders(files: &[PathBuf], base: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    let folders: BTreeSet<&Path> = files
+        .iter()
+        .filter_map(|f| f.parent())
+        .flat_map(|dir| dir.ancestors().take_while(|d| d.starts_with(base)))
+        .collect();
+    for dir in folders {
+        match fs::File::open(dir).and_then(|d| d.sync_all()) {
+            Err(e) if matches!(e.kind(), InvalidInput | Unsupported) => {
+                tracing::debug!(dir = %dir.display(), "can't sync folders here: {e}");
+            }
+            Err(e) => {
+                let what = format!("{}: {e}", dir.display());
+                return Err(std::io::Error::new(e.kind(), what));
+            }
+            Ok(()) => {}
+        }
+    }
+    Ok(())
 }
 
 /// The files an import wrote into `folder`, ready to index as added at
