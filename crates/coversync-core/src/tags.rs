@@ -1779,7 +1779,7 @@ fn apply_kinds(
             i.key() != *other
                 || i.value()
                     .text()
-                    .is_none_or(|v| !values.iter().any(|x| x == v))
+                    .is_none_or(|v| !values.iter().any(|x| x.trim() == v.trim()))
         });
     }
     Ok(())
@@ -3869,6 +3869,31 @@ mod tests {
             other(&tags)
         );
 
+        // MP3: a Lyrics3 tag, which goes before an ID3v1 one. An edit keeps it.
+        let lyrics3 = b"LYRICSBEGININD0000200LYR00005HelloETT00008FullName000050LYRICS200";
+        let mut bytes = include_bytes!("../tests/fixtures/silence.mp3").to_vec();
+        bytes.extend(lyrics3);
+        bytes.extend(b"TAGOne");
+        bytes.resize(bytes.len() + 122, 0);
+        fs::write(path("lyrics.mp3"), bytes).unwrap();
+        for title in ["One", "Two"] {
+            write_with_kinds(
+                &path("lyrics.mp3"),
+                &TagEdit::default(),
+                &vec![("title", title.to_string())],
+            )
+            .unwrap();
+            let tags = file_tags(&path("lyrics.mp3"), "; ").unwrap();
+            assert_eq!(tags.values["title"], title);
+            assert!(
+                has_other(&tags, "Lyrics3 · Lyrics", "Hello"),
+                "{:?}",
+                other(&tags)
+            );
+        }
+        let written = fs::read(path("lyrics.mp3")).unwrap();
+        assert!(written.windows(lyrics3.len()).any(|w| w == lyrics3));
+
         // WAV: RIFF INFO beside the ID3v2 tag the editor shows.
         wav_with_info(&path("a.wav"));
         let mut f = fs::File::open(path("a.wav")).unwrap();
@@ -4418,8 +4443,8 @@ mod tests {
             file_tags(&path("a.mp3"), "; ").unwrap().values["publisher"],
             "Bandai"
         );
-        // The file's Publisher given twice: a Label of that name adds nothing,
-        // and takes neither away.
+        // The file's Publisher given twice, with spaces after it: a Label of
+        // that name adds nothing, and takes neither away.
         fs::write(
             path("twice.mp3"),
             include_bytes!("../tests/fixtures/silence.mp3"),
@@ -4430,7 +4455,7 @@ mod tests {
             lofty::id3::v2::TextInformationFrame::new(
                 lofty::id3::v2::FrameId::new("TPUB").unwrap(),
                 lofty::TextEncoding::UTF8,
-                "Bandai\0Bandai",
+                "Bandai \0Bandai ",
             ),
         ));
         id3.save_to_path(path("twice.mp3"), WriteOptions::default())
