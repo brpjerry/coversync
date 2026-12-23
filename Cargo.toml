@@ -9,6 +9,10 @@ version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 
+# lofty needs the unmaintained `paste`: crates/paste stands in for it.
+[patch.crates-io]
+paste = { path = "crates/paste" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
