@@ -1133,8 +1133,10 @@ Linux container and runs rustfmt, Clippy, and its tests.
 
 ### Release
 
-1. Set `[workspace.package].version` in the root `Cargo.toml` and `pkgver` in
-   `packaging/arch/PKGBUILD` to the new version, with `pkgrel=1`. Run
+1. Set `[workspace.package].version` in the root `Cargo.toml`, `version` in
+   `apps/desktop-linux/Cargo.toml` (outside the workspace; the Linux app reports
+   it when it pairs) and `pkgver` in `packaging/arch/PKGBUILD` to the new
+   version, with `pkgrel=1`. Run
    `cargo metadata --format-version 1 > /dev/null` from the repository root and
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.
