@@ -1098,7 +1098,7 @@
 			// The scan's count is of the Inbox's albums.
 			const found = `${count(scan.albums)} ${scan.albums === 1 ? 'album' : 'albums'} in the Inbox`;
 			const unread = scan.errors
-				? `, ${count(scan.errors)} ${scan.errors === 1 ? 'file' : 'files'} couldn’t be read`
+				? `, ${count(scan.errors)} ${scan.errors === 1 ? 'file or folder' : 'files or folders'} couldn’t be read`
 				: '';
 			notify('Scan finished', found + unread, 'scan');
 		},

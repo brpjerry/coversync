@@ -786,6 +786,13 @@ another installation keeps its existing ID. An older `coversyncd` version can
 still open a database upgraded by a newer one, and its changes increment the
 counter as well.
 
+If a scan can't read a folder or file (for example, wrong permissions, a disk
+error, or a link whose target is missing), its tracks keep their IDs, dates
+added, and undo links, and devices keep their copies. The scan counts such paths
+in `/api/status` (`scan.errors`), and the log names each one. This can't cover a
+link to the mount point of a disk that isn't mounted: that is an empty folder
+like any other, and a scan removes the tracks that were in it.
+
 Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
 hexadecimal characters), paired with the file size and nanosecond modification
 time it covers. Imports copy tracks in parallel, preserving filesystem reflinks

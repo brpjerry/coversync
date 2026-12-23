@@ -25,6 +25,7 @@ use anyhow::Context;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use coversync_core::cover::CoverCache;
+use coversync_core::inbox::resolved;
 use coversync_core::lookups::{self, LookupCache};
 use coversync_core::scan::{self, Progress};
 use coversync_core::upload::Uploads;
@@ -122,7 +123,9 @@ impl AppState {
 
 /// The folders to index: the Inbox and Library folders that are there, and
 /// an uploads folder outside the Inbox folder, indexed as part of the Inbox
-/// (one inside it is anyway).
+/// (one inside it is anyway). One that's there but can't be looked at is
+/// among them, for the scan to report and keep what it knows of it. All
+/// have their links resolved, as the paths in the index do.
 fn index_roots(
     inbox: Option<String>,
     uploads: Option<String>,
@@ -134,6 +137,7 @@ fn index_roots(
             let path = PathBuf::from(folder?);
             match path.canonicalize() {
                 Ok(p) => Some((p, c)),
+                Err(e) if !scan::is_gone(&e) => Some((resolved(&path), c)),
                 Err(e) => {
                     // A library folder is created on first import.
                     if c == Collection::Inbox {
@@ -146,7 +150,13 @@ fn index_roots(
         .collect();
     // Created by the first upload, so it may not exist yet; and the Inbox
     // and Library folders may not be there either.
-    if let Some(uploads) = uploads.and_then(|u| PathBuf::from(u).canonicalize().ok())
+    let uploads = uploads
+        .map(PathBuf::from)
+        .and_then(|u| match u.canonicalize() {
+            Ok(p) => Some(p),
+            Err(e) => (!scan::is_gone(&e)).then(|| resolved(&u)),
+        });
+    if let Some(uploads) = uploads
         && !roots.iter().any(|(r, _)| uploads.starts_with(r))
     {
         roots.push((uploads, Collection::Inbox));
@@ -491,6 +501,42 @@ mod tests {
         );
         // One inside the Inbox folder is indexed with it.
         assert_eq!(index_roots(s("Inbox"), s("Inbox/Uploads"), None).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_looked_at_is_still_scanned() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("coversyncd-shut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shut = dir.join("shut");
+        for sub in ["Inbox", "Uploads"] {
+            std::fs::create_dir_all(shut.join(sub)).unwrap();
+        }
+        let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+        // Configured through a link, while the index has the real paths.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&shut, &link).unwrap();
+        let shut = shut.canonicalize().unwrap();
+        let s = |p: &str| Some(link.join(p).display().to_string());
+        mode(0o000);
+        // Root looks at it all the same.
+        let locked = std::fs::read_dir(&shut).is_err();
+        let roots = index_roots(s("Inbox"), s("Uploads"), None);
+        mode(0o755);
+        // The scan reports them, and keeps what's indexed there: one left
+        // out would be forgotten.
+        if locked {
+            assert_eq!(
+                roots,
+                [
+                    (shut.join("Inbox"), Collection::Inbox),
+                    (shut.join("Uploads"), Collection::Inbox),
+                ]
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

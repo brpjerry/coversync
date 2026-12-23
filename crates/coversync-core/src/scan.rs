@@ -95,14 +95,22 @@ pub fn album_id(dir: &Path, album: Option<&str>) -> String {
 }
 
 pub fn stat(path: PathBuf, root: &Path, collection: Collection) -> Option<FileStat> {
-    let meta = path.metadata().ok()?;
-    let mtime = meta
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    Some(FileStat {
+    try_stat(path, root, collection).ok().flatten()
+}
+
+/// [`stat`], telling a file that can't be looked at (an error) from one
+/// with a time that isn't indexed, before 1970 (None).
+fn try_stat(
+    path: PathBuf,
+    root: &Path,
+    collection: Collection,
+) -> std::io::Result<Option<FileStat>> {
+    let meta = path.metadata()?;
+    let Ok(since) = meta.modified()?.duration_since(UNIX_EPOCH) else {
+        return Ok(None);
+    };
+    let mtime = since.as_secs() as i64;
+    Ok(Some(FileStat {
         mtime_ns: crate::hashes::mtime_ns(&meta).unwrap_or(-1),
         hash: None,
         path,
@@ -111,20 +119,96 @@ pub fn stat(path: PathBuf, root: &Path, collection: Collection) -> Option<FileSt
         size: meta.len(),
         collection,
         added: None,
+    }))
+}
+
+/// Whether an error on a path means nothing is there, rather than something
+/// that can't be read just now.
+pub fn is_gone(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
+/// What a walk of the roots found.
+#[cfg(feature = "server")]
+#[derive(Default)]
+struct Walked {
+    files: Vec<FileStat>,
+    /// Folders and files that are there but couldn't be read (no permission,
+    /// a failing disk, a link to a disk not mounted): what was indexed at or
+    /// under them is unknown, not gone.
+    unreadable: HashSet<PathBuf>,
+}
+
+#[cfg(feature = "server")]
+impl Walked {
+    /// Note that `path` couldn't be read, unless it's no longer there.
+    fn missed(&mut self, path: &Path, error: &dyn std::fmt::Display, progress: &Progress) {
+        // The path itself, not what a link there leads to.
+        let gone = path.symlink_metadata().is_err_and(|e| is_gone(&e));
+        if gone || !self.unreadable.insert(path.to_path_buf()) {
+            return;
+        }
+        tracing::warn!(path = %path.display(), "can't be scanned, keeping what was indexed there: {error}");
+        update(progress, |p| p.errors += 1);
+    }
+
+    /// Whether a file indexed at `path` may still be there, unseen.
+    fn may_hold(&self, path: &Path) -> bool {
+        !self.unreadable.is_empty() && path.ancestors().any(|p| self.unreadable.contains(p))
+    }
+}
+
+/// A link in `folder` to a folder that can't be opened, for the same reason
+/// as `error`, other than those in `known`. With none, `error` may be about
+/// the folder's own listing, cut short.
+#[cfg(feature = "server")]
+fn shut_link(folder: &Path, error: &walkdir::Error, known: &HashSet<PathBuf>) -> Option<PathBuf> {
+    let reason = error.io_error()?.raw_os_error()?;
+    let entries: std::io::Result<Vec<_>> = std::fs::read_dir(folder).ok()?.collect();
+    entries.ok()?.iter().map(|e| e.path()).find(|p| {
+        !known.contains(p)
+            && p.is_symlink()
+            && p.is_dir()
+            && std::fs::File::open(p).is_err_and(|e| e.raw_os_error() == Some(reason))
     })
 }
 
 #[cfg(feature = "server")]
-fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Vec<FileStat> {
-    let mut files = Vec::new();
+fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
+    let mut found = Walked::default();
     for (root, collection) in roots {
+        // The folders the walk is in, outermost first: an error that names
+        // no path is about the innermost.
+        let mut inside: Vec<PathBuf> = Vec::new();
         for entry in WalkDir::new(root)
             .follow_links(true)
             .into_iter()
             // Uploads being staged stay out of the Inbox until they're finished.
             .filter_entry(|e| !(e.file_type().is_dir() && e.file_name() == upload::STAGING))
-            .filter_map(|e| e.ok())
         {
+            let entry = match entry {
+                Ok(entry) => entry,
+                // A link to a folder it's in: all there is walked already.
+                Err(e) if e.loop_ancestor().is_some() => continue,
+                Err(e) => {
+                    let folder = inside.get(e.depth().saturating_sub(1)).unwrap_or(root);
+                    // The walk doesn't name a link to a folder it can't open.
+                    // The rest of the folder it's in was read all the same.
+                    let link = match e.path() {
+                        Some(_) => None,
+                        None => shut_link(folder, &e, &found.unreadable),
+                    };
+                    let path = e.path().or(link.as_deref()).unwrap_or(folder);
+                    found.missed(path, &e, progress);
+                    continue;
+                }
+            };
+            if entry.file_type().is_dir() {
+                inside.truncate(entry.depth());
+                inside.push(entry.into_path());
+                continue;
+            }
             let name = entry.file_name().to_string_lossy();
             if !entry.file_type().is_file()
                 || name.starts_with('.')
@@ -132,16 +216,20 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Vec<FileStat> {
             {
                 continue;
             }
-            if let Some(s) = stat(entry.into_path(), root, *collection) {
-                files.push(s);
-                if files.len() % 500 == 0 {
-                    let n = files.len() as u64;
-                    update(progress, |p| p.files_seen = n);
+            match try_stat(entry.path().to_path_buf(), root, *collection) {
+                Ok(Some(s)) => {
+                    found.files.push(s);
+                    if found.files.len() % 500 == 0 {
+                        let n = found.files.len() as u64;
+                        update(progress, |p| p.files_seen = n);
+                    }
                 }
+                Ok(None) => {}
+                Err(e) => found.missed(entry.path(), &e, progress),
             }
         }
     }
-    files
+    found
 }
 
 /// The configured custom tag ids, sorted: what [`Library::custom_tag_reader`] keeps.
@@ -234,7 +322,8 @@ pub fn index_written_files(
 }
 
 /// Full incremental scan of the Inbox and Library folders, then the cover
-/// pass. The index ends up holding exactly the files under `roots`.
+/// pass. The index ends up holding exactly the files under `roots`, and
+/// those it held at or under a path that couldn't be read this time.
 #[cfg(feature = "server")]
 pub fn scan(
     lib: &Library,
@@ -249,15 +338,16 @@ pub fn scan(
             ..Default::default()
         }
     });
-    let files = walk(roots, progress);
+    let walked = walk(roots, progress);
     let known = lib.file_stats()?;
     let times = lib.file_mtimes_ns()?;
-    let on_disk: HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-    let removed: Vec<PathBuf> = known
+    let on_disk: HashSet<&Path> = walked.files.iter().map(|f| f.path.as_path()).collect();
+    let (unseen, removed): (Vec<PathBuf>, Vec<PathBuf>) = known
         .keys()
         .filter(|p| !on_disk.contains(p.as_path()))
         .cloned()
-        .collect();
+        .partition(|p| walked.may_hold(p));
+    let files = walked.files;
     let total = files.len() as u64;
     // Files the tag reader now reads differently (since each collection's
     // index was filled, or when configured custom tags changed) are read again,
@@ -309,6 +399,7 @@ pub fn scan(
         changed = changed.len() + reread.len(),
         for_reader = reread.len(),
         removed = removed.len(),
+        unseen = unseen.len(),
         "scan"
     );
     update(progress, |p| {
@@ -318,10 +409,10 @@ pub fn scan(
     });
     index_files(lib, changed, progress)?;
     // A collection's marker moves on once every file read again for it
-    // was read (an unreadable one is tried again next time; a new file
-    // that can't be read is tried again anyway, and doesn't hold it back),
-    // and after rows of files gone are removed (one coming back unchanged
-    // would otherwise keep its old row).
+    // was read (an unreadable one is tried again next time, as is one in a
+    // folder that couldn't be read; a new file that can't be read is tried
+    // again anyway, and doesn't hold it back), and after rows of files gone
+    // are removed (one coming back unchanged would otherwise keep its old row).
     let mut done = Vec::new();
     for (collection, read_by, custom_read) in readers {
         if read_by >= crate::tags::READER && custom_read == custom_sig {
@@ -332,7 +423,8 @@ pub fn scan(
             reread.into_iter().partition(|f| f.collection == collection);
         reread = rest;
         index_files(lib, again, progress)?;
-        if progress.read().map_or(0, |p| p.errors) == errors {
+        let read_all = progress.read().map_or(0, |p| p.errors) == errors;
+        if read_all && !unseen.iter().any(|p| known[p].2 == collection) {
             done.push(collection);
         }
     }
@@ -376,9 +468,13 @@ pub fn refresh_covers(lib: &Library, covers: &CoverCache, progress: &Progress) -
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
     let run = || {
         jobs.par_iter().for_each(|job| {
-            let cover = covers.analyze(job);
-            if let Err(e) = lib.set_cover(&job.album_id, cover.as_ref(), &job.signature) {
-                tracing::warn!(album = job.album_id, "cover: {e}");
+            // An album whose files can't be looked at just now keeps the cover
+            // it has, and stays due for another look.
+            if job.first_track.metadata().is_ok() {
+                let cover = covers.analyze(job);
+                if let Err(e) = lib.set_cover(&job.album_id, cover.as_ref(), &job.signature) {
+                    tracing::warn!(album = job.album_id, "cover: {e}");
+                }
             }
             update(progress, |p| p.covers_done += 1);
         });

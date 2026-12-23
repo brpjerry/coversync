@@ -596,6 +596,43 @@ async fn a_device_follows_the_library() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[tokio::test]
+async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::new("unreadable");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(phone.sync().await.count("put"), 4);
+
+    let folder = d.library.join("Artist A");
+    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads it all the same.
+    let locked = std::fs::read_dir(&folder).is_err();
+    d.scan();
+    let ran = phone.sync().await;
+    // What was deleted from a folder that can be read still goes.
+    std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
+    d.scan();
+    let after = phone.sync().await;
+    mode(0o755);
+    if locked {
+        assert_eq!(d.state.progress.read().unwrap().errors, 1);
+    }
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(
+        after.ops,
+        [
+            "delete Artist B/Album Two/01 - Three.flac",
+            "rmdir Artist B/Album Two",
+            "rmdir Artist B"
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_copied_folder_is_adopted_by_samples() {
     let d = Daemon::new("adopt");
@@ -690,6 +727,41 @@ async fn downloads_resume_and_changed_files_are_gone() {
         .call("GET", "/api/sync/v1/content/0000", &token, None, &[])
         .await;
     assert_eq!(res.status(), StatusCode::GONE);
+}
+
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[tokio::test]
+async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::new("content-shut");
+    let (_, token) = d.device(Scope::Sync);
+    let folder = d.library.join("Artist A/Album One");
+    let path = folder.join("01 - One.flac");
+    let data = std::fs::read(&path).unwrap();
+    let url = format!("/api/sync/v1/content/{}", blake3::hash(&data).to_hex());
+    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+    // Held, so that a scan asked for stays asked for.
+    let _jobs = d.state.jobs.lock().await;
+    let queued = || d.state.rescan.load(std::sync::atomic::Ordering::SeqCst);
+
+    mode(0o000);
+    // Root reads it all the same.
+    let locked = std::fs::File::open(&path).is_err();
+    let res = d.call("GET", &url, &token, None, &[]).await;
+    mode(0o755);
+    if locked {
+        assert_eq!(res.status(), StatusCode::GONE);
+        assert!(!queued(), "a scan would keep it as it is");
+    }
+    // It is there to download again once it can be read, without a scan.
+    let res = d.call("GET", &url, &token, None, &[]).await;
+    assert_eq!(bytes(res).await, data);
+
+    std::fs::write(&path, [&data[..], b"more"].concat()).unwrap();
+    let res = d.call("GET", &url, &token, None, &[]).await;
+    assert_eq!(res.status(), StatusCode::GONE);
+    assert!(queued());
 }
 
 async fn next_event(stream: &mut BodyDataStream) -> String {
