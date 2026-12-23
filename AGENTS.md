@@ -10,6 +10,7 @@
 - `crates/coversync-desktop-core`, `crates/coversync-proxy`: Shared desktop client library and local webview proxy.
 - `crates/coversync-cli`: CLI client.
 - `crates/coversyncd`: HTTP daemon that embeds `web/build`.
+- `crates/paste`: Stands in for the unmaintained `paste` crate that `lofty` needs (not a workspace member; see README, Develop).
 - `web/`: SvelteKit SPA (`pnpm`) embedded into `coversyncd`.
 - `apps/desktop-linux/`: Linux Qt 6 / Qt WebEngine desktop app (excluded from root Cargo workspace; built on its own).
 

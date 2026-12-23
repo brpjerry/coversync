@@ -1,0 +1,10 @@
+[package]
+name = "paste"
+version = "1.0.15"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Stands in for the unmaintained paste crate that lofty uses, with its maintained successor pastey"
+
+[dependencies]
+pastey = "0.2.3"

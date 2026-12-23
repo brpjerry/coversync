@@ -404,6 +404,7 @@ crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the 
 crates/coversyncd       axum HTTP API with the web UI embedded in the binary
 crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop app
 crates/coversync-desktop-core  desktop app settings, server management, and launch logic (separate from the GUI)
+crates/paste            stands in for the unmaintained `paste` crate (see Develop)
 web/                    SvelteKit / Svelte 5 single-page app
 apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
 tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
@@ -1136,6 +1137,13 @@ via `brpjerry/workflows`.
 Changes to the desktop app or its proxy also run
 `.github/workflows/desktop.yml`, which builds the app against Qt in an Arch
 Linux container and runs rustfmt, Clippy, and its tests.
+
+`lofty` needs the crate `paste`, which is no longer maintained
+(RUSTSEC-2024-0436), so `[patch.crates-io]` in the root `Cargo.toml` puts
+`crates/paste` in its place: one line that passes the macro on to `pastey`, its
+maintained successor. Once a `lofty` release no longer lists `paste` among its
+dependencies, update `lofty` and remove `crates/paste` and the patch. Cargo warns
+that the patch "was not used in the crate graph" if it stays behind.
 
 ### Release
 
