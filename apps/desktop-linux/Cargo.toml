@@ -1,6 +1,6 @@
 [package]
 name = "coversync-desktop-linux"
-version = "0.2.0"
+version = "0.2.1"
 description = "The coversync desktop app for Linux: a Qt 6 window onto a coversync server"
 edition = "2024"
 license = "AGPL-3.0-or-later"
