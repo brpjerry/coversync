@@ -72,13 +72,14 @@
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
-	.success :global(svg:first-child) {
+	/* The notice's own icon, not the close button's. */
+	.success > :global(svg) {
 		color: var(--success);
 	}
 	.error {
 		border-color: color-mix(in oklab, var(--danger) 45%, transparent);
 	}
-	.error :global(svg:first-child) {
+	.error > :global(svg) {
 		color: var(--danger);
 	}
 	.action {

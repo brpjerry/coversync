@@ -561,7 +561,7 @@ def autofill_flow(d, out, tag, save):
     time.sleep(0.8)
     d.shot(out / f"1j-autofill-{tag}.png")
     before = d.js(count)
-    d.click_xpath(switch.format("Track number from the file name"))
+    d.click_xpath(switch.format("Track number from filename"))
     d.click_xpath(switch.format("Album artist from artist"))
     time.sleep(0.5)
     print("autofill switches:", d.js("return document.querySelectorAll('button[role=switch]').length"),
@@ -577,7 +577,7 @@ def autofill_flow(d, out, tag, save):
     d.wait(saved + " > 0")
     d.wait(attention + f" return n !== '{before}'")
     off = d.js(count)
-    d.click_xpath(switch.format("Track number from the file name"))
+    d.click_xpath(switch.format("Track number from filename"))
     d.click_xpath(switch.format("Album artist from artist"))
     d.click_text("main", "Save")
     d.wait(attention + f" return n === '{before}'")
