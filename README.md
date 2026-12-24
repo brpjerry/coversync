@@ -423,7 +423,7 @@ copy of a server's Library to another computer; see [Sync agent](#sync-agent)).
 Install the server and enable it as a user service:
 
 ```sh
-sudo pacman -U coversync-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-0.2.1-1-x86_64.pkg.tar.zst
 sudo pacman -S --asdeps chromaprint                # optional: fpcalc for Smart suggestions
 sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import
 systemctl --user enable --now coversyncd
@@ -1054,7 +1054,7 @@ engine (`crates/coversync-replica`); the CLI lives in `crates/coversync-cli`,
 and the `coversync-agent` package bundles it with a systemd user unit:
 
 ```sh
-sudo pacman -U coversync-agent-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U coversync-agent-0.2.1-1-x86_64.pkg.tar.zst
 coversync setup --server https://n5pro.internal/coversync --root ~/Music/Library
 systemctl --user enable --now coversync-agent
 systemctl --user status coversync-agent    # what it's doing, in a line
@@ -1155,10 +1155,10 @@ that the patch "was not used in the crate graph" if it stays behind.
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.
 2. Tag that commit on `main` and push the tag:
-   `git tag v0.2.0 && git push origin v0.2.0` (or trigger `.github/workflows/release.yml`
+   `git tag v0.2.1 && git push origin v0.2.1` (or trigger `.github/workflows/release.yml`
    via `workflow_dispatch` with a `tag` input). For an Arch packaging rebuild
    without a new upstream version, push a `vX.Y.Z-N` tag (for example
-   `v0.2.0-2`), which overrides `pkgrel` and does not mark the release as latest.
+   `v0.2.1-2`), which overrides `pkgrel` and does not mark the release as latest.
 
 The Release workflow (`brpjerry/workflows`) checks that the tag matches the
 version, skips redundant test/client jobs and `makepkg` `check()` on minor,
