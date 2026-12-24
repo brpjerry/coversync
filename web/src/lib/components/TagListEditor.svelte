@@ -55,7 +55,7 @@
 		{#if list.items.length}
 			<ol>
 				{#each list.items as id, i (id)}
-					{@const Icon = sortIcon(id)}
+					{const Icon = $derived(sortIcon(id))}
 					<li animate:flip={{ duration: 300, easing: cubicOut }} in:fly={{ x: -10, duration: 240 }}>
 						<span class="tab-icon"><Icon size={17} strokeWidth={1.8} /></span>
 						<span class="tab-label">{appearance.label(id)}</span>
@@ -104,10 +104,9 @@
 				<span class="group-label">{g.label}</span>
 				<div class="chips">
 					{#each g.items as s (s.id)}
-						{@const on = list.items.includes(s.id)}
+						{const on = $derived(list.items.includes(s.id))}
 						<button
-							class="chip"
-							class:on
+							class={['chip', { on }]}
 							aria-pressed={on}
 							onclick={() => list.toggle(s.id)}
 							disabled={!list.removable(s.id)}

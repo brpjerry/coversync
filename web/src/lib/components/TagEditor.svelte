@@ -507,10 +507,10 @@
 </script>
 
 {#snippet input(id: number | null, kind: string, aria: string)}
-	{@const readonly = setup.notEditable.includes(kind)}
-	{@const isCustom = customIdSet.has(kind)}
+	{const readonly = $derived(setup.notEditable.includes(kind))}
+	{const isCustom = $derived(customIdSet.has(kind))}
 	{#if id === null}
-		{@const value = shared(form, ids, kind) ?? ''}
+		{const value = $derived(shared(form, ids, kind) ?? '')}
 		{#if MULTILINE.has(kind)}
 			<textarea
 				class="all"
@@ -556,9 +556,11 @@
 		{/if}
 	{:else if MULTILINE.has(kind)}
 		<textarea
-			class:changed={changed(form, base, id, kind)}
-			class:elsewhere={elsewhere[id]?.[kind] !== undefined}
-			class:invalid={wrong(id, kind)}
+			class={{
+				changed: changed(form, base, id, kind),
+				elsewhere: elsewhere[id]?.[kind] !== undefined,
+				invalid: wrong(id, kind)
+			}}
 			title={trackNote(id, kind)}
 			rows="3"
 			{readonly}
@@ -583,9 +585,11 @@
 		/>
 	{:else}
 		<input
-			class:changed={changed(form, base, id, kind)}
-			class:elsewhere={elsewhere[id]?.[kind] !== undefined}
-			class:invalid={wrong(id, kind)}
+			class={{
+				changed: changed(form, base, id, kind),
+				elsewhere: elsewhere[id]?.[kind] !== undefined,
+				invalid: wrong(id, kind)
+			}}
 			title={trackNote(id, kind)}
 			{readonly}
 			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
@@ -599,8 +603,7 @@
 {#snippet toggle(kind: string)}
 	<button
 		type="button"
-		class="per-track"
-		class:open={perTrack.has(kind)}
+		class={['per-track', { open: perTrack.has(kind) }]}
 		aria-expanded={perTrack.has(kind)}
 		title="Edit value per track"
 		onclick={() => (perTrack.has(kind) ? perTrack.delete(kind) : perTrack.add(kind))}
@@ -612,7 +615,7 @@
 {#snippet tracksOf(kind: string)}
 	<div class="track-values" transition:slide={{ duration: 200 }}>
 		{#each shownTracks as t, i (t.id)}
-			<label class="track-value" class:hidden-track={t.hidden}>
+			<label class={['track-value', { 'hidden-track': t.hidden }]}>
 				<span class="which tabular" title={t.title}>
 					<b>{t.track_no ?? i + 1}</b>
 					{t.title || t.rel_path}
@@ -637,11 +640,15 @@
 			<div class="album-grid">
 				{#each ALBUM_CORE as kind (kind)}
 					<div
-						class="field"
-						class:wide={WIDE.has(kind)}
-						class:changed={anyChanged(kind)}
-						class:elsewhere={anyElsewhere(kind)}
-						class:invalid={ids.some((id) => wrong(id, kind))}
+						class={[
+							'field',
+							{
+								wide: WIDE.has(kind),
+								changed: anyChanged(kind),
+								elsewhere: anyElsewhere(kind),
+								invalid: ids.some((id) => wrong(id, kind))
+							}
+						]}
 					>
 						<span class="label">
 							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
@@ -652,11 +659,12 @@
 					</div>
 				{/each}
 				{#if collections.length}
-					{@const value = shared(form, ids, COLLECTION)}
+					{const value = $derived(shared(form, ids, COLLECTION))}
 					<div
-						class="field"
-						class:changed={anyChanged(COLLECTION)}
-						class:elsewhere={anyElsewhere(COLLECTION)}
+						class={[
+							'field',
+							{ changed: anyChanged(COLLECTION), elsewhere: anyElsewhere(COLLECTION) }
+						]}
 					>
 						<span class="label">
 							Collection{#if anyChanged(COLLECTION)}<i class="dot" in:fly={{ y: -4 }}
@@ -680,10 +688,14 @@
 				{/if}
 				{#each albumCustom as kind (kind)}
 					<div
-						class="field"
-						class:changed={anyChanged(kind)}
-						class:elsewhere={anyElsewhere(kind)}
-						class:invalid={ids.some((id) => wrong(id, kind))}
+						class={[
+							'field',
+							{
+								changed: anyChanged(kind),
+								elsewhere: anyElsewhere(kind),
+								invalid: ids.some((id) => wrong(id, kind))
+							}
+						]}
 					>
 						<span class="label">
 							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
@@ -742,14 +754,19 @@
 						</span>{/each}
 				</div>
 				{#each shownTracks as t, i (t.id)}
-					<div class="tr" class:hidden-track={t.hidden} role="row" style:--i={Math.min(i, 24)}>
+					<div class={['tr', { 'hidden-track': t.hidden }]} role="row" style:--i={Math.min(i, 24)}>
 						{#each TRACK_CORE as kind (kind)}
 							<input
-								class="cell col-{kind}"
-								class:changed={changed(form, base, t.id, kind)}
-								class:elsewhere={elsewhere[t.id]?.[kind] !== undefined}
+								class={[
+									'cell',
+									`col-${kind}`,
+									{
+										changed: changed(form, base, t.id, kind),
+										elsewhere: elsewhere[t.id]?.[kind] !== undefined,
+										invalid: wrong(t.id, kind)
+									}
+								]}
 								title={trackNote(t.id, kind)}
-								class:invalid={wrong(t.id, kind)}
 								bind:value={form[t.id][kind]}
 								aria-label="{label(kind)}, track {i + 1}"
 								inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
@@ -773,11 +790,15 @@
 						<h4>{g.label}</h4>
 						{#each g.kinds as kind (kind)}
 							<div
-								class="row"
+								class={[
+									'row',
+									{
+										changed: anyChanged(kind),
+										elsewhere: anyElsewhere(kind),
+										invalid: ids.some((id) => wrong(id, kind))
+									}
+								]}
 								data-kind={kind}
-								class:changed={anyChanged(kind)}
-								class:elsewhere={anyElsewhere(kind)}
-								class:invalid={ids.some((id) => wrong(id, kind))}
 							>
 								<span class="label">
 									{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
@@ -829,7 +850,7 @@
 											<summary>Differs per track</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
-													{@const track = tracks.find((x) => x.id === t.id)}
+													{const track = $derived(tracks.find((x) => x.id === t.id))}
 													<li>
 														<span class="which tabular">
 															<b>{track?.track_no ?? '–'}</b>
@@ -850,7 +871,7 @@
 		</ShowAll>
 	{/if}
 
-	<div class="savebar" class:dirty={changes > 0}>
+	<div class={['savebar', { dirty: changes > 0 }]}>
 		<span class="summary tabular">
 			{#if changes > 0}
 				{#key changes}<b in:fly={{ y: 6, duration: 200 }}>{changes}</b>{/key}

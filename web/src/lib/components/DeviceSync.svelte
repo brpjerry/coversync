@@ -109,13 +109,13 @@
 				<b>Syncing</b>
 				{#if progress?.text}<span class="muted tabular">· {progress.text}</span>{/if}
 			{:else if sync.last}
-				{@const { result, files: done, bytes: copied } = sync.last.report}
-				{@const started = STARTED[sync.last.reason]}
+				{const { result, files: done, bytes: copied } = $derived(sync.last.report)}
+				{const started = $derived(STARTED[sync.last.reason])}
 				<span
-					class="icon"
-					class:ok={result === 'complete'}
-					class:warn={result === 'partial'}
-					class:bad={result === 'failed'}
+					class={[
+						'icon',
+						{ ok: result === 'complete', warn: result === 'partial', bad: result === 'failed' }
+					]}
 				>
 					{#if result === 'complete'}<CircleCheck size={14} />
 					{:else if result === 'partial'}<TriangleAlert size={14} />

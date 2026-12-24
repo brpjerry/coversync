@@ -108,8 +108,7 @@
 </script>
 
 <div
-	class="menu"
-	class:long
+	class={['menu', { long }]}
 	role="menu"
 	tabindex="-1"
 	aria-label={title}
@@ -134,8 +133,7 @@
 		{:else}
 			<button
 				role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
-				class:primary={item.primary}
-				class:checked={item.checked}
+				class={{ primary: item.primary, checked: item.checked }}
 				aria-checked={item.checked}
 				onclick={() => {
 					onclose();

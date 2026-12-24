@@ -128,9 +128,7 @@
 </script>
 
 <div
-	class="vgrid"
-	class:settling
-	class:scrolling
+	class={['vgrid', { settling, scrolling }]}
 	bind:this={grid}
 	style:max-width="{GRID_MAX_WIDTH}px"
 	style:height="{rows ? rows * rowHeight - rowGap : 0}px"
@@ -138,10 +136,10 @@
 	aria-label="{albums.length} albums"
 >
 	{#each shown as { album, index } (album.id)}
-		{@const f = flag?.(album) ?? null}
+		{const f = $derived(flag?.(album) ?? null)}
 		<div
 			class="cell"
-			use:entrance
+			{@attach entrance}
 			role="listitem"
 			style:width="{cellWidth}px"
 			style:transform="translate({(index % cols) * (cellWidth + colGap)}px, {Math.floor(

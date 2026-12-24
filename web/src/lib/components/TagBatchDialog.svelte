@@ -261,8 +261,8 @@
 				{/if}
 				<div class="fields">
 					{#each allKinds as kind (kind)}
-						{@const sum = summary(kind)}
-						<div class="field" class:changed={changed(kind)} class:invalid={emptied(kind)}>
+						{const sum = $derived(summary(kind))}
+						<div class={['field', { changed: changed(kind), invalid: emptied(kind) }]}>
 							<label class="label" for="{uid}-{kind}">
 								{labelOf(kind)}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}></i>{/if}
 							</label>

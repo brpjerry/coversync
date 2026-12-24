@@ -233,17 +233,16 @@
 </script>
 
 <div class="structure">
-	<div class="editor" class:bad={!!preview?.error}>
+	<div class={['editor', { bad: !!preview?.error }]}>
 		<div class="editor-body">
 			<div class="gutter tabular" aria-hidden="true">
 				{#each lines as _, i (i)}
-					<span class:error-line={errorLine === i + 1}>{i + 1}</span>
+					<span class={{ 'error-line': errorLine === i + 1 }}>{i + 1}</span>
 				{/each}
 			</div>
 			<div class="code-stack">
 				<pre class="highlight" aria-hidden="true">{#each lines as line, i (i)}<span
-							class="hl-line"
-							class:error-line={errorLine === i + 1}
+							class={['hl-line', { 'error-line': errorLine === i + 1 }]}
 							>{#each line as tok, j (j)}<span class="tok-{tok.kind}">{tok.text}</span
 								>{/each}{#if line.length === 0}{'\u200b'}{/if}</span
 						>{/each}</pre>
@@ -263,7 +262,7 @@
 			</div>
 		</div>
 		<div class="editor-foot">
-			<span id={keyHintId} class="kbd-hint" class:active={tabMovesFocus}>
+			<span id={keyHintId} class={['kbd-hint', { active: tabMovesFocus }]}>
 				{tabMovesFocus
 					? 'Tab or Shift+Tab leaves the editor'
 					: 'Tab indents · Esc then Tab or Shift+Tab leaves'}
@@ -369,7 +368,7 @@
 		<div class="limits" role="group" aria-label="Maximum lengths">
 			<span class="limits-label"><Ruler size={14} /> Max length</span>
 			{#each limits as [id, max] (id)}
-				<label class="limit" class:on={!!max}>
+				<label class={['limit', { on: !!max }]}>
 					<code>{id}</code>
 					<input
 						type="number"
@@ -453,8 +452,7 @@
 		{#each suggestions as s (s)}
 			<button
 				type="button"
-				class="suggestion"
-				class:on={value.trim() === s}
+				class={['suggestion', { on: value.trim() === s }]}
 				onclick={() => (value = s)}
 			>
 				{s}

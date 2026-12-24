@@ -83,11 +83,7 @@
 
 	function portal(node: HTMLElement) {
 		document.body.appendChild(node);
-		return {
-			destroy() {
-				node.remove();
-			}
-		};
+		return () => node.remove();
 	}
 
 	// Follow the input while open: scrolls, transitions, and reflows all move it.
@@ -214,11 +210,10 @@
 
 {#if shown}
 	<ul
-		use:portal
+		{@attach portal}
 		bind:this={menuEl}
 		id={listboxId}
-		class="ac-menu"
-		class:above={pos.above}
+		class={['ac-menu', { above: pos.above }]}
 		role="listbox"
 		style:top="{pos.top}px"
 		style:left="{pos.left}px"
@@ -230,8 +225,7 @@
 		{#each filtered as opt, idx (opt)}
 			<li
 				id="{listboxId}-opt-{idx}"
-				class="ac-option"
-				class:active={idx === active}
+				class={['ac-option', { active: idx === active }]}
 				role="option"
 				aria-selected={idx === active}
 				onmousedown={(e) => {
