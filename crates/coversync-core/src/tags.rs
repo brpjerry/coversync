@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use lofty::config::{ParseOptions, WriteOptions};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{FileType, TaggedFile};
 use lofty::ogg::tag::VorbisComments;
 use lofty::picture::{Picture, PictureType};
@@ -16,6 +16,7 @@ use lofty::tag::{ItemValue, SplitTag, Tag, TagItem, TagType};
 use serde::Serialize;
 
 use crate::model::TagEdit;
+use crate::unread::{self, Unread};
 use crate::{Error, Result, rules};
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
@@ -131,30 +132,109 @@ fn read_unmapped_kinds(
     Ok(found_ids)
 }
 
-pub(crate) fn tag_err(e: impl std::fmt::Display) -> Error {
-    Error::Tags(e.to_string())
+/// `e` with what caused it: lofty names the tag field only there.
+pub(crate) fn tag_err(e: impl std::error::Error) -> Error {
+    let mut message = e.to_string();
+    let mut source = e.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    Error::Tags(message)
+}
+
+/// The file at `path` as lofty reads it, or refuses it, by default.
+fn read_whole_file(path: &Path, options: ParseOptions) -> Result<TaggedFile> {
+    Probe::open(path)
+        .map_err(tag_err)?
+        .options(options)
+        .read()
+        .map_err(tag_err)
+}
+
+/// `read` with `options`. If that refuses the MP3 at `path` (over a field too
+/// short for what it is, or a date it can't parse), then without what it
+/// can't read, also giving the reason. Not for an edit, which would erase
+/// what is left out (see [`open_to_edit`]).
+fn or_in_part<T>(
+    path: &Path,
+    mut options: ParseOptions,
+    read: impl Fn(ParseOptions) -> Result<T>,
+) -> Result<(T, Option<Error>)> {
+    match read(options) {
+        Ok(file) => Ok((file, None)),
+        Err(refused) if FileType::from_path(path) == Some(FileType::Mpeg) => {
+            match read(options.parsing_mode(ParsingMode::Relaxed)) {
+                Ok(file) => Ok((file, Some(refused))),
+                Err(_) => Err(refused),
+            }
+        }
+        Err(refused) => Err(refused),
+    }
+}
+
+fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile> {
+    or_in_part(path, options, |options| read_whole_file(path, options)).map(|(file, _)| file)
+}
+
+/// An MP3 in lofty's own form.
+fn open_mp3(path: &Path, options: ParseOptions) -> Result<lofty::mpeg::MpegFile> {
+    use lofty::file::AudioFile;
+    let read = |options| {
+        let mut f = io::BufReader::new(fs::File::open(path)?);
+        lofty::mpeg::MpegFile::read_from(&mut f, options).map_err(tag_err)
+    };
+    or_in_part(path, options, read).map(|(file, _)| file)
+}
+
+/// The file at `path`, read for an edit: with everything it has. The frames
+/// of an MP3 that lofty can't read go by another name in it, and are given
+/// with it for [`native`] to put back; a file refused over one that can't be
+/// isn't edited.
+fn open_to_edit(path: &Path, options: ParseOptions) -> Result<(TaggedFile, Vec<Unread>)> {
+    let whole = read_whole_file(path, options).map(|file| (file, Vec::new()));
+    if FileType::from_path(path) != Some(FileType::Mpeg) {
+        return whole;
+    }
+    let refused = |what: &str| {
+        Error::Tags(format!(
+            "file contains {what}, which can't be preserved on write, so it wasn't modified"
+        ))
+    };
+    let mut source = fs::File::open(path)?;
+    let mut bytes = unread::read_tag(&mut source)?;
+    let aside = match unread::frames(&bytes) {
+        Ok(frames) => {
+            unread::set_aside(&mut bytes, &frames, options).map_err(|what| refused(&what))?
+        }
+        // Not to be told apart: only lofty can say whether it read them.
+        Err(what) => return whole.map_err(|_| refused(&what)),
+    };
+    if aside.is_empty() {
+        return whole.map_err(|_| refused("unreadable tags"));
+    }
+    source.read_to_end(&mut bytes)?;
+    let file = Probe::with_file_type(io::Cursor::new(bytes), FileType::Mpeg)
+        .options(options)
+        .read()
+        .map_err(|_| refused("unreadable tags"))?;
+    Ok((file, aside))
 }
 
 fn probe(path: &Path, cover_art: bool) -> Result<TaggedFile> {
-    Probe::open(path)
-        .map_err(tag_err)?
-        .options(ParseOptions::new().read_cover_art(cover_art))
-        .read()
-        .map_err(tag_err)
+    open(path, ParseOptions::new().read_cover_art(cover_art))
 }
 
 /// As [`probe`], without the audio stream's properties: for what only needs
 /// tags (some readers, raw AAC's say, walk the audio for them).
 fn probe_tags(path: &Path, cover_art: bool) -> Result<TaggedFile> {
-    Probe::open(path)
-        .map_err(tag_err)?
-        .options(
-            ParseOptions::new()
-                .read_cover_art(cover_art)
-                .read_properties(false),
-        )
-        .read()
-        .map_err(tag_err)
+    open(path, tags_only(cover_art))
+}
+
+fn tags_only(cover_art: bool) -> ParseOptions {
+    ParseOptions::new()
+        .read_cover_art(cover_art)
+        .read_properties(false)
 }
 
 fn text(s: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
@@ -200,7 +280,11 @@ pub fn read(path: &Path) -> Result<TrackTags> {
 }
 
 pub fn read_with_custom(path: &Path, custom: &[rules::CustomTag]) -> Result<TrackTags> {
-    let file = probe(path, false)?;
+    let options = ParseOptions::new().read_cover_art(false);
+    let (file, refused) = or_in_part(path, options, |options| read_whole_file(path, options))?;
+    if let Some(e) = refused {
+        tracing::warn!(path = %path.display(), "listed without a tag field that can't be read: {e}");
+    }
     let props = file.properties();
     let mut out = TrackTags {
         duration_ms: props.duration().as_millis() as u64,
@@ -628,8 +712,9 @@ enum Native {
 /// ID3v2 frames, freeform MP4 atoms, URL frames) and joins repeated values
 /// as the format wants. `unmapped_writes`: the collection and custom tags
 /// set (or cleared, if empty), by file key, which it has no key for.
-fn native(tag: Tag, unmapped_writes: &[(String, String)]) -> Result<Native> {
-    let mut native = native_of(tag)?;
+/// `aside`: the frames set aside by [`open_to_edit`], which go back.
+fn native(tag: Tag, unmapped_writes: &[(String, String)], aside: &[Unread]) -> Result<Native> {
+    let mut native = native_of(tag, aside)?;
     if unmapped_writes.is_empty() {
         return Ok(native);
     }
@@ -677,10 +762,17 @@ fn native(tag: Tag, unmapped_writes: &[(String, String)]) -> Result<Native> {
 }
 
 /// [`native`], leaving the collection as it is.
-fn native_of(tag: Tag) -> Result<Native> {
+fn native_of(tag: Tag, aside: &[Unread]) -> Result<Native> {
     Ok(match tag.tag_type() {
         TagType::Id3v2 => {
             let mut id3 = lofty::id3::v2::Id3v2Tag::from(tag);
+            id3.retain_mut(|frame| {
+                let own = aside.iter().find(|a| a.alias == frame.id_str());
+                if let Some(own) = own {
+                    *frame = own.restored(frame);
+                }
+                own.is_none_or(|own| !own.replaced)
+            });
             // A frame lofty wouldn't write back as it read it: not saved
             // rather than lost or corrupted.
             let mut seen_root = false;
@@ -736,9 +828,14 @@ fn unmapped_writes_in(
 
 /// Write `tag`, a primary tag other than Vorbis comments after an edit, as
 /// [`native`] makes it.
-fn save_owned(path: &Path, tag: Tag, unmapped_writes: &[(String, String)]) -> Result<()> {
+fn save_owned(
+    path: &Path,
+    tag: Tag,
+    unmapped_writes: &[(String, String)],
+    aside: &[Unread],
+) -> Result<()> {
     let options = WriteOptions::default();
-    match native(tag, unmapped_writes)? {
+    match native(tag, unmapped_writes, aside)? {
         Native::Id3v2(t) => t.save_to_path(path, options),
         Native::Ilst(t) => t.save_to_path(path, options),
         Native::Other(t) => t.save_to_path(path, options),
@@ -841,7 +938,7 @@ fn unmapped_items(
         }
         FileType::Vorbis | FileType::Opus | FileType::Speex => out.extend(comments.map(vorbis)),
         FileType::Mpeg => {
-            let mpeg = read!(lofty::mpeg::MpegFile);
+            let mpeg = open_mp3(path, options)?;
             out.extend(mpeg.id3v2().map(id3v2));
             out.extend(mpeg.ape().map(ape));
         }
@@ -960,15 +1057,7 @@ pub fn file_tags_with_custom(
     separator: &str,
     custom: &[rules::CustomTag],
 ) -> Result<FileTags> {
-    let file = Probe::open(path)
-        .map_err(tag_err)?
-        .options(
-            ParseOptions::new()
-                .read_properties(false)
-                .read_cover_art(false),
-        )
-        .read()
-        .map_err(tag_err)?;
+    let file = probe_tags(path, false)?;
     let mut out = FileTags::default();
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
         return Ok(out);
@@ -1074,6 +1163,7 @@ pub fn file_tags_with_custom(
 /// couldn't hold, and of its other tags only those in `changed` (pictures
 /// replaced) that the format can write. Untouched tags stay as they are on
 /// disk. `values`: the tag kinds the edit set or cleared, with their values.
+/// `aside`: the frames set aside by [`open_to_edit`].
 fn save(
     path: &Path,
     mut file: TaggedFile,
@@ -1081,6 +1171,7 @@ fn save(
     changed: &[TagType],
     values: &[(&str, String)],
     custom: &[rules::CustomTag],
+    aside: &[Unread],
 ) -> Result<()> {
     let primary = file.primary_tag_type();
     for t in changed.iter().filter(|t| **t != primary) {
@@ -1100,8 +1191,63 @@ fn save(
             let edited: Vec<&str> = values.iter().map(|(id, _)| *id).collect();
             save_vorbis(path, tag, rest, &edited, &unmapped_writes)
         }
-        None => save_owned(path, tag, &unmapped_writes),
+        None => save_owned(path, tag, &unmapped_writes, aside),
+    }?;
+    if !aside.is_empty() && !unread::all_kept(&unread::read_tag(&mut fs::File::open(path)?)?, aside)
+    {
+        return Err(Error::Tags(
+            "file contains unreadable tags that weren't preserved on write, so it wasn't modified"
+                .into(),
+        ));
     }
+    Ok(())
+}
+
+/// The tag kinds an edit of which replaces the ID3v2 frame `id`: one a tag
+/// has once, such as the date, set or cleared as a whole. Comments and the
+/// like stay beside a new one.
+fn kinds_replacing(id: &str) -> impl Iterator<Item = &'static rules::TagKind> {
+    let once = id.starts_with('T') && !matches!(id, "TXXX" | "TIPL" | "TMCL");
+    rules::CATALOG.iter().filter(move |kind| {
+        let mut frames = kind
+            .keys
+            .iter()
+            .filter_map(|key| key.map_key(TagType::Id3v2));
+        once && frames.any(|frame| frame == id)
+    })
+}
+
+/// Mark those of `aside` that an edit of the tag kinds `values` replaces. A
+/// number and its total share a frame, so an edit of only one is refused.
+fn mark_replaced(aside: &mut [Unread], values: &[(&str, String)]) -> Result<()> {
+    for frame in aside {
+        let (edited, others): (Vec<_>, Vec<_>) = kinds_replacing(&frame.id)
+            .partition(|kind| values.iter().any(|(id, _)| *id == kind.id));
+        frame.replaced = !edited.is_empty();
+        if let ("TRCK" | "TPOS", [edited, ..], [other, ..]) = (&*frame.id, &*edited, &*others) {
+            return Err(Error::Tags(format!(
+                "file contains an unreadable {} frame, which holds {} and {}: set both to replace it",
+                frame.id, edited.label, other.label
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The tag kinds that the file at `path`, if it is an MP3, has a value for
+/// that can't be read. An edit of one replaces the value, so only the user
+/// can decide on it.
+#[cfg(feature = "server")]
+pub(crate) fn unreadable_kinds(path: &Path) -> Result<Vec<&'static str>> {
+    if FileType::from_path(path) != Some(FileType::Mpeg) {
+        return Ok(Vec::new());
+    }
+    let mut tag = unread::read_tag(&mut fs::File::open(path)?)?;
+    let aside = unread::frames(&tag)
+        .and_then(|frames| unread::set_aside(&mut tag, &frames, tags_only(false)))
+        .unwrap_or_default();
+    let kinds = aside.iter().flat_map(|frame| kinds_replacing(&frame.id));
+    Ok(kinds.map(|kind| kind.id).collect())
 }
 
 /// Apply `edit` to the file's primary tag. The change is written to a copy
@@ -1219,11 +1365,12 @@ pub fn prepare_owned_with_custom(
     file.set_permissions(source.metadata()?.permissions())?;
     drop(file);
     let tmp = &prepared.copy;
-    let mut file = probe_tags(tmp, true)?;
+    let (mut file, mut aside) = open_to_edit(tmp, tags_only(true))?;
     let rest = vorbis_rest(tmp, file.file_type())?;
     let values = merged(edit, kinds)?;
     apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
-    save(tmp, file, rest, &[], &values, custom)?;
+    mark_replaced(&mut aside, &values)?;
+    save(tmp, file, rest, &[], &values, custom, &aside)?;
     fs::File::open(tmp)?.sync_all()?;
     Ok(prepared)
 }
@@ -1371,7 +1518,6 @@ pub fn check_flac_kinds_with_custom(
 /// TXXX frame (MP3, or an ID3v2 tag on a FLAC file).
 pub fn upc(path: &Path) -> Option<String> {
     use lofty::flac::FlacFile;
-    use lofty::mpeg::MpegFile;
     use lofty::ogg::{OpusFile, VorbisFile};
     let file_type = Probe::open(path)
         .ok()?
@@ -1405,7 +1551,7 @@ pub fn upc(path: &Path) -> Option<String> {
             .vorbis_comments()
             .get("UPC")
             .map(str::to_string),
-        FileType::Mpeg => MpegFile::read_from(&mut f, options)
+        FileType::Mpeg => open_mp3(path, options)
             .ok()?
             .id3v2()?
             .get_user_text("UPC")
@@ -1493,7 +1639,7 @@ fn texts<'a>(tag: &'a Tag, kind: &rules::TagKind) -> impl Iterator<Item = &'a st
 /// Whether `read` (lofty's reading of the date `typed`) has every part of
 /// it: the numbers typed, the year first and then two digits a part where
 /// they run together (20100825), are the ones read, in order.
-fn read_whole(typed: &str, read: &Timestamp) -> bool {
+pub(crate) fn read_whole(typed: &str, read: &Timestamp) -> bool {
     // Each part in its range: ID3v2 writes a month 13 but reads it back as
     // no date at all.
     let in_range = [
@@ -1844,7 +1990,7 @@ fn lost(
             }
             let mut sink = std::io::sink();
             let options = WriteOptions::default();
-            let converted: Tag = match native_of(only).ok()? {
+            let converted: Tag = match native_of(only, &[]).ok()? {
                 Native::Id3v2(t) => {
                     t.dump_to(&mut sink, options).ok()?;
                     t.into()
@@ -2012,7 +2158,7 @@ fn lost(
 /// at `path` as it is: everything a save would refuse (a kind its format
 /// has no field for, a value it would drop, a field held as data, a frame
 /// that can't be written back) is refused, so an album of mixed formats or
-/// files isn't left half edited. Pictures and the audio stream aren't read.
+/// files isn't left half edited. Pictures and the audio stream aren't decoded.
 pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
     check_kinds_with_custom(path, edit, kinds, &[])
 }
@@ -2023,17 +2169,10 @@ pub fn check_kinds_with_custom(
     kinds: &[(&str, String)],
     custom: &[rules::CustomTag],
 ) -> Result<()> {
-    let mut file = Probe::open(path)
-        .map_err(tag_err)?
-        .options(
-            ParseOptions::new()
-                .read_properties(false)
-                .read_cover_art(false),
-        )
-        .read()
-        .map_err(tag_err)?;
+    let (mut file, mut aside) = open_to_edit(path, tags_only(false))?;
     let values = merged(edit, kinds)?;
     apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
+    mark_replaced(&mut aside, &values)?;
     let unmapped_writes = unmapped_writes_in(&values, custom);
     let primary = file.primary_tag_type();
     if primary != TagType::VorbisComments
@@ -2043,7 +2182,7 @@ pub fn check_kinds_with_custom(
         // (an ID3v2 timestamp of month 13) fails here, not on saving.
         let mut sink = std::io::sink();
         let options = WriteOptions::default();
-        match native(tag, &unmapped_writes)? {
+        match native(tag, &unmapped_writes, &aside)? {
             Native::Id3v2(t) => t.dump_to(&mut sink, options),
             Native::Ilst(t) => t.dump_to(&mut sink, options),
             Native::Other(t) => t.dump_to(&mut sink, options),
@@ -2116,7 +2255,9 @@ pub fn copy_with_tags_hashed_with_custom(
         }
         let mut embedded = false;
         if !values.is_empty() || art.is_some() {
-            let mut file = probe(&tmp, true)?;
+            // With the audio's properties, so damaged audio isn't imported.
+            let options = ParseOptions::new().read_cover_art(true);
+            let (mut file, mut aside) = open_to_edit(&tmp, options)?;
             let file_type = file.file_type();
             let art = art.filter(|_| replace || !has_pictures(&file));
             if !values.is_empty() || art.is_some() {
@@ -2140,10 +2281,11 @@ pub fn copy_with_tags_hashed_with_custom(
                 }
                 let tag = primary_tag_mut(&mut file);
                 apply_kinds(tag, values, custom)?;
+                mark_replaced(&mut aside, values)?;
                 if let Some(picture) = art {
                     tag.push_picture(picture.clone());
                 }
-                save(&tmp, file, rest, &changed, values, custom)?;
+                save(&tmp, file, rest, &changed, values, custom, &aside)?;
             }
             if art.is_some() {
                 // Some tag formats (RIFF INFO, say) silently drop pictures.
@@ -4160,6 +4302,269 @@ mod tests {
         };
         write(&path, &edit).unwrap();
         assert_eq!(read(&path).unwrap().values["date"], "2010-08-25");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An MP3 with an ID3v2 tag of `version` made of `frames`, byte by byte.
+    fn mp3_with_frames(path: &Path, version: u8, frames: &[(&str, &[u8])]) {
+        let synchsafe = |n: usize| [21, 14, 7, 0].map(|shift| (n >> shift) as u8 & 0x7F);
+        let mut tag = Vec::new();
+        for (id, body) in frames {
+            tag.extend(id.as_bytes());
+            match version {
+                2 => tag.extend(&(body.len() as u32).to_be_bytes()[1..]),
+                3 => tag.extend((body.len() as u32).to_be_bytes()),
+                _ => tag.extend(synchsafe(body.len())),
+            }
+            if version > 2 {
+                tag.extend([0, 0]);
+            }
+            tag.extend(*body);
+        }
+        let mut file = vec![b'I', b'D', b'3', version, 0, 0];
+        file.extend(synchsafe(tag.len()));
+        file.extend(tag);
+        file.extend(include_bytes!("../tests/fixtures/silence.mp3"));
+        fs::write(path, file).unwrap();
+    }
+
+    /// Whether the ID3v2.4 tag of the MP3 at `path` has the frame, as is.
+    fn has_frame(path: &Path, id: &str, body: &[u8]) -> bool {
+        let mut frame = id.as_bytes().to_vec();
+        frame.extend([21, 14, 7, 0].map(|shift| (body.len() >> shift) as u8 & 0x7F));
+        frame.extend([0, 0]);
+        frame.extend(body);
+        let file = fs::read(path).unwrap();
+        file[3] == 4 && file.windows(frame.len()).any(|w| w == frame)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_mp3s_unreadable_fields_are_left_out_but_kept_by_edits() {
+        let dir = std::env::temp_dir().join(format!("coversync-unread-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, copy) = (dir.join("a.mp3"), dir.join("copy.mp3"));
+        let long = [b"\0".as_slice(), &b"some time in 2010, ".repeat(20)].concat();
+        // The tag's version, its unreadable frames, their names in the
+        // ID3v2.4 tag an edit writes, and the date read from the file.
+        type Case<'a> = (u8, &'a [(&'a str, &'a [u8])], &'a [&'a str], &'a str);
+        let refused: &[Case] = &[
+            (4, &[("TDRC", b"\x032010/08/25")], &["TDRC"], ""),
+            (
+                4,
+                &[("TDRC", b"\x01\xFF\xFE1\x000\0/\x008\0")],
+                &["TDRC"],
+                "",
+            ),
+            (4, &[("TDRC", b"\x032010\x002011")], &["TDRC"], ""),
+            (4, &[("TDRL", &long)], &["TDRL"], ""),
+            (4, &[("COMM", b"\x03eng")], &["COMM"], ""),
+            (4, &[("USLT", b"\x03eng")], &["USLT"], ""),
+            (4, &[("TIPL", b"\x03")], &["TIPL"], ""),
+            (4, &[("POPM", b"\0\x05")], &["POPM"], ""),
+            // Several, two of them under one name.
+            (
+                4,
+                &[("TXXX", b"\x03"), ("TDRC", b"\x03May"), ("TXXX", b"\0")],
+                &["TXXX", "TDRC", "TXXX"],
+                "",
+            ),
+            (3, &[("TYER", b"\x002010/08/25")], &["TDRC"], ""),
+            (3, &[("TORY", &long)], &["TDOR"], ""),
+            (3, &[("COMM", b"\0eng")], &["COMM"], ""),
+            (2, &[("TYE", b"\x002010/08/25")], &["TDRC"], ""),
+            (2, &[("COM", b"\0eng")], &["COMM"], ""),
+        ];
+        // Dates that lofty drops or cuts short without refusing the file.
+        let cut_short: &[Case] = &[
+            (4, &[("TDRC", b"\x0399")], &["TDRC"], ""),
+            (
+                4,
+                &[("TDRC", b"\x032010-08-25 12:30")],
+                &["TDRC"],
+                "2010-08-25",
+            ),
+            (3, &[("TYER", b"\x002010/08/25 12:30")], &["TDRC"], "2010"),
+            (2, &[("TYE", b"\x0099")], &["TDRC"], ""),
+            // Read in part, but whole with the day and month beside it.
+            (
+                3,
+                &[("TYER", b"\x002010-00-00"), ("TDAT", b"\x002508")],
+                &[],
+                "2010-08-25",
+            ),
+        ];
+        for (n, (version, unread, names, date)) in refused.iter().chain(cut_short).enumerate() {
+            // A title, and a frame lofty has no key for: in ID3v2.3, one with
+            // a name an unreadable frame could go by during the edit.
+            let (title, other, other_saved) = match version {
+                2 => ("TT2", "MCI", "MCDI"),
+                3 => ("TIT2", "Q000", "Q000"),
+                _ => ("TIT2", "PRIV", "PRIV"),
+            };
+            let mut frames: Vec<(&str, &[u8])> = vec![(title, b"\0Song")];
+            frames.extend(*unread);
+            frames.push((other, b"us\0kept"));
+            mp3_with_frames(&path, *version, &frames);
+            let whole = read_whole_file(&path, ParseOptions::new());
+            assert_eq!(whole.is_err(), n < refused.len(), "{unread:?}");
+            if let Err(e) = whole {
+                // The log says which field it is.
+                assert!(e.to_string().contains(names[0]), "{e}");
+            }
+
+            let check = |path: &Path| {
+                let tags = read(path).unwrap();
+                assert_eq!(tags.title.as_deref(), Some("Song"), "{unread:?}");
+                let read_date = tags.values.get("date").map_or("", String::as_str);
+                assert_eq!(read_date, *date, "{unread:?}");
+                assert_eq!(file_tags(path, "; ").unwrap().values["title"], "Song");
+            };
+            let check_saved = |path: &Path| {
+                check(path);
+                assert!(has_frame(path, other_saved, b"us\0kept"), "{unread:?}");
+                for ((_, body), name) in unread.iter().zip(*names) {
+                    assert!(has_frame(path, name, body), "{unread:?}");
+                }
+            };
+            check(&path);
+            // As an import copies it, then edited twice: the second edit
+            // reads what the first wrote.
+            let genre = [("genre", "Rock".to_string())];
+            check_kinds(&path, &TagEdit::default(), &genre).unwrap();
+            let _ = fs::remove_file(&copy);
+            copy_with_tags(&path, &copy, &genre, None, false).unwrap();
+            check_saved(&copy);
+            for album in ["One", "Two"] {
+                let edit = TagEdit {
+                    album: Some(album.into()),
+                    ..Default::default()
+                };
+                write(&path, &edit).unwrap();
+                check_saved(&path);
+                assert_eq!(read(&path).unwrap().album.as_deref(), Some(album));
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_date_typed_or_cleared_replaces_one_that_cant_be_read() {
+        let dir = std::env::temp_dir().join(format!("coversync-baddate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp3");
+        let (date, comment) = (b"\x002010/08/25", b"\0eng");
+        for typed in ["2010-08-25", ""] {
+            mp3_with_frames(&path, 3, &[("TYER", date), ("COMM", comment)]);
+            let edit = TagEdit {
+                year: Some(typed.into()),
+                ..Default::default()
+            };
+            write_with_kinds(&path, &edit, &[("comment", "Hello".into())]).unwrap();
+            assert!(!has_frame(&path, "TDRC", date), "{typed}");
+            let values = read(&path).unwrap().values;
+            assert_eq!(values.get("date").map_or("", String::as_str), typed);
+            // A tag can have several comments, so the unreadable one stays.
+            assert_eq!(values["comment"], "Hello");
+            assert!(has_frame(&path, "COMM", comment), "{typed}");
+        }
+        // Cleared with nothing else in the tag, which goes with it.
+        mp3_with_frames(&path, 4, &[("TDRC", b"\x032010/08/25")]);
+        write_with_kinds(&path, &TagEdit::default(), &[("date", String::new())]).unwrap();
+        assert!(!read(&path).unwrap().values.contains_key("date"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_unreadable_field_an_edit_couldnt_keep_leaves_the_file_unchanged() {
+        let dir = std::env::temp_dir().join(format!("coversync-unkept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp3");
+        let edit = TagEdit {
+            album: Some("Album".into()),
+            ..Default::default()
+        };
+        let title: (&str, &[u8]) = ("TIT2", b"\0Song");
+        let comment: (&str, &[u8]) = ("COMM", b"\0eng");
+        // Dropped without a word: the file as such can be read.
+        let date: (&str, &[u8]) = ("TDRC", b"\x0399");
+        // A chapter by times, which holds that comment.
+        let chapter = b"ch0\0\0\0\0\0\0\0\x03\xE8\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\
+            COMM\0\0\0\x04\0\0\0eng";
+        // The tag's flags, and those of the frame after the title.
+        let (tag_flags, frame_flags) = (5, 10 + 10 + title.1.len() + 9);
+        for (frame, at, flags, what) in [
+            (("CHAP", chapter.as_slice()), tag_flags, 0, "CHAP"),
+            (comment, tag_flags, 0x80, "unsynchronized"),
+            (comment, frame_flags, 0x02, "specially encoded COMM"),
+            (date, frame_flags, 0x02, "specially encoded TDRC"),
+        ] {
+            mp3_with_frames(&path, 4, &[title, frame]);
+            let mut before = fs::read(&path).unwrap();
+            before[at] = flags;
+            fs::write(&path, &before).unwrap();
+            assert_eq!(read(&path).unwrap().title.as_deref(), Some("Song"));
+            let checked = check_kinds(&path, &edit, &[]).unwrap_err().to_string();
+            let refused = write(&path, &edit).unwrap_err().to_string();
+            assert_eq!(checked, refused);
+            assert!(refused.contains(what), "{refused}");
+            assert!(refused.contains("it wasn't modified"), "{refused}");
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        }
+        // Of a track number and total in one frame, neither is known.
+        mp3_with_frames(&path, 4, &[title, ("TRCK", b"\x095/12")]);
+        let before = fs::read(&path).unwrap();
+        let (number, total) = (("track_number", "5".into()), ("track_total", "12".into()));
+        for half in [&number, &total] {
+            let refused = write_with_kinds(&path, &TagEdit::default(), std::slice::from_ref(half));
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("set both"), "{refused}");
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        write_with_kinds(&path, &TagEdit::default(), &[number, total]).unwrap();
+        assert!(has_frame(&path, "TRCK", b"\x035/12"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_file_whose_audio_is_cut_off_isnt_imported_with_new_tags() {
+        let dir = std::env::temp_dir().join(format!("coversync-noaudio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (path, dest) = (dir.join("a.mp3"), dir.join("copy.mp3"));
+        mp3_with_frames(&path, 4, &[("TIT2", b"\0Song")]);
+        // Cut off within the first frame of audio: the tag can still be read.
+        let audio = include_bytes!("../tests/fixtures/silence.mp3").len();
+        let mut cut = fs::read(&path).unwrap();
+        cut.truncate(cut.len() - audio + 40);
+        fs::write(&path, cut).unwrap();
+        assert!(probe_tags(&path, false).is_ok());
+        let genre = [("genre", "Rock".to_string())];
+        assert!(copy_with_tags(&path, &dest, &genre, None, false).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn each_of_two_alike_unreadable_frames_has_to_be_kept() {
+        let dir = std::env::temp_dir().join(format!("coversync-alike-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp3");
+        let comment: (&str, &[u8]) = ("COMM", b"\x03eng");
+        mp3_with_frames(&path, 4, &[comment, comment]);
+        let (_, aside) = open_to_edit(&path, tags_only(true)).unwrap();
+        assert!(unread::all_kept(&fs::read(&path).unwrap(), &aside));
+        mp3_with_frames(&path, 4, &[comment]);
+        assert!(!unread::all_kept(&fs::read(&path).unwrap(), &aside));
         let _ = fs::remove_dir_all(&dir);
     }
 

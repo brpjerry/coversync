@@ -692,6 +692,54 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
     );
 }
 
+// Bugs caught: 0, False positives: 0
+#[test]
+fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
+    let mut s = setup("unreadable-date", "{album}/<{track_number} - >{title}");
+    let inbox = s.root.parent().unwrap().join("Inbox/Record");
+    for (n, title, date) in [(1, "One", "2010/08/25"), (2, "Two", "2012")] {
+        // Byte by byte: lofty doesn't write a date it can't read.
+        let track = n.to_string();
+        let mut frames = Vec::new();
+        for (id, value) in [
+            ("TIT2", title),
+            ("TALB", "Record"),
+            ("TRCK", &track),
+            ("TYER", date),
+        ] {
+            frames.extend([id.as_bytes(), &[0, 0, 0, value.len() as u8 + 1, 0, 0, 0]].concat());
+            frames.extend(value.as_bytes());
+        }
+        let mut mp3 = b"ID3\x03\0\0\0\0\0".to_vec();
+        mp3.push(frames.len() as u8);
+        mp3.extend(frames);
+        mp3.extend(include_bytes!("fixtures/silence.mp3"));
+        fs::write(inbox.join(format!("{n}.mp3")), mp3).unwrap();
+        fs::remove_file(inbox.join(format!("{n}.flac"))).unwrap();
+    }
+    rescan(&s);
+    let ids: Vec<i64> = s.lib.album(&s.album).unwrap().unwrap().tracks[..]
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    s.tracks = [ids[0], ids[1]];
+
+    // Not the other track's date, nor the folder's year.
+    let plan = s.plan([&[], &[]]);
+    assert!(plan.ready(), "{:?}", plan.problems);
+    assert!(!plan.tracks[0].autofilled.contains_key("date"));
+    assert_eq!(plan.tracks[0].unreadable, ["date"]);
+    let plan = s.plan([&[("date", "2010-08-25")], &[]]);
+    assert!(plan.ready(), "{:?}", plan.problems);
+
+    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
+    let progress = Progress::default();
+    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None, &progress).unwrap();
+    let copy = fs::read(s.root.join("Record/01 - One.mp3")).unwrap();
+    assert!(copy.windows(10).any(|w| w == b"2010/08/25"));
+    assert!(!copy.windows(4).any(|w| w == b"2012"));
+}
+
 /// Set the Inbox files' modification times, newest last, and rescan.
 fn touch_and_rescan(s: &Setup, times: [u64; 2]) {
     let dir = s.root.parent().unwrap();

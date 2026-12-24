@@ -158,13 +158,19 @@
 	/** An album without one starts on the one picked last, if Library setup still has it. */
 	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
 	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
+	/** A tag that can't be read is replaced only by what's typed or ticked here. */
+	const unreadable = (k: string) => tracks.some((t) => t.unreadable.includes(k));
 	/** Only prefill opening fields when every track already matches the opening collection choice. */
 	const prefillStart = untrack(() =>
 		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
 	);
 	const prefilled = new SvelteSet(
 		startRequiredCols.filter(
-			(k) => prefillStart && !(k === 'track_total' && initial.disagree.includes(k)) && consensus(k)
+			(k) =>
+				prefillStart &&
+				!unreadable(k) &&
+				!(k === 'track_total' && initial.disagree.includes(k)) &&
+				consensus(k)
 		)
 	);
 	const savedPrefills = new Set<string>();
@@ -272,6 +278,7 @@
 	let collectionRequired = $derived(
 		live.kinds.includes('collection') || live.failing.includes('collection')
 	);
+	const lacking = (k: string) => (unreadable(k) ? "missing or can't be read" : 'missing');
 	const missingOnTracks = (k: string) => live.tracks.filter((t) => t.missing.includes(k)).length;
 
 	/**
@@ -930,7 +937,7 @@
 												{@const existing = live.tracks.find(
 													(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
 												)?.values[k]}
-												missing on {missingOnTracks(k)} of {tracks.length}{#if existing}
+												{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
 												differs across tracks; most tracks have this

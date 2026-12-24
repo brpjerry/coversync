@@ -799,6 +799,14 @@ in `/api/status` (`scan.errors`), and the log names each one. This can't cover a
 link to the mount point of a disk that isn't mounted: that is an empty folder
 like any other, and a scan removes the tracks that were in it.
 
+An MP3 with an ID3v2 field that `lofty` can't read, because it is too short or
+holds a date such as `2010/08/25`, is listed without that field, and the log
+names it. Editing other tags keeps the field in the file as it is. Where that
+isn't possible (in an unsynchronized tag or a chapter, for example), the edit is
+refused and the file stays unchanged. Setting or clearing such a date yourself
+replaces it, while a damaged comment stays beside a new one. Autofill leaves such
+fields alone.
+
 After an update that reads tags differently, the next scan reads every file
 again. If an unchanged file it indexed before can't be read, or a folder holding
 such files, every scan reads the whole Inbox or Library again until it can. The
