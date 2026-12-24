@@ -6,7 +6,7 @@
 //! which each such frame goes by a name lofty doesn't know: it keeps those as
 //! they are, and they get their own name back as the tag is written.
 
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use std::ops::Range;
 
 use lofty::config::ParseOptions;
@@ -38,21 +38,34 @@ impl Unread {
 }
 
 /// One frame of a tag, by where it is in the file.
-struct RawFrame {
+pub(crate) struct RawFrame {
     id: String,
     header: usize,
     body: Range<usize>,
 }
 
+/// A number of 7 bits a byte.
+fn synchsafe(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .fold(0, |n, b| (n << 7) | usize::from(b & 0x7F))
+}
+
+/// Read the ID3v2 tag `file` starts with, and leave the audio after it.
+pub(crate) fn read_tag(file: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut tag = Vec::new();
+    file.take(10).read_to_end(&mut tag)?;
+    if tag.len() == 10 && tag.starts_with(b"ID3") {
+        file.take(synchsafe(&tag[6..]) as u64)
+            .read_to_end(&mut tag)?;
+    }
+    Ok(tag)
+}
+
 /// The frames of the ID3v2 tag `file` starts with, found as lofty finds them,
 /// or why they can't be. A tag unsynchronized as a whole, or with an extended
 /// header, isn't taken apart.
-fn frames(file: &[u8]) -> Result<Vec<RawFrame>, String> {
-    let synchsafe = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .fold(0, |n, b| (n << 7) | usize::from(b & 0x7F))
-    };
+pub(crate) fn frames(file: &[u8]) -> Result<Vec<RawFrame>, String> {
     let big_endian = |bytes: &[u8]| bytes.iter().fold(0, |n, b| (n << 8) | usize::from(*b));
     if file.len() < 10 || !file.starts_with(b"ID3") {
         return Err("unreadable tags other than an ID3v2 tag at its start".into());
@@ -81,7 +94,8 @@ fn frames(file: &[u8]) -> Result<Vec<RawFrame>, String> {
         {
             return Err("a frame whose name can't be read".into());
         }
-        let body = at + header_len..end.min(at + header_len + size);
+        let start = at + header_len;
+        let body = start..end.min(start.saturating_add(size));
         found.push(RawFrame {
             id: String::from_utf8_lossy(id).into_owned(),
             header: at,
@@ -135,10 +149,14 @@ fn unread(file: &[u8], all: &[RawFrame], frame: &RawFrame, options: ParseOptions
     !text.is_empty() && date.is_none_or(|date| !crate::tags::read_whole(text, &date))
 }
 
-/// Rename each frame of `file`, an MP3, that lofty can't read with `options`,
-/// and return those frames. An error names what an edit couldn't keep.
-pub(crate) fn set_aside(file: &mut [u8], options: ParseOptions) -> Result<Vec<Unread>, String> {
-    let all = frames(file)?;
+/// Rename each of `all`, the frames of the tag `file` starts with, that lofty
+/// can't read with `options`, and return those. An error names one that an
+/// edit couldn't keep.
+pub(crate) fn set_aside(
+    file: &mut [u8],
+    all: &[RawFrame],
+    options: ParseOptions,
+) -> Result<Vec<Unread>, String> {
     let version = file[3];
     // As long as the file's own names. ID3v2 has none that starts with a Q.
     let digits = if version == 2 { 2 } else { 3 };
@@ -146,7 +164,7 @@ pub(crate) fn set_aside(file: &mut [u8], options: ParseOptions) -> Result<Vec<Un
         .map(|n| format!("Q{n:0digits$}"))
         .filter(|alias| all.iter().all(|f| f.id != *alias));
     let mut aside = Vec::new();
-    for frame in all.iter().filter(|f| unread(file, &all, f, options)) {
+    for frame in all.iter().filter(|f| unread(file, all, f, options)) {
         let id = match (frame.id.len(), version) {
             (3, _) => upgrade_v2(&frame.id),
             (_, 3) => upgrade_v3(&frame.id).or(Some(&frame.id)),
@@ -179,14 +197,23 @@ pub(crate) fn set_aside(file: &mut [u8], options: ParseOptions) -> Result<Vec<Un
     Ok(aside.into_iter().map(|(_, frame)| frame).collect())
 }
 
-/// Whether `file`, an MP3 as saved, has each of `aside` that the edit didn't
-/// replace, byte for byte.
+/// Whether the tag that `file`, an MP3 as saved, starts with has each of
+/// `aside` that the edit didn't replace, byte for byte.
 pub(crate) fn all_kept(file: &[u8], aside: &[Unread]) -> bool {
-    let Ok(now) = frames(file) else {
+    let mut kept = aside.iter().filter(|a| !a.replaced).peekable();
+    if kept.peek().is_none() {
+        // The tag may be gone, with nothing left in it.
+        return true;
+    }
+    let Ok(mut now) = frames(file) else {
         return false;
     };
-    aside.iter().filter(|a| !a.replaced).all(|a| {
+    kept.all(|a| {
+        let same = |f: &RawFrame| f.id == a.id && file[f.body.clone()] == a.body[..];
+        // Two alike need two.
         now.iter()
-            .any(|f| f.id == a.id && file[f.body.clone()] == a.body[..])
+            .position(same)
+            .map(|at| now.swap_remove(at))
+            .is_some()
     })
 }

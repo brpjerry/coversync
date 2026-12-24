@@ -233,6 +233,7 @@ pub fn read_album(
     let mut paths = Vec::new();
     let mut infos = Vec::new();
     let mut extra = Vec::new();
+    let mut unreadable = Vec::new();
     for track in &detail.tracks {
         let (path, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
         let read = tags::read_kinds_split_with_custom(&path, pictures, split, &custom)?;
@@ -254,13 +255,20 @@ pub fn read_album(
             false => read.tag_type,
         };
         extra.push((read.has_art, tag_type, to_flac));
+        unreadable.push(tags::unreadable_kinds(&path)?);
         paths.push(path);
     }
     let album_folder = Path::new(&detail.dir)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let filled = autofill::fill(autofill, &album_folder, &mut infos);
+    let mut filled = autofill::fill(autofill, &album_folder, &mut infos);
+    // A tag the file has isn't autofilled, also when it can't be read.
+    for ((info, filled), unreadable) in infos.iter_mut().zip(&mut filled).zip(unreadable) {
+        for kind in filled.extract_if(.., |kind| unreadable.contains(kind)) {
+            info.values.remove(kind);
+        }
+    }
     Ok(paths
         .into_iter()
         .zip(infos)

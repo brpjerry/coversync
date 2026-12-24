@@ -803,7 +803,8 @@ An MP3 with an ID3v2 field that `lofty` can't read, because it is too short or
 holds a date such as `2010/08/25`, is listed without that field, and the log
 names it. Editing other tags keeps the field in the file as it is. Where that
 isn't possible (in an unsynchronized tag or a chapter, for example), the edit is
-refused and the file stays unchanged.
+refused and the file stays unchanged. Setting such a field yourself replaces it;
+autofill leaves it alone.
 
 After an update that reads tags differently, the next scan reads every file
 again. If an unchanged file it indexed before can't be read, or a folder holding
