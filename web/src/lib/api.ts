@@ -284,6 +284,8 @@ export interface ImportTrack {
 	/** What the import sets by itself on this track, by kind: empty tags
 	 * autofill fills, names split at Library setup's phrases, and its substitutions. */
 	autofilled: Record<string, string>;
+	/** Kinds the file has a value for that can't be read: a value given for one replaces it. */
+	unreadable: string[];
 	/** Lossless audio that isn't FLAC, which the import converts to FLAC. */
 	to_flac: boolean;
 }

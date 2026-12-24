@@ -74,6 +74,8 @@ pub struct TrackInfo {
     pub folder: String,
     /// Non-empty tag values by catalog or custom tag kind.
     pub values: HashMap<String, String>,
+    /// Kinds the file has a value for that can't be read: not empty, so not filled.
+    pub unreadable: Vec<&'static str>,
 }
 
 /// Leading `03`, `03.`, `03 -` or disc-track `1-03` / `2.05` in a file name,
@@ -124,10 +126,15 @@ impl Filler<'_> {
         self.tracks[i].values.get(kind).map(String::as_str)
     }
 
+    /// Whether the file has a value for `kind`, one that can't be read included.
+    fn tagged(&self, i: usize, kind: &str) -> bool {
+        self.has(i, kind) || self.tracks[i].unreadable.contains(&kind)
+    }
+
     /// Set `kind` on track `i` if it's empty.
     fn set(&mut self, i: usize, kind: &'static str, value: impl Into<String>) {
         let value = value.into();
-        if value.trim().is_empty() || self.has(i, kind) {
+        if value.trim().is_empty() || self.tagged(i, kind) {
             return;
         }
         self.tracks[i]
@@ -141,7 +148,7 @@ impl Filler<'_> {
     }
 
     fn none(&self, kind: &str) -> bool {
-        (0..self.tracks.len()).all(|i| !self.has(i, kind))
+        (0..self.tracks.len()).all(|i| !self.tagged(i, kind))
     }
 
     /// The one value every track that has `kind` agrees on.
@@ -313,6 +320,7 @@ mod tests {
         TrackInfo {
             stem: stem.into(),
             folder: folder.into(),
+            unreadable: Vec::new(),
             values: values
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -398,6 +406,27 @@ mod tests {
         let mut t = vec![track("01 A", "Album", &[]), track("03 C", "Album", &[])];
         fill(&opts, "Album", &mut t);
         assert_eq!(val(&t[0], "track_total"), None);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_tag_that_cant_be_read_isnt_empty() {
+        let opts = Autofill {
+            year_from_folder: true,
+            ..Default::default()
+        };
+        let mut t = vec![
+            track("01 A", "Album (2003)", &[]),
+            track("02 B", "Album (2003)", &[("date", "2012")]),
+        ];
+        t[0].unreadable = vec!["date"];
+        let filled = fill(&opts, "Album (2003)", &mut t);
+        assert_eq!(val(&t[0], "date"), None);
+        assert!(!filled[0].contains(&"date"));
+        // The folder's year is for albums without any date.
+        t[1].values.remove("date");
+        fill(&opts, "Album (2003)", &mut t);
+        assert_eq!(val(&t[1], "date"), None);
     }
 
     #[test]

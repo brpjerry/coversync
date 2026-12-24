@@ -728,6 +728,7 @@ fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
     let plan = s.plan([&[], &[]]);
     assert!(plan.ready(), "{:?}", plan.problems);
     assert!(!plan.tracks[0].autofilled.contains_key("date"));
+    assert_eq!(plan.tracks[0].unreadable, ["date"]);
     let plan = s.plan([&[("date", "2010-08-25")], &[]]);
     assert!(plan.ready(), "{:?}", plan.problems);
 

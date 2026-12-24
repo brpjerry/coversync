@@ -42,6 +42,9 @@ export function sortParent(kind: string): string | null {
 	return SORT_PARENT[kind] ?? null;
 }
 
+/** The current value shown for a tag that can't be read. */
+const UNREADABLE = "can't be read";
+
 const num = (v: string) => /^\d+/.exec(v.trim())?.[0];
 
 /** Whether a value typed before the dialog already says what MusicBrainz does. */
@@ -75,7 +78,10 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 		for (const s of t.suggestions) {
 			const typed = base[t.id]?.[s.kind];
 			if (typed !== undefined && sameSuggestionValue(s.kind, typed, s.value)) continue;
-			const current = (typed ?? s.current)?.trim() || null;
+			// A tag that can't be read isn't empty: only the user ticks what replaces it.
+			const unreadable =
+				typed === undefined && tracks.find((x) => x.id === t.id)?.unreadable.includes(s.kind);
+			const current = (typed ?? s.current)?.trim() || (unreadable ? UNREADABLE : null);
 			const original = s.original ?? null;
 			const romanizes =
 				typed === undefined

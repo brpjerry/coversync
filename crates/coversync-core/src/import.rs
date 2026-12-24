@@ -41,6 +41,9 @@ pub struct ImportTrack {
     /// autofill fills, names split at Library setup's phrases, and its
     /// substitutions (edits override these).
     pub autofilled: HashMap<String, String>,
+    /// Kinds the file has a value for that can't be read. A value given for
+    /// one replaces it, so nothing but the user's own choice should.
+    pub unreadable: Vec<&'static str>,
     /// Lossless audio that isn't FLAC: the import converts it to FLAC.
     pub to_flac: bool,
 }
@@ -210,6 +213,8 @@ pub struct ReadTrack {
     pub values: HashMap<String, String>,
     /// Kinds autofill set.
     pub autofilled: Vec<&'static str>,
+    /// Kinds the file has a value for that can't be read.
+    pub unreadable: Vec<&'static str>,
     /// Embedded art (only looked for when asked).
     pub has_art: bool,
     /// The tag type values are written to: Vorbis comments for a file
@@ -233,7 +238,6 @@ pub fn read_album(
     let mut paths = Vec::new();
     let mut infos = Vec::new();
     let mut extra = Vec::new();
-    let mut unreadable = Vec::new();
     for track in &detail.tracks {
         let (path, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
         let read = tags::read_kinds_split_with_custom(&path, pictures, split, &custom)?;
@@ -248,6 +252,7 @@ pub fn read_album(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             values: read.values,
+            unreadable: tags::unreadable_kinds(&path)?,
         });
         let to_flac = crate::transcode::converts(&path)?;
         let tag_type = match to_flac {
@@ -255,20 +260,13 @@ pub fn read_album(
             false => read.tag_type,
         };
         extra.push((read.has_art, tag_type, to_flac));
-        unreadable.push(tags::unreadable_kinds(&path)?);
         paths.push(path);
     }
     let album_folder = Path::new(&detail.dir)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut filled = autofill::fill(autofill, &album_folder, &mut infos);
-    // A tag the file has isn't autofilled, also when it can't be read.
-    for ((info, filled), unreadable) in infos.iter_mut().zip(&mut filled).zip(unreadable) {
-        for kind in filled.extract_if(.., |kind| unreadable.contains(kind)) {
-            info.values.remove(kind);
-        }
-    }
+    let filled = autofill::fill(autofill, &album_folder, &mut infos);
     Ok(paths
         .into_iter()
         .zip(infos)
@@ -279,6 +277,7 @@ pub fn read_album(
                 path,
                 values: info.values,
                 autofilled,
+                unreadable: info.unreadable,
                 has_art,
                 tag_type,
                 to_flac,
@@ -558,6 +557,7 @@ pub fn plan(
                 missing,
                 dest: dest.map(|d| d.display().to_string()),
                 autofilled,
+                unreadable: read.unreadable.clone(),
                 to_flac,
             },
         ));

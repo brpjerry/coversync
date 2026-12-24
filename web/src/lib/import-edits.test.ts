@@ -13,6 +13,7 @@ function makeTrack(id: number, values: Record<string, string>): PlanTrack {
 		values,
 		dest: null,
 		autofilled: {},
+		unreadable: [],
 		to_flac: false
 	};
 }

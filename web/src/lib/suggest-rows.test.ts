@@ -18,6 +18,7 @@ const makeTracks = (n: number): ImportTrack[] =>
 		values: {},
 		missing: [],
 		autofilled: {},
+		unreadable: [],
 		to_flac: false
 	}));
 
@@ -54,6 +55,28 @@ const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOpti
 	albumKinds: ['album_artist', 'album_artist_sort'],
 	coreKinds: ['artist', 'album_artist'],
 	fields: { track: [], album: [] }
+});
+
+describe("suggest-rows for a tag that can't be read", () => {
+	// Bugs caught: 0, False positives: 0
+	it('is not empty, so only the user ticks what replaces it', () => {
+		const r = makeResult(
+			[1, 2].map((id) => ({
+				id,
+				via: 'acoustid' as const,
+				position: `${id}`,
+				suggestions: [{ kind: 'date', current: null, value: '2010-08-25' }]
+			}))
+		);
+		const opts = { ...baseOpts(2), albumKinds: ['date'], order: ['date'] };
+		const ticked = () => {
+			const [row] = buildSuggestionRows(r, opts);
+			return [undefined, 'fill' as const].map((p) => shouldAutoTick([row], row, p, () => false));
+		};
+		expect(ticked()).toEqual([true, true]);
+		opts.tracks[1].unreadable = ['date'];
+		expect(ticked()).toEqual([false, false]);
+	});
 });
 
 describe('suggest-rows sort name linkage', () => {

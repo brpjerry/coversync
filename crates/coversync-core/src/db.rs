@@ -1374,6 +1374,8 @@ fn track_infos(
                     .unwrap_or(file),
                 folder: parent,
                 values: values[*i].clone(),
+                // Not in the index: the import's plan reads the files.
+                unreadable: Vec::new(),
             }
         })
         .collect()
