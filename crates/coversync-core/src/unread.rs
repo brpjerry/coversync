@@ -109,13 +109,14 @@ pub(crate) fn frames(file: &[u8]) -> Result<Vec<RawFrame>, String> {
 /// What lofty makes of a tag that has nothing but `frame` of `file`, by the
 /// name `id`; None if it refuses it.
 fn alone(file: &[u8], frame: &RawFrame, id: &str, mut options: ParseOptions) -> Option<Id3v2Tag> {
-    let mut raw = file[frame.header..frame.body.end].to_vec();
-    raw[..id.len()].copy_from_slice(id.as_bytes());
+    let raw = &file[frame.header..frame.body.end];
     // The tag's own version and flags, its size (7 bits a byte), the frame,
     // and room for the tags lofty looks for at the end of an MP3.
-    let mut mp3 = file[..6].to_vec();
+    let mut mp3 = Vec::with_capacity(10 + raw.len() + 256);
+    mp3.extend(&file[..6]);
     mp3.extend([21, 14, 7, 0].map(|shift| (raw.len() >> shift) as u8 & 0x7F));
-    mp3.extend(raw);
+    mp3.extend(id.as_bytes());
+    mp3.extend(&raw[id.len()..]);
     mp3.extend([0; 256]);
     MpegFile::read_from(&mut Cursor::new(mp3), options.read_properties(false))
         .ok()

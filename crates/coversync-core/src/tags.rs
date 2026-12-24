@@ -2158,7 +2158,7 @@ fn lost(
 /// at `path` as it is: everything a save would refuse (a kind its format
 /// has no field for, a value it would drop, a field held as data, a frame
 /// that can't be written back) is refused, so an album of mixed formats or
-/// files isn't left half edited. Pictures and the audio stream aren't read.
+/// files isn't left half edited. Pictures and the audio stream aren't decoded.
 pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
     check_kinds_with_custom(path, edit, kinds, &[])
 }

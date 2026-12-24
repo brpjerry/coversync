@@ -74,13 +74,13 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 		followsArtist: boolean;
 	};
 	const byKind = new Map<string, Entry[]>();
+	const unreadableOn = new Map(tracks.map((t) => [t.id, t.unreadable]));
 	for (const t of r.tracks) {
 		for (const s of t.suggestions) {
 			const typed = base[t.id]?.[s.kind];
 			if (typed !== undefined && sameSuggestionValue(s.kind, typed, s.value)) continue;
 			// A tag that can't be read isn't empty: only the user ticks what replaces it.
-			const unreadable =
-				typed === undefined && tracks.find((x) => x.id === t.id)?.unreadable.includes(s.kind);
+			const unreadable = typed === undefined && unreadableOn.get(t.id)?.includes(s.kind);
 			const current = (typed ?? s.current)?.trim() || (unreadable ? UNREADABLE : null);
 			const original = s.original ?? null;
 			const romanizes =
