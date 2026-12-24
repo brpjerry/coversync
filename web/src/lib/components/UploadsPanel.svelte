@@ -83,8 +83,7 @@
 			<h2>Uploads</h2>
 			<span class="summary tabular" aria-live="polite">{summary}</span>
 			<button
-				class="icon-btn small"
-				class:turned={collapsed}
+				class={['icon-btn small', { turned: collapsed }]}
 				onclick={() => (collapsed = !collapsed)}
 				aria-expanded={!collapsed}
 				aria-label={collapsed ? 'Show uploads' : 'Hide uploads'}
@@ -136,9 +135,13 @@
 						</div>
 						{#if isActive(item.phase)}
 							<div
-								class="bar"
-								class:pulse={item.phase === 'finishing' || item.phase === 'starting'}
-								class:paused={item.phase === 'retrying'}
+								class={[
+									'bar',
+									{
+										pulse: item.phase === 'finishing' || item.phase === 'starting',
+										paused: item.phase === 'retrying'
+									}
+								]}
 								role="progressbar"
 								aria-label="Uploading {name(item)}"
 								aria-valuemin={0}

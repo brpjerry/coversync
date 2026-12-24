@@ -78,7 +78,7 @@
 	</button>
 	<ol class="covers" bind:this={strip}>
 		{#each batch.items as item, i (item.album.id)}
-			{@const s = standing(item)}
+			{const s = $derived(standing(item))}
 			<li>
 				<button
 					class="cover {s.mark ?? ''}"

@@ -366,7 +366,7 @@
 				<fieldset class="scopes">
 					<legend class="label">Permissions</legend>
 					{#each Object.entries(SCOPES) as [id, s] (id)}
-						<label class="scope" class:on={scope === id}>
+						<label class={['scope', { on: scope === id }]}>
 							<input type="radio" name="scope" value={id} bind:group={scope} />
 							<span class="scope-title">{s.label}</span>
 							<span class="scope-desc">{s.description}</span>
@@ -437,7 +437,7 @@
 					<p class="code tabular" aria-label="Pairing code {shown.split('').join(' ')}">
 						{shown}
 					</p>
-					<p class="expires tabular" class:soon={left < 60 && status?.state !== 'pairing'}>
+					<p class={['expires tabular', { soon: left < 60 && status?.state !== 'pairing' }]}>
 						{#if status?.state === 'pairing'}
 							Used just now
 						{:else}

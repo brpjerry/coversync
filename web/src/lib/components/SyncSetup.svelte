@@ -321,9 +321,9 @@
 				{:else}
 					<ul class="list">
 						{#each devices.list as d (d.id)}
-							{@const Icon = icon(d)}
-							{@const revoked = d.revoked_at !== null}
-							<li class="device" class:revoked transition:slide={{ duration: 220 }}>
+							{const Icon = $derived(icon(d))}
+							{const revoked = $derived(d.revoked_at !== null)}
+							<li class={['device', { revoked }]} transition:slide={{ duration: 220 }}>
 								<span class="dev-icon" aria-hidden="true">
 									<Icon size={18} strokeWidth={1.8} />
 								</span>
@@ -344,7 +344,7 @@
 										/>
 										<div class="segmented" role="radiogroup" aria-label="Permissions">
 											{#each Object.entries(SCOPES) as [id, s] (id)}
-												<label class:on={draftScope === id} title={s.description}>
+												<label class={{ on: draftScope === id }} title={s.description}>
 													<input type="radio" value={id} bind:group={draftScope} />
 													{s.label}
 												</label>
@@ -456,11 +456,11 @@
 										<fieldset>
 											<legend class="field-label"><FolderTree size={15} /> Folders</legend>
 											<div class="segmented" role="radiogroup" aria-label="Folder structure">
-												<label class:on={!syncDraft.own}>
+												<label class={{ on: !syncDraft.own }}>
 													<input type="radio" value={false} bind:group={syncDraft.own} />
 													Match Library
 												</label>
-												<label class:on={syncDraft.own}>
+												<label class={{ on: syncDraft.own }}>
 													<input type="radio" value={true} bind:group={syncDraft.own} />
 													Custom
 												</label>
@@ -589,8 +589,7 @@
 					</label>
 					<input
 						id="ca-path"
-						class="path"
-						class:bad={caVerdict?.tone === 'error'}
+						class={['path', { bad: caVerdict?.tone === 'error' }]}
 						bind:value={syncSetup.caPath}
 						placeholder="~/.local/share/mkcert/rootCA.pem"
 						disabled={!devices.canManage}

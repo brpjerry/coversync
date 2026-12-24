@@ -146,7 +146,7 @@
 			<div class="card-body">
 				<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
 					{#each modes as m (m.id)}
-						<label class="mode {m.id}" class:on={inboxSetup.ingest === m.id}>
+						<label class={['mode', m.id, { on: inboxSetup.ingest === m.id }]}>
 							<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
 							<span class="diagram" aria-hidden="true">
 								<span class="box from"><Inbox size={15} /></span>
@@ -364,7 +364,7 @@
 								Get a free key from AcoustID <ExternalLink size={12} />
 							</a>
 						</p>
-						<p class="fpcalc" class:missing={!inboxSetup.fpcalc}>
+						<p class={['fpcalc', { missing: !inboxSetup.fpcalc }]}>
 							{#if inboxSetup.fpcalc}
 								<AudioWaveform size={15} /> Fingerprints with fpcalc {inboxSetup.fpcalc}.
 							{:else}

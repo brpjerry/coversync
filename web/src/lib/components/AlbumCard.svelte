@@ -76,10 +76,7 @@
 </script>
 
 <article
-	class="card"
-	class:selecting
-	class:checked
-	class:waiting={busy === 'waiting'}
+	class={['card', { selecting, checked, waiting: busy === 'waiting' }]}
 	data-album={album.id}
 	style:--tint={shade(album.color, 16)}
 	style:--glow={accent(album.color)}
@@ -90,9 +87,7 @@
 >
 	<div class="art">
 		<button
-			class="cover"
-			class:loaded
-			class:cached
+			class={['cover', { loaded, cached }]}
 			bind:this={cover}
 			onclick={click}
 			onkeydown={menuKey}
@@ -151,8 +146,7 @@
 			{/if}
 		</button>
 		<button
-			class="play"
-			class:visible={playing}
+			class={['play', { visible: playing }]}
 			onclick={() => onplay(album)}
 			aria-label="Play {album.title}"
 		>

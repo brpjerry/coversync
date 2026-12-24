@@ -184,8 +184,7 @@
 	type="button"
 	{id}
 	{title}
-	class={['listbox', className]}
-	class:invalid
+	class={['listbox', className, { invalid }]}
 	role="combobox"
 	aria-label={label}
 	aria-haspopup="listbox"
@@ -207,8 +206,7 @@
 	<!-- svelte-ignore a11y_interactive_supports_focus -->
 	<div
 		id="{uid}-{i}"
-		class="option"
-		class:at={i === at}
+		class={['option', { at: i === at }]}
 		role="option"
 		aria-selected={i === chosen}
 		aria-disabled={option.disabled}

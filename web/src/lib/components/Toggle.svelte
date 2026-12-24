@@ -18,8 +18,7 @@
 
 <button
 	type="button"
-	class="toggle"
-	class:nested
+	class={['toggle', { nested }]}
 	role="switch"
 	aria-checked={checked}
 	{disabled}
@@ -29,7 +28,7 @@
 		<span class="label">{label}</span>
 		{#if description}<span class="description">{description}</span>{/if}
 	</span>
-	<span class="switch" class:on={checked} aria-hidden="true"><span class="knob"></span></span>
+	<span class={['switch', { on: checked }]} aria-hidden="true"><span class="knob"></span></span>
 </button>
 
 <style>

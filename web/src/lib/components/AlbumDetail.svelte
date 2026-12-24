@@ -256,7 +256,7 @@
 						<img
 							src={coverUrl(album, 1024)}
 							alt="Cover of {album.title}"
-							class:loaded={heroLoaded}
+							class={{ loaded: heroLoaded }}
 							onload={() => (heroLoaded = true)}
 						/>
 					{/key}
@@ -295,11 +295,11 @@
 						</button>
 					{/if}
 					{#if !onimport}<div class="mode" role="tablist" aria-label="View">
-							<span class="thumb" class:right={mode === 'edit'}></span>
+							<span class={['thumb', { right: mode === 'edit' }]}></span>
 							<button
 								role="tab"
 								aria-selected={mode === 'tracks'}
-								class:on={mode === 'tracks'}
+								class={{ on: mode === 'tracks' }}
 								onclick={showTracks}
 							>
 								<ListMusic size={15} /> Tracks
@@ -307,7 +307,7 @@
 							<button
 								role="tab"
 								aria-selected={mode === 'edit'}
-								class:on={mode === 'edit'}
+								class={{ on: mode === 'edit' }}
 								onclick={() => (mode = 'edit')}
 								disabled={!detail}
 							>
@@ -364,14 +364,12 @@
 							{:else}
 								{#each items as item, j ('track' in item ? item.track.id : `gap ${item.from}`)}
 									{#if 'track' in item}
-										{@const t = item.track}
-										{@const index = displayedTracks.indexOf(t)}
-										{@const current = player.isCurrent(t)}
+										{const t = $derived(item.track)}
+										{const index = $derived(displayedTracks.indexOf(t))}
+										{const current = $derived(player.isCurrent(t))}
 										<li style:--i={Math.min(index, 24)}>
 											<button
-												class="row"
-												class:current
-												class:hidden-track={t.hidden}
+												class={['row', { current, 'hidden-track': t.hidden }]}
 												onclick={() => playTrack(t)}
 											>
 												<span class="no tabular">

@@ -2062,7 +2062,7 @@
 <svelte:window {onkeydown} {ondragenter} {ondragover} {ondragleave} {ondrop} />
 
 <!-- The page under an open album: inert, and blurred (see .behind). -->
-<div class="page" class:behind={!!sheetAlbum} inert={!!sheetAlbum || overlay}>
+<div class={['page', { behind: !!sheetAlbum }]} inert={!!sheetAlbum || overlay}>
 	<TopBar
 		bind:query
 		bind:search
@@ -2083,8 +2083,7 @@
 			{/if}
 			{#if gridShown}
 				<button
-					class="icon-btn select-btn"
-					class:on={selecting}
+					class={['icon-btn select-btn', { on: selecting }]}
 					onclick={() => (selecting ? stopSelecting() : (selecting = true))}
 					aria-pressed={selecting}
 					aria-label="Select albums"
@@ -2398,7 +2397,7 @@
 
 <div inert={!!problems}>
 	{#if batch}
-		{@const b = batch}
+		{const b = $derived(batch)}
 		<!-- Each album's dialog stays once shown, hidden while another is, with what was done in it. -->
 		{#each b.items as item, i (item.album.id)}
 			{#if item.opened && item.plan && (item.status !== 'imported' || (i === b.index && !b.ended))}

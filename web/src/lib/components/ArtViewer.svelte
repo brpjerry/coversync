@@ -70,7 +70,7 @@
 						<button
 							role="radio"
 							aria-checked={i === index}
-							class:on={i === index}
+							class={{ on: i === index }}
 							onclick={() => (index = i)}
 						>
 							{image.label} <span class="tabular">{size(image)}</span>

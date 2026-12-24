@@ -36,7 +36,7 @@
 		onclick={() => (open = !shown)}
 		disabled={forceOpen}
 	>
-		<span class="chev" class:open={shown}><ChevronRight size={15} /></span>
+		<span class={['chev', { open: shown }]}><ChevronRight size={15} /></span>
 		{shown ? label.replace(/^Show all/, 'Hide') : label}
 		{#if count !== undefined && !shown}<span class="count tabular">{count}</span>{/if}
 		{#if badge && !shown}<span class="badge">{badge}</span>{/if}

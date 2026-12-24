@@ -49,7 +49,7 @@
 
 <svelte:window {onfocus} />
 
-<div class="login" class:over transition:fade={{ duration: 200 }}>
+<div class={['login', { over }]} transition:fade={{ duration: 200 }}>
 	<div
 		class="card"
 		role="dialog"
@@ -82,7 +82,7 @@
 			<form onsubmit={submit}>
 				<!-- For password managers: there's one user. -->
 				<input type="text" name="username" autocomplete="username" value="coversync" hidden />
-				<label class="field" class:invalid={!!problem}>
+				<label class={['field', { invalid: !!problem }]}>
 					<span class="lead" aria-hidden="true"><LockKeyhole size={16} /></span>
 					<span class="sr-only">Password</span>
 					<input

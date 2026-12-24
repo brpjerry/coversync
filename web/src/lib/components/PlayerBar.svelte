@@ -107,8 +107,7 @@
 					{duration((scrubbing !== null ? scrubbing * player.duration : player.time) * 1000)}
 				</span>
 				<div
-					class="bar"
-					class:active={scrubbing !== null}
+					class={['bar', { active: scrubbing !== null }]}
 					bind:this={bar}
 					onpointerdown={down}
 					onpointermove={move}

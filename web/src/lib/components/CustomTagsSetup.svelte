@@ -144,12 +144,12 @@
 			</header>
 			<div class="card-body list">
 				{#each setup.customTags as tag, i (tag.id || i)}
-					{@const id = effectiveId(tag)}
-					{@const err = tagError(tag, i)}
+					{const id = $derived(effectiveId(tag))}
+					{const err = $derived(tagError(tag, i))}
 					<div class="custom-row" transition:slide={{ duration: 160 }}>
 						<div class="custom-main">
 							<input
-								class:bad={!!err}
+								class={{ bad: !!err }}
 								bind:value={tag.label}
 								placeholder="Tag name (e.g. Series)"
 								spellcheck="false"

@@ -141,7 +141,7 @@
 
 <div class="folder-field">
 	<label for={id}>{label}</label>
-	<div class="row" class:bad={verdict?.tone === 'error'}>
+	<div class={['row', { bad: verdict?.tone === 'error' }]}>
 		<FolderOpen size={17} />
 		<input
 			{id}

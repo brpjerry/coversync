@@ -113,7 +113,7 @@
 		</div>
 	</div>
 
-	<label class="search" class:disabled={!searchable}>
+	<label class={['search', { disabled: !searchable }]}>
 		<Search size={16} />
 		<span class="sr-only">{filtering ? 'Filter tags' : 'Search albums'}</span>
 		<input
@@ -140,18 +140,17 @@
 	</label>
 
 	<div
-		class="tabs"
+		class={['tabs', { none: tab === null }]}
 		role="tablist"
 		aria-label="Collection"
 		style:--index={tab === 'library' ? 1 : 0}
-		class:none={tab === null}
 	>
 		<span class="thumb" aria-hidden="true"></span>
 		{#each views as v (v.id)}
 			<button
 				role="tab"
 				aria-selected={tab === v.id}
-				class:on={tab === v.id}
+				class={{ on: tab === v.id }}
 				onclick={() => onview(v.id)}
 			>
 				<v.icon size={15} strokeWidth={1.9} />
@@ -186,7 +185,7 @@
 			{#if phone.current && scan?.running && scan.phase !== 'walking'}
 				<span class="ring" style:--p={pct}></span>
 			{:else}
-				<span class:spin={scan?.running}><RefreshCw size={17} /></span>
+				<span class={{ spin: scan?.running }}><RefreshCw size={17} /></span>
 			{/if}
 		</button>
 		{@render sorts()}

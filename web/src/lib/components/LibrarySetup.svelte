@@ -348,7 +348,7 @@
 				</div>
 			</header>
 			<div class="card-body art-name">
-				<label class="name-field" class:bad={separatorBad}>
+				<label class={['name-field', { bad: separatorBad }]}>
 					<span class="name-label">Separator</span>
 					<span class="name-input separator-input">
 						<input
@@ -363,15 +363,14 @@
 				<div class="name-suggestions" role="group" aria-label="Common separators">
 					{#each SEPARATORS as s (s)}
 						<button
-							class="suggestion joined"
-							class:on={setup.separator === s}
+							class={['suggestion joined', { on: setup.separator === s }]}
 							onclick={() => (setup.separator = s)}
 						>
 							{joinedExample(s)}
 						</button>
 					{/each}
 				</div>
-				<p class="name-hint" class:bad={separatorBad} id="separator-hint">
+				<p class={['name-hint', { bad: separatorBad }]} id="separator-hint">
 					{#if separatorBad}
 						Separator must include a non-space character and be at most 8 characters.
 					{:else}
@@ -394,7 +393,7 @@
 								</button>
 							</li>
 						{/each}
-						<li class="phrase-new" class:bad={phraseBad}>
+						<li class={['phrase-new', { bad: phraseBad }]}>
 							<span class="name-input">
 								<input
 									bind:value={phrase}
@@ -422,7 +421,7 @@
 						{/each}
 					</div>
 				{/if}
-				<p class="name-hint" class:bad={phraseBad} id="split-hint">
+				<p class={['name-hint', { bad: phraseBad }]} id="split-hint">
 					{#if phraseBad}
 						Phrases can be at most 32 characters.
 					{:else if setup.splitAt.length}
@@ -563,7 +562,7 @@
 					label="Hide matching tracks"
 					description="Albums where every track matches stay visible."
 				/>
-				<div class="hide-patterns" class:dim={!setup.hideTracks.enabled}>
+				<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
 					{#each setup.hideTracks.patterns as _, i}
 						<div class="sub" transition:slide={{ duration: 160 }}>
 							<span class="name-input sub-input">
@@ -659,8 +658,8 @@
 				</div>
 
 				{#snippet tagGroup(g: (typeof groups)[number])}
-					{@const state = groupState(g.kinds)}
-					<div class="group" class:open={isOpen(g.id)}>
+					{const state = $derived(groupState(g.kinds))}
+					<div class={['group', { open: isOpen(g.id) }]}>
 						<div class="group-head">
 							<button
 								class="group-toggle"
@@ -670,7 +669,7 @@
 							>
 								<span class="chevron"><ChevronRight size={16} /></span>
 								<span class="group-label">{g.label}</span>
-								<span class="group-count tabular" class:active={state.on > 0}>
+								<span class={['group-count tabular', { active: state.on > 0 }]}>
 									{state.on ? `${state.on} of ${g.kinds.length}` : g.kinds.length}
 								</span>
 							</button>
@@ -700,9 +699,9 @@
 								transition:slide={{ duration: 280, easing: cubicOut }}
 							>
 								{#each g.kinds as k (k.id)}
-									{@const p = share(k)}
+									{const p = $derived(share(k))}
 									<li>
-										<label class="kind" class:on={setup.required.has(k.id)}>
+										<label class={['kind', { on: setup.required.has(k.id) }]}>
 											<input
 												type="checkbox"
 												checked={setup.required.has(k.id)}
@@ -711,7 +710,9 @@
 											<span class="kind-label">{k.label}</span>
 											<span class="share" title={shareTitle(k)}>
 												<span class="share-bar"><i style:width="{p * 100}%"></i></span>
-												<span class="share-pct tabular" class:none={p === 0}>{shareLabel(p)}</span>
+												<span class={['share-pct tabular', { none: p === 0 }]}>
+													{shareLabel(p)}
+												</span>
 											</span>
 										</label>
 									</li>
@@ -772,7 +773,7 @@
 
 				<div class="placements" role="radiogroup" aria-label="Where album art goes">
 					{#each placements as p (p.id)}
-						<label class="placement" class:on={setup.art.placement === p.id}>
+						<label class={['placement', { on: setup.art.placement === p.id }]}>
 							<input
 								type="radio"
 								name="art-placement"
@@ -796,7 +797,7 @@
 
 				{#if setup.art.placement !== 'embedded'}
 					<div class="art-name" transition:slide={{ duration: 260, easing: cubicOut }}>
-						<label class="name-field" class:bad={artNameBad}>
+						<label class={['name-field', { bad: artNameBad }]}>
 							<span class="name-label">File name</span>
 							<span class="name-input">
 								<input
@@ -811,15 +812,14 @@
 						<div class="name-suggestions" role="group" aria-label="Suggested file names">
 							{#each setup.artFileNames as n (n)}
 								<button
-									class="suggestion"
-									class:on={artName === n}
+									class={['suggestion', { on: artName === n }]}
 									onclick={() => (setup.art.file_name = n)}
 								>
 									{n}
 								</button>
 							{/each}
 						</div>
-						<p class="name-hint" class:bad={artNameBad}>
+						<p class={['name-hint', { bad: artNameBad }]}>
 							{#if artNameBad}
 								File names can't contain / \\ : * ? &quot; &lt; &gt; |, start with a dot, or use
 								Windows reserved names (such as CON).

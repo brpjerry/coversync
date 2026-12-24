@@ -636,9 +636,7 @@
 	transition:fade={{ duration: 200 * motion }}
 >
 	<div
-		class="dialog"
-		class:batched={!!batch}
-		class:done
+		class={['dialog', { batched: !!batch, done }]}
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="import-title-{uid}"
@@ -686,7 +684,10 @@
 		<!-- While the import runs the form stays, out of sight, so a failed one comes back as
 		     it was; once the album is in the Library it goes. -->
 		{#if batch?.item.status !== 'imported'}
-			<div class="status" class:done={outstanding === 0} style:display={done ? 'none' : undefined}>
+			<div
+				class={['status', { done: outstanding === 0 }]}
+				style:display={done ? 'none' : undefined}
+			>
 				<span class="status-icon">
 					{#if outstanding === 0}<CircleCheck size={18} />{:else}<CircleAlert size={18} />{/if}
 				</span>
@@ -781,7 +782,7 @@
 					</p>
 				{/if}
 				{#if live.tracks.some((t) => t.to_flac)}
-					{@const converted = live.tracks.filter((t) => t.to_flac)}
+					{const converted = $derived(live.tracks.filter((t) => t.to_flac))}
 					<p class="autofilled">
 						<AudioWaveform size={14} />
 						<span>
@@ -829,9 +830,7 @@
 					<section>
 						<h3>Album art</h3>
 						<div
-							class="art-drop"
-							class:missing={artMissing}
-							class:over={dragging}
+							class={['art-drop', { missing: artMissing, over: dragging }]}
 							role="group"
 							aria-label="Album art"
 							ondragover={(e) => {
@@ -914,29 +913,34 @@
 						<h3>Album</h3>
 						<div class="album-fields">
 							{#each albumCols as k (k)}
-								{@const differs = live.disagree.includes(k)}
-								{@const empty = needsValue(k)}
-								{@const isCustom = customIdSet.has(k)}
-								{@const isOptionalCustom =
-									isCustom && !failing.includes(k) && !disagree.includes(k)}
+								{const differs = $derived(live.disagree.includes(k))}
+								{const empty = $derived(needsValue(k))}
+								{const isCustom = $derived(customIdSet.has(k))}
+								{const isOptionalCustom = $derived(
+									isCustom && !failing.includes(k) && !disagree.includes(k)
+								)}
 								<label class="field">
 									<span class="field-label">
 										{label(k)}
-										<span class="note" class:bad={empty}>
+										<span class={['note', { bad: empty }]}>
 											{#if empty && differs}
-												{@const existing = consensus(k, live.tracks)}
+												{const existing = $derived(consensus(k, live.tracks))}
 												Tracks differ. Enter one value for the album.{#if existing}
 													{' '}Existing value: “{existing}”.{/if}
 											{:else if empty}
-												{@const failed = new Set(
-													live.tracks
-														.filter((t) => t.missing.includes(k))
-														.map((t) => t.values[k])
-														.filter(Boolean)
+												{const failed = $derived(
+													new Set(
+														live.tracks
+															.filter((t) => t.missing.includes(k))
+															.map((t) => t.values[k])
+															.filter(Boolean)
+													)
 												)}
-												{@const existing = live.tracks.find(
-													(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
-												)?.values[k]}
+												{const existing = $derived(
+													live.tracks.find(
+														(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
+													)?.values[k]
+												)}
 												{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
@@ -964,7 +968,7 @@
 										/>
 									{:else}
 										<input
-											class:missing={empty}
+											class={{ missing: empty }}
 											bind:value={() => albumValues[k], (v) => setField(null, k, v)}
 											disabled={notEditable.includes(k)}
 											placeholder={notEditable.includes(k)
@@ -1015,7 +1019,7 @@
 										<span class="file-name">{t.file_name}</span>
 									</span>
 									{#each trackCols as k (k)}
-										{@const neededHere = !!liveTrackById.get(t.id)?.missing.includes(k)}
+										{const neededHere = $derived(!!liveTrackById.get(t.id)?.missing.includes(k))}
 										{#if customIdSet.has(k)}
 											<AutocompleteInput
 												class={trackNeedsValue(t.id, k) ? 'missing' : ''}
@@ -1031,7 +1035,7 @@
 											/>
 										{:else}
 											<input
-												class:missing={trackNeedsValue(t.id, k)}
+												class={{ missing: trackNeedsValue(t.id, k) }}
 												bind:value={trackValues[t.id][k]}
 												disabled={notEditable.includes(k)}
 												placeholder={notEditable.includes(k)

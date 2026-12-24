@@ -580,8 +580,8 @@
 
 <!-- The value `ids` get, to edit in place; one input sets it for all of them. -->
 {#snippet editor(row: Row, ids: number[], name: string)}
-	{@const value = row.values[ids[0]]}
-	<span class="now grow" class:mono={ID_KINDS.test(row.kind)} data-value={value}>
+	{const value = $derived(row.values[ids[0]])}
+	<span class={['now grow', { mono: ID_KINDS.test(row.kind) }]} data-value={value}>
 		<input
 			{value}
 			size="1"
@@ -603,8 +603,8 @@
 
 <!-- The album's own art beside MusicBrainz's; either opens full size. -->
 {#snippet artSuggestion()}
-	{@const c = cover!}
-	<label class="sugg" class:on={artOn} class:change={!!original}>
+	{const c = $derived(cover!)}
+	<label class={['sugg', { on: artOn, change: !!original }]}>
 		<input
 			type="checkbox"
 			checked={artOn}
@@ -644,18 +644,18 @@
 {/snippet}
 
 {#snippet suggestion(row: Row, note?: string)}
-	{@const checked = isOn(row)}
-	{@const others = new Set(Object.values(row.suggested)).size - 1}
-	{@const open = opened.has(row.key)}
-	<label class="sugg" class:on={checked} class:change={!row.fill}>
+	{const checked = $derived(isOn(row))}
+	{const others = $derived(new Set(Object.values(row.suggested)).size - 1)}
+	{const open = $derived(opened.has(row.key))}
+	<label class={['sugg', { on: checked, change: !row.fill }]}>
 		<input type="checkbox" {checked} onchange={(e) => toggle(row, e.currentTarget.checked)} />
 		<span class="kind">{label(row.kind)}</span>
 		<span class="diff">
 			{#if row.scope === 'bundle'}
-				<span class="was" class:empty={row.fill}>{row.fill ? 'empty' : 'differs'}</span>
+				<span class={['was', { empty: row.fill }]}>{row.fill ? 'empty' : 'differs'}</span>
 				<ArrowRight size={13} />
 				{#if others > 0}
-					<span class="now" class:mono={ID_KINDS.test(row.kind)} title={row.value}>
+					<span class={['now', { mono: ID_KINDS.test(row.kind) }]} title={row.value}>
 						{row.value}
 					</span>
 					<button
@@ -664,7 +664,7 @@
 						title={open ? 'Hide per-track values' : 'Edit per-track values'}
 						onclick={() => (open ? opened.delete(row.key) : opened.add(row.key))}
 					>
-						+{others} more <span class="chev" class:open><ChevronDown size={11} /></span>
+						+{others} more <span class={['chev', { open }]}><ChevronDown size={11} /></span>
 					</button>
 					{@render reset(row, row.ids, `${label(row.kind)} for every track`)}
 				{:else}
@@ -687,14 +687,12 @@
 	</label>
 	{#if others > 0 && open}
 		<div
-			class="per-track"
-			class:on={checked}
-			class:change={!row.fill}
+			class={['per-track', { on: checked, change: !row.fill }]}
 			transition:slide={{ duration: 220, easing: cubicOut }}
 		>
 			{#each row.ids as id (id)}
-				{@const t = tracks.find((x) => x.id === id)}
-				{@const name = t?.title || t?.file_name || ''}
+				{const t = $derived(tracks.find((x) => x.id === id))}
+				{const name = $derived(t?.title || t?.file_name || '')}
 				<div class="track-value">
 					<span class="pos tabular">
 						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
@@ -713,20 +711,20 @@
 	aria-busy={lookup?.state === 'running'}
 >
 	<header class="suggest-head">
-		<span class="badge" class:busy={!lookup || lookup.state === 'running'}>
+		<span class={['badge', { busy: !lookup || lookup.state === 'running' }]}>
 			<Sparkles size={16} />
 		</span>
 		<div class="head-main">
 			<h3 id="suggest-title-{uid}">MusicBrainz suggestions</h3>
 			{#if !lookup || lookup.state === 'running'}
-				{@const s = lookup?.state === 'running' ? lookup : null}
+				{const s = $derived(lookup?.state === 'running' ? lookup : null)}
 				<p class="stage">
 					{#key s?.stage}<span in:fade={{ duration: 160 }}>
 							{STAGES[s?.stage ?? 'reading']}{#if s?.stage === 'fingerprinting' && s.total}
 								· {s.done} of {s.total}{/if}…
 						</span>{/key}
 				</p>
-				<span class="progress" class:known={s?.stage === 'fingerprinting' && !!s.total}>
+				<span class={['progress', { known: s?.stage === 'fingerprinting' && !!s.total }]}>
 					<span
 						style:transform={s?.stage === 'fingerprinting' && s.total
 							? `scaleX(${s.done / s.total})`
@@ -736,7 +734,7 @@
 			{:else if lookup.state === 'failed'}
 				<p class="stage error"><TriangleAlert size={14} /> {lookup.error}</p>
 			{:else if result?.release}
-				{@const r = result.release}
+				{const r = $derived(result.release)}
 				<p class="match" in:fade={{ duration: 200 }}>
 					<b>{r.title}</b>
 					<span>{r.artist}</span>
@@ -841,7 +839,7 @@
 					<button
 						role="radio"
 						aria-checked={result.romanization.applied}
-						class:on={result.romanization.applied}
+						class={{ on: result.romanization.applied }}
 						onclick={() => setScript(true)}
 					>
 						<Languages size={13} /> Romanized
@@ -849,7 +847,7 @@
 					<button
 						role="radio"
 						aria-checked={!result.romanization.applied}
-						class:on={!result.romanization.applied}
+						class={{ on: !result.romanization.applied }}
 						onclick={() => setScript(false)}
 					>
 						Original script

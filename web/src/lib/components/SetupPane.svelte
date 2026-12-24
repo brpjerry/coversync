@@ -20,7 +20,7 @@
 </script>
 
 <div class="setup">
-	<header class="head" class:has-back={!!back}>
+	<header class={['head', { 'has-back': !!back }]}>
 		{#if back}
 			<button class="back" onclick={back.run} aria-label={back.label} title={back.label}>
 				<ArrowLeft size={20} />

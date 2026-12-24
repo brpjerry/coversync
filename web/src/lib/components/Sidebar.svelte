@@ -136,13 +136,12 @@
 
 <aside
 	id="sidebar"
-	class="sidebar"
-	class:collapsed
+	class={['sidebar', { collapsed }]}
 	aria-label="Filters and setup"
 	inert={collapsed}
 >
-	<div class="inner" class:playing={!!player.current}>
-		<div class="filter" class:idle inert={idle}>
+	<div class={['inner', { playing: !!player.current }]}>
+		<div class={['filter', { idle }]} inert={idle}>
 			<div class="head">
 				<h2 class="section">Filter</h2>
 				{#if active.length}
@@ -163,9 +162,9 @@
 					transition:slide={{ duration: 220, easing: cubicOut }}
 				>
 					{#each active as p (`${p.kind}\n${p.value}`)}
-						{@const name = `${label(p.kind)}: ${valueLabel(p.value)}`}
+						{const name = $derived(`${label(p.kind)}: ${valueLabel(p.value)}`)}
 						<!-- Apart from a value named None, as the checklist says. -->
-						{@const full = p.value === NONE ? `${name} (no value)` : name}
+						{const full = $derived(p.value === NONE ? `${name} (no value)` : name)}
 						<li transition:fade={{ duration: 150 }}>
 							<button
 								class="chip"
@@ -189,7 +188,7 @@
 					</button>
 				</div>
 			{:else}
-				{@const Icon = sortIcon(kind)}
+				{const Icon = $derived(sortIcon(kind))}
 				<div class="field kind">
 					<span class="lead" aria-hidden="true"><Icon size={16} strokeWidth={1.8} /></span>
 					<Listbox
@@ -229,14 +228,14 @@
 
 				<div class="values" role="group" aria-label="{label(kind)} values">
 					{#each shown as t (t.value)}
-						{@const on = isPicked(filters, kind, t.value)}
-						<button class="value" class:on aria-pressed={on} onclick={() => pick(kind, t.value)}>
+						{const on = $derived(isPicked(filters, kind, t.value))}
+						<button class={['value', { on }]} aria-pressed={on} onclick={() => pick(kind, t.value)}>
 							<span class="box" aria-hidden="true">
 								{#if on}<span class="tick" in:fade={{ duration: 120 }}>
 										<Check size={12} strokeWidth={3} />
 									</span>{/if}
 							</span>
-							<span class="name" class:blank={t.value === NONE} title={valueLabel(t.value)}>
+							<span class={['name', { blank: t.value === NONE }]} title={valueLabel(t.value)}>
 								{valueLabel(t.value)}
 							</span>
 							{#if t.value === NONE}<span class="sr-only">(no value)</span>{/if}
@@ -303,9 +302,7 @@
 				<h2 class="section">Setup</h2>
 				{#each setups as item (item.id)}
 					<button
-						class="nav-item"
-						class:under={'under' in item}
-						class:on={view === item.id}
+						class={['nav-item', { under: 'under' in item, on: view === item.id }]}
 						aria-current={view === item.id ? 'page' : undefined}
 						onclick={() => onview(item.id)}
 					>
