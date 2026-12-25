@@ -1231,8 +1231,8 @@ fn summarize(id: &str, all_tracks: &[&Track], added: i64, cover: Option<&CoverRo
             .unwrap_or_default()
             .to_string(),
         collection: tracks.first().map(|t| t.collection).unwrap_or_default(),
-        sort_values: HashMap::new(),
-        filter_values: HashMap::new(),
+        sort_values: BTreeMap::new(),
+        filter_values: BTreeMap::new(),
         attention: None,
         // Completeness checks every track on the album so hidden tracks
         // (e.g. off-vocal versions) don't mark a complete album incomplete.
@@ -2482,7 +2482,7 @@ impl Library {
         required: &[&str],
         autofill: Option<&Autofill>,
     ) -> Result<Vec<Album>> {
-        self.albums_with_structure(
+        let albums = self.albums_and_tracks(
             collection,
             sort_keys,
             filter_keys,
@@ -2490,13 +2490,15 @@ impl Library {
             required,
             autofill,
             None,
-        )
+        )?;
+        Ok(albums.into_iter().map(|(album, _)| album).collect())
     }
 
     /// Like [`Self::albums`], also evaluating conditional branches of
-    /// `structure` so Needs attention includes branch-specific missing tags.
+    /// `structure` so Needs attention includes branch-specific missing tags,
+    /// and with each album's tracks in order, hidden ones left out.
     #[allow(clippy::too_many_arguments)]
-    pub fn albums_with_structure(
+    pub fn albums_and_tracks(
         &self,
         collection: Collection,
         sort_keys: &[&str],
@@ -2505,7 +2507,7 @@ impl Library {
         required: &[&str],
         autofill: Option<&Autofill>,
         structure: Option<&crate::template::Template>,
-    ) -> Result<Vec<Album>> {
+    ) -> Result<Vec<(Album, Vec<Track>)>> {
         let mut rows = self.all_tracks(collection)?;
         let covers = self.covers()?;
         let conditional = structure.filter(|t| t.has_conditionals());
@@ -2553,7 +2555,7 @@ impl Library {
         } else {
             Vec::new()
         };
-        let mut albums: Vec<Album> = groups
+        let mut albums: Vec<(Album, Vec<usize>)> = groups
             .into_iter()
             .map(|(id, idx)| {
                 let mut ts: Vec<&Track> = idx.iter().map(|i| &rows[*i].track).collect();
@@ -2617,17 +2619,26 @@ impl Library {
                     );
                     album.filter_values.insert(key.to_string(), found);
                 }
-                album
+                (album, shown_idx.to_vec())
             })
             .collect();
-        albums.sort_by(|a, b| {
+        albums.sort_by(|(a, _), (b, _)| {
             (a.artist.to_lowercase(), a.year, a.title.to_lowercase()).cmp(&(
                 b.artist.to_lowercase(),
                 b.year,
                 b.title.to_lowercase(),
             ))
         });
-        Ok(albums)
+        let mut tracks: Vec<Option<Track>> = rows.into_iter().map(|r| Some(r.track)).collect();
+        Ok(albums
+            .into_iter()
+            .map(|(album, shown)| {
+                let mut shown: Vec<Track> =
+                    shown.iter().filter_map(|i| tracks[*i].take()).collect();
+                sort_tracks(&mut shown);
+                (album, shown)
+            })
+            .collect())
     }
 
     /// Album IDs in `collection` where any visible track matches `query`

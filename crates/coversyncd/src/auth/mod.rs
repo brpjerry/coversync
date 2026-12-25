@@ -68,8 +68,8 @@ const OPEN: &[&str] = &[
 ];
 
 /// Routes a `sync` token may use besides SYN-04's: checking how it's signed
-/// in. It may also read its own sync settings and paths (see
-/// [`devices::sync_readable`]).
+/// in. It may also read its own sync settings and paths, and albums' covers
+/// (see [`devices::sync_readable`]).
 const SYNC_OPEN: &[&str] = &["/api/session"];
 
 pub struct Auth {

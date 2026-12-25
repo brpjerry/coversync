@@ -11,6 +11,7 @@
 #[cfg(test)]
 mod agent_tests;
 mod api;
+mod catalog;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
@@ -46,7 +47,9 @@ pub const DEVICE_ROUTES: &str = "/api/sync/v1/";
 const WATCH: Duration = Duration::from_secs(2);
 
 pub fn router() -> Router<Shared> {
-    api::router().merge(setup::router())
+    api::router()
+        .merge(catalog::router())
+        .merge(setup::router())
 }
 
 /// Unix seconds now.

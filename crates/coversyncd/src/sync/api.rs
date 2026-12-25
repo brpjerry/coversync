@@ -73,7 +73,7 @@ impl Problem {
         Problem(status, code, message.into())
     }
 
-    fn failed(e: impl std::fmt::Display) -> Self {
+    pub fn failed(e: impl std::fmt::Display) -> Self {
         tracing::error!("sync: {e}");
         Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string())
     }
@@ -136,10 +136,10 @@ impl From<rusqlite::Error> for Problem {
     }
 }
 
-type Answer<T = Response> = Result<T, Problem>;
+pub(super) type Answer<T = Response> = Result<T, Problem>;
 
 /// The device a request is from.
-fn device(access: &Access) -> Answer<i64> {
+pub(super) fn device(access: &Access) -> Answer<i64> {
     access.device.ok_or_else(|| {
         Problem::new(
             StatusCode::FORBIDDEN,
@@ -150,7 +150,9 @@ fn device(access: &Access) -> Answer<i64> {
 }
 
 /// Run blocking work off the async runtime.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Answer<T> + Send + 'static) -> Answer<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Answer<T> + Send + 'static,
+) -> Answer<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(Problem::failed)?
@@ -951,6 +953,12 @@ async fn status(
     })
     .await?;
     let body = serde_json::to_vec(&status).expect("status serializes");
+    Ok(json_or_unchanged(&headers, body))
+}
+
+/// `body`, or 304 to a device that has it already, by an ETag that is a
+/// digest of it.
+pub(super) fn json_or_unchanged(headers: &HeaderMap, body: Vec<u8>) -> Response {
     let etag = format!("\"{}\"", &blake3::hash(&body).to_hex()[..32]);
     let unchanged = headers
         .get(header::IF_NONE_MATCH)
@@ -967,7 +975,7 @@ async fn status(
     );
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    Ok(res)
+    res
 }
 
 #[derive(Deserialize)]
