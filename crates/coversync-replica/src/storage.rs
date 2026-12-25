@@ -1,7 +1,7 @@
 //! Where a device keeps its files. The engine reaches the sync folder only
-//! through [`Storage`], so each kind of device brings its own: a plain
-//! folder ([`crate::FsStorage`]), Android's shared storage (AND-03), or a
-//! player's card.
+//! through [`Storage`], so each kind of device can bring its own: a plain
+//! folder, on a computer or a phone ([`crate::FsStorage`]), or a player's
+//! card.
 //!
 //! Paths are relative to the sync folder, with `/` between names, and the
 //! engine only passes ones [`coversync_protocol::valid_path`] allows. A
