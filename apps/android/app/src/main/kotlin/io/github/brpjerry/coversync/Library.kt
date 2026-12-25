@@ -28,7 +28,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -112,7 +111,12 @@ class Library(private val context: Context, private val store: Store, private va
             // A long sync's files, as they arrive.
             while (true) {
                 delay(LOOK_AT_SYNC)
-                if (syncer.running.value != null) asking { changing.withLock { readFiles(it) } }
+                if (syncer.running.value != null) {
+                    asking { changing.withLock { readFiles(it) } }
+                } else if (_trouble.value == Trouble.SERVER) {
+                    // Maybe only a refresh after a sync failed.
+                    refresh()
+                }
             }
         }
         conditions.networks.collectLatest { network ->
@@ -156,28 +160,23 @@ class Library(private val context: Context, private val store: Store, private va
             _refreshedAt.value = now
             _trouble.value = null
             if (!store.filesRead && syncer.running.value == null) {
-                store.filesRead = true
+                val begun = syncer.begun
                 readFiles(pairing)
+                if (begun == syncer.begun && pairing == store.pairing.value) store.filesRead = true
             }
         }
         fillCovers()
     }
 
     private suspend fun readFiles(pairing: Pairing) {
-        try {
-            val held = server.inventory(pairing)
-            val files = Files(
-                tracks = held.filter { it.track != null }.associate { it.track!! to it.path!! },
-                covers = held.filter { it.track == null && it.album != null }.associate { it.album!! to it.path!! },
-            )
-            if (pairing != store.pairing.value) return
-            withContext(Dispatchers.IO) { filesFile.writeText(json.encodeToString(files)) }
-            _files.value = files
-        } catch (e: Throwable) {
-            // Cancelled ones too: the next refresh reads them.
-            store.filesRead = false
-            throw e
-        }
+        val held = server.inventory(pairing)
+        val files = Files(
+            tracks = held.filter { it.track != null }.associate { it.track!! to it.path!! },
+            covers = held.filter { it.track == null && it.album != null }.associate { it.album!! to it.path!! },
+        )
+        if (pairing != store.pairing.value) return
+        withContext(Dispatchers.IO) { filesFile.writeText(json.encodeToString(files)) }
+        _files.value = files
     }
 
     /** The name of a small cover's file. What the server says never leads out of the folder. */
@@ -206,15 +205,16 @@ class Library(private val context: Context, private val store: Store, private va
         val several = Semaphore(8)
         coroutineScope {
             for (album in (covers - here).values) {
+                several.acquire()
+                // The network can change on the way.
+                if (networks.isActiveNetworkMetered) break
                 launch {
-                    several.withPermit {
-                        // The network can change on the way.
-                        if (networks.isActiveNetworkMetered) return@withPermit
-                        try {
-                            smallCover(album.id, album.coverVersion!!)
-                        } catch (_: AnswerException) {
-                            // Only this one's.
-                        }
+                    try {
+                        smallCover(album.id, album.coverVersion!!)
+                    } catch (_: AnswerException) {
+                        // Only this one's.
+                    } finally {
+                        several.release()
                     }
                 }
             }

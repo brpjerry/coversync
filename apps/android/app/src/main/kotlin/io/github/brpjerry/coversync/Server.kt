@@ -31,6 +31,8 @@ val json = Json { ignoreUnknownKeys = true }
 /** What the library view reads from the server, over Android's own HTTPS: a CA the user installed is trusted. */
 class Server(cache: File) {
     private val client = OkHttpClient.Builder()
+        // The token is for this address only.
+        .followRedirects(false)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
         .connectTimeout(5, TimeUnit.SECONDS)
         .build()

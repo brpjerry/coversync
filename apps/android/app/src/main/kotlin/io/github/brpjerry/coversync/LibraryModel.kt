@@ -39,7 +39,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
 
     val query = TextFieldState()
     private val _filters = MutableStateFlow<Filters>(emptyMap())
-    private val sort = MutableStateFlow(prefs.getString(SORT, null))
+    private val sort = MutableStateFlow(prefs.getString(SORT, "album_artist"))
     private val tag = MutableStateFlow(prefs.getString(TAG, null))
     val filters: StateFlow<Filters> = _filters.asStateFlow()
 

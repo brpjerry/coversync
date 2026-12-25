@@ -75,8 +75,9 @@ fun tracks(n: Int): String = if (n == 1) "1 track" else "${count(n.toULong())} t
 /** A track's length: "3:07", "1:02:45". */
 fun duration(ms: Long): String {
     val seconds = (ms / 1000.0).roundToLong()
-    val (h, m, s) = Triple(seconds / 3600, seconds / 60 % 60, "%02d".format(seconds % 60))
-    return if (h > 0) "$h:${"%02d".format(m)}:$s" else "$m:$s"
+    val (h, m) = seconds / 3600 to seconds / 60 % 60
+    fun two(n: Long) = n.toString().padStart(2, '0')
+    return if (h > 0) "$h:${two(m)}:${two(seconds % 60)}" else "$m:${two(seconds % 60)}"
 }
 
 /** An album's length: "37 min", "1 h 12 min". */
