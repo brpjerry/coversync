@@ -44,9 +44,9 @@ class Conditions(private val context: Context) {
                 trySend(null)
             }
         }
+        networks.registerDefaultNetworkCallback(callback)
         // The callback only hears of a network there is.
         if (networks.activeNetwork == null) trySend(null)
-        networks.registerDefaultNetworkCallback(callback)
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
 

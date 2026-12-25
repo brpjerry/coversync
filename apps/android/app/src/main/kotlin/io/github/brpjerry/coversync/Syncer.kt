@@ -117,8 +117,10 @@ class Syncer(private val context: Context, private val store: Store) {
     }
 
     private suspend fun ask(): Status? {
+        val pairing = store.pairing.value
         val replica = usable { replica() } ?: return null
         val status = usable { replica.status() } ?: return null
+        if (pairing != store.pairing.value) return null
         _check.value = Check.Known(status)
         if (status.terms != scheduled) {
             AutoSync.schedule(context, status.terms)
@@ -213,9 +215,12 @@ class Syncer(private val context: Context, private val store: Store) {
         // Anew on each network: what's asked over one is lost with it.
         conditions.networks.collectLatest { network ->
             if (network == null) return@collectLatest
-            check()
             usable {
-                while (true) replica.watch().use { follow(it, start) }
+                while (true) {
+                    check()
+                    replica.watch().use { follow(it, start) }
+                    _last.value = null // what it waited for
+                }
             }
         }
     }
