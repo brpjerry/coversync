@@ -5,7 +5,8 @@
 //! dropped without a word. Whether conditions allow a sync (unmetered
 //! network, charging) is the client's to judge, from [`Watch::auto`].
 
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coversync_protocol::{
@@ -85,6 +86,24 @@ pub struct Trigger {
     pub reason: Reason,
 }
 
+/// A request under way. [`Watch`] keeps it, so a caller that drops
+/// [`Watch::next`] to look at something else doesn't start it over: an
+/// answer slower than the caller's looks would never come. The lock is never
+/// waited for: it only lets a `Watch` be shared between threads, which a
+/// request can't be.
+type Asking<T> = Mutex<Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>>;
+
+/// The answer to what's being asked, or to `ask` if nothing is.
+async fn answer<T>(
+    asking: &mut Option<Asking<T>>,
+    ask: impl FnOnce() -> Asking<T>,
+) -> Result<T, Error> {
+    let request = asking.get_or_insert_with(ask).get_mut();
+    let answer = request.unwrap_or_else(|broken| broken.into_inner()).await;
+    *asking = None;
+    answer
+}
+
 pub struct Watch {
     api: Arc<Api>,
     options: WatchOptions,
@@ -109,6 +128,10 @@ pub struct Watch {
     /// pending work to the stream's first event, which tells of the current
     /// target (and is dropped if a sync under way reaches it).
     refresh: bool,
+    /// The status check under way.
+    checking: Option<Asking<StatusCheck>>,
+    /// The event stream being opened.
+    connecting: Option<Asking<Events>>,
 }
 
 impl Watch {
@@ -132,6 +155,8 @@ impl Watch {
             etag: None,
             woke: true,
             refresh: false,
+            checking: None,
+            connecting: None,
         }
     }
 
@@ -144,6 +169,8 @@ impl Watch {
     /// is nothing new.
     pub fn synced(&mut self, target: Option<&str>) {
         if let Some(t) = target {
+            // A check from before may still count what the sync did.
+            self.checking = None;
             // A sync reached it, its session having checked the folder.
             self.woke = false;
             // A change heard while that sync ran, which it reached: nothing
@@ -161,6 +188,9 @@ impl Watch {
         // Pending work is looked at afresh, not answered "unchanged".
         self.etag = None;
         self.refresh = false;
+        // Nor by a request sent over the network the device has left.
+        self.checking = None;
+        self.connecting = None;
         self.next_status = Instant::now();
     }
 
@@ -192,8 +222,7 @@ impl Watch {
                 }
             }
             if self.next_status <= now {
-                // Still waking until a status has been read: a check cut
-                // short (the caller dropped this future) doesn't count.
+                // Still waking until a status has been read.
                 let reason = if self.woke {
                     Reason::Wake
                 } else {
@@ -205,7 +234,13 @@ impl Watch {
                 continue;
             }
             if self.options.listen && self.stream.is_none() && self.reconnect_at <= now {
-                match Events::connect(&self.api, self.options.heartbeat).await {
+                let (api, heartbeat) = (self.api.clone(), self.options.heartbeat);
+                let connect = || -> Asking<Events> {
+                    Mutex::new(Box::pin(
+                        async move { Events::connect(&api, heartbeat).await },
+                    ))
+                };
+                match answer(&mut self.connecting, connect).await {
                     Ok(events) => {
                         tracing::debug!("listening for the server's events");
                         self.stream = Some(events);
@@ -303,7 +338,11 @@ impl Watch {
 
     async fn check(&mut self, reason: Reason) -> Result<Option<Trigger>, Error> {
         let refresh = self.refresh;
-        match status(&self.api, self.etag.as_deref()).await {
+        let (api, etag) = (self.api.clone(), self.etag.clone());
+        let ask = || -> Asking<StatusCheck> {
+            Mutex::new(Box::pin(async move { status(&api, etag.as_deref()).await }))
+        };
+        match answer(&mut self.checking, ask).await {
             Ok(StatusCheck::Unchanged) => {
                 self.woke = false;
                 self.refresh = false;
@@ -517,6 +556,53 @@ mod tests {
         // The caller dropped it mid-request: the next check still wakes.
         assert!(w.woke);
         drop(listener);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_answer_slower_than_the_callers_looks_still_comes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = socket.read(&mut request).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let body = r#"{"target":"t_a","changed_at":null,"pending":{"files":0,"bytes":0},"preparing":0,"requested":true,"auto":{"enabled":true,"quiet_seconds":60,"wifi_only":true,"charging_only":false},"last":null}"#;
+                    let head =
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ";
+                    let reply = format!("{head}{}\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        let server = Server {
+            url,
+            token: Token::new("cst_test").unwrap(),
+            tls: Tls::System,
+        };
+        let mut w = Watch::new(
+            Arc::new(Api::new(&server, 1).unwrap()),
+            WatchOptions::default(),
+        );
+        let mut looks = 0;
+        let trigger = loop {
+            match tokio::time::timeout(Duration::from_millis(50), w.next()).await {
+                Ok(trigger) => break trigger.unwrap(),
+                Err(_) => looks += 1,
+            }
+            assert!(looks < 100, "the answer never came");
+        };
+        assert_eq!(trigger.reason, Reason::User);
+        assert!(looks > 1, "the answer came before any look");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
     #[test]

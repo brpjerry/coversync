@@ -608,6 +608,7 @@ async fn run_plans(
         blocking(move || s.write_marker(&marker))
             .await?
             .map_err(|e| Error::Storage(format!("couldn't write device marker: {e}")))?;
+        ctx.observer.phase(Phase::Marked);
         report.reconciled = Some(done);
     } else if ctx.facts.waiting() > 0 {
         // Facts an earlier sync couldn't send go first, so this plan

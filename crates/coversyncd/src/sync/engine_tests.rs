@@ -991,6 +991,47 @@ async fn a_sync_that_never_finished_has_its_folder_checked() {
     assert!(sync(&e).await.reconciled.is_none());
 }
 
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
+    use coversync_replica::{Observer, Phase};
+
+    struct Heard {
+        marker: std::path::PathBuf,
+        phases: std::sync::Mutex<Vec<(&'static str, bool)>>,
+    }
+    impl Observer for Heard {
+        fn phase(&self, phase: Phase) {
+            let name = match phase {
+                Phase::Marked => "marked",
+                Phase::Planned { .. } => "planned",
+                _ => return,
+            };
+            let there = self.marker.exists();
+            self.phases.lock().unwrap().push((name, there));
+        }
+    }
+
+    let d = Daemon::new("engine-marked");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "laptop");
+    let e = engine(addr, &token, storage, options());
+    let run = async || {
+        let heard = Arc::new(Heard {
+            marker: root.join(".coversync-replica/device.json"),
+            phases: Default::default(),
+        });
+        let done = e.sync(Reason::User, heard.clone(), CancellationToken::new());
+        done.await.unwrap();
+        std::mem::take(&mut *heard.phases.lock().unwrap())
+    };
+    assert_eq!(run().await[..2], [("marked", true), ("planned", true)]);
+    // The folder has it already: nothing to tell.
+    assert!(run().await.iter().all(|(name, _)| *name == "planned"));
+}
+
 #[tokio::test]
 async fn old_partial_files_give_their_room_back() {
     let d = Daemon::new("engine-spare");
