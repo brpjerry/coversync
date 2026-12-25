@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Album, Track } from './api';
 
 /** The player as a freshly loaded page has it. */
 async function load() {
@@ -47,5 +48,68 @@ describe('volume', () => {
 			stored.set(key, value);
 			expect((await load()).volume, JSON.stringify(value)).toBe(1);
 		}
+	});
+});
+
+describe('time', () => {
+	class FakeAudio extends EventTarget {
+		paused = true;
+		currentTime = 0;
+		play() {
+			this.paused = false;
+			this.dispatchEvent(new Event('play'));
+			return Promise.resolve();
+		}
+		pause() {
+			this.paused = true;
+			this.dispatchEvent(new Event('pause'));
+		}
+	}
+
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('follows the music in small steps, far fewer than frames, until paused', async () => {
+		let audio!: FakeAudio;
+		let reads = 0;
+		vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
+		vi.stubGlobal('HTMLMediaElement', { HAVE_FUTURE_DATA: 3 });
+		vi.stubGlobal('navigator', {});
+		vi.stubGlobal('requestAnimationFrame', (f: () => void) => setTimeout(f, 8));
+		vi.stubGlobal('cancelAnimationFrame', (id: number) => clearTimeout(id));
+		vi.stubGlobal(
+			'Audio',
+			class extends FakeAudio {
+				constructor() {
+					super();
+					// eslint-disable-next-line @typescript-eslint/no-this-alias
+					audio = this;
+				}
+			}
+		);
+		const player = await load();
+		const track = { id: 'a', duration_ms: 240_000 } as unknown as Track;
+		player.playAlbum({ id: 'x' } as unknown as Album, [track]);
+		const steps = new Set<number>();
+		for (let ms = 0; ms < 10_000; ms += 10) {
+			audio.currentTime = ms / 1000;
+			vi.advanceTimersByTime(10);
+			steps.add(player.time);
+			expect(audio.currentTime - player.time).toBeLessThan(0.25);
+			reads++;
+		}
+		// Half a second of a four-minute track is about a pixel of the bar.
+		expect(steps.size).toBeGreaterThan(40);
+		expect(steps.size).toBeLessThan(reads / 8);
+
+		audio.pause();
+		vi.advanceTimersByTime(1000);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

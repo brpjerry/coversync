@@ -23,6 +23,7 @@ class Player {
 
 	#audio: HTMLAudioElement | null = null;
 	#frame = 0;
+	#wait: ReturnType<typeof setTimeout> | undefined;
 
 	#el(): HTMLAudioElement {
 		if (this.#audio) return this.#audio;
@@ -66,13 +67,21 @@ class Player {
 		return a;
 	}
 
-	// Poll currentTime every frame while playing; timeupdate is too coarse for a smooth bar.
+	// Polls currentTime while playing; timeupdate is too coarse for a smooth bar. Not on every frame, though:
+	// each step redraws the player and the page blurred behind it. 2,000 steps along the track move the bar
+	// about a pixel each, and 5 a second at least keep the clock on time. The wait ends with a frame, which
+	// doesn't come while the window is hidden.
 	#tick = () => {
+		clearTimeout(this.#wait);
 		cancelAnimationFrame(this.#frame);
 		const step = () => {
 			if (!this.#audio) return;
 			this.time = this.#audio.currentTime;
-			if (!this.#audio.paused) this.#frame = requestAnimationFrame(step);
+			if (this.#audio.paused) return;
+			this.#wait = setTimeout(
+				() => (this.#frame = requestAnimationFrame(step)),
+				Math.min(200, (this.duration * 1000) / 2000)
+			);
 		};
 		step();
 	};
