@@ -52,6 +52,14 @@ _remap_build_paths() {
     esac
   done
   export CARGO_ENCODED_RUSTFLAGS="$inherited"
+  # The same for the C and C++ that crates compile (the desktop app's Qt side).
+  export CC_SHELL_ESCAPED_FLAGS=1
+  local map
+  for map in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$srcdir=/build"; do
+    arg="'-ffile-prefix-map=$map'"
+    [[ " ${CFLAGS:-} " == *" $arg "* ]] || export CFLAGS="${CFLAGS:-} $arg"
+    [[ " ${CXXFLAGS:-} " == *" $arg "* ]] || export CXXFLAGS="${CXXFLAGS:-} $arg"
+  done
 }
 
 build() {

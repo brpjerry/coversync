@@ -1144,7 +1144,8 @@ folder.
 
 On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 (`.github/workflows/ci.yml`) verifies that `[workspace.package].version` in
-`Cargo.toml` matches `pkgver` in `packaging/arch/PKGBUILD`, runs `pnpm lint`,
+`Cargo.toml`, `version` in `apps/desktop-linux/Cargo.toml`, and `pkgver` in
+`packaging/arch/PKGBUILD` match, runs `pnpm lint`,
 `pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
 errors (with and without `server`), workspace tests, cross-platform client
 builds, and builds and verifies the Arch packages (`packaging/arch/check.sh`)
