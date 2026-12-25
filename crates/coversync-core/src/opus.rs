@@ -720,7 +720,8 @@ mod tests {
         ];
         let pictures = [
             picture(3, "image/png", &png("300x200")),
-            picture(4, "", b"not an image"),
+            // Not an image, and more than an Ogg page holds.
+            picture(4, "", &[7; 200_000]),
         ];
         let source = "sine=d=3:r=44100";
         let first = flac(&dir.join("a.flac"), source, &tags, &pictures);
