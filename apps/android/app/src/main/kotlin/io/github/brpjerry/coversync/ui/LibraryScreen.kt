@@ -122,7 +122,7 @@ fun LibraryScreen(
     )
     val narrow = LocalWindowInfo.current.containerDpSize.width < 560.dp
     val size = (shown?.catalog?.appearance?.coverSize ?: 176).let { if (narrow) it * 0.8f else it.toFloat() }
-    val needs = filters["attention"].orEmpty().isNotEmpty()
+    val needs = shown?.catalog?.appearance?.filters.orEmpty().any { it.id == "attention" && !filters[it.id].isNullOrEmpty() }
 
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(

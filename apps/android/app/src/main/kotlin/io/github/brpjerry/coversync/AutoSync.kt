@@ -20,7 +20,7 @@ class AutoSync(context: Context, parameters: WorkerParameters) : CoroutineWorker
     override suspend fun doWork(): Result = withContext(Dispatchers.Main) {
         val app = applicationContext as App
         app.syncer.syncIfDue()
-        // For when the app is opened next, the server maybe out of reach.
+        // The server may be out of reach when the app is opened next.
         if (!app.store.filesRead) app.library.refresh()
         // A failure waits for the next check, too.
         Result.success()

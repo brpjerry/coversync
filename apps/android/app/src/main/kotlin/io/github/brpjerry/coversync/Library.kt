@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filterNot
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,7 +83,8 @@ class Library(private val context: Context, private val store: Store, private va
         }
         scope.launch {
             val syncing = syncer.running.map { it != null }.distinctUntilChanged()
-            syncing.drop(1).filterNot { it }.collect { refresh() }
+            // Another sync puts it off to its own end.
+            syncing.drop(1).collectLatest { if (!it) refresh() }
         }
     }
 
@@ -125,7 +125,8 @@ class Library(private val context: Context, private val store: Store, private va
                     server.changes(pairing).collectLatest {
                         // More may come at once.
                         delay(SETTLE)
-                        refresh()
+                        // If it fails, it's tried again with a new stream.
+                        update(pairing)
                     }
                 }
                 delay(ASK_AGAIN)
@@ -134,11 +135,13 @@ class Library(private val context: Context, private val store: Store, private va
     }
 
     /** Brings the copy up to date. Without the server it stays as it is. */
-    suspend fun refresh() = asking { pairing ->
+    suspend fun refresh() = asking(::update)
+
+    private suspend fun update(pairing: Pairing) {
         changing.withLock {
             val etag = prefs.getString(ETAG, null).takeIf { _catalog.value != null }
             val new = server.catalog(pairing, etag)
-            if (pairing != store.pairing.value) return@asking
+            if (pairing != store.pairing.value) return
             if (new != null) {
                 _catalog.value = withContext(Dispatchers.IO) {
                     // Read first: only what's readable takes the old one's place.
@@ -161,27 +164,34 @@ class Library(private val context: Context, private val store: Store, private va
     }
 
     private suspend fun readFiles(pairing: Pairing) {
-        val files = try {
+        try {
             val held = server.inventory(pairing)
-            Files(
+            val files = Files(
                 tracks = held.filter { it.track != null }.associate { it.track!! to it.path!! },
                 covers = held.filter { it.track == null && it.album != null }.associate { it.album!! to it.path!! },
             )
-        } catch (e: IOException) {
+            if (pairing != store.pairing.value) return
+            withContext(Dispatchers.IO) { filesFile.writeText(json.encodeToString(files)) }
+            _files.value = files
+        } catch (e: Throwable) {
+            // Cancelled ones too: the next refresh reads them.
             store.filesRead = false
             throw e
         }
-        if (pairing != store.pairing.value) return
-        withContext(Dispatchers.IO) { filesFile.writeText(json.encodeToString(files)) }
-        _files.value = files
     }
+
+    /** The name of a small cover's file. What the server says never leads out of the folder. */
+    private fun coverName(album: String, version: String) = "$album-$version".replace('/', '_')
 
     /** An album's cover as the grid shows it. The app keeps every album's. */
     suspend fun smallCover(album: String, version: String): File = withContext(Dispatchers.IO) {
-        val file = coversFolder.resolve("$album-$version")
-        if (!file.exists()) {
+        val file = coversFolder.resolve(coverName(album, version))
+        if (file.length() == 0L) {
             val pairing = store.pairing.value ?: throw IOException("no server")
-            AtomicFile(file).writeBytes(server.cover(pairing, album, version, SMALL, keep = false))
+            val bytes = server.cover(pairing, album, version, SMALL, keep = false)
+            coversFolder.mkdirs()
+            // The grid and fillCovers may get the same one at once.
+            File.createTempFile("cover", null).apply { writeBytes(bytes) }.renameTo(file)
         }
         file
     }
@@ -189,16 +199,17 @@ class Library(private val context: Context, private val store: Store, private va
     /** The covers the phone lacks, but on a metered network only those looked at. Old ones go. */
     private suspend fun fillCovers() = withContext(Dispatchers.IO) {
         val covers = _catalog.value?.albums.orEmpty().filter { it.coverVersion != null }
-            .associateBy { "${it.id}-${it.coverVersion}" }
+            .associateBy { coverName(it.id, it.coverVersion!!) }
         val here = coversFolder.list().orEmpty().toSet()
-        // Those with a dot are being written.
-        for (old in here - covers.keys) if ('.' !in old) coversFolder.resolve(old).delete()
-        if (context.getSystemService<ConnectivityManager>()!!.isActiveNetworkMetered) return@withContext
+        for (old in here - covers.keys) coversFolder.resolve(old).delete()
+        val networks = context.getSystemService<ConnectivityManager>()!!
         val several = Semaphore(8)
         coroutineScope {
             for (album in (covers - here).values) {
                 launch {
                     several.withPermit {
+                        // The network can change on the way.
+                        if (networks.isActiveNetworkMetered) return@withPermit
                         try {
                             smallCover(album.id, album.coverVersion!!)
                         } catch (_: AnswerException) {

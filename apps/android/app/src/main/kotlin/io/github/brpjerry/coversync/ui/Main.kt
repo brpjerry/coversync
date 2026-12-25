@@ -114,7 +114,12 @@ private fun Paired(model: MainModel, library: LibraryModel, pairing: Pairing) {
     var album by remember { mutableStateOf<Album?>(null) }
 
     // Pairing again from a link: how that goes is on the Sync screen.
-    LaunchedEffect(attempt) { if (attempt.working || attempt.problem != null) sync = true }
+    LaunchedEffect(attempt) {
+        if (attempt.working || attempt.problem != null) {
+            sync = true
+            open = null
+        }
+    }
     LaunchedEffect(catalog, open) {
         val albums = catalog?.albums ?: return@LaunchedEffect
         val id = open ?: return@LaunchedEffect

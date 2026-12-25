@@ -135,11 +135,16 @@ fun AlbumScreen(album: Album, files: Files, cover: Modifier, onBack: () -> Unit)
 @Composable
 private fun TopBar(title: String, scrolled: Boolean, insets: PaddingValues, onBack: () -> Unit) {
     val shown by animateFloatAsState(if (scrolled) 1f else 0f)
+    val direction = LocalLayoutDirection.current
     Row(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f * shown))
-            .padding(insets.calculateStartPadding(LocalLayoutDirection.current), insets.calculateTopPadding())
-            .padding(start = 12.dp, top = 8.dp, end = 20.dp, bottom = 8.dp),
+            .padding(
+                start = insets.calculateStartPadding(direction) + 12.dp,
+                top = insets.calculateTopPadding() + 8.dp,
+                end = insets.calculateEndPadding(direction) + 20.dp,
+                bottom = 8.dp,
+            ),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {
