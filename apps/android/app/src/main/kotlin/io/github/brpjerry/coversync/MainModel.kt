@@ -14,6 +14,7 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** How the pairing under way is doing. */
@@ -42,7 +43,8 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     fun readLink(text: String) {
         val link = readPairLink(text)
         _link.value = link
-        _attempt.value = PairAttempt(problem = "That isn't a pairing code from Add device.".takeIf { link == null })
+        val problem = "That isn't a pairing code from Add device.".takeIf { link == null }
+        _attempt.update { it.copy(problem = problem) }
     }
 
     fun dismissLink() {
@@ -69,6 +71,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     fun unpair() {
         store.unpair()
         syncer.reset()
+        _attempt.value = PairAttempt()
     }
 
     fun setFolder(folder: File) {
@@ -80,7 +83,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     /** Looks again at what may have changed while the app was out of sight. */
     fun refresh() {
         _storageAllowed.value = Environment.isExternalStorageManager()
-        viewModelScope.launch { syncer.check() }
+        syncer.check()
     }
 
     fun sync() = SyncService.start(getApplication())

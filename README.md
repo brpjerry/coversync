@@ -1144,8 +1144,8 @@ and syncs when asked; background sync, browsing, and playback are planned.
   a day; opening the app resets the limit, and the next sync picks up where the
   last one stopped.
 
-Building it takes a JDK, the Android SDK with its NDK (r28 or later), and Rust's
-Android targets:
+Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
+later), and Rust's Android targets:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android

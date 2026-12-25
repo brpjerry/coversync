@@ -35,6 +35,12 @@ class SyncService : Service() {
     /** The last start: one that comes as a sync ends keeps the service going for another. */
     private var started = 0
 
+    override fun onCreate() {
+        getSystemService<NotificationManager>()!!.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Syncing", NotificationManager.IMPORTANCE_LOW),
+        )
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -44,7 +50,8 @@ class SyncService : Service() {
             if (syncing?.isActive != true) stopSelf(startId)
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION, notification(Running()), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        val now = notification(syncer.running.value ?: Running())
+        startForeground(NOTIFICATION, now, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (syncing?.isActive != true) syncing = scope.launch { sync() }
         return START_NOT_STICKY
     }
@@ -80,9 +87,6 @@ class SyncService : Service() {
     }
 
     private fun notification(running: Running): Notification {
-        getSystemService<NotificationManager>()!!.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Syncing", NotificationManager.IMPORTANCE_LOW),
-        )
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )

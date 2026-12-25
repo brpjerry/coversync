@@ -14,11 +14,15 @@ import io.github.brpjerry.coversync.engine.Stop
 import io.github.brpjerry.coversync.engine.SyncException
 import io.github.brpjerry.coversync.engine.SyncListener
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -45,12 +49,13 @@ sealed interface Check {
 
 /** The one place that uses the sync engine, whoever wants a sync. For the main thread. */
 class Syncer(private val context: Context, private val store: Store) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _running = MutableStateFlow<Running?>(null)
     private val _check = MutableStateFlow<Check>(Check.Asking)
     private val _last = MutableStateFlow<String?>(null)
     private val opening = Mutex()
     private var open: Triple<Pairing, File, Replica>? = null
-
+    private var checking: Job? = null
     private var stop: Stop? = null
 
     val running: StateFlow<Running?> = _running.asStateFlow()
@@ -59,10 +64,13 @@ class Syncer(private val context: Context, private val store: Store) {
     /** What's worth telling of the last sync since the app started. */
     val last: StateFlow<String?> = _last.asStateFlow()
 
-    /** Asks the server whether there's anything to sync. */
-    suspend fun check() {
-        val replica = usable { replica() } ?: return
-        usable { _check.value = Check.Known(replica.status()) }
+    /** Asks the server whether there's anything to sync, in place of an earlier question. */
+    fun check() {
+        checking?.cancel()
+        checking = scope.launch {
+            val replica = usable { replica() } ?: return@launch
+            usable { _check.value = Check.Known(replica.status()) }
+        }
     }
 
     /** Runs a sync to its end, unless one is running. */
@@ -84,6 +92,7 @@ class Syncer(private val context: Context, private val store: Store) {
         // Without one, why is on the screen already.
         if (report != null) {
             _last.value = report.words()
+            _check.value = Check.Asking
             check()
         }
     }
@@ -93,8 +102,11 @@ class Syncer(private val context: Context, private val store: Store) {
         stop?.stop()
     }
 
-    /** Forgets what was said of another server or folder. */
+    /** Leaves another server or folder, and what was said of it. */
     fun reset() {
+        stop()
+        checking?.cancel()
+        open = null
         _check.value = Check.Asking
         _last.value = null
     }

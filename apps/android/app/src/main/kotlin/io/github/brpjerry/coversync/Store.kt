@@ -93,7 +93,7 @@ private object TokenKey {
         val bytes = Base64.decode(sealed, Base64.NO_WRAP)
         val nonce = 12
         val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, nonce))
+        cipher.init(Cipher.DECRYPT_MODE, key() ?: return null, GCMParameterSpec(TAG_BITS, bytes, 0, nonce))
         cipher.doFinal(bytes, nonce, bytes.size - nonce).decodeToString()
     } catch (_: GeneralSecurityException) {
         null

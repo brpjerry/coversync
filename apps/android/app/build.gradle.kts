@@ -27,7 +27,6 @@ fun signingSecret(property: String, environment: String): String? =
 
 val releaseKeystore = signingSecret("storeFile", "RELEASE_STORE_FILE")
     ?.let { path -> File(path).takeIf(File::isAbsolute) ?: rootProject.file(path) }
-    ?.takeIf(File::exists)
 
 android {
     namespace = "io.github.brpjerry.coversync"
@@ -97,6 +96,9 @@ abstract class BuildRust @Inject constructor(private val exec: ExecOperations) :
     @get:Internal
     abstract val script: RegularFileProperty
 
+    @get:Internal
+    abstract val sdk: DirectoryProperty
+
     @get:Input
     abstract val abis: ListProperty<String>
 
@@ -109,6 +111,8 @@ abstract class BuildRust @Inject constructor(private val exec: ExecOperations) :
     @TaskAction
     fun build() {
         exec.exec {
+            // Gradle may know it from local.properties only.
+            environment("ANDROID_HOME", sdk.get().asFile.path)
             commandLine(
                 listOf(script, jniLibs, kotlin).map { it.get().asFile.path } + abis.get(),
             )
@@ -121,6 +125,7 @@ androidComponents {
         val name = variant.name.replaceFirstChar(Char::uppercase)
         val rust = tasks.register<BuildRust>("buildRust$name") {
             script = rootProject.file("build-rust.sh")
+            sdk = sdkComponents.sdkDirectory
             sources.from(
                 rootProject.file("build-rust.sh"),
                 repository.resolve("Cargo.toml"),

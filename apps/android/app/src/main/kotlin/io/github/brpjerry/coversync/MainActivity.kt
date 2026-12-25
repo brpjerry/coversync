@@ -28,6 +28,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun follow(intent: Intent) {
-        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(model::readLink)
+        // Reopened from Recents, the app gets its first link again.
+        val again = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (intent.action == Intent.ACTION_VIEW && !again) intent.dataString?.let(model::readLink)
     }
 }
