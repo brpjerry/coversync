@@ -69,7 +69,8 @@ mod imp {
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-    use std::path::{Path, PathBuf};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
     use std::sync::Mutex;
 
     use coversync_protocol::{CLIENT_DIR, Capabilities, Listed};
@@ -103,7 +104,6 @@ mod imp {
 
     pub struct FsStorage {
         root: OwnedFd,
-        root_path: PathBuf,
         /// `<root>/.coversync-replica`
         own: OwnedFd,
         /// `<root>/.coversync-replica/partial`
@@ -115,26 +115,32 @@ mod imp {
 
     /// The sync folders this process is syncing, on file systems without
     /// `flock` ([`InUse`]).
-    static IN_USE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    static IN_USE: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
 
-    /// Holds a sync folder within this process: Android's shared storage has
-    /// no `flock`, and the app that syncs there is one process.
-    struct InUse(PathBuf);
+    /// Holds a sync folder within this process, by its lock file: Android's
+    /// shared storage has no `flock`, and the app that syncs there is one
+    /// process.
+    pub(super) struct InUse {
+        key: (u64, u64),
+        _file: File,
+    }
 
     impl InUse {
-        fn take(root: &Path) -> io::Result<Self> {
+        pub(super) fn take(file: File) -> io::Result<Self> {
+            let meta = file.metadata()?;
+            let key = (meta.dev(), meta.ino());
             let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-            if !in_use.insert(root.to_path_buf()) {
+            if !in_use.insert(key) {
                 return Err(busy());
             }
-            Ok(Self(root.to_path_buf()))
+            Ok(Self { key, _file: file })
         }
     }
 
     impl Drop for InUse {
         fn drop(&mut self) {
             let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-            in_use.remove(&self.0);
+            in_use.remove(&self.key);
         }
     }
 
@@ -205,7 +211,6 @@ mod imp {
             Ok(Self {
                 capabilities: base_capabilities(&root_path, case_insensitive, max_name),
                 root,
-                root_path,
                 own,
                 partial,
                 journal: Mutex::new(None),
@@ -272,10 +277,11 @@ mod imp {
     impl Storage for FsStorage {
         fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
             let fd = openat(&self.own, "lock", WRITE, file_mode()).map_err(link_error)?;
-            match rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(Some(Box::new(fd))),
+            let file = File::from(fd);
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => Ok(Some(Box::new(file))),
                 Err(Errno::WOULDBLOCK) => Err(busy()),
-                Err(Errno::NOSYS) => Ok(Some(Box::new(InUse::take(&self.root_path)?))),
+                Err(Errno::NOSYS) => Ok(Some(Box::new(InUse::take(file)?))),
                 Err(e) => Err(e.into()),
             }
         }
@@ -497,13 +503,18 @@ mod imp {
             // One flush of the whole file system, rather than one per
             // rename: everything the sync did is on the disk before the
             // note goes.
-            //
-            // Android's shared storage may answer ENOENT, once, when a file
-            // was deleted since the last flush, though it flushed the rest.
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            match rustix::fs::syncfs(&self.root) {
-                Err(Errno::NOENT) => rustix::fs::syncfs(&self.root)?,
-                flushed => flushed?,
+            #[cfg(target_os = "linux")]
+            rustix::fs::syncfs(&self.root)?;
+            // Android's shared storage passes only `fsync` on to the disk.
+            // The folder's takes every rename and removal before it along,
+            // on the file systems phones have (F2FS and ext4).
+            #[cfg(target_os = "android")]
+            {
+                let journal = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(journal) = &*journal {
+                    journal.sync_data()?;
+                }
+                rustix::fs::fsync(&self.root)?;
             }
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             rustix::fs::sync();
@@ -1019,6 +1030,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // Bugs caught: 0, False positives: 0
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_flock_is_held_once_until_its_let_go() {
+        let [dir, other] = ["in-use", "in-use-other"].map(scratch);
+        let hold = |dir: &Path| {
+            let lock = std::fs::File::create(dir.join("lock")).unwrap();
+            super::imp::InUse::take(lock)
+        };
+        let held = hold(&dir).unwrap();
+        let refused = hold(&dir).err().unwrap();
+        assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(hold(&other).is_ok());
+        drop(held);
+        assert!(hold(&dir).is_ok());
+        for dir in [dir, other] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     // Bugs caught: 0, False positives: 1
     #[cfg(unix)]
     #[test]
@@ -1029,7 +1060,12 @@ mod tests {
         let s = FsStorage::open(&dir).unwrap();
         // Android's shared storage holds no links at all.
         match std::os::unix::fs::symlink(&outside, dir.join("Linked")) {
-            Err(e) if cfg!(target_os = "android") => return eprintln!("skipped: {e}"),
+            Err(e) if cfg!(target_os = "android") => {
+                eprintln!("skipped: {e}");
+                let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::remove_dir_all(&outside);
+                return;
+            }
             made => made.unwrap(),
         }
         std::os::unix::fs::symlink(outside.join("victim"), dir.join("file-link")).unwrap();
