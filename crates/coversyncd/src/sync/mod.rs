@@ -16,6 +16,9 @@ mod catalog;
 mod engine_tests;
 #[cfg(test)]
 mod local_tests;
+mod opus;
+#[cfg(test)]
+mod opus_tests;
 mod plan;
 mod ranges;
 mod setup;
@@ -32,6 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use coversync_core::art::Art;
+use coversync_core::sync::AudioFormat;
 use coversync_protocol::Capabilities;
 use tokio::sync::{broadcast, watch};
 
@@ -75,6 +79,8 @@ pub struct SyncState {
     /// Cover files being made, and those whose art couldn't be read.
     making: Mutex<HashSet<(String, u32)>>,
     failed_covers: Mutex<HashSet<(String, u32)>>,
+    /// The making of Opus files.
+    opus: opus::Opus,
     /// Sessions under way.
     pub sessions: Sessions,
     /// Goes up whenever devices' targets may have moved on: event streams
@@ -94,6 +100,8 @@ struct Cached {
     capabilities: Capabilities,
     covers_made: u64,
     art_seen: u64,
+    /// The Opus files made by then (see [`opus::Opus`]).
+    opus_made: u64,
     target: Arc<Target>,
 }
 
@@ -126,6 +134,7 @@ impl SyncState {
             art_seen: AtomicU64::new(0),
             making: Mutex::new(HashSet::new()),
             failed_covers: Mutex::new(HashSet::new()),
+            opus: opus::Opus::new(cache_dir.join("sync-opus")),
             sessions: Sessions::default(),
             changes: watch::Sender::new(0),
             requests: broadcast::channel(64).0,
@@ -135,6 +144,18 @@ impl SyncState {
     /// Something devices' targets depend on changed.
     pub fn changed(&self) {
         self.changes.send_modify(|n| *n += 1);
+    }
+
+    /// Have the device's next target take in every Opus file made so far,
+    /// also those other devices and listeners aren't told of yet.
+    fn take_made(&self, device: i64) {
+        let mut targets = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        if targets
+            .get(&device)
+            .is_some_and(|c| c.opus_made < self.opus.made())
+        {
+            targets.remove(&device);
+        }
     }
 
     /// Let a removed device's state go.
@@ -147,7 +168,7 @@ impl SyncState {
 }
 
 /// Whether files are being got ready right now: a scan, a hash pass (or
-/// one queued) or cover files being made. Blocking.
+/// one queued), or cover or Opus files being made. Blocking.
 pub fn preparing_now(state: &Shared) -> bool {
     state
         .progress
@@ -166,20 +187,25 @@ pub fn preparing_now(state: &Shared) -> bool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
+        || state.sync.opus.running()
 }
 
 /// A device's target as things are now, worked out again only when the
 /// Library (or where it is), the device's settings or capabilities, albums'
-/// art or the cover files made have changed. Blocking.
+/// art or the cover or Opus files made have changed. Files it lacks start
+/// being made. Blocking.
 pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     let sync = state.auth.device_sync(device)?.ok_or(NoTarget::NoDevice)?;
     let capabilities = state.sync.store.device(device)?.capabilities;
     let covers_made = state.sync.covers_made.load(Ordering::SeqCst);
     let art_seen = state.sync.art_seen.load(Ordering::SeqCst);
-    let paths = state
-        .device_paths
-        .paths(&state.lib, device, &sync)?
-        .ok_or(NoTarget::NoLibrary)?;
+    let opus_made = state.sync.opus.made();
+    let Some(paths) = state.device_paths.paths(&state.lib, device, &sync)? else {
+        // Once it's back, what's lacking is worked out with the target.
+        state.sync.forget(device);
+        opus::want(state, device, Vec::new());
+        return Err(NoTarget::NoLibrary);
+    };
     {
         let cached = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cached.get(&device)
@@ -188,6 +214,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
             && c.settings_version == sync.version
             && c.capabilities == capabilities
             && c.covers_made == covers_made
+            && c.opus_made >= state.sync.opus.shown()
         {
             return Ok(c.target.clone());
         }
@@ -206,6 +233,10 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
+    let (opus, not_opus) = match sync.settings.audio.format {
+        AudioFormat::Original => Default::default(),
+        AudioFormat::Opus => state.sync.opus.files(&state.sync.store, &sync.settings)?,
+    };
     let (target, wanted) = target::build(target::Inputs {
         paths: &paths,
         settings: &sync.settings,
@@ -214,18 +245,18 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         covers: &covers,
         cover_dir: &state.sync.cover_dir,
         failed: &failed,
+        opus: &opus,
+        opus_dir: state.sync.opus.dir(),
+        not_opus: &not_opus,
     });
     let target = Arc::new(target);
     state
         .sync
         .store
         .saw_target(device, &target.version, now())?;
-    state
-        .sync
-        .targets
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(
+    {
+        let mut targets = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
+        targets.insert(
             device,
             Cached {
                 paths: Arc::downgrade(&paths),
@@ -233,9 +264,13 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
                 settings_version: sync.version,
                 capabilities,
                 covers_made,
+                opus_made,
                 target: target.clone(),
             },
         );
+        // With the target, so what's made is always for the one kept.
+        opus::want(state, device, target.opus.wanted.clone());
+    }
     if !wanted.is_empty() {
         make_covers(state.clone(), wanted);
     }
@@ -347,7 +382,9 @@ fn make_cover(dir: &Path, w: &CoverWanted) -> anyhow::Result<CoverFile> {
 /// structure makes take a tag's first value). Each
 /// device's target is worked out again then, so its `changed_at` is when
 /// the change happened rather than when the device next asked, and event
-/// streams hear of it.
+/// streams hear of it. The first look counts as a change: what happened
+/// while coversyncd was stopped is seen, and files still to be made are
+/// carried on with.
 pub fn spawn_watcher(state: Shared) {
     tokio::spawn(async move {
         let mut seen = None;
@@ -400,16 +437,13 @@ pub fn spawn_watcher(state: Shared) {
             .await
             .ok()
             .flatten();
+            opus::retry(&state);
             let Some(now) = now else { continue };
             if seen.as_ref() == Some(&now) {
                 continue;
             }
-            let first = seen.is_none();
             let art_changed = seen.as_ref().is_some_and(|s| s.2 != now.2);
             seen = Some(now.clone());
-            if first {
-                continue;
-            }
             if art_changed {
                 state.sync.art_seen.fetch_add(1, Ordering::SeqCst);
             }
@@ -418,6 +452,8 @@ pub fn spawn_watcher(state: Shared) {
                 for (device, _) in &now.1 {
                     let _ = target(&s, *device);
                 }
+                // Files no device takes any more go.
+                opus::keep_devices(&s, now.1.iter().map(|(id, _)| *id).collect());
             })
             .await;
             state.sync.changed();

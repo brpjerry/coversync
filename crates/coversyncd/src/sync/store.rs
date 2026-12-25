@@ -1,15 +1,16 @@
 //! What the server keeps about each device's sync, in the local database:
 //! what the device holds (its inventory), the files in its folder that
 //! coversync didn't put there, puts that failed, the epoch its marker must
-//! carry, and its last session. Also the index of cover files made for
-//! devices. It has a connection of its own, so a device's reports never
-//! wait on a scan's or an import's work on the index.
+//! carry, and its last session. Also the indexes of the cover and Opus files
+//! made for devices. It has a connection of its own, so a device's reports
+//! never wait on a scan's or an import's work on the index.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use coversync_core::opus::Made;
 use coversync_protocol::{Capabilities, Client, EndReport, Fact, Failure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,19 @@ CREATE TABLE IF NOT EXISTS sync_covers (
     ext     TEXT NOT NULL,
     PRIMARY KEY (version, width)
 ) WITHOUT ROWID;
+-- Opus files made for devices, by their FLAC's hash, the bitrate and the
+-- width their art was made for (0: as it is), with what their audio is. The
+-- files are in the cache, by hash.
+CREATE TABLE IF NOT EXISTS sync_opus (
+    source TEXT NOT NULL,
+    kbps   INTEGER NOT NULL,
+    width  INTEGER NOT NULL,
+    audio  TEXT NOT NULL,
+    hash   TEXT NOT NULL,
+    size   INTEGER NOT NULL,
+    PRIMARY KEY (source, kbps, width)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS sync_opus_audio ON sync_opus (audio, kbps);
 CREATE TRIGGER IF NOT EXISTS sync_device_removed AFTER DELETE ON devices
 BEGIN
     DELETE FROM sync_devices WHERE device_id = OLD.id;
@@ -590,6 +604,75 @@ impl Store {
             params![version, width, file.hash, file.size as i64, file.ext],
         )?;
         Ok(())
+    }
+
+    /// The Opus files made at a bitrate and art width, by their FLAC's hash.
+    pub fn opus(&self, kbps: u32, width: u32) -> rusqlite::Result<HashMap<String, Made>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT source, hash, size FROM sync_opus WHERE kbps = ?1 AND width = ?2")?;
+        stmt.query_map([kbps, width], |r| {
+            Ok((
+                r.get(0)?,
+                Made {
+                    hash: r.get(1)?,
+                    size: r.get::<_, i64>(2)? as u64,
+                },
+            ))
+        })?
+        .collect()
+    }
+
+    /// The Opus files that hold this audio at a bitrate, by hash.
+    pub fn opus_of(&self, audio: &str, kbps: u32) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT DISTINCT hash FROM sync_opus WHERE audio = ?1 AND kbps = ?2")?;
+        stmt.query_map(params![audio, kbps], |r| r.get(0))?
+            .collect()
+    }
+
+    pub fn add_opus(
+        &self,
+        source: &str,
+        kbps: u32,
+        width: u32,
+        audio: &str,
+        made: &Made,
+    ) -> rusqlite::Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO sync_opus (source, kbps, width, audio, hash, size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![source, kbps, width, audio, made.hash, made.size as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Keep only the Opus files `keep` says of their FLAC's hash, bitrate
+    /// and width; gives the hashes of those left.
+    pub fn tidy_opus(
+        &self,
+        keep: impl Fn(&str, u32, u32) -> bool,
+    ) -> rusqlite::Result<HashSet<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let rows: Vec<(String, u32, u32, String)> = tx
+            .prepare("SELECT source, kbps, width, hash FROM sync_opus")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut kept = HashSet::new();
+        for (source, kbps, width, hash) in rows {
+            if keep(&source, kbps, width) {
+                kept.insert(hash);
+            } else {
+                tx.execute(
+                    "DELETE FROM sync_opus WHERE source = ?1 AND kbps = ?2 AND width = ?3",
+                    params![source, kbps, width],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(kept)
     }
 }
 

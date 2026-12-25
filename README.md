@@ -363,19 +363,24 @@ This is an early-stage project designed for a single user with a password (see
   token (see [Pairing devices](#pairing-devices)), and are listed in the
   sidebar's Sync section. Each device syncs the full Library using its own
   settings in Sync setup: either the Library's folder structure or a custom one,
-  its art settings (external cover file and maximum cover width), and automatic
-  sync conditions. The sync API (`/api/sync/v1/`, types in
-  `crates/coversync-protocol`) plans every sync on the server: devices download
-  new files concurrently by content hash and rename moved files without
-  maintaining a local database. Because the server tracks what each device
-  holds, routine syncs don't need to scan the device. Sync setup displays each
-  device's last sync, remaining changes, failed files, and unrecognized files in
-  its sync folder, along with **Sync now** and **Check files**. The sidebar Sync
-  section can be disabled in Sync setup. The client sync engine
-  (`crates/coversync-replica`), shared by all clients, executes server plans
-  into a local folder using concurrent downloads, verifying hashes as data
-  arrives, resuming interrupted transfers, and moving each file into place only
-  once complete.
+  its audio files (the originals, or Opus at 128 to 256 kbit/s), its art
+  settings (external cover file and maximum cover width), and automatic sync
+  conditions. For a device that takes Opus, the server converts the Library's
+  FLACs with `ffmpeg` ahead of its syncs, on every core at low priority, and
+  keeps the results in the cache folder until no device uses them. Tags,
+  pictures, and gapless lengths are preserved, a tag edit reaches the device
+  without encoding again, and lossy files are sent as they are. The sync API
+  (`/api/sync/v1/`, types in `crates/coversync-protocol`) plans every sync on
+  the server: devices download new files concurrently by content hash and rename
+  moved files without maintaining a local database. Because the server tracks
+  what each device holds, routine syncs don't need to scan the device. Sync
+  setup displays each device's last sync, remaining changes, failed files, and
+  unrecognized files in its sync folder, along with **Sync now** and **Check
+  files**. The sidebar Sync section can be disabled in Sync setup. The client
+  sync engine (`crates/coversync-replica`), shared by all clients, executes
+  server plans into a local folder using concurrent downloads, verifying hashes
+  as data arrives, resuming interrupted transfers, and moving each file into
+  place only once complete.
 - **Live updates**: tag edits, imports, saved settings, and scans appear in all
   other open browser tabs immediately without reloading. Updates arrive over the
   daemon's event stream at `/api/events`; when the stream is unavailable (for
@@ -428,7 +433,7 @@ Install the server and enable it as a user service:
 ```sh
 sudo pacman -U coversync-0.2.3-1-x86_64.pkg.tar.zst
 sudo pacman -S --asdeps chromaprint                # optional: fpcalc for Smart suggestions
-sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import
+sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import, and FLAC to Opus for devices
 systemctl --user enable --now coversyncd
 coversyncd set-password                            # the password to sign in with
 ```
@@ -472,15 +477,16 @@ all options:
   sent over the network unencrypted.
 - `--state-dir` and `--cache-dir`: locations for the local database
   `inbox.sqlite3` (default `$XDG_STATE_HOME/coversync`) and for cover
-  thumbnails, MusicBrainz cover images, and cached AcoustID/MusicBrainz lookups
-  in `lookups.sqlite3` (default `$XDG_CACHE_HOME/coversync`). The local database
-  stores the Inbox index, previously imported Inbox files, and local
-  installation settings: Inbox setup, Appearance, Sync setup, the Library folder
-  path, and the AcoustID key (which is never sent to the browser). A legacy
-  `library.sqlite3` from before the Library had its own database is renamed
-  automatically on first start; rename it back before downgrading to an older
-  release. Everything in the cache directory is rebuilt automatically if
-  missing.
+  thumbnails, MusicBrainz cover images, files made for devices (for those that
+  take Opus, about 85 MB per hour of FLACs at 192 kbit/s), and cached
+  AcoustID/MusicBrainz lookups in `lookups.sqlite3` (default
+  `$XDG_CACHE_HOME/coversync`). The local database stores the Inbox index,
+  previously imported Inbox files, and local installation settings: Inbox setup,
+  Appearance, Sync setup, the Library folder path, and the AcoustID key (which
+  is never sent to the browser). A legacy `library.sqlite3` from before the
+  Library had its own database is renamed automatically on first start; rename
+  it back before downgrading to an older release. Everything in the cache
+  directory is rebuilt automatically if missing.
 - Tag edits are written only to Library files (never APE tags; see Import).
   Writes go to a temporary file alongside the target and are renamed into place,
   and all edits are validated before any file is modified.

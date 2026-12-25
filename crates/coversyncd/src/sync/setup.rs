@@ -13,6 +13,7 @@ use coversync_protocol::Count;
 use serde::{Deserialize, Serialize};
 
 use super::api::{Problem, Running, work_out};
+use super::opus::Progress;
 use super::store::{FailedPut, Flag, LastSession};
 use crate::Shared;
 use crate::auth::Access;
@@ -25,6 +26,7 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/devices/{id}/sync/state", get(state))
         .route("/api/devices/{id}/sync/action", post(action))
+        .route("/api/sync/opus", get(opus))
 }
 
 #[derive(Serialize)]
@@ -39,7 +41,10 @@ struct DeviceSyncState {
     /// What it still needs: files to put, move or delete, and bytes to
     /// download.
     pending: Count,
+    /// Files being hashed or made, other than `opus` ones.
     preparing: u64,
+    /// The Opus files of a device that takes those.
+    opus: Option<Progress>,
     /// Files whose path is too long for the device.
     too_long: u64,
     /// Room the device would still need, from the free space it last
@@ -100,9 +105,10 @@ async fn state(
             Err(e) => return Err(e),
         };
         let no_library = worked.is_none();
-        let (pending, preparing, too_long, short_bytes) = match &worked {
+        let (pending, preparing, opus, too_long, short_bytes) = match &worked {
             Some(w) => {
                 let t = &w.header.totals;
+                let opus = &w.target.opus;
                 // A failure counts while its content is still what the
                 // device should hold there, and doesn't yet.
                 failed.retain(|f| {
@@ -117,12 +123,13 @@ async fn state(
                         files: t.put + t.moves + t.delete,
                         bytes: t.put_bytes,
                     },
-                    t.preparing,
+                    t.preparing - opus.unhashed - opus.wanted.len() as u64,
+                    (opus.total > 0).then(|| s.sync.opus.progress(id, opus)),
                     w.target.too_long,
                     t.short_bytes,
                 )
             }
-            None => (Count::default(), 0, 0, 0),
+            None => (Count::default(), 0, None, 0, 0),
         };
         let count = failed.len() as u64;
         failed.truncate(FAILURES_SHOWN);
@@ -137,6 +144,7 @@ async fn state(
             },
             pending,
             preparing,
+            opus,
             too_long,
             short_bytes,
             failed: Failed { count, files: list },
@@ -152,6 +160,21 @@ async fn state(
     })
     .await
     .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?
+}
+
+#[derive(Serialize)]
+struct OpusSupport {
+    /// Why devices can't be given Opus files, if they can't.
+    unavailable: Option<&'static str>,
+}
+
+/// Whether the server can make Opus files. Asked of ffmpeg each time, which
+/// may have been installed since.
+async fn opus() -> Result<Json<OpusSupport>, Problem> {
+    let unavailable = tokio::task::spawn_blocking(coversync_core::opus::unavailable)
+        .await
+        .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+    Ok(Json(OpusSupport { unavailable }))
 }
 
 #[derive(Clone, Copy, Deserialize)]

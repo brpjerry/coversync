@@ -35,16 +35,50 @@ impl Default for SyncSetup {
 /// The art widths a device can be limited to, in pixels.
 pub const ART_WIDTHS: RangeInclusive<u32> = 16..=16384;
 
-/// How a paired device lays out its copy of the Library, and its art.
+/// The bitrates a device can take Opus files at, in kbit/s.
+pub const OPUS_BITRATES: [u32; 4] = [128, 160, 192, 256];
+
+/// How a paired device lays out its copy of the Library, which files it
+/// takes, and its art.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceSettings {
     /// The device's own folder structure (see [`template`]). None: each
     /// file keeps its path in the Library.
     pub structure: Option<String>,
+    pub audio: DeviceAudio,
     pub art: DeviceArt,
     /// When the device syncs by itself.
     pub auto: AutoSync,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceAudio {
+    pub format: AudioFormat,
+    /// Of Opus files, in kbit/s: one of [`OPUS_BITRATES`]. Kept while the
+    /// device takes the originals.
+    pub bitrate: u32,
+}
+
+impl Default for DeviceAudio {
+    fn default() -> Self {
+        Self {
+            format: AudioFormat::default(),
+            bitrate: 192,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioFormat {
+    /// Every file as it is in the Library.
+    #[default]
+    Original,
+    /// FLACs as Opus. Lossy files stay as they are: encoding them again
+    /// only loses quality.
+    Opus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +137,11 @@ impl DeviceSettings {
 
     fn normalize_non_structure(mut self) -> Result<Self> {
         self.art.cover_name = art::cover_file_name(&self.art.cover_name, self.art.cover_file)?;
+        if !OPUS_BITRATES.contains(&self.audio.bitrate) {
+            return Err(Error::Invalid(
+                "Opus bitrate must be 128, 160, 192, or 256 kbit/s.".into(),
+            ));
+        }
         if !AutoSync::QUIET_RANGE.contains(&self.auto.quiet_seconds) {
             return Err(Error::Invalid(format!(
                 "Auto-sync delay must be between {} and {} seconds.",
@@ -151,6 +190,7 @@ pub struct CatalogTrack {
     pub path: String,
     /// Its tag values as stored (a JSON object), when they were asked for.
     pub values: String,
+    pub flac: bool,
     pub content: Content,
 }
 
@@ -173,6 +213,9 @@ pub struct DeviceFile {
     pub album_id: String,
     /// Relative to wherever the device keeps the Library, `/` between names.
     pub path: String,
+    /// The device takes it as Opus, which its path's extension says.
+    #[serde(skip)]
+    pub opus: bool,
     /// Its path in the Library folder, relative to it.
     #[serde(skip)]
     pub source: String,
@@ -218,6 +261,7 @@ pub struct DevicePaths {
 /// - Either way, every name is one a FAT32 or exFAT card can hold, as
 ///   import and templates make them (see [`template`]). How long a whole
 ///   path may be is up to the device.
+/// - A FLAC goes as `.opus` to a device that takes Opus.
 /// - Tracks that would share a path, case aside (FAT, exFAT and Android's
 ///   shared storage ignore it), are kept apart: in order of their Library
 ///   paths, the first keeps it and the next get " (2)", " (3)" and so on.
@@ -249,15 +293,14 @@ pub fn device_paths_with_custom(
     let mut incomplete = 0;
     let mut files = Vec::with_capacity(catalog.tracks.len());
     for track in catalog.tracks {
+        let opus = track.flac && settings.audio.format == AudioFormat::Opus;
         let path = match &template {
+            None if opus => with_extension(&track.path, "opus"),
             None => track.path.clone(),
             Some(template) => {
                 let values = tag_values(&track.values, &kinds);
-                let ext = Path::new(&track.path)
-                    .extension()
-                    .map(|e| e.to_string_lossy())
-                    .unwrap_or_default();
-                let (path, missing) = template.render_partial(&values, &ext);
+                let ext = if opus { "opus" } else { extension(&track.path) };
+                let (path, missing) = template.render_partial(&values, ext);
                 incomplete += usize::from(!missing.is_empty());
                 path.to_string_lossy().into_owned()
             }
@@ -266,6 +309,7 @@ pub fn device_paths_with_custom(
             track_id: track.id,
             album_id: track.album_id,
             path,
+            opus,
             source: track.path,
             content: track.content,
         });
@@ -282,6 +326,22 @@ pub fn device_paths_with_custom(
         renamed,
         files,
     })
+}
+
+/// A path's extension, or nothing.
+pub fn extension(path: &str) -> &str {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+}
+
+/// `path` with another extension.
+pub fn with_extension(path: &str, extension: &str) -> String {
+    Path::new(path)
+        .with_extension(extension)
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The values of `kinds` among a track's stored tag values.
@@ -465,6 +525,7 @@ mod tests {
                     album_id: "album".into(),
                     path: path.to_string(),
                     values: values.to_string(),
+                    flac: path.to_lowercase().ends_with(".flac"),
                     content: Content::default(),
                 })
                 .collect(),
@@ -516,6 +577,34 @@ mod tests {
             ]
         );
         assert_eq!(renamed, 4);
+    }
+
+    // A device that takes Opus has its FLACs under that extension, told
+    // apart from Opus files the Library has itself, in its own structure too.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn opus_devices_name_flacs_so() {
+        let tags = r#"{"title":"T"}"#;
+        let tracks = [
+            ("A/1. x.flac", tags),
+            ("A/1. x.opus", tags),
+            ("A/2.mp3", tags),
+        ];
+        let mut opus = DeviceSettings {
+            audio: DeviceAudio {
+                format: AudioFormat::Opus,
+                bitrate: 160,
+            },
+            ..Default::default()
+        };
+        let (got, _, renamed) = paths(&tracks, opus.clone());
+        assert_eq!(got, ["A/1. x.opus", "A/1. x (2).opus", "A/2.mp3"]);
+        assert_eq!(renamed, 1);
+        opus.structure = Some("{title}".into());
+        let (got, _, _) = paths(&tracks, opus.clone());
+        assert_eq!(got, ["T.opus", "T (2).opus", "T.mp3"]);
+        opus.audio.bitrate = 100;
+        assert!(opus.normalize().is_err());
     }
 
     #[test]

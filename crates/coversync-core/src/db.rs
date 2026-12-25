@@ -1929,7 +1929,7 @@ impl Library {
                 "SELECT id, path, album_id, CASE WHEN ?1 THEN tag_values ELSE '' END,
                     size, mtime_ns, added_at,
                     CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END,
-                    title
+                    title, format = 'FLAC'
                 FROM lib.tracks ORDER BY path",
             )?
             .query_map([values], |r| {
@@ -1939,6 +1939,7 @@ impl Library {
                         path: r.get(1)?,
                         album_id: r.get(2)?,
                         values: r.get(3)?,
+                        flac: r.get(9)?,
                         content: Content {
                             size: r.get::<_, i64>(4)? as u64,
                             mtime_ns: r.get(5)?,
@@ -1973,6 +1974,26 @@ impl Library {
             hide_tracks,
             tracks,
         }))
+    }
+
+    /// The content of every Library file, hidden tracks' too, by hash. None
+    /// without a Library folder, or while a file isn't hashed yet.
+    pub fn content_hashes(&self) -> Result<Option<HashSet<String>>> {
+        let conn = self.conn();
+        if attached(&conn)?.is_none() {
+            return Ok(None);
+        }
+        let hashes = conn
+            .prepare(
+                "SELECT CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END
+                FROM lib.tracks",
+            )?
+            .query_map([], |r| {
+                Ok(r.get::<_, Option<String>>(0)?
+                    .and_then(|h| h.strip_prefix("blake3:").map(str::to_string)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(hashes)
     }
 
     /// Path -> (mtime, size, collection) for every indexed file.

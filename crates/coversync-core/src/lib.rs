@@ -19,6 +19,9 @@ pub mod lookups;
 pub mod model;
 #[cfg(feature = "server")]
 pub mod musicbrainz;
+// Linux: ffmpeg opens the file it's handed through /dev/stdin.
+#[cfg(all(feature = "server", target_os = "linux"))]
+pub mod opus;
 // Linux: it renames with RENAME_NOREPLACE, and coversyncd runs there.
 #[cfg(all(feature = "server", target_os = "linux"))]
 pub mod relocate;

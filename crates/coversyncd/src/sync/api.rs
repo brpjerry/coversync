@@ -296,6 +296,7 @@ async fn start(
         s.sync
             .store
             .session_started(device, &req.client, &req.capabilities)?;
+        s.sync.take_made(device);
         let target = target(&s, device)?;
         // A sync asked for in Sync setup is under way now, with a target to
         // sync to: one refused for want of a Library stays asked for.
@@ -505,7 +506,7 @@ fn source_file(target: &Target, hash: &str) -> Option<(File, u64)> {
             (meta.len() == *size && coversync_core::hashes::mtime_ns(&meta).ok() == Some(*mtime_ns))
                 .then_some((f, *size))
         }
-        Source::Cover { path, size } => {
+        Source::Made { path, size } => {
             let f = File::open(path).ok()?;
             (f.metadata().ok()?.len() == *size).then_some((f, *size))
         }
@@ -728,7 +729,11 @@ async fn plan_page(
         (Some(_), None) => return Err(Problem::no_session()),
         (None, _) => {
             let s = state.clone();
-            let snapshot = blocking(move || work_out(&s, device, free_bytes)).await?;
+            let snapshot = blocking(move || {
+                s.sync.take_made(device);
+                work_out(&s, device, free_bytes)
+            })
+            .await?;
             let snapshot = Arc::new(snapshot);
             state
                 .sync
@@ -1143,9 +1148,9 @@ async fn content(
             {
                 crate::spawn_scan(s.clone())
             }
-            // The cover file has gone from the cache: it's made again once
-            // the target is worked out afresh.
-            Some(Source::Cover { .. }) if opened.is_none() => s.sync.forget(device),
+            // The file has gone from the cache: it's made again once the
+            // target is worked out afresh.
+            Some(Source::Made { .. }) if opened.is_none() => s.sync.forget(device),
             _ => {}
         }
         Ok(opened)

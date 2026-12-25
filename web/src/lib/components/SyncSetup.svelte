@@ -22,9 +22,11 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import ImageIcon from '@lucide/svelte/icons/image';
+	import FileMusic from '@lucide/svelte/icons/file-music';
 	import {
 		api,
 		ApiError,
+		OPUS_BITRATES,
 		type CaInfo,
 		type Device,
 		type DeviceSettings,
@@ -91,6 +93,8 @@
 	let syncDraft = $state({
 		own: false,
 		structure: '',
+		opus: false,
+		bitrate: 192,
 		coverFile: true,
 		coverName: 'cover',
 		maxWidth: null as number | null,
@@ -99,6 +103,9 @@
 		wifiOnly: true,
 		chargingOnly: false
 	});
+
+	/** Why Opus can't be chosen, if it can't. */
+	let noOpus = $state<string | null>(null);
 
 	function editSync(d: Device) {
 		if (!d.sync) return;
@@ -111,6 +118,8 @@
 			own: s.structure !== null,
 			// Its own starts from the Library's.
 			structure: s.structure ?? setup.saved.structure,
+			opus: s.audio.format === 'opus',
+			bitrate: s.audio.bitrate,
 			coverFile: s.art.cover_file,
 			coverName: s.art.cover_name,
 			maxWidth: s.art.max_width,
@@ -119,6 +128,10 @@
 			wifiOnly: s.auto.wifi_only,
 			chargingOnly: s.auto.charging_only
 		};
+		api.opusSupport().then(
+			(support) => (noOpus = support.unavailable),
+			() => (noOpus = null)
+		);
 	}
 
 	async function saveSync(d: Device) {
@@ -129,6 +142,7 @@
 		const settings: DeviceSettings = {
 			// Its own left blank is refused, not taken for the Library's.
 			structure: syncDraft.own ? syncDraft.structure : null,
+			audio: { format: syncDraft.opus ? 'opus' : 'original', bitrate: syncDraft.bitrate },
 			art: {
 				cover_file: syncDraft.coverFile,
 				cover_name: syncDraft.coverName,
@@ -156,6 +170,7 @@
 			.trim();
 		return [
 			structure ? `Structure: ${structure}` : 'Library folders',
+			s.audio.format === 'opus' && `Opus ${s.audio.bitrate} kbit/s`,
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
 			s.art.max_width && `max cover width ${s.art.max_width} px`,
 			!s.auto.enabled && 'manual sync only'
@@ -484,6 +499,47 @@
 												</p>
 											{/if}
 										</fieldset>
+										<fieldset>
+											<legend class="field-label"><FileMusic size={15} /> Audio files</legend>
+											<div class="choices">
+												<div class="segmented" role="radiogroup" aria-label="Audio files">
+													<label class={{ on: !syncDraft.opus }}>
+														<input type="radio" value={false} bind:group={syncDraft.opus} />
+														Original files
+													</label>
+													<!-- One that's on can still be turned off. -->
+													<label class={{ on: syncDraft.opus, off: noOpus && !syncDraft.opus }}>
+														<input
+															type="radio"
+															value={true}
+															bind:group={syncDraft.opus}
+															disabled={!!noOpus && !syncDraft.opus}
+														/>
+														Opus
+													</label>
+												</div>
+												{#if syncDraft.opus}
+													<div class="segmented" role="radiogroup" aria-label="Opus bitrate">
+														{#each OPUS_BITRATES as rate (rate)}
+															<label class={{ on: syncDraft.bitrate === rate }}>
+																<input type="radio" value={rate} bind:group={syncDraft.bitrate} />
+																{rate}
+															</label>
+														{/each}
+													</div>
+													<span class="muted">kbit/s</span>
+												{/if}
+											</div>
+											{#if noOpus}
+												<p class="help">{noOpus}</p>
+											{:else}
+												<p class="help">
+													{syncDraft.opus
+														? 'FLACs are converted to Opus on the server ahead of syncs. Lossy files, such as MP3s, are sent as they are.'
+														: 'Every file is sent as it is in the Library.'}
+												</p>
+											{/if}
+										</fieldset>
 										<Toggle
 											bind:checked={syncDraft.coverFile}
 											label="Cover file"
@@ -516,11 +572,11 @@
 												/>
 												<span class="muted">pixels</span>
 											</label>
-											<!-- Art inside the tracks: SYN-12. -->
+											<!-- Art inside original files: SYN-12. -->
 											<p class="help">
 												Scales down larger cover art while preserving aspect ratio; smaller art is
-												unchanged. Currently applies to cover files only (embedded art resizing is
-												not yet supported).
+												unchanged. Applies to cover files and to art embedded in Opus files (art
+												embedded in original files isn't resized yet).
 											</p>
 										</div>
 										<Toggle
@@ -827,6 +883,10 @@
 		outline: 2px solid var(--accent);
 		outline-offset: 2px;
 	}
+	.segmented label.off {
+		color: var(--text-3);
+		cursor: not-allowed;
+	}
 	.segmented input {
 		position: absolute;
 		opacity: 0;
@@ -858,7 +918,8 @@
 	.sync-edit .segmented {
 		justify-self: start;
 	}
-	.inline-field {
+	.inline-field,
+	.choices {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
@@ -880,7 +941,8 @@
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
-	.inline-field .muted {
+	.inline-field .muted,
+	.choices .muted {
 		font-size: 13px;
 	}
 	.width {

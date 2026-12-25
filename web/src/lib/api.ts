@@ -620,19 +620,28 @@ export interface Device {
 export interface DeviceSettings {
 	/** Its own folder structure; null keeps each file's path in the Library. */
 	structure: string | null;
+	audio: {
+		/** `opus`: FLACs as Opus files; lossy files stay as they are. */
+		format: 'original' | 'opus';
+		/** Of Opus files, in kbit/s: one of `OPUS_BITRATES`. */
+		bitrate: number;
+	};
 	art: {
 		/** Write each album's cover as a file beside its tracks. */
 		cover_file: boolean;
 		/** Without extension ("cover" → cover.jpg). */
 		cover_name: string;
 		/**
-		 * The widest the cover file may be, in pixels; null for no limit. Art
-		 * inside the tracks isn't shrunk yet (SYN-12).
+		 * The widest the cover file and the art inside Opus files may be, in
+		 * pixels; null for no limit. Art inside original files isn't shrunk
+		 * yet (SYN-12).
 		 */
 		max_width: number | null;
 	};
 	auto: AutoSync;
 }
+
+export const OPUS_BITRATES = [128, 160, 192, 256];
 
 /** When a device syncs by itself. Each kind of device applies what fits it. */
 export interface AutoSync {
@@ -706,8 +715,17 @@ export interface DeviceSyncState {
 	held: FileCount;
 	/** What it still needs: files to copy, move or delete, and the bytes to copy. */
 	pending: FileCount;
-	/** Files not ready to send yet. */
+	/** Files the server is still hashing or making, other than `opus` ones. */
 	preparing: number;
+	/** The Opus files of a device that takes those; null without any. */
+	opus: {
+		total: number;
+		ready: number;
+		/** FLACs that can't be converted and sync as they are. */
+		as_is: number;
+		/** Why no more can be made right now. */
+		problem: string | null;
+	} | null;
 	/** Files whose paths are too long for the device. */
 	too_long: number;
 	/** Room it would still need, from the free space it last reported. */
@@ -1028,6 +1046,8 @@ export const api = {
 		request<DeviceSync>(`/api/devices/${id}/sync/settings`, json('PUT', settings)),
 	/** A password login reads any device's; an app only its own. */
 	deviceSyncState: (id: number) => request<DeviceSyncState>(`/api/devices/${id}/sync/state`),
+	/** Why devices can't be given Opus files, if they can't. */
+	opusSupport: () => request<{ unavailable: string | null }>('/api/sync/opus'),
 	deviceSyncAction: (id: number, action: SyncAction) =>
 		request<void>(`/api/devices/${id}/sync/action`, json('POST', { action })),
 	/** Add device: a code for a device to pair with, replacing `replace`'s entry if given. */
