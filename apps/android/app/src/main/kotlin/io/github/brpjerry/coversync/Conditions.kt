@@ -50,16 +50,15 @@ class Conditions(private val context: Context) {
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
 
+    /** Whether it's plugged in. Android itself speaks of charging only a while later. */
     private val charging: Flow<Boolean> = callbackFlow {
-        val battery = context.getSystemService<BatteryManager>()!!
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                trySend(intent.action == Intent.ACTION_POWER_CONNECTED)
+                trySend(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
             }
         }
-        val changes = IntentFilter(Intent.ACTION_POWER_CONNECTED).apply { addAction(Intent.ACTION_POWER_DISCONNECTED) }
-        context.registerReceiver(receiver, changes)
-        trySend(battery.isCharging)
+        // Registering brings the last one at once.
+        context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         awaitClose { context.unregisterReceiver(receiver) }
     }
 }

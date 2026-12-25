@@ -154,6 +154,7 @@ class Syncer(private val context: Context, private val store: Store) {
             }
         } finally {
             val stopped = when {
+                report?.outcome == Outcome.COMPLETE -> null
                 _running.value?.stopping == true -> Stopped.BY_USER
                 held -> Stopped.BY_TERMS
                 else -> null
@@ -208,21 +209,20 @@ class Syncer(private val context: Context, private val store: Store) {
                 }
             }
         }
-        usable { replica() }?.watch()?.use { watch ->
-            watch.synced(reached)
-            // Anew on each network: what's asked over one is lost with it.
-            conditions.networks.collectLatest { network ->
-                if (network != null) {
-                    check()
-                    watch.checkSoon()
-                    usable { follow(watch, start) }
-                }
+        val replica = usable { replica() } ?: return@coroutineScope
+        // Anew on each network: what's asked over one is lost with it.
+        conditions.networks.collectLatest { network ->
+            if (network == null) return@collectLatest
+            check()
+            usable {
+                while (true) replica.watch().use { follow(it, start) }
             }
         }
-        Unit
     }
 
+    /** Until a sync that waited for its terms may start: what's due is then asked anew. */
     private suspend fun follow(watch: Watch, start: (Reason, Terms?) -> Unit) {
+        watch.synced(reached)
         var failures = 0
         var due = watch.next()
         while (true) {
@@ -234,9 +234,8 @@ class Syncer(private val context: Context, private val store: Store) {
             }
             if (terms != null && !conditions.allow(terms).first()) {
                 // Until the phone allows it, the server may say more: Sync now, or other settings.
-                // Once it does, the server is asked whether there's still something to sync.
                 val allowed = conditions.allow(terms).filter { it }.map<Boolean, Due?> { null }
-                due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first() ?: watch.next(Duration.ZERO)
+                due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first() ?: return
                 continue
             }
             val (report, stopped) = ended.onSubscription { start(due.reason, terms) }.first()
