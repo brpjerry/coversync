@@ -281,7 +281,10 @@ mod imp {
             match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => Ok(Some(Box::new(file))),
                 Err(Errno::WOULDBLOCK) => Err(busy()),
-                Err(Errno::NOSYS) => Ok(Some(Box::new(InUse::take(file)?))),
+                // Elsewhere another process may be the one syncing.
+                Err(Errno::NOSYS) if cfg!(target_os = "android") => {
+                    Ok(Some(Box::new(InUse::take(file)?)))
+                }
                 Err(e) => Err(e.into()),
             }
         }
@@ -506,8 +509,9 @@ mod imp {
             #[cfg(target_os = "linux")]
             rustix::fs::syncfs(&self.root)?;
             // Android's shared storage passes only `fsync` on to the disk.
-            // The folder's takes every rename and removal before it along,
-            // on the file systems phones have (F2FS and ext4).
+            // On F2FS the folder's takes every rename and removal before it
+            // along. ext4 may leave some of them for later, but the note's
+            // own removal then waits behind them: both keep to the order.
             #[cfg(target_os = "android")]
             {
                 let journal = self.journal.lock().unwrap_or_else(|e| e.into_inner());
@@ -1060,7 +1064,10 @@ mod tests {
         let s = FsStorage::open(&dir).unwrap();
         // Android's shared storage holds no links at all.
         match std::os::unix::fs::symlink(&outside, dir.join("Linked")) {
-            Err(e) if cfg!(target_os = "android") => {
+            Err(e)
+                if cfg!(target_os = "android")
+                    && e.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
                 eprintln!("skipped: {e}");
                 let _ = std::fs::remove_dir_all(&dir);
                 let _ = std::fs::remove_dir_all(&outside);
