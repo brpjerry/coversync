@@ -26,6 +26,14 @@ updates:
       cargo-desktop:
         update-types: [minor, patch]
 
+  - package-ecosystem: gradle
+    directory: /apps/android
+    schedule:
+      interval: weekly
+    groups:
+      gradle:
+        update-types: [minor, patch]
+
   - package-ecosystem: npm
     directory: /web
     schedule:

@@ -1,0 +1,55 @@
+name: Android app
+
+# Builds the Android app with the Rust crates it uses, and runs its tests and
+# lint, when any of them change. Those crates' own tests run in CI.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - Cargo.toml
+      - Cargo.lock
+      - apps/android/**
+      - crates/coversync-ffi/**
+      - crates/coversync-protocol/**
+      - crates/coversync-proxy/**
+      - crates/coversync-replica/**
+      - .github/workflows/android.yml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  app:
+    name: Android app
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Get Gradle's wrapper
+        working-directory: apps/android
+        run: ./bootstrap-wrapper.sh
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Build, test and lint
+        working-directory: apps/android
+        # The runner's default NDK is older than r28, the first to align
+        # libraries for 16 KB pages.
+        run: |
+          ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./gradlew \
+            :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
