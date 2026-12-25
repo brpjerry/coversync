@@ -137,6 +137,8 @@ async fn catalog(
 ) -> Answer {
     device(&access)?;
     let body = blocking(move || {
+        let catalog = read(&state).map_err(Problem::failed)?;
+        // Checked last: a folder that went away meanwhile reads as empty.
         if state
             .lib
             .sync_location()
@@ -145,7 +147,6 @@ async fn catalog(
         {
             return Err(NoTarget::NoLibrary.into());
         }
-        let catalog = read(&state).map_err(Problem::failed)?;
         serde_json::to_vec(&catalog).map_err(Problem::failed)
     })
     .await?;
@@ -255,6 +256,23 @@ mod tests {
             let res = ask(&d, &token, Some(&known)).await;
             assert_eq!(res.status(), StatusCode::OK, "after edit {i}");
             known = etag(&res);
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn two_editions_of_an_album_keep_their_order() {
+        let d = Daemon::new("catalog-editions");
+        let (_, token) = d.device(Scope::Sync);
+        for (edition, len) in [("First", 70_002), ("Second", 70_003)] {
+            let track = d.library.join(edition).join("01 - Same.flac");
+            write_track(&track, &tags("Same", "B", "Same Album", 1), len);
+        }
+        d.scan();
+        let known = etag(&ask(&d, &token, None).await);
+        for _ in 0..12 {
+            let same = ask(&d, &token, Some(&known)).await;
+            assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
         }
     }
 

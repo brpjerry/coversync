@@ -1,6 +1,6 @@
 //! The device routes, under `/api/sync/v1/`. Each acts for the device whose
-//! token made the request; a `sync` token may use all of them and nothing
-//! else. A browser's login isn't a device and is turned away.
+//! token made the request; a `sync` token may use all of them. A browser's
+//! login isn't a device and is turned away.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

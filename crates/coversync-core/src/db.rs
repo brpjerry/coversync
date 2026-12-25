@@ -2622,12 +2622,20 @@ impl Library {
                 (album, shown_idx.to_vec())
             })
             .collect();
+        // The ID keeps two editions of an album in the same order each time.
         albums.sort_by(|(a, _), (b, _)| {
-            (a.artist.to_lowercase(), a.year, a.title.to_lowercase()).cmp(&(
-                b.artist.to_lowercase(),
-                b.year,
-                b.title.to_lowercase(),
-            ))
+            (
+                a.artist.to_lowercase(),
+                a.year,
+                a.title.to_lowercase(),
+                &a.id,
+            )
+                .cmp(&(
+                    b.artist.to_lowercase(),
+                    b.year,
+                    b.title.to_lowercase(),
+                    &b.id,
+                ))
         });
         let mut tracks: Vec<Option<Track>> = rows.into_iter().map(|r| Some(r.track)).collect();
         Ok(albums
