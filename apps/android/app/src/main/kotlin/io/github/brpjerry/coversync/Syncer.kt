@@ -62,8 +62,18 @@ sealed interface Check {
     data object Refused : Check
 }
 
-/** A sync's end: without a report if it was stopped or failed. */
-private data class Ended(val report: Report?, val byUser: Boolean)
+/** A sync's end: without a report if it was stopped or failed early. */
+private data class Ended(val report: Report?, val stopped: Stopped?)
+
+private enum class Stopped {
+    BY_USER,
+
+    /** The phone no longer met the sync's terms. */
+    BY_TERMS,
+}
+
+/** The engine's own folder in the synced one. */
+private const val OWN_FOLDER = ".coversync-replica"
 
 /** How often a sync that's held up is looked at again. */
 private val LOOK_AGAIN = 30.seconds
@@ -128,6 +138,8 @@ class Syncer(private val context: Context, private val store: Store) {
         _last.value = null
         var report: Report? = null
         var held = false
+        // The engine keeps the folder open, a deleted one too.
+        if (!folder.resolve(OWN_FOLDER).exists()) open = null
         try {
             Stop().use { stop ->
                 this.stop = stop
@@ -141,7 +153,11 @@ class Syncer(private val context: Context, private val store: Store) {
                 }
             }
         } finally {
-            val byUser = _running.value?.stopping == true
+            val stopped = when {
+                _running.value?.stopping == true -> Stopped.BY_USER
+                held -> Stopped.BY_TERMS
+                else -> null
+            }
             stop = null
             _running.value = null
             val left = pairing != store.pairing.value || folder != store.folder.value
@@ -154,10 +170,10 @@ class Syncer(private val context: Context, private val store: Store) {
                 reached = report.target
                 store.filled = true
             }
-            ended.tryEmit(Ended(report, byUser))
+            ended.tryEmit(Ended(report, stopped))
             when {
                 left -> _last.value = null
-                held && terms != null -> _last.value = terms.waitWords()
+                stopped == Stopped.BY_TERMS && terms != null -> _last.value = terms.waitWords()
                 report != null -> _last.value = report.words()
             }
             // If it failed, why is on the screen already.
@@ -170,6 +186,7 @@ class Syncer(private val context: Context, private val store: Store) {
 
     /** With the app closed: one look at the server, and the sync it calls for. */
     suspend fun syncIfDue() {
+        if (_running.value != null) return
         val status = ask() ?: return
         val now = System.currentTimeMillis() / 1000
         when {
@@ -215,21 +232,22 @@ class Syncer(private val context: Context, private val store: Store) {
                 due = watch.next(LOOK_AGAIN)
                 continue
             }
-            if (terms != null) {
+            if (terms != null && !conditions.allow(terms).first()) {
                 // Until the phone allows it, the server may say more: Sync now, or other settings.
-                val waiting = due
-                val allowed = conditions.allow(terms).filter { it }.map { waiting }
-                due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first()
-                if (due !== waiting) continue
+                // Once it does, the server is asked whether there's still something to sync.
+                val allowed = conditions.allow(terms).filter { it }.map<Boolean, Due?> { null }
+                due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first() ?: watch.next(Duration.ZERO)
+                continue
             }
-            val (report, byUser) = ended.onSubscription { start(due.reason, terms) }.first()
+            val (report, stopped) = ended.onSubscription { start(due.reason, terms) }.first()
+            if (stopped == Stopped.BY_TERMS) continue
             val complete = report?.outcome == Outcome.COMPLETE
             if (complete) watch.synced(report.target)
             // Tries that get nowhere are spaced out.
             failures = if (complete || report?.changedNothing() == false) 0 else minOf(failures + 1, 7)
             val again = if (report == null) LOOK_AGAIN else report.againSeconds?.toLong()?.seconds
             // Stopped by hand, it waits for the next change.
-            due = if (byUser || again == null) watch.next() else watch.next(again * (1 shl maxOf(failures - 1, 0)))
+            due = if (stopped != null || again == null) watch.next() else watch.next(again * (1 shl maxOf(failures - 1, 0)))
         }
     }
 
@@ -238,7 +256,7 @@ class Syncer(private val context: Context, private val store: Store) {
      * that was taken out, or space someone needed, than a wish for another
      * copy: only a sync someone asks for makes one.
      */
-    private fun emptied() = store.filled && !store.folder.value.resolve(".coversync-replica/device.json").exists()
+    private fun emptied() = store.filled && !store.folder.value.resolve("$OWN_FOLDER/device.json").exists()
 
     fun stop() {
         _running.update { it?.copy(stopping = true) }
