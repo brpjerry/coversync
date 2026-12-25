@@ -4,8 +4,9 @@
 # cargo-about) and, for coversyncd, of the npm packages in its web UI (as
 # the UI build lists them: build the UI first).
 #
-#   packaging/notices/generate.sh OUT_FILE           coversyncd
-#   packaging/notices/generate.sh --agent OUT_FILE   coversync, the sync agent
+#   packaging/notices/generate.sh OUT_FILE             coversyncd
+#   packaging/notices/generate.sh --agent OUT_FILE     coversync, the sync agent
+#   packaging/notices/generate.sh --desktop OUT_FILE   coversync-desktop, the app
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,6 +28,34 @@ Rust crates
 EOF
     cargo about generate --frozen -c "$here/about.toml" \
       -m "$root/crates/coversync-cli/Cargo.toml" "$here/about.hbs"
+  } > "$2"
+  exit
+fi
+
+if [[ ${1:-} == --desktop ]]; then
+  {
+    cat <<'EOF'
+Third-party software in coversync's desktop app
+===============================================
+
+coversync-desktop includes the Rust crates and the font below, each under the
+license shown with it. coversync itself is licensed under the GNU Affero
+General Public License, version 3 or later. Qt is not included: the app uses
+the system's.
+
+Rust crates
+===========
+
+EOF
+    cargo about generate --frozen -c "$here/about.toml" \
+      -m "$root/apps/desktop-linux/Cargo.toml" "$here/about.hbs"
+    cat <<'EOF'
+
+Inter (font)
+============
+
+EOF
+    cat "$root/apps/desktop-linux/ui/fonts/OFL.txt"
   } > "$2"
   exit
 fi

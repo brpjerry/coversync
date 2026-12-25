@@ -29,6 +29,7 @@ jobs:
       dispatch-tag: ${{ inputs.tag }}
       manifest-path: Cargo.toml
       pkgbuild-path: packaging/arch/PKGBUILD
+      extra-version-files: cargo-package:apps/desktop-linux/Cargo.toml
       allow-pkgrel-override: true
       force-ci: ${{ inputs.run-ci == true }}
 

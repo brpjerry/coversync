@@ -50,6 +50,7 @@ jobs:
           check-sync: 'true'
           manifest-path: Cargo.toml
           pkgbuild-path: packaging/arch/PKGBUILD
+          extra-version-files: cargo-package:apps/desktop-linux/Cargo.toml
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:

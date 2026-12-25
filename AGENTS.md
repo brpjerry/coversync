@@ -31,4 +31,4 @@
   - `cargo clippy --locked --all-targets -- -D warnings`
   - `cargo test --locked`
   - `cargo build --locked --release`
-- Keep `Cargo.toml` workspace version and `packaging/arch/PKGBUILD` in sync (checked by CI).
+- Keep `Cargo.toml` workspace version, `apps/desktop-linux/Cargo.toml` version and `packaging/arch/PKGBUILD` in sync (checked by CI).

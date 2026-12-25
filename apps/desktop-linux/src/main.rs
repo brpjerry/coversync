@@ -62,6 +62,13 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("coversync-desktop {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     // Before anything else runs, so Qt WebEngine's processes get it.
     if let Some(flags) = chromium_flags(env(CHROMIUM_FLAGS_ENV), env(FRAME_RATE_ENV)) {
         // SAFETY: no other thread has started yet.
