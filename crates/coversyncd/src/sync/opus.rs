@@ -416,7 +416,7 @@ fn show(state: &Shared) {
 /// Remove the files no device takes: those at a bitrate or art width none
 /// has, and those of FLACs that aren't in the Library any more. While a
 /// device lacks files, which may be made from them, only those at another
-/// bitrate go: the disk may be full of them.
+/// bitrate go, unless there's a problem: the disk may be full of them.
 fn tidy(state: &Shared) -> anyhow::Result<()> {
     // Read before the targets: a FLAC that changes after is in here still.
     let library = state.lib.content_hashes()?.filter(|h| !h.is_empty());
@@ -430,7 +430,10 @@ fn tidy(state: &Shared) -> anyhow::Result<()> {
         }
     }
     let opus = &state.sync.opus;
-    let lacking = !opus.jobs().wanted.is_empty();
+    let lacking = {
+        let jobs = opus.jobs();
+        jobs.problem.is_none() && !jobs.wanted.is_empty()
+    };
     let kept = state.sync.store.tidy_opus(|source, kbps, width| {
         if lacking {
             return kinds.iter().any(|k| k.0 == kbps);

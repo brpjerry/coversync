@@ -205,6 +205,8 @@ pub struct Snapshot {
 
 #[derive(Default)]
 struct Reconcile {
+    /// The folder is the one the server knows, by its marker.
+    known: bool,
     listing: Vec<Listed>,
     listed: bool,
     /// Files to sample: the ranges asked for, and the contents of their
@@ -292,7 +294,7 @@ async fn start(
 ) -> Answer<Json<SessionStarted>> {
     let device = device(&access)?;
     let s = state.clone();
-    let (target, reconcile) = blocking(move || {
+    let (target, check) = blocking(move || {
         s.sync
             .store
             .session_started(device, &req.client, &req.capabilities)?;
@@ -309,10 +311,15 @@ async fn start(
             .as_ref()
             .is_some_and(|m| m.device == device && Some(&m.epoch) == st.epoch.as_ref());
         let reconcile = !marked || req.check || st.check_requested;
-        Ok((target, (reconcile, req.reason, req.free_bytes)))
+        let check = reconcile.then(|| Reconcile {
+            known: marked,
+            ..Default::default()
+        });
+        Ok((target, (check, req.reason, req.free_bytes)))
     })
     .await?;
-    let (reconcile, reason, free_bytes) = reconcile;
+    let (check, reason, free_bytes) = check;
+    let reconcile = check.is_some();
     let id = random_id("s_")?;
     {
         let mut sessions = state.sync.sessions.lock();
@@ -325,7 +332,7 @@ async fn start(
                 started_at: now(),
                 reason,
                 free_bytes,
-                reconcile: reconcile.then(Reconcile::default),
+                reconcile: check,
                 plan: None,
                 progress: Progress::default(),
                 touched: Instant::now(),
@@ -634,6 +641,11 @@ async fn samples(
     };
     let target = r.target.clone().unwrap_or_default();
     let epoch = random_id("e_")?;
+    let mut before = HashMap::new();
+    if r.known {
+        let s = state.clone();
+        before = blocking(move || Ok(s.sync.store.files(device)?.inventory)).await?;
+    }
     let mut inventory = HashMap::new();
     let mut other = HashMap::new();
     let (mut adopted, mut moves, mut others) = (0, 0, Count::default());
@@ -665,6 +677,16 @@ async fn samples(
                 );
             }
             None => {
+                // A synced copy the device has no use for any more, like its
+                // FLACs once it takes Opus, is still the server's to remove.
+                // One of content it does want isn't what it was.
+                let old = before
+                    .remove(&l.path)
+                    .filter(|h| h.size == l.size && !owners.contains_key(h.hash.as_str()));
+                if let Some(held) = old {
+                    inventory.insert(l.path, held);
+                    continue;
+                }
                 others.files += 1;
                 others.bytes += l.size;
                 other.insert(l.path, l.size);

@@ -187,3 +187,45 @@ async fn a_restart_carries_on() {
     assert_eq!(made(&d, id).await, 1);
     assert_eq!(files(), all);
 }
+
+// A sync killed while it changes a device to Opus has the next one check
+// the folder. The FLACs it hadn't replaced are still the server's to remove
+// then, and a file of the user's own stays.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_amid_a_change_to_opus_leaves_no_flacs() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let d = Daemon::new("opus-check");
+    let album = d.library.join("Artist C/Album Three");
+    tone(&album.join("1.flac"), 300, &["TITLE=One"]);
+    tone(&album.join("2.flac"), 400, &["TITLE=Two"]);
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    made(&d, id).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "phone");
+    let e = engine(addr, &token, storage, options());
+    sync(&e).await;
+    std::fs::write(root.join("Artist C/Album Three/mine.flac"), b"mine").unwrap();
+
+    d.settings(id, takes_opus(128));
+    made(&d, id).await;
+    // What a sync leaves that never got to its end.
+    std::fs::write(root.join(".coversync-replica/dirty"), b"").unwrap();
+    let r = sync(&e).await;
+    let done = r.reconciled.clone().unwrap();
+    assert_eq!((r.files, r.deleted, done.other.files), (2, 2, 1), "{r:?}");
+    let on_device = tree(&root);
+    let names = on_device.keys().filter(|path| path.contains("Artist C"));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "Artist C/Album Three/1.opus",
+            "Artist C/Album Three/2.opus",
+            "Artist C/Album Three/mine.flac"
+        ]
+    );
+}
