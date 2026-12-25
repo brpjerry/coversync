@@ -326,9 +326,8 @@ This is an early-stage project designed for a single user with a password (see
   and index them in the Inbox while preserving subfolders such as `CD1/` and
   `CD2/`. An upload panel shows each upload's progress with **Cancel**, and
   **Show** once the album appears in the Inbox (see
-  [Uploading albums](#uploading-albums)). Uploading from the desktop app with
-  resume across app restarts is planned; `tools/upload.py` uploads folders from
-  a terminal.
+  [Uploading albums](#uploading-albums)). The desktop app uploads the same way;
+  `tools/upload.py` uploads folders from a terminal.
 - **Smart suggestions** (optional): looks up albums on MusicBrainz using
   Chromaprint fingerprints on AcoustID when available, falling back to tagged
   barcode/UPC and ISRCs or album title and artist. Artists credited under
