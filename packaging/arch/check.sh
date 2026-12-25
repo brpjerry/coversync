@@ -23,3 +23,4 @@ verify_version coversync coversyncd
 coversyncd --help >/dev/null
 verify_version coversync-agent coversync
 coversync --help >/dev/null
+verify_version coversync-desktop coversync-desktop

@@ -3,18 +3,18 @@
 # Builds from a local source archive (`source.tar` extracting to `source/`),
 # staged by brpjerry/workflows `arch-build` so CI packages the exact commit it tested.
 #
-# Two packages: the server (coversync), and the sync agent for a computer
-# that keeps a copy of a server's Library (coversync-agent). The agent needs
-# no server of its own.
+# Three packages: the server (coversync), the sync agent for a computer that
+# keeps a copy of a server's Library (coversync-agent), and the desktop app
+# (coversync-desktop). The agent and the app need no server of their own.
 
 pkgbase=coversync
-pkgname=(coversync coversync-agent)
+pkgname=(coversync coversync-agent coversync-desktop)
 pkgver=0.2.2
 pkgrel=1
 arch=('x86_64')
 url='https://github.com/brpjerry/coversync'
 license=('AGPL-3.0-or-later')
-makedepends=('cargo' 'cargo-about' 'nodejs' 'pnpm')
+makedepends=('cargo' 'cargo-about' 'nodejs' 'pnpm' 'qt6-base' 'qt6-declarative' 'qt6-webengine')
 checkdepends=('ffmpeg')
 # makepkg's LTO flags turn the C in ring and SQLite into GCC bitcode that
 # rust-lld can't link; the release profile has LTO of its own. And nothing
@@ -22,12 +22,15 @@ checkdepends=('ffmpeg')
 options=('!lto' '!debug')
 source=('source.tar')
 sha256sums=('SKIP')
+_desktop=apps/desktop-linux
 
 prepare() {
   cd "$srcdir/source"
   export RUSTUP_TOOLCHAIN=stable
   # Every platform's crates: cargo-about reads the whole lockfile's metadata.
   cargo fetch --locked
+  # The desktop app is a workspace of its own.
+  cargo fetch --locked --manifest-path "$_desktop/Cargo.toml"
   pnpm --dir web install --frozen-lockfile
 }
 
@@ -59,8 +62,10 @@ build() {
   export CARGO_TARGET_DIR=target
   _remap_build_paths
   cargo build --frozen --release -p coversyncd -p coversync-cli
+  cargo build --frozen --release --manifest-path "$_desktop/Cargo.toml"
   packaging/notices/generate.sh THIRD-PARTY-NOTICES
   packaging/notices/generate.sh --agent THIRD-PARTY-NOTICES-agent
+  packaging/notices/generate.sh --desktop THIRD-PARTY-NOTICES-desktop
 }
 
 check() {
@@ -69,6 +74,7 @@ check() {
   export CARGO_TARGET_DIR=target
   _remap_build_paths
   cargo test --frozen --release --workspace
+  cargo test --frozen --release --manifest-path "$_desktop/Cargo.toml"
 }
 
 package_coversync() {
@@ -97,4 +103,20 @@ package_coversync-agent() {
   install -Dm644 packaging/arch/coversync-agent.service -t "$pkgdir/usr/lib/systemd/user/"
   install -Dm644 .source-revision "$pkgdir/usr/share/doc/$pkgname/source-revision"
   install -Dm644 THIRD-PARTY-NOTICES-agent "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES"
+}
+
+package_coversync-desktop() {
+  pkgdesc="Desktop app for managing a coversync server's music library"
+  depends=('glibc' 'hicolor-icon-theme' 'libgcc' 'libstdc++' 'qt6-base' 'qt6-declarative' 'qt6-webengine>=6.9')
+  optdepends=('coversync-agent: keeping a copy of the Library on this computer'
+              'org.freedesktop.secrets: a keychain, needed to pair with a server'
+              "xdg-desktop-portal: the desktop's light or dark preference and file chooser")
+
+  cd "$srcdir/source"
+  local id=io.github.brpjerry.coversync
+  install -Dm755 target/release/coversync-desktop -t "$pkgdir/usr/bin/"
+  install -Dm644 "$_desktop/$id.desktop" -t "$pkgdir/usr/share/applications/"
+  install -Dm644 "$_desktop/ui/logo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$id.svg"
+  install -Dm644 .source-revision "$pkgdir/usr/share/doc/$pkgname/source-revision"
+  install -Dm644 THIRD-PARTY-NOTICES-desktop "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES"
 }

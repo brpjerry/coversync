@@ -417,9 +417,11 @@ packaging/notices/      third-party notices for packaged Rust crates and npm pac
 
 ## Install on Arch Linux
 
-Each [release](https://github.com/brpjerry/coversync/releases) includes two
-pacman packages: `coversync` (the server) and `coversync-agent` (which syncs a
-copy of a server's Library to another computer; see [Sync agent](#sync-agent)).
+Each [release](https://github.com/brpjerry/coversync/releases) includes three
+pacman packages: `coversync` (the server), `coversync-agent` (which syncs a
+copy of a server's Library to another computer; see [Sync agent](#sync-agent)),
+and `coversync-desktop` (a window for a server's UI; see
+[Desktop app](#desktop-app)).
 Install the server and enable it as a user service:
 
 ```sh
@@ -431,7 +433,7 @@ coversyncd set-password                            # the password to sign in wit
 ```
 
 The service listens on <http://127.0.0.1:8770/>. Sign in, then select your Inbox
-folder under Setup > Inbox (in the sidebar, below the tag filter). To build both
+folder under Setup > Inbox (in the sidebar, below the tag filter). To build the
 packages from the current commit on Arch Linux, run these commands from the
 repository root:
 
@@ -917,9 +919,16 @@ single-instance handoff (over a socket in `$XDG_RUNTIME_DIR`) isn't available;
 on filesystems that don't support locking, the app logs a warning and continues
 without a lock.
 
-There is no package for the desktop app yet. To build and run it on Arch Linux,
-you need Qt 6 with Qt WebEngine, a C++ compiler, and Rust. It targets Qt 6.9's
-API and has been built and tested on Qt 6.12 with Qt WebEngine 6.11:
+On Arch Linux, install the `coversync-desktop` package from a
+[release](https://github.com/brpjerry/coversync/releases):
+
+```sh
+sudo pacman -U coversync-desktop-0.2.2-1-x86_64.pkg.tar.zst
+```
+
+To build and run it yourself, you need Qt 6 with Qt WebEngine, a C++ compiler,
+and Rust. It targets Qt 6.9's API and has been built and tested on Qt 6.12 with
+Qt WebEngine 6.11:
 
 ```sh
 sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine
@@ -968,10 +977,9 @@ can later be removed in the server's Sync setup without changing the password.
 - **Forget this server** on the fallback page deletes the server's keychain
   token, cookies, and port assignment.
 
-To have the desktop route pairing links to the app, install its desktop entry
-(`apps/desktop-linux/io.github.brpjerry.coversync.desktop`) with
-`coversync-desktop` on your `PATH`. No package installs this yet; for a local
-build:
+The package installs a desktop entry, which has the desktop route pairing links
+to the app. For a local build, install it yourself, with `coversync-desktop` on
+your `PATH`:
 
 ```sh
 install -Dm644 apps/desktop-linux/io.github.brpjerry.coversync.desktop \
@@ -1171,7 +1179,7 @@ that the patch "was not used in the crate graph" if it stays behind.
 The Release workflow (`brpjerry/workflows`) checks that the tag matches the
 version, skips redundant test/client jobs and `makepkg` `check()` on minor,
 patch, and Arch rebuild releases once prior commit/PR CI is green (unless
-`run-ci` is enabled on manual dispatch), builds both Arch packages, and
+`run-ci` is enabled on manual dispatch), builds the Arch packages, and
 publishes a GitHub release with the packages and their SHA-256 checksums.
 
 ## License
