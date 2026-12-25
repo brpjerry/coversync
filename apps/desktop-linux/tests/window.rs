@@ -1,5 +1,5 @@
-//! Runs the tests of what the window draws itself (`tests/qml/`) with Qt's
-//! own test runner, without a display.
+//! Runs the tests of the window and what it draws itself (`tests/qml/`) with
+//! Qt's own test runner, without a display.
 
 use std::process::Command;
 
@@ -30,7 +30,14 @@ fn what_the_window_draws_works() {
         .args(["-input", &format!("{here}/tests/qml")])
         .env("QT_QPA_PLATFORM", "offscreen")
         .env("QT_QUICK_BACKEND", "software")
+        // Chromium's sandbox doesn't start for root, which CI runs as. The
+        // only pages shown are the tests' own.
+        .env("QTWEBENGINE_DISABLE_SANDBOX", "1")
+        .env("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu")
         .env("HOME", home.path())
+        .env_remove("XDG_CACHE_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DISPLAY")
         .output()

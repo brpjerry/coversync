@@ -455,7 +455,13 @@ void quit()
 {
     const std::lock_guard<std::mutex> lock(g_lock);
     if (g_app)
-        QMetaObject::invokeMethod(g_app, [] { QCoreApplication::quit(); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(g_app, [] {
+            // Qt asks the window to close first, which would ask the page (window.qml): the session is ending,
+            // and a question would only hold it up.
+            if (g_window)
+                g_window->setProperty("leaving", true);
+            QCoreApplication::quit();
+        }, Qt::QueuedConnection);
     else
         g_quitAsked = true;
 }

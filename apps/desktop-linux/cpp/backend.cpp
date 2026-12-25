@@ -242,9 +242,14 @@ QString Backend::openChooser(const QString &title, QVariantMap options)
     return request;
 }
 
-void Backend::chooseFiles(bool multiple, const QStringList &accepted)
+void Backend::chooseFiles(bool multiple, bool folder, const QStringList &accepted)
 {
     QVariantMap options;
+    if (folder) {
+        options.insert(QStringLiteral("directory"), true);
+        openChooser(QCoreApplication::translate("Backend", "Choose a folder"), options);
+        return;
+    }
     options.insert(QStringLiteral("multiple"), multiple);
     Filter filter;
     filter.name = QStringLiteral("Accepted files");
