@@ -246,8 +246,8 @@ fn own_device_only(access: &Access, id: i64) -> Result<(), Refusal> {
 
 /// Routes a `sync` token may use besides [`super::SYNC_OPEN`] and the sync
 /// API: reading a device's sync settings, paths and state, which their
-/// handlers allow for its own device only, and an album's cover, by the id
-/// the sync API's catalog has it under.
+/// handlers allow for its own device only, and an album's cover, by the
+/// album's id.
 pub(super) fn sync_readable(method: &Method, path: &str) -> bool {
     if let Some(cover) = path.strip_prefix("/api/albums/") {
         return method == Method::GET && cover.split_once('/').is_some_and(|(_, w)| w == "cover");

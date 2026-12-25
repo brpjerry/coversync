@@ -87,7 +87,7 @@ impl From<Track> for CatalogTrack {
     }
 }
 
-/// The picked of `offered`, in the order they were picked.
+/// What was picked of `offered`, in the order Appearance has it.
 fn choices(picked: &[String], offered: Vec<Sortable>) -> Vec<Choice> {
     picked
         .iter()
@@ -233,10 +233,9 @@ mod tests {
             &|| {
                 let albums = d.state.lib.cover_versions().unwrap();
                 let album = albums.keys().next().unwrap();
-                d.state
-                    .lib
-                    .set_cover_version(album, "new", "#ffffff")
-                    .unwrap();
+                let detail = d.state.lib.album(album).unwrap().unwrap();
+                let color = detail.album.color.unwrap();
+                d.state.lib.set_cover_version(album, "new", &color).unwrap();
             },
             &|| {
                 let mut setup = d.state.lib.appearance().unwrap();
