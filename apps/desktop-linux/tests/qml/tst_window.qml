@@ -95,13 +95,26 @@ Item {
             open(asks);
             win.view.runJavaScript("for (;;);");
             wait(200);
+            // However often it's asked to.
+            for (let i = 0; i < 5; i++) {
+                win.close();
+                wait(1000);
+            }
+            compare(win.visible, false);
+        }
+
+        // Bugs caught: 0, False positives: 0
+        function test_another_question_makes_way_for_the_pages() {
+            open(asks);
+            win.askForApp("1", "Pair with this server?", "Pair", "Cancel");
+            verify(question().visible);
             win.close();
-            tryCompare(win, "visible", false, 8000);
+            tryVerify(() => question().isLeave, 2500);
         }
 
         // Bugs caught: 0, False positives: 0
         function test_a_folder_chosen_for_the_page_gives_it_the_files_inside() {
-            const here = Qt.resolvedUrl(".").toString().replace("file://", "").replace(/\/$/, "");
+            const here = decodeURIComponent(Qt.resolvedUrl(".").toString().replace("file://", "").replace(/\/$/, ""));
             stub.files = [here];
             open(`const input = document.createElement('input');
                 input.type = 'file';

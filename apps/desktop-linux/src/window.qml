@@ -72,11 +72,12 @@ Window {
 
     // The page's tooltip and menu, if they're up, go: nothing of the page's sits by the question.
     function showDialog(request) {
-        // The page has answered a request to close: with a question.
-        unanswered.stop();
         tip.hide();
         menu.close();
         dialog.ask(request);
+        // The page has answered a request to close: with a question.
+        if (dialog.isLeave)
+            unanswered.stop();
     }
     // The context menu for `view`, which is at `x`, `y` in the window. Always this one, never Qt's own.
     function showMenu(request, view, x, y) {
@@ -100,12 +101,15 @@ Window {
         if (leaving || !view)
             return;
         close.accepted = false;
-        // Asked already, and the question is up: it's for the user to answer.
-        if (dialog.visible && dialog.isLeave)
+        // Asked already: the page has yet to answer, or the user its question.
+        if (unanswered.running || dialog.isLeave)
             return;
+        // Any other question goes, as with Escape: it would keep the page's from showing.
+        if (dialog.visible)
+            dialog.answer(dialog.isAlert);
         closeSettings();
         view.triggerWebAction(WebEngineView.RequestClose);
-        unanswered.restart();
+        unanswered.start();
     }
     // A page that's stuck or gone gives no answer.
     Timer {
