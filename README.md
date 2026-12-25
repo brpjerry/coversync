@@ -1147,7 +1147,7 @@ On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 `Cargo.toml` matches `pkgver` in `packaging/arch/PKGBUILD`, runs `pnpm lint`,
 `pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
 errors (with and without `server`), workspace tests, cross-platform client
-builds, and builds and verifies both Arch packages (`packaging/arch/check.sh`)
+builds, and builds and verifies the Arch packages (`packaging/arch/check.sh`)
 via `brpjerry/workflows`.
 
 Changes to the desktop app or its proxy also run
