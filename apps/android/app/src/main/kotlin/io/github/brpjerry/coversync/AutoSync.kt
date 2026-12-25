@@ -13,8 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Syncs with the app closed. Android runs it for ten minutes at most, enough
- * for tens of gigabytes; a longer sync goes on the next time.
+ * Syncs with the app closed. Android runs it for ten minutes at most; a longer
+ * sync goes on the next time.
  */
 class AutoSync(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.Main) {
@@ -27,19 +27,17 @@ class AutoSync(context: Context, parameters: WorkerParameters) : CoroutineWorker
         private const val NAME = "auto-sync"
         private const val MINUTES = 15L // the least Android allows
 
-        /** Checks from now on: on the device's terms, or on unmetered networks until those are known. */
-        fun schedule(context: Context, terms: Terms? = null) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(
-                    if (terms?.unmeteredOnly == false) NetworkType.CONNECTED else NetworkType.UNMETERED,
-                )
-                .setRequiresCharging(terms?.chargingOnly == true)
-                .build()
+        /**
+         * Checks from now on. The device's terms are for the sync alone: a check
+         * held back by the old ones would never hear of new ones.
+         */
+        fun schedule(context: Context) {
+            val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val check = PeriodicWorkRequestBuilder<AutoSync>(MINUTES, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
-            val policy = if (terms == null) ExistingPeriodicWorkPolicy.KEEP else ExistingPeriodicWorkPolicy.UPDATE
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NAME, policy, check)
+            WorkManager.getInstance(context)
+                .enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, check)
         }
 
         fun cancel(context: Context) {

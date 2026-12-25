@@ -1138,12 +1138,14 @@ and syncs; browsing and playback are planned.
 - **Files.** The app needs **All files access**, which it asks for, because the
   sync engine writes to the folder directly rather than through Android's
   slower file APIs. The folder is `Music/Coversync` unless you choose another.
-  Other files in it are left alone and listed in Sync setup.
-- **Syncing** continues with the screen off or another app open, with its
-  progress and a Stop button in a notification. Stop lasts until the next
-  automatic sync. Android allows this for 6 hours
-  a day; opening the app resets the limit, and the next sync picks up where the
-  last one stopped.
+  Syncing replaces a file that has the path and name of one in the Library. Other
+  files in the folder are left alone and listed in Sync setup.
+- **Syncing** that starts with the app open continues with the screen off or
+  another app open. A notification has its progress and a Stop button; Android
+  asks whether to allow it the first time you choose **Sync now**. Stop lasts
+  until the next automatic sync. Android allows this for 6 hours a day; opening
+  the app resets the limit, and the next sync picks up where the last one
+  stopped.
 - **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
   period, and whether it needs an unmetered network or charging. With the app
   open, a change arrives once the quiet period is over, and **Sync now** in

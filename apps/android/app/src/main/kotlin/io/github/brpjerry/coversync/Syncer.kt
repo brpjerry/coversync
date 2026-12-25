@@ -73,7 +73,7 @@ private enum class Stopped {
 }
 
 /** The engine's own folder in the synced one. */
-private const val OWN_FOLDER = ".coversync-replica"
+const val OWN_FOLDER = ".coversync-replica"
 
 /** How often a sync that's held up is looked at again. */
 private val LOOK_AGAIN = 30.seconds
@@ -97,9 +97,6 @@ class Syncer(private val context: Context, private val store: Store) {
     /** What the folder was last brought to. */
     private var reached: String? = null
 
-    /** What the checks with the app closed are set to. */
-    private var scheduled: Terms? = null
-
     val running: StateFlow<Running?> = _running.asStateFlow()
     val check: StateFlow<Check> = _check.asStateFlow()
 
@@ -122,10 +119,6 @@ class Syncer(private val context: Context, private val store: Store) {
         val status = usable { replica.status() } ?: return null
         if (pairing != store.pairing.value) return null
         _check.value = Check.Known(status)
-        if (status.terms != scheduled) {
-            AutoSync.schedule(context, status.terms)
-            scheduled = status.terms
-        }
         return status
     }
 
@@ -191,8 +184,7 @@ class Syncer(private val context: Context, private val store: Store) {
     suspend fun syncIfDue() {
         if (_running.value != null) return
         val status = ask() ?: return
-        // The server can't know of a new folder, or a new phone in place of an old one.
-        val due = status.dueAt(System.currentTimeMillis() / 1000) || status.autoEnabled && !store.filled
+        val due = status.dueAt(System.currentTimeMillis() / 1000, store.filled)
         when {
             status.requested -> sync(Reason.USER)
             due && !emptied() && conditions.allow(status.terms).first() -> sync(Reason.TIMER, status.terms)
@@ -247,11 +239,11 @@ class Syncer(private val context: Context, private val store: Store) {
             val (report, stopped) = ended.onSubscription { start(due.reason, terms) }.first()
             if (stopped == Stopped.BY_TERMS) continue
             val complete = report?.outcome == Outcome.COMPLETE
-            if (complete) watch.synced(report.target)
+            // Stopped by hand, it waits for the next change.
+            if (complete || stopped == Stopped.BY_USER) watch.synced(report?.target)
             // Tries that get nowhere are spaced out.
             failures = if (complete || report?.changedNothing() == false) 0 else minOf(failures + 1, 7)
             val again = if (report == null) LOOK_AGAIN else report.againSeconds?.toLong()?.seconds
-            // Stopped by hand, it waits for the next change.
             due = if (stopped != null || again == null) watch.next() else watch.next(again * (1 shl maxOf(failures - 1, 0)))
         }
     }
@@ -274,7 +266,6 @@ class Syncer(private val context: Context, private val store: Store) {
         checking?.cancel()
         open = null
         reached = null
-        scheduled = null
         _check.value = Check.Asking
         _last.value = null
     }
@@ -326,9 +317,13 @@ private suspend fun Watch.next(wait: Duration): Due =
 
 private fun Report.changedNothing() = files == 0uL && moved == 0uL && deleted == 0uL
 
-/** Whether to sync unasked at [now]: with something to do, and the quiet period after the last change over. */
-fun Status.dueAt(now: Long): Boolean =
-    autoEnabled && pendingFiles > 0u && now >= (changedAt ?: 0) + quietSeconds.toLong()
+/**
+ * Whether to sync unasked at [now]: with something to do, and the quiet period
+ * after the last change over. The server can't know of a new folder, or a new
+ * phone in place of an old one: those aren't [filled] yet.
+ */
+fun Status.dueAt(now: Long, filled: Boolean): Boolean =
+    autoEnabled && (pendingFiles > 0u || !filled) && now >= (changedAt ?: 0) + quietSeconds.toLong()
 
 /** A sync's end in words, if there's more to say than that all is synced. */
 private fun Report.words(): String? = message?.replaceFirstChar(Char::uppercase) ?: when (outcome) {

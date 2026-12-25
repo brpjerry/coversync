@@ -38,6 +38,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brpjerry.coversync.Check
 import io.github.brpjerry.coversync.MainModel
+import io.github.brpjerry.coversync.OWN_FOLDER
 import io.github.brpjerry.coversync.Pairing
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.Running
@@ -49,6 +50,7 @@ import io.github.brpjerry.coversync.folderName
 import io.github.brpjerry.coversync.pickedFolder
 import io.github.brpjerry.coversync.size
 import io.github.brpjerry.coversync.words
+import java.io.File
 
 @Composable
 fun SyncScreen(model: MainModel, pairing: Pairing) {
@@ -203,13 +205,19 @@ private fun AutoSyncSection(model: MainModel) {
 private fun FolderSection(model: MainModel, enabled: Boolean) = Section {
     val folder by model.folder.collectAsStateWithLifecycle()
     var problem by remember { mutableStateOf<String?>(null) }
+    var asking by rememberSaveable { mutableStateOf<File?>(null) }
     val internal = Environment.getExternalStorageDirectory()
     val pick = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         val picked = pickedFolder(DocumentsContract.getTreeDocumentId(uri), internal)
             .takeIf { uri.authority == "com.android.externalstorage.documents" }
         problem = if (picked == null) "Choose a folder on this phone's storage." else null
-        picked?.let(model::setFolder)
+        when {
+            picked == null -> {}
+            // Its first sync starts by itself.
+            picked.list()?.isEmpty() == true || picked.resolve(OWN_FOLDER).exists() -> model.setFolder(picked)
+            else -> asking = picked
+        }
     }
 
     Text("Folder", style = MaterialTheme.typography.titleMedium)
@@ -219,6 +227,26 @@ private fun FolderSection(model: MainModel, enabled: Boolean) = Section {
         Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(20.dp))
         Spacer(Modifier.width(8.dp))
         Text("Change folder")
+    }
+
+    asking?.let {
+        AlertDialog(
+            onDismissRequest = { asking = null },
+            title = { Text("Use a folder with files in it?") },
+            text = {
+                Text(
+                    "Syncing replaces a file in ${folderName(it, internal)} that has the same path and " +
+                        "name as one in the Library. Other files stay as they are.",
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    asking = null
+                    model.setFolder(it)
+                }) { Text("Use folder") }
+            },
+            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
+        )
     }
 }
 

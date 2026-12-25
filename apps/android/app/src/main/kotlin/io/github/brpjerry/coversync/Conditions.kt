@@ -54,11 +54,14 @@ class Conditions(private val context: Context) {
     private val charging: Flow<Boolean> = callbackFlow {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                trySend(intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+                trySend(intent.pluggedIn)
             }
         }
-        // Registering brings the last one at once.
-        context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        // The last one, which an app in the background may not be sent for long.
+        val last = context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        trySend(last?.pluggedIn == true)
         awaitClose { context.unregisterReceiver(receiver) }
     }
+
+    private val Intent.pluggedIn get() = getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
 }

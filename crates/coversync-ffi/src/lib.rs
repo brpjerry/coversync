@@ -476,13 +476,20 @@ impl Watch {
         let watch = self.0.clone();
         on_runtime(async move {
             let mut watch = watch.lock().await;
-            let trigger = watch.next().await?;
-            let auto = watch.auto().unwrap_or_default();
-            Ok(Due {
-                reason: trigger.reason.into(),
-                unmetered_only: auto.wifi_only,
-                charging_only: auto.charging_only,
-            })
+            loop {
+                let reason = watch.next().await?.reason;
+                let auto = match watch.auto() {
+                    Some(auto) => auto,
+                    None if reason == coversync_replica::Reason::User => Default::default(),
+                    // The status check that brings the settings is tried again.
+                    None => continue,
+                };
+                return Ok(Due {
+                    reason: reason.into(),
+                    unmetered_only: auto.wifi_only,
+                    charging_only: auto.charging_only,
+                });
+            }
         })
         .await
     }
