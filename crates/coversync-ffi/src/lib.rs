@@ -505,6 +505,12 @@ impl Watch {
     }
 }
 
+/// Told when the server refuses this phone's token, on any thread.
+#[uniffi::export(with_foreign)]
+pub trait RefusedListener: Send + Sync {
+    fn refused(&self);
+}
+
 /// The server's web UI for this app's WebView. It comes through a proxy on
 /// this phone, as in the desktop app: a WebView can't send the token with
 /// every request itself.
@@ -520,6 +526,7 @@ impl WebUi {
         server: String,
         token: String,
         port: Option<u16>,
+        listener: Arc<dyn RefusedListener>,
     ) -> Result<Arc<Self>, SyncError> {
         let upstream = Upstream::parse(&server).map_err(|e| SyncError::Failed {
             reason: e.to_string(),
@@ -530,6 +537,7 @@ impl WebUi {
                 upstream.with_authorization(Some(token.authorization())),
             ))
             .preferred_port(port)
+            .on_rejected(move |_| listener.refused())
             .start();
         let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
             reason: format!("Can't show the server's pages: {e}."),

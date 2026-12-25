@@ -406,7 +406,7 @@ crates/coversync-replica  shared client sync engine; `cargo run -p coversync-rep
 crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the Library:
                         `coversync run` is the background sync agent
 crates/coversyncd       axum HTTP API with the web UI embedded in the binary
-crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop app
+crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop and Android apps
 crates/coversync-desktop-core  desktop app settings, server management, and launch logic (separate from the GUI)
 crates/coversync-ffi    pairing, the sync engine and the proxy for the Android app, through UniFFI
 crates/paste            stands in for the unmaintained `paste` crate (see Develop)

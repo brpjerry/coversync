@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The sync engine and pairing for the Android app, through UniFFI"
+description = "Pairing, the sync engine and the proxy for the Android app, through UniFFI"
 
 [lib]
 crate-type = ["cdylib"]

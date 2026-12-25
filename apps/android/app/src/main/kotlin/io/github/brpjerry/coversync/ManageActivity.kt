@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.RenderProcessGoneDetail
@@ -43,7 +44,7 @@ class ManageActivity : ComponentActivity() {
     private var problem by mutableStateOf<String?>(null)
     private var picking: ValueCallback<Array<Uri>>? = null
     private val pick = registerForActivityResult(StartActivityForResult()) { result ->
-        val data = result.data
+        val data = result.data.takeIf { result.resultCode == RESULT_OK }
         val picked = data?.clipData?.run { List(itemCount) { getItemAt(it).uri } } ?: listOf(data?.data)
         // Never a path: the app may read all of them.
         picking?.onReceiveValue(picked.filterNotNull().filter { it.scheme == "content" }.toTypedArray())
@@ -89,6 +90,7 @@ class ManageActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()
     }
 
@@ -101,7 +103,7 @@ class ManageActivity : ComponentActivity() {
             try {
                 web.loadUrl(app.web.address(pairing))
             } catch (e: SyncException) {
-                problem = e.message
+                problem = (e as? SyncException.Failed)?.reason ?: "Pair this phone again."
             }
         }
     }
