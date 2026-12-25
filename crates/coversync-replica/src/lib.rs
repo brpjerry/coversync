@@ -160,6 +160,9 @@ pub enum Phase {
     Sampling {
         files: u64,
     },
+    /// The folder has just been given its marker (after a reconcile): from
+    /// here on it can be told from an empty one, whatever ends the sync.
+    Marked,
     /// The plan is in: what it will do.
     Planned {
         totals: Totals,

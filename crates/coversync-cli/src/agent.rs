@@ -42,9 +42,6 @@ use crate::tokens::Source;
 /// folder) is looked at again: the server's settings can change without a
 /// word that reaches here.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
-/// How often a folder that has no marker yet is looked at for one while a
-/// sync runs in it.
-const MARKER_LOOK: Duration = Duration::from_millis(250);
 /// How long the keychain gets to answer (it may be asking the user).
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -436,16 +433,15 @@ struct Progressing {
     shows: Arc<dyn Shows>,
     began: Instant,
     last: AtomicU64,
-    /// Told once the plan is in: the engine has put its marker in the
-    /// folder by then, and the downloads are about to start.
-    planned: Arc<tokio::sync::Notify>,
+    /// Told once the engine has put its marker in the folder.
+    marked: Arc<tokio::sync::Notify>,
 }
 
 impl Observer for Progressing {
     fn phase(&self, phase: Phase) {
         match phase {
             Phase::Listing | Phase::Sampling { .. } => self.shows.status("Checking sync folder."),
-            Phase::Planned { .. } => self.planned.notify_one(),
+            Phase::Marked => self.marked.notify_one(),
             _ => {}
         }
     }
@@ -711,14 +707,7 @@ impl Session<'_> {
                 }
             }
             // Wait for word: from the watch, the desktop, or the clock.
-            // Each look cuts short what the watch is asking the server. A
-            // sync that's held is looked at often; with nothing wanted, or
-            // while the settings are still being asked for, the watch gets
-            // longer than the engine gives a reply (a minute), so a slow
-            // answer is never cut off for good.
-            let waiting_on_watch = pending.reason.is_none() || !settled;
-            let interval = self.settings.look_again * if waiting_on_watch { 3 } else { 1 };
-            let look = pending.look_at(Instant::now(), interval);
+            let look = pending.look_at(Instant::now(), self.settings.look_again);
             tokio::select! {
                 _ = self.shutdown.cancelled() => return Ended::Stopped,
                 trigger = self.watch.next() => match trigger {
@@ -786,31 +775,12 @@ impl Session<'_> {
         tracing::info!(?reason, "syncing");
         self.shows.status("Syncing.");
         let cancel = CancellationToken::new();
-        let planned = Arc::new(tokio::sync::Notify::new());
+        let marked = Arc::new(tokio::sync::Notify::new());
         let observer = Arc::new(Progressing {
             shows: self.shows.clone(),
             began: Instant::now(),
             last: AtomicU64::new(u64::MAX),
-            planned: planned.clone(),
-        });
-        // A folder with no marker yet is looked at for one while the sync
-        // runs. On a task of its own: a clock in the loop below would cut
-        // the watch's requests short at every tick.
-        let looking = (!self.memory.marked_before).then(|| {
-            let (storage, seen) = (self.folder.storage.clone(), planned.clone());
-            tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(MARKER_LOOK).await;
-                    let storage = storage.clone();
-                    let there = tokio::task::spawn_blocking(move || {
-                        matches!(storage.read_marker(), Ok(Some(_)))
-                    });
-                    if there.await.unwrap_or(false) {
-                        seen.notify_one();
-                        return;
-                    }
-                }
-            })
+            marked: marked.clone(),
         });
         let sync = self.engine.sync(reason, observer, cancel.clone());
         tokio::pin!(sync);
@@ -863,16 +833,9 @@ impl Session<'_> {
                         cancel.cancel();
                     }
                 }
-                // The engine puts its marker in a new folder before it asks
-                // for the plan. Remembered as soon as it's seen there (the
-                // task above looks), and at the latest when the plan is in,
-                // before the downloads: a power cut or a kill ends a sync
-                // without another word.
-                _ = planned.notified(), if !self.memory.marked_before => {
-                    if self.folder.has_marker().await {
-                        self.memory.marked();
-                    }
-                }
+                // Remembered now, before the plan and the downloads: a power
+                // cut or a kill ends a sync without another word.
+                _ = marked.notified(), if !self.memory.marked_before => self.memory.marked(),
                 nudge = self.system.nudges.recv(), if !self.nudges_gone => match nudge {
                     // The engine deals with its own connections; the watch
                     // is seen to once the sync is over.
@@ -882,9 +845,6 @@ impl Session<'_> {
                 },
             }
         };
-        if let Some(looking) = looking {
-            looking.abort();
-        }
         // However the sync ended, even stopped part-way: a folder it put
         // its marker in is one to tell from an empty mount point later.
         if self.folder.has_marker().await {
@@ -1299,26 +1259,27 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
-    async fn the_plan_coming_in_is_passed_on_for_the_marker_to_be_remembered() {
+    async fn the_engines_marker_is_passed_on_to_be_remembered() {
         struct Quiet;
         impl Shows for Quiet {
             fn status(&self, _: &str) {}
         }
-        let planned = Arc::new(tokio::sync::Notify::new());
+        let marked = Arc::new(tokio::sync::Notify::new());
         let observer = Progressing {
             shows: Arc::new(Quiet),
             began: Instant::now(),
             last: AtomicU64::new(u64::MAX),
-            planned: planned.clone(),
+            marked: marked.clone(),
         };
-        let wait = |ms| tokio::time::timeout(Duration::from_millis(ms), planned.notified());
+        let wait = |ms| tokio::time::timeout(Duration::from_millis(ms), marked.notified());
         observer.phase(Phase::Starting);
         observer.phase(Phase::Listing);
-        assert!(wait(20).await.is_err(), "told before the plan was in");
+        assert!(
+            wait(20).await.is_err(),
+            "told before the marker was written"
+        );
         // Told from the engine's side before anyone waits: not lost.
-        observer.phase(Phase::Planned {
-            totals: Default::default(),
-        });
+        observer.phase(Phase::Marked);
         assert!(wait(1000).await.is_ok());
     }
 }
