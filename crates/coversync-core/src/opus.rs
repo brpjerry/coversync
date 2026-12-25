@@ -8,7 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -101,10 +101,6 @@ impl Flac {
         if flac.rate == 0 {
             return Err(Error::File("the FLAC doesn't give a sample rate".into()));
         }
-        // Its tags may be in an ID3v2 tag, which isn't copied.
-        if flac.comments.is_empty() {
-            return Err(Error::File("the FLAC has no Vorbis comments".into()));
-        }
         Ok(flac)
     }
 
@@ -149,9 +145,14 @@ impl Flac {
                 _ => from.seek_relative(len.into())?,
             }
             if head[0] & 0x80 != 0 {
-                return Ok(());
+                break;
             }
         }
+        // An ID3v2 tag isn't copied, which only matters if it's all there is.
+        if at > 0 && self.comments.is_empty() {
+            return Err(io::Error::other("they're only in an ID3v2 tag"));
+        }
+        Ok(())
     }
 
     fn stream_info(&mut self, block: &[u8]) -> io::Result<()> {
@@ -224,31 +225,23 @@ impl Flac {
             let _ = stderr.read_to_end(&mut said);
             said
         });
-        let made = self.write(&mut stdout, width, dir);
+        let written = self.write(&mut stdout, width, dir);
         // One that couldn't be written stops ffmpeg too.
         drop(stdout);
         let status = running.wait().map_err(not_run)?;
         let said = said.join().unwrap_or_default();
-        match made {
-            Err(e @ Error::Server(_)) => Err(e),
+        if !matches!(written, Err(Error::Server(_))) {
             // Why ffmpeg stopped says more than that its output did.
-            made => {
-                let ended = ended(status, &said);
-                if ended.is_err()
-                    && let Ok(made) = &made
-                {
-                    let _ = fs::remove_file(dir.join(format!("{}.opus", made.hash)));
-                }
-                ended.and(made)
-            }
+            ended(status, &said)?;
         }
+        written?.place(dir)
     }
 
     /// The file with its audio from `encoded`, an Opus file made of the same
     /// audio, in the folder `dir`.
     pub fn retag(&self, encoded: &Path, width: Option<u32>, dir: &Path) -> Result<Made> {
         let mut from = BufReader::new(File::open(encoded).map_err(file)?);
-        self.write(&mut from, width, dir)
+        self.write(&mut from, width, dir)?.place(dir)
     }
 
     /// ffmpeg reading this file's audio, on one thread: files are made on
@@ -265,42 +258,39 @@ impl Flac {
         Ok(ffmpeg)
     }
 
-    /// Write the Opus stream `from` into `dir` with this file's comments and
-    /// pictures, under its hash once it's whole and on disk.
-    fn write(&self, from: &mut impl BufRead, width: Option<u32>, dir: &Path) -> Result<Made> {
+    /// Write the Opus stream `from` into a temporary file in `dir`, with this
+    /// file's comments and pictures; it's whole and on disk then.
+    fn write(&self, from: &mut impl BufRead, width: Option<u32>, dir: &Path) -> Result<Written> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(dir).map_err(server)?;
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!("{}-{n}.tmp", std::process::id()));
-        let made = (|| {
-            let mut to = Hashing {
-                to: BufWriter::with_capacity(1 << 20, File::create(&tmp).map_err(server)?),
-                hasher: blake3::Hasher::new(),
-                size: 0,
-            };
-            let samples = self.remux(from, width, &mut to)?;
-            // Opus counts at 48 kHz. ffmpeg's resampler is a few samples off
-            // for the shortest files.
-            let expected = self.samples as f64 * 48_000.0 / f64::from(self.rate);
-            if self.samples != 0 && (samples as f64 - expected).abs() > 48.0 {
-                return Err(Error::File(format!(
-                    "{samples} samples came out instead of {expected:.0}"
-                )));
-            }
-            self.unchanged()?;
-            let written = to.to.into_inner().map_err(server)?;
-            written.sync_all().map_err(server)?;
-            let made = Made {
-                hash: to.hasher.finalize().to_hex().to_string(),
-                size: to.size,
-            };
-            fs::rename(&tmp, dir.join(format!("{}.opus", made.hash))).map_err(server)?;
-            Ok(made)
-        })();
-        if made.is_err() {
-            let _ = fs::remove_file(&tmp);
+        let file = File::create(&tmp).map_err(server)?;
+        let mut written = Written {
+            tmp,
+            hash: String::new(),
+            size: 0,
+        };
+        let mut to = Hashing {
+            to: BufWriter::with_capacity(1 << 20, file),
+            hasher: blake3::Hasher::new(),
+            size: 0,
+        };
+        let samples = self.remux(from, width, &mut to)?;
+        // Opus counts at 48 kHz. ffmpeg's resampler is a few samples off for
+        // the shortest files.
+        let expected = self.samples as f64 * 48_000.0 / f64::from(self.rate);
+        if self.samples != 0 && (samples as f64 - expected).abs() > 48.0 {
+            return Err(Error::File(format!(
+                "{samples} samples came out instead of {expected:.0}"
+            )));
         }
-        made
+        self.unchanged()?;
+        let file = to.to.into_inner().map_err(server)?;
+        file.sync_all().map_err(server)?;
+        written.hash = to.hasher.finalize().to_hex().to_string();
+        written.size = to.size;
+        Ok(written)
     }
 
     /// Copy an Ogg Opus stream, with its comments replaced by this file's;
@@ -375,6 +365,30 @@ impl Flac {
             push(&mut packet, comment);
         }
         packet
+    }
+}
+
+/// A file written but not in its place yet; it goes if it never gets there.
+struct Written {
+    tmp: PathBuf,
+    hash: String,
+    size: u64,
+}
+
+impl Written {
+    fn place(&self, dir: &Path) -> Result<Made> {
+        let path = dir.join(format!("{}.opus", self.hash));
+        fs::rename(&self.tmp, path).map_err(server)?;
+        Ok(Made {
+            hash: self.hash.clone(),
+            size: self.size,
+        })
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.tmp);
     }
 }
 
@@ -572,7 +586,6 @@ impl<W: Write> Write for Hashing<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     fn scratch(name: &str) -> PathBuf {
         let dir =
@@ -596,7 +609,18 @@ mod tests {
 
     /// A FLAC of this lavfi source with just these comments and pictures.
     fn flac(path: &Path, source: &str, comments: &[&str], pictures: &[Vec<u8>]) -> Flac {
-        let plain = ffmpeg(&["-f", "lavfi", "-i", source, "-f", "flac", "-"]);
+        // Into a file: ffmpeg goes back to fill in the length and MD5.
+        let to = path.with_extension("plain");
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-f",
+            "flac",
+            to.to_str().unwrap(),
+        ]);
+        let plain = fs::read(to).unwrap();
         let mut at = 4;
         while plain[at] & 0x80 == 0 {
             at += 4 + u32::from_be_bytes([0, plain[at + 1], plain[at + 2], plain[at + 3]]) as usize;
@@ -741,6 +765,16 @@ mod tests {
             std::slice::from_ref(&pictures[0]),
         );
         assert_eq!(first.audio().unwrap(), second.audio().unwrap());
+        // Without its MD5, a FLAC is known by its decoded audio.
+        let nameless = |from: &str| {
+            let mut bytes = fs::read(dir.join(from)).unwrap();
+            let at = bytes.windows(4).position(|w| w == b"fLaC").unwrap() + 26;
+            bytes[at..at + 16].fill(0);
+            let path = dir.join("nameless.flac");
+            fs::write(&path, bytes).unwrap();
+            open(&path).unwrap().audio().unwrap()
+        };
+        assert_eq!(nameless("a.flac"), nameless("b.flac"));
         let b = second.retag(&path(&a), Some(150), &made).unwrap();
         assert_eq!(b, second.encode(128, Some(150), &made).unwrap());
         let (got, same) = read(&path(&b));
@@ -812,7 +846,11 @@ mod tests {
         let mut zeroed = whole.clone();
         let middle = whole.len() / 2;
         zeroed[middle..middle + 2000].fill(0);
-        for bad in [&whole[..middle], &zeroed] {
+        // One that says it's longer than what's in it.
+        let mut long = whole.clone();
+        let samples = whole.windows(4).position(|w| w == b"fLaC").unwrap() + 23;
+        long[samples] ^= 1;
+        for bad in [&whole[..middle], &zeroed, &long] {
             fs::write(&path, bad).unwrap();
             let made = open(&path).unwrap().encode(128, None, &to);
             assert!(matches!(made, Err(Error::File(_))), "{made:?}");
@@ -822,6 +860,22 @@ mod tests {
         let made = good.encode(128, None, &to);
         assert!(matches!(made, Err(Error::Changed)), "{made:?}");
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // A FLAC without tags is fine, but not one that only has them where they
+    // aren't copied from.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn tags_only_in_an_id3_tag_arent_lost() {
+        let dir = scratch("id3");
+        let path = dir.join("a.flac");
+        let mut bare = b"fLaC\x80\0\0\x22".to_vec();
+        bare.extend([1; 34]);
+        fs::write(&path, &bare).unwrap();
+        assert!(open(&path).is_ok());
+        fs::write(&path, [b"ID3\x04\0\0\0\0\0\x05extra", &bare[..]].concat()).unwrap();
+        assert!(matches!(open(&path), Err(Error::File(_))));
         fs::remove_dir_all(&dir).unwrap();
     }
 

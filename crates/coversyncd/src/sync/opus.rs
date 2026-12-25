@@ -84,11 +84,12 @@ struct Jobs {
     unread: Vec<Job>,
     /// Why no file can be made, if none can: nothing is until `retry`.
     problem: Option<String>,
-    paused: bool,
     retry: Option<Instant>,
     workers: usize,
     /// The last worker is removing files: none are made meanwhile.
     tidying: bool,
+    /// It was asked to while it was at it.
+    tidy_again: bool,
     showed: Option<Instant>,
     noticed: Option<Instant>,
     /// `made` and `encoded` when this run started.
@@ -101,7 +102,7 @@ impl Jobs {
         self.wanted
             .values()
             .flatten()
-            .filter(|_| !self.paused)
+            .filter(|_| self.problem.is_none())
             .filter(|j| !self.making.iter().any(|m| m.same(j)) && !self.unread.contains(j))
     }
 
@@ -227,7 +228,7 @@ pub fn retry(state: &Shared) {
     let mut jobs = state.sync.opus.jobs();
     if jobs.retry.is_some_and(|at| at <= Instant::now()) {
         jobs.retry = None;
-        jobs.paused = false;
+        jobs.problem = None;
         jobs.unread.clear();
         start(state, jobs, 0);
     }
@@ -236,8 +237,9 @@ pub fn retry(state: &Shared) {
 /// Have as many workers as there are files to make, up to one a core, and
 /// `least` at least.
 fn start(state: &Shared, mut jobs: std::sync::MutexGuard<Jobs>, least: usize) {
-    // Whoever is tidying starts what's wanted after.
+    // Whoever is tidying sees to it after.
     if jobs.tidying {
+        jobs.tidy_again |= least > 0;
         return;
     }
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -289,7 +291,8 @@ fn work(state: &Shared) {
         }
         let mut jobs = opus.jobs();
         jobs.tidying = false;
-        if jobs.ready().next().is_none() {
+        let again = std::mem::take(&mut jobs.tidy_again);
+        if !again && jobs.ready().next().is_none() {
             jobs.workers = 0;
             let files = opus.made() - jobs.before.0;
             let encoded = opus.encoded() - jobs.before.1;
@@ -353,8 +356,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
         }
     };
     match made {
-        Ok(()) if jobs.paused => {}
-        Ok(()) => jobs.problem = None,
+        Ok(()) => {}
         Err(Error::File(e)) => {
             tracing::warn!(path = %job.path.display(), "devices get this FLAC as it is, not as Opus: {e}");
             jobs.failed.insert(job.source.clone());
@@ -363,6 +365,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
             tracing::info!(path = %job.path.display(), "changed or unreadable: no Opus file of it yet");
             jobs.unread.push(job.clone());
             jobs.retry = Some(Instant::now() + RETRY);
+            drop(jobs);
             // A scan reads it again. One that can't be read would only be
             // kept as it is.
             if File::open(&job.path).map_or_else(|e| is_gone(&e), |_| true) {
@@ -375,8 +378,8 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
         Err(Error::Server(e)) => {
             tracing::error!("making Opus files for devices: {e}");
             jobs.problem = Some(e);
-            jobs.paused = true;
             jobs.retry = Some(Instant::now() + RETRY);
+            drop(jobs);
             return tell();
         }
     }
