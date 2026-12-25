@@ -260,9 +260,11 @@ private fun ServerSection(model: MainModel, pairing: Pairing, enabled: Boolean) 
     Text(pairing.server)
     Note("This phone is called ${pairing.device} there.")
     if (pairing.manages) {
+        val check by model.check.collectAsStateWithLifecycle()
         OutlinedButton(
             onClick = { context.startActivity(Intent(context, ManageActivity::class.java)) },
             modifier = Modifier.fillMaxWidth(),
+            enabled = check != Check.Refused,
         ) { Text("Manage library") }
     }
     OutlinedButton({ asking = true }, Modifier.fillMaxWidth(), enabled) { Text("Unpair") }

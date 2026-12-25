@@ -260,7 +260,7 @@ class Syncer(private val context: Context, private val store: Store) {
         stop?.stop()
     }
 
-    /** The server refused [pairing]'s token elsewhere. */
+    /** The server refused [pairing]'s token elsewhere. For any thread. */
     fun refused(pairing: Pairing) {
         if (pairing == store.pairing.value) _check.value = Check.Refused
     }
