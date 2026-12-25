@@ -900,19 +900,13 @@
 		height: 100%;
 		border-radius: 2px;
 		background: var(--accent);
-		transform-origin: bottom;
-		animation: eq 800ms ease-in-out infinite alternate;
 	}
-	.eq i:nth-child(2) {
-		animation-delay: -260ms;
+	/* Still, as on the album's card (AlbumCard.svelte). */
+	.eq i:nth-child(1) {
+		height: 60%;
 	}
 	.eq i:nth-child(3) {
-		animation-delay: -520ms;
-	}
-	@keyframes eq {
-		from {
-			transform: scaleY(0.2);
-		}
+		height: 40%;
 	}
 	.path {
 		margin: 24px 16px 0;

@@ -361,19 +361,13 @@
 		height: 100%;
 		border-radius: 2px;
 		background: var(--glow);
-		transform-origin: bottom;
-		animation: eq 900ms ease-in-out infinite alternate;
 	}
-	.now i:nth-child(2) {
-		animation-delay: -300ms;
+	/* Still: moving bars have the whole window redrawn on every frame while music plays. */
+	.now i:nth-child(1) {
+		height: 60%;
 	}
 	.now i:nth-child(3) {
-		animation-delay: -600ms;
-	}
-	@keyframes eq {
-		from {
-			transform: scaleY(0.25);
-		}
+		height: 40%;
 	}
 
 	.meta {
