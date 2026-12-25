@@ -75,7 +75,10 @@ describe('time', () => {
 	});
 
 	// Bugs caught: 0, False positives: 0
-	it('follows the music in small steps, far fewer than frames, until paused', async () => {
+	it.each([
+		['four minutes', 240_000],
+		['unknown', 0]
+	])('follows the music in small steps until paused (length: %s)', async (_, duration_ms) => {
 		let audio!: FakeAudio;
 		let reads = 0;
 		vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
@@ -88,13 +91,12 @@ describe('time', () => {
 			class extends FakeAudio {
 				constructor() {
 					super();
-					// eslint-disable-next-line @typescript-eslint/no-this-alias
 					audio = this;
 				}
 			}
 		);
 		const player = await load();
-		const track = { id: 'a', duration_ms: 240_000 } as unknown as Track;
+		const track = { id: 'a', duration_ms } as unknown as Track;
 		player.playAlbum({ id: 'x' } as unknown as Album, [track]);
 		const steps = new Set<number>();
 		for (let ms = 0; ms < 10_000; ms += 10) {
@@ -108,8 +110,9 @@ describe('time', () => {
 		expect(steps.size).toBeGreaterThan(40);
 		expect(steps.size).toBeLessThan(reads / 8);
 
+		audio.currentTime = 10.123;
 		audio.pause();
-		vi.advanceTimersByTime(1000);
+		expect(player.time).toBe(10.123);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });

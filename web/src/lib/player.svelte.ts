@@ -34,7 +34,10 @@ class Player {
 			this.playing = true;
 			this.#tick();
 		});
-		a.addEventListener('pause', () => (this.playing = false));
+		a.addEventListener('pause', () => {
+			this.playing = false;
+			this.#tick();
+		});
 		// Buffering is read from the element on every event that can change it, rather than
 		// set on `waiting` and cleared on `playing`: WebKitGTK fires no `playing` after a seek,
 		// which left the spinner up, even once paused. Time moving on in normal playback
@@ -69,8 +72,9 @@ class Player {
 
 	// Polls currentTime while playing; timeupdate is too coarse for a smooth bar. Not on every frame, though:
 	// each step redraws the player and the page blurred behind it. 2,000 steps along the track move the bar
-	// about a pixel each, and 5 a second at least keep the clock on time. The wait ends with a frame, which
-	// doesn't come while the window is hidden.
+	// about a pixel each, and 5 a second at least keep the clock on time (all there is to move when the length
+	// isn't known). The wait ends with a frame, which doesn't come while the window is hidden. Once paused,
+	// this takes the time a last time and stops.
 	#tick = () => {
 		clearTimeout(this.#wait);
 		cancelAnimationFrame(this.#frame);
@@ -80,7 +84,7 @@ class Player {
 			if (this.#audio.paused) return;
 			this.#wait = setTimeout(
 				() => (this.#frame = requestAnimationFrame(step)),
-				Math.min(200, (this.duration * 1000) / 2000)
+				Math.min(200, (this.duration * 1000) / 2000 || 200)
 			);
 		};
 		step();
