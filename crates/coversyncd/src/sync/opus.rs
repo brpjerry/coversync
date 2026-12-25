@@ -42,7 +42,7 @@ const RETRY: Duration = Duration::from_secs(60);
 const NOTICE: Duration = Duration::from_secs(1);
 
 /// An Opus file to make.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Job {
     /// The FLAC's hash.
     pub source: String,
@@ -81,7 +81,7 @@ struct Jobs {
     /// FLACs that can't be made into Opus, by hash.
     failed: HashSet<String>,
     /// FLACs that changed or couldn't be read, left alone until `retry`.
-    unread: Vec<Job>,
+    unread: HashSet<Job>,
     /// Why no file can be made, if none can: nothing is until `retry`.
     problem: Option<String>,
     retry: Option<Instant>,
@@ -103,7 +103,7 @@ impl Jobs {
             .values()
             .flatten()
             .filter(|_| self.problem.is_none())
-            .filter(|j| !self.making.iter().any(|m| m.same(j)) && !self.unread.contains(j))
+            .filter(|j| !self.making.iter().any(|m| m.same(j)) && !self.unread.contains(*j))
     }
 
     /// Whether it's been `every` since `last`, which is then now.
@@ -363,7 +363,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
         }
         Err(Error::Changed) => {
             tracing::info!(path = %job.path.display(), "changed or unreadable: no Opus file of it yet");
-            jobs.unread.push(job.clone());
+            jobs.unread.insert(job.clone());
             jobs.retry = Some(Instant::now() + RETRY);
             drop(jobs);
             // A scan reads it again. One that can't be read would only be
@@ -383,10 +383,13 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
             return tell();
         }
     }
+    let lacking = jobs.wanted.len();
     jobs.wanted.retain(|_, files| {
         files.retain(|j| !j.same(job));
         !files.is_empty()
     });
+    // A device that has all it takes doesn't wait for the others'.
+    let complete = jobs.wanted.len() < lacking;
     opus.made.fetch_add(1, Ordering::SeqCst);
     let notice = Jobs::due(&mut jobs.noticed, NOTICE);
     let due = Jobs::due(&mut jobs.showed, SHOW);
@@ -394,7 +397,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
     if notice {
         tell();
     }
-    if due {
+    if due || complete {
         show(state);
     }
 }
@@ -411,8 +414,9 @@ fn show(state: &Shared) {
 }
 
 /// Remove the files no device takes: those at a bitrate or art width none
-/// has, and those of FLACs that aren't in the Library any more. Not while a
-/// device lacks files, which may be made from them.
+/// has, and those of FLACs that aren't in the Library any more. While a
+/// device lacks files, which may be made from them, only those at another
+/// bitrate go: the disk may be full of them.
 fn tidy(state: &Shared) -> anyhow::Result<()> {
     // Read before the targets: a FLAC that changes after is in here still.
     let library = state.lib.content_hashes()?.filter(|h| !h.is_empty());
@@ -426,10 +430,11 @@ fn tidy(state: &Shared) -> anyhow::Result<()> {
         }
     }
     let opus = &state.sync.opus;
-    if !opus.jobs().wanted.is_empty() {
-        return Ok(());
-    }
+    let lacking = !opus.jobs().wanted.is_empty();
     let kept = state.sync.store.tidy_opus(|source, kbps, width| {
+        if lacking {
+            return kinds.iter().any(|k| k.0 == kbps);
+        }
         kinds.contains(&(kbps, width)) && library.as_ref().is_none_or(|l| l.contains(source))
     })?;
     let Ok(files) = std::fs::read_dir(&opus.dir) else {

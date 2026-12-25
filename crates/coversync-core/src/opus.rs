@@ -2,7 +2,8 @@
 //! the audio. Its comments and pictures are the FLAC's own, copied as they
 //! are rather than read and written again, so none is lost or renamed.
 //!
-//! What comes out depends on the FLAC, the bitrate and the art width alone.
+//! With the same ffmpeg, what comes out depends on the FLAC, the bitrate and
+//! the art width alone.
 //! A FLAC whose tags changed takes its audio from the file made before
 //! ([`Flac::retag`]), and comes out as encoding it again would have.
 
@@ -68,12 +69,10 @@ pub struct Flac {
     size: u64,
     mtime_ns: i64,
     rate: u32,
-    channels: u8,
-    bits: u8,
     /// Per channel; 0 when the FLAC doesn't say.
     samples: u64,
-    /// Of the decoded audio; 0 when the FLAC doesn't say.
-    md5: u128,
+    /// Where the audio starts, after the tags.
+    frames: u64,
     comments: Vec<Vec<u8>>,
     /// Each picture block's content.
     pictures: Vec<Vec<u8>>,
@@ -87,10 +86,8 @@ impl Flac {
             size,
             mtime_ns,
             rate: 0,
-            channels: 0,
-            bits: 0,
             samples: 0,
-            md5: 0,
+            frames: 0,
             comments: Vec::new(),
             pictures: Vec::new(),
         };
@@ -148,7 +145,9 @@ impl Flac {
                 break;
             }
         }
-        // An ID3v2 tag isn't copied, which only matters if it's all there is.
+        self.frames = from.stream_position()?;
+        // An ID3v2 tag isn't copied. It only counts where there are no
+        // comments, here and in players.
         if at > 0 && self.comments.is_empty() {
             return Err(io::Error::other("they're only in an ID3v2 tag"));
         }
@@ -158,34 +157,19 @@ impl Flac {
     fn stream_info(&mut self, block: &[u8]) -> io::Result<()> {
         let packed = block.get(10..18).ok_or(io::ErrorKind::UnexpectedEof)?;
         let packed = u64::from_be_bytes(packed.try_into().expect("8 bytes"));
-        let md5 = block.get(18..34).ok_or(io::ErrorKind::UnexpectedEof)?;
         self.rate = (packed >> 44) as u32;
-        self.channels = (packed >> 41 & 7) as u8 + 1;
-        self.bits = (packed >> 36 & 31) as u8 + 1;
         self.samples = packed & ((1 << 36) - 1);
-        self.md5 = u128::from_be_bytes(md5.try_into().expect("16 bytes"));
         Ok(())
     }
 
-    /// What the audio is, whatever the tags: its MD5, which most FLACs
-    /// carry and the others are decoded for, and its format.
+    /// What the audio is, whatever the tags: its hash as it is in the file.
+    /// The MD5 most FLACs carry can be an older version's.
     pub fn audio(&self) -> Result<String> {
-        let md5 = if self.md5 != 0 {
-            format!("{:032x}", self.md5)
-        } else {
-            let mut ffmpeg = self.ffmpeg()?;
-            ffmpeg.args(["-c:a", "pcm_s32le", "-f", "md5", "-"]);
-            let out = ffmpeg.output().map_err(not_run)?;
-            ended(out.status, &out.stderr)?;
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .trim_start_matches("MD5=")
-                .to_string()
-        };
-        Ok(format!(
-            "{md5}-{}-{}-{}-{}",
-            self.rate, self.bits, self.channels, self.samples
-        ))
+        let mut from = &self.file;
+        from.seek(SeekFrom::Start(self.frames)).map_err(file)?;
+        let mut hasher = blake3::Hasher::new();
+        hasher.update_reader(from).map_err(file)?;
+        Ok(hasher.finalize().to_hex().to_string())
     }
 
     /// The file encoded at `kbps`, in the folder `dir`.
@@ -253,6 +237,7 @@ impl Flac {
         ffmpeg
             .args(["-nostdin", "-v", "error", "-xerror"])
             .args(["-err_detect:a", "explode", "-threads", "1"])
+            .args(["-filter_threads", "1"])
             .args(["-i", "/dev/stdin", "-map", "0:a:0"])
             .stdin(self.file.try_clone().map_err(server)?);
         Ok(ffmpeg)
@@ -609,7 +594,7 @@ mod tests {
 
     /// A FLAC of this lavfi source with just these comments and pictures.
     fn flac(path: &Path, source: &str, comments: &[&str], pictures: &[Vec<u8>]) -> Flac {
-        // Into a file: ffmpeg goes back to fill in the length and MD5.
+        // Into a file: ffmpeg goes back to fill in the length.
         let to = path.with_extension("plain");
         ffmpeg(&[
             "-f",
@@ -765,16 +750,6 @@ mod tests {
             std::slice::from_ref(&pictures[0]),
         );
         assert_eq!(first.audio().unwrap(), second.audio().unwrap());
-        // Without its MD5, a FLAC is known by its decoded audio.
-        let nameless = |from: &str| {
-            let mut bytes = fs::read(dir.join(from)).unwrap();
-            let at = bytes.windows(4).position(|w| w == b"fLaC").unwrap() + 26;
-            bytes[at..at + 16].fill(0);
-            let path = dir.join("nameless.flac");
-            fs::write(&path, bytes).unwrap();
-            open(&path).unwrap().audio().unwrap()
-        };
-        assert_eq!(nameless("a.flac"), nameless("b.flac"));
         let b = second.retag(&path(&a), Some(150), &made).unwrap();
         assert_eq!(b, second.encode(128, Some(150), &made).unwrap());
         let (got, same) = read(&path(&b));
