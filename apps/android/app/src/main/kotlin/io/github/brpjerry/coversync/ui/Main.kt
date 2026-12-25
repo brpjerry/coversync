@@ -158,7 +158,11 @@ private fun Paired(model: MainModel, library: LibraryModel, pairing: Pairing) {
                                 album = it
                                 open = it.id
                             },
-                            onSync = { sync = true },
+                            onSync = {
+                                sync = true
+                                // The app may have been open for long.
+                                model.refresh()
+                            },
                         )
                     }
                 }

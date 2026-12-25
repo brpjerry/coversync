@@ -51,6 +51,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -121,7 +122,12 @@ fun SearchField(query: TextFieldState, hint: String, modifier: Modifier = Modifi
             Row(Modifier.padding(start = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_search), null, Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
                 Box(Modifier.weight(1f)) {
-                    if (query.text.isEmpty()) Text(hint, fontSize = 16.sp, maxLines = 1, color = MaterialTheme.colorScheme.outline)
+                    if (query.text.isEmpty()) {
+                        Text(
+                            hint, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
                     field()
                 }
                 if (query.text.isNotEmpty()) {

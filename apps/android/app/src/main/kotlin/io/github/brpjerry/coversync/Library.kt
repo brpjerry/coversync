@@ -254,7 +254,8 @@ class Library(private val context: Context, private val store: Store, private va
         } catch (_: RefusedException) {
             _trouble.value = Trouble.REFUSED
         } catch (_: IOException) {
-            _trouble.value = Trouble.SERVER
+            val online = context.getSystemService<ConnectivityManager>()!!.activeNetwork != null
+            _trouble.value = if (online) Trouble.SERVER else Trouble.OFFLINE
         } catch (_: SerializationException) {
             // The answer isn't the server's, say a hotel's sign-in page.
             _trouble.value = Trouble.SERVER
