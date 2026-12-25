@@ -565,21 +565,28 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let count = asked.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let requests = asked.clone();
         tokio::spawn(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let requests = requests.clone();
                 tokio::spawn(async move {
                     let mut request = [0; 4096];
-                    let _ = socket.read(&mut request).await;
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    let body = r#"{"target":"t_a","changed_at":null,"pending":{"files":0,"bytes":0},"preparing":0,"requested":true,"auto":{"enabled":true,"quiet_seconds":60,"wifi_only":true,"charging_only":false},"last":null}"#;
-                    let head =
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: ";
-                    let reply = format!("{head}{}\r\n\r\n{body}", body.len());
-                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let read = socket.read(&mut request).await.unwrap();
+                    let events = String::from_utf8_lossy(&request[..read]).contains("/events");
+                    requests.lock().unwrap().push(events);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    // Auto sync is off, so only the stream's Sync now asks for one.
+                    let body = if events {
+                        "event: sync\ndata: {}\n\n"
+                    } else {
+                        r#"{"target":"t_a","changed_at":null,"pending":{"files":0,"bytes":0},"preparing":0,"requested":false,"auto":{"enabled":false,"quiet_seconds":60,"wifi_only":true,"charging_only":false},"last":null}"#
+                    };
+                    let reply = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{body}");
+                    socket.write_all(reply.as_bytes()).await.unwrap();
+                    // The stream stays open.
+                    tokio::time::sleep(Duration::from_secs(if events { 60 } else { 0 })).await;
                 });
             }
         });
@@ -601,8 +608,9 @@ mod tests {
             assert!(looks < 100, "the answer never came");
         };
         assert_eq!(trigger.reason, Reason::User);
-        assert!(looks > 1, "the answer came before any look");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(looks > 1, "the answers came before any look");
+        // The status, the stream, and the status again as the stream opened.
+        assert_eq!(*asked.lock().unwrap(), [false, true, false]);
     }
 
     #[test]

@@ -1029,7 +1029,7 @@ async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
     };
     assert_eq!(run().await[..2], [("marked", true), ("planned", true)]);
     // The folder has it already: nothing to tell.
-    assert!(run().await.iter().all(|(name, _)| *name == "planned"));
+    assert_eq!(run().await, [("planned", true)]);
 }
 
 #[tokio::test]

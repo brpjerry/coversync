@@ -707,11 +707,7 @@ impl Session<'_> {
                 }
             }
             // Wait for word: from the watch, the desktop, or the clock.
-            // A sync that's held is looked at often; with nothing wanted, or
-            // while the settings are still being asked for, less so.
-            let waiting_on_watch = pending.reason.is_none() || !settled;
-            let interval = self.settings.look_again * if waiting_on_watch { 3 } else { 1 };
-            let look = pending.look_at(Instant::now(), interval);
+            let look = pending.look_at(Instant::now(), self.settings.look_again);
             tokio::select! {
                 _ = self.shutdown.cancelled() => return Ended::Stopped,
                 trigger = self.watch.next() => match trigger {
