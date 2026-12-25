@@ -1,5 +1,7 @@
 package io.github.brpjerry.coversync
 
+import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.Environment
 import io.github.brpjerry.coversync.engine.Outcome
 import io.github.brpjerry.coversync.engine.Phase
@@ -42,7 +44,7 @@ sealed interface Check {
 }
 
 /** The one place that uses the sync engine, whoever wants a sync. For the main thread. */
-class Syncer(private val store: Store) {
+class Syncer(private val context: Context, private val store: Store) {
     private val _running = MutableStateFlow<Running?>(null)
     private val _check = MutableStateFlow<Check>(Check.Asking)
     private val _last = MutableStateFlow<String?>(null)
@@ -75,6 +77,9 @@ class Syncer(private val store: Store) {
         } finally {
             stop = null
             _running.value = null
+            // Other apps see new, changed and removed files only after this,
+            // whichever way the sync ended.
+            MediaScannerConnection.scanFile(context, arrayOf(store.folder.value.path), null, null)
         }
         // Without one, why is on the screen already.
         if (report != null) {
