@@ -1127,7 +1127,7 @@ device**.
 
 `apps/android` keeps a copy of a server's Library in a folder on an Android
 phone (Android 11 or later), where any music app can play it. So far it pairs
-and syncs when asked; background sync, browsing, and playback are planned.
+and syncs; browsing and playback are planned.
 
 - **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
   and sync**, then scan the QR code with the phone's camera or the app's
@@ -1140,9 +1140,18 @@ and syncs when asked; background sync, browsing, and playback are planned.
   slower file APIs. The folder is `Music/Coversync` unless you choose another.
   Other files in it are left alone and listed in Sync setup.
 - **Syncing** continues with the screen off or another app open, with its
-  progress and a Stop button in a notification. Android allows this for 6 hours
+  progress and a Stop button in a notification. Stop lasts until the next
+  automatic sync. Android allows this for 6 hours
   a day; opening the app resets the limit, and the next sync picks up where the
   last one stopped.
+- **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
+  period, and whether it needs an unmetered network or charging. With the app
+  open, a change arrives once the quiet period is over, and **Sync now** in
+  Sync setup works at once. With the app closed, it checks every 15 minutes, the
+  shortest interval Android allows, for up to 10 minutes at a time. Android
+  delays the checks of apps that are rarely opened, unless you choose **Allow in
+  the background**. If the folder was emptied or its card is out, only **Sync
+  now** downloads the Library again.
 
 Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
 later), and Rust's Android targets:

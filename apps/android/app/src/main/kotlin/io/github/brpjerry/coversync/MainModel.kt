@@ -3,7 +3,9 @@ package io.github.brpjerry.coversync
 import android.app.Application
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.content.getSystemService
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.brpjerry.coversync.engine.PairException
@@ -26,6 +28,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     private val _link = MutableStateFlow<PairLink?>(null)
     private val _attempt = MutableStateFlow(PairAttempt())
     private val _storageAllowed = MutableStateFlow(Environment.isExternalStorageManager())
+    private val _backgroundAllowed = MutableStateFlow(backgroundAllowed())
 
     val pairing = store.pairing
     val folder = store.folder
@@ -39,6 +42,9 @@ class MainModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether the user gave "All files access". */
     val storageAllowed: StateFlow<Boolean> = _storageAllowed.asStateFlow()
+
+    /** Whether Android leaves the app's background checks alone. */
+    val backgroundAllowed: StateFlow<Boolean> = _backgroundAllowed.asStateFlow()
 
     fun readLink(text: String) {
         val link = readPairLink(text)
@@ -62,6 +68,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
                 val paired = pair(server, code, phoneName(), BuildConfig.VERSION_NAME)
                 store.pair(Pairing(paired.server, paired.name, paired.token))
                 syncer.reset()
+                AutoSync.schedule(getApplication())
                 refresh()
                 PairAttempt()
             } catch (e: PairException.Failed) {
@@ -72,6 +79,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
 
     fun unpair() {
         if (_attempt.value.working) return
+        AutoSync.cancel(getApplication())
         store.unpair()
         syncer.reset()
         _attempt.value = PairAttempt()
@@ -86,12 +94,20 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     /** Looks again at what may have changed while the app was out of sight. */
     fun refresh() {
         _storageAllowed.value = Environment.isExternalStorageManager()
+        _backgroundAllowed.value = backgroundAllowed()
         syncer.check()
     }
+
+    /** Syncs as the server tells of changes, while the app is in sight. */
+    suspend fun follow() = syncer.follow { reason, terms -> SyncService.start(getApplication(), reason, terms) }
 
     fun sync() = SyncService.start(getApplication())
 
     fun stop() = syncer.stop()
+
+    private fun backgroundAllowed() = getApplication<App>().run {
+        getSystemService<PowerManager>()!!.isIgnoringBatteryOptimizations(packageName)
+    }
 
     /** The name the user gave the phone, or its model. */
     private fun phoneName(): String =

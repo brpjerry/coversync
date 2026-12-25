@@ -3,6 +3,7 @@ package io.github.brpjerry.coversync
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
+import io.github.brpjerry.coversync.engine.Due
 import io.github.brpjerry.coversync.engine.Outcome
 import io.github.brpjerry.coversync.engine.Phase
 import io.github.brpjerry.coversync.engine.Progress
@@ -13,19 +14,33 @@ import io.github.brpjerry.coversync.engine.Status
 import io.github.brpjerry.coversync.engine.Stop
 import io.github.brpjerry.coversync.engine.SyncException
 import io.github.brpjerry.coversync.engine.SyncListener
+import io.github.brpjerry.coversync.engine.Watch
 import java.io.File
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A sync under way. */
 data class Running(
@@ -47,16 +62,33 @@ sealed interface Check {
     data object Refused : Check
 }
 
+/** A sync's end: without a report if it was stopped or failed. */
+private data class Ended(val report: Report?, val byUser: Boolean)
+
+/** How often a sync that's held up is looked at again. */
+private val LOOK_AGAIN = 30.seconds
+
+/** How often a server that's away is asked while someone looks. */
+private val ASK_AGAIN = 5.seconds
+
 /** The one place that uses the sync engine, whoever wants a sync. For the main thread. */
 class Syncer(private val context: Context, private val store: Store) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val conditions = Conditions(context)
     private val _running = MutableStateFlow<Running?>(null)
     private val _check = MutableStateFlow<Check>(Check.Asking)
     private val _last = MutableStateFlow<String?>(null)
+    private val ended = MutableSharedFlow<Ended>(extraBufferCapacity = 1)
     private val opening = Mutex()
     private var open: Triple<Pairing, File, Replica>? = null
     private var checking: Job? = null
     private var stop: Stop? = null
+
+    /** What the folder was last brought to. */
+    private var reached: String? = null
+
+    /** What the checks with the app closed are set to. */
+    private var scheduled: Terms? = null
 
     val running: StateFlow<Running?> = _running.asStateFlow()
     val check: StateFlow<Check> = _check.asStateFlow()
@@ -71,38 +103,142 @@ class Syncer(private val context: Context, private val store: Store) {
     fun check() {
         if (_running.value != null) return
         checking?.cancel()
-        checking = scope.launch {
-            val replica = usable { replica() } ?: return@launch
-            usable { _check.value = Check.Known(replica.status()) }
-        }
+        checking = scope.launch { ask() }
     }
 
-    /** Runs a sync to its end, unless one is running. */
-    suspend fun sync(reason: Reason) {
+    private suspend fun ask(): Status? {
+        val replica = usable { replica() } ?: return null
+        val status = usable { replica.status() } ?: return null
+        _check.value = Check.Known(status)
+        if (status.terms != scheduled) {
+            AutoSync.schedule(context, status.terms)
+            scheduled = status.terms
+        }
+        return status
+    }
+
+    /**
+     * Runs a sync to its end, unless one is running. With [terms] it's one
+     * nobody asked for, which stops once the phone no longer meets them.
+     */
+    suspend fun sync(reason: Reason, terms: Terms? = null) {
         if (!_running.compareAndSet(null, Running())) return
         checking?.cancel()
         val (pairing, folder) = store.pairing.value to store.folder.value
         _last.value = null
-        val report = try {
+        var report: Report? = null
+        var held = false
+        try {
             Stop().use { stop ->
                 this.stop = stop
-                usable { replica()?.sync(reason, listener, stop) }
+                report = coroutineScope {
+                    val watching = launch {
+                        conditions.allow(terms ?: return@launch).first { !it }
+                        held = true
+                        stop.stop()
+                    }
+                    usable { replica()?.sync(reason, listener, stop) }.also { watching.cancel() }
+                }
             }
         } finally {
+            val byUser = _running.value?.stopping == true
             stop = null
             _running.value = null
-            // Other apps see new, changed and removed files only after this,
-            // whichever way the sync ended.
-            MediaScannerConnection.scanFile(context, arrayOf(folder.path), null, null)
-        }
-        val left = pairing != store.pairing.value || folder != store.folder.value
-        if (left) _last.value = null else if (report != null) _last.value = report.words()
-        // If it failed, why is on the screen already.
-        if (left || report != null || _last.value != null) {
-            _check.value = Check.Asking
-            check()
+            val left = pairing != store.pairing.value || folder != store.folder.value
+            // Other apps see new, changed and removed files only after this.
+            // Without a report, there's no telling whether there are any.
+            if (report?.changedNothing() != true) {
+                MediaScannerConnection.scanFile(context, arrayOf(folder.path), null, null)
+            }
+            if (report?.outcome == Outcome.COMPLETE && !left) {
+                reached = report.target
+                store.filled = true
+            }
+            ended.tryEmit(Ended(report, byUser))
+            when {
+                left -> _last.value = null
+                held && terms != null -> _last.value = terms.waitWords()
+                report != null -> _last.value = report.words()
+            }
+            // If it failed, why is on the screen already.
+            if (left || report != null || _last.value != null) {
+                _check.value = Check.Asking
+                check()
+            }
         }
     }
+
+    /** With the app closed: one look at the server, and the sync it calls for. */
+    suspend fun syncIfDue() {
+        val status = ask() ?: return
+        val now = System.currentTimeMillis() / 1000
+        when {
+            status.requested -> sync(Reason.USER)
+            status.dueAt(now) && !emptied() && conditions.allow(status.terms).first() -> sync(Reason.TIMER, status.terms)
+        }
+    }
+
+    /**
+     * With the app in sight: [start]s a sync whenever the server tells of a
+     * change, until cancelled or the token is refused.
+     */
+    suspend fun follow(start: (Reason, Terms?) -> Unit) = coroutineScope {
+        launch {
+            check.collectLatest {
+                while (it is Check.Away) {
+                    delay(ASK_AGAIN)
+                    ask()
+                }
+            }
+        }
+        usable { replica() }?.watch()?.use { watch ->
+            watch.synced(reached)
+            // Anew on each network: what's asked over one is lost with it.
+            conditions.networks.collectLatest { network ->
+                if (network != null) {
+                    check()
+                    watch.checkSoon()
+                    usable { follow(watch, start) }
+                }
+            }
+        }
+        Unit
+    }
+
+    private suspend fun follow(watch: Watch, start: (Reason, Terms?) -> Unit) {
+        var failures = 0
+        var due = watch.next()
+        while (true) {
+            val terms = Terms(due.unmeteredOnly, due.chargingOnly).takeIf { due.reason != Reason.USER }
+            if (terms != null && emptied()) {
+                _last.value = "The folder was emptied or isn't there. Sync now downloads the Library again."
+                due = watch.next(LOOK_AGAIN)
+                continue
+            }
+            if (terms != null) {
+                // Until the phone allows it, the server may say more: Sync now, or other settings.
+                val waiting = due
+                val allowed = conditions.allow(terms).filter { it }.map { waiting }
+                due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first()
+                if (due !== waiting) continue
+            }
+            val (report, byUser) = ended.onSubscription { start(due.reason, terms) }.first()
+            val complete = report?.outcome == Outcome.COMPLETE
+            if (complete) watch.synced(report.target)
+            // Tries that get nowhere are spaced out.
+            failures = if (complete || report?.changedNothing() == false) 0 else minOf(failures + 1, 7)
+            val again = if (report == null) LOOK_AGAIN else report.againSeconds?.toLong()?.seconds
+            // Stopped by hand, it waits for the next change.
+            due = if (byUser || again == null) watch.next() else watch.next(again * (1 shl maxOf(failures - 1, 0)))
+        }
+    }
+
+    /**
+     * Whether the copy that was in the folder is gone. That's likelier a card
+     * that was taken out, or space someone needed, than a wish for another
+     * copy: only a sync someone asks for makes one.
+     */
+    private fun emptied() = store.filled && !store.folder.value.resolve(".coversync-replica/device.json").exists()
 
     fun stop() {
         _running.update { it?.copy(stopping = true) }
@@ -114,6 +250,8 @@ class Syncer(private val context: Context, private val store: Store) {
         stop()
         checking?.cancel()
         open = null
+        reached = null
+        scheduled = null
         _check.value = Check.Asking
         _last.value = null
     }
@@ -155,6 +293,19 @@ class Syncer(private val context: Context, private val store: Store) {
         replica
     }
 }
+
+/** Its next word, asking the server afresh after [wait]. */
+private suspend fun Watch.next(wait: Duration): Due =
+    withTimeoutOrNull(wait) { next() } ?: run {
+        checkSoon()
+        next()
+    }
+
+private fun Report.changedNothing() = files == 0uL && moved == 0uL && deleted == 0uL
+
+/** Whether to sync unasked at [now]: with something to do, and the quiet period after the last change over. */
+fun Status.dueAt(now: Long): Boolean =
+    autoEnabled && pendingFiles > 0u && now >= (changedAt ?: 0) + quietSeconds.toLong()
 
 /** A sync's end in words, if there's more to say than that all is synced. */
 private fun Report.words(): String? = message?.replaceFirstChar(Char::uppercase) ?: when (outcome) {

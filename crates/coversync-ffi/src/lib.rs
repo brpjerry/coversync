@@ -19,8 +19,10 @@ use std::time::Duration;
 use coversync_proxy::{AboutApp, Upstream};
 use coversync_replica::{
     Again, CancellationToken, Client, Engine, FsStorage, Options, Server, StatusCheck, Tls, Token,
+    WatchOptions,
 };
 use tokio::runtime::Runtime;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
 uniffi::setup_scaffolding!();
@@ -166,8 +168,20 @@ pub enum Reason {
     Event,
     /// A periodic check found something to sync.
     Timer,
-    /// The phone joined a network.
+    /// The app was opened.
     Wake,
+}
+
+impl From<coversync_replica::Reason> for Reason {
+    fn from(reason: coversync_replica::Reason) -> Self {
+        use coversync_replica::Reason;
+        match reason {
+            Reason::User => Self::User,
+            Reason::Event => Self::Event,
+            Reason::Wake => Self::Wake,
+            Reason::Timer | Reason::Other => Self::Timer,
+        }
+    }
 }
 
 impl From<Reason> for coversync_replica::Reason {
@@ -213,6 +227,8 @@ pub struct Status {
     pub preparing: u64,
     /// Someone chose Sync now in Sync setup.
     pub requested: bool,
+    /// When the Library last changed, in seconds since 1970.
+    pub changed_at: Option<i64>,
     pub auto_enabled: bool,
     pub quiet_seconds: u32,
     pub unmetered_only: bool,
@@ -306,6 +322,8 @@ pub struct Report {
     pub short_bytes: u64,
     /// Worth syncing again after this long.
     pub again_seconds: Option<u64>,
+    /// What the folder was brought to, for [`Watch::synced`].
+    pub target: Option<String>,
 }
 
 impl From<coversync_replica::Report> for Report {
@@ -324,6 +342,7 @@ impl From<coversync_replica::Report> for Report {
                 Again::After(wait) => Some(wait.as_secs()),
                 Again::No | Again::WhenChanged => None,
             },
+            target: r.target,
         }
     }
 }
@@ -401,6 +420,7 @@ impl Replica {
             pending_bytes: status.pending.bytes,
             preparing: status.preparing,
             requested: status.requested,
+            changed_at: status.changed_at,
             auto_enabled: status.auto.enabled,
             quiet_seconds: status.auto.quiet_seconds,
             unmetered_only: status.auto.wifi_only,
@@ -426,5 +446,54 @@ impl Replica {
         })
         .await?;
         Ok(report.into())
+    }
+
+    /// Listens for the server's word that there's something to sync.
+    pub fn watch(&self) -> Arc<Watch> {
+        let watch = self.engine.watch(WatchOptions::default());
+        Arc::new(Watch(Arc::new(Mutex::new(watch))))
+    }
+}
+
+/// Time to sync, and this device's conditions for a sync nobody asked for.
+#[derive(uniffi::Record)]
+pub struct Due {
+    pub reason: Reason,
+    pub unmetered_only: bool,
+    pub charging_only: bool,
+}
+
+/// Knows when to sync while the app is open: after the quiet period that
+/// follows a change, at once for Sync now, and as the app opens.
+#[derive(uniffi::Object)]
+pub struct Watch(Arc<Mutex<coversync_replica::Watch>>);
+
+#[uniffi::export]
+impl Watch {
+    /// Waits until it's time to sync. It fails only when the token is
+    /// refused; a network that's away is waited out.
+    pub async fn next(&self) -> Result<Due, SyncError> {
+        let watch = self.0.clone();
+        on_runtime(async move {
+            let mut watch = watch.lock().await;
+            let trigger = watch.next().await?;
+            let auto = watch.auto().unwrap_or_default();
+            Ok(Due {
+                reason: trigger.reason.into(),
+                unmetered_only: auto.wifi_only,
+                charging_only: auto.charging_only,
+            })
+        })
+        .await
+    }
+
+    /// A sync got to its report's `target`.
+    pub async fn synced(&self, target: Option<String>) {
+        self.0.lock().await.synced(target.as_deref());
+    }
+
+    /// Asks the server again: a sync that was due didn't happen.
+    pub async fn check_soon(&self) {
+        self.0.lock().await.check_soon();
     }
 }
