@@ -1195,8 +1195,8 @@ Changes to the desktop app or its proxy also run
 Linux container and runs rustfmt, Clippy, and its tests.
 
 Changes to the Android app or the crates it uses also run
-`.github/workflows/android.yml`, which builds the debug and release APKs
-(unsigned) and runs the app's unit tests and lint.
+`.github/workflows/android.yml`, which builds the debug APK and an unsigned
+release APK and runs the app's unit tests and lint.
 
 `lofty` needs the crate `paste`, which is no longer maintained
 (RUSTSEC-2024-0436), so `[patch.crates-io]` in the root `Cargo.toml` puts
