@@ -191,10 +191,11 @@ class Syncer(private val context: Context, private val store: Store) {
     suspend fun syncIfDue() {
         if (_running.value != null) return
         val status = ask() ?: return
-        val now = System.currentTimeMillis() / 1000
+        // The server can't know of a new folder, or a new phone in place of an old one.
+        val due = status.dueAt(System.currentTimeMillis() / 1000) || status.autoEnabled && !store.filled
         when {
             status.requested -> sync(Reason.USER)
-            status.dueAt(now) && !emptied() && conditions.allow(status.terms).first() -> sync(Reason.TIMER, status.terms)
+            due && !emptied() && conditions.allow(status.terms).first() -> sync(Reason.TIMER, status.terms)
         }
     }
 
