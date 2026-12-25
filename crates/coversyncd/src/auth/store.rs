@@ -118,7 +118,8 @@ pub const TOKEN_PREFIX: &str = "cst_";
 pub enum Scope {
     /// Everything a password login can do.
     Manage,
-    /// Only syncing: its own file list and files (SYN-04).
+    /// Only syncing and browsing: its own files (SYN-04), the Library's
+    /// catalog and covers.
     Sync,
 }
 

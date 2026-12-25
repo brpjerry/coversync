@@ -50,13 +50,13 @@ pub struct Album {
     pub format: String,
     pub collection: Collection,
     /// Album-wide values for the sort menu's extra sorts (see `appearance`).
-    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub sort_values: std::collections::HashMap<String, String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sort_values: std::collections::BTreeMap<String, String>,
     /// Every value of the sidebar's filter tags on any of the album's tracks
     /// (see `appearance`), with tags that hold several split apart; each
     /// one asked for is here, empty if the album has none.
-    #[serde(skip_serializing_if = "std::collections::HashMap::is_empty")]
-    pub filter_values: std::collections::HashMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub filter_values: std::collections::BTreeMap<String, Vec<String>>,
     /// Set when tracks lack tags the library rules or folder structure need.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,

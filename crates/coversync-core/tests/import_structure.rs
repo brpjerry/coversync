@@ -1145,7 +1145,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
     let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s
         .lib
-        .albums_with_structure(
+        .albums_and_tracks(
             Collection::Inbox,
             &[],
             &[],
@@ -1155,7 +1155,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
             Some(&tmpl),
         )
         .unwrap();
-    let att = albums[0].attention.as_ref().expect("needs album_artist");
+    let att = albums[0].0.attention.as_ref().expect("needs album_artist");
     assert!(att.missing.contains(&"album_artist".to_string()), "{att:?}");
 }
 
@@ -1431,7 +1431,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s3
         .lib
-        .albums_with_structure(
+        .albums_and_tracks(
             Collection::Inbox,
             &[],
             &[],
@@ -1442,6 +1442,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         )
         .unwrap();
     let att = albums[0]
+        .0
         .attention
         .as_ref()
         .expect("unparseable date needs attention");

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use coversync_core::model::{Attention, Incomplete};
-use coversync_core::{Album, AlbumDetail, Collection, appearance, art, import, rules, tags};
+use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, import, rules, tags};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiResult, blocking};
@@ -17,14 +17,24 @@ pub const MAX_ALBUM_LIMIT: usize = 100;
 pub const DEFAULT_TAG_VALUE_LIMIT: usize = 100;
 pub const MAX_TAG_VALUE_LIMIT: usize = 500;
 
-/// Load raw `Album` summaries using `albums_with_structure` and the current
-/// Library/Inbox setup rules.
+/// Load raw `Album` summaries by the current Library/Inbox setup rules.
 pub fn load_albums(
     s: &AppState,
     collection: Collection,
     sort_keys: &[String],
     filter_keys: &[String],
 ) -> coversync_core::Result<Vec<Album>> {
+    let albums = load_albums_and_tracks(s, collection, sort_keys, filter_keys)?;
+    Ok(albums.into_iter().map(|(album, _)| album).collect())
+}
+
+/// [`load_albums`], each with its tracks in order, hidden ones left out.
+pub fn load_albums_and_tracks(
+    s: &AppState,
+    collection: Collection,
+    sort_keys: &[String],
+    filter_keys: &[String],
+) -> coversync_core::Result<Vec<(Album, Vec<Track>)>> {
     let setup = s.lib.library_setup()?;
     let mut required = import::required_kinds(&setup);
     if setup.rules.art.required {
@@ -38,7 +48,7 @@ pub fn load_albums(
     let template = setup.template().ok();
     let sort_refs: Vec<&str> = sort_keys.iter().map(String::as_str).collect();
     let filter_refs: Vec<&str> = filter_keys.iter().map(String::as_str).collect();
-    s.lib.albums_with_structure(
+    s.lib.albums_and_tracks(
         collection,
         &sort_refs,
         &filter_refs,

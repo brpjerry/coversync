@@ -531,9 +531,10 @@ the UI until you run the command on the server.
 - **Apps** authenticate with a bearer token (`Authorization: Bearer cst_…`)
   issued during pairing (see [Pairing devices](#pairing-devices)), one per
   device, with a scope of either `manage` (everything a browser can do except
-  managing devices) or `sync` (syncing only: `/api/sync/v1/`, `GET
-  /api/session`, and the device's own `GET /api/devices/{id}/sync/settings`,
-  `/sync/paths`, and `/sync/state`; everything else returns 403). `POST
+  managing devices) or `sync` (syncing and browsing: `/api/sync/v1/`, `GET
+  /api/session`, album covers from `GET /api/albums/{id}/cover`, and the
+  device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
+  `/sync/state`; everything else returns 403). `POST
   /api/login/token` exchanges a token for a session cookie (for an app's web
   view); that session inherits the device's scope and does not count as a
   password login.
