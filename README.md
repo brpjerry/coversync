@@ -1133,8 +1133,9 @@ device**.
 ## Android app
 
 `apps/android` keeps a copy of a server's Library in a folder on an Android
-phone (Android 11 or later), where any music app can play it. So far it pairs
-and syncs; browsing and playback are planned.
+phone (Android 11 or later), where any music app can play it. So far it pairs,
+syncs and opens the server's web UI; browsing and playback of its own are
+planned.
 
 - **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
   and sync**, then scan the QR code with the phone's camera or the app's
@@ -1164,8 +1165,8 @@ and syncs; browsing and playback are planned.
 - **Manage library** opens the server's web UI in the app, already signed in,
   for importing, tagging and setup. As in the desktop app, it comes through a
   proxy on the phone (`crates/coversync-proxy`), which only the app can use.
-  Uploads take single files: Android's WebView has no way to choose a folder. It
-  isn't there on a phone added with **Sync only**.
+  You can upload one or more files at once, but not a folder, which Android's
+  WebView can't choose. A phone added with **Sync only** doesn't have it.
 
 Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
 later), and Rust's Android targets:

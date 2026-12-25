@@ -516,8 +516,21 @@ impl WebUi {
     /// Listens on `port` if it's free, for as long as the app runs. What the
     /// page remembers belongs to its address, the port included.
     #[uniffi::constructor]
-    pub async fn start(port: Option<u16>) -> Result<Arc<Self>, SyncError> {
-        let start = Proxy::builder().preferred_port(port).start();
+    pub async fn start(
+        server: String,
+        token: String,
+        port: Option<u16>,
+    ) -> Result<Arc<Self>, SyncError> {
+        let upstream = Upstream::parse(&server).map_err(|e| SyncError::Failed {
+            reason: e.to_string(),
+        })?;
+        let token = coversync_proxy::Token::new(token).ok_or(SyncError::Unauthorized)?;
+        let start = Proxy::builder()
+            .upstream(Some(
+                upstream.with_authorization(Some(token.authorization())),
+            ))
+            .preferred_port(port)
+            .start();
         let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
             reason: format!("Can't show the server's pages: {e}."),
         })?;
@@ -528,15 +541,9 @@ impl WebUi {
         self.0.addr().port()
     }
 
-    /// The address to open for `server`. It holds a secret of this launch:
-    /// other apps can reach the port, but not the pages.
-    pub fn open(&self, server: String, token: String) -> Result<String, SyncError> {
-        let upstream = Upstream::parse(&server).map_err(|e| SyncError::Failed {
-            reason: e.to_string(),
-        })?;
-        let token = coversync_proxy::Token::new(token).ok_or(SyncError::Unauthorized)?;
-        let upstream = upstream.with_authorization(Some(token.authorization()));
-        self.0.set_upstream(Some(upstream));
-        Ok(self.0.entry_url())
+    /// The address to open. It holds a secret of this launch: other apps can
+    /// reach the port, but not the pages.
+    pub fn address(&self) -> String {
+        self.0.entry_url()
     }
 }

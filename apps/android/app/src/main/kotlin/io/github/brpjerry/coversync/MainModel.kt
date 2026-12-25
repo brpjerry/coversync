@@ -99,7 +99,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Syncs as the server tells of changes, while the app is in sight. */
-    suspend fun follow() = syncer.follow { reason, terms -> SyncService.start(getApplication(), reason, terms) }
+    suspend fun follow() = syncer.follow()
 
     fun sync() = SyncService.start(getApplication())
 

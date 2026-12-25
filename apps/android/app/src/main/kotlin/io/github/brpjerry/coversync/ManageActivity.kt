@@ -25,11 +25,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.brpjerry.coversync.engine.SyncException
 import io.github.brpjerry.coversync.ui.CoversyncTheme
 import io.github.brpjerry.coversync.ui.ManageScreen
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+
+/** Shown in place of the page once it's fine to leave it. */
+private const val LEFT = "about:blank"
 
 /** The server's own web UI, for all that the app doesn't do itself: importing, tags, setup. */
 class ManageActivity : ComponentActivity() {
@@ -38,8 +44,9 @@ class ManageActivity : ComponentActivity() {
     private var picking: ValueCallback<Array<Uri>>? = null
     private val pick = registerForActivityResult(StartActivityForResult()) { result ->
         val data = result.data
-        val several = data?.clipData?.run { List(itemCount) { getItemAt(it).uri } }
-        picking?.onReceiveValue((several ?: listOfNotNull(data?.data)).toTypedArray())
+        val picked = data?.clipData?.run { List(itemCount) { getItemAt(it).uri } } ?: listOf(data?.data)
+        // Never a path: the app may read all of them.
+        picking?.onReceiveValue(picked.filterNotNull().filter { it.scheme == "content" }.toTypedArray())
         picking = null
     }
 
@@ -57,12 +64,27 @@ class ManageActivity : ComponentActivity() {
             webChromeClient = Pickers()
         }
         onBackPressedDispatcher.addCallback(this) {
-            if (web.canGoBack()) web.goBack() else finish()
+            when {
+                problem != null -> finish()
+                web.canGoBack() -> web.goBack()
+                // The page asks first if an upload or import is under way.
+                else -> web.loadUrl(LEFT)
+            }
         }
         setContent {
             CoversyncTheme { ManageScreen(web, problem, ::load) }
         }
         load()
+        val syncer = (application as App).syncer
+        lifecycleScope.launch {
+            // Changes made here are synced, too.
+            repeatOnLifecycle(Lifecycle.State.STARTED) { syncer.follow() }
+        }
+        lifecycleScope.launch {
+            // The app's own screen offers to pair again.
+            syncer.check.first { it == Check.Refused }
+            finish()
+        }
     }
 
     override fun onDestroy() {
@@ -74,6 +96,7 @@ class ManageActivity : ComponentActivity() {
         val app = application as App
         val pairing = app.store.pairing.value ?: return finish()
         problem = null
+        if (web.url != null) return web.reload()
         lifecycleScope.launch {
             try {
                 web.loadUrl(app.web.address(pairing))
@@ -87,12 +110,17 @@ class ManageActivity : ComponentActivity() {
         /** Links to other sites go to the browser. */
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.url.authority == view.url?.toUri()?.authority) return false
+            if (request.url.scheme != "https" && request.url.scheme != "http") return true
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, request.url))
             } catch (_: ActivityNotFoundException) {
                 // Nothing on this phone opens it.
             }
             return true
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            if (url == LEFT) finish()
         }
 
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
@@ -104,9 +132,9 @@ class ManageActivity : ComponentActivity() {
             if (request.isForMainFrame) problem = error.description.toString()
         }
 
-        /** Android took the page's memory: without this, it would end the app and a sync with it. */
+        /** Mostly Android taking the page's memory: without this, it would end the app and a sync with it. */
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            recreate()
+            if (detail.didCrash()) finish() else recreate()
             return true
         }
     }

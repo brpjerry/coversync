@@ -38,7 +38,7 @@ class Store(context: Context) {
         get() = prefs.getBoolean(FILLED, false)
         set(filled) = prefs.edit { putBoolean(FILLED, filled) }
 
-    /** The port the server's pages were last shown from. */
+    /** The port this pairing's pages were last shown from. */
     var webPort: UShort?
         get() = prefs.getInt(WEB_PORT, 0).takeIf { it != 0 }?.toUShort()
         set(port) = prefs.edit { putInt(WEB_PORT, port?.toInt() ?: 0) }
@@ -49,6 +49,7 @@ class Store(context: Context) {
             putString(DEVICE, pairing.device)
             putString(TOKEN, TokenKey.encrypt(pairing.token))
             putBoolean(MANAGES, pairing.manages)
+            remove(WEB_PORT)
             remove(FILLED)
         }
         _pairing.value = pairing
@@ -60,6 +61,7 @@ class Store(context: Context) {
             remove(DEVICE)
             remove(TOKEN)
             remove(MANAGES)
+            remove(WEB_PORT)
             remove(FILLED)
         }
         _pairing.value = null
