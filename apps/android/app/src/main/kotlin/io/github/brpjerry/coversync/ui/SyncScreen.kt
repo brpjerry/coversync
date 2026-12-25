@@ -56,9 +56,10 @@ fun SyncScreen(model: MainModel, pairing: Pairing) {
 
     Text("Coversync", style = MaterialTheme.typography.headlineMedium)
     attempt.problem?.let { Note(it, error = true) }
+    if (attempt.working) Note("Pairing…")
     if (storageAllowed) LibrarySection(model, running) else StorageSection()
     FolderSection(model, enabled = running == null)
-    ServerSection(model, pairing, enabled = running == null)
+    ServerSection(model, pairing, enabled = running == null && !attempt.working)
 }
 
 @Composable

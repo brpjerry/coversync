@@ -21,6 +21,7 @@ use coversync_replica::{
     Again, CancellationToken, Client, Engine, FsStorage, Options, Server, StatusCheck, Tls, Token,
 };
 use tokio::runtime::Runtime;
+use tokio::task::JoinSet;
 
 uniffi::setup_scaffolding!();
 
@@ -40,9 +41,12 @@ fn runtime() -> &'static Runtime {
     })
 }
 
-/// Runs `work` on the engine's threads, and passes a panic on.
+/// Runs `work` on the engine's threads, and passes a panic on. The work ends
+/// when this is dropped, as it is once Kotlin cancels its coroutine.
 async fn on_runtime<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
-    match runtime().spawn(work).await {
+    let mut task = JoinSet::new();
+    task.spawn_on(work, runtime().handle());
+    match task.join_next().await.expect("a task was just spawned") {
         Ok(done) => done,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
@@ -415,7 +419,6 @@ impl Replica {
         stop: Arc<Stop>,
     ) -> Result<Report, SyncError> {
         let engine = self.engine.clone();
-        let _stopped_if_dropped = stop.0.clone().drop_guard();
         let report = on_runtime(async move {
             engine
                 .sync(reason.into(), Arc::new(Listening(listener)), stop.0.clone())

@@ -76,6 +76,7 @@ class Syncer(private val context: Context, private val store: Store) {
     /** Runs a sync to its end, unless one is running. */
     suspend fun sync(reason: Reason) {
         if (!_running.compareAndSet(null, Running())) return
+        val (pairing, folder) = store.pairing.value to store.folder.value
         _last.value = null
         val report = try {
             Stop().use { stop ->
@@ -87,11 +88,12 @@ class Syncer(private val context: Context, private val store: Store) {
             _running.value = null
             // Other apps see new, changed and removed files only after this,
             // whichever way the sync ended.
-            MediaScannerConnection.scanFile(context, arrayOf(store.folder.value.path), null, null)
+            MediaScannerConnection.scanFile(context, arrayOf(folder.path), null, null)
         }
-        // Without one, why is on the screen already.
-        if (report != null) {
-            _last.value = report.words()
+        val left = pairing != store.pairing.value || folder != store.folder.value
+        // Without a report, why is on the screen already.
+        if (report != null || left) {
+            _last.value = report?.words().takeUnless { left }
             _check.value = Check.Asking
             check()
         }
@@ -123,7 +125,11 @@ class Syncer(private val context: Context, private val store: Store) {
             is SyncException.Unauthorized -> _check.value = Check.Refused
             is SyncException.Stopped -> _last.value = "Sync stopped."
             is SyncException.Away -> _check.value = Check.Away(e.reason)
-            is SyncException.Failed -> _check.value = Check.Failed(e.reason)
+            is SyncException.Failed -> {
+                // The folder may be another by now, or its card back.
+                open = null
+                _check.value = Check.Failed(e.reason)
+            }
         }
         null
     }
