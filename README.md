@@ -403,9 +403,11 @@ crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the 
 crates/coversyncd       axum HTTP API with the web UI embedded in the binary
 crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop app
 crates/coversync-desktop-core  desktop app settings, server management, and launch logic (separate from the GUI)
+crates/coversync-ffi    pairing and the sync engine for the Android app, through UniFFI
 crates/paste            stands in for the unmaintained `paste` crate (see Develop)
 web/                    SvelteKit / Svelte 5 single-page app
 apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
+apps/android/           Android app (Kotlin, Compose) that keeps a copy of the Library on a phone
 tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
 tools/player_stall.py   tests the player's buffering spinner during audio stalls in headless Firefox
 tools/upload.py         uploads an album folder through the upload API
@@ -690,11 +692,11 @@ without affecting other devices, and only the browser ever handles the password.
   public certificate (for example, `~/.local/share/mkcert/rootCA.pem`).
   `coversyncd` serves it at `GET /api/hello/ca`, and new pairing QR codes
   include its lowercase hex SHA-256 fingerprint (`ca=`, matching `openssl x509
-  -noout -fingerprint -sha256`), allowing the Android app to verify and trust it
-  for this server only. Files containing a private key (such as
+  -noout -fingerprint -sha256`), for an app that brings its own certificate
+  store. The desktop and Android apps don't use it: they trust the CAs installed
+  on the device. Files containing a private key (such as
   `rootCA-key.pem`) or anything other than a single PEM certificate are
-  rejected. Leave this setting empty for publicly trusted certificates; the
-  desktop app uses the system certificate store either way.
+  rejected. Leave this setting empty for publicly trusted certificates.
 
 ### MCP server
 
@@ -1120,6 +1122,44 @@ device**.
 - **A rejected token** (when the device is revoked or removed) causes the agent
   to exit with status 3, preventing systemd from restarting it; re-pair and then
   start the unit again. Exit status 2 means sync hasn't been configured yet.
+
+## Android app
+
+`apps/android` keeps a copy of a server's Library in a folder on an Android
+phone (Android 11 or later), where any music app can play it. So far it pairs
+and syncs when asked; background sync, browsing, and playback are planned.
+
+- **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
+  and sync**, then scan the QR code with the phone's camera or the app's
+  scanner, or type in the address and code. The token is stored encrypted with
+  a key from the Android Keystore. If the server's certificate comes from a
+  private CA (such as mkcert), install that CA on the phone first: Settings >
+  Security > Install a certificate > CA certificate (the wording varies).
+- **Files.** The app needs **All files access**, which it asks for, because the
+  sync engine writes to the folder directly rather than through Android's
+  slower file APIs. The folder is `Music/Coversync` unless you choose another.
+  Other files in it are left alone and listed in Sync setup.
+- **Syncing** continues with the screen off or another app open, with its
+  progress and a Stop button in a notification. Android allows this for 6 hours
+  a day; opening the app resets the limit, and the next sync picks up where the
+  last one stopped.
+
+Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
+later), and Rust's Android targets:
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cd apps/android
+./bootstrap-wrapper.sh           # downloads Gradle's wrapper and checks it
+./gradlew :app:installDebug :app:testDebugUnitTest
+```
+
+Gradle runs `build-rust.sh`, which builds `crates/coversync-ffi` and generates
+its Kotlin bindings. The debug app has its own ID, name, and folder
+(`Music/Coversync debug`), so it can be installed alongside a release. A release
+build is signed when `keystore.properties` (`storeFile`, `storePassword`,
+`keyAlias`, `keyPassword`) or the matching `RELEASE_*` environment variables
+provide a key.
 
 ## Develop
 

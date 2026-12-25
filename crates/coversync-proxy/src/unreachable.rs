@@ -156,8 +156,8 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
     {
         return match tls {
             rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer) => with_raw(
-                "The server's certificate isn't trusted. Install its signing CA in the \
-                 system certificate store.",
+                "The server's certificate isn't trusted. Install its signing CA on this \
+                 device.",
             ),
             rustls::Error::InvalidCertificate(
                 CertificateError::Expired | CertificateError::ExpiredContext { .. },
@@ -236,6 +236,7 @@ mod tests {
         assert_eq!(describe(&timeout).0, "Connection timed out.");
     }
 
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn explains_certificates() {
         // As hyper-rustls hands rustls's error on: an io::Error inside another.
@@ -246,7 +247,7 @@ mod tests {
             ))
         };
         let (reason, detail) = describe(&tls(CertificateError::UnknownIssuer));
-        assert!(reason.contains("certificate store"), "{reason}");
+        assert!(reason.contains("signing CA"), "{reason}");
         assert_eq!(
             detail.as_deref(),
             Some("invalid peer certificate: UnknownIssuer")

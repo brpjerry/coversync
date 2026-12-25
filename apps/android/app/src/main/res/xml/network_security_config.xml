@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A home server's certificate is often signed by a private CA, which the user
+  installs on the phone. Plain HTTP is allowed because the server decides:
+  it turns away an app that pairs without HTTPS unless told otherwise.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
