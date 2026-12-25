@@ -9,7 +9,7 @@
 
 pkgbase=coversync
 pkgname=(coversync coversync-agent coversync-desktop)
-pkgver=0.2.2
+pkgver=0.2.3
 pkgrel=1
 arch=('x86_64')
 url='https://github.com/brpjerry/coversync'
