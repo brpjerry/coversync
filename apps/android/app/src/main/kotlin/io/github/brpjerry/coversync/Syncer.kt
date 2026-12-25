@@ -131,6 +131,7 @@ class Syncer(private val context: Context, private val store: Store) {
         checking?.cancel()
         val (pairing, folder) = store.pairing.value to store.folder.value
         _last.value = null
+        store.filesRead = false
         var report: Report? = null
         var held = false
         // The engine keeps the folder open, a deleted one too.

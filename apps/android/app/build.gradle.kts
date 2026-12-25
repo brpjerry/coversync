@@ -6,6 +6,7 @@ import org.gradle.process.ExecOperations
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 val repository: File = rootDir.parentFile.parentFile
@@ -154,8 +155,12 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    implementation(libs.coil.compose)
     implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.rustls.platform.verifier) { version { strictly(verifier) } }
     implementation(libs.zxing.embedded)
     testImplementation(libs.junit)
+    testImplementation(libs.icu4j)
 }

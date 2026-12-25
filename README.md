@@ -1133,9 +1133,9 @@ device**.
 ## Android app
 
 `apps/android` keeps a copy of a server's Library in a folder on an Android
-phone (Android 11 or later), where any music app can play it. So far it pairs,
-syncs and opens the server's web UI; browsing and playback of its own are
-planned.
+phone (Android 11 or later), where any music app can play it, and shows the
+Library with or without the server. **Manage library** opens the server's web UI.
+Playback in the app is planned.
 
 - **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
   and sync**, then scan the QR code with the phone's camera or the app's
@@ -1143,11 +1143,18 @@ planned.
   a key from the Android Keystore. If the server's certificate comes from a
   private CA (such as mkcert), install that CA on the phone first: Settings >
   Security > Install a certificate > CA certificate (the wording varies).
-- **Files.** The app needs **All files access**, which it asks for, because the
-  sync engine writes to the folder directly rather than through Android's
-  slower file APIs. The folder is `Music/Coversync` unless you choose another.
-  Syncing replaces a file that has the path and name of one in the Library. Other
-  files in the folder are left alone and listed in Sync setup.
+- **Library.** The app opens on the albums, with the web UI's search and the
+  sorts and filters picked in Appearance. It shows its own copy of the catalog
+  and small covers, about 70 kB an album, so all of this works offline; a line
+  under the filters then says when the copy was last updated. With the server in
+  reach, changes show within seconds. On a metered network, the app only
+  downloads the covers you look at. A cloud on a cover means the album isn't on
+  this phone, a ring that part of it is.
+- **Files.** To sync, the app needs **All files access**, which it asks for,
+  because the sync engine writes to the folder directly rather than through
+  Android's slower file APIs. The folder is `Music/Coversync` unless you choose
+  another. Syncing replaces a file that has the path and name of one in the
+  Library. Other files in the folder are left alone and listed in Sync setup.
 - **Syncing** that starts with the app open continues with the screen off or
   another app open. A notification has its progress and a Stop button; Android
   asks whether to allow it the first time you choose **Sync now**. Stop lasts

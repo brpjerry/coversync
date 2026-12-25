@@ -43,6 +43,11 @@ class Store(context: Context) {
         get() = prefs.getInt(WEB_PORT, 0).takeIf { it != 0 }?.toUShort()
         set(port) = prefs.edit { putInt(WEB_PORT, port?.toInt() ?: 0) }
 
+    /** Whether the server was asked which files the phone holds since the last sync began. */
+    var filesRead: Boolean
+        get() = prefs.getBoolean(FILES_READ, false)
+        set(read) = prefs.edit { putBoolean(FILES_READ, read) }
+
     fun pair(pairing: Pairing) {
         prefs.edit {
             putString(SERVER, pairing.server)
@@ -51,6 +56,7 @@ class Store(context: Context) {
             putBoolean(MANAGES, pairing.manages)
             remove(WEB_PORT)
             remove(FILLED)
+            remove(FILES_READ)
         }
         _pairing.value = pairing
     }
@@ -91,6 +97,7 @@ class Store(context: Context) {
         const val FOLDER = "folder"
         const val FILLED = "filled"
         const val WEB_PORT = "web port"
+        const val FILES_READ = "files-read"
 
         // A debug build beside the real app stays out of its folder.
         val DEFAULT_FOLDER = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
