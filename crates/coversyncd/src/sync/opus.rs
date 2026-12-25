@@ -407,7 +407,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
 fn show(state: &Shared) {
     let opus = &state.sync.opus;
     let made = opus.made();
-    if opus.shown.swap(made, Ordering::SeqCst) != made {
+    if opus.shown.fetch_max(made, Ordering::SeqCst) < made {
         state.sync.changed();
         super::tell_browsers(state);
     }
