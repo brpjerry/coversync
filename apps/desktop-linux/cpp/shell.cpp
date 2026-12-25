@@ -272,9 +272,12 @@ int run(const Options &options)
 
     Arguments arguments;
     QGuiApplication app(arguments.argc, arguments.argv);
-    // The window's Wayland app ID, and the folder for anything Qt keeps of its own accord.
+    // The window's Wayland app ID.
     QGuiApplication::setDesktopFileName(qstring(options.app_id));
-    QCoreApplication::setApplicationName(qstring(options.app_id));
+    // What the desktop's media controls call the player (Chromium's MPRIS service takes its name from here).
+    QCoreApplication::setApplicationName(QStringLiteral("coversync"));
+    // Puts the caches Qt names after both in the app's own folder: ~/.cache/coversync is the server's.
+    QCoreApplication::setOrganizationName(qstring(options.app_id));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("coversync"));
 
     Backend backend(options.console);
