@@ -32,7 +32,8 @@ fun Main(model: MainModel) {
 
     LifecycleResumeEffect(Unit) {
         model.refresh()
-        onPauseOrDispose {}
+        // Seen by now; a link or scan that comes back with another is read later.
+        onPauseOrDispose { model.dismissProblem() }
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {

@@ -51,6 +51,8 @@ class MainModel(app: Application) : AndroidViewModel(app) {
         _link.value = null
     }
 
+    fun dismissProblem() = _attempt.update { it.copy(problem = null) }
+
     fun pair(server: String, code: String) {
         if (_attempt.value.working) return
         _link.value = null
@@ -69,6 +71,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun unpair() {
+        if (_attempt.value.working) return
         store.unpair()
         syncer.reset()
         _attempt.value = PairAttempt()

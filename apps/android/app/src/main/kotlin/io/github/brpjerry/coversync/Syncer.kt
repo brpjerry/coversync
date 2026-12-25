@@ -64,8 +64,12 @@ class Syncer(private val context: Context, private val store: Store) {
     /** What's worth telling of the last sync since the app started. */
     val last: StateFlow<String?> = _last.asStateFlow()
 
-    /** Asks the server whether there's anything to sync, in place of an earlier question. */
+    /**
+     * Asks the server whether there's anything to sync, in place of an earlier
+     * question. A sync under way asks once it's over.
+     */
     fun check() {
+        if (_running.value != null) return
         checking?.cancel()
         checking = scope.launch {
             val replica = usable { replica() } ?: return@launch
@@ -76,6 +80,7 @@ class Syncer(private val context: Context, private val store: Store) {
     /** Runs a sync to its end, unless one is running. */
     suspend fun sync(reason: Reason) {
         if (!_running.compareAndSet(null, Running())) return
+        checking?.cancel()
         val (pairing, folder) = store.pairing.value to store.folder.value
         _last.value = null
         val report = try {
@@ -91,9 +96,9 @@ class Syncer(private val context: Context, private val store: Store) {
             MediaScannerConnection.scanFile(context, arrayOf(folder.path), null, null)
         }
         val left = pairing != store.pairing.value || folder != store.folder.value
-        // Without a report, why is on the screen already.
-        if (report != null || left) {
-            _last.value = report?.words().takeUnless { left }
+        if (left) _last.value = null else if (report != null) _last.value = report.words()
+        // If it failed, why is on the screen already.
+        if (left || report != null || _last.value != null) {
             _check.value = Check.Asking
             check()
         }
@@ -152,7 +157,7 @@ class Syncer(private val context: Context, private val store: Store) {
 }
 
 /** A sync's end in words, if there's more to say than that all is synced. */
-private fun Report.words(): String? = message ?: when (outcome) {
+private fun Report.words(): String? = message?.replaceFirstChar(Char::uppercase) ?: when (outcome) {
     Outcome.COMPLETE -> null
     Outcome.PARTIAL -> "Some files are left for the next sync."
     Outcome.STOPPED -> "Sync stopped."
