@@ -45,6 +45,12 @@
                 <data android:scheme="coversync" android:host="pair" />
             </intent-filter>
         </activity>
+        <!-- The page keeps what's typed in it when the phone is turned. -->
+        <activity
+            android:name=".ManageActivity"
+            android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
         <!-- The library's own setting is landscape only. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

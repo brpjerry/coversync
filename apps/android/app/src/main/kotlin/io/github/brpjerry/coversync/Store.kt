@@ -17,8 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** The server this phone is paired with, and the token it gave. */
-data class Pairing(val server: String, val device: String, val token: String) {
+/** The server this phone is paired with, and the token it gave: for all of the server, or syncing only. */
+data class Pairing(val server: String, val device: String, val token: String, val manages: Boolean) {
     override fun toString() = "Pairing($server, $device)"
 }
 
@@ -38,11 +38,17 @@ class Store(context: Context) {
         get() = prefs.getBoolean(FILLED, false)
         set(filled) = prefs.edit { putBoolean(FILLED, filled) }
 
+    /** The port the server's pages were last shown from. */
+    var webPort: UShort?
+        get() = prefs.getInt(WEB_PORT, 0).takeIf { it != 0 }?.toUShort()
+        set(port) = prefs.edit { putInt(WEB_PORT, port?.toInt() ?: 0) }
+
     fun pair(pairing: Pairing) {
         prefs.edit {
             putString(SERVER, pairing.server)
             putString(DEVICE, pairing.device)
             putString(TOKEN, TokenKey.encrypt(pairing.token))
+            putBoolean(MANAGES, pairing.manages)
             remove(FILLED)
         }
         _pairing.value = pairing
@@ -53,6 +59,7 @@ class Store(context: Context) {
             remove(SERVER)
             remove(DEVICE)
             remove(TOKEN)
+            remove(MANAGES)
             remove(FILLED)
         }
         _pairing.value = null
@@ -71,14 +78,17 @@ class Store(context: Context) {
         server = prefs.getString(SERVER, null) ?: return null,
         device = prefs.getString(DEVICE, null) ?: return null,
         token = TokenKey.decrypt(prefs.getString(TOKEN, null) ?: return null) ?: return null,
+        manages = prefs.getBoolean(MANAGES, true),
     )
 
     private companion object {
         const val SERVER = "server"
         const val DEVICE = "device"
         const val TOKEN = "token"
+        const val MANAGES = "manages"
         const val FOLDER = "folder"
         const val FILLED = "filled"
+        const val WEB_PORT = "web port"
 
         // A debug build beside the real app stays out of its folder.
         val DEFAULT_FOLDER = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)

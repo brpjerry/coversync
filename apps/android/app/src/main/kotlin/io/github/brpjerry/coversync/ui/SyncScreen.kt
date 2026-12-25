@@ -38,6 +38,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brpjerry.coversync.Check
 import io.github.brpjerry.coversync.MainModel
+import io.github.brpjerry.coversync.ManageActivity
 import io.github.brpjerry.coversync.OWN_FOLDER
 import io.github.brpjerry.coversync.Pairing
 import io.github.brpjerry.coversync.R
@@ -253,10 +254,17 @@ private fun FolderSection(model: MainModel, enabled: Boolean) = Section {
 @Composable
 private fun ServerSection(model: MainModel, pairing: Pairing, enabled: Boolean) = Section {
     var asking by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
 
     Text("Server", style = MaterialTheme.typography.titleMedium)
     Text(pairing.server)
     Note("This phone is called ${pairing.device} there.")
+    if (pairing.manages) {
+        OutlinedButton(
+            onClick = { context.startActivity(Intent(context, ManageActivity::class.java)) },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Manage library") }
+    }
     OutlinedButton({ asking = true }, Modifier.fillMaxWidth(), enabled) { Text("Unpair") }
 
     if (asking) {
