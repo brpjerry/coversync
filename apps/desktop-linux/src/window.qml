@@ -75,6 +75,9 @@ Window {
         tip.hide();
         menu.close();
         dialog.ask(request);
+        // The page has answered a request to close: with a question.
+        if (dialog.isLeave)
+            unanswered.stop();
     }
     // The context menu for `view`, which is at `x`, `y` in the window. Always this one, never Qt's own.
     function showMenu(request, view, x, y) {
@@ -88,6 +91,36 @@ Window {
     // The keyboard goes back to the page the window shows.
     function focusPage() {
         (settingsPane.visible && settingsLoader.item ? settingsLoader.item : view).forceActiveFocus();
+    }
+
+    // The page is asked before the window closes, as a browser asks a tab's: it has a question of its own while
+    // it's uploading (beforeunload), which shows in the dialog. `leaving` is set once it agreed, or when the app
+    // is told to end (cpp/shell.cpp), which waits for no answer.
+    property bool leaving: false
+    onClosing: function (close) {
+        if (leaving || !view)
+            return;
+        close.accepted = false;
+        // Asked already: the page has yet to answer, or the user its question.
+        if (unanswered.running || dialog.isLeave)
+            return;
+        // Any other question goes, as with Escape: it would keep the page's from showing.
+        if (dialog.visible)
+            dialog.answer(dialog.isAlert);
+        closeSettings();
+        view.triggerWebAction(WebEngineView.RequestClose);
+        unanswered.start();
+    }
+    // A page that's stuck or gone gives no answer.
+    Timer {
+        id: unanswered
+
+        interval: 3000
+        onTriggered: window.leave()
+    }
+    function leave() {
+        leaving = true;
+        close();
     }
 
     // A menu is for where it was opened.
@@ -138,6 +171,8 @@ Window {
             onNewWindowRequested: function (request) {
                 backend.openInBrowser(request.requestedUrl);
             }
+            // The page has nothing against the window closing.
+            onWindowCloseRequested: window.leave()
             onRenderProcessTerminated: function (terminationStatus, exitCode) {
                 backend.renderTerminated(terminationStatus, exitCode);
             }
@@ -152,13 +187,14 @@ Window {
             // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
             onFileDialogRequested: function (request) {
                 const multiple = request.mode === FileDialogRequest.FileModeOpenMultiple;
-                if (!backend.hasFileChooser || (!multiple && request.mode !== FileDialogRequest.FileModeOpen))
+                const folder = request.mode === FileDialogRequest.FileModeUploadFolder;
+                if (!backend.hasFileChooser || request.mode === FileDialogRequest.FileModeSave)
                     return;
                 request.accepted = true;
                 if (fileRequest)
                     fileRequest.dialogReject();
                 fileRequest = request;
-                backend.chooseFiles(multiple, request.acceptedMimeTypes);
+                backend.chooseFiles(multiple, folder, request.acceptedMimeTypes);
             }
             // A server's UI may show notifications, which the app hands to the desktop (cpp/notifier.h). Any other
             // page is refused, and nothing else a page asks for is decided here.

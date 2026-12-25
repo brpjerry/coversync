@@ -35,8 +35,9 @@ public:
     // A page's console message, printed in debug builds.
     Q_INVOKABLE void consoleMessage(int level, const QString &message, int line, const QString &source);
     // Opens the desktop's file chooser for a page: `accepted` is what its input takes (MIME types, or
-    // extensions as ".png"). filesChosen follows, with the files' paths, or none if it was closed.
-    Q_INVOKABLE void chooseFiles(bool multiple, const QStringList &accepted);
+    // extensions as ".png"). With `folder` it chooses a folder, for all the files in it. filesChosen follows,
+    // with the paths chosen, or none if it was closed.
+    Q_INVOKABLE void chooseFiles(bool multiple, bool folder, const QStringList &accepted);
     // Opens the desktop's file chooser for a folder, for the app itself (the settings page's sync folder).
     // folder_chosen(id, …) follows (src/ffi.rs), with the folder's path, or none if it was closed.
     void chooseFolder(quint64 id);
