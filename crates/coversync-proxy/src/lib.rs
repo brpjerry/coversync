@@ -60,7 +60,7 @@ pub use app::{AppAnswer, AppCommands, AppError, HEADER as APP_HEADER, RESERVED a
 pub use headers::SERVER as SERVER_HEADER;
 pub use jar::Cookies;
 pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFile, LocalFiles};
-pub use pair::{AboutApp, PairError, Paired, Token};
+pub use pair::{AboutApp, PairError, PairLink, Paired, Token};
 pub use unreachable::Unreachable;
 pub use upstream::{Upstream, UpstreamError};
 

@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "io.github.brpjerry.coversync.engine"
+cdylib_name = "coversync_ffi"
+android = true

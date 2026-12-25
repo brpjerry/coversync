@@ -9,10 +9,12 @@
 - `crates/coversync-replica`: Client sync engine.
 - `crates/coversync-desktop-core`, `crates/coversync-proxy`: Shared desktop client library and local webview proxy.
 - `crates/coversync-cli`: CLI client.
+- `crates/coversync-ffi`: UniFFI bindings of pairing and the sync engine for the Android app.
 - `crates/coversyncd`: HTTP daemon that embeds `web/build`.
 - `crates/paste`: Stands in for the unmaintained `paste` crate that `lofty` needs (not a workspace member; see README, Develop).
 - `web/`: SvelteKit SPA (`pnpm`) embedded into `coversyncd`.
 - `apps/desktop-linux/`: Linux Qt 6 / Qt WebEngine desktop app (excluded from root Cargo workspace; built on its own).
+- `apps/android/`: Android app (Kotlin, Compose). Gradle builds `coversync-ffi` through `build-rust.sh`. It takes its version from the root `Cargo.toml`.
 
 ## Verification (matches CI)
 - Web UI (run in `web/`, and build before Rust when `web/` changes since `coversyncd` embeds `web/build`):
@@ -31,4 +33,8 @@
   - `cargo clippy --locked --all-targets -- -D warnings`
   - `cargo test --locked`
   - `cargo build --locked --release`
+- Android app (run in `apps/android/` when changing it, `coversync-ffi` or the crates that uses; requires a JDK, the Android SDK and NDK r28+, and Rust's Android targets):
+  - `./bootstrap-wrapper.sh` (on a fresh checkout)
+  - `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`
+  - `./gradlew :app:assembleRelease` (R8 can break what only native code calls)
 - Keep `Cargo.toml` workspace version, `apps/desktop-linux/Cargo.toml` version and `packaging/arch/PKGBUILD` in sync (checked by CI).
