@@ -1045,6 +1045,13 @@ mod tests {
         ])
     }
 
+    /// Track 1 of disc `n` of an album.
+    fn disc(artist: &str, album: &str, n: &str, title: &str) -> HashMap<String, String> {
+        let mut tags = track(artist, album, "1", title);
+        tags.insert("disc_number".into(), n.into());
+        tags
+    }
+
     fn structure() -> Template {
         Template::parse("{album_artist}/{album}/{track_number} - {title}", &[]).unwrap()
     }
@@ -1768,18 +1775,9 @@ mod tests {
             &[],
         )
         .unwrap();
-        let disc = |n: &str, title: &str| {
-            values(&[
-                ("album_artist", "C"),
-                ("album", "New"),
-                ("disc_number", n),
-                ("track_number", "1"),
-                ("title", title),
-            ])
-        };
         let files = vec![
-            (old.join("Disc 1/01 - X.flac"), disc("1", "X")),
-            (old.join("Disc 2/01 - Y.flac"), disc("2", "Y")),
+            (old.join("Disc 1/01 - X.flac"), disc("C", "New", "1", "X")),
+            (old.join("Disc 2/01 - Y.flac"), disc("C", "New", "2", "Y")),
         ];
         let p = plan(&t, &s.root, &files, &[], false).unwrap();
         apply(&s.lib, &p).unwrap();
@@ -1796,8 +1794,8 @@ mod tests {
         )
         .unwrap();
         let files = vec![
-            (new.join("Disc 1/01 - X.flac"), disc("1", "X")),
-            (new.join("Disc 2/01 - Y.flac"), disc("2", "Y")),
+            (new.join("Disc 1/01 - X.flac"), disc("C", "New", "1", "X")),
+            (new.join("Disc 2/01 - Y.flac"), disc("C", "New", "2", "Y")),
         ];
         touch(&new.join("Disc 2/disc.jpg"), "d2");
         let p = plan(&flat, &s.root, &files, &[], false).unwrap();
@@ -1839,18 +1837,9 @@ mod tests {
             &[],
         )
         .unwrap();
-        let disc = |n: &str, title: &str| {
-            values(&[
-                ("album_artist", "A"),
-                ("album", "New"),
-                ("disc_number", n),
-                ("track_number", "1"),
-                ("title", title),
-            ])
-        };
         let files = vec![
-            (old.join("01 - X.flac"), disc("1", "X")),
-            (old.join("02 - Y.flac"), disc("2", "Y")),
+            (old.join("01 - X.flac"), disc("A", "New", "1", "X")),
+            (old.join("02 - Y.flac"), disc("A", "New", "2", "Y")),
         ];
         let p = plan(&t, &s.root, &files, &[], false).unwrap();
         let done = apply(&s.lib, &p).unwrap();
@@ -1936,26 +1925,8 @@ mod tests {
         )
         .unwrap();
         let disc_files = vec![
-            (
-                old.join("01.flac"),
-                values(&[
-                    ("album_artist", "VA"),
-                    ("album", "Comp"),
-                    ("disc_number", "1"),
-                    ("track_number", "1"),
-                    ("title", "One"),
-                ]),
-            ),
-            (
-                old.join("02.flac"),
-                values(&[
-                    ("album_artist", "VA"),
-                    ("album", "Comp"),
-                    ("disc_number", "2"),
-                    ("track_number", "1"),
-                    ("title", "Two"),
-                ]),
-            ),
+            (old.join("01.flac"), disc("VA", "Comp", "1", "One")),
+            (old.join("02.flac"), disc("VA", "Comp", "2", "Two")),
         ];
         let ok = plan(&by_disc, &s.root, &disc_files, &[], true).unwrap();
         assert_eq!(ok.tracks.len(), 2);

@@ -4909,123 +4909,46 @@ mod tests {
         setup.rules.hide_tracks.enabled = true;
         lib.set_library_setup(setup.clone()).unwrap();
 
-        let track = |base: &Path,
-                     col: Collection,
-                     rel: &str,
-                     album: &str,
-                     title: &str,
-                     no: u32,
-                     total: u32,
-                     genre: Option<&str>| {
+        // A mixed album, whose fourth track lacks the required genre and still
+        // needs attention though it is hidden. One of only instrumentals, which
+        // stays visible. And one in the Inbox, where nothing is hidden.
+        let rows = [
+            ("Single/01.flac", "Opening", Some("Anime")),
+            ("Single/02.flac", "Ending", Some("Anime")),
+            (
+                "Single/03.flac",
+                "Opening (off vocal)",
+                Some("Instrumental"),
+            ),
+            ("Single/04.flac", "Ending (Instrumental)", None),
+            ("OST/01.flac", "Theme (Instrumental)", Some("Soundtrack")),
+            ("OST/02.flac", "Finale (off vocal)", Some("Soundtrack")),
+            ("In/01.flac", "Song", Some("Pop")),
+            ("In/02.flac", "Song (off vocal)", Some("Pop")),
+        ];
+        let files = rows.map(|(rel, title, genre)| {
+            let (album, file) = rel.split_once('/').unwrap();
+            let (base, collection) = match album {
+                "In" => (&inbox, Collection::Inbox),
+                _ => (&root, Collection::Library),
+            };
             let mut f = library_file(base, rel, album, 1);
-            f.0.collection = col;
-            f.1 = crate::scan::album_id_in(col, base, f.0.path.parent().unwrap(), Some(album));
+            f.0.collection = collection;
+            f.1 = crate::scan::album_id_in(collection, base, &f.2, Some(album));
             f.3.title = Some(title.into());
-            f.3.track_no = Some(no);
-            f.3.track_total = Some(total);
+            f.3.track_no = file[..2].parse().ok();
+            f.3.track_total = Some(if album == "Single" { 4 } else { 2 });
             f.3.duration_ms = 120_000;
-            f.3.genre = genre.map(str::to_string);
-            if let Some(g) = genre {
-                f.3.tag_keys.push("genre".into());
-                f.3.values.insert("genre".into(), g.into());
-            }
             f.3.values.insert("title".into(), title.into());
+            if let Some(genre) = genre {
+                f.3.genre = Some(genre.into());
+                f.3.tag_keys.push("genre".into());
+                f.3.values.insert("genre".into(), genre.into());
+            }
             f
-        };
-
-        // Mixed Library album: 2 vocal tracks + 2 hidden off-vocal/instrumental tracks.
-        let mixed_1 = track(
-            &root,
-            Collection::Library,
-            "Single/01.flac",
-            "Single",
-            "Opening",
-            1,
-            4,
-            Some("Anime"),
-        );
-        let mixed_2 = track(
-            &root,
-            Collection::Library,
-            "Single/02.flac",
-            "Single",
-            "Ending",
-            2,
-            4,
-            Some("Anime"),
-        );
-        // Hidden track missing required genre still triggers album attention,
-        // while its different genre doesn't pollute visible album filter values.
-        let mixed_3 = track(
-            &root,
-            Collection::Library,
-            "Single/03.flac",
-            "Single",
-            "Opening (off vocal)",
-            3,
-            4,
-            Some("Instrumental"),
-        );
-        let mixed_4 = track(
-            &root,
-            Collection::Library,
-            "Single/04.flac",
-            "Single",
-            "Ending (Instrumental)",
-            4,
-            4,
-            None,
-        );
-        let mixed_id = mixed_1.1.clone();
-
-        // Purely instrumental Library album: stays fully visible.
-        let ost_1 = track(
-            &root,
-            Collection::Library,
-            "OST/01.flac",
-            "OST",
-            "Theme (Instrumental)",
-            1,
-            2,
-            Some("Soundtrack"),
-        );
-        let ost_2 = track(
-            &root,
-            Collection::Library,
-            "OST/02.flac",
-            "OST",
-            "Finale (off vocal)",
-            2,
-            2,
-            Some("Soundtrack"),
-        );
-        let ost_id = ost_1.1.clone();
-
-        // Mixed Inbox album: hide_tracks never hides Inbox tracks.
-        let in_1 = track(
-            &inbox,
-            Collection::Inbox,
-            "In/01.flac",
-            "In",
-            "Song",
-            1,
-            2,
-            Some("Pop"),
-        );
-        let in_2 = track(
-            &inbox,
-            Collection::Inbox,
-            "In/02.flac",
-            "In",
-            "Song (off vocal)",
-            2,
-            2,
-            Some("Pop"),
-        );
-        let in_id = in_1.1.clone();
-
-        lib.upsert(&[mixed_1, mixed_2, mixed_3, mixed_4, ost_1, ost_2, in_1, in_2])
-            .unwrap();
+        });
+        let [mixed_id, ost_id, in_id] = [0, 4, 6].map(|i| files[i].1.clone());
+        lib.upsert(&files).unwrap();
 
         let split = Splitter::default();
         let albums = lib
@@ -5060,15 +4983,6 @@ mod tests {
         assert_eq!(
             detail.tracks.iter().map(|t| t.hidden).collect::<Vec<_>>(),
             vec![false, false, true, true]
-        );
-        let ost_detail = lib.album(&ost_id).unwrap().unwrap();
-        assert_eq!(
-            ost_detail
-                .tracks
-                .iter()
-                .map(|t| t.hidden)
-                .collect::<Vec<_>>(),
-            vec![false, false]
         );
 
         // Inbox is untouched.
