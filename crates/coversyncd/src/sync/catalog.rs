@@ -111,11 +111,8 @@ fn read(s: &AppState) -> coversync_core::Result<Catalog> {
     )?;
     Ok(Catalog {
         appearance: Appearance {
-            sorts: choices(&setup.sort_tabs, appearance::sortable_with_custom(&custom)),
-            filters: choices(
-                &setup.filter_tags,
-                appearance::filterable_with_custom(&custom),
-            ),
+            sorts: choices(&setup.sort_tabs, appearance::sortable(&custom)),
+            filters: choices(&setup.filter_tags, appearance::filterable(&custom)),
             cover_size: setup.cover_size,
         },
         albums: albums

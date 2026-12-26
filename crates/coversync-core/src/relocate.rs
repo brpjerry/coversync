@@ -276,38 +276,12 @@ fn random_id() -> String {
 /// way, files can't move safely there (see [`check_moves`]), a file to move
 /// is a link to a path from its own folder, or a folder the album leaves
 /// holds more than tracks and covers.
+///
+/// With `keep_album_together`, a move that would split an album currently in
+/// one album directory across several is refused too: it would make separate
+/// albums of it and leave its cover art behind. Move all asks for that, as no
+/// tags are being edited to split an album.
 pub fn plan(
-    template: &Template,
-    root: &Path,
-    files: &[(PathBuf, HashMap<String, String>)],
-) -> Result<Plan> {
-    plan_with_custom(template, root, files, &[])
-}
-
-/// [`plan`], looking up user-defined custom tag labels for missing-value messages.
-pub fn plan_with_custom(
-    template: &Template,
-    root: &Path,
-    files: &[(PathBuf, HashMap<String, String>)],
-    custom: &[rules::CustomTag],
-) -> Result<Plan> {
-    plan_inner(template, root, files, custom, false)
-}
-
-/// [`plan_with_custom`], refusing any move that would split an album currently
-/// in one album directory across multiple album directories (which would split
-/// it into separate albums and leave its cover art behind). Used by Move all /
-/// restructure, where tags aren't being edited to split an album.
-pub fn plan_keeping_album(
-    template: &Template,
-    root: &Path,
-    files: &[(PathBuf, HashMap<String, String>)],
-    custom: &[rules::CustomTag],
-) -> Result<Plan> {
-    plan_inner(template, root, files, custom, true)
-}
-
-fn plan_inner(
     template: &Template,
     root: &Path,
     files: &[(PathBuf, HashMap<String, String>)],
@@ -1145,7 +1119,9 @@ mod tests {
         root: &Path,
         files: &[(PathBuf, HashMap<String, String>)],
     ) -> String {
-        plan(template, root, files).unwrap_err().to_string()
+        plan(template, root, files, &[], false)
+            .unwrap_err()
+            .to_string()
     }
 
     #[test]
@@ -1166,7 +1142,7 @@ mod tests {
                 track("Artist", "Record!", "1", "One"),
             ),
         ];
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         assert_eq!(p.tracks.len(), 2);
         assert_eq!(p.companions.len(), 1, "{p:?}");
         let done = apply(&s.lib, &p).unwrap();
@@ -1199,7 +1175,7 @@ mod tests {
                 track("Artist", "Record", "2", "Two"),
             ),
         ];
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         assert_eq!(
             p.tracks,
             [Move {
@@ -1233,7 +1209,7 @@ mod tests {
             (old.join("01 - One.flac"), track("A", "New", "1", "One")),
             (old.join("02 - Two.flac"), track("A", "New", "2", "Two")),
         ];
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         // Taken after planning: the second can't land, so the first comes back.
         let new = s.root.join("A/New");
         touch(&new.join("02 - Two.flac"), "someone else's");
@@ -1249,7 +1225,7 @@ mod tests {
         // Moved and never indexed (coversyncd stopped, say): put back, the
         // album's other files too, and the folder made for them goes.
         fs::remove_dir_all(&new).unwrap();
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         apply(&s.lib, &p).unwrap();
         assert!(!old.exists());
         assert_eq!(
@@ -1382,18 +1358,24 @@ mod tests {
         // A rename in the folder doesn't leave it, nor a split that keeps a
         // track there.
         let stay = [(old.join("01 - X.flac"), track("A", "Old", "2", "X"))];
-        assert_eq!(plan(&structure(), &s.root, &stay).unwrap().tracks.len(), 1);
+        assert_eq!(
+            plan(&structure(), &s.root, &stay, &[], false)
+                .unwrap()
+                .tracks
+                .len(),
+            1
+        );
         touch(&old.join("02 - Y.flac"), "y");
         let split = [
             (old.join("01 - X.flac"), track("A", "New", "1", "X")),
             (old.join("02 - Y.flac"), track("A", "Old", "2", "Y")),
         ];
-        let p = plan(&structure(), &s.root, &split).unwrap();
+        let p = plan(&structure(), &s.root, &split, &[], false).unwrap();
         assert_eq!((p.tracks.len(), p.companions.len()), (1, 0));
         fs::remove_file(old.join("02 - Y.flac")).unwrap();
         // A cover taken out after planning stays out; the tracks still go.
         fs::remove_file(old.join("notes.txt")).unwrap();
-        let p = plan(&structure(), &s.root, &leave).unwrap();
+        let p = plan(&structure(), &s.root, &leave, &[], false).unwrap();
         assert_eq!(p.companions.len(), 1);
         fs::remove_file(old.join("cover.jpg")).unwrap();
         let done = apply(&s.lib, &p).unwrap();
@@ -1447,6 +1429,8 @@ mod tests {
             &structure(),
             &s.root,
             &[(from, track("A", "New", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         assert_eq!(p.tracks.len(), 1);
@@ -1485,6 +1469,8 @@ mod tests {
             &structure(),
             &s.root,
             &[(from, track("A", "Old", "3", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         assert_eq!(p.tracks.len(), 1);
@@ -1629,7 +1615,7 @@ mod tests {
                 track("A", "Newer", "2", "Y"),
             ),
         ];
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         touch(&s.root.join("A/Newer/02 - Y.flac"), "taken");
         assert!(apply(&s.lib, &p).is_err());
         assert_eq!(read(&from), "x");
@@ -1645,7 +1631,7 @@ mod tests {
                 track("B", "Newer", "2", "Y"),
             ),
         ];
-        let p = plan(&t, &s.root, &files).unwrap();
+        let p = plan(&t, &s.root, &files, &[], false).unwrap();
         touch(&s.root.join("B/Pre/Newer/02 - Y.flac"), "taken");
         assert!(apply(&s.lib, &p).is_err());
         assert_eq!(read(&from), "x");
@@ -1663,6 +1649,8 @@ mod tests {
             &structure(),
             &s.root,
             &[(from.clone(), track("A", "New", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         fs::remove_file(&from).unwrap();
@@ -1694,6 +1682,8 @@ mod tests {
             &structure(),
             &root,
             &[(root.join("A/Old/01 - X.flac"), track("A", "New", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         let err = apply(&lib, &p).unwrap_err().to_string();
@@ -1769,6 +1759,8 @@ mod tests {
             &t,
             &s.root,
             &[(rec.join("01 - X.flac"), track("A", "Deluxe", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         apply(&s.lib, &p).unwrap();
@@ -1784,7 +1776,7 @@ mod tests {
             (old.join("01 - X.flac"), track("B", "One", "1", "X")),
             (old.join("02 - Y.flac"), track("B", "Two", "2", "Y")),
         ];
-        let p = plan(&structure(), &s.root, &files).unwrap();
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         assert!(p.companions.is_empty(), "{p:?}");
 
         // Disc folders, each with its own picture, and the album's.
@@ -1809,7 +1801,7 @@ mod tests {
             (old.join("Disc 1/01 - X.flac"), disc("1", "X")),
             (old.join("Disc 2/01 - Y.flac"), disc("2", "Y")),
         ];
-        let p = plan(&t, &s.root, &files).unwrap();
+        let p = plan(&t, &s.root, &files, &[], false).unwrap();
         apply(&s.lib, &p).unwrap();
         let new = s.root.join("C/New");
         assert_eq!(read(&new.join("cover.jpg")), "art");
@@ -1825,7 +1817,7 @@ mod tests {
             (new.join("Disc 2/01 - Y.flac"), disc("2", "Y")),
         ];
         touch(&new.join("Disc 2/disc.jpg"), "d2");
-        let p = plan(&flat, &s.root, &files).unwrap();
+        let p = plan(&flat, &s.root, &files, &[], false).unwrap();
         apply(&s.lib, &p).unwrap();
         assert_eq!(read(&new.join("cover.jpg")), "art", "the album's own stays");
         assert_eq!(read(&new.join("disc.jpg")), "d1");
@@ -1845,6 +1837,8 @@ mod tests {
             &structure(),
             &s.root,
             &[(old.join("01 - X.flac"), track("D", "New", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         assert!(p.companions.is_empty(), "{p:?}");
@@ -1873,7 +1867,7 @@ mod tests {
             (old.join("01 - X.flac"), disc("1", "X")),
             (old.join("02 - Y.flac"), disc("2", "Y")),
         ];
-        let p = plan(&t, &s.root, &files).unwrap();
+        let p = plan(&t, &s.root, &files, &[], false).unwrap();
         let done = apply(&s.lib, &p).unwrap();
         let new = s.root.join("A/New");
         assert_eq!(read(&new.join("cover.jpg")), "art");
@@ -1911,6 +1905,8 @@ mod tests {
             &structure(),
             &s.root,
             &[(own.join("01 - X.flac"), track("A", "New", "1", "X"))],
+            &[],
+            false,
         )
         .unwrap();
         assert!(p.companions.is_empty(), "{p:?}");
@@ -1939,14 +1935,14 @@ mod tests {
             ),
         ];
         // Restructure mode refuses to scatter one album into multiple folders.
-        let err = plan_keeping_album(&by_artist, &s.root, &files, &[]).unwrap_err();
+        let err = plan(&by_artist, &s.root, &files, &[], true).unwrap_err();
         assert!(
             err.to_string()
                 .contains("split this album across 2 folders"),
             "{err}"
         );
         // Tag-edit mode still permits intentional splits.
-        assert!(plan_with_custom(&by_artist, &s.root, &files, &[]).is_ok());
+        assert!(plan(&by_artist, &s.root, &files, &[], false).is_ok());
 
         // Multi-disc subfolders still share one album_dir and are allowed.
         let by_disc =
@@ -1974,7 +1970,7 @@ mod tests {
                 ]),
             ),
         ];
-        let ok = plan_keeping_album(&by_disc, &s.root, &disc_files, &[]).unwrap();
+        let ok = plan(&by_disc, &s.root, &disc_files, &[], true).unwrap();
         assert_eq!(ok.tracks.len(), 2);
         assert_eq!(ok.companions.len(), 1);
     }

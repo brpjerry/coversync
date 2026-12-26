@@ -1315,12 +1315,7 @@ impl Template {
     }
 
     pub fn parse_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
-        Self::parse_with_pos_and_custom(source, custom).map_err(|e| Error::Invalid(e.message))
-    }
-
-    /// Parse a structure template, reporting 1-based line and column on error.
-    pub fn parse_with_pos(source: &str) -> std::result::Result<Self, ParseError> {
-        Self::parse_with_pos_and_custom(source, &[])
+        Self::parse_with_pos(source, custom).map_err(|e| Error::Invalid(e.message))
     }
 
     /// Parse a structure template already stored in the database, allowing
@@ -1332,7 +1327,7 @@ impl Template {
 
     /// Parse a structure template with user-defined custom tags, reporting
     /// 1-based line and column on error.
-    pub fn parse_with_pos_and_custom(
+    pub fn parse_with_pos(
         source: &str,
         custom: &[rules::CustomTag],
     ) -> std::result::Result<Self, ParseError> {
@@ -2494,7 +2489,7 @@ mod tests {
             assert_eq!(path(structure, "Rock"), PathBuf::from("Rock/B/03 -2T.flac"));
             assert_eq!(path(structure, ""), PathBuf::from("B/03 -2T.flac"));
         }
-        let e = Template::parse_with_pos("{album}/\r\n  {% if nope %}x{% endif %}/{title}")
+        let e = Template::parse_with_pos("{album}/\r\n  {% if nope %}x{% endif %}/{title}", &[])
             .unwrap_err();
         assert_eq!((e.line, e.column), (2, 9));
     }
@@ -2558,8 +2553,9 @@ mod tests {
         }
 
         // Line and column point at the error on line 2.
-        let e = Template::parse_with_pos("{album}/\n  {% if nope %}{title}{% endif %}/{title}")
-            .unwrap_err();
+        let e =
+            Template::parse_with_pos("{album}/\n  {% if nope %}{title}{% endif %}/{title}", &[])
+                .unwrap_err();
         assert_eq!((e.line, e.column), (2, 9));
         assert!(e.message.contains("nope"), "{}", e.message);
 
@@ -2568,16 +2564,16 @@ mod tests {
             ("{album}/\n{% if genre %}x\n  {% endset %}/{title}", (3, 3)),
             ("{album}/\n{% if genre %}x\n  /{title}", (2, 1)),
         ] {
-            let e = Template::parse_with_pos(bad).unwrap_err();
+            let e = Template::parse_with_pos(bad, &[]).unwrap_err();
             assert_eq!((e.line, e.column), place, "{bad}");
         }
 
         // Unicode filename without a variable doesn't panic on byte boundaries.
-        let uni = Template::parse_with_pos("{album}/音楽").unwrap_err();
+        let uni = Template::parse_with_pos("{album}/音楽", &[]).unwrap_err();
         assert_eq!((uni.line, uni.column), (1, 11));
 
         // Tab indentation is ignored; a later mid-line tab reports its own column.
-        let tab = Template::parse_with_pos("{album}/\n\tgood\tbad/{title}").unwrap_err();
+        let tab = Template::parse_with_pos("{album}/\n\tgood\tbad/{title}", &[]).unwrap_err();
         assert_eq!((tab.line, tab.column), (2, 6));
 
         // Excessively long flat boolean chain hits the operator cap.
@@ -2870,7 +2866,7 @@ mod tests {
 {% endif %}
 
 {album_artist}/{album}/<{disc_number}-><{track_number} - >{title}";
-        let err = Template::parse_with_pos_and_custom(duplicated, &custom).unwrap_err();
+        let err = Template::parse_with_pos(duplicated, &custom).unwrap_err();
         assert_eq!(err.line, 1, "{err:?}");
         assert!(err.message.contains("{track_number}"), "{err:?}");
         assert!(err.message.contains("per-track"), "{err:?}");
@@ -2886,7 +2882,7 @@ mod tests {
                 "{mood_note}",
             ),
         ] {
-            let e = Template::parse_with_pos_and_custom(bad, &custom).unwrap_err();
+            let e = Template::parse_with_pos(bad, &custom).unwrap_err();
             assert!(
                 e.message.contains(expect),
                 "{bad}: expected {expect}, got {e:?}"
@@ -2899,7 +2895,7 @@ mod tests {
             "{% if not collection %}{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}\n{% elif series %}{collection}/{series}/{album}/<{disc_number}-><{track_number} - >{title}\n{% else %}{collection}/{album}/<{disc_number}-><{track_number} - >{title}\n{% endif %}",
             "{series}/{album}/{track_number} - {title}< [{mood_note}]>",
         ] {
-            Template::parse_with_pos_and_custom(good, &custom)
+            Template::parse_with_pos(good, &custom)
                 .unwrap_or_else(|e| panic!("{good} failed unexpectedly: {e:?}"));
         }
 
@@ -2946,7 +2942,7 @@ mod tests {
   {% endif %}
 {% else %}Uncategorized/{album_artist}/{album_slug}
 {% endif %}";
-        let t = Template::parse_with_pos_and_custom(inline_src, &custom).unwrap();
+        let t = Template::parse_with_pos(inline_src, &custom).unwrap();
         assert!(!t.folders_can_vary_within_album());
         assert!(t.counts_discs());
         assert_eq!(t.limits(), vec![("album".to_string(), 40)]);
@@ -3005,7 +3001,7 @@ mod tests {
 {% else %}
   {fallback_root}/{album_artist}/{album_slug}
 {% endif %}";
-        let bt = Template::parse_with_pos_and_custom(block_src, &custom).unwrap();
+        let bt = Template::parse_with_pos(block_src, &custom).unwrap();
         assert_eq!(
             bt.render(&base, "flac").unwrap(),
             PathBuf::from("O'Brien's/Nomi Yuji/Nichijou OST/2-03 - Opening.flac")
@@ -3029,7 +3025,7 @@ mod tests {
         let tail_src = "\
 {% set tail = /{album}/{title} %}
 {album_artist}{tail}";
-        let tt = Template::parse_with_pos(tail_src).unwrap();
+        let tt = Template::parse_with_pos(tail_src, &[]).unwrap();
         assert_eq!(
             tt.render(&base, "mp3").unwrap(),
             PathBuf::from("Nomi Yuji/Nichijou OST/Opening.mp3")
@@ -3037,7 +3033,8 @@ mod tests {
 
         // Same-line space after a top-level `{% set %}` is trimmed before output begins.
         let same_line =
-            Template::parse_with_pos("{% set a = {album} %} {album_artist}/{a}/{title}").unwrap();
+            Template::parse_with_pos("{% set a = {album} %} {album_artist}/{a}/{title}", &[])
+                .unwrap();
         assert_eq!(
             same_line.render(&base, "flac").unwrap(),
             PathBuf::from("Nomi Yuji/Nichijou OST/Opening.flac")
@@ -3049,7 +3046,7 @@ mod tests {
             label: "Set".into(),
             scope: rules::CustomTagScope::Album,
         }];
-        let with_set_tag = Template::parse_with_pos_and_custom(
+        let with_set_tag = Template::parse_with_pos(
             "{% set slug = {album}/{title} %}\n{% if set == \"Live\" %}{set}/{slug}{% else %}{album_artist}/{slug}{% endif %}",
             &set_custom,
         )
@@ -3064,6 +3061,7 @@ mod tests {
         // A declared name goes before a tag's, and its last declaration counts.
         let tag_name = Template::parse_with_pos(
             "{% set label = First %}\n{% set label = Fallback %}\n{label}/{album}/{title}",
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -3124,8 +3122,8 @@ mod tests {
             // Adjacent `/` caught after expansion
             ("{% set dir = {album}/ %}\n{dir}/{title}", "consecutive /"),
         ] {
-            let err =
-                Template::parse_with_pos(bad).expect_err(&format!("expected error for:\n{bad}"));
+            let err = Template::parse_with_pos(bad, &[])
+                .expect_err(&format!("expected error for:\n{bad}"));
             assert!(
                 err.message.contains(expect),
                 "for:\n{bad}\nexpected {expect:?}, got {err:?}"
@@ -3134,13 +3132,13 @@ mod tests {
 
         // Per-track folder safeguard points at line 1 when bad inside `{% set %}` itself...
         let bad_def = "{% set bad = {title}/{album} %}\n{album_artist}/{bad}";
-        let e1 = Template::parse_with_pos(bad_def).unwrap_err();
+        let e1 = Template::parse_with_pos(bad_def, &[]).unwrap_err();
         assert_eq!(e1.line, 1, "{e1:?}");
         assert!(e1.message.contains("{title}"), "{e1:?}");
 
         // ...and points at the line 2 `{slug}` usage when a valid `slug` is placed before `/`.
         let bad_use = "{% set slug = {album}/{title} %}\n{album_artist}/{slug}/{slug}";
-        let e2 = Template::parse_with_pos(bad_use).unwrap_err();
+        let e2 = Template::parse_with_pos(bad_use, &[]).unwrap_err();
         assert_eq!(e2.line, 2, "{e2:?}");
         assert!(e2.message.contains("{title}"), "{e2:?}");
     }

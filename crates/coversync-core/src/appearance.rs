@@ -83,11 +83,7 @@ fn tags(custom: &[rules::CustomTag]) -> Vec<Sortable> {
 }
 
 /// Everything the sort menu can offer: "Recently added" and the text tag kinds.
-pub fn sortable() -> Vec<Sortable> {
-    sortable_with_custom(&[])
-}
-
-pub fn sortable_with_custom(custom: &[rules::CustomTag]) -> Vec<Sortable> {
+pub fn sortable(custom: &[rules::CustomTag]) -> Vec<Sortable> {
     let added = Sortable {
         id: ADDED.to_string(),
         label: "Recently added".to_string(),
@@ -98,11 +94,7 @@ pub fn sortable_with_custom(custom: &[rules::CustomTag]) -> Vec<Sortable> {
 
 /// Everything the sidebar can filter by: what albums need and their
 /// collection, then the text tag kinds, less long free text.
-pub fn filterable() -> Vec<Sortable> {
-    filterable_with_custom(&[])
-}
-
-pub fn filterable_with_custom(custom: &[rules::CustomTag]) -> Vec<Sortable> {
+pub fn filterable(custom: &[rules::CustomTag]) -> Vec<Sortable> {
     let own = [
         Sortable {
             id: ATTENTION.to_string(),
@@ -121,11 +113,7 @@ pub fn filterable_with_custom(custom: &[rules::CustomTag]) -> Vec<Sortable> {
     own.into_iter().chain(tags).collect()
 }
 
-pub fn groups() -> Vec<SortGroup> {
-    groups_with_custom(&[])
-}
-
-pub fn groups_with_custom(custom: &[rules::CustomTag]) -> Vec<SortGroup> {
+pub fn groups(custom: &[rules::CustomTag]) -> Vec<SortGroup> {
     let mut out = vec![SortGroup {
         id: LIBRARY.to_string(),
         label: "Library".to_string(),
@@ -175,19 +163,14 @@ impl Default for AppearanceSetup {
 
 impl AppearanceSetup {
     /// Keep known keys once, in the order given, and the cover size in range.
-    pub fn normalize(self) -> Result<Self> {
-        self.normalize_with_custom(&[])
-    }
-
-    /// [`normalize`], also accepting user-defined custom tags.
-    pub fn normalize_with_custom(mut self, custom: &[rules::CustomTag]) -> Result<Self> {
+    pub fn normalize(mut self, custom: &[rules::CustomTag]) -> Result<Self> {
         self.cover_size = self.cover_size.clamp(MIN_COVER_SIZE, MAX_COVER_SIZE);
         if self.sort_tabs.is_empty() {
             return Err(Error::Invalid(
                 "At least one sort option is required.".into(),
             ));
         }
-        let known = sortable_with_custom(custom);
+        let known = sortable(custom);
         if let Some(bad) = self
             .sort_tabs
             .iter()
@@ -202,7 +185,7 @@ impl AppearanceSetup {
                 "At most {MAX_TABS} sort options are allowed in the sort menu."
             )));
         }
-        let filterable = filterable_with_custom(custom);
+        let filterable = filterable(custom);
         if let Some(bad) = self
             .filter_tags
             .iter()
@@ -225,12 +208,12 @@ impl AppearanceSetup {
     /// Drop any saved sort/filter keys that are no longer defined (e.g. a
     /// custom tag removed from Library setup).
     pub fn prune_unknown(mut self, custom: &[rules::CustomTag]) -> Self {
-        let known = sortable_with_custom(custom);
+        let known = sortable(custom);
         self.sort_tabs.retain(|t| known.iter().any(|s| s.id == *t));
         if self.sort_tabs.is_empty() {
             self.sort_tabs = default_tabs();
         }
-        let filterable = filterable_with_custom(custom);
+        let filterable = filterable(custom);
         self.filter_tags
             .retain(|t| filterable.iter().any(|s| s.id == *t));
         self
@@ -264,12 +247,12 @@ mod tests {
             sort_tabs: t.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        let s = tabs(&["label", "date", "label"]).normalize().unwrap();
+        let s = tabs(&["label", "date", "label"]).normalize(&[]).unwrap();
         assert_eq!(s.sort_tabs, ["label", "date"]);
         assert_eq!(s.extra_sort_keys(), ["label"]);
-        assert!(tabs(&[]).normalize().is_err());
-        assert!(tabs(&["rating"]).normalize().is_err());
-        assert!(tabs(&["nope"]).normalize().is_err());
+        assert!(tabs(&[]).normalize(&[]).is_err());
+        assert!(tabs(&["rating"]).normalize(&[]).is_err());
+        assert!(tabs(&["nope"]).normalize(&[]).is_err());
         let parsed: AppearanceSetup = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed, d);
     }
@@ -283,25 +266,27 @@ mod tests {
             filter_tags: t.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        let s = filters(&["label", "genre", "label"]).normalize().unwrap();
+        let s = filters(&["label", "genre", "label"])
+            .normalize(&[])
+            .unwrap();
         assert_eq!(s.filter_tags, ["label", "genre"]);
         // The sidebar can go without filters, unlike the sort menu without sorts.
-        assert!(filters(&[]).normalize().unwrap().filter_tags.is_empty());
+        assert!(filters(&[]).normalize(&[]).unwrap().filter_tags.is_empty());
         for bad in ["added", "lyrics", "rating", "nope"] {
-            assert!(filters(&[bad]).normalize().is_err(), "{bad}");
+            assert!(filters(&[bad]).normalize(&[]).is_err(), "{bad}");
         }
         // Needs attention and Collection filter, with the Library's own, and don't sort.
-        let own: Vec<_> = filterable()
+        let own: Vec<_> = filterable(&[])
             .into_iter()
             .filter(|f| f.group == LIBRARY)
             .map(|f| f.id)
             .collect();
         assert_eq!(own, [ATTENTION, "collection"]);
-        assert!(!sortable().iter().any(|s| own.contains(&s.id)));
+        assert!(!sortable(&[]).iter().any(|s| own.contains(&s.id)));
         assert!(
-            filterable()
+            filterable(&[])
                 .iter()
-                .all(|f| own.contains(&f.id) || sortable().iter().any(|s| s.id == f.id))
+                .all(|f| own.contains(&f.id) || sortable(&[]).iter().any(|s| s.id == f.id))
         );
         // Settings saved before tag filters existed get the defaults.
         let old: AppearanceSetup = serde_json::from_str(r#"{"sort_tabs":["genre"]}"#).unwrap();
@@ -315,7 +300,7 @@ mod tests {
                 cover_size,
                 ..Default::default()
             }
-            .normalize()
+            .normalize(&[])
             .unwrap()
             .cover_size
         };

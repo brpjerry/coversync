@@ -524,9 +524,9 @@ fn appearance_response(
         setup,
         defaults: appearance::DEFAULT_TABS,
         filter_defaults: appearance::DEFAULT_FILTERS,
-        sortable: appearance::sortable_with_custom(custom),
-        filterable: appearance::filterable_with_custom(custom),
-        groups: appearance::groups_with_custom(custom),
+        sortable: appearance::sortable(custom),
+        filterable: appearance::filterable(custom),
+        groups: appearance::groups(custom),
         cover_sizes: appearance::COVER_SIZES,
     })
 }
@@ -658,7 +658,7 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
     blocking(state, move |s| {
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
-        let t = match Template::parse_with_pos_and_custom(&q.structure, custom) {
+        let t = match Template::parse_with_pos(&q.structure, custom) {
             Ok(t) => t.with_separator(&match q.separator {
                 Some(separator) => separator,
                 None => lib_setup.rules.separator.clone(),
@@ -729,7 +729,7 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     continue;
                 };
                 let Ok(mut values) =
-                    tags::read_kinds_with_custom(&path, false, custom).map(|k| k.values)
+                    tags::read_kinds(&path, false, custom).map(|k| k.values)
                 else {
                     continue;
                 };
@@ -1000,7 +1000,7 @@ async fn album_tags(
                     Ok(TrackTags {
                         id: t.id,
                         rel_path: t.rel_path.clone(),
-                        tags: tags::file_tags_with_custom(&path, separator, custom)?,
+                        tags: tags::file_tags(&path, separator, custom)?,
                     })
                 })
                 .collect::<coversync_core::Result<_>>()?;
@@ -1038,7 +1038,6 @@ pub(crate) struct TagWrite {
     /// a new file in a database restored from an older copy. When none of
     /// them is left (its files were all re-created or renamed, say), or
     /// without them, the album is the one its id names now.
-    #[serde(default)]
     pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag kinds (catalog ids) to set on every track; an empty value removes
     /// the kind.
@@ -1268,15 +1267,15 @@ pub(crate) async fn write_tags_inner(
                         .unwrap_or_default();
                     let values = match copies.get(t).copied() {
                         Some(saved) => {
-                            if let Ok(before) = tags::read_kinds_with_custom(&path, false, custom)
+                            if let Ok(before) = tags::read_kinds(&path, false, custom)
                                 && let Ok(dest) = template.render(&before.values, &ext)
                             {
                                 pre_edit_dirs.insert(scan::album_dir(&dest));
                             }
-                            tags::read_kinds_with_custom(saved, false, custom)?.values
+                            tags::read_kinds(saved, false, custom)?.values
                         }
                         None => {
-                            let v = tags::read_kinds_with_custom(&path, false, custom)?.values;
+                            let v = tags::read_kinds(&path, false, custom)?.values;
                             if let Ok(dest) = template.render(&v, &ext) {
                                 pre_edit_dirs.insert(scan::album_dir(&dest));
                             }
@@ -1290,17 +1289,14 @@ pub(crate) async fn write_tags_inner(
                 // tag edits can't split an album Move all just refused). An
                 // edit that itself causes the split (e.g. changing one track's
                 // album title) remains allowed.
-                let plan = if edits.is_empty() || pre_edit_dirs.len() > 1 {
-                    relocate::plan_keeping_album(template, root, &placed, custom)
-                } else {
-                    relocate::plan_with_custom(template, root, &placed, custom)
-                }
-                .map_err(|e| match e {
-                    coversync_core::Error::Invalid(m) => {
-                        coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                    }
-                    e => e,
-                })?;
+                let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
+                let plan = relocate::plan(template, root, &placed, custom, keep_together)
+                    .map_err(|e| match e {
+                        coversync_core::Error::Invalid(m) => {
+                            coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
+                        }
+                        e => e,
+                    })?;
                 // Moves are recorded in the Library folder's own database
                 // (see `relocate::apply`), which its first import makes.
                 if !plan.is_empty() && !s.lib.library_stored()? {
@@ -1783,16 +1779,14 @@ pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced
                     .lib
                     .track_root(t.id)?
                     .ok_or(coversync_core::Error::NotFound)?;
-                let values = tags::read_kinds_with_custom(&path, false, custom)?.values;
+                let values = tags::read_kinds(&path, false, custom)?.values;
                 Ok((path, values))
             })
             .collect::<coversync_core::Result<Vec<_>>>();
         let dir = FsPath::new(&detail.dir)
             .strip_prefix(&root)
             .map_or_else(|_| detail.dir.clone(), |d| d.display().to_string());
-        match placed
-            .and_then(|placed| relocate::plan_keeping_album(&template, &root, &placed, custom))
-        {
+        match placed.and_then(|placed| relocate::plan(&template, &root, &placed, custom, true)) {
             Ok(plan) if plan.is_empty() => {}
             Ok(plan) => to_move.push((detail, dir, plan)),
             Err(e) => failed.push(Unmoved {
@@ -2208,7 +2202,10 @@ mod tests {
         assert!(said.contains("is missing Title"), "{said}");
         assert!(said.ends_with("Nothing was saved."), "{said}");
         let path = state.lib.track_path(track).unwrap().unwrap();
-        assert_eq!(tags::read(&path).unwrap().title.as_deref(), Some("Song"));
+        assert_eq!(
+            tags::read(&path, &[]).unwrap().title.as_deref(),
+            Some("Song")
+        );
     }
 
     #[tokio::test]
@@ -2387,7 +2384,10 @@ mod tests {
         };
         assert!(said.contains("database"), "{said}");
         let file = root.join("Artist/Record/01 - Song 1.flac");
-        assert_eq!(tags::read(&file).unwrap().album.as_deref(), Some("Record"));
+        assert_eq!(
+            tags::read(&file, &[]).unwrap().album.as_deref(),
+            Some("Record")
+        );
 
         // One that moves none goes through, and can still be undone once the
         // first import has made the database.
@@ -2475,7 +2475,7 @@ mod tests {
             by_id(one.id).moved_from,
             std::slice::from_ref(&one.rel_path)
         );
-        let file = tags::read(&root.join(&two.rel_path)).unwrap();
+        let file = tags::read(&root.join(&two.rel_path), &[]).unwrap();
         assert_eq!(file.title.as_deref(), Some("Song 2"));
         // The dates stayed.
         assert!(added_less_id(&root).iter().all(|(_, d)| *d == 1000));
@@ -3003,7 +3003,7 @@ mod tests {
             "{said}"
         );
         assert!(said.ends_with("Nothing was saved."), "{said}");
-        let kept = tags::read(&root.join("Rock/Artist/Tape/Song.mp3")).unwrap();
+        let kept = tags::read(&root.join("Rock/Artist/Tape/Song.mp3"), &[]).unwrap();
         assert_eq!(kept.genre.as_deref(), Some("Rock"));
 
         // The disc total as written stays in the folder name across a save.
@@ -3071,7 +3071,7 @@ mod tests {
         });
         let saved = put(&state, &base.album.id, body).await.unwrap();
         assert_eq!(saved.files_written, 1);
-        let back = tags::read(&root.join(rel)).unwrap();
+        let back = tags::read(&root.join(rel), &[]).unwrap();
         assert_eq!(back.genre.as_deref(), Some("Rock"));
         assert!(state.lib.recorded_moves().unwrap().is_empty());
 
@@ -3489,7 +3489,7 @@ mod tests {
             .iter()
             .map(|t| {
                 let path = state.lib.track_path(t.id).unwrap().unwrap();
-                tags::read(&path).unwrap().genre
+                tags::read(&path, &[]).unwrap().genre
             })
             .collect()
     }
@@ -3867,7 +3867,7 @@ mod tests {
             _ => panic!("saved"),
         }
         let first = state.lib.track_path(base.tracks[0].id).unwrap().unwrap();
-        assert_eq!(tags::read(&first).unwrap().genre, None);
+        assert_eq!(tags::read(&first, &[]).unwrap().genre, None);
         assert_eq!(detail(&state, "Record").version, base.version);
         let copies = std::fs::read_dir(first.parent().unwrap())
             .unwrap()
@@ -3883,7 +3883,7 @@ mod tests {
         std::fs::remove_file(root.join(&base.tracks[2].rel_path)).unwrap();
         let failed = put(&state, &base.album.id, save_on(&base, genre("Jazz"))).await;
         assert!(matches!(failed, Err(TagWriteError::Api(_))));
-        assert_eq!(tags::read(&first).unwrap().genre, None);
+        assert_eq!(tags::read(&first, &[]).unwrap().genre, None);
         assert_eq!(detail(&state, "Record").version, base.version);
     }
 

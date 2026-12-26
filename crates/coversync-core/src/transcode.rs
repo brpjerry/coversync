@@ -52,15 +52,7 @@ pub fn converts(path: &Path) -> Result<bool> {
 /// removes it. Kept only if its audio is `src`'s sample for sample, which
 /// float or 32-bit audio FLAC can't hold isn't, and refused for a file with
 /// more than one audio stream (and cover pictures), which a FLAC would lose.
-pub fn to_flac(src: &Path, dest: &Path) -> Result<PathBuf> {
-    to_flac_with_custom(src, dest, &[])
-}
-
-pub fn to_flac_with_custom(
-    src: &Path,
-    dest: &Path,
-    custom: &[crate::rules::CustomTag],
-) -> Result<PathBuf> {
+pub fn to_flac(src: &Path, dest: &Path, custom: &[crate::rules::CustomTag]) -> Result<PathBuf> {
     let streams = ffprobe(src)?;
     let extra = streams
         .lines()
@@ -95,7 +87,7 @@ pub fn to_flac_with_custom(
                 src.display()
             )));
         }
-        tags::carry_tags_with_custom(src, &flac, custom)?;
+        tags::carry_tags(src, &flac, custom)?;
         std::fs::set_permissions(&flac, std::fs::metadata(src)?.permissions())?;
         Ok(())
     })();
@@ -202,7 +194,7 @@ mod tests {
             assert_eq!(converts(&path(name)).unwrap(), converted, "{name}");
         }
         // 24 bits stay 24.
-        let flac = to_flac(&path("a.wav"), &path("out/a.flac")).unwrap();
+        let flac = to_flac(&path("a.wav"), &path("out/a.flac"), &[]).unwrap();
         let read = lofty::read_from_path(&flac).unwrap();
         assert_eq!(
             lofty::file::AudioFile::properties(&read).bit_depth(),
@@ -228,7 +220,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let refused = to_flac(&two, &path("out/two.flac"))
+        let refused = to_flac(&two, &path("out/two.flac"), &[])
             .unwrap_err()
             .to_string();
         assert!(refused.contains("unsupported extra streams"), "{refused}");

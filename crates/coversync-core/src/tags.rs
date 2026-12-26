@@ -252,11 +252,7 @@ pub fn format_name(ty: FileType) -> String {
     }
 }
 
-pub fn read(path: &Path) -> Result<TrackTags> {
-    read_with_custom(path, &[])
-}
-
-pub fn read_with_custom(path: &Path, custom: &[rules::CustomTag]) -> Result<TrackTags> {
+pub fn read(path: &Path, custom: &[rules::CustomTag]) -> Result<TrackTags> {
     let options = ParseOptions::new().read_cover_art(false);
     let (file, refused) = or_in_part(path, options, |options| read_whole_file(path, options))?;
     if let Some(e) = refused {
@@ -900,18 +896,9 @@ pub struct FileTags {
     pub other: Vec<(String, String)>,
 }
 
-/// The file's tags for the tag editor (see [`FileTags`]). Pictures and the
-/// audio stream aren't read.
-pub fn file_tags(path: &Path, separator: &str) -> Result<FileTags> {
-    file_tags_with_custom(path, separator, &[])
-}
-
-/// [`file_tags`], also mapping configured custom tags into `values`.
-pub fn file_tags_with_custom(
-    path: &Path,
-    separator: &str,
-    custom: &[rules::CustomTag],
-) -> Result<FileTags> {
+/// The file's tags for the tag editor (see [`FileTags`]), configured custom
+/// tags among its `values`. Pictures and the audio stream aren't read.
+pub fn file_tags(path: &Path, separator: &str, custom: &[rules::CustomTag]) -> Result<FileTags> {
     let file = probe_tags(path, false)?;
     let mut out = FileTags::default();
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
@@ -1209,26 +1196,8 @@ pub struct KindValues {
     pub tag_type: TagType,
 }
 
-pub fn read_kinds(path: &Path, pictures: bool) -> Result<KindValues> {
-    read_kinds_with_custom(path, pictures, &[])
-}
-
-pub fn read_kinds_with_custom(
-    path: &Path,
-    pictures: bool,
-    custom: &[rules::CustomTag],
-) -> Result<KindValues> {
-    let file = probe_tags(path, pictures)?;
-    let tag = file.primary_tag().or_else(|| file.first_tag());
-    let mut values = tag.map(values_of).unwrap_or_default();
-    if let Some(tag) = tag {
-        read_unmapped_kinds(tag, custom, &mut values);
-    }
-    Ok(KindValues {
-        values,
-        has_art: pictures && has_pictures(&file),
-        tag_type: file.primary_tag_type(),
-    })
+pub fn read_kinds(path: &Path, pictures: bool, custom: &[rules::CustomTag]) -> Result<KindValues> {
+    kinds_in(path, pictures, None, custom)
 }
 
 /// As [`read_kinds`], but a tag that [holds several
@@ -1243,14 +1212,15 @@ pub fn read_kinds_split(
     path: &Path,
     pictures: bool,
     split: &crate::split::Splitter,
+    custom: &[rules::CustomTag],
 ) -> Result<KindValues> {
-    read_kinds_split_with_custom(path, pictures, split, &[])
+    kinds_in(path, pictures, Some(split), custom)
 }
 
-pub fn read_kinds_split_with_custom(
+fn kinds_in(
     path: &Path,
     pictures: bool,
-    split: &crate::split::Splitter,
+    split: Option<&crate::split::Splitter>,
     custom: &[rules::CustomTag],
 ) -> Result<KindValues> {
     let file = probe_tags(path, pictures)?;
@@ -1258,6 +1228,8 @@ pub fn read_kinds_split_with_custom(
     let mut values = tag.map(values_of).unwrap_or_default();
     if let Some(tag) = tag {
         read_unmapped_kinds(tag, custom, &mut values);
+    }
+    if let (Some(tag), Some(split)) = (tag, split) {
         for kind in rules::CATALOG
             .iter()
             .filter(|k| crate::split::holds_several(k.id))
@@ -1285,12 +1257,7 @@ pub fn read_kinds_split_with_custom(
 /// lofty's generic items, but those with a description (`COMM:iTunNORM`),
 /// pictures (an APE tag's too), the collection, and configured custom tags.
 #[cfg(feature = "server")]
-pub fn carry_tags(src: &Path, flac: &Path) -> Result<()> {
-    carry_tags_with_custom(src, flac, &[])
-}
-
-#[cfg(feature = "server")]
-pub fn carry_tags_with_custom(src: &Path, flac: &Path, custom: &[rules::CustomTag]) -> Result<()> {
+pub fn carry_tags(src: &Path, flac: &Path, custom: &[rules::CustomTag]) -> Result<()> {
     let file = probe_tags(src, true)?;
     let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) else {
         return Ok(());
@@ -1328,15 +1295,7 @@ pub fn carry_tags_with_custom(src: &Path, flac: &Path, custom: &[rules::CustomTa
 
 /// Check, before anything is converted, that `kinds` can be set on a FLAC.
 #[cfg(feature = "server")]
-pub fn check_flac_kinds(kinds: &[(&str, String)]) -> Result<()> {
-    check_flac_kinds_with_custom(kinds, &[])
-}
-
-#[cfg(feature = "server")]
-pub fn check_flac_kinds_with_custom(
-    kinds: &[(&str, String)],
-    custom: &[rules::CustomTag],
-) -> Result<()> {
+pub fn check_flac_kinds(kinds: &[(&str, String)], custom: &[rules::CustomTag]) -> Result<()> {
     apply_kinds(&mut Tag::new(TagType::VorbisComments), kinds, custom)
 }
 
@@ -1359,11 +1318,7 @@ pub fn upc(path: &Path) -> Option<String> {
 /// Whether coversync can write `kind` as text in a `tag_type` tag: numbers
 /// and dates fit any, some formats have no place for, say, MusicBrainz ids,
 /// and an APE tag holds nothing, as coversync doesn't write one.
-pub fn can_store(tag_type: TagType, kind: &str) -> bool {
-    can_store_with_custom(tag_type, kind, &[])
-}
-
-pub fn can_store_with_custom(tag_type: TagType, kind: &str, custom: &[rules::CustomTag]) -> bool {
+pub fn can_store(tag_type: TagType, kind: &str, custom: &[rules::CustomTag]) -> bool {
     if tag_type == TagType::Ape {
         return false;
     }
@@ -1584,7 +1539,7 @@ fn apply_kinds(
     for (id, value) in values {
         if let Some(ct) = rules::custom_tag(id, custom) {
             let v = value.trim();
-            if !v.is_empty() && !can_store_with_custom(tag.tag_type(), id, custom) {
+            if !v.is_empty() && !can_store(tag.tag_type(), id, custom) {
                 return Err(Error::Tags(format!(
                     "{} can't be stored in this file's tag format",
                     ct.label
@@ -1598,7 +1553,7 @@ fn apply_kinds(
         let v = value.trim();
         // Lofty has none of its own: set as the tag is written (`native`).
         if *id == rules::COLLECTION {
-            if !v.is_empty() && !can_store_with_custom(tag.tag_type(), id, custom) {
+            if !v.is_empty() && !can_store(tag.tag_type(), id, custom) {
                 return Err(Error::Tags(format!(
                     "{} can't be stored in this file's tag format",
                     kind.label
@@ -1994,32 +1949,11 @@ pub fn check_kinds(
 
 /// Copy `src` to `dest` (which must not exist), setting `values` on the copy
 /// and embedding `art` if the file has no pictures yet, or with `replace` in
-/// place of its front cover. Returns whether art was embedded. `src` is only
-/// read. The copy is written beside `dest` and renamed into place, so a
-/// failure never leaves a half-written file at `dest`.
-pub fn copy_with_tags(
-    src: &Path,
-    dest: &Path,
-    values: &[(&str, String)],
-    art: Option<&Picture>,
-    replace: bool,
-) -> Result<bool> {
-    copy_with_tags_hashed_with_custom(src, dest, values, &[], art, replace)
-        .map(|(embedded, _)| embedded)
-}
-
-/// Import variant that returns the digest of the final bytes.
+/// place of its front cover. Returns whether art was embedded, and the digest
+/// of the final bytes. `src` is only read. The copy is written beside `dest`
+/// and renamed into place, so a failure never leaves a half-written file at
+/// `dest`.
 pub fn copy_with_tags_hashed(
-    src: &Path,
-    dest: &Path,
-    values: &[(&str, String)],
-    art: Option<&Picture>,
-    replace: bool,
-) -> Result<(bool, crate::hashes::FileHash)> {
-    copy_with_tags_hashed_with_custom(src, dest, values, &[], art, replace)
-}
-
-pub fn copy_with_tags_hashed_with_custom(
     src: &Path,
     dest: &Path,
     values: &[(&str, String)],
@@ -2110,6 +2044,17 @@ pub fn copy_with_tags_hashed_with_custom(
 mod tests {
     use super::*;
 
+    /// [`copy_with_tags_hashed`] without custom tags; whether art was embedded.
+    fn copy_with_tags(
+        src: &Path,
+        dest: &Path,
+        values: &[(&str, String)],
+        art: Option<&Picture>,
+        replace: bool,
+    ) -> Result<bool> {
+        copy_with_tags_hashed(src, dest, values, &[], art, replace).map(|(embedded, _)| embedded)
+    }
+
     #[test]
     fn a_failed_plain_copy_removes_its_staging_file() {
         let dir =
@@ -2118,7 +2063,7 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         let dest = dir.join("failed.wav");
         fs::write(dir.join(".coversync-tmp-failed.wav"), b"partial").unwrap();
-        assert!(copy_with_tags_hashed(&src, &dest, &[], None, false).is_err());
+        assert!(copy_with_tags_hashed(&src, &dest, &[], &[], None, false).is_err());
         assert!(!dest.exists());
         assert!(!dir.join(".coversync-tmp-failed.wav").exists());
     }
@@ -2191,7 +2136,7 @@ mod tests {
 
         let values = [("track_number", "1".to_string())];
         assert!(copy_with_tags(&src, &dest, &values, Some(&art), false).unwrap());
-        let t = read(&dest).unwrap();
+        let t = read(&dest, &[]).unwrap();
         assert_eq!(t.title.as_deref(), Some("Song"));
         assert_eq!(t.album.as_deref(), Some("Record"));
         assert_eq!(t.track_no, Some(1));
@@ -2297,7 +2242,7 @@ mod tests {
         assert_eq!(upc(&path).as_deref(), Some("4547366860535"));
         // Not a barcode lofty knows, so not one read_kinds sees.
         assert!(
-            !read_kinds(&path, false)
+            !read_kinds(&path, false, &[])
                 .unwrap()
                 .values
                 .contains_key("barcode")
@@ -2320,7 +2265,7 @@ mod tests {
         let path = dir.join("a.flac");
         let split = crate::split::Splitter::new(";", &["feat.".into()]);
         flac_with_comments(&path, &["ARTIST=A feat. B", "ARTIST=C", "TITLE=T"]);
-        let read = read_kinds_split(&path, false, &split).unwrap();
+        let read = read_kinds_split(&path, false, &split, &[]).unwrap();
         assert_eq!(read.values["artist"], "A feat. B;C");
         assert_eq!(
             split.rewrite("artist", &read.values["artist"]).unwrap(),
@@ -2328,13 +2273,13 @@ mod tests {
         );
         // As read_kinds sees it.
         assert_eq!(
-            read_kinds(&path, false).unwrap().values["artist"],
+            read_kinds(&path, false, &[]).unwrap().values["artist"],
             "A feat. B"
         );
         // Nothing to split: the first, as ever, and the file's own left alone.
         flac_with_comments(&path, &["ARTIST=A", "ARTIST=C"]);
         assert_eq!(
-            read_kinds_split(&path, false, &split).unwrap().values["artist"],
+            read_kinds_split(&path, false, &split, &[]).unwrap().values["artist"],
             "A"
         );
         // Any tag one of them a substitution changes.
@@ -2346,7 +2291,7 @@ mod tests {
         .unwrap();
         let substitutes = split.substituting(vec![genre]);
         flac_with_comments(&path, &["GENRE=Rock", "GENRE=Pop"]);
-        let read = read_kinds_split(&path, false, &substitutes).unwrap();
+        let read = read_kinds_split(&path, false, &substitutes, &[]).unwrap();
         assert_eq!(read.values["genre"], "Rock;Pop");
         assert_eq!(
             substitutes.rewrite("genre", &read.values["genre"]).unwrap(),
@@ -2364,7 +2309,7 @@ mod tests {
             ["GENRE=Unknown", "GENRE=Rock"],
         ] {
             flac_with_comments(&path, &comments);
-            let read = read_kinds_split(&path, false, &drops).unwrap();
+            let read = read_kinds_split(&path, false, &drops, &[]).unwrap();
             assert_eq!(
                 drops.rewrite("genre", &read.values["genre"]).unwrap(),
                 "Rock"
@@ -2382,7 +2327,7 @@ mod tests {
         };
         let artists = rename("s/^B$/C/", "artists");
         flac_with_comments(&path, &["ARTISTS=A", "ARTISTS=B", "ARTISTS=A"]);
-        let read = read_kinds_split(&path, false, &artists).unwrap();
+        let read = read_kinds_split(&path, false, &artists, &[]).unwrap();
         assert_eq!(
             artists.rewrite("artists", &read.values["artists"]).unwrap(),
             "A;C;A"
@@ -2391,11 +2336,11 @@ mod tests {
         // stay whole, and a date beside a YEAR alias is the date.
         let isrc = rename("s/-//g", "isrc");
         flac_with_comments(&path, &["ISRC=JP-AB1-23-00001", "ISRC=JP-AB1-23-00002"]);
-        let read = read_kinds_split(&path, false, &isrc).unwrap();
+        let read = read_kinds_split(&path, false, &isrc, &[]).unwrap();
         assert_eq!(read.values["isrc"], "JP-AB1-23-00001");
         let month = rename("s/-05-/-06-/", "date");
         flac_with_comments(&path, &["DATE=2003-05-01", "YEAR=2003"]);
-        let read = read_kinds_split(&path, false, &month).unwrap();
+        let read = read_kinds_split(&path, false, &month, &[]).unwrap();
         assert_eq!(
             month.rewrite("date", &read.values["date"]).unwrap(),
             "2003-06-01"
@@ -2523,7 +2468,7 @@ mod tests {
         let path = |name: &str| dir.join(name);
         flac_with_comments(&path("a.flac"), &["TITLE=Song", "collection=Old"]);
         assert_eq!(
-            read_kinds(&path("a.flac"), false).unwrap().values[rules::COLLECTION],
+            read_kinds(&path("a.flac"), false, &[]).unwrap().values[rules::COLLECTION],
             "Old"
         );
         fs::write(
@@ -2574,18 +2519,18 @@ mod tests {
             set(&file, "Saga 2");
             assert_eq!(native(name).as_deref(), Some("Saga 2"), "{name}");
             assert_eq!(
-                read_kinds(&file, false).unwrap().values[rules::COLLECTION],
+                read_kinds(&file, false, &[]).unwrap().values[rules::COLLECTION],
                 "Saga 2",
                 "{name}"
             );
-            let scanned = read(&file).unwrap();
+            let scanned = read(&file, &[]).unwrap();
             assert!(
                 scanned.tag_keys.iter().any(|k| k == rules::COLLECTION),
                 "{name}"
             );
             assert_eq!(scanned.values[rules::COLLECTION], "Saga 2", "{name}");
             // The editor shows it as the kind, not again with the others.
-            let tags = file_tags(&file, ";").unwrap();
+            let tags = file_tags(&file, ";", &[]).unwrap();
             assert_eq!(tags.values[rules::COLLECTION], "Saga 2", "{name}");
             assert!(
                 !tags.other.iter().any(|(k, _)| k.contains("COLLECTION")),
@@ -2598,7 +2543,7 @@ mod tests {
             set(&file, "");
             assert_eq!(native(name), None, "{name}");
             assert!(
-                !read_kinds(&file, false)
+                !read_kinds(&file, false, &[])
                     .unwrap()
                     .values
                     .contains_key(rules::COLLECTION),
@@ -2717,7 +2662,7 @@ mod tests {
         // The artists in their order: the first is still the track's artist.
         assert_eq!(keys(&items, "ARTIST").collect::<Vec<_>>(), ["A", "B"]);
         assert_eq!(
-            read(&path("out.flac")).unwrap().artist.as_deref(),
+            read(&path("out.flac"), &[]).unwrap().artist.as_deref(),
             Some("A")
         );
         // Values lofty would reinterpret are written as they were.
@@ -3115,7 +3060,7 @@ mod tests {
         assert!(written.is_some());
         assert!(!unsync);
         assert_eq!(
-            read_kinds(&dest, false).unwrap().values["track_number"],
+            read_kinds(&dest, false, &[]).unwrap().values["track_number"],
             "1"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -3363,7 +3308,7 @@ mod tests {
         let id3: Id3v2Tag = generic.into();
         flac_with_only_id3v2(&path("in.flac"), &id3);
         assert_eq!(
-            read_kinds(&path("in.flac"), false).unwrap().values["length"],
+            read_kinds(&path("in.flac"), false, &[]).unwrap().values["length"],
             "1000"
         );
         // Clearing a genre it doesn't have.
@@ -3373,7 +3318,7 @@ mod tests {
         let flac = lofty::flac::FlacFile::read_from(&mut f, ParseOptions::new()).unwrap();
         assert!(flac.vorbis_comments().is_none());
         assert_eq!(
-            read_kinds(&path("out.flac"), false).unwrap().values["length"],
+            read_kinds(&path("out.flac"), false, &[]).unwrap().values["length"],
             "1000"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -3606,7 +3551,7 @@ mod tests {
                 "rating:MusicBee=60",
             ],
         );
-        let tags = file_tags(&path, "; ").unwrap();
+        let tags = file_tags(&path, "; ", &[]).unwrap();
         assert_eq!(tags.values["title"], "Song");
         // Held twice: both, joined as an import writes them.
         assert_eq!(tags.values["artists"], "Rin; Riho");
@@ -3648,7 +3593,7 @@ mod tests {
             ("title", "Song!".to_string()),
         ];
         write(&path, &kinds, &[]).unwrap();
-        let tags = file_tags(&path, "; ").unwrap();
+        let tags = file_tags(&path, "; ", &[]).unwrap();
         assert_eq!(tags.values["title"], "Song!");
         assert_eq!(tags.values["label"], "Lantis Company, Limited");
         assert_eq!(tags.values["track_total"], "13");
@@ -3658,7 +3603,10 @@ mod tests {
         // A bad value writes nothing.
         let bad = [("track_total", "thirteen".to_string())];
         assert!(write(&path, &bad, &[]).is_err());
-        assert_eq!(file_tags(&path, "; ").unwrap().values["track_total"], "13");
+        assert_eq!(
+            file_tags(&path, "; ", &[]).unwrap().values["track_total"],
+            "13"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3670,29 +3618,29 @@ mod tests {
         let path = |name: &str| dir.join(name);
         // The fixture's vendor string is "coversync".
         flac_with_comments(&path("plain.flac"), &["TITLE=Song"]);
-        let tags = file_tags(&path("plain.flac"), "; ").unwrap();
+        let tags = file_tags(&path("plain.flac"), "; ", &[]).unwrap();
         assert!(!tags.values.contains_key("encoder"), "{:?}", tags.values);
         flac_with_comments(&path("enc.flac"), &["TITLE=Song", "ENCODER=flac 1.4"]);
         assert_eq!(
-            file_tags(&path("enc.flac"), "; ").unwrap().values["encoder"],
+            file_tags(&path("enc.flac"), "; ", &[]).unwrap().values["encoder"],
             "flac 1.4"
         );
         // Nor do the index, imports or placement.
-        let indexed = read(&path("plain.flac")).unwrap();
+        let indexed = read(&path("plain.flac"), &[]).unwrap();
         assert!(!indexed.values.contains_key("encoder"));
         assert!(!indexed.tag_keys.iter().any(|k| k == "encoder"));
         assert!(
-            !read_kinds(&path("plain.flac"), false)
+            !read_kinds(&path("plain.flac"), false, &[])
                 .unwrap()
                 .values
                 .contains_key("encoder")
         );
         assert_eq!(
-            read(&path("enc.flac")).unwrap().values["encoder"],
+            read(&path("enc.flac"), &[]).unwrap().values["encoder"],
             "flac 1.4"
         );
         assert_eq!(
-            read_kinds(&path("enc.flac"), false).unwrap().values["encoder"],
+            read_kinds(&path("enc.flac"), false, &[]).unwrap().values["encoder"],
             "flac 1.4"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -3758,7 +3706,7 @@ mod tests {
         // MP3: a URL is a value; a described comment, an unknown role and
         // the APE tag are read-only.
         mp3_with_comments(&path("a.mp3"));
-        let tags = file_tags(&path("a.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("a.mp3"), "; ", &[]).unwrap();
         assert_eq!(tags.values["artist_url"], "https://example.org/rin");
         assert_eq!(tags.values["comment"], "Nice");
         assert!(
@@ -3786,7 +3734,7 @@ mod tests {
         fs::write(path("lyrics.mp3"), bytes).unwrap();
         for title in ["One", "Two"] {
             write(&path("lyrics.mp3"), &[("title", title.to_string())], &[]).unwrap();
-            let tags = file_tags(&path("lyrics.mp3"), "; ").unwrap();
+            let tags = file_tags(&path("lyrics.mp3"), "; ", &[]).unwrap();
             assert_eq!(tags.values["title"], title);
             assert!(
                 has_other(&tags, "Lyrics3 · Lyrics", "Hello"),
@@ -3810,7 +3758,7 @@ mod tests {
         id3.set_title("Song".into());
         id3.save_to_path(path("a.wav"), WriteOptions::default())
             .unwrap();
-        let tags = file_tags(&path("a.wav"), "; ").unwrap();
+        let tags = file_tags(&path("a.wav"), "; ", &[]).unwrap();
         assert!(
             has_other(&tags, "RIFF INFO · IXYZ", "custom"),
             "{:?}",
@@ -3834,7 +3782,7 @@ mod tests {
         id3.dump_to(&mut bytes, WriteOptions::default()).unwrap();
         bytes.extend(fs::read(path("plain.flac")).unwrap());
         fs::write(path("id3.flac"), bytes).unwrap();
-        let tags = file_tags(&path("id3.flac"), "; ").unwrap();
+        let tags = file_tags(&path("id3.flac"), "; ", &[]).unwrap();
         assert_eq!(tags.values["title"], "Song");
         assert!(
             has_other(&tags, "ID3v2 · TXXX:coversync test", "custom"),
@@ -3856,7 +3804,7 @@ mod tests {
         ));
         ilst.save_to_path(path("a.m4a"), WriteOptions::default())
             .unwrap();
-        let tags = file_tags(&path("a.m4a"), "; ").unwrap();
+        let tags = file_tags(&path("a.m4a"), "; ", &[]).unwrap();
         assert!(has_other(&tags, "\u{a9}xyz", "x"), "{:?}", other(&tags));
 
         // WavPack: a binary compilation flag isn't a value to type over.
@@ -3866,7 +3814,7 @@ mod tests {
         ape.insert(ApeItem::new("Compilation".into(), ItemValue::Binary(vec![1])).unwrap());
         ape.save_to_path(path("a.wv"), WriteOptions::default())
             .unwrap();
-        let tags = file_tags(&path("a.wv"), "; ").unwrap();
+        let tags = file_tags(&path("a.wv"), "; ", &[]).unwrap();
         assert!(!tags.values.contains_key("compilation"));
         assert!(
             tags.other
@@ -3904,7 +3852,7 @@ mod tests {
             ("artist_url", "https://example.org/riho".to_string()),
         ];
         write(&path("a.mp3"), &kinds, &[]).unwrap();
-        let tags = file_tags(&path("a.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("a.mp3"), "; ", &[]).unwrap();
         assert_eq!(tags.values["comment"], "Better");
         assert_eq!(tags.values["lyrics"], "La la");
         assert_eq!(tags.values["artist_url"], "https://example.org/riho");
@@ -3914,7 +3862,7 @@ mod tests {
         );
         // Clearing the comment leaves the described one too.
         write(&path("a.mp3"), &[("comment", String::new())], &[]).unwrap();
-        let tags = file_tags(&path("a.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("a.mp3"), "; ", &[]).unwrap();
         assert!(!tags.values.contains_key("comment"));
         assert!(
             tags.other
@@ -3932,7 +3880,7 @@ mod tests {
         assert!(refused.to_string().contains("Compilation"), "{refused}");
         write(&path("a.m4a"), &[("compilation", "1".to_string())], &[]).unwrap();
         assert!(
-            file_tags(&path("a.m4a"), "; ")
+            file_tags(&path("a.m4a"), "; ", &[])
                 .unwrap()
                 .values
                 .contains_key("compilation")
@@ -4033,7 +3981,7 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         // On a thread of its own, so a read that never ends fails the test.
         let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(read(&path).is_err()));
+        std::thread::spawn(move || done.send(read(&path, &[]).is_err()));
         let refused = finished.recv_timeout(std::time::Duration::from_secs(20));
         assert_eq!(refused, Ok(true));
         let _ = fs::remove_dir_all(&dir);
@@ -4050,7 +3998,7 @@ mod tests {
         let mut file = b"ID3\x03\x00\x00\x00\x00\x00\x15TYER\0\0\0\x0b\0\0\x002010-08-25".to_vec();
         file.extend(include_bytes!("../tests/fixtures/silence.mp3"));
         fs::write(&path, file).unwrap();
-        let tags = read(&path).unwrap();
+        let tags = read(&path, &[]).unwrap();
         assert_eq!(
             (tags.year, tags.values["date"].as_str()),
             (Some(2010), "2010-08-25")
@@ -4058,7 +4006,7 @@ mod tests {
         // An edit of another tag leaves it.
         let edit = [("title", "Song".into())];
         write(&path, &edit, &[]).unwrap();
-        assert_eq!(read(&path).unwrap().values["date"], "2010-08-25");
+        assert_eq!(read(&path, &[]).unwrap().values["date"], "2010-08-25");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4172,11 +4120,11 @@ mod tests {
             }
 
             let check = |path: &Path| {
-                let tags = read(path).unwrap();
+                let tags = read(path, &[]).unwrap();
                 assert_eq!(tags.title.as_deref(), Some("Song"), "{unread:?}");
                 let read_date = tags.values.get("date").map_or("", String::as_str);
                 assert_eq!(read_date, *date, "{unread:?}");
-                assert_eq!(file_tags(path, "; ").unwrap().values["title"], "Song");
+                assert_eq!(file_tags(path, "; ", &[]).unwrap().values["title"], "Song");
             };
             let check_saved = |path: &Path| {
                 check(path);
@@ -4197,7 +4145,7 @@ mod tests {
                 let edit = [("album", album.into())];
                 write(&path, &edit, &[]).unwrap();
                 check_saved(&path);
-                assert_eq!(read(&path).unwrap().album.as_deref(), Some(album));
+                assert_eq!(read(&path, &[]).unwrap().album.as_deref(), Some(album));
             }
         }
         let _ = fs::remove_dir_all(&dir);
@@ -4216,7 +4164,7 @@ mod tests {
             let edit = [("date", typed.into()), ("comment", "Hello".into())];
             write(&path, &edit, &[]).unwrap();
             assert!(!has_frame(&path, "TDRC", date), "{typed}");
-            let values = read(&path).unwrap().values;
+            let values = read(&path, &[]).unwrap().values;
             assert_eq!(values.get("date").map_or("", String::as_str), typed);
             // A tag can have several comments, so the unreadable one stays.
             assert_eq!(values["comment"], "Hello");
@@ -4225,7 +4173,7 @@ mod tests {
         // Cleared with nothing else in the tag, which goes with it.
         mp3_with_frames(&path, 4, &[("TDRC", b"\x032010/08/25")]);
         write(&path, &[("date", String::new())], &[]).unwrap();
-        assert!(!read(&path).unwrap().values.contains_key("date"));
+        assert!(!read(&path, &[]).unwrap().values.contains_key("date"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4256,7 +4204,7 @@ mod tests {
             let mut before = fs::read(&path).unwrap();
             before[at] = flags;
             fs::write(&path, &before).unwrap();
-            assert_eq!(read(&path).unwrap().title.as_deref(), Some("Song"));
+            assert_eq!(read(&path, &[]).unwrap().title.as_deref(), Some("Song"));
             let checked = check_kinds(&path, &edit, &[]).unwrap_err().to_string();
             let refused = write(&path, &edit, &[]).unwrap_err().to_string();
             assert_eq!(checked, refused);
@@ -4352,14 +4300,14 @@ mod tests {
         id3.save_to_path(path("itunes.mp3"), WriteOptions::default())
             .unwrap();
         assert!(
-            !read_kinds(&path("itunes.mp3"), false)
+            !read_kinds(&path("itunes.mp3"), false, &[])
                 .unwrap()
                 .values
                 .contains_key("comment")
         );
         let file = probe(&path("itunes.mp3"), false).unwrap();
         assert!(!rules::present(file.primary_tag().unwrap()).contains(&"comment"));
-        let tags = file_tags(&path("itunes.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("itunes.mp3"), "; ", &[]).unwrap();
         assert!(
             tags.other.contains(&("UFID:x".into(), "ff00".into())),
             "{:?}",
@@ -4396,7 +4344,7 @@ mod tests {
         }
         v23.extend(include_bytes!("../tests/fixtures/silence.mp3"));
         fs::write(path("v23.mp3"), v23).unwrap();
-        let tags = file_tags(&path("v23.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("v23.mp3"), "; ", &[]).unwrap();
         assert!(tags.values.contains_key("date"), "{:?}", tags.values);
         assert!(
             !tags
@@ -4424,7 +4372,7 @@ mod tests {
         ];
         write(&path("itunes.mp3"), &same, &[]).unwrap();
         assert_eq!(
-            file_tags(&path("itunes.mp3"), "; ").unwrap().values["publisher"],
+            file_tags(&path("itunes.mp3"), "; ", &[]).unwrap().values["publisher"],
             "Lantis"
         );
 
@@ -4443,7 +4391,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            file_tags(&path("a.m4a"), "; ").unwrap().values["track_number"],
+            file_tags(&path("a.m4a"), "; ", &[]).unwrap().values["track_number"],
             "65535"
         );
         let _ = fs::remove_dir_all(&dir);
@@ -4472,7 +4420,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let tags = file_tags(&path("a.mp3"), "; ").unwrap();
+        let tags = file_tags(&path("a.mp3"), "; ", &[]).unwrap();
         assert_eq!(tags.values["genre"], "Rock");
         assert!(
             tags.values["original_date"].starts_with("2010-08-25"),
@@ -4534,7 +4482,7 @@ mod tests {
             [("movement_total", "4"), ("movement_number", "2")],
         ] {
             write(&path("a.mp3"), &kinds(&pair), &[]).unwrap();
-            let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
+            let values = file_tags(&path("a.mp3"), "; ", &[]).unwrap().values;
             assert_eq!(values["movement_number"], "2");
             assert_eq!(values["movement_total"], "4");
         }
@@ -4546,7 +4494,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
+        let values = file_tags(&path("a.mp3"), "; ", &[]).unwrap().values;
         assert_eq!(
             (
                 values["movement_number"].as_str(),
@@ -4558,7 +4506,7 @@ mod tests {
         // settings: a new one of either replaces what the file has there.
         write(&path("a.mp3"), &kinds(&[("encoder_settings", "-V0")]), &[]).unwrap();
         write(&path("a.mp3"), &kinds(&[("encoder", "LAME")]), &[]).unwrap();
-        let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
+        let values = file_tags(&path("a.mp3"), "; ", &[]).unwrap().values;
         assert_eq!(values["encoder_settings"], "LAME");
         assert!(!values.contains_key("encoder"));
         // So are Label and Publisher (TPUB), read as Publisher.
@@ -4566,7 +4514,8 @@ mod tests {
         let label = kinds(&[("album", "Record"), ("label", "Lantis")]);
         check_kinds(&path("a.mp3"), &label, &[]).unwrap();
         write(&path("a.mp3"), &label, &[]).unwrap();
-        let publisher = || file_tags(&path("a.mp3"), "; ").unwrap().values["publisher"].clone();
+        let publisher =
+            || file_tags(&path("a.mp3"), "; ", &[]).unwrap().values["publisher"].clone();
         assert_eq!(publisher(), "Lantis");
         // Both at once can't be stored, whichever comes first, and the file
         // stays as it was. Taking the Label away takes nothing else.
@@ -4581,7 +4530,7 @@ mod tests {
         // A FLAC has a field for each.
         flac_with_comments(&path("a.flac"), &["PUBLISHER=Bandai"]);
         write(&path("a.flac"), &kinds(&[("label", "Lantis")]), &[]).unwrap();
-        let values = file_tags(&path("a.flac"), "; ").unwrap().values;
+        let values = file_tags(&path("a.flac"), "; ", &[]).unwrap().values;
         assert_eq!(
             [&values["label"], &values["publisher"]],
             ["Lantis", "Bandai"]
@@ -4635,7 +4584,7 @@ mod tests {
             ];
             write(&p, &set, &custom).unwrap();
 
-            let scanned = read_with_custom(&p, &custom).unwrap();
+            let scanned = read(&p, &custom).unwrap();
             assert_eq!(
                 scanned.values.get("collection").map(String::as_str),
                 Some("Anime"),
@@ -4652,7 +4601,7 @@ mod tests {
                 "{name}"
             );
 
-            let ft = file_tags_with_custom(&p, "; ", &custom).unwrap();
+            let ft = file_tags(&p, "; ", &custom).unwrap();
             assert_eq!(
                 ft.values.get("series").map(String::as_str),
                 Some("Macross"),
@@ -4678,7 +4627,7 @@ mod tests {
                 ("mood_note", String::new()),
             ];
             write(&p, &update, &custom).unwrap();
-            let after = read_with_custom(&p, &custom).unwrap();
+            let after = read(&p, &custom).unwrap();
             assert_eq!(
                 after.values.get("collection").map(String::as_str),
                 Some("Anime"),
@@ -4698,11 +4647,11 @@ mod tests {
         // Values are trimmed, and blank ones skipped.
         let p_padded = dir.join("padded.flac");
         flac_with_comments(&p_padded, &["SERIES= Macross ", "MOOD_NOTE= "]);
-        let padded = read_with_custom(&p_padded, &custom).unwrap().values;
+        let padded = read(&p_padded, &custom).unwrap().values;
         assert_eq!(padded["series"], "Macross");
         assert!(!padded.contains_key("mood_note"));
 
-        // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags_with_custom.
+        // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags.
         let p_ci = dir.join("ci.mp3");
         fs::write(&p_ci, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
         let mut id3 = lofty::id3::v2::Id3v2Tag::new();
@@ -4715,7 +4664,7 @@ mod tests {
         ));
         id3.save_to_path(&p_ci, WriteOptions::default()).unwrap();
         assert_eq!(
-            read_with_custom(&p_ci, &custom)
+            read(&p_ci, &custom)
                 .unwrap()
                 .values
                 .get("series")
@@ -4724,7 +4673,7 @@ mod tests {
         );
         write(&p_ci, &[("series", "Macross".to_string())], &custom).unwrap();
         assert_eq!(
-            read_with_custom(&p_ci, &custom)
+            read(&p_ci, &custom)
                 .unwrap()
                 .values
                 .get("series")
@@ -4735,9 +4684,9 @@ mod tests {
         {
             let p_carried = dir.join("carried.flac");
             flac_with_comments(&p_carried, &[]);
-            carry_tags_with_custom(&p_ci, &p_carried, &custom).unwrap();
+            carry_tags(&p_ci, &p_carried, &custom).unwrap();
             assert_eq!(
-                read_with_custom(&p_carried, &custom)
+                read(&p_carried, &custom)
                     .unwrap()
                     .values
                     .get("series")

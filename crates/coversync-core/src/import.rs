@@ -247,7 +247,7 @@ pub fn read_album(
     let mut extra = Vec::new();
     for track in &detail.tracks {
         let (path, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
-        let read = tags::read_kinds_split_with_custom(&path, pictures, split, &custom)?;
+        let read = tags::read_kinds_split(&path, pictures, split, &custom)?;
         infos.push(autofill::TrackInfo {
             stem: path
                 .file_stem()
@@ -452,7 +452,7 @@ pub fn plan(
         // A converted file's are checked as a FLAC's; an APE tag isn't written.
         if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write_refs.is_empty() {
             let checked = match to_flac {
-                true => tags::check_flac_kinds_with_custom(&to_write_refs, custom),
+                true => tags::check_flac_kinds(&to_write_refs, custom),
                 false => tags::check_kinds(&path, &to_write_refs, custom),
             };
             if let Err(e) = checked {
@@ -786,7 +786,7 @@ pub fn execute(
                     .map(|(k, v)| (k.as_str(), v.clone()))
                     .collect();
                 let copy = |from: &Path| {
-                    tags::copy_with_tags_hashed_with_custom(
+                    tags::copy_with_tags_hashed(
                         from,
                         &dest,
                         &value_refs,
@@ -797,7 +797,7 @@ pub fn execute(
                 };
                 let (added, hash) = if track.to_flac {
                     // Converted beside its place, then copied in as any file is.
-                    let flac = crate::transcode::to_flac_with_custom(&src, &dest, custom)?;
+                    let flac = crate::transcode::to_flac(&src, &dest, custom)?;
                     let copied = copy(&flac);
                     let _ = fs::remove_file(&flac);
                     copied?
@@ -950,7 +950,7 @@ pub fn execute(
     scan::refresh_covers(lib, covers, progress)?;
 
     let first = &written[0];
-    let album = tags::read(first)?.album;
+    let album = tags::read(first, &[])?.album;
     Ok(ImportResult {
         album_id: scan::album_id_in(
             Collection::Library,

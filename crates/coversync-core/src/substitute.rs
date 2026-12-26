@@ -224,12 +224,7 @@ fn push_text(pieces: &mut Vec<Piece>, c: char) {
 
 /// Library setup's substitutions as saved: trimmed, without blank ones,
 /// each with the tags it changes in catalog order, and each one that runs.
-pub fn normalize(substitutions: Vec<Substitution>) -> Result<Vec<Substitution>> {
-    normalize_with_custom(substitutions, &[])
-}
-
-/// [`normalize`], also accepting user-defined custom tags.
-pub fn normalize_with_custom(
+pub fn normalize(
     substitutions: Vec<Substitution>,
     custom: &[rules::CustomTag],
 ) -> Result<Vec<Substitution>> {
@@ -362,16 +357,19 @@ mod tests {
 
     #[test]
     fn saved_substitutions_are_trimmed_and_name_their_tags_in_catalog_order() {
-        let saved = normalize(vec![
-            Substitution {
-                expression: "  s/a/b/ ".into(),
-                tags: vec!["title".into(), "artist".into(), "title".into()],
-            },
-            Substitution {
-                expression: " ".into(),
-                tags: vec![],
-            },
-        ])
+        let saved = normalize(
+            vec![
+                Substitution {
+                    expression: "  s/a/b/ ".into(),
+                    tags: vec!["title".into(), "artist".into(), "title".into()],
+                },
+                Substitution {
+                    expression: " ".into(),
+                    tags: vec![],
+                },
+            ],
+            &[],
+        )
         .unwrap();
         assert_eq!(
             saved,
@@ -381,10 +379,13 @@ mod tests {
             }]
         );
         let with = |expression: &str, tags: &[&str]| {
-            normalize(vec![Substitution {
-                expression: expression.into(),
-                tags: tags.iter().map(|t| t.to_string()).collect(),
-            }])
+            normalize(
+                vec![Substitution {
+                    expression: expression.into(),
+                    tags: tags.iter().map(|t| t.to_string()).collect(),
+                }],
+                &[],
+            )
         };
         assert!(with("s/a/b/", &[]).is_err());
         assert!(with("s/a/b/", &["nope"]).is_err());
@@ -400,7 +401,7 @@ mod tests {
             33
         ];
         assert!(
-            normalize(many)
+            normalize(many, &[])
                 .unwrap_err()
                 .to_string()
                 .contains("up to 32")

@@ -267,7 +267,7 @@ pub fn index_moved(
     let read = files
         .par_iter()
         .map(|stat| {
-            let t = tags::read_with_custom(&stat.path, &custom)?;
+            let t = tags::read(&stat.path, &custom)?;
             let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
             let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
             Ok((stat.clone(), id, dir, t))
@@ -284,7 +284,7 @@ pub fn index_files(lib: &Library, files: Vec<FileStat>, progress: &Progress) -> 
     for chunk in files.chunks(BATCH) {
         let read: Vec<_> = chunk
             .par_iter()
-            .filter_map(|stat| match tags::read_with_custom(&stat.path, &custom) {
+            .filter_map(|stat| match tags::read(&stat.path, &custom) {
                 Ok(t) => {
                     let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
                     let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
