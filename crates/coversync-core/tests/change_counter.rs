@@ -259,30 +259,34 @@ fn a_move_import_takes_the_inbox_files() {
 }
 
 // Bugs caught: 0, False positives: 0
+#[cfg(unix)]
 #[test]
-fn a_move_whose_copies_fail_leaves_the_originals() {
-    let s = setup("importmovefails");
+fn a_move_whose_flush_fails_leaves_the_originals() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("importflushfails");
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
     let originals = ["Rec/1.flac", "Rec/2.flac"].map(|f| s.inbox.join(f));
     track(&originals[0], "One", "Record", 1);
     track(&originals[1], "Two", "Record", 2);
-    image::DynamicImage::new_rgb8(2, 2)
-        .save(s.inbox.join("Rec/cover.png"))
-        .unwrap();
     s.scan();
-    // Both tracks can be copied, but not the cover after them: a folder has
-    // the name it's written under.
-    let record = s.root.join("Record");
-    fs::create_dir_all(record.join(".coversync-tmp-cover.png")).unwrap();
+    // Files can be added to the folder, but it can't be opened to flush it.
+    let folder = s.root.join("Record");
+    fs::create_dir(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
+    let shut = fs::File::open(&folder).is_err();
     let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    // Root opens it all the same.
+    if !shut {
+        return;
+    }
     assert!(matches!(
         result.unwrap_err(),
-        coversync_core::Error::Io(e) if e.kind() == std::io::ErrorKind::IsADirectory
+        coversync_core::Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
     ));
-    let left = fs::read_dir(&record).unwrap().map(|e| e.unwrap());
-    assert_eq!(left.filter(|e| e.path().is_file()).count(), 0);
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     assert!(originals.iter().all(|f| f.is_file()));
     assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
 }

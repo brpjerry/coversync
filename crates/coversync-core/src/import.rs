@@ -117,9 +117,8 @@ pub struct ImportResult {
     /// What was done with the originals: Copy, whatever the setting, when
     /// `not_moved` says why.
     pub mode: IngestMode,
-    /// Why the originals were kept (and hidden, as in Copy mode) by an
-    /// import that was to move them: with a trash folder they leave the
-    /// Inbox only for there, and it couldn't take them.
+    /// Why a Move import kept the originals, and hid them as in Copy mode:
+    /// the trash folder couldn't take them.
     pub not_moved: Option<String>,
     /// What happened to the album art, e.g. "cover.jpg" or "embedded in 12 files".
     pub art: Option<String>,
