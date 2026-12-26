@@ -5,6 +5,8 @@ import android.text.format.Formatter
 import io.github.brpjerry.coversync.engine.Phase
 import io.github.brpjerry.coversync.engine.Status
 import java.io.File
+import java.util.Locale
+import kotlin.math.roundToLong
 
 /** A sync's state for the screen and the notification. */
 data class RunningWords(val title: String, val detail: String?, val fraction: Float?)
@@ -64,4 +66,32 @@ fun pickedFolder(id: String, internal: File): File? {
         Regex("[0-9A-Fa-f-]+").matches(volume) -> File("/storage").resolve(volume).resolve(path)
         else -> null
     }
+}
+
+fun albums(n: Int): String = if (n == 1) "1 album" else "${count(n.toULong())} albums"
+
+fun tracks(n: Int): String = if (n == 1) "1 track" else "${count(n.toULong())} tracks"
+
+/** A track's length: "3:07", "1:02:45". */
+fun duration(ms: Long): String {
+    val seconds = (ms / 1000.0).roundToLong()
+    val (h, m) = seconds / 3600 to seconds / 60 % 60
+    fun two(n: Long) = n.toString().padStart(2, '0')
+    return if (h > 0) "$h:${two(m)}:${two(seconds % 60)}" else "$m:${two(seconds % 60)}"
+}
+
+/** An album's length: "37 min", "1 h 12 min". */
+fun longDuration(ms: Long): String {
+    val minutes = (ms / 60_000.0).roundToLong()
+    return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
+}
+
+/** "FLAC · 16/44.1", or "MP3 · 320 kbps". */
+fun Track.quality(): String {
+    val detail = when {
+        bitDepth != null && sampleRate != null -> "$bitDepth/${"%.1f".format(Locale.ROOT, sampleRate / 1000.0).removeSuffix(".0")}"
+        bitrate != null -> "$bitrate kbps"
+        else -> return format
+    }
+    return "$format · $detail"
 }

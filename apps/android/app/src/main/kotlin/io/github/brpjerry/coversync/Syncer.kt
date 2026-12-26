@@ -103,6 +103,10 @@ class Syncer(private val context: Context, private val store: Store) {
     /** What's worth telling of the last sync since the app started. */
     val last: StateFlow<String?> = _last.asStateFlow()
 
+    /** How many syncs began since the app started. */
+    var begun = 0
+        private set
+
     /**
      * Asks the server whether there's anything to sync, in place of an earlier
      * question. A sync under way asks once it's over.
@@ -131,6 +135,8 @@ class Syncer(private val context: Context, private val store: Store) {
         checking?.cancel()
         val (pairing, folder) = store.pairing.value to store.folder.value
         _last.value = null
+        begun++
+        store.filesRead = false
         var report: Report? = null
         var held = false
         // The engine keeps the folder open, a deleted one too.
