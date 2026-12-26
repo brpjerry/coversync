@@ -6,6 +6,7 @@ mod samples;
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use coversync_core::cover::CoverCache;
@@ -421,9 +422,6 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
     let was = fs::read(&original).unwrap();
     // A read-only original still takes its tags, in a copy coversync can
     // edit again.
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
-    #[cfg(unix)]
     fs::set_permissions(
         s.root.parent().unwrap().join("Inbox/Record/2.flac"),
         fs::Permissions::from_mode(0o444),
@@ -437,7 +435,6 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
     let path = s.root.join("Saga/Record/02 - Two.flac");
     let copy = tags::read_kinds(&path, false, &[]).unwrap();
     assert_eq!(copy.values["collection"], "Saga");
-    #[cfg(unix)]
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o644
@@ -641,11 +638,7 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
                 ("bpm", "120".to_string()),
             ];
             tags::write(path, &kinds, &[]).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
-            }
+            fs::set_permissions(path, fs::Permissions::from_mode(0o640)).unwrap();
         } else {
             // Not written by coversync: an APE tag, with a cover as an item.
             let mut ape = lofty::ape::ApeTag::default();
@@ -697,12 +690,8 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
         assert_eq!(read.values["collection"], "Saga");
         if name.starts_with("02") {
             assert_eq!(read.values["bpm"], "120");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = fs::metadata(&path).unwrap().permissions().mode();
-                assert_eq!(mode & 0o777, 0o640);
-            }
+            let mode = fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o640);
         } else {
             assert!(read.has_art, "the APE tag's cover");
         }
