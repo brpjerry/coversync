@@ -62,6 +62,8 @@ private class Pinch(private val grid: LazyGridState, val layer: GraphicsLayer, p
     class Before(val picture: ImageBitmap, val index: Int, val place: Rect)
 
     var active by mutableStateOf(false)
+    /** Whether [layer] has the grid yet. Touches can come faster than frames. */
+    var recorded = false
     var center by mutableStateOf(Offset.Zero)
     var give by mutableFloatStateOf(1f)
     var before by mutableStateOf<Before?>(null)
@@ -87,9 +89,9 @@ private class Pinch(private val grid: LazyGridState, val layer: GraphicsLayer, p
             set(to)
             val top = point.y - (point.y - place.top) * from / to
             grid.requestScrollToItem(index, -top.roundToInt())
+            // The new grid takes a frame that would be missing from the motion.
+            repeat(2) { withFrameNanos {} }
             scope.launch {
-                // The new grid takes a frame that would be missing from the motion.
-                repeat(2) { withFrameNanos {} }
                 done.animateTo(1f, spring(0.9f, 420f))
                 before = null
             }
@@ -126,9 +128,8 @@ fun Modifier.pinched(grid: LazyGridState, columns: Int, choice: IntRange, conten
                 if (event.changes.count { it.pressed && it.previousPressed } > 1) {
                     pinch.center = event.calculateCentroid()
                     val point = pinch.center - content
-                    // There's a picture of the grid from the next frame on.
-                    val pictured = pinch.active
                     if (!pinch.active) {
+                        pinch.recorded = false
                         pinch.active = true
                         start = now
                         album = pinch.albumAt(point)
@@ -140,7 +141,7 @@ fun Modifier.pinched(grid: LazyGridState, columns: Int, choice: IntRange, conten
                     pinch.give = (now / wanted).pow(0.35f).coerceIn(0.9f, 1.1f)
                     val next = wanted.roundToInt().coerceIn(choice)
                     // Not back and forth halfway between two.
-                    if (pictured && next != now && abs(wanted - now) > 0.6f) {
+                    if (pinch.recorded && next != now && abs(wanted - now) > 0.6f) {
                         album?.let { pinch.change(it, point, now, next, set) }
                     }
                 }
@@ -175,6 +176,7 @@ fun Modifier.pinched(grid: LazyGridState, columns: Int, choice: IntRange, conten
     }.drawWithContent {
         if (pinch.active) {
             layer.record { this@drawWithContent.drawContent() }
+            pinch.recorded = true
             drawLayer(layer)
         } else {
             drawContent()
