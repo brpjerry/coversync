@@ -87,10 +87,9 @@ This is an early-stage project designed for a single user with a password (see
   case folding applies. A save is rejected before any file is written if the
   folder structure can't produce valid paths: an empty title, two tracks mapping
   to the same path, an existing file at the target path or blocking a directory,
-  a filename starting with `.` (skipped by scans), a folder name starting with
-  `.coversync` (any case), a symlinked folder, a target on another filesystem,
-  any of the constraints above, or a move attempted before the Library database
-  exists (created on first import). If some files fail to move after tags are
+  a symlinked folder, a target on another filesystem, any of the constraints
+  above, or a move attempted before the Library database exists (created on
+  first import). If some files fail to move after tags are
   written (for example, due to a file appearing concurrently), all moved files
   are rolled back and an error is reported. Moves are recorded in the Library
   database before execution, and any moves not yet re-indexed if `coversyncd`
@@ -137,8 +136,9 @@ This is an early-stage project designed for a single user with a password (see
   creates disc subfolders only for multi-disc albums. Generated paths are safe
   for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
   replaced in tag values and disallowed in template text, Windows reserved names
-  (`CON`, `NUL`, `COM1`, etc.) get a leading `_`, and trailing dots and spaces
-  are stripped. Tags referenced on the template branch an album takes (outside
+  (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
+  skip) get a leading `_`, and trailing dots and spaces are stripped. Tags
+  referenced on the template branch an album takes (outside
   `< >`, other than `{collection}`) are automatically required on import. Rules
   and the Library index are stored inside the Library folder itself (see
   [Moving the Library](#moving-the-library)).

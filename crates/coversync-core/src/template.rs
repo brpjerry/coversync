@@ -2753,7 +2753,13 @@ impl Template {
                 continue;
             }
             let mut name = finish(&seg.text);
-            if reserved(&name) {
+            // A scan skips files whose name starts with a dot, and
+            // `.coversync` folders are coversync's own.
+            let taken = match i == last {
+                true => name.starts_with('.'),
+                false => name.to_ascii_lowercase().starts_with(".coversync"),
+            };
+            if taken || reserved(&name) {
                 name = finish(&format!("_{name}"));
             }
             if name.is_empty() {
@@ -3290,6 +3296,20 @@ mod tests {
         }
         for name in ["COM10", "CONSOLE", "con2", "Cover"] {
             assert!(!reserved(name), "{name}");
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn hidden_files_and_coversyncs_own_folders_get_an_underscore() {
+        let t = Template::parse("{album}/{title}").unwrap();
+        for (album, title, path) in [
+            ("A", "...Ready?", "A/_...Ready_.flac"),
+            (".CoverSync-Uploads", "T", "_.CoverSync-Uploads/T.flac"),
+            (".38 Special", "T", ".38 Special/T.flac"),
+        ] {
+            let v = vals(&[("album", album), ("title", title)]);
+            assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from(path));
         }
     }
 
