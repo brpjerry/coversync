@@ -76,10 +76,9 @@ pub fn keep(old: &Path, new: &Path) -> io::Result<Kept> {
     // either end of the file, whichever the save left alone.
     let middle = len / 2;
     let mut best = (0, 0, 0);
-    for at in [(middle + new_len).checked_sub(len), Some(middle)] {
-        let Some(at) = at.filter(|at| *at <= new_len) else {
-            continue;
-        };
+    let from_end = (middle + new_len).checked_sub(len);
+    let places = from_end.filter(|at| *at != middle).into_iter();
+    for at in places.chain([middle]).filter(|at| *at <= new_len) {
         let after = alike(&old, &new, middle, at, true)?;
         if after == 0 {
             continue;

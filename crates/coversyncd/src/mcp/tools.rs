@@ -520,7 +520,7 @@ pub struct UpdateInboxSetupToolParams {
     /// of Move imports ("" disables trash).
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days to keep albums in the trash folder (1–3650).
+    /// Days the trash folder keeps files, and tag saves can be undone (1–3650).
     #[serde(default)]
     pub trash_days: Option<u32>,
 }
