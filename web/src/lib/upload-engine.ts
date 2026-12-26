@@ -382,7 +382,7 @@ export class Uploader {
 			);
 		}
 		if (!transient(status)) return this.#fail(u, (e as Error).message);
-		if (lost(status)) u.lost = true;
+		if (lost(status) && u.id) u.lost = true;
 		if (u.phase !== 'retrying') u.held = u.received;
 		u.failures++;
 		if (!unlimited(status) && u.failures > SERVER_FAILURES)
