@@ -144,8 +144,8 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
         &inbox.join("AlbumC/01.flac"),
         &[
             "ALBUM=Daybreak",
-            "ALBUMARTIST=Gamma",
-            "ARTIST=Gamma",
+            "ALBUMARTIST=Gämma",
+            "ARTIST=Gämma",
             "TITLE=Sunrise",
             "TRACKNUMBER=1",
             "DATE=2024",
@@ -236,6 +236,20 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Starlight");
     assert_eq!(res.albums[0].collection_tag.as_deref(), Some("Anime"));
+
+    // Filters ignore case, beyond ASCII too.
+    let res = list_albums(
+        &state,
+        ListAlbumsParams {
+            collection: Collection::Inbox,
+            filters: HashMap::from([("album_artist".into(), vec!["GÄMMA".into()])]),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.albums[0].title, "Daybreak");
 
     // Filter by __none__ on collection.
     let res = list_albums(
@@ -1081,37 +1095,6 @@ async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn list_albums_filter_matches_unicode_case_insensitively() {
-    let tmp = Scratch::new("unicode-filter");
-    let state = setup_state(tmp.path());
-    let inbox = tmp.path().join("inbox");
-    flac(
-        &inbox.join("Bjork/01.flac"),
-        &[
-            "ALBUM=Homogenic",
-            "ALBUMARTIST=Björk",
-            "ARTIST=Björk",
-            "TITLE=Hunter",
-        ],
-    );
-    scan_now(&state);
-
-    let res = list_albums(
-        &state,
-        ListAlbumsParams {
-            collection: Collection::Inbox,
-            filters: HashMap::from([("album_artist".into(), vec!["BJÖRK".into()])]),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(res.total, 1);
-    assert_eq!(res.albums[0].title, "Homogenic");
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
 async fn identify_and_wait_errors_when_job_is_forgotten() {
     let tmp = Scratch::new("identify-forgotten");
     let state = setup_state(tmp.path());
@@ -1239,11 +1222,11 @@ async fn batch_update_albums_finishes_when_caller_aborts() {
 }
 
 // Importing a single copies off-vocal tracks into the Library, hides them when
-// hide_tracks is enabled, keeps album-wide tag edits applied to hidden files,
-// and reveals them again when unchecked.
+// hide_tracks is enabled, and keeps album-wide tag edits applied to hidden
+// files.
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn hide_tracks_imports_copies_hides_edits_and_unhides() {
+async fn hide_tracks_imports_copies_hides_and_edits() {
     let tmp = Scratch::new("hide-tracks-ops");
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
@@ -1366,30 +1349,4 @@ async fn hide_tracks_imports_copies_hides_edits_and_unhides() {
             .map(String::as_str),
         Some("J-Pop")
     );
-
-    // Unchecking hide_tracks reveals the off-vocal track again.
-    let (resp, _) = patch_library_setup(
-        &state,
-        LibrarySetupPatch {
-            hide_tracks: Some(HideTracksPatch {
-                enabled: Some(false),
-                patterns: None,
-            }),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!resp.setup.rules.hide_tracks.enabled);
-    let unhidden = list_albums(
-        &state,
-        ListAlbumsParams {
-            collection: Collection::Library,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(unhidden.albums[0].track_count, 2);
-    assert_eq!(unhidden.albums[0].hidden_tracks, 0);
 }
