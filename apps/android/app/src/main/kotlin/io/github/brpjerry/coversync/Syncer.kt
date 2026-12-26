@@ -294,12 +294,12 @@ class Syncer(private val context: Context, private val store: Store) {
     private suspend fun follow(watch: Watch) {
         watch.synced(reached)
         var failures = 0
-        var due = watch.next()
+        var due = watch.due()
         while (true) {
             val terms = Terms(due.unmeteredOnly, due.chargingOnly).takeIf { due.reason != Reason.USER }
             _emptied.value = terms != null && emptied()
             if (_emptied.value) {
-                due = watch.next(LOOK_AGAIN)
+                due = watch.due(LOOK_AGAIN)
                 continue
             }
             if (terms != null && !conditions.allow(terms).first()) {
@@ -316,7 +316,22 @@ class Syncer(private val context: Context, private val store: Store) {
             // Tries that get nowhere are spaced out.
             failures = if (complete || report?.changedNothing() == false) 0 else minOf(failures + 1, 7)
             val again = if (report == null) LOOK_AGAIN else report.againSeconds?.toLong()?.seconds
-            due = if (stopped != null || again == null) watch.next() else watch.next(again * (1 shl maxOf(failures - 1, 0)))
+            due = watch.due(again?.takeIf { stopped == null }?.times(1 shl maxOf(failures - 1, 0)))
+        }
+    }
+
+    /** The watch's next word, [wait] as in [next]. It hears of a sync that someone starts meanwhile. */
+    private suspend fun Watch.due(wait: Duration? = null): Due {
+        var left = wait
+        while (true) {
+            val word = flow { emit(left?.let { next(it) } ?: next()) }
+            when (val first = merge(word, ended).first()) {
+                is Due -> return first
+                is Ended -> if (first.stopped == Stopped.BY_USER || first.report?.outcome == Outcome.COMPLETE) {
+                    synced(first.report?.target)
+                    left = null
+                }
+            }
         }
     }
 
