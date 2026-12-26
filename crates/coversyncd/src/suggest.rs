@@ -562,16 +562,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let inbox = dir.join("inbox/album");
-        std::fs::create_dir_all(&inbox).unwrap();
-        // Minimal valid untagged FLAC so identify() without an AcoustID key
-        // returns Evidence { auto_release: None } without any network calls.
-        let mut flac = b"fLaC".to_vec();
-        flac.extend([0x80, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        flac.extend(packed.to_be_bytes());
-        flac.extend([0u8; 16]);
-        flac.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-        std::fs::write(inbox.join("01.flac"), &flac).unwrap();
+        // Untagged, so identify() without an AcoustID key returns
+        // Evidence { auto_release: None } without any network calls.
+        crate::samples::flac(&inbox.join("01.flac"), &[]);
 
         let state = crate::test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();

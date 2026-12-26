@@ -1877,55 +1877,8 @@ pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::{self, flac, flac_with};
     use crate::scan_now as rescan_now;
-
-    /// A FLAC file with these Vorbis comments and a few bytes standing for its audio.
-    fn flac(path: &FsPath, comments: &[&str]) {
-        flac_with_icons(path, comments, 0);
-    }
-
-    /// As `flac`, with `icons` 32x32 file icons (PICTURE blocks of type 1),
-    /// which FLAC allows one of: a save refuses a file with two, as only its
-    /// write finds out (the check before reads no pictures).
-    fn flac_with_icons(path: &FsPath, comments: &[&str], icons: usize) {
-        let mut b = b"fLaC".to_vec();
-        // STREAMINFO: 4096-sample blocks, 44.1 kHz, stereo, 16 bits, no samples.
-        b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        b.extend(packed.to_be_bytes());
-        b.extend([0u8; 16]);
-        for _ in 0..icons {
-            let mut picture = Vec::new();
-            picture.extend(1u32.to_be_bytes());
-            picture.extend(9u32.to_be_bytes());
-            picture.extend(b"image/png");
-            picture.extend(0u32.to_be_bytes());
-            for v in [32u32, 32, 24, 0] {
-                picture.extend(v.to_be_bytes());
-            }
-            picture.extend(4u32.to_be_bytes());
-            picture.extend([1, 2, 3, 4]);
-            b.push(6);
-            b.extend(&(picture.len() as u32).to_be_bytes()[1..]);
-            b.extend(picture);
-        }
-        let mut block = Vec::new();
-        block.extend(9u32.to_le_bytes());
-        block.extend(b"coversync");
-        block.extend((comments.len() as u32).to_le_bytes());
-        for c in comments {
-            block.extend((c.len() as u32).to_le_bytes());
-            block.extend(c.as_bytes());
-        }
-        // The last block: VORBIS_COMMENT.
-        b.push(0x80 | 4);
-        b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-        b.extend(block);
-        // A frame header's sync code and some bytes: lofty's writer expects audio after the metadata.
-        b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b).unwrap();
-    }
 
     /// A daemon's state over an Inbox holding one album and an empty Library
     /// folder, scanned; the Inbox album's id; and the folder, removed with it.
@@ -2061,11 +2014,7 @@ mod tests {
         let (state, _, dir) = daemon();
         // An M4A beside the FLAC, in the same album: MP4 has no publisher field.
         let m4a = dir.path().join("inbox/Artist/Record/02.m4a");
-        std::fs::write(
-            &m4a,
-            include_bytes!("../../coversync-core/tests/fixtures/silence.m4a"),
-        )
-        .unwrap();
+        samples::m4a(&m4a);
         let tags_of = [
             ("title", "Other".into()),
             ("artist", "Artist".into()),
@@ -2913,12 +2862,7 @@ mod tests {
         with_library(&state, &inbox);
         // An MP3, whose ID3v2 genre 17 reads back as Rock.
         let mp3 = inbox.join("Tape/song.mp3");
-        std::fs::create_dir_all(mp3.parent().unwrap()).unwrap();
-        std::fs::write(
-            &mp3,
-            include_bytes!("../../coversync-core/tests/fixtures/silence.mp3"),
-        )
-        .unwrap();
+        samples::mp3(&mp3);
         let tagged = [
             ("title", "Song".into()),
             ("artist", "Artist".into()),
@@ -3805,7 +3749,7 @@ mod tests {
         // The second file has two icons, which only writing it finds: every
         // file's edit is written to a copy before any file changes, so the
         // first stays as it was too.
-        flac_with_icons(
+        flac_with(
             &root.join(&base.tracks[1].rel_path),
             &[
                 "TITLE=Song 2",
@@ -3815,6 +3759,7 @@ mod tests {
                 "TRACKNUMBER=2",
             ],
             2,
+            8,
         );
         let failed = put(&state, &base.album.id, save_on(&base, genre("Rock"))).await;
         match failed {

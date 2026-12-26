@@ -18,31 +18,9 @@ use super::tags::{dry_run_album_tags, update_album_tags};
 use crate::Shared;
 use crate::api::TagWriteError;
 use crate::events::Notice;
+use crate::samples::flac;
 use crate::scan_now;
 use crate::suggest::IdentifyRequest;
-
-/// Minimal valid FLAC file with Vorbis comments and a short frame sync header.
-fn flac(path: &Path, comments: &[&str]) {
-    let mut b = b"fLaC".to_vec();
-    b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    block.extend(9u32.to_le_bytes());
-    block.extend(b"coversync");
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b).unwrap();
-}
 
 fn setup_state(dir: &Path) -> Shared {
     let inbox = dir.join("inbox");

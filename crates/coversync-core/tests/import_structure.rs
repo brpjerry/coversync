@@ -1,6 +1,9 @@
 //! What an import plan makes of a folder structure with optional parts, on
 //! real (tiny) audio files: which values have to agree across an album.
 
+#[path = "common/mod.rs"]
+mod samples;
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,7 +80,7 @@ fn setup(structure: &str) -> Setup {
 
 /// A tiny FLAC tagged with `title`, album "Record" and track `n`.
 fn track(path: &Path, title: &str, n: u32) {
-    flac(path, &[]);
+    samples::flac(path, &[]);
     let edit = [
         ("title", title.into()),
         ("album", "Record".into()),
@@ -593,29 +596,14 @@ fn a_move_without_its_trash_folder_is_a_copy() {
 
 /// A mono 8 kHz WAV of a second's ramp: 16-bit samples, or 32-bit floats
 /// FLAC can't hold.
-fn wav(path: &Path, float: bool) {
-    let (format, bits) = if float { (3u16, 32u16) } else { (1, 16) };
+fn ramp(path: &Path, float: bool) {
     let data: Vec<u8> = (0..8000u32)
         .flat_map(|i| match float {
             true => (i as f32 / 8000.0 + 0.000_01).to_le_bytes().to_vec(),
             false => ((i % 2000) as i16 * 16).to_le_bytes().to_vec(),
         })
         .collect();
-    let mut b = Vec::new();
-    b.extend(b"RIFF");
-    b.extend((4 + 24 + 8 + data.len() as u32).to_le_bytes());
-    b.extend(b"WAVEfmt ");
-    b.extend(16u32.to_le_bytes());
-    b.extend(format.to_le_bytes());
-    b.extend(1u16.to_le_bytes());
-    b.extend(8000u32.to_le_bytes());
-    b.extend((8000 * u32::from(bits) / 8).to_le_bytes());
-    b.extend((bits / 8).to_le_bytes());
-    b.extend(bits.to_le_bytes());
-    b.extend(b"data");
-    b.extend((data.len() as u32).to_le_bytes());
-    b.extend(data);
-    fs::write(path, b).unwrap();
+    samples::wav(path, float, &data);
 }
 
 #[test]
@@ -627,7 +615,7 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
     let s = setup("{collection}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     fs::remove_file(inbox.join("2.flac")).unwrap();
-    wav(&inbox.join("2.wav"), false);
+    ramp(&inbox.join("2.wav"), false);
     let wv = inbox.join("3.wv");
     fs::write(&wv, include_bytes!("fixtures/silence.wv")).unwrap();
     for (n, path) in [(2, &inbox.join("2.wav")), (3, &wv)] {
@@ -732,7 +720,7 @@ fn float_audio_isnt_imported() {
     let s = setup("{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     fs::remove_file(inbox.join("2.flac")).unwrap();
-    wav(&inbox.join("2.wav"), true);
+    ramp(&inbox.join("2.wav"), true);
     let edit = [
         ("title", "Two".into()),
         ("album", "Record".into()),
@@ -808,7 +796,7 @@ fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
         let mut mp3 = b"ID3\x03\0\0\0\0\0".to_vec();
         mp3.push(frames.len() as u8);
         mp3.extend(frames);
-        mp3.extend(include_bytes!("fixtures/silence.mp3"));
+        mp3.extend(samples::MP3);
         fs::write(inbox.join(format!("{n}.mp3")), mp3).unwrap();
         fs::remove_file(inbox.join(format!("{n}.flac"))).unwrap();
     }
@@ -956,34 +944,6 @@ fn with_no_inbox_date_it_falls_back_to_the_import_time() {
     assert!(library[0].added_at >= before, "{}", library[0].added_at);
 }
 
-/// A FLAC file with these Vorbis comments and a few bytes standing for its
-/// audio.
-fn flac(path: &Path, comments: &[&str]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut b = b"fLaC".to_vec();
-    // STREAMINFO: 4096-sample blocks, 44.1 kHz, stereo, 16 bits, no samples.
-    b.extend([
-        0x00, 0x00, 0x00, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0,
-    ]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    let vendor = b"reference libFLAC 1.2.1 20070917";
-    block.extend((vendor.len() as u32).to_le_bytes());
-    block.extend(vendor);
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    fs::write(path, b).unwrap();
-}
-
 /// A FLAC file's vendor string and its Vorbis comments, as written.
 fn comments(path: &Path) -> (String, Vec<(String, String)>) {
     use lofty::file::AudioFile;
@@ -1020,7 +980,7 @@ fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
     })
     .unwrap();
     // Multilingual titles and a rip's table of contents, as a ripper leaves them.
-    flac(
+    samples::flac(
         &inbox.join("Record/01.flac"),
         &[
             "TITLE=Bokura no LIVE",
@@ -1077,7 +1037,7 @@ fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
     ] {
         assert!(has(k, v), "{k}={v} missing from {items:?}");
     }
-    assert_eq!(vendor, "reference libFLAC 1.2.1 20070917");
+    assert_eq!(vendor, "coversync");
     assert!(!items.iter().any(|(k, _)| k == "ENCODER"), "{items:?}");
     // The original is untouched.
     assert_eq!(fs::read(&source).unwrap(), original);
