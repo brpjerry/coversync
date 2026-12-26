@@ -13,6 +13,12 @@ license = "AGPL-3.0-or-later"
 [patch.crates-io]
 paste = { path = "crates/paste" }
 
+# Checking a password is slow by design, and many times slower unoptimized:
+# that was half the time all tests took.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
