@@ -70,8 +70,9 @@ jobs:
         # libraries for 16 KB pages. One library comes from GitHub's raw file
         # server, which can answer 503 for a while: 8 tries take 2 minutes.
         # The release build is main's, as the packages are in CI.
+        # A daemon would still write to the caches while they're saved.
         run: |
-          ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./gradlew \
+          ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./gradlew --no-daemon \
             -Dorg.gradle.internal.repository.max.tentatives=8 \
             :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
             ${{ github.ref == 'refs/heads/main' && ':app:assembleRelease' || '' }}
