@@ -202,8 +202,9 @@ fun LibraryScreen(
 fun needsLook(model: MainModel): Boolean {
     val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
     val emptied by model.emptied.collectAsStateWithLifecycle()
+    val cardOut by model.cardOut.collectAsStateWithLifecycle()
     val check by model.check.collectAsStateWithLifecycle()
-    return !storageAllowed || emptied || check is Check.Failed || check == Check.Refused
+    return !storageAllowed || cardOut || emptied || check is Check.Failed || check == Check.Refused
 }
 
 /** To the Sync page, with a sync's progress around it, or a dot when something there needs a look. */

@@ -8,8 +8,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Environment
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import androidx.core.content.getSystemService
 import io.github.brpjerry.coversync.engine.Status
+import java.io.File
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -56,6 +60,20 @@ class Conditions(private val context: Context) {
         if (networks.activeNetwork == null) trySend(null)
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
+
+    /** Whether the storage that [folder] is on is there: a card can be taken out and put back. */
+    fun mounted(folder: File): Flow<Boolean> = callbackFlow {
+        val storage = context.getSystemService<StorageManager>()!!
+        fun look() = trySend(Environment.getExternalStorageState(folder) == Environment.MEDIA_MOUNTED)
+        val callback = object : StorageManager.StorageVolumeCallback() {
+            override fun onStateChanged(volume: StorageVolume) {
+                look()
+            }
+        }
+        storage.registerStorageVolumeCallback(context.mainExecutor, callback)
+        look()
+        awaitClose { storage.unregisterStorageVolumeCallback(callback) }
+    }.distinctUntilChanged()
 
     /** Whether it's plugged in. Android itself speaks of charging only a while later. */
     private val charging: Flow<Boolean> = callbackFlow {

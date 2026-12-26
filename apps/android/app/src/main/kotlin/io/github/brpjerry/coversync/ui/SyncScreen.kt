@@ -83,14 +83,15 @@ import kotlinx.coroutines.withContext
 fun SyncScreen(model: MainModel, library: LibraryModel) {
     val running by model.running.collectAsStateWithLifecycle()
     val emptied by model.emptied.collectAsStateWithLifecycle()
+    val cardOut by model.cardOut.collectAsStateWithLifecycle()
     val last by model.last.collectAsStateWithLifecycle()
 
     when (val now = running) {
         null -> {
             Standing(model, library)
             LastSection(model)
-            // The server doesn't know when the folder is new or was emptied.
-            if (!emptied && (model.filled || last != null)) RoomSection(model, library)
+            // The server doesn't know when the folder is new, emptied or gone.
+            if (!cardOut && !emptied && (model.filled || last != null)) RoomSection(model, library)
         }
         else -> {
             UnderWay(now, model::stop)
@@ -146,6 +147,7 @@ private fun CopyingSection(running: Running) {
 private fun Standing(model: MainModel, library: LibraryModel) {
     val check by model.check.collectAsStateWithLifecycle()
     val emptied by model.emptied.collectAsStateWithLifecycle()
+    val cardOut by model.cardOut.collectAsStateWithLifecycle()
     val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
     val phone by model.phone.collectAsStateWithLifecycle()
     val trouble by library.trouble.collectAsStateWithLifecycle()
@@ -170,10 +172,14 @@ private fun Standing(model: MainModel, library: LibraryModel) {
             val context = LocalContext.current
             Button({ context.askForFiles() }, Modifier.fillMaxWidth()) { Text("Open settings") }
         }
+        cardOut -> {
+            Hero("The SD card isn't in", "Put it back in to go on syncing.", R.drawable.ic_folder, warning)
+            FolderButton(model)
+        }
         emptied -> {
             Hero(
                 "The folder was emptied or isn't there",
-                "If it's on a card, put the card back in. Sync now downloads your library again.",
+                "Sync now downloads your library again.",
                 R.drawable.ic_folder, warning,
             )
             SyncButton(model)

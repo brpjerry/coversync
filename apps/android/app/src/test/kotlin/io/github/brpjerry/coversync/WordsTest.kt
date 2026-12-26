@@ -25,7 +25,7 @@ class WordsTest {
     @Test
     fun aFolderIsNamedFromTheStorageItIsOn() {
         assertEquals("Music/Coversync", folderName(File("/storage/emulated/0/Music/Coversync"), internal))
-        assertEquals("/storage/1A2B-3C4D/Music", folderName(File("/storage/1A2B-3C4D/Music"), internal))
+        assertEquals("Music on the SD card", folderName(File("/storage/1A2B-3C4D/Music"), internal))
     }
 
     // Bugs caught: 0, False positives: 0

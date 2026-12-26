@@ -82,10 +82,13 @@ fun size(context: Context, bytes: ULong): String = Formatter.formatShortFileSize
 
 /**
  * A folder as people know it: `Music/Coversync` rather than
- * `/storage/emulated/0/Music/Coversync`.
+ * `/storage/emulated/0/Music/Coversync`, and `Music on the SD card` rather than
+ * `/storage/1A2B-3C4D/Music`.
  */
 fun folderName(folder: File, internal: File): String =
-    folder.relativeToOrNull(internal)?.path?.takeUnless { it.startsWith("..") } ?: folder.path
+    folder.relativeToOrNull(internal)?.path?.takeUnless { it.startsWith("..") }
+        ?: Regex("/storage/[0-9A-Fa-f-]+/(.+)").matchEntire(folder.path)?.let { "${it.groupValues[1]} on the SD card" }
+        ?: folder.path
 
 /**
  * The path of a folder picked in Android's own picker, by the ID it has there:

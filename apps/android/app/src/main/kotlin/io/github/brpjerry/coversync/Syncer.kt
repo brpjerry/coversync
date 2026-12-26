@@ -122,6 +122,7 @@ class Syncer(private val context: Context, private val store: Store) {
     private val _running = MutableStateFlow<Running?>(null)
     private val _check = MutableStateFlow<Check>(Check.Asking)
     private val _emptied = MutableStateFlow(false)
+    private val _cardOut = MutableStateFlow(false)
     private val ended = MutableSharedFlow<Ended>(extraBufferCapacity = 1)
     private val opening = Mutex()
     private var open: Triple<Pairing, File, Replica>? = null
@@ -136,6 +137,9 @@ class Syncer(private val context: Context, private val store: Store) {
 
     /** Whether a sync that's due waits because the folder's copy is gone. */
     val emptied: StateFlow<Boolean> = _emptied.asStateFlow()
+
+    /** Whether the folder is on a card that isn't in, as far as [follow] looked. */
+    val cardOut: StateFlow<Boolean> = _cardOut.asStateFlow()
 
     /** How many syncs began since the app started. */
     var begun = 0
@@ -254,9 +258,15 @@ class Syncer(private val context: Context, private val store: Store) {
 
     /**
      * With the app in sight: starts a sync whenever the server tells of a
-     * change, until cancelled or the token is refused.
+     * change, until cancelled or the token is refused. Begins anew when the
+     * folder's card is put back.
      */
-    suspend fun follow() = coroutineScope {
+    suspend fun follow() = conditions.mounted(store.folder.value).collectLatest { mounted ->
+        _cardOut.value = !mounted
+        if (mounted) followServer()
+    }
+
+    private suspend fun followServer() = coroutineScope {
         launch {
             check.collectLatest {
                 while (it is Check.Away) {
@@ -286,8 +296,8 @@ class Syncer(private val context: Context, private val store: Store) {
         var due = watch.next()
         while (true) {
             val terms = Terms(due.unmeteredOnly, due.chargingOnly).takeIf { due.reason != Reason.USER }
-            if (terms != null && emptied()) {
-                _emptied.value = true
+            _emptied.value = terms != null && emptied()
+            if (_emptied.value) {
                 due = watch.next(LOOK_AGAIN)
                 continue
             }
@@ -310,9 +320,8 @@ class Syncer(private val context: Context, private val store: Store) {
     }
 
     /**
-     * Whether the copy that was in the folder is gone. That's likelier a card
-     * that was taken out, or space someone needed, than a wish for another
-     * copy: only a sync someone asks for makes one.
+     * Whether the copy that was in the folder is gone. Someone likelier needed
+     * the space than wants another copy: only a sync someone asks for makes one.
      */
     private fun emptied() = store.filled && !store.folder.value.resolve("$OWN_FOLDER/device.json").exists()
 
@@ -334,6 +343,7 @@ class Syncer(private val context: Context, private val store: Store) {
         reached = null
         _check.value = Check.Asking
         _emptied.value = false
+        _cardOut.value = false
     }
 
     private val listener = object : SyncListener {

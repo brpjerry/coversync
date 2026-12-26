@@ -1159,8 +1159,9 @@ Playback in the app is planned.
 - **Files.** To sync, the app needs **All files access**, which it asks for,
   because the sync engine writes to the folder directly rather than through
   Android's slower file APIs. The folder is `Music/Coversync` unless you choose
-  another. Syncing replaces a file that has the path and name of one in the
-  Library. Other files in the folder are left alone and listed in Sync setup.
+  another, which can be on an SD card. Syncing replaces a file that has the path
+  and name of one in the Library. Other files in the folder are left alone and
+  listed in Sync setup.
 - **Syncing** that starts with the app open continues with the screen off or
   another app open. A notification has its progress and a Stop button; Android
   asks whether to allow it the first time you choose **Sync now**. Stop lasts
@@ -1176,8 +1177,9 @@ Playback in the app is planned.
   Sync setup works at once. With the app closed, it checks every 15 minutes, the
   shortest interval Android allows, for up to 10 minutes at a time. Android
   delays the checks of apps that are rarely opened, unless you choose **Allow in
-  the background**. If the folder was emptied or its card is out, only **Sync
-  now** downloads the Library again.
+  the background**. If the folder was emptied, only **Sync now** downloads the
+  Library again. If it's on an SD card that was taken out, syncing goes on once
+  the card is back.
 - **Manage library** opens the server's web UI in the app, already signed in,
   for importing, tagging and setup. As in the desktop app, it comes through a
   proxy on the phone (`crates/coversync-proxy`), which only the app can use.

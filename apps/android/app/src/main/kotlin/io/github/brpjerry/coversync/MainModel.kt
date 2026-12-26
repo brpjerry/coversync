@@ -37,6 +37,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     val running = syncer.running
     val check = syncer.check
     val emptied = syncer.emptied
+    val cardOut = syncer.cardOut
     val last = store.last
 
     /** Whether the folder has had the whole Library. The server can't tell of a new folder. */
