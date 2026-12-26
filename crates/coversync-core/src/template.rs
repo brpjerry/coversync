@@ -113,14 +113,6 @@ pub struct ParseError {
     pub column: usize,
 }
 
-impl std::fmt::Display for ParseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ParseError {}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Expr {
     /// A tag variable has a non-empty value.
@@ -145,11 +137,35 @@ enum Node {
     Var(String, Option<usize>, usize),
     /// Legacy `< >` optional section (single-segment, non-nested), or `{collection}`.
     Optional(Vec<Node>),
-    /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`.
-    If {
-        branches: Vec<(Expr, Vec<Node>)>,
-        else_branch: Option<Vec<Node>>,
-    },
+    /// `{% if cond %}...{% elif cond %}...{% else %}...{% endif %}`; the
+    /// `{% else %}` is the last branch, without a condition.
+    If(Vec<Branch>),
+}
+
+type Branch = (Option<Expr>, Vec<Node>);
+
+/// Shows `f` every node, an `{% if %}` before what is in its branches.
+fn walk(nodes: &[Node], f: &mut impl FnMut(&Node)) {
+    for node in nodes {
+        f(node);
+        match node {
+            Node::Optional(parts) => walk(parts, f),
+            Node::If(branches) => {
+                for (_, body) in branches {
+                    walk(body, f);
+                }
+            }
+            Node::Text(..) | Node::Slash(_) | Node::Var(..) => {}
+        }
+    }
+}
+
+fn conditions(branches: &[Branch]) -> impl Iterator<Item = &Expr> {
+    branches.iter().filter_map(|(cond, _)| cond.as_ref())
+}
+
+fn has_else(branches: &[Branch]) -> bool {
+    branches.iter().any(|(cond, _)| cond.is_none())
 }
 
 /// A parsed structure template: folders separated by `/`, the last being the file name.
@@ -162,18 +178,12 @@ pub struct Template {
     album_custom: HashSet<String>,
 }
 
-fn known(name: &str, custom: &[rules::CustomTag]) -> Option<String> {
-    if name == YEAR {
-        return Some(YEAR.to_string());
-    }
-    if let Some(k) = rules::kind(name) {
-        return Some(k.id.to_string());
-    }
-    rules::custom_tag(name, custom).map(|c| c.id.clone())
+fn known(name: &str, custom: &[rules::CustomTag]) -> bool {
+    name == YEAR || rules::is_known(name, custom)
 }
 
 /// What the parser's functions give: an error is its byte offset and text,
-/// which [`Template::parse_inner`] turns into a line and column.
+/// which [`Template::parse_with_pos`] turns into a line and column.
 type Parsed<T> = std::result::Result<T, (usize, String)>;
 
 fn fail<T>(at: usize, message: impl Into<String>) -> Parsed<T> {
@@ -215,7 +225,7 @@ fn clean_literal(raw: &str, mut at: usize) -> Parsed<String> {
 
 enum VarToken {
     Tag(Node),
-    Declared(String, usize),
+    Declared(String),
 }
 
 /// Parse `{name}` or `{name:limit}` starting at `at` (which points at `{`).
@@ -257,11 +267,11 @@ fn parse_var_token(
                 ),
             );
         }
-        return Ok((VarToken::Declared(name.to_string(), at), at + end + 1));
+        return Ok((VarToken::Declared(name.to_string()), at + end + 1));
     }
-    let Some(id) = known(name, custom) else {
+    if !known(name, custom) {
         return fail(at, format!("Unknown variable {{{name}}}."));
-    };
+    }
     let limit = match limit {
         None => None,
         Some(n) => match n.parse::<usize>() {
@@ -276,7 +286,8 @@ fn parse_var_token(
             }
         },
     };
-    Ok((VarToken::Tag(Node::Var(id, limit, at)), at + end + 1))
+    let var = Node::Var(name.to_string(), limit, at);
+    Ok((VarToken::Tag(var), at + end + 1))
 }
 
 /// Parse a legacy `< ... >` optional section starting at `at` (pointing at `<`).
@@ -311,9 +322,9 @@ fn parse_optional(
                 let (tok, next) = parse_var_token(source, pos + off, inner_end, custom, vars)?;
                 match tok {
                     VarToken::Tag(var) => parts.push(var),
-                    VarToken::Declared(name, var_at) => {
+                    VarToken::Declared(name) => {
                         return fail(
-                            var_at,
+                            pos + off,
                             format!(
                                 "Declared variable {{{name}}} can't be used inside < >; put < > inside {{% set %}} or use {{% if %}} instead."
                             ),
@@ -476,7 +487,7 @@ impl<'a> ExprParser<'a> {
             }
             Sign(_) => return fail(pos, "Expected a variable name or '(' in condition."),
         };
-        let Some(id) = known(name, self.custom) else {
+        if !known(name, self.custom) {
             let message = match self.vars.contains_key(name) {
                 true => format!(
                     "'{name}' is a declared variable and can't be used in a condition; test the tags inside it instead."
@@ -484,7 +495,7 @@ impl<'a> ExprParser<'a> {
                 false => format!("Unknown variable '{name}' in condition."),
             };
             return fail(pos, message);
-        };
+        }
         let after = self.tokens.get(self.pos + 1).map(|(tok, _)| *tok);
         let (values, negated) = match self.peek() {
             Some(Sign(sign @ ("==" | "!="))) => {
@@ -499,9 +510,9 @@ impl<'a> ExprParser<'a> {
                 self.pos += 2;
                 (self.parse_string_list()?, true)
             }
-            _ => return Ok(Expr::Var(id)),
+            _ => return Ok(Expr::Var(name.to_string())),
         };
-        let any = Expr::In(id, values);
+        let any = Expr::In(name.to_string(), values);
         Ok(match negated {
             true => Expr::Not(Box::new(any)),
             false => any,
@@ -587,14 +598,8 @@ fn remap_offsets(nodes: &mut [Node], at: usize) {
         match node {
             Node::Text(_, pos) | Node::Slash(pos) | Node::Var(_, _, pos) => *pos = at,
             Node::Optional(inner) => remap_offsets(inner, at),
-            Node::If {
-                branches,
-                else_branch,
-            } => {
+            Node::If(branches) => {
                 for (_, body) in branches {
-                    remap_offsets(body, at);
-                }
-                if let Some(body) = else_branch {
                     remap_offsets(body, at);
                 }
             }
@@ -608,7 +613,6 @@ struct Parser<'a> {
     end: usize,
     custom: &'a [rules::CustomTag],
     vars: HashMap<String, Vec<Node>>,
-    check_folder_vars: bool,
 }
 
 const STRAY: &str = "This tag doesn't fit here; check the {% if %} and {% set %} before it.";
@@ -679,9 +683,9 @@ impl Parser<'_> {
                             nodes.push(Node::Optional(vec![Node::Var(id, limit, at)]));
                         }
                         VarToken::Tag(var) => nodes.push(var),
-                        VarToken::Declared(name, use_at) => {
+                        VarToken::Declared(name) => {
                             let mut expanded = self.vars[&name].clone();
-                            remap_offsets(&mut expanded, use_at);
+                            remap_offsets(&mut expanded, at);
                             nodes.extend(expanded);
                         }
                     }
@@ -728,34 +732,26 @@ impl Parser<'_> {
                 }
             }
         };
-        if self.check_folder_vars {
-            validate_folder_vars(&body, false, self.custom)?;
-        }
+        validate_folder_vars(&body, false, self.custom)?;
         self.vars.insert(name.as_str().to_string(), body);
         Ok(())
     }
 
     /// The `{% if %}` at `at`, up to its `{% endif %}`.
-    fn parse_if(&mut self, mut cond: Expr, at: usize, depth: usize) -> Parsed<Node> {
-        const MISSING: &str = "Unclosed {% if %}: missing {% endif %}.";
+    fn parse_if(&mut self, cond: Expr, at: usize, depth: usize) -> Parsed<Node> {
         let mut branches = Vec::new();
-        let else_branch = loop {
+        let mut cond = Some(cond);
+        loop {
             let (body, end) = self.parse_nodes(depth)?;
+            let last = cond.is_none();
             branches.push((cond, body));
-            match end {
-                Some((Directive::Elif(next), _)) => cond = next,
-                Some((Directive::Else, _)) => match self.parse_nodes(depth)? {
-                    (body, Some((Directive::Endif, _))) => break Some(body),
-                    (_, end) => return unclosed(end, at, MISSING),
-                },
-                Some((Directive::Endif, _)) => break None,
-                end => return unclosed(end, at, MISSING),
-            }
-        };
-        Ok(Node::If {
-            branches,
-            else_branch,
-        })
+            cond = match end {
+                Some((Directive::Elif(next), _)) if !last => Some(next),
+                Some((Directive::Else, _)) if !last => None,
+                Some((Directive::Endif, _)) => return Ok(Node::If(branches)),
+                end => return unclosed(end, at, "Unclosed {% if %}: missing {% endif %}."),
+            };
+        }
     }
 }
 
@@ -782,12 +778,9 @@ fn check_slashes(nodes: &[Node], mut refuse: Option<&'static str>) -> Parsed<Opt
             }
             Node::Text(t, _) if t.trim().is_empty() => {}
             Node::Text(..) | Node::Var(..) | Node::Optional(_) => refuse = None,
-            Node::If {
-                branches,
-                else_branch,
-            } => {
+            Node::If(branches) => {
                 let mut after = None;
-                for body in branches.iter().map(|(_, b)| b).chain(else_branch) {
+                for (_, body) in branches {
                     if !is_blank_nodes(body) {
                         after = after.or(check_slashes(body, refuse)?);
                     }
@@ -821,17 +814,9 @@ fn is_track_only(var: &str, custom: &[rules::CustomTag]) -> bool {
 }
 
 fn nodes_can_slash(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| match n {
-        Node::Slash(_) => true,
-        Node::If {
-            branches,
-            else_branch,
-        } => {
-            branches.iter().any(|(_, b)| nodes_can_slash(b))
-                || else_branch.as_deref().is_some_and(nodes_can_slash)
-        }
-        Node::Text(_, _) | Node::Var(..) | Node::Optional(_) => false,
-    })
+    let mut found = false;
+    walk(nodes, &mut |n| found |= matches!(n, Node::Slash(_)));
+    found
 }
 
 /// Reject per-track variables in folder segments (before any reachable `/`),
@@ -853,28 +838,9 @@ fn validate_folder_vars(
                     ),
                 );
             }
-            Node::Optional(parts) if before_slash => {
-                for part in parts {
-                    if let Node::Var(name, _, at) = part
-                        && is_track_only(name, custom)
-                    {
-                        return fail(
-                            *at,
-                            format!(
-                                "{{{name}}} is a per-track tag and can't be used in a folder name (before '/'); it would put each track in its own folder."
-                            ),
-                        );
-                    }
-                }
-            }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
+            Node::Optional(parts) => validate_folder_vars(parts, before_slash, custom)?,
+            Node::If(branches) => {
                 for (_, body) in branches {
-                    validate_folder_vars(body, before_slash, custom)?;
-                }
-                if let Some(body) = else_branch {
                     validate_folder_vars(body, before_slash, custom)?;
                 }
             }
@@ -891,49 +857,26 @@ fn nodes_folder_can_vary(
 ) -> bool {
     for (i, node) in nodes.iter().enumerate() {
         let before_slash = slash_after || nodes_can_slash(&nodes[i + 1..]);
-        match node {
-            Node::Var(name, _, _) if before_slash => {
-                if !is_album_kind(kind_of(name), album_custom) {
-                    return true;
-                }
-            }
-            Node::Optional(parts) if before_slash => {
-                if parts.iter().any(|p| {
-                    matches!(p, Node::Var(name, _, _) if !is_album_kind(kind_of(name), album_custom))
-                }) {
-                    return true;
-                }
-            }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let controls_folder = before_slash
-                    || branches.iter().any(|(_, b)| nodes_can_slash(b))
-                    || else_branch.as_deref().is_some_and(nodes_can_slash);
-                if controls_folder {
-                    let mut cond_vars = Vec::new();
-                    for (cond, _) in branches {
-                        expr_vars(cond, &mut cond_vars);
+        let varies = |var: &String| !is_album_kind(kind_of(var), album_custom);
+        let can_vary = match node {
+            Node::Var(name, _, _) => before_slash && varies(name),
+            Node::Optional(parts) => nodes_folder_can_vary(parts, before_slash, album_custom),
+            Node::If(branches) => {
+                let mut tested = Vec::new();
+                if before_slash || nodes_can_slash(std::slice::from_ref(node)) {
+                    for cond in conditions(branches) {
+                        expr_vars(cond, &mut tested);
                     }
-                    if cond_vars
+                }
+                tested.iter().any(varies)
+                    || branches
                         .iter()
-                        .any(|v| !is_album_kind(kind_of(v), album_custom))
-                    {
-                        return true;
-                    }
-                }
-                if branches
-                    .iter()
-                    .any(|(_, b)| nodes_folder_can_vary(b, before_slash, album_custom))
-                    || else_branch
-                        .as_deref()
-                        .is_some_and(|b| nodes_folder_can_vary(b, before_slash, album_custom))
-                {
-                    return true;
-                }
+                        .any(|(_, b)| nodes_folder_can_vary(b, before_slash, album_custom))
             }
-            _ => {}
+            Node::Text(..) | Node::Slash(_) => false,
+        };
+        if can_vary {
+            return true;
         }
     }
     false
@@ -956,17 +899,10 @@ fn check_tail(nodes: &[Node]) -> Tail {
             Node::Var(..) => return Tail::HasVar,
             Node::Slash(_) => return Tail::Bad,
             Node::Text(_, _) | Node::Optional(_) => {}
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let mut all_have_var = true;
-                let iter = branches
-                    .iter()
-                    .map(|(_, b)| b.as_slice())
-                    .chain(std::iter::once(else_branch.as_deref().unwrap_or(&[])));
-                for branch in iter {
-                    match check_tail(branch) {
+            Node::If(branches) => {
+                let mut all_have_var = has_else(branches);
+                for (_, body) in branches {
+                    match check_tail(body) {
                         Tail::Bad => return Tail::Bad,
                         Tail::NeedsLeft => all_have_var = false,
                         Tail::HasVar => {}
@@ -1009,103 +945,35 @@ fn expr_counts_discs(expr: &Expr) -> bool {
     }
 }
 
-/// Every variable referenced in `nodes` (including conditions and `< >`), in order.
+/// Every variable in `nodes`, also in conditions and `< >`.
 fn collect_vars(nodes: &[Node], out: &mut Vec<String>) {
-    for node in nodes {
-        match node {
-            Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _, _) => push_unique(out, v),
-            Node::Optional(inner) => collect_vars(inner, out),
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                for (cond, body) in branches {
-                    expr_vars(cond, out);
-                    collect_vars(body, out);
-                }
-                if let Some(body) = else_branch {
-                    collect_vars(body, out);
-                }
-            }
-        }
-    }
-}
-
-fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
-    for node in nodes {
-        match node {
-            Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _, _) => {
-                if in_optional && (v == "disc_number" || v == "track_number") {
-                    return true;
-                }
-            }
-            Node::Optional(inner) => {
-                if nodes_counts_discs(inner, true) {
-                    return true;
-                }
-            }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                for (cond, body) in branches {
-                    if expr_counts_discs(cond) || nodes_counts_discs(body, in_optional) {
-                        return true;
-                    }
-                }
-                if let Some(body) = else_branch
-                    && nodes_counts_discs(body, in_optional)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    walk(nodes, &mut |node| match node {
+        Node::Var(v, _, _) => push_unique(out, v),
+        Node::If(branches) => conditions(branches).for_each(|cond| expr_vars(cond, out)),
+        _ => {}
+    });
 }
 
 /// Catalog kinds statically required on EVERY execution path through `nodes`.
 fn collect_required_kinds(nodes: &[Node]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut push = |k: &str| {
-        if !out.iter().any(|x| x == k) {
-            out.push(k.to_string());
-        }
-    };
     for node in nodes {
         match node {
-            Node::Text(_, _) | Node::Slash(_) | Node::Optional(_) => {}
-            Node::Var(v, _, _) => push(kind_of(v)),
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let Some(else_body) = else_branch else {
-                    continue;
-                };
-                let mut iter = branches
-                    .iter()
-                    .map(|(_, b)| collect_required_kinds(b))
-                    .chain(std::iter::once(collect_required_kinds(else_body)));
-                let Some(mut common) = iter.next() else {
-                    continue;
-                };
-                for other in iter {
+            Node::Var(v, _, _) => push_unique(&mut out, kind_of(v)),
+            Node::If(branches) if has_else(branches) => {
+                let mut each = branches.iter().map(|(_, b)| collect_required_kinds(b));
+                let mut common = each.next().unwrap_or_default();
+                for other in each {
                     common.retain(|k| other.contains(k));
                 }
                 for k in common {
-                    push(&k);
+                    push_unique(&mut out, &k);
                 }
             }
+            _ => {}
         }
     }
     out
-}
-
-fn nodes_has_conditionals(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| matches!(n, Node::If { .. }))
 }
 
 /// Collect variables actually inspected by `expr` for a single track (respecting short-circuiting).
@@ -1145,19 +1013,12 @@ fn collect_shown_vars(
                     collect_vars(parts, out);
                 }
             }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let mut matched = false;
-                for (cond, body) in branches {
-                    if eval_expr_vars(cond, values, separator, out) {
-                        collect_shown_vars(body, values, separator, out);
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched && let Some(body) = else_branch {
+            Node::If(branches) => {
+                let taken = branches.iter().find(|(cond, _)| {
+                    cond.as_ref()
+                        .is_none_or(|c| eval_expr_vars(c, values, separator, out))
+                });
+                if let Some((_, body)) = taken {
                     collect_shown_vars(body, values, separator, out);
                 }
             }
@@ -1206,8 +1067,6 @@ struct RenderedSeg {
     text: String,
     /// True while only omitted optional/conditional parts have touched this segment.
     omittable: bool,
-    /// True once any non-empty or non-omittable piece has been emitted into this segment.
-    has_content: bool,
 }
 
 impl RenderedSeg {
@@ -1215,7 +1074,6 @@ impl RenderedSeg {
         Self {
             text: String::new(),
             omittable: true,
-            has_content: false,
         }
     }
 }
@@ -1239,20 +1097,14 @@ fn eval_nodes(
                 // otherwise-omitted folder to stay as `_`.
                 if !t.trim().is_empty() {
                     seg.omittable = false;
-                    seg.has_content = true;
                 }
             }
             Node::Var(v, limit, _) => {
                 let seg = segs.last_mut().expect("at least one segment");
                 seg.omittable = false;
                 match value(values, v, separator) {
-                    Some(val) => {
-                        seg.text.push_str(&shown(&val, *limit));
-                        seg.has_content = true;
-                    }
-                    None => {
-                        push_unique(missing, v);
-                    }
+                    Some(val) => seg.text.push_str(&shown(&val, *limit)),
+                    None => push_unique(missing, v),
                 }
             }
             Node::Optional(parts) => {
@@ -1260,22 +1112,14 @@ fn eval_nodes(
                     let seg = segs.last_mut().expect("at least one segment");
                     seg.text.push_str(&t);
                     seg.omittable = false;
-                    seg.has_content = true;
                 }
             }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let mut matched = false;
-                for (cond, body) in branches {
-                    if eval_expr(cond, values, separator) {
-                        eval_nodes(body, values, separator, segs, missing);
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched && let Some(body) = else_branch {
+            Node::If(branches) => {
+                let taken = branches.iter().find(|(cond, _)| {
+                    cond.as_ref()
+                        .is_none_or(|c| eval_expr(c, values, separator))
+                });
+                if let Some((_, body)) = taken {
                     eval_nodes(body, values, separator, segs, missing);
                 }
             }
@@ -1290,28 +1134,13 @@ impl Template {
         Self::parse_with_pos(source, custom).map_err(|e| Error::Invalid(e.message))
     }
 
-    /// Parse a structure template already stored in the database, allowing
-    /// legacy folder-segment layouts saved before stricter validation so
-    /// upgrades don't break existing installations or silently reset devices.
-    pub fn parse_stored(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
-        Self::parse_inner(source, custom, false).map_err(|e| Error::Invalid(e.message))
-    }
-
     /// Parse a structure template with user-defined custom tags, reporting
     /// 1-based line and column on error.
     pub fn parse_with_pos(
         source: &str,
         custom: &[rules::CustomTag],
     ) -> std::result::Result<Self, ParseError> {
-        Self::parse_inner(source, custom, true)
-    }
-
-    fn parse_inner(
-        source: &str,
-        custom: &[rules::CustomTag],
-        check_folder_vars: bool,
-    ) -> std::result::Result<Self, ParseError> {
-        Self::parse_source(source, custom, check_folder_vars).map_err(|(at, message)| {
+        Self::parse_source(source, custom).map_err(|(at, message)| {
             let before = &source[..at];
             let line_start = before.rfind('\n').map_or(0, |i| i + 1);
             ParseError {
@@ -1322,51 +1151,32 @@ impl Template {
         })
     }
 
-    fn parse_source(
-        source: &str,
-        custom: &[rules::CustomTag],
-        check_folder_vars: bool,
-    ) -> Parsed<Self> {
-        let trimmed = source.trim();
-        if trimmed.is_empty() {
+    fn parse_source(source: &str, custom: &[rules::CustomTag]) -> Parsed<Self> {
+        if source.trim().is_empty() {
             return fail(0, "The folder structure is empty.");
         }
-        let start = source
-            .find(|c: char| !c.is_whitespace())
-            .unwrap_or(source.len());
-        let end = source
-            .rfind(|c: char| !c.is_whitespace())
-            .map_or(start, |i| {
-                i + source[i..].chars().next().unwrap().len_utf8()
-            });
+        let start = source.len() - source.trim_start().len();
+        let end = source.trim_end().len();
         let mut parser = Parser {
             source,
             pos: start,
             end,
             custom,
             vars: HashMap::new(),
-            check_folder_vars,
         };
         let (nodes, end_tag) = parser.parse_nodes(0)?;
         if let Some((_, at)) = end_tag {
             return fail(at, STRAY);
         }
         if is_blank_nodes(&nodes) {
-            let msg = if parser.vars.is_empty() {
-                "The folder structure is empty."
-            } else {
-                "The folder structure has no path after {% set %}."
-            };
-            return fail(start, msg);
+            return fail(start, "The folder structure has no path after {% set %}.");
         }
         let leading =
             "Folder structure must be relative to the library folder; remove the leading /.";
         if check_slashes(&nodes, Some(leading))?.is_some() {
             return fail(end, "Folder structure can't end with /.");
         }
-        if check_folder_vars {
-            validate_folder_vars(&nodes, false, custom)?;
-        }
+        validate_folder_vars(&nodes, false, custom)?;
         if check_tail(&nodes) != Tail::HasVar {
             return fail(
                 end,
@@ -1400,8 +1210,7 @@ impl Template {
         self
     }
 
-    /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions),
-    /// in order of first appearance.
+    /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions).
     pub fn variables(&self) -> Vec<String> {
         let mut out = Vec::new();
         collect_vars(&self.nodes, &mut out);
@@ -1461,23 +1270,14 @@ impl Template {
 
     /// Whether the template contains any `{% if %}` conditional blocks.
     pub fn has_conditionals(&self) -> bool {
-        nodes_has_conditionals(&self.nodes)
+        self.nodes.iter().any(|n| matches!(n, Node::If(_)))
     }
 
     /// Catalog kinds missing for a track on the branch it takes (empty when
     /// every variable on that branch has a value).
     pub fn missing_kinds(&self, values: &HashMap<String, String>) -> Vec<String> {
-        let mut missing = Vec::new();
-        let mut segs = vec![RenderedSeg::empty()];
-        eval_nodes(
-            &self.nodes,
-            values,
-            &self.separator,
-            &mut segs,
-            &mut missing,
-        );
         let mut kinds = Vec::new();
-        for v in missing {
+        for v in self.eval(values).1 {
             push_unique(&mut kinds, kind_of(&v));
         }
         kinds
@@ -1493,7 +1293,17 @@ impl Template {
     /// (see [`one_disc`]): a `< >` holds `disc_number`/`track_number`, or a
     /// condition uses `multi_disc` or `single`.
     pub fn counts_discs(&self) -> bool {
-        nodes_counts_discs(&self.nodes, false)
+        let mut found = false;
+        walk(&self.nodes, &mut |node| {
+            found |= match node {
+                Node::Optional(parts) => parts.iter().any(
+                    |p| matches!(p, Node::Var(v, ..) if v == "disc_number" || v == "track_number"),
+                ),
+                Node::If(branches) => conditions(branches).any(expr_counts_discs),
+                _ => false,
+            }
+        });
+        found
     }
 
     /// Catalog kinds whose values this template reads: every variable's (values
@@ -1524,6 +1334,20 @@ impl Template {
         }
     }
 
+    /// The path's segments, and the variables that had no value.
+    fn eval(&self, values: &HashMap<String, String>) -> (Vec<RenderedSeg>, Vec<String>) {
+        let mut segs = vec![RenderedSeg::empty()];
+        let mut missing = Vec::new();
+        eval_nodes(
+            &self.nodes,
+            values,
+            &self.separator,
+            &mut segs,
+            &mut missing,
+        );
+        (segs, missing)
+    }
+
     /// The relative path even when variables have no value: those are left
     /// empty, and a name left empty is `_`. Also gives the variables that
     /// had no value, optional parts' aside.
@@ -1532,19 +1356,11 @@ impl Template {
         values: &HashMap<String, String>,
         extension: &str,
     ) -> (PathBuf, Vec<String>) {
-        let mut missing = Vec::new();
-        let mut segs = vec![RenderedSeg::empty()];
-        eval_nodes(
-            &self.nodes,
-            values,
-            &self.separator,
-            &mut segs,
-            &mut missing,
-        );
+        let (segs, missing) = self.eval(values);
         let mut path = PathBuf::new();
         let last = segs.len() - 1;
         for (i, seg) in segs.into_iter().enumerate() {
-            if i != last && seg.omittable && !seg.has_content {
+            if i != last && seg.omittable {
                 continue;
             }
             let mut name = finish(&seg.text);
@@ -1769,23 +1585,10 @@ pub fn cut(s: &str, max: usize) -> &str {
 /// replaced (see [`clean`]); a template's own text can't have them.
 pub(crate) const NOT_IN_NAMES: &[char] = &['"', '*', ':', '<', '>', '?', '\\', '|'];
 
-/// A file name's stem and its extension, dot included ("" for none).
-pub fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot)
-            if name.len() - dot <= 17 && name.len() - dot > 1 && !name[dot..].contains(' ') =>
-        {
-            name.split_at(dot)
-        }
-        _ => (name, ""),
-    }
-}
-
 /// Whether Windows keeps `stem` (up to its first dot) for a device, as
 /// CON, NUL, COM1 and the like, which FAT cards and SMB shares can't hold
 /// either. Such a name gets a `_` in front.
 pub(crate) fn reserved(stem: &str) -> bool {
-    // The device names Library setup's cover file name check has.
     static DEVICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])\s*(?:\.|$)")
             .unwrap()
@@ -2703,7 +2506,7 @@ mod tests {
             "multi_disc",
             "single",
         ] {
-            assert!(known(kw, &[]).is_none(), "{kw}");
+            assert!(!known(kw, &[]), "{kw}");
         }
     }
 
@@ -2903,9 +2706,6 @@ mod tests {
             Template::parse_with_pos(good, &custom)
                 .unwrap_or_else(|e| panic!("{good} failed unexpectedly: {e:?}"));
         }
-
-        // Stored templates saved before this check still parse through `parse_stored`.
-        assert!(Template::parse_stored("{title}/{album}", &custom).is_ok());
 
         // Fast-path check for whether folder segments can vary within an agreeing album.
         assert!(
