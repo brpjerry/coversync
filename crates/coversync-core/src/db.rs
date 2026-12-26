@@ -46,6 +46,17 @@ CREATE TABLE IF NOT EXISTS hidden (
     hidden_at INTEGER NOT NULL,
     copy      TEXT
 );
+-- Inbox files a Move import put in the trash folder, at `path` there; undoing
+-- it takes them back to `original`, of the Inbox album `album_id` found in the
+-- folder `root`. `copy`: as in `hidden`.
+CREATE TABLE IF NOT EXISTS trashed (
+    path     TEXT PRIMARY KEY,
+    original TEXT NOT NULL,
+    root     TEXT NOT NULL,
+    album_id TEXT NOT NULL,
+    copy     TEXT
+);
+CREATE INDEX IF NOT EXISTS trashed_copy ON trashed (copy);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -1060,6 +1071,10 @@ pub struct FileStat {
     pub added: Option<i64>,
 }
 
+/// Hides an Inbox file (path, when, its copy in the Library).
+const HIDE: &str = "INSERT INTO hidden (path, hidden_at, copy) VALUES (?1, ?2, ?3)
+     ON CONFLICT (path) DO NOTHING";
+
 /// SQL condition selecting tracks the Inbox shows (not hidden).
 const VISIBLE: &str = "path NOT IN (SELECT path FROM hidden)";
 
@@ -1077,15 +1092,40 @@ pub type IndexedFile = (FileStat, String, PathBuf, TrackTags);
 /// An album's stored cover source, colour and version (see `cover::Cover`).
 type CoverRow = (Option<String>, Option<String>, Option<String>);
 
-/// An Inbox file an import copied into the Library, hidden there since
-/// (see [`Library::import_links`]).
+/// The tables linking an import's originals to their copies: those hidden
+/// in the Inbox, and those in the trash folder.
+const LINKED: [&str; 2] = ["hidden", "trashed"];
+
+/// Take the Library file `copy` from any original it's linked to as its copy.
+fn unlink_copy(tx: &Connection, copy: &Path) -> rusqlite::Result<()> {
+    for table in LINKED {
+        tx.prepare_cached(&format!(
+            "UPDATE main.{table} SET copy = NULL WHERE copy = ?1"
+        ))?
+        .execute([copy.to_string_lossy()])?;
+    }
+    Ok(())
+}
+
+/// An Inbox file an import copied into the Library, hidden there or put in
+/// the trash folder since (see [`Library::import_links`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportLink {
     pub original: PathBuf,
     /// Its copy, an absolute path in the Library folder.
     pub copy: PathBuf,
-    /// The Inbox album the original is in.
+    /// The Inbox album the original is in, or was.
     pub inbox_album: String,
+    /// Where the original is, if a Move import took it from the Inbox.
+    pub trashed: Option<Trashed>,
+}
+
+/// An original in the trash folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trashed {
+    pub path: PathBuf,
+    /// The folder scanned for the Inbox that it was in.
+    pub root: PathBuf,
 }
 
 /// Where an album's cover comes from.
@@ -2188,32 +2228,29 @@ impl Library {
                 .iter()
                 .map(|(from, to)| Ok((rel(from)?, rel(to)?)))
                 .collect::<Result<_>>()?;
-            // Hidden Inbox files stay linked to their copies (see
-            // `hide_copied`): each link found before any is changed, so
-            // tracks trading paths keep their own.
+            // Imports' originals stay linked to their copies (see
+            // `hide_copied` and `trash_copied`): each link found before any
+            // is changed, so tracks trading paths keep their own.
             let mut links = Vec::new();
-            {
+            for table in LINKED {
                 let mut copied =
-                    tx.prepare_cached("SELECT path FROM main.hidden WHERE copy = ?1")?;
+                    tx.prepare_cached(&format!("SELECT path FROM main.{table} WHERE copy = ?1"))?;
                 for (from, to) in &pairs {
                     let from = root.join(from);
                     for original in
                         copied.query_map([from.to_string_lossy()], |r| r.get::<_, String>(0))?
                     {
-                        links.push((original?, root.join(to)));
+                        links.push((table, original?, root.join(to)));
                     }
                 }
             }
             // A link to a file gone from a path a copy moves to goes.
             for (_, to) in &pairs {
-                tx.execute(
-                    "UPDATE main.hidden SET copy = NULL WHERE copy = ?1",
-                    [root.join(to).to_string_lossy()],
-                )?;
+                unlink_copy(&tx, &root.join(to))?;
             }
-            for (original, to) in links {
+            for (table, original, to) in links {
                 tx.execute(
-                    "UPDATE main.hidden SET copy = ?1 WHERE path = ?2",
+                    &format!("UPDATE main.{table} SET copy = ?1 WHERE path = ?2"),
                     params![to.to_string_lossy(), original],
                 )?;
             }
@@ -2417,15 +2454,13 @@ impl Library {
             let mut inbox = tx.prepare_cached("DELETE FROM main.tracks WHERE path = ?1")?;
             let mut lib = tx.prepare_cached("DELETE FROM lib.tracks WHERE path = ?1")?;
             let mut show = tx.prepare_cached("DELETE FROM main.hidden WHERE path = ?1")?;
-            // A copy forgotten is no import's any more: a file put at its
-            // path later isn't one to undo.
-            let mut unlink =
-                tx.prepare_cached("UPDATE main.hidden SET copy = NULL WHERE copy = ?1")?;
             for p in paths {
                 inbox_gone += inbox.execute([p.to_string_lossy()])?;
                 if let Some(rel) = library.as_deref().and_then(|r| p.strip_prefix(r).ok()) {
                     lib_gone += lib.execute([rel.to_string_lossy()])?;
-                    unlink.execute([p.to_string_lossy()])?;
+                    // A copy forgotten is no import's any more: a file put
+                    // at its path later isn't one to undo.
+                    unlink_copy(&tx, p)?;
                 }
             }
             for p in shown {
@@ -2796,7 +2831,13 @@ impl Library {
         let refs: Vec<&Track> = tracks.iter().collect();
         let added = album_added(collection, added.into_iter());
         let album = summarize(id, &refs, added, cover.as_ref());
-        let undo_import = collection == Collection::Library && self.import_links(id)?.is_some();
+        // Not once the trash folder has been emptied of its originals.
+        let undo_import = collection == Collection::Library
+            && self.import_links(id)?.is_some_and(|links| {
+                links
+                    .iter()
+                    .all(|l| l.trashed.as_ref().is_none_or(|t| t.path.is_file()))
+            });
         Ok(Some(AlbumDetail {
             album,
             dir,
@@ -2808,33 +2849,49 @@ impl Library {
 
     /// The Inbox originals of Library album `album_id`'s tracks, when its
     /// import can be undone: every one of its tracks is the copy an import
-    /// made of an Inbox file, hidden and indexed there still (not shown again
-    /// by Show hidden files). None otherwise.
+    /// made of an Inbox file, either hidden and indexed there still (not
+    /// shown again by Show hidden files), or put in the trash folder (which
+    /// may have been emptied of it since). None otherwise.
     pub fn import_links(&self, album_id: &str) -> Result<Option<Vec<ImportLink>>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(
-            "SELECT t.path, h.path, i.album_id FROM temp.library_tracks t
+            "SELECT t.path, h.path, i.album_id, x.original, x.album_id, x.path, x.root
+             FROM temp.library_tracks t
                 LEFT JOIN main.hidden h ON h.copy = t.path
                 LEFT JOIN main.tracks i ON i.path = h.path
+                LEFT JOIN main.trashed x ON x.copy = t.path
              WHERE t.album_id = ?1",
         )?;
         let rows = stmt.query_map([album_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
+            let copy = PathBuf::from(r.get::<_, String>(0)?);
+            if let (Some(original), Some(inbox_album)) = (r.get::<_, Option<String>>(1)?, r.get(2)?)
+            {
+                return Ok(Some(ImportLink {
+                    original: original.into(),
+                    copy,
+                    inbox_album,
+                    trashed: None,
+                }));
+            }
+            let Some(original) = r.get::<_, Option<String>>(3)? else {
+                return Ok(None);
+            };
+            Ok(Some(ImportLink {
+                original: original.into(),
+                copy,
+                inbox_album: r.get(4)?,
+                trashed: Some(Trashed {
+                    path: r.get::<_, String>(5)?.into(),
+                    root: r.get::<_, String>(6)?.into(),
+                }),
+            }))
         })?;
         let mut links = Vec::new();
         for row in rows {
-            let (copy, Some(original), Some(inbox_album)) = row? else {
+            let Some(link) = row? else {
                 return Ok(None);
             };
-            links.push(ImportLink {
-                original: original.into(),
-                copy: copy.into(),
-                inbox_album,
-            });
+            links.push(link);
         }
         Ok((!links.is_empty()).then_some(links))
     }
@@ -3322,12 +3379,12 @@ impl Library {
             // A copy is one original's: another's link to its path is stale.
             let mut unlink =
                 tx.prepare_cached("UPDATE hidden SET copy = NULL WHERE copy = ?1 AND path <> ?2")?;
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO hidden (path, hidden_at, copy) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (path) DO NOTHING",
-            )?;
+            let mut unlink_trashed =
+                tx.prepare_cached("UPDATE trashed SET copy = NULL WHERE copy = ?1")?;
+            let mut stmt = tx.prepare_cached(HIDE)?;
             for (original, copy) in copied {
                 unlink.execute([copy.to_string_lossy(), original.to_string_lossy()])?;
+                unlink_trashed.execute([copy.to_string_lossy()])?;
                 hidden += stmt.execute(params![
                     original.to_string_lossy(),
                     now,
@@ -3339,6 +3396,70 @@ impl Library {
             bump(&tx, "main", INBOX_GENERATION)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Forget the Inbox originals a Move import put in the trash folder, and
+    /// keep where each went, linked to its copy, for [`Self::import_links`].
+    pub fn trash_copied(&self, links: &[ImportLink]) -> Result<()> {
+        let originals: Vec<PathBuf> = links.iter().map(|l| l.original.clone()).collect();
+        self.remove_paths(&originals)?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO trashed (path, original, root, album_id, copy)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for l in links {
+                let Some(t) = &l.trashed else { continue };
+                unlink_copy(&tx, &l.copy)?;
+                stmt.execute(params![
+                    t.path.to_string_lossy(),
+                    l.original.to_string_lossy(),
+                    t.root.to_string_lossy(),
+                    l.inbox_album,
+                    l.copy.to_string_lossy()
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The originals of `links`, back in the Inbox from the trash folder:
+    /// hidden there, each linked to its copy, as a Copy import leaves them.
+    pub fn restore_trashed(&self, links: &[ImportLink], now: i64) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut hide = tx.prepare_cached(HIDE)?;
+            let mut forget = tx.prepare_cached("DELETE FROM trashed WHERE path = ?1")?;
+            for l in links {
+                let Some(t) = &l.trashed else { continue };
+                forget.execute([t.path.to_string_lossy()])?;
+                hide.execute(params![
+                    l.original.to_string_lossy(),
+                    now,
+                    l.copy.to_string_lossy()
+                ])?;
+            }
+        }
+        bump(&tx, "main", INBOX_GENERATION)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Forget the originals that were in `emptied`, albums gone from the
+    /// trash folder: their imports can't be undone any more.
+    pub fn forget_trashed(&self, emptied: &[PathBuf]) -> Result<()> {
+        let conn = self.conn();
+        for entry in emptied {
+            conn.execute(
+                "DELETE FROM trashed WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
+                [entry.to_string_lossy()],
+            )?;
+        }
         Ok(())
     }
 
@@ -4910,6 +5031,7 @@ mod tests {
         assert!(!ids.contains(&first));
     }
 
+    // Bugs caught: 1, False positives: 0
     #[test]
     fn the_inbox_counts_its_changes() {
         let lib = Library::open(&temp_db("inboxcount")).unwrap();
@@ -5343,8 +5465,9 @@ mod tests {
         assert_eq!(lib.cover_jobs().unwrap().len(), 1, "looked at again");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn hidden_files_stay_linked_to_their_copies_as_these_move() {
+    fn originals_stay_linked_to_their_copies_as_these_move() {
         let dir = temp_dir("importlinks", &["state", "Lib"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
@@ -5440,6 +5563,38 @@ mod tests {
         assert!(undoable(&lib));
         lib.unhide_all().unwrap();
         assert!(!undoable(&lib));
+
+        // Originals in the trash folder keep their links the same way, until
+        // it's emptied of them.
+        let trash = dir.join("Trash");
+        let links: Vec<ImportLink> = copied
+            .iter()
+            .map(|(original, copy)| ImportLink {
+                original: original.clone(),
+                copy: copy.clone(),
+                inbox_album: "a".into(),
+                trashed: Some(Trashed {
+                    path: trash.join("A").join(original.file_name().unwrap()),
+                    root: "/m".into(),
+                }),
+            })
+            .collect();
+        lib.trash_copied(&links).unwrap();
+        assert!(lib.album("a").unwrap().is_none(), "gone from the Inbox");
+        assert_eq!(lib.import_links(&album).unwrap().unwrap(), links);
+        lib.upsert_moving(
+            &[library_file(&root, "A/3.flac", "A", 7)],
+            &[(root.join("A/1.flac"), root.join("A/3.flac"))],
+            None,
+        )
+        .unwrap();
+        let moved = lib.import_links(&album).unwrap().unwrap();
+        let first = moved.iter().find(|l| l.original == links[0].original);
+        assert_eq!(first.unwrap().copy, root.join("A/3.flac"));
+        lib.forget_trashed(&[trash.join("B")]).unwrap();
+        assert!(lib.import_links(&album).unwrap().is_some());
+        lib.forget_trashed(&[trash.join("A")]).unwrap();
+        assert!(lib.import_links(&album).unwrap().is_none());
     }
 
     #[test]

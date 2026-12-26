@@ -38,12 +38,13 @@ pub struct InboxSetup {
     /// the Library in the Inbox's order.
     #[serde(default)]
     pub keep_added: bool,
-    /// Where deleted albums go, an absolute path apart from the Inbox,
-    /// uploads and Library folders; kept there `trash_days`, then deleted
-    /// for good. None: deleting an album deletes its files outright.
+    /// Where deleted albums and the originals of Move imports go, an
+    /// absolute path apart from the Inbox, uploads and Library folders; kept
+    /// there `trash_days`, then deleted for good. None: they're deleted
+    /// outright.
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days a deleted album stays in the trash folder.
+    /// Days an album stays in the trash folder.
     #[serde(default = "trash_days")]
     pub trash_days: u32,
 }

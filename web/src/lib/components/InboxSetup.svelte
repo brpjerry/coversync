@@ -50,7 +50,8 @@
 			id: 'move',
 			label: 'Move',
 			icon: Move,
-			description: 'Moves files directly into the Library and removes them from the Inbox.'
+			description:
+				'Moves files into the Library. With a trash folder, originals are kept there for a while so the import can be undone; without one, they are deleted.'
 		}
 	];
 
@@ -387,8 +388,8 @@
 				<div>
 					<h2 id="trash-title">Trash</h2>
 					<p>
-						Deleted albums from the Inbox or Library are moved here and automatically purged after
-						the retention period (checked hourly).
+						Deleted albums and the originals of Move imports are moved here and automatically purged
+						after the retention period (checked hourly).
 					</p>
 				</div>
 			</header>
@@ -402,7 +403,7 @@
 				/>
 				{#if inboxSetup.trash.trim()}
 					<label class="days" transition:slide={{ duration: 180 }}>
-						<span class="days-label">Keep deleted albums for</span>
+						<span class="days-label">Keep albums for</span>
 						<input
 							type="number"
 							min="1"
@@ -416,9 +417,9 @@
 					</label>
 				{/if}
 				<p class="field-help">
-					Each deleted album is stored in its own folder; move it back to restore. Leave blank to
-					delete files permanently. Must be outside the Inbox, uploads, and Library folders.
-					Changing this folder leaves previously trashed albums in the old location.
+					Each album is stored in its own folder; move it back to restore. Leave blank to delete
+					files permanently. Must be outside the Inbox, uploads, and Library folders. Changing this
+					folder leaves previously trashed albums in the old location.
 				</p>
 			</div>
 		</section>

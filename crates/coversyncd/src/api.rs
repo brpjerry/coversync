@@ -4117,9 +4117,14 @@ mod tests {
         assert!(trash.join("Record (2)/01.flac").exists());
 
         let now = upload::now();
-        assert_eq!(coversync_core::trash::empty(&trash, 30, now).unwrap(), 0);
         assert_eq!(
-            coversync_core::trash::empty(&trash, 30, now + 30 * 24 * 60 * 60).unwrap(),
+            coversync_core::trash::empty(&trash, 30, now).unwrap().len(),
+            0
+        );
+        assert_eq!(
+            coversync_core::trash::empty(&trash, 30, now + 30 * 24 * 60 * 60)
+                .unwrap()
+                .len(),
             2
         );
         assert!(!trash.join("Record").exists());

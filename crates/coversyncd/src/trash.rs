@@ -168,12 +168,17 @@ fn empty_trash(s: &crate::AppState) {
         return;
     };
     match trash::empty(Path::new(&folder), setup.trash_days, upload::now()) {
-        Ok(0) => {}
-        Ok(emptied) => tracing::info!(
-            emptied,
-            folder,
-            "deleted albums emptied from the trash folder"
-        ),
+        Ok(emptied) if emptied.is_empty() => {}
+        Ok(emptied) => {
+            tracing::info!(
+                emptied = emptied.len(),
+                folder,
+                "albums emptied from the trash folder"
+            );
+            if let Err(e) = s.lib.forget_trashed(&emptied) {
+                tracing::warn!("couldn't forget the originals emptied from the trash folder: {e}");
+            }
+        }
         Err(e) => tracing::warn!(folder, "couldn't empty the trash folder: {e}"),
     }
 }
