@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use lofty::tag::{ItemKey, Tag, TagType};
+use lofty::tag::{ItemKey, TagType};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
@@ -472,22 +472,6 @@ pub fn kind(id: &str) -> Option<&'static TagKind> {
     CATALOG.iter().find(|k| k.id == id)
 }
 
-/// Catalog ids of the tag kinds `tag` has a non-empty value for.
-pub fn present(tag: &Tag) -> Vec<&'static str> {
-    let keys: HashSet<ItemKey> = tag
-        .items()
-        .filter(|i| i.value().text().is_none_or(|t| !t.trim().is_empty()))
-        // An ID3v2 comment with a description (iTunNORM) isn't the comment.
-        .filter(|i| i.description().is_empty())
-        .map(|i| i.key())
-        .collect();
-    CATALOG
-        .iter()
-        .filter(|k| k.keys.iter().any(|key| keys.contains(key)))
-        .map(|k| k.id)
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rules {
@@ -692,7 +676,6 @@ impl LibrarySetup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lofty::tag::TagType;
 
     #[test]
     fn catalog_ids_are_unique_and_grouped() {
@@ -704,18 +687,6 @@ mod tests {
                 .all(|k| GROUPS.iter().any(|g| g.id == k.group))
         );
         assert!(ESSENTIALS.iter().all(|id| kind(id).is_some()));
-    }
-
-    #[test]
-    fn present_ignores_blank_values_and_merges_aliases() {
-        let mut tag = Tag::new(TagType::VorbisComments);
-        tag.insert_text(ItemKey::TrackTitle, "Song".into());
-        tag.insert_text(ItemKey::Year, "2003".into());
-        tag.insert_text(ItemKey::Genre, "  ".into());
-        let p = present(&tag);
-        assert!(p.contains(&"title"));
-        assert!(p.contains(&"date"));
-        assert!(!p.contains(&"genre"));
     }
 
     #[test]

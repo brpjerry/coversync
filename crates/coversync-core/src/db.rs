@@ -419,10 +419,10 @@ fn new_prefix() -> i64 {
 }
 
 /// A Library index started here (new, or in memory) is filled by this
-/// build's tag reader (see [`Library::tag_reader`]); rows carried into a
-/// new one come from an in-memory one, also started here.
+/// build's tag reader (see [`Library::tag_reader`]).
 fn start_reader(conn: &Connection, schema: &str) -> Result<()> {
-    put_setting(conn, schema, TAG_READER, &crate::tags::READER)
+    let custom = library_setup_on(conn)?.rules.custom_tags;
+    put_setting(conn, schema, TAG_READER, &crate::tags::reader(&custom))
 }
 
 /// Where `collection`'s tag reader marker is kept.
@@ -501,7 +501,8 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
                     SELECT * FROM lib.sqlite_sequence WHERE name = 'tracks';
                  INSERT OR REPLACE INTO lib_new.settings
                     SELECT * FROM lib.settings
-                    WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}');"
+                    WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}',
+                        '{TAG_READER}');"
             ))?;
         }
         Ok((prefix, true))
@@ -713,8 +714,6 @@ const PREPARED_COPY: &str = "prepared_copy:";
 const PARTLY_INDEXED: &str = "partly_indexed";
 /// The setting holding [`Library::tag_reader`].
 const TAG_READER: &str = "tag_reader";
-/// The setting holding [`Library::custom_tag_reader`] (sorted custom tag ids).
-const CUSTOM_TAG_READER: &str = "custom_tag_reader";
 
 /// A setting stored in `schema` ("main" or "lib"). A value this build can't
 /// parse (say, from a newer one) reads as unset.
@@ -1835,7 +1834,8 @@ impl Library {
                 });
                 let size = stat.size as i64;
                 let duration = t.duration_ms as i64;
-                let keys = t.tag_keys.join(",");
+                let keys: Vec<&str> = t.values.keys().map(String::as_str).collect();
+                let keys = keys.join(",");
                 let values = serde_json::to_string(&t.values).expect("tag values serialize");
                 let generation = match stat.collection {
                     Collection::Inbox => inbox_next,
@@ -1923,16 +1923,6 @@ impl Library {
                 "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
                 [],
             )?;
-        }
-        // Rows this reader wrote into an index a newer one filled: its
-        // marker comes down to this reader, so the newer one reads them again.
-        for (wrote, schema) in [(inbox_wrote, "main"), (lib_wrote, "lib")] {
-            if wrote
-                && get_setting::<u32>(&tx, schema, TAG_READER)?
-                    .is_some_and(|r| r > crate::tags::READER)
-            {
-                put_setting(&tx, schema, TAG_READER, &crate::tags::READER)?;
-            }
         }
         tx.commit()?;
         if lib_wrote {
@@ -2882,33 +2872,18 @@ impl Library {
         put_setting(&self.conn(), "lib", PARTLY_INDEXED, &partly)
     }
 
-    /// The tag reader `collection`'s index was last filled by (see
-    /// [`crate::tags::READER`]); 0 before one was kept. The Inbox's is kept
-    /// in the local database, the Library's in its own (which can be
-    /// another's, a folder switched to; one started here starts current).
-    pub fn tag_reader(&self, collection: Collection) -> Result<u32> {
-        Ok(get_setting(&self.conn(), reader_schema(collection), TAG_READER)?.unwrap_or(0))
+    /// What `collection`'s index was last filled by (see
+    /// [`crate::tags::reader`]). Releases up to v0.2.3 kept a number here,
+    /// which reads as None, as this text does to them: going back or forward
+    /// reads every file again. The Inbox's is kept in the local database, the
+    /// Library's in its own (which can be another's, a folder switched to; one
+    /// started here starts current).
+    pub fn tag_reader(&self, collection: Collection) -> Result<Option<String>> {
+        get_setting(&self.conn(), reader_schema(collection), TAG_READER)
     }
 
-    pub fn set_tag_reader(&self, collection: Collection, reader: u32) -> Result<()> {
+    pub fn set_tag_reader(&self, collection: Collection, reader: &str) -> Result<()> {
         put_setting(&self.conn(), reader_schema(collection), TAG_READER, &reader)
-    }
-
-    /// Sorted custom tag ids `collection`'s index was last filled with.
-    pub fn custom_tag_reader(&self, collection: Collection) -> Result<String> {
-        Ok(
-            get_setting(&self.conn(), reader_schema(collection), CUSTOM_TAG_READER)?
-                .unwrap_or_default(),
-        )
-    }
-
-    pub fn set_custom_tag_reader(&self, collection: Collection, sig: &str) -> Result<()> {
-        put_setting(
-            &self.conn(),
-            reader_schema(collection),
-            CUSTOM_TAG_READER,
-            &sig,
-        )
     }
 
     /// A setting of this installation, kept in the local database.
@@ -3367,7 +3342,7 @@ mod tests {
             added: None,
         };
         let tags = TrackTags {
-            tag_keys: keys.iter().map(|k| (*k).to_string()).collect(),
+            values: keys.iter().map(|k| ((*k).into(), "x".into())).collect(),
             format: "FLAC".into(),
             ..Default::default()
         };
@@ -4942,7 +4917,6 @@ mod tests {
             f.3.values.insert("title".into(), title.into());
             if let Some(genre) = genre {
                 f.3.genre = Some(genre.into());
-                f.3.tag_keys.push("genre".into());
                 f.3.values.insert("genre".into(), genre.into());
             }
             f

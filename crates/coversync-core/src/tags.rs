@@ -48,9 +48,8 @@ pub struct TrackTags {
     pub channels: Option<u8>,
     pub bitrate: Option<u32>,
     pub format: String,
-    /// Rule catalog ids (see `rules::CATALOG` and `rules::CustomTag`) this file has values for.
-    pub tag_keys: Vec<String>,
-    /// Text value of each catalog or custom tag kind the file has.
+    /// Text value of each catalog or custom tag kind (see `rules::CATALOG`
+    /// and `rules::CustomTag`) the file has.
     pub values: HashMap<String, String>,
 }
 
@@ -64,6 +63,14 @@ pub struct TrackTags {
 /// 52). 8: an ID3v2.3 year frame that holds a whole date (TYER=2010-08-25)
 /// is the date, which lofty dropped before 0.26.
 pub const READER: u32 = 8;
+
+/// What an index is filled by: this reader, looking for these custom tags.
+/// The next scan reads every file again when it changes.
+pub fn reader(custom: &[rules::CustomTag]) -> String {
+    let mut ids: Vec<&str> = custom.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    format!("{READER}:{}", ids.join(","))
+}
 
 /// The [collection](rules::COLLECTION)'s name in a file: a Vorbis comment,
 /// an ID3v2 TXXX frame or an iTunes freeform MP4 atom. Lofty
@@ -98,25 +105,22 @@ fn unmapped_kinds(custom: &[rules::CustomTag]) -> Vec<(&str, String)> {
 }
 
 /// Add to `values` (those of `tag`) the first non-blank value for `collection`
-/// and every configured custom tag; returns the ids found.
+/// and every configured custom tag.
 fn read_unmapped_kinds(
     tag: &Tag,
     custom: &[rules::CustomTag],
     values: &mut HashMap<String, String>,
-) -> Vec<String> {
+) {
     let t = tag.tag_type();
     let items = unmapped_items(tag);
-    let mut found_ids = Vec::new();
     for (id, file_key) in unmapped_kinds(custom) {
         if let Some((_, v)) = items
             .iter()
             .find(|(k, v)| matches_unmapped_key(t, k, &file_key) && !v.trim().is_empty())
         {
             values.insert(id.to_string(), v.trim().to_string());
-            found_ids.push(id.to_string());
         }
     }
-    found_ids
 }
 
 /// `e` with what caused it: lofty names the tag field only there.
@@ -214,10 +218,6 @@ fn tags_only(cover_art: bool) -> ParseOptions {
         .read_properties(false)
 }
 
-fn text(s: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
-    s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
 /// A date's year, as the folder structure's `{year}` has it.
 fn year_from_str(s: &str) -> Option<i32> {
     crate::template::year(s)?.parse().ok()
@@ -269,26 +269,19 @@ pub fn read(path: &Path, custom: &[rules::CustomTag]) -> Result<TrackTags> {
         ..Default::default()
     };
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
-        out.title = text(tag.title());
-        out.artist = text(tag.artist());
-        out.album = text(tag.album());
-        out.album_artist = tag
-            .get_string(ItemKey::AlbumArtist)
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        out.genre = text(tag.genre());
+        out.values = values_of(tag);
+        read_unmapped_kinds(tag, custom, &mut out.values);
+        let value = |kind| out.values.get(kind).cloned();
+        out.title = value("title");
+        out.artist = value("artist");
+        out.album = value("album");
+        out.album_artist = value("album_artist");
+        out.genre = value("genre");
         out.track_no = tag.track();
         out.track_total = tag.track_total();
         out.disc_no = tag.disk();
         out.disc_total = tag.disk_total();
         out.year = year(tag);
-        out.tag_keys = crate::rules::present(tag)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        out.values = values_of(tag);
-        let extra = read_unmapped_kinds(tag, custom, &mut out.values);
-        out.tag_keys.extend(extra);
     }
     Ok(out)
 }
@@ -1652,6 +1645,19 @@ mod tests {
         copy_with_tags_hashed(src, dest, values, &[], art, replace).map(|(embedded, _)| embedded)
     }
 
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn values_skip_blanks_and_take_a_kinds_other_keys() {
+        let mut tag = Tag::new(TagType::VorbisComments);
+        tag.insert_text(ItemKey::TrackTitle, "Song".into());
+        tag.insert_text(ItemKey::Year, "2003".into());
+        tag.insert_text(ItemKey::Genre, "  ".into());
+        let values = values_of(&tag);
+        assert_eq!(values["title"], "Song");
+        assert_eq!(values["date"], "2003");
+        assert!(!values.contains_key("genre"));
+    }
+
     #[test]
     fn a_failed_copy_leaves_its_folder_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -2108,10 +2114,7 @@ mod tests {
                 "{name}"
             );
             let scanned = read(&file, &[]).unwrap();
-            assert!(
-                scanned.tag_keys.iter().any(|k| k == rules::COLLECTION),
-                "{name}"
-            );
+            assert!(scanned.values.contains_key(rules::COLLECTION), "{name}");
             assert_eq!(scanned.values[rules::COLLECTION], "Saga 2", "{name}");
             // The editor shows it as the kind, not again with the others.
             let tags = file_tags(&file, ";", &[]).unwrap();
@@ -3064,7 +3067,6 @@ mod tests {
         // Nor do the index, imports or placement.
         let indexed = read(&path("plain.flac"), &[]).unwrap();
         assert!(!indexed.values.contains_key("encoder"));
-        assert!(!indexed.tag_keys.iter().any(|k| k == "encoder"));
         assert!(
             !read_kinds(&path("plain.flac"), false, &[])
                 .unwrap()
@@ -3686,7 +3688,7 @@ mod tests {
                 .contains_key("comment")
         );
         let file = probe(&path("itunes.mp3"), false).unwrap();
-        assert!(!rules::present(file.primary_tag().unwrap()).contains(&"comment"));
+        assert!(!values_of(file.primary_tag().unwrap()).contains_key("comment"));
         let tags = file_tags(&path("itunes.mp3"), "; ", &[]).unwrap();
         assert!(
             tags.other.contains(&("UFID:x".into(), "ff00".into())),
