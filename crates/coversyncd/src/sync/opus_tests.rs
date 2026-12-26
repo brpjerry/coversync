@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use coversync_core::sync::{AudioFormat, DeviceSettings};
@@ -228,4 +229,57 @@ async fn a_check_amid_a_change_to_opus_leaves_no_flacs() {
             "Artist C/Album Three/mine.flac"
         ]
     );
+}
+
+// A sync killed after the bitrate changed has the next one check the folder.
+// In a folder the server knows, that doesn't wait for every Opus file: those
+// that are ready arrive, and the old copy of the others stays. A folder it
+// doesn't know waits, so nothing in it is downloaded again.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
+    use std::os::unix::fs::PermissionsExt;
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let d = Daemon::new("opus-amid");
+    let album = d.library.join("Artist C/Album Three");
+    tone(&album.join("1.flac"), 300, &["TITLE=One"]);
+    tone(&album.join("2.flac"), 400, &["TITLE=Two"]);
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    d.settings(id, takes_opus(128));
+    made(&d, id).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "phone");
+    let e = engine(addr, &token, storage, options());
+    sync(&e).await;
+    let before = tree(&root);
+
+    // The second can't be made for now, which looks like a long run.
+    std::fs::set_permissions(album.join("2.flac"), PermissionsExt::from_mode(0o000)).unwrap();
+    d.settings(id, takes_opus(256));
+    let state = d.state.clone();
+    let preparing = move || {
+        state.sync.take_made(id);
+        target(&state, id).unwrap().preparing
+    };
+    while tokio::task::block_in_place(&preparing) != 1 || d.state.sync.opus.running() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    d.state.hash_pending.store(true, Ordering::SeqCst);
+    std::fs::write(root.join(".coversync-replica/dirty"), b"").unwrap();
+    let r = sync(&e).await;
+    assert!(r.reconciled.is_some(), "{r:?}");
+    assert_eq!((r.files, r.deleted, r.preparing), (1, 0, 1), "{r:?}");
+    let after = tree(&root);
+    let songs = ["Artist C/Album Three/1.opus", "Artist C/Album Three/2.opus"];
+    assert!(after[songs[0]].len() > before[songs[0]].len());
+    assert_eq!(after[songs[1]], before[songs[1]]);
+
+    std::fs::remove_file(root.join(".coversync-replica/device.json")).unwrap();
+    let r = sync(&e).await;
+    assert!(r.reconciled.is_none(), "{r:?}");
+    assert_eq!(tree(&root), after);
 }

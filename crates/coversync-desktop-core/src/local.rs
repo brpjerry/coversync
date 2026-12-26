@@ -3,8 +3,9 @@
 //! ([`coversync_proxy::LocalFiles`]).
 //!
 //! The server knows what each device holds: its inventory
-//! (`GET /api/sync/v1/inventory`) names, for every file the device has in
-//! its current version, the track it is. The app asks for it as this
+//! (`GET /api/sync/v1/inventory`) names, for every file the device has, the
+//! track it is. That can be an older version of it, which plays until the
+//! next sync brings the current one. The app asks for the inventory as this
 //! computer's device, keeps the list for a while, and looks a track up in
 //! it when the UI wants its audio. A track is played from the copy only
 //! when the file is where the inventory says, in the sync folder itself,
@@ -45,7 +46,7 @@ const MOST_PAGES: usize = 10_000;
 struct Line {
     path: Option<String>,
     size: Option<u64>,
-    /// The track the file is, when the device holds its current version.
+    /// The track the file is, if it's one.
     track: Option<i64>,
     /// On the last line: where the next page starts, if there is one.
     next: Option<String>,
@@ -519,8 +520,8 @@ mod tests {
 not json at all
 {"next":"A/2.flac"}
 "#;
-        // Only files that are tracks, in their current version, count; a
-        // line this build can't read is passed over.
+        // Only files that are tracks count; a line this build can't read is
+        // passed over.
         assert_eq!(read_page(page, &mut tracks).as_deref(), Some("A/2.flac"));
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[&-5], ("A/1.flac".to_owned(), 10));

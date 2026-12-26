@@ -364,8 +364,9 @@ struct Part {
 
 /// `POST sessions/{s}/reconcile`: the folder's listing, in one request or
 /// several, the last with `?last=1`. Its reply names the files to sample,
-/// or is `503 preparing` while the server is hashing or making files the
-/// listed ones might be: the device starts a session again later.
+/// or, for a folder the server doesn't know, is `503 preparing` while it's
+/// hashing or making files the listed ones might be: the device starts a
+/// session again later.
 async fn reconcile(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -402,10 +403,10 @@ async fn reconcile(
     if !last {
         return Ok(ndjson(String::new()));
     }
-    let listing = state.sync.sessions.with(&id, device, |s| {
+    let (listing, known) = state.sync.sessions.with(&id, device, |s| {
         s.reconcile
             .as_ref()
-            .map(|r| r.listing.clone())
+            .map(|r| (r.listing.clone(), r.known))
             .unwrap_or_default()
     })?;
     let s = state.clone();
@@ -416,8 +417,12 @@ async fn reconcile(
         // A file that might be content being hashed or made right now is
         // worth waiting for: the device tries again shortly, and the file
         // is adopted then rather than downloaded again. Content that isn't
-        // on its way (a file that can't be read) doesn't hold a check up.
-        if super::preparing_now(&s)
+        // on its way (a file that can't be read) doesn't hold a check up,
+        // and neither does any in a folder the server knows: what it can't
+        // match there keeps its record, and stays until its new content is
+        // ready.
+        if !known
+            && super::preparing_now(&s)
             && listing
                 .iter()
                 .any(|l| target.might_be_waiting(&l.path, l.size))
@@ -1300,7 +1305,6 @@ async fn inventory(
     let device = device(&access)?;
     let s = state.clone();
     blocking(move || {
-        let target = target(&s, device).ok();
         // One row past the page says whether there's another.
         let mut page =
             s.sync
@@ -1310,16 +1314,12 @@ async fn inventory(
         page.truncate(PAGE_OPS);
         let mut body = String::new();
         for (path, h) in &page {
-            let entry = target
-                .as_ref()
-                .and_then(|t| t.at(path))
-                .filter(|e| e.hash == h.hash);
             let line = Held {
                 path: path.clone(),
                 hash: h.hash.clone(),
                 size: h.size,
-                track: entry.and_then(|e| e.track),
-                album: entry.map(|e| e.album.clone()),
+                track: h.track,
+                album: h.album.clone(),
             };
             body.push_str(&serde_json::to_string(&line).expect("inventory serializes"));
             body.push('\n');

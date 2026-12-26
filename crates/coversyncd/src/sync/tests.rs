@@ -29,6 +29,13 @@ pub(super) const PNG: &[u8] = &[
     130,
 ];
 
+/// A 20×2 PNG, wider than the narrowest art a device can ask for.
+const WIDE_PNG: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 20, 0, 0, 0, 2, 8, 2, 0,
+    0, 0, 215, 100, 107, 220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 56, 33, 103, 67, 54, 98,
+    160, 68, 51, 0, 227, 0, 45, 81, 82, 80, 144, 96, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
 /// A FLAC file with these Vorbis comments and `audio` bytes standing in
 /// for its frames.
 fn flac(path: &Path, comments: &[&str], audio: usize) {
@@ -670,6 +677,75 @@ async fn an_index_made_anew_costs_a_device_nothing() {
     assert_eq!(tree(&phone.root), d.files());
 }
 
+/// The files in the cache of covers made for devices.
+fn cover_files(d: &Daemon) -> Vec<String> {
+    tree(&d.dir.join("cache/sync-covers")).into_keys().collect()
+}
+
+// A cover that couldn't be made, here as its image was away for a moment, is
+// made after an hour and not tried again before.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_cover_that_failed_is_made_after_an_hour() {
+    let d = Daemon::new("cover-again");
+    let (_, token) = d.device(Scope::Sync);
+    let image = d.library.join("Artist A/Album One/cover.png");
+    std::fs::remove_file(&image).unwrap();
+    covers_made(&d, &token).await;
+    std::fs::write(&image, PNG).unwrap();
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(phone.sync().await.count("put"), 3);
+
+    assert!(!super::retry_covers(&d.state));
+    covers_made(&d, &token).await;
+    assert!(cover_files(&d).is_empty());
+
+    for at in d.state.sync.failed_covers.lock().unwrap().values_mut() {
+        *at -= super::COVER_RETRY;
+    }
+    assert!(super::retry_covers(&d.state));
+    covers_made(&d, &token).await;
+    let ran = phone.sync().await;
+    assert_eq!(ran.ops, ["put Artist A/Album One/cover.png"]);
+}
+
+// Cover files made for devices go once the art or the width they were made
+// for isn't used any more, but not because the Library folder is away.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn cover_files_no_device_takes_are_removed() {
+    let d = Daemon::new("cover-tidy");
+    let (id, token) = d.device(Scope::Sync);
+    let tidied = async || {
+        covers_made(&d, &token).await;
+        super::tidy_covers(&d.state).unwrap();
+        cover_files(&d)
+    };
+    let whole = tidied().await;
+    assert_eq!(whole.len(), 1);
+
+    let mut settings = DeviceSettings::default();
+    settings.art.max_width = Some(16);
+    d.settings(id, settings.clone());
+    let image = d.library.join("Artist A/Album One/cover.png");
+    std::fs::write(&image, WIDE_PNG).unwrap();
+    d.rescan();
+    let narrow = tidied().await;
+    assert_eq!(narrow.len(), 1);
+    assert_ne!(narrow, whole);
+
+    settings.art.max_width = None;
+    d.settings(id, settings);
+    let away = d.dir.join("away");
+    std::fs::rename(&d.library, &away).unwrap();
+    super::tidy_covers(&d.state).unwrap();
+    assert_eq!(cover_files(&d), narrow);
+    std::fs::rename(&away, &d.library).unwrap();
+    let whole = tidied().await;
+    assert_eq!(whole.len(), 1);
+    assert_ne!(whole, narrow);
+}
+
 // The first scan of a new index stores the tracks a batch at a time: those
 // it hasn't got to yet haven't left the Library.
 // Bugs caught: 0, False positives: 0
@@ -1005,6 +1081,35 @@ async fn files_a_check_cant_tell_yet_are_left_alone() {
     let mut want = d.files();
     want.insert("mine.bin".into(), vec![9u8; size]);
     assert_eq!(tree(&tablet.root), want);
+}
+
+// A file on the device stays that track's, and that album's cover, while the
+// server is still reading its new content: the phone plays it offline.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_file_waiting_for_new_content_is_listed_with_its_track() {
+    let d = Daemon::new("inventory-owners");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    Client::new(&d, token.clone(), "phone").sync().await;
+    let held = async || {
+        let res = d
+            .call("GET", "/api/sync/v1/inventory", &token, None, &[])
+            .await;
+        let lines = String::from_utf8(bytes(res).await).unwrap();
+        lines
+            .lines()
+            .filter_map(|l| serde_json::from_str::<coversync_protocol::Held>(l).ok())
+            .collect::<Vec<_>>()
+    };
+    let before = held().await;
+    assert_eq!(before.len(), 4);
+    assert_eq!(before.iter().filter(|h| h.track.is_some()).count(), 3);
+    assert!(before.iter().all(|h| h.album.is_some()));
+    let three = d.library.join("Artist B/Album Two/01 - Three.flac");
+    write_track(&three, &tags("Drei", "B", "Album Two", 1), 70_000);
+    d.scan();
+    assert_eq!(held().await, before);
 }
 
 /// A file in a device's inventory: its path, hash and size.

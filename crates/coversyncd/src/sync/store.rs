@@ -606,6 +606,30 @@ impl Store {
         Ok(())
     }
 
+    /// Keep only the cover files `keep` says of their art's version and
+    /// width; gives the hashes of those left.
+    pub fn tidy_covers(
+        &self,
+        keep: impl Fn(&str, u32) -> bool,
+    ) -> rusqlite::Result<HashSet<String>> {
+        let covers = self.covers()?;
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut kept = HashSet::new();
+        for ((version, width), file) in covers {
+            if keep(&version, width) {
+                kept.insert(file.hash);
+            } else {
+                tx.execute(
+                    "DELETE FROM sync_covers WHERE version = ?1 AND width = ?2",
+                    params![version, width],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(kept)
+    }
+
     /// The Opus files made at a bitrate and art width, by their FLAC's hash.
     pub fn opus(&self, kbps: u32, width: u32) -> rusqlite::Result<HashMap<String, Made>> {
         let conn = self.conn();

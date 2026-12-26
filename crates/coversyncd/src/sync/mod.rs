@@ -31,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use coversync_core::art::Art;
@@ -49,6 +49,8 @@ pub const DEVICE_ROUTES: &str = "/api/sync/v1/";
 
 /// How often the server looks for changes that move devices' targets.
 const WATCH: Duration = Duration::from_secs(2);
+/// How long after a cover file couldn't be made it's tried again.
+const COVER_RETRY: Duration = Duration::from_secs(60 * 60);
 
 pub fn router() -> Router<Shared> {
     api::router()
@@ -70,15 +72,15 @@ pub struct SyncState {
     cover_dir: PathBuf,
     /// Each device's target, as last worked out.
     targets: Mutex<HashMap<i64, Cached>>,
-    /// Goes up as cover files are made, so targets waiting on them are
-    /// worked out again.
+    /// Goes up as cover files are made, or are to be tried again, so targets
+    /// lacking them are worked out again.
     covers_made: AtomicU64,
     /// Goes up when the watcher sees albums' art change (a cover image
     /// replaced beside the tracks changes no track).
     art_seen: AtomicU64,
-    /// Cover files being made, and those whose art couldn't be read.
+    /// Cover files being made, and when others couldn't be.
     making: Mutex<HashSet<(String, u32)>>,
-    failed_covers: Mutex<HashSet<(String, u32)>>,
+    failed_covers: Mutex<HashMap<(String, u32), Instant>>,
     /// The making of Opus files.
     opus: opus::Opus,
     /// Sessions under way.
@@ -133,7 +135,7 @@ impl SyncState {
             covers_made: AtomicU64::new(0),
             art_seen: AtomicU64::new(0),
             making: Mutex::new(HashSet::new()),
-            failed_covers: Mutex::new(HashSet::new()),
+            failed_covers: Mutex::new(HashMap::new()),
             opus: opus::Opus::new(cache_dir.join("sync-opus")),
             sessions: Sessions::default(),
             changes: watch::Sender::new(0),
@@ -232,7 +234,9 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .failed_covers
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone();
+        .keys()
+        .cloned()
+        .collect();
     let (opus, not_opus) = match sync.settings.audio.format {
         AudioFormat::Original => Default::default(),
         AudioFormat::Opus => state.sync.opus.files(&state.sync.store, &sync.settings)?,
@@ -292,7 +296,7 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
             .into_iter()
             .filter(|w| {
                 let key = (w.version.clone(), w.width);
-                !failed.contains(&key) && making.insert(key)
+                !failed.contains_key(&key) && making.insert(key)
             })
             .collect()
     };
@@ -318,7 +322,7 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
                         .failed_covers
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(key.clone());
+                        .insert(key.clone(), Instant::now());
                 }
             }
             state
@@ -331,7 +335,67 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
         state.sync.covers_made.fetch_add(1, Ordering::SeqCst);
         state.sync.changed();
         tell_browsers(&state);
+        if let Err(e) = tidy_covers(&state) {
+            tracing::warn!("removing cover files no device takes: {e}");
+        }
     });
+}
+
+/// Let covers that couldn't be made a while ago be tried again; says whether
+/// there are any.
+fn retry_covers(state: &Shared) -> bool {
+    let mut failed = state
+        .sync
+        .failed_covers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let before = failed.len();
+    failed.retain(|_, at| at.elapsed() < COVER_RETRY);
+    let again = failed.len() < before;
+    if again {
+        state.sync.covers_made.fetch_add(1, Ordering::SeqCst);
+    }
+    again
+}
+
+/// Remove the cover files no device takes: those of art no album has any
+/// more, and those at a width no device asks for.
+fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
+    // Files being made aren't in the index yet: whoever makes them tidies
+    // after. None are started meanwhile.
+    let making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
+    if !making.is_empty() || state.lib.sync_location()?.is_none() {
+        return Ok(());
+    }
+    let art: HashSet<String> = state
+        .lib
+        .cover_versions()?
+        .into_values()
+        .map(|(_, version)| version)
+        .collect();
+    let widths: HashSet<u32> = state
+        .auth
+        .device_syncs()?
+        .into_values()
+        .map(|sync| sync.settings.art)
+        .filter(|art| art.cover_file)
+        .map(|art| art.max_width.unwrap_or(0))
+        .collect();
+    let kept = state
+        .sync
+        .store
+        .tidy_covers(|version, width| art.contains(version) && widths.contains(&width))?;
+    let Ok(files) = std::fs::read_dir(&state.sync.cover_dir) else {
+        return Ok(());
+    };
+    for file in files {
+        let path = file?.path();
+        let named = path.file_stem().and_then(|s| s.to_str());
+        if named.is_none_or(|hash| !kept.contains(hash)) {
+            std::fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
 }
 
 /// Every device's sync may look different now: Sync setup reads them again.
@@ -438,6 +502,9 @@ pub fn spawn_watcher(state: Shared) {
             .ok()
             .flatten();
             opus::retry(&state);
+            if retry_covers(&state) {
+                seen = None;
+            }
             let Some(now) = now else { continue };
             if seen.as_ref() == Some(&now) {
                 continue;
@@ -454,6 +521,9 @@ pub fn spawn_watcher(state: Shared) {
                 }
                 // Files no device takes any more go.
                 opus::keep_devices(&s, now.1.iter().map(|(id, _)| *id).collect());
+                if let Err(e) = tidy_covers(&s) {
+                    tracing::warn!("removing cover files no device takes: {e}");
+                }
             })
             .await;
             state.sync.changed();
