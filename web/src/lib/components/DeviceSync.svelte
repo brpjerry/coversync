@@ -81,12 +81,20 @@
 		return { text: parts.join(' · '), share: t.put_bytes ? copied / t.put_bytes : done / total };
 	});
 
+	/** Opus files still to be made, and how many are done with. */
+	let opus = $derived.by(() => {
+		const o = sync.opus;
+		const done = o ? o.ready + o.as_is : 0;
+		return o && done < o.total ? { ...o, done } : null;
+	});
+
 	let upToDate = $derived(
 		!sync.running &&
 			!sync.no_library &&
 			sync.reconciled &&
 			!sync.pending.files &&
 			!sync.preparing &&
+			!opus &&
 			!sync.too_long &&
 			!sync.short_bytes &&
 			!sync.failed.count
@@ -192,6 +200,34 @@
 		{#if sync.preparing}
 			<p class="line muted tabular">
 				{files(sync.preparing)} preparing to send.
+			</p>
+		{/if}
+		{#if opus}
+			<p class="line muted tabular">
+				Making Opus files: {count(opus.done)} of {count(opus.total)}
+			</p>
+			<div
+				class="bar"
+				role="progressbar"
+				aria-label="Making Opus files"
+				aria-valuemin={0}
+				aria-valuemax={opus.total}
+				aria-valuenow={opus.done}
+			>
+				<span style:--p={opus.done / opus.total}></span>
+			</div>
+			{#if opus.problem}
+				<p class="line warn">
+					<TriangleAlert size={14} />
+					<span>{opus.problem} <span class="muted">Retried every minute.</span></span>
+				</p>
+			{/if}
+		{/if}
+		{#if sync.opus?.as_is}
+			<p class="line muted tabular">
+				{files(sync.opus.as_is)} couldn't be converted to Opus and {sync.opus.as_is === 1
+					? 'syncs as the original'
+					: 'sync as the originals'}.
 			</p>
 		{/if}
 		{#if sync.too_long}

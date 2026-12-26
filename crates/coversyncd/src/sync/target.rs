@@ -3,17 +3,20 @@
 //!
 //! Tracks come from the device's paths (SYN-03), with the Library file's own
 //! hash. With a cover file on, each folder that holds one album's tracks
-//! gets the album's art as a file, scaled to the device's width. Files the
-//! server is still hashing or making count as preparing and wait for a
+//! gets the album's art as a file, scaled to the device's width. A device
+//! that takes Opus gets the files made of the FLACs ([`super::opus`]). Files
+//! the server is still hashing or making count as preparing and wait for a
 //! later plan; paths the device can't hold are left out and counted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use coversync_core::db::CoverSource;
-use coversync_core::sync::{DevicePaths, DeviceSettings};
+use coversync_core::opus::Made;
+use coversync_core::sync::{DevicePaths, DeviceSettings, extension, with_extension};
 use coversync_protocol::Capabilities;
 
+use super::opus::Job;
 use super::plan::{Entry, Held};
 use super::store::CoverFile;
 
@@ -27,8 +30,20 @@ pub enum Source {
         size: u64,
         mtime_ns: i64,
     },
-    /// A cover file made for devices, in the cache.
-    Cover { path: PathBuf, size: u64 },
+    /// A cover or Opus file made for devices, in the cache.
+    Made { path: PathBuf, size: u64 },
+}
+
+/// The FLACs a device takes as Opus.
+#[derive(Debug, Default)]
+pub struct Opus {
+    pub total: u64,
+    /// Those whose Opus file isn't made yet.
+    pub wanted: Vec<Job>,
+    /// Those still being hashed, before that.
+    pub unhashed: u64,
+    /// Those that can't be Opus and go as they are.
+    pub as_is: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,11 +58,14 @@ pub struct Target {
     /// Files whose path the device can't hold: too long, or unusable (a
     /// name a hand-placed Library file has, such as one with a backslash).
     pub too_long: u64,
+    pub opus: Opus,
     sources: HashMap<String, Source>,
     paths: HashMap<String, usize>,
-    /// Tracks still being hashed, by id, and their sizes.
+    /// Tracks still being hashed or made into Opus, by id, the sizes of
+    /// those being hashed, and where the Opus files go.
     waiting_tracks: HashSet<i64>,
     waiting_sizes: HashSet<u64>,
+    waiting_paths: HashSet<String>,
     /// Albums whose cover file is still being made, and where it goes
     /// (without the extension, which follows the image).
     waiting_covers: HashSet<String>,
@@ -67,13 +85,15 @@ impl Target {
 
     /// Whether a file the device holds, at `path`, is of a track or cover
     /// whose new content isn't ready: its copy stays meanwhile, wherever it
-    /// is. A cover also stays where a cover is being made, as its album may
-    /// have a new id since. A file the server doesn't know the owner of
-    /// (one recorded before owners were) stays while anything is being
-    /// prepared.
+    /// is. A file also stays where an Opus file or cover is being made, as
+    /// its track or album may have a new id since. A file the server doesn't
+    /// know the owner of (one recorded before owners were) stays while
+    /// anything is being prepared.
     pub fn waits(&self, path: &str, held: &Held) -> bool {
         match (held.track, &held.album) {
-            (Some(track), _) => self.waiting_tracks.contains(&track),
+            (Some(track), _) => {
+                self.waiting_tracks.contains(&track) || self.waiting_paths.contains(path)
+            }
             (None, Some(album)) => {
                 self.waiting_covers.contains(album)
                     || path
@@ -86,9 +106,11 @@ impl Target {
 
     /// Whether a file found on the device might be content still being
     /// hashed or made: one of a waiting track's size, or where a waiting
-    /// cover goes. A check waits for such content while it's on its way.
+    /// Opus file or cover goes. A check waits for such content while it's on
+    /// its way.
     pub fn might_be_waiting(&self, path: &str, size: u64) -> bool {
         self.waiting_sizes.contains(&size)
+            || self.waiting_paths.contains(path)
             || path
                 .rsplit_once('.')
                 .is_some_and(|(stem, _)| self.waiting_cover_stems.contains(stem))
@@ -130,9 +152,17 @@ pub struct Inputs<'a> {
     pub cover_dir: &'a Path,
     /// Cover files that couldn't be made, by (art version, width).
     pub failed: &'a HashSet<(String, u32)>,
+    /// Opus files made at the device's bitrate and art width, by their
+    /// FLAC's hash.
+    pub opus: &'a HashMap<String, Made>,
+    /// Where those are.
+    pub opus_dir: &'a Path,
+    /// FLACs that can't be made into Opus, by hash.
+    pub not_opus: &'a HashSet<String>,
 }
 
-/// The device's target, and the cover files it still needs made.
+/// The device's target, and the cover files it still needs made (the Opus
+/// files are in [`Target::opus`]).
 pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
     let caps = i.capabilities;
     let fits = |path: &str| {
@@ -167,23 +197,53 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
             target.preparing += 1;
             target.waiting_tracks.insert(f.track_id);
             target.waiting_sizes.insert(f.content.size);
+            if f.opus {
+                target.waiting_paths.insert(f.path.clone());
+                target.opus.total += 1;
+                target.opus.unhashed += 1;
+            }
             continue;
         };
-        target
-            .sources
-            .entry(hash.clone())
-            .or_insert_with(|| Source::Library {
-                path: i.paths.root.join(&f.source),
-                size: f.content.size,
-                mtime_ns: f.content.mtime_ns,
-            });
+        let (mut path, mut hash, mut size) = (f.path.clone(), hash, f.content.size);
+        let mut source = Source::Library {
+            path: i.paths.root.join(&f.source),
+            size,
+            mtime_ns: f.content.mtime_ns,
+        };
+        if f.opus {
+            target.opus.total += 1;
+            if let Some(made) = i.opus.get(hash) {
+                (hash, size) = (&made.hash, made.size);
+                source = Source::Made {
+                    path: i.opus_dir.join(format!("{hash}.opus")),
+                    size,
+                };
+            } else if i.not_opus.contains(hash) {
+                target.opus.as_is += 1;
+                path = with_extension(&path, extension(&f.source));
+            } else {
+                target.preparing += 1;
+                target.waiting_tracks.insert(f.track_id);
+                target.waiting_paths.insert(path);
+                target.opus.wanted.push(Job {
+                    source: hash.clone(),
+                    path: i.paths.root.join(&f.source),
+                    size,
+                    mtime_ns: f.content.mtime_ns,
+                    kbps: i.settings.audio.bitrate,
+                    width: i.settings.art.max_width.unwrap_or(0),
+                });
+                continue;
+            }
+        }
+        target.sources.entry(hash.clone()).or_insert(source);
         ready.push((
             &f.album_id,
             1,
             Entry {
-                path: f.path.clone(),
+                path,
                 hash: hash.clone(),
-                size: f.content.size,
+                size,
                 track: Some(f.track_id),
                 album: f.album_id.clone(),
             },
@@ -256,7 +316,7 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
             target
                 .sources
                 .entry(made.hash.clone())
-                .or_insert_with(|| Source::Cover {
+                .or_insert_with(|| Source::Made {
                     path: i.cover_dir.join(format!("{}.{}", made.hash, made.ext)),
                     size: made.size,
                 });
@@ -314,6 +374,7 @@ mod tests {
             track_id: -1,
             album_id: album.into(),
             path: path.into(),
+            opus: false,
             source: format!("lib/{path}"),
             content: Content {
                 size: 10,
@@ -379,6 +440,9 @@ mod tests {
             covers: &covers,
             cover_dir: Path::new("/cache"),
             failed: &HashSet::new(),
+            opus: &HashMap::new(),
+            opus_dir: Path::new("/opus"),
+            not_opus: &HashSet::new(),
         });
         let got: Vec<&str> = target.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(
@@ -398,7 +462,7 @@ mod tests {
         assert_eq!((wanted[0].version.as_str(), wanted[0].width), ("v-old", 0));
         assert_eq!(
             target.source("c-new"),
-            Some(&Source::Cover {
+            Some(&Source::Made {
                 path: PathBuf::from("/cache/c-new.png"),
                 size: 3
             })
@@ -424,8 +488,103 @@ mod tests {
             covers: &covers,
             cover_dir: Path::new("/cache"),
             failed: &HashSet::new(),
+            opus: &HashMap::new(),
+            opus_dir: Path::new("/opus"),
+            not_opus: &HashSet::new(),
         });
         assert_eq!(limited.too_long, 3);
         assert_ne!(limited.version, target.version);
+    }
+
+    // A device that takes Opus gets the file made of each FLAC, waits for
+    // those that aren't made (keeping what it has of them), and gets a FLAC
+    // that can't be Opus as it is, under its own extension.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn flacs_go_as_the_opus_files_made_of_them() {
+        let opus = |path: &str, hash: Option<&str>| DeviceFile {
+            opus: true,
+            path: with_extension(path, "opus"),
+            ..file(path, "a", hash, 1)
+        };
+        let mut wanted = opus("A/2.flac", Some("h2"));
+        wanted.track_id = -2;
+        let paths = paths(vec![
+            opus("A/1.flac", Some("h1")),
+            wanted,
+            opus("A/3.FLAC", Some("h3")),
+            opus("A/4.flac", None),
+            file("A/5.mp3", "a", Some("h5"), 1),
+        ]);
+        let mut settings = DeviceSettings::default();
+        settings.audio.bitrate = 160;
+        settings.art.cover_file = false;
+        settings.art.max_width = Some(600);
+        let made = Made {
+            hash: "o1".into(),
+            size: 4,
+        };
+        let (target, _) = build(Inputs {
+            paths: &paths,
+            settings: &settings,
+            capabilities: &Capabilities::default(),
+            art: &HashMap::new(),
+            covers: &HashMap::new(),
+            cover_dir: Path::new("/cache"),
+            failed: &HashSet::new(),
+            opus: &HashMap::from([("h1".to_string(), made)]),
+            opus_dir: Path::new("/opus"),
+            not_opus: &HashSet::from(["h3".to_string()]),
+        });
+        let got: Vec<(&str, &str, u64)> = target
+            .entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.hash.as_str(), e.size))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("A/1.opus", "o1", 4),
+                ("A/3.FLAC", "h3", 10),
+                ("A/5.mp3", "h5", 10)
+            ]
+        );
+        assert_eq!(
+            target.source("o1"),
+            Some(&Source::Made {
+                path: PathBuf::from("/opus/o1.opus"),
+                size: 4
+            })
+        );
+        assert_eq!(target.preparing, 2);
+        let o = &target.opus;
+        assert_eq!((o.total, o.unhashed, o.as_is), (4, 1, 1));
+        assert_eq!(
+            o.wanted,
+            [Job {
+                source: "h2".into(),
+                path: PathBuf::from("/music/lib/A/2.flac"),
+                size: 10,
+                mtime_ns: 1,
+                kbps: 160,
+                width: 600
+            }]
+        );
+        assert!(target.might_be_waiting("A/2.opus", 1));
+        assert!(!target.might_be_waiting("A/1.opus", 1));
+        let held = Held {
+            hash: "old".into(),
+            size: 1,
+            track: Some(-2),
+            album: None,
+        };
+        assert!(target.waits("A/2.flac", &held));
+        // The Library was indexed afresh: the track has another id.
+        let held = Held {
+            track: Some(-9),
+            ..held
+        };
+        assert!(target.waits("A/2.opus", &held));
+        assert!(!target.waits("A/1.opus", &held));
     }
 }

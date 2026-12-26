@@ -89,7 +89,7 @@ package_coversync() {
   pkgdesc='Music library manager and tag editor that serves its UI to the browser'
   depends=('glibc' 'libgcc')
   optdepends=('chromaprint: audio fingerprints (fpcalc) for Smart suggestions'
-              "ffmpeg: converting WAV, AIFF, WavPack, Monkey's Audio and ALAC to FLAC on import")
+              "ffmpeg: converting WAV, AIFF, WavPack, Monkey's Audio and ALAC to FLAC on import, and FLAC to Opus for devices")
 
   cd "$srcdir/source"
   install -Dm755 target/release/coversyncd -t "$pkgdir/usr/bin/"

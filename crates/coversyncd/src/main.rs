@@ -50,8 +50,9 @@ struct Args {
     /// inside the Library folder.
     #[arg(long, global = true)]
     state_dir: Option<PathBuf>,
-    /// Directory for cover thumbnails, MusicBrainz cover art, and cached
-    /// AcoustID/MusicBrainz lookups (default: $XDG_CACHE_HOME/coversync).
+    /// Directory for cover thumbnails, MusicBrainz cover art, files made for
+    /// devices (such as Opus copies), and cached AcoustID/MusicBrainz lookups
+    /// (default: $XDG_CACHE_HOME/coversync).
     #[arg(long)]
     cache_dir: Option<PathBuf>,
 }

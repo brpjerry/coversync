@@ -1,0 +1,231 @@
+//! Devices that take Opus, with the sync engine against the whole app, over
+//! a scratch Library of real FLACs.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use coversync_core::sync::{AudioFormat, DeviceSettings};
+use coversync_replica::Outcome;
+
+use super::engine_tests::{engine, folder, options, serve, sync};
+use super::tests::{Daemon, tree};
+use super::{NoTarget, opus, target};
+use crate::auth::store::Scope;
+
+/// A FLAC of a tone this high, with these tags.
+fn tone(path: &Path, hz: u32, tags: &[&str]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut ffmpeg = Command::new("ffmpeg");
+    ffmpeg.args(["-v", "error", "-y", "-f", "lavfi", "-i"]);
+    ffmpeg.arg(format!("sine=d=2:f={hz}"));
+    for tag in tags {
+        ffmpeg.args(["-metadata", tag]);
+    }
+    assert!(ffmpeg.arg(path).status().unwrap().success());
+}
+
+fn takes_opus(bitrate: u32) -> DeviceSettings {
+    let mut settings = DeviceSettings::default();
+    settings.audio.format = AudioFormat::Opus;
+    settings.audio.bitrate = bitrate;
+    settings
+}
+
+/// Wait until everything the device takes is made and tidied, as the watcher
+/// has it done; gives how many files were encoded for it.
+async fn made(d: &Daemon, device: i64) -> u64 {
+    for _ in 0..400 {
+        d.state.sync.take_made(device);
+        let state = d.state.clone();
+        let preparing = tokio::task::spawn_blocking(move || {
+            let target = target(&state, device)?;
+            if target.preparing == 0 {
+                opus::keep_devices(&state, [device].into());
+            }
+            Ok::<_, NoTarget>(target.preparing)
+        });
+        let preparing = preparing.await.unwrap().unwrap();
+        while preparing == 0 && d.state.sync.opus.running() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        if preparing == 0 {
+            return d.state.sync.opus.encoded();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the Opus files weren't made");
+}
+
+/// The titles of a tree's Opus files, by path.
+fn titles(tree: &BTreeMap<String, Vec<u8>>) -> Vec<(&str, String)> {
+    let opus = tree.iter().filter(|(path, _)| path.ends_with(".opus"));
+    opus.map(|(path, bytes)| {
+        assert!(bytes.starts_with(b"OggS"));
+        let text = String::from_utf8_lossy(bytes);
+        let at = text.find("TITLE=").unwrap() + 6;
+        (path.as_str(), text[at..at + 3].to_string())
+    })
+    .collect()
+}
+
+// A device that changes to Opus gets every FLAC as Opus, and other files
+// as they are; a tag edit reaches it with nothing encoded; another bitrate
+// replaces the files; and back on the originals it has exactly the
+// Library's files, with nothing left in the server's cache.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_takes_opus_and_goes_back() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    // Its FLACs have no audio in them: they can't be Opus.
+    let d = Daemon::new("opus");
+    let album = d.library.join("Artist C/Album Three");
+    let tags = |title: &str| [format!("TITLE={title}"), "MY OWN=x".into()];
+    let write = |name: &str, hz: u32, title: &str| {
+        tone(
+            &album.join(name),
+            hz,
+            &tags(title).each_ref().map(String::as_str),
+        );
+    };
+    write("1.flac", 300, "One");
+    write("2.flac", 400, "Two");
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    made(&d, id).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "phone");
+    let e = engine(addr, &token, storage, options());
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    assert_eq!(tree(&root), d.files());
+
+    d.settings(id, takes_opus(128));
+    assert_eq!(made(&d, id).await, 2);
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    assert_eq!((r.files, r.deleted), (2, 2), "{r:?}");
+    let mut expected = d.files();
+    let on_device = tree(&root);
+    assert_eq!(
+        titles(&on_device),
+        [
+            ("Artist C/Album Three/1.opus", "One".into()),
+            ("Artist C/Album Three/2.opus", "Two".into())
+        ]
+    );
+    expected.retain(|path, _| !path.contains("Artist C"));
+    let others: BTreeMap<_, _> = on_device
+        .into_iter()
+        .filter(|(path, _)| !path.contains("Artist C"))
+        .collect();
+    assert_eq!(others, expected);
+
+    write("2.flac", 400, "New");
+    d.rescan();
+    assert_eq!(made(&d, id).await, 2, "nothing more was encoded");
+    let r = sync(&e).await;
+    assert_eq!((r.files, r.deleted), (1, 0), "{r:?}");
+    assert_eq!(titles(&tree(&root))[1].1, "New");
+    let cache = d.dir.join("cache/sync-opus");
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
+
+    let before = tree(&root);
+    d.settings(id, takes_opus(256));
+    assert_eq!(made(&d, id).await, 4);
+    let r = sync(&e).await;
+    assert_eq!((r.files, r.deleted), (2, 0), "{r:?}");
+    let after = tree(&root);
+    let song = "Artist C/Album Three/1.opus";
+    assert!(after[song].len() > before[song].len());
+
+    d.settings(id, DeviceSettings::default());
+    made(&d, id).await;
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    assert_eq!(tree(&root), d.files());
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+}
+
+// After a restart only the files that aren't made yet are, and one gone
+// from the cache is made again.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_carries_on() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let mut d = Daemon::new("opus-restart");
+    for n in 1..5 {
+        let path = d.library.join(format!("Artist C/Album Three/{n}.flac"));
+        tone(&path, 100 * n, &["TITLE=One"]);
+    }
+    d.rescan();
+    let (id, _) = d.device(Scope::Sync);
+    d.settings(id, takes_opus(128));
+    assert_eq!(made(&d, id).await, 4);
+    let cache = d.dir.join("cache/sync-opus");
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        files.sort();
+        files
+    };
+    let all = files();
+    std::fs::remove_file(&all[0]).unwrap();
+    // A crash left this one behind.
+    std::fs::write(cache.join("1-1.tmp"), b"half").unwrap();
+    d.state = crate::test_state(&d.dir);
+    d.rescan();
+    assert_eq!(made(&d, id).await, 1);
+    assert_eq!(files(), all);
+}
+
+// A sync killed while it changes a device to Opus has the next one check
+// the folder. The FLACs it hadn't replaced are still the server's to remove
+// then, and a file of the user's own stays.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_amid_a_change_to_opus_leaves_no_flacs() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let d = Daemon::new("opus-check");
+    let album = d.library.join("Artist C/Album Three");
+    tone(&album.join("1.flac"), 300, &["TITLE=One"]);
+    tone(&album.join("2.flac"), 400, &["TITLE=Two"]);
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    made(&d, id).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "phone");
+    let e = engine(addr, &token, storage, options());
+    sync(&e).await;
+    std::fs::write(root.join("Artist C/Album Three/mine.flac"), b"mine").unwrap();
+
+    d.settings(id, takes_opus(128));
+    made(&d, id).await;
+    // What a sync leaves that never got to its end.
+    std::fs::write(root.join(".coversync-replica/dirty"), b"").unwrap();
+    let r = sync(&e).await;
+    let done = r.reconciled.clone().unwrap();
+    assert_eq!((r.files, r.deleted, done.other.files), (2, 2, 1), "{r:?}");
+    let on_device = tree(&root);
+    let names = on_device.keys().filter(|path| path.contains("Artist C"));
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            "Artist C/Album Three/1.opus",
+            "Artist C/Album Three/2.opus",
+            "Artist C/Album Three/mine.flac"
+        ]
+    );
+}

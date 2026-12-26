@@ -647,11 +647,13 @@ version = "0.2.3"
 dependencies = [
  "blake3",
  "coversync-protocol",
+ "data-encoding",
  "flate2",
  "getrandom 0.4.4",
  "image",
  "libc",
  "lofty",
+ "ogg_pager",
  "rayon",
  "regex",
  "rusqlite",

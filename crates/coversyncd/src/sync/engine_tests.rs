@@ -22,7 +22,7 @@ use crate::Shared;
 use crate::auth::store::Scope;
 
 /// The app on a port of its own: its address.
-async fn serve(d: &Daemon) -> SocketAddr {
+pub(super) async fn serve(d: &Daemon) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
@@ -36,14 +36,19 @@ async fn serve(d: &Daemon) -> SocketAddr {
     addr
 }
 
-fn options() -> Options {
+pub(super) fn options() -> Options {
     Options {
         downloads: 3,
         ..Default::default()
     }
 }
 
-fn engine(addr: SocketAddr, token: &str, storage: Arc<dyn Storage>, options: Options) -> Engine {
+pub(super) fn engine(
+    addr: SocketAddr,
+    token: &str,
+    storage: Arc<dyn Storage>,
+    options: Options,
+) -> Engine {
     let server = Server {
         url: format!("http://{addr}"),
         token: Token::new(token).unwrap(),
@@ -52,14 +57,14 @@ fn engine(addr: SocketAddr, token: &str, storage: Arc<dyn Storage>, options: Opt
     Engine::new(&server, storage, options).unwrap()
 }
 
-fn folder(d: &Daemon, name: &str) -> (PathBuf, Arc<FsStorage>) {
+pub(super) fn folder(d: &Daemon, name: &str) -> (PathBuf, Arc<FsStorage>) {
     let root = d.dir.join(name);
     std::fs::create_dir_all(&root).unwrap();
     let storage = Arc::new(FsStorage::open(&root).unwrap());
     (root, storage)
 }
 
-async fn sync(e: &Engine) -> Report {
+pub(super) async fn sync(e: &Engine) -> Report {
     let report = e
         .sync(Reason::User, Arc::new(()), CancellationToken::new())
         .await

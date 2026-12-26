@@ -205,6 +205,8 @@ pub struct Snapshot {
 
 #[derive(Default)]
 struct Reconcile {
+    /// The folder is the one the server knows, by its marker.
+    known: bool,
     listing: Vec<Listed>,
     listed: bool,
     /// Files to sample: the ranges asked for, and the contents of their
@@ -292,10 +294,11 @@ async fn start(
 ) -> Answer<Json<SessionStarted>> {
     let device = device(&access)?;
     let s = state.clone();
-    let (target, reconcile) = blocking(move || {
+    let (target, check) = blocking(move || {
         s.sync
             .store
             .session_started(device, &req.client, &req.capabilities)?;
+        s.sync.take_made(device);
         let target = target(&s, device)?;
         // A sync asked for in Sync setup is under way now, with a target to
         // sync to: one refused for want of a Library stays asked for.
@@ -308,10 +311,15 @@ async fn start(
             .as_ref()
             .is_some_and(|m| m.device == device && Some(&m.epoch) == st.epoch.as_ref());
         let reconcile = !marked || req.check || st.check_requested;
-        Ok((target, (reconcile, req.reason, req.free_bytes)))
+        let check = reconcile.then(|| Reconcile {
+            known: marked,
+            ..Default::default()
+        });
+        Ok((target, (check, req.reason, req.free_bytes)))
     })
     .await?;
-    let (reconcile, reason, free_bytes) = reconcile;
+    let (check, reason, free_bytes) = check;
+    let reconcile = check.is_some();
     let id = random_id("s_")?;
     {
         let mut sessions = state.sync.sessions.lock();
@@ -324,7 +332,7 @@ async fn start(
                 started_at: now(),
                 reason,
                 free_bytes,
-                reconcile: reconcile.then(Reconcile::default),
+                reconcile: check,
                 plan: None,
                 progress: Progress::default(),
                 touched: Instant::now(),
@@ -505,7 +513,7 @@ fn source_file(target: &Target, hash: &str) -> Option<(File, u64)> {
             (meta.len() == *size && coversync_core::hashes::mtime_ns(&meta).ok() == Some(*mtime_ns))
                 .then_some((f, *size))
         }
-        Source::Cover { path, size } => {
+        Source::Made { path, size } => {
             let f = File::open(path).ok()?;
             (f.metadata().ok()?.len() == *size).then_some((f, *size))
         }
@@ -633,6 +641,11 @@ async fn samples(
     };
     let target = r.target.clone().unwrap_or_default();
     let epoch = random_id("e_")?;
+    let mut before = HashMap::new();
+    if r.known {
+        let s = state.clone();
+        before = blocking(move || Ok(s.sync.store.files(device)?.inventory)).await?;
+    }
     let mut inventory = HashMap::new();
     let mut other = HashMap::new();
     let (mut adopted, mut moves, mut others) = (0, 0, Count::default());
@@ -664,6 +677,16 @@ async fn samples(
                 );
             }
             None => {
+                // A synced copy the device has no use for any more, like its
+                // FLACs once it takes Opus, is still the server's to remove.
+                // One of content it does want isn't what it was.
+                let old = before
+                    .remove(&l.path)
+                    .filter(|h| h.size == l.size && !owners.contains_key(h.hash.as_str()));
+                if let Some(held) = old {
+                    inventory.insert(l.path, held);
+                    continue;
+                }
                 others.files += 1;
                 others.bytes += l.size;
                 other.insert(l.path, l.size);
@@ -728,7 +751,11 @@ async fn plan_page(
         (Some(_), None) => return Err(Problem::no_session()),
         (None, _) => {
             let s = state.clone();
-            let snapshot = blocking(move || work_out(&s, device, free_bytes)).await?;
+            let snapshot = blocking(move || {
+                s.sync.take_made(device);
+                work_out(&s, device, free_bytes)
+            })
+            .await?;
             let snapshot = Arc::new(snapshot);
             state
                 .sync
@@ -1143,9 +1170,9 @@ async fn content(
             {
                 crate::spawn_scan(s.clone())
             }
-            // The cover file has gone from the cache: it's made again once
-            // the target is worked out afresh.
-            Some(Source::Cover { .. }) if opened.is_none() => s.sync.forget(device),
+            // The file has gone from the cache: it's made again once the
+            // target is worked out afresh.
+            Some(Source::Made { .. }) if opened.is_none() => s.sync.forget(device),
             _ => {}
         }
         Ok(opened)

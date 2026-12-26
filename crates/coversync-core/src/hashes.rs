@@ -231,17 +231,18 @@ fn stream_cancellable(
     Ok((format!("blake3:{}", hasher.finalize().to_hex()), size))
 }
 
-/// Only dedicated hash workers change priority; never the shared Rayon pool.
-fn low_priority() {
+/// Put this thread, and what it starts, behind whoever is waiting for the
+/// server. Only for dedicated workers, never the shared Rayon pool's.
+pub fn low_priority() {
     #[cfg(target_os = "linux")]
     unsafe {
         // Linux applies these calls to the calling thread (who = 0).
         if libc::setpriority(libc::PRIO_PROCESS, 0, 10) != 0 {
-            tracing::warn!("hash worker priority: {}", io::Error::last_os_error());
+            tracing::warn!("worker priority: {}", io::Error::last_os_error());
         }
         // IOPRIO_CLASS_BE, lowest priority within that class.
         if libc::syscall(libc::SYS_ioprio_set, 1, 0, (2 << 13) | 7) != 0 {
-            tracing::warn!("hash worker I/O priority: {}", io::Error::last_os_error());
+            tracing::warn!("worker I/O priority: {}", io::Error::last_os_error());
         }
     }
 }
