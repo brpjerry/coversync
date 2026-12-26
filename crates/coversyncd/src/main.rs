@@ -20,6 +20,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
@@ -113,12 +114,10 @@ pub struct AppState {
 
 impl AppState {
     /// The folders to index, from the Inbox and Library settings.
-    pub fn roots(&self) -> Vec<(PathBuf, Collection)> {
-        let setup = self.lib.inbox_setup().ok();
-        let inbox = setup.as_ref().and_then(|s| s.folder.clone());
-        let uploads = setup.and_then(|s| s.uploads);
-        let library = self.lib.library_setup().ok().and_then(|s| s.folder);
-        index_roots(inbox, uploads, library)
+    pub fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
+        let setup = self.lib.inbox_setup()?;
+        let library = self.lib.library_setup()?.folder;
+        Ok(index_roots(setup.folder, setup.uploads, library))
     }
 }
 
@@ -229,7 +228,7 @@ pub fn spawn_scan(state: Shared) {
                     recovered.stuck
                 )));
             }
-            scan::scan(&s.lib, &s.covers, &s.roots(), &s.progress)
+            scan::scan(&s.lib, &s.covers, &s.roots()?, &s.progress)
         })
         .await;
         let finished = matches!(result, Ok(Ok(())));
@@ -376,40 +375,61 @@ async fn run() -> anyhow::Result<()> {
         device_paths: Default::default(),
         sync,
     });
-    tracing::info!(roots = ?state.roots(), "starting");
+    tracing::info!(roots = ?state.roots()?, "starting");
     uploads::follow_folder(&state);
     sync::spawn_watcher(state.clone());
     spawn_scan(state.clone());
     tokio::spawn(uploads::housekeeping(state.clone()));
     tokio::spawn(trash::housekeeping(state.clone()));
 
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    tracing::info!("listening on http://{}", args.listen);
+    serve(state, listener, async {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    })
+    .await
+}
+
+/// How long responses still open get to finish once the server stops.
+const STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// Serve the API and the UI until `stop`.
+async fn serve(
+    state: Shared,
+    listener: tokio::net::TcpListener,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     let app = app(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
     // Without TCP_NODELAY, a reply written in parts (a streamed body after
     // its head) waits for the client's delayed ACK: 40 ms a request, which
     // capped syncs of small files at about 25 a second per download.
-    let listener = tokio::net::TcpListener::bind(args.listen)
-        .await?
-        .tap_io(|tcp| {
-            if let Err(e) = tcp.set_nodelay(true) {
-                tracing::debug!("couldn't set TCP_NODELAY: {e}");
-            }
-        });
-    tracing::info!("listening on http://{}", args.listen);
+    let listener = listener.tap_io(|tcp| {
+        if let Err(e) = tcp.set_nodelay(true) {
+            tracing::debug!("couldn't set TCP_NODELAY: {e}");
+        }
+    });
+    let mut stopping = state.events.closed();
     let closing = state.clone();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("SIGTERM handler");
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = term.recv() => {}
-            }
-            // Event streams never end on their own, and would hold up the shutdown.
-            closing.closing.store(true, Ordering::Relaxed);
-            closing.events.close();
-        })
-        .await?;
+    let serving = axum::serve(listener, app).with_graceful_shutdown(async move {
+        stop.await;
+        closing.closing.store(true, Ordering::Relaxed);
+        closing.events.close();
+    });
+    tokio::select! {
+        served = serving.into_future() => served?,
+        // A paused player keeps its track's stream open for as long as it
+        // likes. Work on files isn't cut: the runtime waits for what has
+        // begun before the process ends.
+        _ = async {
+            let _ = stopping.wait_for(|closed| *closed).await;
+            tokio::time::sleep(STOP_WAIT).await;
+        } => {}
+    }
     // Where uploads got to, so they carry on from there.
     tokio::task::spawn_blocking(move || state.uploads.save()).await?;
     Ok(())
@@ -442,9 +462,111 @@ pub(crate) fn test_state(dir: &std::path::Path) -> Shared {
     })
 }
 
+/// Index the Inbox and the Library as they are now, for tests.
+#[cfg(test)]
+pub(crate) fn scan_now(state: &AppState) {
+    scan::scan(
+        &state.lib,
+        &state.covers,
+        &state.roots().unwrap(),
+        &state.progress,
+    )
+    .unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A daemon with one track of `audio` bytes in its Inbox, indexed.
+    fn with_track(name: &str, audio: usize) -> (PathBuf, Shared) {
+        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Inbox/Album")).unwrap();
+        // An untagged FLAC: STREAMINFO, then zeros standing for the audio.
+        let mut flac = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0".to_vec();
+        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
+        flac.extend(packed.to_be_bytes());
+        flac.resize(flac.len() + 16 + audio, 0);
+        std::fs::write(dir.join("Inbox/Album/01.flac"), flac).unwrap();
+        let state = test_state(&dir);
+        let mut setup = state.lib.inbox_setup().unwrap();
+        setup.folder = Some(dir.join("Inbox").display().to_string());
+        state.lib.set_inbox_setup(setup).unwrap();
+        scan_now(&state);
+        (dir, state)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn settings_that_cant_be_read_forget_nothing() {
+        let (dir, state) = with_track("unreadable", 0);
+        uploads::follow_folder(&state);
+        let new = serde_json::json!({ "files": [{ "path": "02.flac", "size": 9 }] });
+        state
+            .uploads
+            .start(serde_json::from_value(new).unwrap())
+            .unwrap();
+        rusqlite::Connection::open(dir.join("state").join(coversync_core::db::LOCAL_DB))
+            .unwrap()
+            .execute(
+                "UPDATE settings SET value = x'00' WHERE key = 'inbox_setup'",
+                [],
+            )
+            .unwrap();
+        assert!(state.lib.inbox_setup().is_err());
+
+        let mut heard = state.events.subscribe();
+        spawn_scan(state.clone());
+        let ended = loop {
+            let notice = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+                .await
+                .expect("the scan ends")
+                .unwrap();
+            if let events::Notice::ScanFinished(progress) = notice {
+                break progress;
+            }
+        };
+        assert_eq!(ended.phase, "failed");
+        assert_eq!(state.lib.file_stats().unwrap().len(), 1);
+        uploads::follow_folder(&state);
+        assert_eq!(state.uploads.list().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_stop_doesnt_wait_for_a_paused_player() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // More than the connection's buffers hold.
+        let (dir, state) = with_track("stop", 32 << 20);
+        let (_, token) = state
+            .auth
+            .store()
+            .add_device("Player", auth::store::Scope::Manage, 0)
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+        let served = tokio::spawn(serve(state, listener, async {
+            stopping.await.unwrap();
+        }));
+        let mut player = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let play = format!(
+            "GET /api/tracks/1/stream HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        player.write_all(play.as_bytes()).await.unwrap();
+        let mut head = [0; 12];
+        player.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(8), served)
+            .await
+            .expect("the server stops")
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn no_scan_progress_follows_the_end_of_a_scan() {

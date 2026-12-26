@@ -76,7 +76,7 @@ pub(super) async fn sync(e: &Engine) -> Report {
 /// Index and hash the Library as it is now, from anywhere.
 fn rescan(state: &Shared) {
     state.lib.refresh_library().unwrap();
-    coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+    crate::scan_now(state);
     coversync_core::hashes::run(&state.lib, &state.hashes).unwrap();
 }
 

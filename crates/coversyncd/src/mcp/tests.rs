@@ -501,7 +501,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
         ],
     );
     std::fs::write(inbox.join("Album1/cover.png"), &png).unwrap();
-    coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+    crate::scan_now(&state);
 
     let router = app(state.clone());
 
@@ -625,7 +625,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
 
     // identify_album (untagged album finishes locally without network calls)
     flac(&inbox.join("Bare/01.flac"), &[]);
-    coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+    crate::scan_now(&state);
     let bare_list = call_tool(
         &router,
         &token,
@@ -771,7 +771,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
         ],
     );
     std::fs::write(inbox.join("Second/cover.png"), &png).unwrap();
-    coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+    crate::scan_now(&state);
 
     // Cache a MusicBrainz release cover for First (no network call needed).
     let release_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";

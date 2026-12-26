@@ -160,40 +160,26 @@ pub async fn delete_albums(
     .await
 }
 
-/// Empty the trash folder set in Inbox setup of the albums kept their days.
-fn empty_trash(s: &crate::AppState) {
-    let Ok(setup) = s.lib.inbox_setup() else {
-        return;
-    };
+/// Forget the tag saves kept their days, which can't be undone any more, and
+/// empty the trash folder set in Inbox setup of the albums kept as long.
+fn empty(s: &crate::AppState) -> coversync_core::Result<()> {
+    let setup = s.lib.inbox_setup()?;
+    let now = upload::now();
+    s.lib
+        .forget_saves_before(now - i64::from(setup.trash_days) * 24 * 60 * 60)?;
     let Some(folder) = setup.trash else {
-        return;
+        return Ok(());
     };
-    match trash::empty(Path::new(&folder), setup.trash_days, upload::now()) {
-        Ok(emptied) if emptied.is_empty() => {}
-        Ok(emptied) => {
-            tracing::info!(
-                emptied = emptied.len(),
-                folder,
-                "albums emptied from the trash folder"
-            );
-            if let Err(e) = s.lib.forget_trashed(&emptied) {
-                tracing::warn!("couldn't forget the originals emptied from the trash folder: {e}");
-            }
-        }
-        Err(e) => tracing::warn!(folder, "couldn't empty the trash folder: {e}"),
+    let emptied = trash::empty(Path::new(&folder), setup.trash_days, now)?;
+    if !emptied.is_empty() {
+        tracing::info!(
+            emptied = emptied.len(),
+            folder,
+            "albums emptied from the trash folder"
+        );
+        s.lib.forget_trashed(&emptied)?;
     }
-}
-
-/// Forget the tag saves kept their days: they can't be undone any more.
-fn forget_saves(s: &crate::AppState) {
-    let forgotten = s.lib.inbox_setup().and_then(|setup| {
-        let days = i64::from(setup.trash_days);
-        s.lib
-            .forget_saves_before(upload::now() - days * 24 * 60 * 60)
-    });
-    if let Err(e) = forgotten {
-        tracing::warn!("couldn't forget old saves: {e}");
-    }
+    Ok(())
 }
 
 /// Empty the trash folder now, and every [`EMPTY_EVERY`] after.
@@ -207,8 +193,9 @@ pub async fn housekeeping(state: Shared) {
         let _jobs = state.jobs.lock().await;
         let s = state.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            empty_trash(&s);
-            forget_saves(&s);
+            if let Err(e) = empty(&s) {
+                tracing::warn!("couldn't clear out old saves and trash: {e}");
+            }
         })
         .await;
     }

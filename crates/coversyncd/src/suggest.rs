@@ -606,8 +606,7 @@ mod tests {
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
-        coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress)
-            .unwrap();
+        crate::scan_now(&state);
         let albums = state
             .lib
             .albums(
