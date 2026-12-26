@@ -224,7 +224,7 @@ export class Uploader {
 		this.#halt(u, 'queued');
 		u.id = null;
 		u.error = null;
-		u.confirmed = 0;
+		u.confirmed = u.sent = u.rate = 0;
 		u.failures = 0;
 		u.lost = false;
 		this.changed(u);
