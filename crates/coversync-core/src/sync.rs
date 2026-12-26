@@ -304,23 +304,10 @@ pub fn with_extension(path: &str, extension: &str) -> String {
         .into_owned()
 }
 
-/// Number the files whose path, case aside, a folder or an earlier file
-/// has. Returns how many were numbered.
+/// Number the files whose path, case aside, an earlier file has. Returns how
+/// many were numbered.
 fn keep_apart(files: &mut [DeviceFile]) -> usize {
-    let mut taken: HashSet<String> = HashSet::with_capacity(files.len() * 2);
-    // Folders first: a file can take another name, a folder holds files.
-    // Once a folder is taken, so are the folders it is in.
-    let mut last = "";
-    for file in files.iter() {
-        let mut dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        if dir == last {
-            continue;
-        }
-        last = dir;
-        while !dir.is_empty() && taken.insert(case_key(dir)) {
-            dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
-        }
-    }
+    let mut taken: HashSet<String> = HashSet::with_capacity(files.len());
     let clashes: Vec<usize> = (0..files.len())
         .filter(|&i| !taken.insert(case_key(&files[i].path)))
         .collect();
@@ -409,9 +396,7 @@ mod tests {
     #[test]
     fn clashing_paths_are_numbered() {
         let tracks = [
-            ("A.flac", ""),
             ("X.flac", ""),
-            ("a.flac/1.flac", ""),
             ("x (2).flac", ""),
             ("x.flac", ""),
             ("Σ.flac", ""),
@@ -423,10 +408,7 @@ mod tests {
         assert_eq!(
             got,
             [
-                // A folder has the name, case aside.
-                "A (2).flac",
                 "X.flac",
-                "a.flac/1.flac",
                 "x (2).flac",
                 // Its first free number.
                 "x (3).flac",
@@ -437,7 +419,7 @@ mod tests {
                 "ᾈ (2).flac",
             ]
         );
-        assert_eq!(renamed, 4);
+        assert_eq!(renamed, 3);
     }
 
     // A device that takes Opus has its FLACs under that extension, told

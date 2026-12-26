@@ -254,10 +254,8 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
     if i.settings.art.cover_file {
         // A folder gets a cover only when it holds one album's tracks: a
         // shared cover would be wrong for the others. Folders are told apart
-        // as storage that ignores case does, and a cover never takes a name
-        // a track or folder has.
+        // as storage that ignores case does.
         let mut folders: HashMap<String, (&str, HashSet<&str>)> = HashMap::new();
-        let mut taken: HashSet<String> = HashSet::new();
         for f in &i.paths.files {
             let dir = f.path.rsplit_once('/').map_or("", |(dir, _)| dir);
             folders
@@ -265,10 +263,6 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
                 .or_insert((dir, HashSet::new()))
                 .1
                 .insert(&f.album_id);
-            taken.insert(case_key(&f.path));
-            for (n, _) in f.path.match_indices('/') {
-                taken.insert(case_key(&f.path[..n]));
-            }
         }
         let width = i.settings.art.max_width.unwrap_or(0);
         let mut asked: HashSet<&str> = HashSet::new();
@@ -306,9 +300,6 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
                 continue;
             };
             let path = format!("{stem}.{}", made.ext);
-            if taken.contains(&case_key(&path)) {
-                continue;
-            }
             if !fits(&path) {
                 target.too_long += 1;
                 continue;
