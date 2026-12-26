@@ -167,7 +167,10 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         if let Ok(modified) = meta.modified() {
             dst.set_modified(modified)?;
         }
-        dst.set_permissions(meta.permissions())
+        dst.set_permissions(meta.permissions())?;
+        // On disk before `move_to` deletes the original: a power cut could
+        // leave this copy empty otherwise.
+        dst.sync_all()
     } else {
         Err(io::Error::new(
             ErrorKind::Unsupported,
