@@ -10,7 +10,6 @@
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import type { Sortable } from '#lib/api.ts';
 	import { appearance, type TagList } from '#lib/appearance.svelte.ts';
-	import { fold } from '#lib/format.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
 	import ShowAll from './ShowAll.svelte';
 
@@ -19,27 +18,19 @@
 		list: TagList;
 		/** Tags that can go on it. */
 		choices: Sortable[];
-		/** Filter text from the top bar's search field. */
-		query: string;
 		/** Where the list shows, e.g. "the top bar". */
 		place: string;
 		/** Shown while the list is empty. */
 		empty?: string;
 	}
-	let { list, choices, query, place, empty }: Props = $props();
+	let { list, choices, place, empty }: Props = $props();
 
 	/** Groups always on show; everything else sits behind "Show all tags". */
 	const SHOWN = ['library', 'core', 'custom'];
 
-	let terms = $derived(fold(query).split(/\s+/).filter(Boolean));
 	let groups = $derived(
 		appearance.groups
-			.map((g) => ({
-				...g,
-				items: choices.filter(
-					(s) => s.group === g.id && terms.every((t) => fold(`${s.label} ${s.id}`).includes(t))
-				)
-			}))
+			.map((g) => ({ ...g, items: choices.filter((s) => s.group === g.id) }))
 			.filter((g) => g.items.length)
 	);
 	let otherGroups = $derived(groups.filter((g) => !SHOWN.includes(g.id)));
@@ -127,15 +118,11 @@
 				label="Show all tags"
 				count={otherGroups.reduce((n, g) => n + g.items.length, 0)}
 				badge={hiddenChosen ? `${hiddenChosen} in ${place}` : undefined}
-				forceOpen={terms.length > 0}
 			>
 				{#each otherGroups as g (g.id)}
 					{@render chipGroup(g)}
 				{/each}
 			</ShowAll>
-		{/if}
-		{#if !groups.length}
-			<p class="none">No tags match “{query}”.</p>
 		{/if}
 	</div>
 </div>
@@ -279,10 +266,6 @@
 	}
 	.chip:disabled {
 		cursor: default;
-	}
-	.none {
-		margin: 0;
-		color: var(--text-3);
 	}
 
 	@media (max-width: 900px) {
