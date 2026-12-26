@@ -341,6 +341,9 @@ pub fn scan(
     let walked = walk(roots, progress);
     let known = lib.file_stats()?;
     let times = lib.file_mtimes_ns()?;
+    if !known.values().any(|(_, _, c)| *c == Collection::Library) {
+        lib.set_partly_indexed(true)?;
+    }
     let on_disk: HashSet<&Path> = walked.files.iter().map(|f| f.path.as_path()).collect();
     let (unseen, removed): (Vec<PathBuf>, Vec<PathBuf>) = known
         .keys()
@@ -435,6 +438,16 @@ pub fn scan(
     }
     update(progress, |p| p.phase = "covers".into());
     refresh_covers(lib, covers, progress)?;
+    if lib.partly_indexed()? {
+        let mut library = roots.iter().filter(|(_, c)| *c == Collection::Library);
+        let unread = library.any(|(root, _)| walked.unreadable.iter().any(|p| p.starts_with(root)));
+        if unread {
+            tracing::warn!(
+                "part of the Library can't be read: devices keep every file until it can"
+            );
+        }
+        lib.set_partly_indexed(unread)?;
+    }
     let albums = lib
         .albums(
             Collection::Inbox,

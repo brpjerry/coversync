@@ -781,6 +781,9 @@ async fn plan_page(
 
 /// A device's plan from its target and its files as the server knows them.
 pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> Answer<Snapshot> {
+    // Asked before the target is worked out: a scan that ends in between
+    // completes the target too.
+    let partly_indexed = state.lib.partly_indexed().map_err(Problem::failed)?;
     let target = target(state, device)?;
     let mut files = state.sync.store.files(device)?;
     let holds_files = !files.inventory.is_empty();
@@ -832,7 +835,12 @@ pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> 
                 held_back: &files.held_back,
                 remove_other: st.remove_other,
                 free_bytes,
-                keep: &|path, held| target.waits(path, held),
+                // A file the target lacks may be one the index doesn't have
+                // yet.
+                keep: &|path, held| {
+                    target.waits(path, held)
+                        || partly_indexed && target.source(&held.hash).is_none()
+                },
                 fold_case: st.capabilities.case_insensitive,
             },
         )
