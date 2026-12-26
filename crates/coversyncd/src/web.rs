@@ -71,13 +71,7 @@ async fn csp(req: Request, next: Next) -> Response {
 fn asset(path: &str, if_none_match: Option<&HeaderValue>) -> Option<Response> {
     let file = Assets::get(path)?;
     let hash = file.metadata.sha256_hash();
-    let etag = format!(
-        "\"{}\"",
-        hash[..12]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
+    let etag = format!("\"{}\"", coversync_core::hex(&hash[..12]));
     let etag = HeaderValue::from_str(&etag).ok()?;
     let cache = if path.starts_with("_app/immutable/") {
         "public, max-age=31536000, immutable"

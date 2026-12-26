@@ -740,10 +740,7 @@ pub fn execute(
         })
         .collect();
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = crate::now();
     // Index the copies before the originals leave the Inbox, so a failure
     // here leaves them where they were, and takes the copies back out. They
     // count as added now, or at the album's Inbox date (Preserve
@@ -751,14 +748,14 @@ pub fn execute(
     let added = Some(plan.added.unwrap_or(now));
     let stats = written
         .iter()
-        .filter_map(|p| scan::stat(p.clone(), &folder, Collection::Library))
+        .filter_map(|p| scan::stat(p.clone(), &folder, Collection::Library).ok())
         .map(|mut stat| {
             stat.added = added;
             stat.hash = hashes.remove(&stat.path);
             stat
         })
         .collect();
-    if let Err(e) = scan::index_written_files(lib, stats, progress) {
+    if let Err(e) = scan::index_files(lib, stats, progress) {
         let _ = lib.remove_paths(&copies);
         for f in written.iter().chain(&art_files) {
             let _ = fs::remove_file(f);
@@ -955,12 +952,12 @@ fn restore_originals(
         back.push(link.clone());
     }
     if !back.is_empty() {
-        lib.restore_trashed(&back, crate::upload::now())?;
+        lib.restore_trashed(&back, crate::now())?;
         let trashed = back.iter().filter_map(|l| l.trashed.as_ref());
         let stats = back
             .iter()
             .zip(trashed.clone())
-            .filter_map(|(l, t)| scan::stat(l.original.clone(), &t.root, Collection::Inbox))
+            .filter_map(|(l, t)| scan::stat(l.original.clone(), &t.root, Collection::Inbox).ok())
             .collect();
         scan::index_files(lib, stats, progress)?;
         // Its cover was forgotten with its tracks.

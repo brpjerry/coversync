@@ -361,7 +361,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     let (second, newer) = quick(&d, Scope::Manage);
     std::fs::write(&a.token_file, &newer).unwrap();
     let store = d.state.auth.store();
-    assert!(store.revoke_device(first, crate::sync::now()).unwrap());
+    assert!(store.revoke_device(first, coversync_core::now()).unwrap());
     edit(&d, 1);
     until(&a.lines, "carrying on as the new device", || a.in_step(&d)).await;
     assert!(!a.task.is_finished());
@@ -369,7 +369,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     // Revoked with nothing newer to find: it ends, saying why. The server
     // tells a revoked device nothing more, and closes its stream within
     // half a minute; the agent asks sooner when the network changes.
-    assert!(store.revoke_device(second, crate::sync::now()).unwrap());
+    assert!(store.revoke_device(second, coversync_core::now()).unwrap());
     a.feed.nudges.send(Nudge::NetworkBack).unwrap();
     until(&a.lines, "the agent ending", || a.task.is_finished()).await;
     assert_eq!(a.task.await.unwrap(), Err(Stop::Refused));

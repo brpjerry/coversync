@@ -146,7 +146,7 @@ impl Daemon {
         self.state
             .auth
             .store()
-            .add_device("Test device", scope, crate::sync::now())
+            .add_device("Test device", scope, coversync_core::now())
             .unwrap()
     }
 
@@ -1036,7 +1036,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
     d.state
         .auth
         .store()
-        .revoke_device(id, crate::sync::now())
+        .revoke_device(id, coversync_core::now())
         .unwrap();
     let res = d
         .call("GET", "/api/sync/v1/status", &token, None, &[])

@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use coversync_core::scan::is_gone;
+use coversync_core::{now, random_id};
 use coversync_protocol::{
     Count, EndReport, FactsBatch, FactsReply, HEARTBEAT_RANGE, HEARTBEAT_SECONDS, Held, LastSync,
     Listed, Op, PAGE_BYTES, PAGE_OPS, PlanEnd, PlanHeader, PlanLine, Progress, Reason,
@@ -28,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::plan::{self, Held as HeldFile};
 use super::store::LastSession;
 use super::target::{Source, Target};
-use super::{NoTarget, now, ranges, target};
+use super::{NoTarget, ranges, target};
 use crate::Shared;
 use crate::auth::Access;
 use crate::events::Notice;
@@ -276,15 +277,6 @@ impl Sessions {
     }
 }
 
-fn random_id(prefix: &str) -> Answer<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(Problem::failed)?;
-    Ok(format!(
-        "{prefix}{}",
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    ))
-}
-
 // Routes
 
 /// `POST sessions`: start a sync.
@@ -321,7 +313,7 @@ async fn start(
     .await?;
     let (check, reason, free_bytes) = check;
     let reconcile = check.is_some();
-    let id = random_id("s_")?;
+    let id = format!("s_{}", random_id());
     {
         let mut sessions = state.sync.sessions.lock();
         // One session per device: a new one ends the last.
@@ -645,7 +637,7 @@ async fn samples(
         return Ok(ndjson(String::new()));
     };
     let target = r.target.clone().unwrap_or_default();
-    let epoch = random_id("e_")?;
+    let epoch = format!("e_{}", random_id());
     let mut before = HashMap::new();
     if r.known {
         let s = state.clone();

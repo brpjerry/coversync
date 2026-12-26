@@ -22,12 +22,13 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
+use coversync_core::now;
 use coversync_core::sync::{DeviceSettings, DeviceSync, device_paths};
 use serde::{Deserialize, Serialize};
 
 use super::pairing::{self, Cancelled, Refused};
 use super::store::{DeviceInfo, NewDevice, PairingSetup, Store};
-use super::{Access, ClientAddr, Scope, error, limit, no_store, now};
+use super::{Access, ClientAddr, Scope, error, limit, no_store};
 use crate::Shared;
 use crate::events::{self, Notice};
 

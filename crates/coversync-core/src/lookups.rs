@@ -10,7 +10,6 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
@@ -62,13 +61,6 @@ pub struct Saved {
 /// The earlier of two save times; None counts as "just asked".
 pub fn oldest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     a.into_iter().chain(b).min()
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 pub struct LookupCache {
@@ -144,7 +136,7 @@ impl LookupCache {
                 self.conn().execute(
                     "INSERT OR REPLACE INTO answers (service, request, body, saved_at)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![service.as_str(), request, packed, now()],
+                    params![service.as_str(), request, packed, crate::now()],
                 )?;
                 Ok(())
             });

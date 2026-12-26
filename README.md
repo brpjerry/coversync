@@ -801,7 +801,9 @@ Older `coversyncd` versions, back to v0.1.0, can still open the database.
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
 added, and undo links, and devices keep their copies. The scan counts such paths
-in `/api/status` (`scan.errors`), and the log names each one. This can't cover a
+in `/api/status` (`scan.errors`), and the log names each one. For a link to a
+folder that can't be opened, it names only the Inbox or Library folder, and
+every track in that one stays until the link opens again. This can't cover a
 link to the mount point of a disk that isn't mounted: that is an empty folder
 like any other, and a scan removes the tracks that were in it.
 

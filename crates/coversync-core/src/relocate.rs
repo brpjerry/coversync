@@ -29,7 +29,7 @@ use rustix::io::Errno;
 use crate::db::{Library, MoveRecord};
 use crate::inbox::own;
 use crate::template::Template;
-use crate::{Error, Result, cover, rules, scan, tags};
+use crate::{Error, Result, cover, random_id, rules, scan, tags};
 
 /// A file to move, or moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,13 +249,6 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
         out.push((name, what));
     }
     Ok(out)
-}
-
-/// 16 random hex digits.
-fn random_id() -> String {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).expect("the OS random number generator works");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Where the folder structure puts each of `files` (all of an album's, under
@@ -790,7 +783,8 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     let root = &plan.root;
     let root_fd = open_root(root)?;
     let root_fd = root_fd.as_fd();
-    let batch = random_id();
+    // As long as `valid` wants it.
+    let batch = random_id()[..16].to_owned();
     let rel = |p: &Path| -> io::Result<PathBuf> {
         p.strip_prefix(root)
             .map(Path::to_path_buf)

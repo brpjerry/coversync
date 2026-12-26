@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
-use coversync_core::{InboxSetup, LibrarySetup, tags};
+use coversync_core::{InboxSetup, LibrarySetup, now, tags};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
@@ -28,10 +28,6 @@ struct App {
     dir: PathBuf,
     inbox: PathBuf,
     token: String,
-}
-
-fn now() -> i64 {
-    coversync_core::upload::now()
 }
 
 /// A daemon with an Inbox folder, a password, and an app token that may

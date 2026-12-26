@@ -31,12 +31,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use coversync_core::art::Art;
 use coversync_core::db::CoverSource;
 use coversync_core::model::LibraryVersion;
+use coversync_core::now;
 use coversync_core::rules::Rules;
 use coversync_core::sync::{AudioFormat, device_paths};
 use coversync_protocol::Capabilities;
@@ -59,14 +60,6 @@ pub fn router() -> Router<Shared> {
     api::router()
         .merge(catalog::router())
         .merge(setup::router())
-}
-
-/// Unix seconds now.
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 pub struct SyncState {

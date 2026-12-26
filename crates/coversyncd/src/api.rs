@@ -687,7 +687,7 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
             }
         }
         for col in [Collection::Inbox, Collection::Library] {
-            for id in s.lib.preview_album_ids(col, 24)? {
+            for id in s.lib.album_ids(col, Some(24))? {
                 if !albums.contains(&id) {
                     albums.push(id);
                 }
@@ -1452,7 +1452,7 @@ pub(crate) fn put_in_place(
     let stat_all = |paths: Vec<(PathBuf, PathBuf)>| -> Vec<FileStat> {
         paths
             .into_iter()
-            .filter_map(|(path, root)| scan::stat(path, &root, Collection::Library))
+            .filter_map(|(path, root)| scan::stat(path, &root, Collection::Library).ok())
             .collect()
     };
     let at_first: Vec<(PathBuf, PathBuf)> = written
@@ -4079,7 +4079,7 @@ mod tests {
             .unwrap();
         assert!(trash.join("Record (2)/01.flac").exists());
 
-        let now = upload::now();
+        let now = coversync_core::now();
         assert_eq!(
             coversync_core::trash::empty(&trash, 30, now).unwrap().len(),
             0

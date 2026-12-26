@@ -282,7 +282,7 @@ pub async fn housekeeping(state: Shared) {
     loop {
         tick.tick().await;
         let s = state.clone();
-        let _ = tokio::task::spawn_blocking(move || s.uploads.expire(upload::now())).await;
+        let _ = tokio::task::spawn_blocking(move || s.uploads.expire(coversync_core::now())).await;
     }
 }
 

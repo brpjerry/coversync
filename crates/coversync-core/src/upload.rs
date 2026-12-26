@@ -28,12 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::inbox::{check_parent, folder_error};
-use crate::{Error, Result, tags};
+use crate::{Error, Result, now, random_id, tags};
 
 /// The staging folder, in the uploads folder. The scanner skips folders
 /// with this name.
@@ -751,7 +750,7 @@ impl Uploads {
         check_parent(&uploads, "uploads")?;
         let staging = uploads.join(STAGING);
         fs::create_dir_all(&staging).map_err(|e| folder_error(e, &uploads, "uploads"))?;
-        let id = new_id();
+        let id = random_id();
         let dir = staging.join(&id);
         let staged = stage(&dir, &new.files).and_then(|()| {
             // The folders it's in are on disk before anything counts as
@@ -1083,22 +1082,8 @@ fn bytes(n: u64) -> String {
     }
 }
 
-fn new_id() -> String {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the OS random number generator works");
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Seconds since the Unix epoch.
-pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// File descriptors this process has open, where that can be told.

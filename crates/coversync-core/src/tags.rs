@@ -767,7 +767,7 @@ fn unmapped_items(tag: &Tag) -> Vec<(String, String)> {
 fn printable(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) if !text.chars().any(char::is_control) => text.to_string(),
-        _ => bytes.iter().map(|b| format!("{b:02x}")).collect(),
+        _ => crate::hex(bytes),
     }
 }
 
