@@ -53,7 +53,7 @@ use http_body_util::{BodyExt, Limited};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::rt::{TokioExecutor, TokioTimer};
 use tokio::net::TcpListener;
 use url::Url;
 
@@ -67,6 +67,14 @@ pub use upstream::{Upstream, UpstreamError};
 
 /// How long to wait for a TCP connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A computer that goes from cable to Wi-Fi leaves connections behind that
+/// nobody closes. Data on them that stays unanswered this long ends them;
+/// Linux alone would wait 15 minutes. A server that takes no more data counts,
+/// too, so a shorter time could cut an upload while its disk is busy.
+const UNANSWERED_TIMEOUT: Duration = Duration::from_secs(60);
+/// The same for a connection that only waits for the server: asked this often
+/// whether it's still there, it ends after [`UNANSWERED_TIMEOUT`], too.
+const KEEPALIVE: Duration = Duration::from_secs(15);
 /// How long a page load, or [`Proxy::check`], waits for the server to start
 /// answering.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -644,6 +652,10 @@ fn client() -> io::Result<HttpsClient> {
     http.enforce_http(false);
     http.set_nodelay(true);
     http.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    http.set_keepalive(Some(KEEPALIVE));
+    // Linux's own interval is 75 seconds.
+    http.set_keepalive_interval(Some(KEEPALIVE));
+    http.set_tcp_user_timeout(Some(UNANSWERED_TIMEOUT));
     // The system's certificate store: a LAN server's CA (mkcert's, say) is
     // trusted once it's installed there.
     let https = hyper_rustls::HttpsConnectorBuilder::new()
@@ -651,7 +663,10 @@ fn client() -> io::Result<HttpsClient> {
         .https_or_http()
         .enable_http1()
         .wrap_connector(http);
-    Ok(Client::builder(TokioExecutor::new()).build(https))
+    Ok(Client::builder(TokioExecutor::new())
+        // Closes idle connections, so a phone doesn't keep asking on them.
+        .pool_timer(TokioTimer::new())
+        .build(https))
 }
 
 /// ring's TLS code. rustls calls it deprecated because it has no post-quantum
