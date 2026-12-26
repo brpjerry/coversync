@@ -445,6 +445,29 @@ async fn app_tokens_open_the_api_by_scope() {
     );
 }
 
+/// The apps take the error in the header for a device that was removed.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn the_header_tells_a_refused_token_from_other_refusals() {
+    let app = App::with_password("challenge");
+    let challenge = |res: Response| {
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let value = &res.headers()[header::WWW_AUTHENTICATE];
+        value.to_str().unwrap().to_owned()
+    };
+    let refused = app.send(bearer("/api/status", "cst_unknown")).await;
+    assert_eq!(
+        challenge(refused),
+        r#"Bearer realm="coversync", error="invalid_token""#
+    );
+    for other in [
+        app.get("/api/status", None).await,
+        app.login_from(LAN, "wrong password").await,
+    ] {
+        assert_eq!(challenge(other), r#"Bearer realm="coversync""#);
+    }
+}
+
 #[tokio::test]
 async fn the_event_stream_needs_a_login_and_ends_with_it() {
     let app = App::with_password("events");

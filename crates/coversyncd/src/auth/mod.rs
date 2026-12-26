@@ -313,9 +313,14 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 
 fn denied(why: Denied) -> Response {
     let mut res = error(StatusCode::UNAUTHORIZED, why.code(), why.message());
+    // The apps take the error for a device that was removed.
+    let challenge = match why {
+        Denied::InvalidToken => r#"Bearer realm="coversync", error="invalid_token""#,
+        _ => r#"Bearer realm="coversync""#,
+    };
     res.headers_mut().insert(
         header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Bearer realm=\"coversync\""),
+        HeaderValue::from_static(challenge),
     );
     res
 }
