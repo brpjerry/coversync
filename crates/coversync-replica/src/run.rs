@@ -110,7 +110,7 @@ pub(crate) async fn sync(
     })
 }
 
-/// `fut`, unless the sync is cancelled first.
+/// `fut`, unless `cancel` is cancelled first.
 async fn unless_cancelled<T>(
     cancel: &CancellationToken,
     fut: impl std::future::Future<Output = Result<T, Error>>,
@@ -268,17 +268,18 @@ impl Ctx {
 
     /// Send facts, with progress. `always`, at the end of a phase or to
     /// keep the session alive: send even with nothing new, and every fact
-    /// waiting, however many batches that takes. Otherwise one batch.
-    async fn send(&self, always: bool) -> Result<(), Error> {
+    /// waiting, however many batches that takes. Otherwise one batch. Given
+    /// up once `until` is cancelled.
+    async fn send(&self, always: bool, until: &CancellationToken) -> Result<(), Error> {
         loop {
-            self.send_one(always).await?;
+            self.send_one(always, until).await?;
             if !always || self.facts.unconfirmed() == 0 {
                 return Ok(());
             }
         }
     }
 
-    async fn send_one(&self, always: bool) -> Result<(), Error> {
+    async fn send_one(&self, always: bool, until: &CancellationToken) -> Result<(), Error> {
         let mut sending = self.sending.lock().await;
         let mut progress = self.progress();
         progress.rate = sending.rate(Instant::now(), progress.bytes);
@@ -305,12 +306,7 @@ impl Ctx {
             free_bytes: free,
         };
         let url = format!("{}/facts", self.base);
-        match unless_cancelled(
-            &self.cancel,
-            self.api.post_json::<_, FactsReply>(&url, &body),
-        )
-        .await
-        {
+        match unless_cancelled(until, self.api.post_json::<_, FactsReply>(&url, &body)).await {
             Ok(reply) => {
                 sending.failures = 0;
                 self.facts.confirmed(n);
@@ -519,7 +515,7 @@ async fn session(
     // Cancelled, the user wants it over: what's left is tried briefly.
     let (files, bytes) = (report.files, report.bytes);
     let ending = async {
-        let _ = ctx.send(true).await;
+        let _ = ctx.send(true, &CancellationToken::new()).await;
         let free = ctx.free_bytes().await.ok().flatten();
         let end = EndReport {
             result: outcome,
@@ -592,7 +588,7 @@ async fn run(ctx: &Arc<Ctx>, started: &SessionStarted, report: &mut Report) -> R
                     _ = ticking.cancelled() => return,
                 }
                 let keepalive = last.elapsed() >= KEEPALIVE;
-                if ctx.send(keepalive).await.is_ok() && keepalive {
+                if ctx.send(keepalive, &ctx.cancel).await.is_ok() && keepalive {
                     last = Instant::now();
                 }
             }
@@ -634,7 +630,7 @@ async fn run_plans(
     } else if ctx.facts.waiting() > 0 {
         // Facts an earlier sync couldn't send go first, so this plan
         // doesn't repeat their work.
-        ctx.send(true).await?;
+        ctx.send(true, &ctx.cancel).await?;
     }
 
     let mut result = Ok(());
@@ -647,7 +643,7 @@ async fn run_plans(
         }
         // What this plan did goes to the server before a fresh one is made
         // from it.
-        if let Err(e) = ctx.send(true).await {
+        if let Err(e) = ctx.send(true, &ctx.cancel).await {
             result = Err(e);
             break;
         }
@@ -767,7 +763,7 @@ async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
                                 return Ok(());
                             }
                             // The end of a phase: the server hears of it.
-                            let _ = ctx.send(true).await;
+                            let _ = ctx.send(true, &ctx.cancel).await;
                         }
                         if ctx.pausing() {
                             return Ok(());

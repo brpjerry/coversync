@@ -771,6 +771,42 @@ async fn a_client_hears_which_files_are_under_way_and_which_failed() {
     assert_eq!(heard.last(), Some(&vec![]), "{heard:?}");
 }
 
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_stopped_sync_reports_what_it_finished() {
+    let d = Daemon::new("engine-stopped");
+    let (id, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let root = d.dir.join("laptop");
+    std::fs::create_dir_all(&root).unwrap();
+    // Stopped as its first file is put in place, sooner than its first
+    // report is due.
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let storage = Arc::new(Hooked {
+        inner: FsStorage::open(&root).unwrap(),
+        hook: Mutex::new(Some(Box::new(move || stop.cancel()))),
+    });
+    let one = Options {
+        downloads: 1,
+        ..options()
+    };
+    let e = engine(addr, &token, storage, one);
+    let r = e.sync(Reason::User, Arc::new(()), cancel).await.unwrap();
+    assert_eq!(r.outcome, Some(Outcome::Cancelled), "{r:?}");
+    let there = tree(&root);
+    assert!((1..d.files().len()).contains(&there.len()));
+    let known = d.state.sync.store.files(id).unwrap().inventory;
+    let mut known: Vec<_> = known.keys().collect();
+    known.sort();
+    assert!(known.into_iter().eq(there.keys()));
+    // The next sync brings the rest, and only that.
+    let r = sync(&e).await;
+    assert_eq!(r.files as usize, d.files().len() - there.len(), "{r:?}");
+    assert_eq!(tree(&root), d.files());
+}
+
 async fn next(w: &mut coversync_replica::Watch) -> Trigger {
     tokio::time::timeout(Duration::from_secs(20), w.next())
         .await
