@@ -3774,11 +3774,11 @@ mod tests {
         let mut heard = state.events.subscribe();
         let guard = state.jobs.lock().await;
         crate::spawn_scan(state.clone());
-        // Each runs until it waits for the lock.
         tokio::task::yield_now().await;
         track(&inbox, "Late", 1);
         crate::spawn_scan(state.clone());
-        tokio::task::yield_now().await;
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), heard.recv()).await;
+        assert!(early.is_err(), "it waits for the lock: {early:?}");
         drop(guard);
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             while !matches!(heard.recv().await.unwrap(), Notice::ScanFinished(_)) {}
@@ -3872,9 +3872,10 @@ mod tests {
         let before = state.lib.library_hashes().unwrap();
         assert_eq!(before.len(), 3, "scan automatically queues hashing");
         let report = status(State(state.clone())).await.unwrap().0;
+        let library = state.lib.index_versions().unwrap().library.unwrap();
         assert_eq!(
             serde_json::to_value(&report).unwrap()["library"],
-            serde_json::to_value(state.lib.index_versions().unwrap().library).unwrap()
+            serde_json::json!({"id": library.id, "generation": library.generation})
         );
         assert_eq!(
             (
