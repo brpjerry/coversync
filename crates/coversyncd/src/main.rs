@@ -469,6 +469,10 @@ pub(crate) fn scan_now(state: &AppState) {
 }
 
 #[cfg(test)]
+#[path = "../../coversync-core/tests/common/mod.rs"]
+mod samples;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -476,13 +480,7 @@ mod tests {
     fn with_track(audio: usize) -> (tempfile::TempDir, Shared) {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
-        std::fs::create_dir_all(dir.join("Inbox/Album")).unwrap();
-        // An untagged FLAC: STREAMINFO, then zeros standing for the audio.
-        let mut flac = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0".to_vec();
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        flac.extend(packed.to_be_bytes());
-        flac.resize(flac.len() + 16 + audio, 0);
-        std::fs::write(dir.join("Inbox/Album/01.flac"), flac).unwrap();
+        samples::flac_with(&dir.join("Inbox/Album/01.flac"), &[], 0, audio);
         let state = test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("Inbox").display().to_string());

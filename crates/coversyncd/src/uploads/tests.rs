@@ -171,26 +171,8 @@ async fn reply(res: Response) -> (StatusCode, Value) {
 
 /// A tiny WAV tagged as track `n` of `album`, as bytes.
 fn wav(dir: &FsPath, title: &str, album: &str, n: u32) -> Vec<u8> {
-    let samples = [0u8; 1600];
-    let mut b = Vec::new();
-    b.extend(b"RIFF");
-    b.extend(((4 + 24 + 8 + samples.len()) as u32).to_le_bytes());
-    b.extend(b"WAVEfmt ");
-    b.extend(16u32.to_le_bytes());
-    for v in [1u16, 1] {
-        b.extend(v.to_le_bytes());
-    }
-    b.extend(8000u32.to_le_bytes());
-    b.extend(16000u32.to_le_bytes());
-    for v in [2u16, 16] {
-        b.extend(v.to_le_bytes());
-    }
-    b.extend(b"data");
-    b.extend((samples.len() as u32).to_le_bytes());
-    b.extend(samples);
-    fs::create_dir_all(dir).unwrap();
     let path = dir.join(format!("{album}-{n}-{title}.wav"));
-    fs::write(&path, b).unwrap();
+    crate::samples::wav(&path, false, &[0; 1600]);
     let edit = [
         ("title", title.into()),
         ("album", album.into()),

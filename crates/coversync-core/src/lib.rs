@@ -105,3 +105,7 @@ pub fn random_id() -> String {
     getrandom::fill(&mut bytes).expect("the OS random number generator works");
     hex(&bytes)
 }
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod samples;

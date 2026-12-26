@@ -1,6 +1,9 @@
 //! The change counters through each path that writes tracks: scans, imports
 //! and tag edits, on real (tiny) audio files.
 
+#[path = "common/mod.rs"]
+mod samples;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -53,18 +56,7 @@ fn setup() -> Setup {
 
 /// A tiny FLAC tagged with `title`, `album` and track number `n`.
 fn track(path: &Path, title: &str, album: &str, n: u32) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // fLaC, then STREAMINFO (the last block): 4096-sample blocks, 44.1 kHz,
-    // stereo, 16 bits, no samples; then a frame's sync code.
-    let mut b = b"fLaC".to_vec();
-    b.extend([
-        0x80, 0x00, 0x00, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0,
-    ]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    fs::write(path, b).unwrap();
+    samples::flac(path, &[]);
     retag(
         path,
         &[

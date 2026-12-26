@@ -157,7 +157,7 @@ mod tests {
     use coversync_core::hide::HideTracks;
     use serde_json::{Value, json};
 
-    use super::super::tests::{Daemon, PNG, json as body, tags, write_track};
+    use super::super::tests::{Daemon, json as body, tags, write_track};
     use crate::auth::store::Scope;
 
     async fn ask(d: &Daemon, token: &str, etag: Option<&str>) -> Response {
@@ -230,7 +230,7 @@ mod tests {
             &|| {
                 // The same picture, in another file.
                 let cover = d.library.join("Artist A/Album One/cover.png");
-                std::fs::write(cover, [PNG, b"."].concat()).unwrap();
+                std::fs::write(cover, [crate::samples::PNG, b"."].concat()).unwrap();
                 d.scan();
             },
             &|| {

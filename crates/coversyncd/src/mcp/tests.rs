@@ -8,48 +8,14 @@ use tower::ServiceExt;
 
 use crate::auth::Scope;
 use crate::events::Notice;
+use crate::samples::{self, flac};
 use crate::{Shared, app, test_state};
-
-/// Minimal valid FLAC file with Vorbis comments.
-fn flac(path: &Path, comments: &[&str]) {
-    let mut b = b"fLaC".to_vec();
-    b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    block.extend(9u32.to_le_bytes());
-    block.extend(b"coversync");
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b).unwrap();
-}
-
-/// Valid 1x1 red PNG image bytes (for cover art tests).
-fn tiny_png() -> Vec<u8> {
-    // 1x1 RGB red PNG generated with standard deflate/CRC.
-    let img = coversync_core::art::Art::new(
-        base64::engine::general_purpose::STANDARD
-            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")
-            .unwrap(),
-    )
-    .unwrap();
-    img.file_bytes().unwrap()
-}
 
 /// Keep a MusicBrainz cover for `release`, so that no test downloads one.
 fn cache_mb_cover(state: &Shared, release: &str) {
-    let about = json!({ "width": 1, "height": 1, "extension": "png", "from": "release" });
+    let about = json!({ "width": 8, "height": 6, "extension": "png", "from": "release" });
     std::fs::create_dir_all(&state.mb_art).unwrap();
-    std::fs::write(state.mb_art.join(format!("{release}.png")), tiny_png()).unwrap();
+    std::fs::write(state.mb_art.join(format!("{release}.png")), samples::PNG).unwrap();
     std::fs::write(
         state.mb_art.join(format!("{release}.json")),
         about.to_string(),
@@ -334,7 +300,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
         "TITLE=Afterglow",
         "TRACKNUMBER=2",
     );
-    std::fs::write(inbox.join("Album1/cover.png"), tiny_png()).unwrap();
+    std::fs::write(inbox.join("Album1/cover.png"), samples::PNG).unwrap();
     crate::scan_now(&state);
 
     let status = client.tool("get_status", json!({})).await;
@@ -525,7 +491,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
             "GENRE=Pop",
         ],
     );
-    std::fs::write(inbox.join("Second/cover.png"), tiny_png()).unwrap();
+    std::fs::write(inbox.join("Second/cover.png"), samples::PNG).unwrap();
     crate::scan_now(&state);
     let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     cache_mb_cover(&state, release);

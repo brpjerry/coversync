@@ -20,14 +20,7 @@ use tower::ServiceExt;
 
 use crate::Shared;
 use crate::auth::store::Scope;
-
-/// An 8×6 PNG.
-pub(super) const PNG: &[u8] = &[
-    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 6, 8, 2, 0,
-    0, 0, 113, 103, 72, 172, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 56, 161, 161, 129, 21, 49,
-    12, 164, 4, 0, 128, 247, 52, 129, 69, 202, 34, 253, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
-    130,
-];
+use crate::samples::{self, PNG};
 
 /// A 20×2 PNG, wider than the narrowest art a device can ask for.
 const WIDE_PNG: &[u8] = &[
@@ -35,30 +28,6 @@ const WIDE_PNG: &[u8] = &[
     0, 0, 215, 100, 107, 220, 0, 0, 0, 17, 73, 68, 65, 84, 120, 218, 99, 56, 33, 103, 67, 54, 98,
     160, 68, 51, 0, 227, 0, 45, 81, 82, 80, 144, 96, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
-
-/// A FLAC file with these Vorbis comments and `audio` bytes standing in
-/// for its frames.
-fn flac(path: &Path, comments: &[&str], audio: usize) {
-    let mut b = b"fLaC".to_vec();
-    b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    block.extend(9u32.to_le_bytes());
-    block.extend(b"coversync");
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend((0..audio).map(|i| (i % 251) as u8 | 1));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b).unwrap();
-}
 
 pub(super) fn tags(title: &str, artist: &str, album: &str, n: u32) -> Vec<String> {
     vec![
@@ -72,7 +41,7 @@ pub(super) fn tags(title: &str, artist: &str, album: &str, n: u32) -> Vec<String
 
 pub(super) fn write_track(path: &Path, tags: &[String], audio: usize) {
     let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
-    flac(path, &tags, audio);
+    samples::flac_with(path, &tags, 0, audio);
 }
 
 pub(super) struct Daemon {
