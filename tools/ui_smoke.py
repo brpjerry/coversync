@@ -1,45 +1,36 @@
 #!/usr/bin/env python3
 """Drive the coversync UI in headless Firefox through geckodriver.
 
-Takes screenshots of the main views and prints browser console errors.
-Needs `geckodriver` and python-websocket-client (for console logs).
+    COVERSYNC_PASSWORD=... tools/ui_smoke.py http://127.0.0.1:8770/ shots/
 
-    COVERSYNC_PASSWORD=... tools/ui_smoke.py http://127.0.0.1:8770/ shots/ [--light] [--save]
+Signs in with the password in COVERSYNC_PASSWORD. Without --auth, --devices or --import it
+takes a tour: it opens each screen, photographs it into shots/, and checks a few things on
+the way. The tour changes nothing without --save, and needs an album in the Inbox and one in
+the Library. A failed check ends any run with an error, and so does an error in the browser's
+console at the end of the tour.
 
-It signs in with the password in COVERSYNC_PASSWORD, or the one after --password
-(which other users can see in the process list: prefer the variable).
---auth checks the login view instead of the tour, and stops at the first failure: a
-    wrong password, signing in, a session that ends under unsaved tag edits (Escape in
-    the login view must keep them), and signing out (asked first while edits are unsaved).
---devices pairs a device instead of the tour (scratch daemons only: it adds, revokes and
-    removes one): Add device shows a code and a QR code, the script redeems the code at
-    /api/pair as an app would, the dialog shows the device, its token works, and revoking it
-    in Sync setup's list gets the token 401. Then the dialog by keyboard (focus stays in it,
-    Escape closes only it). Stops at the first failure.
---save clicks Save in the tag editor and library setup: only use it against a scratch library.
---import FOLDER ends the tour by importing the Inbox's albums, with FOLDER as the scratch
-    Library.
+Needs Firefox, geckodriver and python-websocket-client.
 """
 
+import argparse
 import base64
 import json
 import os
 import re
 import socket
 import subprocess
-import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-try:
-    import websocket  # python-websocket-client
-except ImportError:
-    websocket = None
+import websocket  # python-websocket-client
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+SHIFT, TAB, ENTER, ESCAPE = "\ue008", "\ue004", "\ue007", "\ue00c"
+LOGIN_FIELD = ".login input[type=password]"
+CARDS = "return document.querySelectorAll('.card').length > 0"
 
 
 def free_port():
@@ -73,7 +64,6 @@ class Driver:
                     "prefs": {
                         "ui.systemUsesDarkTheme": 1 if dark else 0,
                         "media.autoplay.default": 0,
-                        "media.autoplay.blocking_policy": 0,
                         "security.enterprise_roots.enabled": True,
                     },
                 },
@@ -82,15 +72,12 @@ class Driver:
         res = self.cmd("POST", "/session", {"capabilities": caps})
         self.sid = res["sessionId"]
         self.logs = []
-        ws_url = res["capabilities"].get("webSocketUrl")
-        if ws_url and websocket:
-            self.ws = websocket.create_connection(ws_url, suppress_origin=True)
-            self.ws.send(json.dumps({
-                "id": 1,
-                "method": "session.subscribe",
-                "params": {"events": ["log.entryAdded"]},
-            }))
-            threading.Thread(target=self._read_logs, daemon=True).start()
+        self.ws = websocket.create_connection(res["capabilities"]["webSocketUrl"], suppress_origin=True)
+        self.bidi("session.subscribe", {"events": ["log.entryAdded"]})
+        threading.Thread(target=self._read_logs, daemon=True).start()
+
+    def bidi(self, method, params):
+        self.ws.send(json.dumps({"id": 1, "method": method, "params": params}))
 
     def _read_logs(self):
         while True:
@@ -133,6 +120,7 @@ class Driver:
         # WebDriver scrolls the element just into view, which can leave it under
         # the sticky save bar at the bottom edge; centre it first.
         self.js("arguments[0].scrollIntoView({block: 'center'})", el)
+        self.settle()
         self.s("POST", f"/element/{el[ELEMENT]}/click", {})
 
     def click(self, css):
@@ -145,46 +133,19 @@ class Driver:
     def click_xpath(self, xpath):
         self._click(self.s("POST", "/element", {"using": "xpath", "value": xpath}))
 
-    def click_sort(self, label):
-        """Pick a sort from the top bar's sort menu."""
-        self.click(".sort-btn")
-        self.wait("return !!document.querySelector('[role=menu]')")
-        self.click_xpath(f"//div[@role='menu']//button[@role='menuitemradio'][.//span[contains(concat(' ', normalize-space(@class), ' '), ' label ')][normalize-space(.)='{label}']]")
+    def open_tab(self, name):
+        """Show the Inbox or the Library, from the top bar."""
+        self.click_text("header", name)
+        self.wait("return document.querySelector('.tabs .on')?.textContent.trim().startsWith(arguments[0])", 15, name)
 
-    def filter_by(self, kind):
-        """Show a tag's values in the sidebar's filter (its name there)."""
-        self.wait("return !!document.querySelector('aside [role=combobox]')")
-        self.choose("aside", kind)
-        self.wait("return !!document.querySelector('aside button.value')")
-
-    def options(self, within):
-        """What the listbox in `within` offers, in order."""
-        self.click(f"{within} [role=combobox]")
-        self.wait("return !!document.querySelector('[role=listbox] [role=option]')")
-        labels = self.js("return [...document.querySelectorAll('[role=listbox] [role=option]')].map(o => o.textContent.trim())")
-        press(self, ESCAPE)
-        self.wait("return !document.querySelector('[role=listbox]')")
-        return labels
-
-    def choose(self, within, which):
-        """Choose an option of the listbox in `within` by its label, or how that starts."""
-        self.click(f"{within} [role=combobox]")
-        option = ("const all = [...document.querySelectorAll('[role=listbox] [role=option]')], which = arguments[0];"
-                  "const text = o => o.textContent.trim();"
-                  "return all.find(o => text(o) === which) ?? all.find(o => text(o).startsWith(which))")
-        self.wait(option, 15, which)
-        self._click(self.js(option, which))
-        self.wait("return !document.querySelector('[role=listbox]')")
-
-    def open_setup(self, label):
-        """Open a setup screen (Inbox setup, Library setup, Appearance, Sync setup) from the sidebar."""
-        if self.js("return document.querySelector('.sidebar').classList.contains('collapsed')"):
-            self.click(".toggle")
-            time.sleep(0.5)
-        short = {"Inbox setup": "Inbox", "Library setup": "Library", "Sync setup": "Sync"}.get(label, label)
-        self.click_xpath(f"//nav[@aria-label='Setup']//button[normalize-space(.)='{short}']")
+    def open_setup(self, name):
+        """Open a setup screen by its name in the sidebar."""
+        self.click_xpath(f"//nav[@aria-label='Setup']//button[normalize-space(.)='{name}']")
+        self.wait("return document.querySelector('nav[aria-label=Setup] .on')?.textContent.trim() === arguments[0]"
+                  " && !!document.querySelector('.setup .head') && !document.querySelector('.setup .skeleton')", 15, name)
 
     def right_click(self, css):
+        self.settle()
         el = self.s("POST", "/element", {"using": "css selector", "value": css})
         origin = {ELEMENT: el[ELEMENT]}
         self.s("POST", "/actions", {"actions": [{
@@ -202,17 +163,40 @@ class Driver:
                 "el.dispatchEvent(new Event('input', {bubbles: true}))", css)
         self.type(css, text)
 
-    def toasts(self):
-        return self.js("return [...document.querySelectorAll('.toast')].map(t => t.textContent.replace(/\\s+/g, ' ').trim())")
+    def text(self, css):
+        """An element's text, with its spaces collapsed; None if it isn't there."""
+        return self.js("return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()", css)
+
+    def wait_toast(self, text):
+        self.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes(arguments[0]))", 20, text)
+
+    def press(self, *keys):
+        """Press a key, or several held together, wherever focus is."""
+        self.s("POST", "/actions", {"actions": [{
+            "type": "key", "id": "keyboard",
+            "actions": [{"type": "keyDown", "value": k} for k in keys]
+            + [{"type": "keyUp", "value": k} for k in reversed(keys)],
+        }]})
+        self.s("DELETE", "/actions")
 
     def resize(self, width, height):
-        self.s("POST", "/window/rect", {"width": width, "height": height})
+        """Set the page's size: Firefox's window itself won't go below 500 pixels."""
+        self.bidi("browsingContext.setViewport", {
+            "context": self.s("GET", "/window"), "viewport": {"width": width, "height": height}})
+        self.wait("return innerWidth === arguments[0]", 15, width)
+
+    def settle(self):
+        """Wait for the covers in view, and for every animation that ends."""
+        self.wait("return [...document.images].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
+                  " && document.getAnimations().every(a =>"
+                  " a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity)")
 
     def type(self, css, text):
         el = self.s("POST", "/element", {"using": "css selector", "value": css})
         self.s("POST", f"/element/{el[ELEMENT]}/value", {"text": text})
 
     def shot(self, path):
+        self.settle()
         Path(path).write_bytes(base64.b64decode(self.s("GET", "/screenshot")))
         print("screenshot", path)
 
@@ -221,198 +205,6 @@ class Driver:
             self.s("DELETE", "")
         finally:
             self.proc.terminate()
-
-
-def appearance_flow(d, out, tag):
-    """Add Label and Genre to the sort menu, move Label up; save only with --save."""
-    tabs = "return [...document.querySelectorAll('[aria-labelledby=tabs-title] .tab-label')].map(b => b.textContent.trim())"
-    d.open_setup("Appearance")
-    d.wait("return !!document.querySelector('.chips')")
-    # The tabs card sits below Cover art size; keep it clear of the save bar.
-    d.js("document.querySelector('#tabs-title').scrollIntoView({block: 'start'})")
-    time.sleep(0.6)
-    print("tabs before:", d.js(tabs))
-    print("appearance chips shown:", d.js("return document.querySelectorAll('.chip').length"))
-    d.click_text("main", "Show all tags")
-    time.sleep(0.4)
-    print("after show all:", d.js("return document.querySelectorAll('.chip').length"))
-    d.click_xpath("//button[contains(@class,'chip')][normalize-space(.)='Label']")
-    d.click_xpath("//button[contains(@class,'chip')][normalize-space(.)='Genre']")
-    time.sleep(0.4)
-    d.click_xpath("//li[.//span[contains(@class,'tab-label')][normalize-space(.)='Label']]//button[contains(@aria-label,'up')]")
-    time.sleep(0.6)
-    print("sort menu edits:", d.js(tabs), "| changes:", d.js("return document.querySelector('.savebar .summary')?.textContent.trim()"))
-    d.shot(out / f"9a-appearance-{tag}.png")
-    if "--save" in sys.argv:
-        d.click_text("main", "Save")
-        d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Appearance saved'))")
-        d.click_text("header", "Inbox")
-        d.wait("return document.querySelectorAll('.card').length > 0")
-        time.sleep(0.6)
-        d.click_sort("Label")
-        time.sleep(0.8)
-        print("sorted by label, first albums:", d.js("return [...document.querySelectorAll('.card .title')].slice(0, 4).map(t => t.textContent)"))
-        d.shot(out / f"9b-sorted-by-label-{tag}.png")
-        # Put the defaults back for later steps and runs.
-        d.open_setup("Appearance")
-        d.wait("return !!document.querySelector('.chips')")
-        d.click_text("main", "Reset to defaults")
-        d.click_text("main", "Save")
-        d.wait("return [...document.querySelectorAll('.toast')].filter(t => t.textContent.includes('Appearance saved')).length >= 1")
-        time.sleep(0.5)
-    else:
-        d.click_text("main", "Revert")
-        time.sleep(0.4)
-    print("tabs after:", d.js(tabs))
-    print("back button:", d.js("return document.querySelector('.setup .back')?.title"))
-    d.click(".setup .back")
-    d.wait("return document.querySelectorAll('.card').length > 0")
-    print("after back:", repr(d.js("return location.search")))
-
-
-def sync_flow(d, out, tag):
-    """Flip the Sync switch; with --save, check the sidebar's Sync section follows, then flip it back."""
-    section = "return !!document.querySelector('#sidebar-sync-title')"
-    switch = "return document.querySelector('main [role=switch]').getAttribute('aria-checked')"
-    d.open_setup("Sync setup")
-    d.wait("return !!document.querySelector('#sync-title')")
-    time.sleep(0.6)
-    initially = d.js(switch) == "true"
-    print("sync section:", d.js(section), "| switch:", d.js(switch))
-    d.click("main [role=switch]")
-    time.sleep(0.4)
-    print("switch:", d.js(switch), "| dirty dot:", d.js("return !!document.querySelector('nav .dot')"),
-          "| changes:", d.js("return document.querySelector('.savebar .summary')?.textContent.trim()"))
-    d.shot(out / f"9c-sync-setup-{tag}.png")
-    if "--save" in sys.argv:
-        d.click_text("main", "Save")
-        d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Sync setup saved'))")
-        d.wait(f"{section} === {str(not initially).lower()}")
-        print("sync section after saving:", d.js(section))
-        d.shot(out / f"9d-sync-saved-{tag}.png")
-        # Put the setting back for later steps and runs.
-        d.click("main [role=switch]")
-        d.click_text("main", "Save")
-        d.wait(f"{section} === {str(initially).lower()}")
-        print("sync section after restoring:", d.js(section))
-    else:
-        d.click_text("main", "Revert")
-        d.wait(f"{switch} === '{str(initially).lower()}'")
-        print("after revert:", d.js(switch))
-    d.click(".setup .back")
-    d.wait("return document.querySelectorAll('.card').length > 0")
-
-
-def filter_flow(d, out, tag):
-    """The sidebar's tag filters: pick values of two tags, search a list, then clear them."""
-    cards = "return document.querySelectorAll('.card').length"
-    stats = "return document.querySelector('.stats')?.textContent.trim()"
-    values = ("return [...document.querySelectorAll('aside .value')]"
-              ".map(v => v.querySelector('.name').textContent + ' ' + v.querySelector('.n').textContent)")
-    tags = d.options("aside")
-    print("filter tags:", tags, "| values:", d.js(values)[:8])
-    d.click("aside .value")
-    time.sleep(0.6)
-    print("picked:", d.js(cards), "cards |", d.js(stats), "| chips:",
-          d.js("return [...document.querySelectorAll('aside .chip')].map(c => c.textContent.trim())"))
-    # Another tag's counts only cover the albums the first one leaves.
-    d.choose("aside", tags[-1])
-    time.sleep(0.4)
-    print("other tag:", d.js("return document.querySelector('aside [role=combobox]').textContent.trim()"), "| values:", d.js(values)[:8])
-    d.shot(out / f"1b-filter-{tag}.png")
-    d.click(".toggle")
-    time.sleep(0.7)
-    print("closed sidebar width:", d.js("return document.querySelector('.sidebar').getBoundingClientRect().width"),
-          "| toggle badge:", d.js("return document.querySelector('.toggle .filtered')?.textContent"))
-    d.shot(out / f"1b-filter-closed-{tag}.png")
-    d.click(".toggle")
-    time.sleep(0.7)
-    first = d.js("return document.querySelector('aside .value .name')?.textContent ?? ''")
-    d.type("aside input[type=search]", first[:2])
-    time.sleep(0.4)
-    print("searched values:", d.js(values)[:8])
-    d.click("aside .field .clear")
-    d.click("aside .clear-all")
-    time.sleep(0.4)
-    print("cleared:", d.js(cards), "cards |", d.js(stats))
-
-
-def attention_flow(d, out, tag):
-    """The sidebar's Needs attention filter: what albums need, and their cards saying it."""
-    d.filter_by("Needs attention")
-    print("needs attention:", d.js("return [...document.querySelectorAll('aside .value')]"
-                                   ".map(v => v.querySelector('.name').textContent + ' ' + v.querySelector('.n').textContent)"))
-    d.click("aside .value")
-    time.sleep(0.8)
-    print("picked:", d.js("return document.querySelectorAll('.card').length"), "cards | flags:",
-          d.js("return [...document.querySelectorAll('.card .flag')].slice(0, 6).map(f => f.textContent.trim())"))
-    d.shot(out / f"1g-attention-{tag}.png")
-    d.click("aside .clear-all")
-    time.sleep(0.6)
-    print("cleared:", d.js("return document.querySelectorAll('.card').length"), "cards | flags:",
-          d.js("return document.querySelectorAll('.card .flag').length"))
-
-
-def phone_flow(d, out, tag):
-    """Phone width: the compact sort button, the sidebar drawer, and the save bar docked at the bottom."""
-    d.resize(390, 844)
-    time.sleep(0.8)
-    print("phone width:", d.js("return innerWidth"),
-          "| sort label hidden:", d.js("return getComputedStyle(document.querySelector('.sort-btn .label')).display === 'none'"),
-          "| page overflows:", d.js("return document.documentElement.scrollWidth > document.documentElement.clientWidth"))
-    d.shot(out / f"1h-phone-grid-{tag}.png")
-    d.open_setup("Appearance")
-    d.wait("return !!document.querySelector('.cover-preview')")
-    time.sleep(0.8)
-    # An unsaved change docks the save bar along the bottom edge.
-    d.js("document.querySelector('.chips .chip:not(.on)').click()")
-    d.wait("return !!document.querySelector('.savebar')")
-    time.sleep(0.6)
-    print("phone save bar:", d.js("const el = document.querySelector('.savebar'); const r = el.getBoundingClientRect();"
-                                  "return `${getComputedStyle(el).position}, ${Math.round(innerHeight - r.bottom)}px from the bottom, ${Math.round(r.width)}px wide`"),
-          "| overflows:", d.js("return document.documentElement.scrollWidth > document.documentElement.clientWidth"))
-    d.shot(out / f"1i-phone-savebar-{tag}.png")
-    d.click_text("main", "Revert")
-    time.sleep(0.4)
-    d.resize(1440, 1000)
-    d.click_text("header", "Inbox")
-    d.wait("return document.querySelectorAll('.card').length > 0")
-    time.sleep(0.6)
-
-
-def autofill_flow(d, out, tag, save):
-    """Inbox setup's autofill card, and its effect on the Needs attention count."""
-    # Albums still missing required tags or art after autofill, from the daemon.
-    attention = ("const r = new XMLHttpRequest(); r.open('GET', new URL('api/albums?collection=inbox', document.baseURI), false);"
-                 "r.send(); const n = String(JSON.parse(r.responseText).filter(a => a.attention).length);")
-    count = attention + " return n"
-    switch = "//button[@role='switch'][.//span[contains(@class, 'label')][normalize-space(.)='{}']]"
-    summary = "return document.querySelector('.savebar .summary')?.textContent.trim()"
-    d.js("document.getElementById('autofill-title').scrollIntoView({block: 'start'})")
-    time.sleep(0.8)
-    d.shot(out / f"1j-autofill-{tag}.png")
-    before = d.js(count)
-    d.click_xpath(switch.format("Track number from filename"))
-    d.click_xpath(switch.format("Album artist from artist"))
-    time.sleep(0.5)
-    print("autofill switches:", d.js("return document.querySelectorAll('button[role=switch]').length"),
-          "| various disabled:", d.js("return [...document.querySelectorAll('button[role=switch]')]"
-                                      ".find(b => b.textContent.includes('Various Artists')).disabled"),
-          "| savebar:", d.js(summary))
-    d.shot(out / f"1k-autofill-off-{tag}.png")
-    if not save:
-        d.click_text("main", "Revert")
-        return
-    saved = "return [...document.querySelectorAll('.toast')].filter(t => t.textContent.includes('Inbox setup saved')).length"
-    d.click_text("main", "Save")
-    d.wait(saved + " > 0")
-    d.wait(attention + f" return n !== '{before}'")
-    off = d.js(count)
-    d.click_xpath(switch.format("Track number from filename"))
-    d.click_xpath(switch.format("Album artist from artist"))
-    d.click_text("main", "Save")
-    d.wait(attention + f" return n === '{before}'")
-    print("needs attention: autofill on", before, "| off", off, "| on again", d.js(count))
 
 
 def edit_tags(d):
@@ -438,31 +230,24 @@ def import_from_menu(d):
 
 
 def import_flow(d, out, tag, library_folder):
-    """Scratch libraries only: set up a library folder and import two albums."""
-    text = "return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()"
-    d.open_setup("Library setup")
-    d.wait("return !!document.querySelector('#library-folder')")
+    """Set up a library folder and import every album of the Inbox into it."""
+    d.open_setup("Library")
     d.clear_and_type("#library-folder", library_folder)
     d.wait("return /created on first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
-    print("folder verdict:", d.js(text, ".folder-field .verdict"))
     d.click(".suggestion:nth-child(2)")
     d.wait("return !!document.querySelector('.example .path')")
-    time.sleep(0.4)
-    print("structure preview:", d.js(text, ".example .to"))
     d.shot(out / f"8a-library-location-{tag}.png")
     d.click_text("main", "Save")
-    d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Library setup saved'))")
+    d.wait_toast("Library setup saved")
 
-    d.click_text("header", "Inbox")
-    d.wait("return document.querySelectorAll('.card').length > 0")
-    time.sleep(0.6)
-    titles = d.js("return [...document.querySelectorAll('.card .title')].map(t => t.textContent)")
-    print("inbox:", titles)
-    for i in range(1, len(titles) + 1):
-        d.right_click(f".cell:nth-child(1) .cover")
+    d.open_tab("Inbox")
+    d.wait(CARDS)
+    titles = "return [...document.querySelectorAll('.card .title')].map(t => t.textContent)"
+    albums = d.js(titles)
+    for i in range(len(albums)):
+        d.right_click(".cell:nth-child(1) .cover")
         d.wait("return !!document.querySelector('[role=menu]')")
-        if i == 1:
-            time.sleep(0.3)
+        if i == 0:
             d.shot(out / f"8b-context-menu-{tag}.png")
         # The title as it is (the toast's), not with its spaces collapsed.
         album = d.js("return document.querySelector('[role=menu]').getAttribute('aria-label')")
@@ -471,23 +256,16 @@ def import_flow(d, out, tag, library_folder):
         import_from_menu(d)
         d.wait(f"return !!document.querySelector('.dialog') || {imported}", 20, album)
         if d.js("return !!document.querySelector('.dialog')"):
-            time.sleep(0.8)
-            print(f"editor for {album}:", d.js(text, ".status-text"),
-                  "| missing inputs:", d.js("return document.querySelectorAll('.dialog input.missing').length"))
             d.shot(out / f"8c-import-editor-{tag}.png")
-            for el in d.js("return [...document.querySelectorAll('.dialog input.missing')].map((e, i) => i)"):
+            for _ in d.js("return [...document.querySelectorAll('.dialog input.missing')].map((e, i) => i)"):
                 d.type(".dialog input.missing", "Maltine Records")
-            time.sleep(0.9)
-            print("after filling:", d.js(text, ".status-text"), "| dest:", d.js(text, ".dest-path"))
+            d.wait("return !document.querySelector('.dialog .btn.primary').disabled")
             d.shot(out / f"8d-import-ready-{tag}.png")
             d.click(".dialog .btn.primary")
         d.wait(f"return {imported}", 20, album)
-        print("toasts:", [t for t in d.toasts() if 'Imported' in t][-1:])
-        time.sleep(0.8)
-    d.click_text("header", "Library")
-    d.wait("return document.querySelectorAll('.card').length > 0")
-    time.sleep(1.0)
-    print("library:", d.js("return [...document.querySelectorAll('.card')].map(c => c.querySelector('.title').textContent + ' / ' + c.querySelector('.artist').textContent)"))
+    d.open_tab("Library")
+    d.wait(CARDS)
+    check(set(albums) <= set(d.js(titles)), f"the Library has the {len(albums)} imported albums")
     d.shot(out / f"8e-library-{tag}.png")
 
 
@@ -512,29 +290,24 @@ def api_call(url, token=None, body=None):
 def devices_flow(d, out, tag, url):
     """Pair a device from Sync setup, use its token, and revoke it there.
     Stops at the first failed check."""
-    text = "return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()"
     name = "Smoke test phone"
     row = f"//li[contains(@class,'device')][.//b[normalize-space(.)='{name}']]"
     has = "return document.evaluate(arguments[0], document, null, XPathResult.BOOLEAN_TYPE, null).booleanValue"
     base = url if url.endswith("/") else url + "/"
 
-    d.open_setup("Sync setup")
-    d.wait("return !!document.querySelector('#devices-title')")
-    time.sleep(0.8)
+    d.open_setup("Sync")
     d.shot(out / f"10a-devices-{tag}.png")
     d.click_text("main", "Add device")
     d.wait("return document.activeElement === document.querySelector('.dialog .field input')")
     d.type(".dialog .field input", name)
-    time.sleep(0.5)
     d.shot(out / f"10b-add-device-{tag}.png")
     d.click_text("div[@role='dialog']", "Show code")
     d.wait("return !!document.querySelector('.dialog .code')")
-    code = d.js(text, ".dialog .code")
+    code = d.text(".dialog .code")
     check(re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}", code or ""), f"code shown: {code}")
     check(d.js("return (document.querySelector('.dialog .qr path')?.getAttribute('d') ?? '').length > 100"),
           "QR code drawn")
-    check(d.js(text, ".dialog .server code") == base, f"server address: {base}")
-    time.sleep(0.6)
+    check(d.text(".dialog .server code") == base, f"server address: {base}")
     d.shot(out / f"10c-code-{tag}.png")
 
     # The app's side: the code as typed, in lowercase.
@@ -544,16 +317,12 @@ def devices_flow(d, out, tag, url):
     token = paired["token"]
     check(api_call(base + "api/status", token)[0] == 200, "the token opens /api/status")
     d.wait("return !!document.querySelector('.dialog .result h3')")
-    shown = d.js(text, ".dialog .result")
+    shown = d.text(".dialog .result")
     check("is paired" in shown and "smoke-phone" in shown, f"the dialog shows it: {shown}")
-    time.sleep(0.4)
     d.shot(out / f"10d-paired-{tag}.png")
     d.click_text("div[@role='dialog']", "Done")
     d.wait("return !document.querySelector('.dialog')")
     d.wait(has, 15.0, row)
-    time.sleep(0.8)
-    print("listed:", d.js("return [...document.querySelectorAll('.device .info')]"
-                          ".map(i => i.textContent.replace(/\\s+/g, ' ').trim())"))
     d.shot(out / f"10e-device-list-{tag}.png")
 
     d.click_xpath(row + "//button[normalize-space(.)='Revoke']")
@@ -562,25 +331,12 @@ def devices_flow(d, out, tag, url):
     d.wait(has, 15.0, row + "//span[normalize-space(.)='Revoked']")
     status, body = api_call(base + "api/status", token)
     check(status == 401 and body["code"] == "invalid_token", f"revoked: /api/status answers {status}")
-    time.sleep(0.6)
     d.shot(out / f"10f-revoked-{tag}.png")
     d.click_xpath(row + "//button[normalize-space(.)='Remove']")
     d.click_xpath(row + "//div[contains(@class,'confirm')]//button[normalize-space(.)='Remove']")
     d.wait(f"return !({has.removeprefix('return ')})", 15.0, row)
     check(True, "removed from the list")
     add_device_keyboard(d)
-
-
-def press(d, key):
-    """Press a key (a WebDriver key code, such as Tab) wherever focus is."""
-    d.s("POST", "/actions", {"actions": [{
-        "type": "key", "id": "keyboard",
-        "actions": [{"type": "keyDown", "value": key}, {"type": "keyUp", "value": key}],
-    }]})
-    d.s("DELETE", "/actions")
-
-
-TAB, ENTER, ESCAPE = "", "", ""
 
 
 def add_device_keyboard(d):
@@ -591,59 +347,42 @@ def add_device_keyboard(d):
     d.click_text("main", "Add device")
     d.wait("return document.activeElement === document.querySelector('.dialog .field input')")
     d.type(".dialog .field input", "Keyboard phone")
-    press(d, ENTER)
+    d.press(ENTER)
     d.wait("return !!document.querySelector('.dialog .code')")
     d.wait(focus_in_dialog)
     check(d.js("return document.activeElement.textContent.trim()") == "Copy link",
           "after Show code, focus is on Copy link")
     # Past the last control (Cancel) Tab comes back to the first (Close), and back.
     d.js("[...document.querySelectorAll('.dialog .foot button')].pop().focus()")
-    press(d, TAB)
+    d.press(TAB)
     check(d.js("return document.activeElement.getAttribute('aria-label')") == "Close",
           "Tab past the last control wraps to the first")
-    d.s("POST", "/actions", {"actions": [{
-        "type": "key", "id": "keyboard",
-        "actions": [{"type": "keyDown", "value": ""}, {"type": "keyDown", "value": TAB},
-                    {"type": "keyUp", "value": TAB}, {"type": "keyUp", "value": ""}],
-    }]})
-    d.s("DELETE", "/actions")
+    d.press(SHIFT, TAB)
     check(d.js("return document.activeElement.textContent.trim()") == "Cancel",
           "Shift+Tab before the first wraps to the last")
     # Even with focus lost to the page, Escape closes the dialog and nothing else.
     d.js("document.activeElement.blur()")
-    press(d, ESCAPE)
+    d.press(ESCAPE)
     d.wait("return !document.querySelector('.dialog')")
     check("view=sync-setup" in d.js("return location.search"), "Escape left Sync setup open")
     check(d.js("return document.activeElement?.textContent.trim()") == "Add device",
           "focus is back on Add device")
 
 
-def option(name):
-    """The value given after a flag, e.g. the folder after --import."""
-    if name in sys.argv and sys.argv.index(name) + 1 < len(sys.argv):
-        return sys.argv[sys.argv.index(name) + 1]
-    raise SystemExit(f"{name} needs a value; see the usage at the top of this file.")
-
-
 def password():
-    if "--password" in sys.argv:
-        return option("--password")
     if os.environ.get("COVERSYNC_PASSWORD"):
         return os.environ["COVERSYNC_PASSWORD"]
-    raise SystemExit("The UI asks for a password: set COVERSYNC_PASSWORD or pass --password.")
+    raise SystemExit("The UI asks for a password: set COVERSYNC_PASSWORD.")
 
 
-LOGIN_FIELD = ".login input[type=password]"
-
-
-def sign_in(d, pw=None):
+def sign_in(d):
     """Sign in on the login view if it's up, and wait for the app."""
     d.wait("return !!document.querySelector('.login, .page')")
     if not d.js(f"return !!document.querySelector('{LOGIN_FIELD}')"):
         if d.js("return !!document.querySelector('.login')"):
             raise SystemExit("The server has no password yet: run coversyncd set-password.")
         return
-    d.type(LOGIN_FIELD, pw or password())
+    d.type(LOGIN_FIELD, password())
     d.click(".login button[type=submit]")
     d.wait("return !document.querySelector('.login') && !!document.querySelector('.page')")
 
@@ -660,40 +399,33 @@ def auth_flow(d, out, tag):
     an album with unsaved tag edits (Escape in the login view must not close
     it), signing back in, and signing out (asked first while a setup screen
     has unsaved changes). Starts signed out; stops at the first failed check."""
-    text = "return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()"
     d.wait(f"return !!document.querySelector('{LOGIN_FIELD}')")
-    time.sleep(0.6)
-    print("login view:", d.js(text, ".login h1"), "|", d.js(text, ".login .card > p"))
+    d.settle()
     check(d.js(f"return document.activeElement === document.querySelector('{LOGIN_FIELD}')"),
           "the password field has focus")
     d.shot(out / f"a1-login-{tag}.png")
     d.type(LOGIN_FIELD, "not the password")
     d.click(".login button[type=submit]")
     d.wait("return !!document.querySelector('.login .problem')")
-    time.sleep(0.4)
-    check("Incorrect password" in d.js(text, ".login .problem"), "a wrong password is refused")
+    check("Incorrect password" in d.text(".login .problem"), "a wrong password is refused")
     d.shot(out / f"a2-wrong-{tag}.png")
     d.clear_and_type(LOGIN_FIELD, password())
     d.click(".login button[type=submit]")
     d.wait("return !document.querySelector('.login') && document.querySelectorAll('.card').length > 0")
-    d.wait("return [...document.querySelectorAll('.card img')]"
-           ".filter(i => i.getBoundingClientRect().top < innerHeight).every(i => i.complete)")
+    d.settle()
     shown = d.js("return [...document.querySelectorAll('.card img')].filter(i => i.naturalWidth).length")
     check(shown > 0, f"signed in, {shown} covers shown through the cookie")
     d.shot(out / f"a3-signed-in-{tag}.png")
 
     # An album with unsaved tag edits, then the session ends under it (as when
     # another tab signs out, or the password is reset).
-    time.sleep(1.2)
     d.click(".cell:first-child .cover")
     d.wait("return !!document.querySelector('.tracks li')")
-    time.sleep(1.2)
     edit_tags(d)
     field = ".album-grid .field:nth-child(4) input"
     d.type(field, " (edited)")
-    time.sleep(0.5)
-    summary = "return document.querySelector('.editor .summary')?.textContent.replace(/\\s+/g, ' ').trim()"
-    edited = d.js(summary)
+    d.settle()
+    edited = d.text(".editor .summary")
     value = d.js("return document.querySelector(arguments[0]).value", field)
     check(value.endswith(" (edited)") and "change" in edited and "No changes" not in edited,
           f"an unsaved tag edit: {edited!r}")
@@ -701,31 +433,28 @@ def auth_flow(d, out, tag):
     started = time.time()
     d.wait("return !!document.querySelector('.login.over input[type=password]')", 20)
     print(f"session ended: login view over the app after {time.time() - started:.1f}s")
-    check(d.js(text, ".login h1") == "You’ve been signed out", "it says the session ended")
+    check(d.text(".login h1") == "You’ve been signed out", "it says the session ended")
     check(d.js("return !!document.querySelector('.page').closest('[inert]')"), "the app under it is inert")
     check(d.js("return document.querySelectorAll('.toast.error').length") == 0, "no error toasts")
     # Escape typed in the login view stays there.
-    el = d.s("POST", "/element", {"using": "css selector", "value": LOGIN_FIELD})
-    d.s("POST", f"/element/{el[ELEMENT]}/value", {"text": "\ue00c"})  # Escape
-    time.sleep(0.6)
-    check(d.js("return !!document.querySelector('.sheet .editor')") and d.js(summary) == edited,
+    d.type(LOGIN_FIELD, ESCAPE)
+    d.settle()
+    check(d.js("return !!document.querySelector('.sheet .editor')") and d.text(".editor .summary") == edited,
           "Escape in the login view leaves the album and its tag edit open")
     d.shot(out / f"a4-session-ended-{tag}.png")
     sign_in(d)
-    time.sleep(0.8)
-    check(d.js(summary) == edited and d.js("return document.querySelector(arguments[0]).value", field) == value,
+    d.settle()
+    check(d.text(".editor .summary") == edited and d.js("return document.querySelector(arguments[0]).value", field) == value,
           "signed back in, the tag edit is still there")
     check(d.js("const i = document.querySelector('.hero-cover img'); return !i || (i.complete && i.naturalWidth > 0)"),
           "the album's cover shows")
     # Now Escape closes the album again (dropping the edit, as it always has).
     d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     d.wait("return !document.querySelector('.sheet')")
-    time.sleep(0.8)
 
     # A track whose stream was refused while signed out plays once signed back in.
     d.click(".cell:first-child .cover")
     d.wait("return !!document.querySelector('.tracks li')")
-    time.sleep(1.2)
     # The seek below goes 150s in, and playing on is watched for a few more.
     long_track = d.js("return [...document.querySelectorAll('.tracks li .row')].findIndex(row =>"
                       " row.querySelector('.dur').textContent.trim().split(':')"
@@ -734,7 +463,6 @@ def auth_flow(d, out, tag):
         print("  skip: replaying a refused stream needs a track of 3 minutes or more on this album")
         d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
         d.wait("return !document.querySelector('.sheet')")
-        time.sleep(0.8)
     else:
         d.js("document.querySelectorAll('.tracks li .row')[arguments[0]].click()", long_track)
         d.wait("return !!document.querySelector('.player')")
@@ -743,7 +471,6 @@ def auth_flow(d, out, tag):
         d.click(play)
         d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
         d.wait("return !document.querySelector('.sheet')")
-        time.sleep(0.8)
         d.js("fetch(new URL('api/logout', document.baseURI), {method: 'POST'})")
         d.wait("return !!document.querySelector('.login.over input[type=password]')", 20)
         # Seek well ahead under the login view, past what was fetched: refused.
@@ -751,7 +478,6 @@ def auth_flow(d, out, tag):
              "for (let i = 0; i < 30; i++) s.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))")
         time.sleep(1.5)
         sign_in(d)
-        time.sleep(0.5)
 
         def position():
             shown = d.js("return document.querySelector('.player .t').textContent").strip()
@@ -771,25 +497,22 @@ def auth_flow(d, out, tag):
     d.js("const s = document.querySelector('.slider');"
          "s.value = +s.value === +s.min ? s.max : s.min;"
          "s.dispatchEvent(new Event('input', {bubbles: true}))")
-    time.sleep(0.6)
-    unsaved = "return document.querySelector('.savebar .summary')?.textContent.trim() ?? null"
-    before = d.js(unsaved)
+    d.settle()
+    before = d.text(".savebar .summary")
     check(before is not None, f"an unsaved Appearance change: {before!r}")
     # The question is answered "no" here, and noted.
     d.js("window.asked = []; window.confirm = (m) => (window.asked.push(m), false)")
     d.click_xpath("//aside//button[normalize-space(.)='Sign out']")
-    time.sleep(0.5)
     asked = d.js("return window.asked")
     check(len(asked) == 1 and "unsaved" in asked[0], f"Sign out asks first: {asked!r}")
-    check(not d.js("return !!document.querySelector('.login')") and d.js(unsaved) == before,
+    check(not d.js("return !!document.querySelector('.login')") and d.text(".savebar .summary") == before,
           "declining keeps the session and the change")
     d.click_text("main", "Revert")
-    time.sleep(0.4)
 
     # With nothing unsaved, Sign out starts the page afresh, signed out.
     d.click_xpath("//aside//button[normalize-space(.)='Sign out']")
     d.wait("return !!document.querySelector('.login:not(.over) input[type=password]')")
-    time.sleep(0.6)
+    d.settle()
     check(d.js("return !document.querySelector('.page')"), "signed out, nothing of the library on screen")
     status = d.js("const r = new XMLHttpRequest(); r.open('GET', new URL('api/status', document.baseURI), false);"
                   "r.send(); return r.status")
@@ -797,179 +520,113 @@ def auth_flow(d, out, tag):
     d.shot(out / f"a5-signed-out-{tag}.png")
 
 
+def tour(d, out, tag, save):
+    """Every screen, photographed, with a few checks on the way."""
+    d.wait(CARDS)
+    d.shot(out / f"1-inbox-{tag}.png")
+    for name in d.js("return [...document.querySelectorAll('nav[aria-label=Setup] button')].map(b => b.textContent.trim())"):
+        d.open_setup(name)
+        d.shot(out / f"2-setup-{name.lower().replace(' ', '-')}-{tag}.png")
+    revert(d, save)
+
+    # An album of the Library: an Inbox album has no tag editor with Smart suggestions on.
+    d.open_tab("Library")
+    d.wait(CARDS)
+    d.shot(out / f"3-library-{tag}.png")
+    title = d.text(".card .title")
+    d.click(".cell:first-child .cover")
+    d.wait("return !!document.querySelector('.tracks li')")
+    d.shot(out / f"4-album-{tag}.png")
+    d.press("/")
+    check(not d.js("return document.activeElement === document.querySelector('.search input')"),
+          '"/" leaves the search behind an open album alone')
+    d.click(".actions .btn.primary")
+    d.wait("return !!document.querySelector('.player')")
+    d.shot(out / f"5-player-{tag}.png")
+    edit_tags(d)
+    d.type(".album-grid .field:nth-child(4) input", " (edited)")
+    d.type(".tr:nth-child(2) .col-title", " — remix")
+    d.shot(out / f"6-editor-{tag}.png")
+    if save:
+        d.click_xpath("//div[contains(@class,'editor')]//button[normalize-space(.)='Save']")
+        d.wait_toast("Saved")
+    d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    d.wait("return !document.querySelector('.sheet')")
+    d.type(".search input", title)
+    d.shot(out / f"7-search-{tag}.png")
+
+    d.resize(390, 844)
+    d.shot(out / f"8-phone-{tag}.png")
+    check(d.js("return document.documentElement.scrollWidth <= document.documentElement.clientWidth"),
+          "the page doesn't scroll sideways on a phone")
+    d.click(".toggle")
+    d.wait("return !!document.querySelector('.scrim')")
+    d.shot(out / f"9-drawer-{tag}.png")
+    d.press(ESCAPE)
+    d.settle()
+    check(not d.js("return !!document.querySelector('.scrim')"), "Escape closes the drawer")
+
+
+def revert(d, save):
+    """Flip Sync setup's switch and take it back; with --save, save it both ways, too."""
+    switch = "return document.querySelector('main [role=switch]').getAttribute('aria-checked')"
+    d.open_setup("Sync")
+    before = d.js(switch)
+    d.click("main [role=switch]")
+    check(d.js(switch) != before, "the Sync switch flips")
+    d.click_text("main", "Revert")
+    check(d.js(switch) == before, "Revert brings the old value back")
+    for _ in range(2 if save else 0):
+        d.click("main [role=switch]")
+        d.click_text("main", "Save")
+        d.wait("return !document.querySelector('.savebar')")
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("url", help="where the UI is")
+    parser.add_argument("shots", type=Path, help="folder for the screenshots")
+    parser.add_argument("--light", action="store_true", help="the light theme, not the dark one")
+    parser.add_argument("--save", action="store_true",
+                        help="on the tour, also save the edits to Sync setup and an album's tags "
+                             "(only against a scratch library)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--auth", action="store_true",
+                      help="check the login view: a wrong password, signing in, a session that ends under "
+                           "unsaved tag edits (Escape in the login view must keep them), and signing out "
+                           "(asked first while edits are unsaved)")
+    mode.add_argument("--devices", action="store_true",
+                      help="pair a device from Sync setup, redeeming the code at /api/pair as an app would, "
+                           "use its token, revoke it and remove it, then use Add device by keyboard "
+                           "(scratch daemons only)")
+    mode.add_argument("--import", dest="library", metavar="FOLDER",
+                      help="import the Inbox's albums, with FOLDER as the Library (scratch daemons only)")
+    return parser.parse_args()
+
+
 def main():
-    url, out = sys.argv[1], Path(sys.argv[2])
-    dark = "--light" not in sys.argv
+    args = options()
+    out, tag = args.shots, "light" if args.light else "dark"
     out.mkdir(parents=True, exist_ok=True)
-    d = Driver(dark=dark)
-    tag = "dark" if dark else "light"
+    d = Driver(dark=not args.light)
     try:
-        d.go(url)
-        if "--auth" in sys.argv:
+        d.go(args.url)
+        if args.auth:
             auth_flow(d, out, tag)
             return
         sign_in(d)
-        if "--devices" in sys.argv:
-            devices_flow(d, out, tag, url)
-            return
-        d.wait("return document.querySelectorAll('.card').length > 0")
-        # Only covers in the viewport load; the rest are lazy.
-        d.wait("return [...document.querySelectorAll('.card img')]"
-               ".filter(i => i.getBoundingClientRect().top < innerHeight).every(i => i.complete)")
-        time.sleep(1.2)
-        print("cards:", d.js("return document.querySelectorAll('.card').length"))
-        d.shot(out / f"1-grid-{tag}.png")
-
-        d.click_sort("Year")
-        time.sleep(0.8)
-        print("first by year:", d.js("return document.querySelector('.card .artist').textContent.trim()"))
-        filter_flow(d, out, tag)
-        attention_flow(d, out, tag)
-        phone_flow(d, out, tag)
-        d.click_sort("Album artist")
-        time.sleep(0.6)
-
-        d.click_text("header", "Library")
-        d.wait("return !!document.querySelector('.fan')")
-        time.sleep(1.2)
-        print("library url:", d.js("return location.search"))
-        d.shot(out / f"1c-library-{tag}.png")
-
-        d.click_text("main", "Set up rules")
-        d.wait("return !!document.querySelector('.impact-text b')")
-        time.sleep(1.0)
-        print("setup url:", d.js("return location.search"))
-        print("impact:", d.js("return document.querySelector('.impact-text').textContent.replace(/\\s+/g, ' ').trim()"))
-        d.shot(out / f"1d-setup-{tag}.png")
-        d.click_text("main", "Essentials")
-        # Toggling one more tag guarantees a change whatever was saved before.
-        d.click_xpath("//label[contains(@class, 'kind')][.//span[normalize-space(.)='Track total']]")
-        time.sleep(1.0)
-        print("essentials:", d.js("return document.querySelector('.impact-text').textContent.replace(/\\s+/g, ' ').trim()"),
-              "|", d.js("return document.querySelector('.setup .summary').textContent.trim()"))
-        print("rule tags shown:", d.js("return document.querySelectorAll('.kind').length"),
-              "| show-all:", d.js("return document.querySelector('.show-all .toggle').textContent.replace(/\\s+/g, ' ').trim()"))
-        d.click_text("main", "Show all tags")
-        time.sleep(0.4)
-        d.click_text("main", "Credits")
-        time.sleep(0.6)
-        d.shot(out / f"1e-setup-essentials-{tag}.png")
-        if "--save" in sys.argv:
-            d.click_text("main", "Save")
-            d.wait("return !!document.querySelector('.toast')")
-            print("toast:", d.js("return document.querySelector('.toast').textContent.trim()"))
+        if args.devices:
+            devices_flow(d, out, tag, args.url)
+        elif args.library:
+            import_flow(d, out, tag, args.library)
         else:
-            d.click_text("main", "Revert")
-        time.sleep(0.4)
-
-        d.click_text("header", "Library")
-        d.wait("return !!document.querySelector('.fan')")
-        d.click_text("main", "Browse Inbox")
-        d.wait("return document.querySelectorAll('.card').length > 0")
-
-        d.open_setup("Inbox setup")
-        d.wait("return !!document.querySelector('.modes')")
-        time.sleep(0.8)
-        text = "return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()"
-        print("inbox setup url:", d.js("return location.search"))
-        print("hidden:", d.js(text, ".hidden-stat"), "| inbox badge:", d.js(text, ".tabs .badge"))
-        d.wait("return !!document.querySelector('.folder-field .verdict:not(.muted)')")
-        print("inbox folder:", d.js(text, ".folder-field .verdict"))
-        d.shot(out / f"1g-inbox-setup-{tag}.png")
-        # Pick whichever mode isn't saved, so there is always a change.
-        d.click(".mode:not(.on)")
-        time.sleep(0.7)
-        print("selected:", d.js("return document.querySelector('.mode input:checked').value"),
-              "| warning:", d.js("return !!document.querySelector('.warn')"),
-              "| dirty dot:", d.js("return !!document.querySelector('nav .dot')"))
-        d.shot(out / f"1h-inbox-move-{tag}.png")
-        if "--save" in sys.argv:
-            d.click_text("main", "Save")
-            d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Inbox setup saved'))")
-            if d.js("return !document.querySelector('.hidden-row > .btn').disabled"):
-                d.click(".hidden-row > .btn")
-                d.wait("return !!document.querySelector('.confirm')")
-                d.shot(out / f"1i-inbox-confirm-{tag}.png")
-                d.click(".confirm .btn.primary")
-                d.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes('restored to the Inbox'))")
-                time.sleep(0.8)
-                print("after unhide:", d.js(text, ".hidden-stat"), "| inbox badge:", d.js(text, ".tabs .badge"))
-        else:
-            d.click_text("main", "Revert")
-        autofill_flow(d, out, tag, "--save" in sys.argv)
-        d.click_text("header", "Inbox")
-        d.wait("return document.querySelectorAll('.card').length > 0")
-
-        appearance_flow(d, out, tag)
-        print("back to inbox url:", repr(d.js("return location.search")))
-        sync_flow(d, out, tag)
-        time.sleep(0.8)
-
-        d.click(".cell:first-child .cover")
-        d.wait("return !!document.querySelector('.tracks li')")
-        time.sleep(1.2)
-        d.shot(out / f"2-album-{tag}.png")
-        # The top bar is inert behind the sheet: "/" mustn't focus the search field.
-        d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: '/', bubbles: true}))")
-        print("top bar inert:", d.js("return !!document.querySelector('.bar').closest('[inert]')"),
-              "| '/' focused search:", d.js("return document.activeElement === document.querySelector('.search input')"))
-
-        d.click(".actions .btn.primary")
-        d.wait("return !!document.querySelector('.player')")
-        time.sleep(2.5)
-        print("player:", d.js(
-            "const p = document.querySelector('.player');"
-            "return p && [p.querySelector('.np-title').textContent, [...p.querySelectorAll('.t')].map(t => t.textContent)]"))
-        d.shot(out / f"3-playing-{tag}.png")
-
-        edit_tags(d)
-        d.js("const i = document.querySelector('.album-grid .field:nth-child(4) input'); i.focus();")
-        d.type(".album-grid .field:nth-child(4) input", " (edited)")
-        d.type(".tr:nth-child(2) .col-title", " — remix")
-        time.sleep(0.8)
-        print("changes:", d.js("return document.querySelector('.summary').textContent.trim()"))
-        d.shot(out / f"4-editor-{tag}.png")
-        # Save appears only for Library albums: Inbox files are read-only.
-        save = "return [...document.querySelectorAll('.editor .savebar button')].find(b => b.textContent.trim() === 'Save' && !b.disabled) ?? null"
-        if "--save" in sys.argv and d.js(save):
-            d.click_xpath("//div[contains(@class,'editor')]//div[contains(@class,'savebar')]//button[normalize-space(.)='Save']")
-            d.wait("return !!document.querySelector('.toast')")
-            print("toast:", d.js("return document.querySelector('.toast').textContent.trim()"))
-            time.sleep(0.6)
-            d.shot(out / f"4b-saved-{tag}.png")
-
-        d.js("document.querySelector('.sheet-wrap').scrollTo(0, 0)")
-        d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
-        d.wait("return !document.querySelector('.sheet')")
-        d.type(".search input", "kano")
-        time.sleep(1.0)
-        print("filtered:", d.js("return document.querySelectorAll('.card').length"))
-        d.shot(out / f"5-search-{tag}.png")
-
-        if "--import" in sys.argv:
-            import_flow(d, out, tag, option("--import"))
-            return
-
-        d.resize(500, 900)
-        time.sleep(0.8)
-        print("drawer hidden:", d.js("return document.querySelector('.sidebar').getBoundingClientRect().right <= 0"))
-        d.shot(out / f"6-narrow-{tag}.png")
-        d.click(".toggle")
-        time.sleep(0.6)
-        d.shot(out / f"7-drawer-{tag}.png")
-        # Picking a tag keeps the drawer open for more; Escape closes it.
-        d.click("aside .value")
-        time.sleep(0.6)
-        print("drawer open after pick:", d.js("return !!document.querySelector('.scrim')"),
-              "| cards:", d.js("return document.querySelectorAll('.card').length"))
-        d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
-        time.sleep(0.6)
-        print("drawer closed by Escape:", d.js("return !document.querySelector('.scrim')"))
+            tour(d, out, tag, args.save)
+            errors = [line for line in d.logs if line.startswith("[error]")]
+            check(not errors, f"{len(errors)} errors in the console")
     finally:
-        errors = [l for l in d.logs if l.startswith(("[error]", "[warn]"))]
-        print(f"console: {len(d.logs)} entries, {len(errors)} warnings/errors")
-        for line in errors[:20]:
-            print("  ", line[:300])
+        for line in d.logs:
+            if line.startswith(("[error]", "[warn]")):
+                print("console:", line[:300])
         d.quit()
 
 

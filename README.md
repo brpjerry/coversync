@@ -1210,11 +1210,12 @@ COVERSYNC_PASSWORD=… tools/upload.py http://127.0.0.1:8770/ ~/Music/Album   # 
 ```
 
 Set a password on a scratch daemon with
-`coversyncd set-password --state-dir <scratch state dir>`. The smoke test signs
-in using `COVERSYNC_PASSWORD` (or `--password`); `--auth` tests the login page
-itself. Its other modes are listed at the top of the script. `--save`,
-`--devices`, and `--import` modify settings, pair devices, or import albums—run
-them only against a daemon using a scratch `--state-dir` and Library folder.
+`coversyncd set-password --state-dir <scratch state dir>`. The smoke test needs
+Firefox, geckodriver, python-websocket-client, and an album in both the Inbox
+and the Library. It signs in with `COVERSYNC_PASSWORD`. `--help` lists its other
+modes. `--save`, `--devices`, and `--import` modify settings, pair devices, or
+import albums—run them only against a daemon using a scratch `--state-dir` and
+Library folder.
 
 On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 (`.github/workflows/ci.yml`) verifies that `[workspace.package].version` in
