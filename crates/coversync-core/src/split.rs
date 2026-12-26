@@ -91,9 +91,14 @@ pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
             .into_iter()
             .collect();
     }
-    pieces(value, separator).collect()
+    pieces(value, separator)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
+/// `value` cut at each `separator` outside brackets (see [`split_values`]),
+/// untrimmed.
 fn pieces<'a, 's>(
     value: &'a str,
     separator: &'s str,
@@ -115,10 +120,10 @@ fn pieces<'a, 's>(
         .filter(move |(at, _)| !inside.iter().any(|r| r.contains(at)))
         .map(|(at, s)| (at, at + s.len()))
         .chain(std::iter::once((value.len(), value.len())))
-        .filter_map(move |(start, end)| {
-            let piece = value[from..start].trim();
+        .map(move |(start, end)| {
+            let piece = &value[from..start];
             from = end;
-            (!piece.is_empty()).then_some(piece)
+            piece
         })
 }
 
@@ -128,7 +133,9 @@ pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
     if separator.is_empty() {
         return Some(value.trim()).filter(|s| !s.is_empty());
     }
-    pieces(value, separator).next()
+    pieces(value, separator)
+        .map(str::trim)
+        .find(|s| !s.is_empty())
 }
 
 fn closing(open: char) -> Option<char> {
@@ -318,7 +325,7 @@ impl Splitter {
                 if kind == crate::rules::COLLECTION || self.separator.trim().is_empty() {
                     vec![segment]
                 } else {
-                    segment.split(self.separator.as_str()).collect()
+                    pieces(segment, &self.separator).collect()
                 };
             let last = pieces.len() - 1;
             for (j, raw) in pieces.into_iter().enumerate() {
@@ -398,16 +405,12 @@ impl Splitter {
             .filter(|s| s.changes(kind))
             .peekable();
         subs.peek()?;
-        let before: Vec<&str> = if holds_several(kind) && !self.separator.trim().is_empty() {
-            value.split(self.separator.as_str()).collect()
+        let separator = if holds_several(kind) && !self.separator.trim().is_empty() {
+            self.separator.as_str()
         } else {
-            vec![value]
+            ""
         };
-        let before: Vec<&str> = before
-            .into_iter()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .collect();
+        let before = split_values(value, separator);
         let mut values: Vec<String> = before.iter().map(|v| v.to_string()).collect();
         for sub in subs {
             let next: Vec<String> = values
@@ -665,6 +668,46 @@ mod tests {
         // A title isn't split, and a bracket with no name before it stays.
         assert_eq!(s.rewrite("title", "Seeno! (Instrumental)"), None);
         assert_eq!(s.rewrite("artist", "(K)NoW_NAME"), None);
+    }
+
+    // A group credited with its members in brackets stays one name, in the
+    // filters and for the substitutions, as it does in folder names.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_group_with_its_members_in_brackets_is_one_name() {
+        use crate::substitute::Substitution;
+        let group = "Jouhoushori-bu (Ookubo Rumi; Tsuda Minami; Taneda Risa)";
+        let s = Splitter::new("; ", &[]);
+        assert_eq!(s.parts("artist", group), [group]);
+        assert_eq!(
+            s.parts("artist", "Unit (A; B); Eve; Ado"),
+            ["Unit (A; B)", "Eve", "Ado"]
+        );
+        // Cut at a phrase after the brackets, too.
+        let feat = Splitter::new("; ", &["feat.".into()]);
+        assert_eq!(
+            feat.parts("artist", "Unit (A; B) feat. Eve"),
+            ["Unit (A; B)", "Eve"]
+        );
+        // With "(" among the phrases, the group and its members are names.
+        assert_eq!(
+            Splitter::new("; ", &["(".into()]).parts("artist", group),
+            [
+                "Jouhoushori-bu",
+                "Ookubo Rumi",
+                "Tsuda Minami",
+                "Taneda Risa"
+            ]
+        );
+        let members = Substitute::new(&Substitution {
+            expression: r"s/ \(.+\)$//".into(),
+            tags: vec!["artist".into()],
+        })
+        .unwrap();
+        assert_eq!(
+            rw(&s.substituting(vec![members]), "Unit (A; B); Eve").as_deref(),
+            Some("Unit; Eve")
+        );
     }
 
     #[test]
