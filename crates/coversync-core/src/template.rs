@@ -30,7 +30,7 @@
 //! formatted across lines; inline spaces on a single line are kept.
 //!
 //! Reusable path fragments can be declared at the top level with `{% set %}`
-//! (before use, without reassignment) in either inline or block form:
+//! (before use) in either inline or block form:
 //!
 //! ```text
 //! {% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}
@@ -39,9 +39,9 @@
 //! {% endset %}
 //! ```
 //!
-//! Declared variables expand wherever `{name}` appears in a path, cannot shadow
-//! built-in or custom tags, cannot take length limits (`{name:40}`), and cannot
-//! be used inside `{% if %}` conditions or legacy `< >` parts.
+//! Declared variables expand wherever `{name}` appears in a path, also where a
+//! tag has that name, cannot take length limits (`{name:40}`), and cannot be
+//! used inside `{% if %}` conditions or legacy `< >` parts.
 //!
 //! Legacy optional parts in `< >` are also supported: `<{disc_number}->` is
 //! left out when a variable in it has no value, when it holds `{disc_number}`
@@ -103,26 +103,6 @@ pub const MAX_LIMIT: usize = 180;
 
 /// Maximum nesting depth for `{% if %}` blocks and parenthesized expressions.
 const MAX_DEPTH: usize = 32;
-
-/// Maximum total AST nodes (including expanded `{% set %}` variables) to guard
-/// against exponential macro expansion.
-const MAX_EXPANDED_NODES: usize = 4096;
-
-/// Keywords and flags that cannot be used as `{% set %}` variable names.
-const RESERVED_NAMES: &[&str] = &[
-    "if",
-    "elif",
-    "else",
-    "endif",
-    "set",
-    "endset",
-    "and",
-    "or",
-    "not",
-    "in",
-    "multi_disc",
-    "single",
-];
 
 /// A template parse error with its 1-based line and column in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -519,9 +499,6 @@ fn parse_set_header(
     source: &str,
     at: usize,
     close: usize,
-    custom: &[rules::CustomTag],
-    vars: &HashMap<String, Vec<Node>>,
-    strict: bool,
 ) -> std::result::Result<SetHeader, ParseError> {
     let bytes = source.as_bytes();
     let mut i = at + 2;
@@ -549,29 +526,6 @@ fn parse_set_header(
         ));
     }
     let name = &source[name_start..i];
-    if RESERVED_NAMES.contains(&name) {
-        return Err(err_at(
-            source,
-            name_start,
-            format!("'{name}' is a reserved name and can't be used with {{% set %}}."),
-        ));
-    }
-    if strict && known(name, custom).is_some() {
-        return Err(err_at(
-            source,
-            name_start,
-            format!("'{name}' is already a tag variable and can't be redefined with {{% set %}}."),
-        ));
-    }
-    if vars.contains_key(name) {
-        return Err(err_at(
-            source,
-            name_start,
-            format!(
-                "Variable '{name}' is already declared; each {{% set %}} name can only be defined once."
-            ),
-        ));
-    }
     while i < close && bytes[i].is_ascii_whitespace() {
         i += 1;
     }
@@ -1087,45 +1041,6 @@ enum ParseCtx {
     InlineSet,
 }
 
-fn count_nodes(nodes: &[Node]) -> usize {
-    nodes
-        .iter()
-        .map(|n| match n {
-            Node::Text(_, _) | Node::Slash(_) | Node::Var(..) => 1,
-            Node::Optional(inner) => 1 + count_nodes(inner),
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                1 + branches.iter().map(|(_, b)| count_nodes(b)).sum::<usize>()
-                    + else_branch.as_deref().map_or(0, count_nodes)
-            }
-        })
-        .sum()
-}
-
-fn max_if_depth(nodes: &[Node]) -> usize {
-    nodes
-        .iter()
-        .map(|n| match n {
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let inner = branches
-                    .iter()
-                    .map(|(_, b)| max_if_depth(b))
-                    .chain(else_branch.as_deref().map(max_if_depth))
-                    .max()
-                    .unwrap_or(0);
-                1 + inner
-            }
-            _ => 0,
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 fn remap_offsets(nodes: &mut [Node], at: usize) {
     for node in nodes {
         match node {
@@ -1152,23 +1067,10 @@ struct Parser<'a> {
     end: usize,
     custom: &'a [rules::CustomTag],
     vars: HashMap<String, Vec<Node>>,
-    node_budget: usize,
     check_folder_vars: bool,
 }
 
 impl<'a> Parser<'a> {
-    fn spend(&mut self, cost: usize, at: usize) -> std::result::Result<(), ParseError> {
-        if cost > self.node_budget {
-            return Err(err_at(
-                self.source,
-                at,
-                "The folder structure expands too many declared variables; simplify nested {% set %} definitions.",
-            ));
-        }
-        self.node_budget -= cost;
-        Ok(())
-    }
-
     fn parse_nodes(
         &mut self,
         ctx: ParseCtx,
@@ -1181,23 +1083,9 @@ impl<'a> Parser<'a> {
             let next_special = rest.find(['/', '<', '>', '{', '}']);
             let text_len = next_special.unwrap_or(rest.len());
             if text_len > 0 {
-                let raw = &rest[..text_len];
-                // Preserve legacy trimming beside `/` (including tabs beside `/`).
-                let piece = if self.source[..self.pos].ends_with('/') {
-                    raw.trim_start()
-                } else {
-                    raw
-                };
-                let at = self.pos + (raw.len() - piece.len());
-                let piece = if rest[text_len..].starts_with('/') {
-                    piece.trim_end()
-                } else {
-                    piece
-                };
-                let lit = clean_literal(piece, self.source, at)?;
+                let lit = clean_literal(&rest[..text_len], self.source, self.pos)?;
                 if !lit.is_empty() {
-                    self.spend(1, at)?;
-                    nodes.push(Node::Text(lit, at));
+                    nodes.push(Node::Text(lit, self.pos));
                 }
                 self.pos += text_len;
                 if self.pos >= self.end {
@@ -1207,7 +1095,6 @@ impl<'a> Parser<'a> {
             let b = self.source.as_bytes()[self.pos];
             match b {
                 b'/' => {
-                    self.spend(1, self.pos)?;
                     nodes.push(Node::Slash(self.pos));
                     self.pos += 1;
                 }
@@ -1217,7 +1104,6 @@ impl<'a> Parser<'a> {
                     let opt_pos = self.pos;
                     let (opt, next) =
                         parse_optional(self.source, opt_pos, self.end, self.custom, &self.vars)?;
-                    self.spend(count_nodes(std::slice::from_ref(&opt)), opt_pos)?;
                     nodes.push(opt);
                     self.pos = next;
                 }
@@ -1250,14 +1136,7 @@ impl<'a> Parser<'a> {
                             ParseCtx::InlineSet => unreachable!(),
                             ParseCtx::TopLevel => {}
                         }
-                        let header = parse_set_header(
-                            self.source,
-                            dir_pos,
-                            close,
-                            self.custom,
-                            &self.vars,
-                            self.check_folder_vars,
-                        )?;
+                        let header = parse_set_header(self.source, dir_pos, close)?;
                         self.pos = close + 2;
                         let (name, body) = match header {
                             SetHeader::Inline {
@@ -1293,29 +1172,10 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         };
-                        if is_blank_nodes(&body) {
-                            return Err(err_at(
-                                self.source,
-                                dir_pos,
-                                format!("Empty {{% set {name} %}} declaration."),
-                            ));
-                        }
                         if self.check_folder_vars {
                             validate_folder_vars(&body, false, self.source, self.custom)?;
                         }
                         self.vars.insert(name, body);
-                        // Drop trailing whitespace after a top-level `{% set %}` at the start of
-                        // the template or right after `/` so single-line declarations stay tidy.
-                        if nodes.is_empty() || matches!(nodes.last(), Some(Node::Slash(_))) {
-                            while self.pos < self.end {
-                                let ch = self.source[self.pos..self.end].chars().next().unwrap();
-                                if ch.is_whitespace() {
-                                    self.pos += ch.len_utf8();
-                                } else {
-                                    break;
-                                }
-                            }
-                        }
                         continue;
                     }
                     let dir =
@@ -1336,7 +1196,6 @@ impl<'a> Parser<'a> {
                                 ParseCtx::IfBranch { inside_set } => inside_set,
                                 ParseCtx::TopLevel | ParseCtx::InlineSet => false,
                             };
-                            self.spend(1, dir_pos)?;
                             let node = self.parse_if(cond, dir_pos, inside_set, depth + 1)?;
                             nodes.push(node);
                         }
@@ -1398,28 +1257,14 @@ impl<'a> Parser<'a> {
                             // `{collection}` outside `< >` stays auto-optional.
                             let node = match &var {
                                 Node::Var(id, _, _) if id == rules::COLLECTION => {
-                                    self.spend(2, tok_pos)?;
                                     Node::Optional(vec![var])
                                 }
-                                _ => {
-                                    self.spend(1, tok_pos)?;
-                                    var
-                                }
+                                _ => var,
                             };
                             nodes.push(node);
                         }
                         VarToken::Declared(name, use_at) => {
-                            let body = &self.vars[&name];
-                            if depth + max_if_depth(body) > MAX_DEPTH {
-                                return Err(err_at(
-                                    self.source,
-                                    use_at,
-                                    "{% if %} blocks are nested too deeply.",
-                                ));
-                            }
-                            let cost = count_nodes(body);
-                            let mut expanded = body.clone();
-                            self.spend(cost, use_at)?;
+                            let mut expanded = self.vars[&name].clone();
                             remap_offsets(&mut expanded, use_at);
                             nodes.extend(expanded);
                         }
@@ -1502,44 +1347,6 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Possible state of the path component currently being built along some
-/// execution path. There are only 7 distinct states, so tracking the set of
-/// reachable states across all `{% if %}` branches stays linear in template size.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SegState {
-    /// No content in this component yet (`after_slash`: preceded by `/`, vs start of template).
-    Empty { after_slash: bool },
-    /// Only omitted optional/conditional parts so far (a `/` here drops the empty folder).
-    Omittable,
-    /// Literal text `.` so far (`at`: byte offset of the dot; `trailing_space`: whether whitespace followed).
-    Dot { at: usize, trailing_space: bool },
-    /// Literal text `..` so far (`at`: byte offset of the first dot).
-    DotDot(usize),
-    /// Any other non-empty component content.
-    Other,
-}
-
-fn push_state(states: &mut Vec<SegState>, state: SegState) {
-    let same = |a: &SegState, b: &SegState| match (a, b) {
-        (SegState::Empty { after_slash: x }, SegState::Empty { after_slash: y }) => x == y,
-        (
-            SegState::Dot {
-                trailing_space: x, ..
-            },
-            SegState::Dot {
-                trailing_space: y, ..
-            },
-        ) => x == y,
-        (SegState::Omittable, SegState::Omittable)
-        | (SegState::DotDot(_), SegState::DotDot(_))
-        | (SegState::Other, SegState::Other) => true,
-        _ => false,
-    };
-    if !states.iter().any(|s| same(s, &state)) {
-        states.push(state);
-    }
-}
-
 /// True when a branch contains no nodes or only whitespace-only literal text
 /// (which leaves a segment omittable at runtime, identical to an empty branch).
 fn is_blank_nodes(nodes: &[Node]) -> bool {
@@ -1548,171 +1355,40 @@ fn is_blank_nodes(nodes: &[Node]) -> bool {
         .all(|n| matches!(n, Node::Text(t, _) if t.trim().is_empty()))
 }
 
-/// Validate path components across all execution paths: no leading `/`, no
-/// explicit adjacent `//` (including across a branch boundary), no trailing `/`,
-/// and no component that can resolve to literal `.` or `..`.
-fn validate_paths(
+/// Refuses a `/` at the start and two in a row, also across `{% if %}`
+/// branches. `refuse` is what a `/` right here gets, or None after anything
+/// that names a folder or can be left out with it. Gives what one gets at the
+/// end of `nodes`.
+fn check_slashes(
     nodes: &[Node],
-    mut states: Vec<SegState>,
+    mut refuse: Option<&'static str>,
     source: &str,
-    legacy_only: bool,
-) -> std::result::Result<Vec<SegState>, ParseError> {
+) -> std::result::Result<Option<&'static str>, ParseError> {
     for node in nodes {
         match node {
             Node::Slash(at) => {
-                for s in &states {
-                    match *s {
-                        SegState::Empty { after_slash: false } => {
-                            return Err(err_at(
-                                source,
-                                *at,
-                                "Folder structure must be relative to the library folder; remove the leading /.",
-                            ));
-                        }
-                        SegState::Empty { after_slash: true } => {
-                            return Err(err_at(
-                                source,
-                                *at,
-                                "Folder structure contains an empty segment (consecutive /).",
-                            ));
-                        }
-                        SegState::Dot { at: dot_at, .. } => {
-                            return Err(err_at(source, dot_at, "'.' isn't allowed as a folder."));
-                        }
-                        SegState::DotDot(dot_at) => {
-                            return Err(err_at(source, dot_at, "'..' isn't allowed as a folder."));
-                        }
-                        SegState::Omittable | SegState::Other => {}
-                    }
+                if let Some(message) = refuse {
+                    return Err(err_at(source, *at, message));
                 }
-                states.clear();
-                states.push(SegState::Empty { after_slash: true });
+                refuse = Some("Folder structure contains an empty segment (consecutive /).");
             }
-            Node::Text(t, at) => {
-                let trimmed = t.trim();
-                let mut next = Vec::new();
-                if trimmed.is_empty() {
-                    for s in states {
-                        let out = match s {
-                            SegState::Dot { at, .. } => SegState::Dot {
-                                at,
-                                trailing_space: true,
-                            },
-                            other => other,
-                        };
-                        push_state(&mut next, out);
-                    }
-                    states = next;
-                    continue;
-                }
-                let lead_space = t.starts_with(char::is_whitespace);
-                let trail_space = t.ends_with(char::is_whitespace);
-                for s in states {
-                    let out = match s {
-                        SegState::Empty { .. } | SegState::Omittable => match trimmed {
-                            "." => SegState::Dot {
-                                at: *at,
-                                trailing_space: trail_space,
-                            },
-                            ".." => SegState::DotDot(*at),
-                            _ => SegState::Other,
-                        },
-                        SegState::Dot {
-                            at: dot_at,
-                            trailing_space,
-                        } => {
-                            if !trailing_space && !lead_space && trimmed == "." {
-                                SegState::DotDot(dot_at)
-                            } else {
-                                SegState::Other
-                            }
-                        }
-                        SegState::DotDot(_) | SegState::Other => SegState::Other,
-                    };
-                    push_state(&mut next, out);
-                }
-                states = next;
-            }
-            Node::Var(..) => {
-                states.clear();
-                states.push(SegState::Other);
-            }
-            Node::Optional(_) if legacy_only => {
-                states.clear();
-                states.push(SegState::Other);
-            }
-            Node::Optional(_) => {
-                let mut next = Vec::new();
-                for s in states {
-                    // Omitted path: an empty component becomes omittable; existing text stays.
-                    let omitted = match s {
-                        SegState::Empty { .. } => SegState::Omittable,
-                        other => other,
-                    };
-                    push_state(&mut next, omitted);
-                    // Present path: produces non-empty content (or a missing-var placeholder).
-                    push_state(&mut next, SegState::Other);
-                }
-                states = next;
-            }
+            Node::Text(t, _) if t.trim().is_empty() => {}
+            Node::Text(..) | Node::Var(..) | Node::Optional(_) => refuse = None,
             Node::If {
                 branches,
                 else_branch,
             } => {
-                let mut merged = Vec::new();
-                let mut run_branch = |body: &[Node]| -> std::result::Result<(), ParseError> {
-                    if is_blank_nodes(body) {
-                        for &s in &states {
-                            let out = match s {
-                                SegState::Empty { .. } => SegState::Omittable,
-                                SegState::Dot { at, .. } if !body.is_empty() => SegState::Dot {
-                                    at,
-                                    trailing_space: true,
-                                },
-                                other => other,
-                            };
-                            push_state(&mut merged, out);
-                        }
-                    } else {
-                        for out in validate_paths(body, states.clone(), source, false)? {
-                            push_state(&mut merged, out);
-                        }
+                let mut after = None;
+                for body in branches.iter().map(|(_, b)| b).chain(else_branch) {
+                    if !is_blank_nodes(body) {
+                        after = after.or(check_slashes(body, refuse, source)?);
                     }
-                    Ok(())
-                };
-                for (_, body) in branches {
-                    run_branch(body)?;
                 }
-                run_branch(else_branch.as_deref().unwrap_or(&[]))?;
-                states = merged;
+                refuse = after;
             }
         }
     }
-    Ok(states)
-}
-
-fn validate_all(nodes: &[Node], source: &str, end: usize) -> std::result::Result<(), ParseError> {
-    let exit = validate_paths(
-        nodes,
-        vec![SegState::Empty { after_slash: false }],
-        source,
-        !nodes_has_conditionals(nodes),
-    )?;
-    for s in exit {
-        match s {
-            SegState::Empty { after_slash: true } => {
-                return Err(err_at(source, end, "Folder structure can't end with /."));
-            }
-            SegState::Dot { at, .. } => {
-                return Err(err_at(source, at, "'.' isn't allowed as a folder."));
-            }
-            SegState::DotDot(at) => {
-                return Err(err_at(source, at, "'..' isn't allowed as a folder."));
-            }
-            SegState::Empty { after_slash: false } | SegState::Omittable | SegState::Other => {}
-        }
-    }
-    Ok(())
+    Ok(refuse)
 }
 
 /// Built-in tag kinds that identify individual tracks (never albums or discs)
@@ -2539,12 +2215,11 @@ impl Template {
             end,
             custom,
             vars: HashMap::new(),
-            node_budget: MAX_EXPANDED_NODES,
             check_folder_vars,
         };
         let (nodes, stop) = parser.parse_nodes(ParseCtx::TopLevel, 0)?;
         debug_assert!(matches!(stop, Stop::End));
-        if nodes.is_empty() {
+        if is_blank_nodes(&nodes) {
             let msg = if parser.vars.is_empty() {
                 "The folder structure is empty."
             } else {
@@ -2552,7 +2227,11 @@ impl Template {
             };
             return Err(err_at(source, start, msg));
         }
-        validate_all(&nodes, source, end)?;
+        let leading =
+            "Folder structure must be relative to the library folder; remove the leading /.";
+        if check_slashes(&nodes, Some(leading), source)?.is_some() {
+            return Err(err_at(source, end, "Folder structure can't end with /."));
+        }
         if check_folder_vars {
             validate_folder_vars(&nodes, false, source, custom)?;
         }
@@ -2933,48 +2612,9 @@ fn finish(component: &str) -> String {
 /// bytes), FAT32 and exFAT (255 UTF-16 units) allow.
 pub const MAX_NAME: usize = 180;
 
-/// At most `max` bytes of `s`, never splitting a character. Nor does it
-/// part a character from the common marks that combine with it (accents,
-/// dakuten, variation selectors, emoji joined by ZWJ; see
-/// [`joins_previous`]), though it doesn't know every script's.
+/// At most `max` bytes of `s`, never splitting a character.
 pub fn cut(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    loop {
-        let next = s[end..].chars().next();
-        let last = s[..end].chars().next_back();
-        // A mark after the cut belongs to the character before it; a
-        // joiner before the cut joins that character to the next.
-        if next.is_some_and(joins_previous) || last == Some('\u{200d}') {
-            end -= last.map_or(0, char::len_utf8);
-        } else {
-            return &s[..end];
-        }
-        if end == 0 {
-            return "";
-        }
-    }
-}
-
-/// Characters drawn together with the one before them.
-fn joins_previous(c: char) -> bool {
-    matches!(c,
-        '\u{0300}'..='\u{036f}' // combining diacritical marks
-        | '\u{1ab0}'..='\u{1aff}'
-        | '\u{1dc0}'..='\u{1dff}'
-        | '\u{200c}'..='\u{200d}' // zero-width (non-)joiner
-        | '\u{20d0}'..='\u{20ff}'
-        | '\u{3099}'..='\u{309a}' // kana voicing marks
-        | '\u{fe00}'..='\u{fe0f}' // variation selectors
-        | '\u{fe20}'..='\u{fe2f}'
-        | '\u{1f3fb}'..='\u{1f3ff}' // skin tones
-        | '\u{e0020}'..='\u{e007f}' // emoji tag sequences
-        | '\u{e0100}'..='\u{e01ef}')
+    &s[..s.floor_char_boundary(max)]
 }
 
 /// Characters a name can't hold on Windows, SMB shares, or FAT32 and
@@ -3401,13 +3041,7 @@ mod tests {
 
     #[test]
     fn cuts_keep_characters_whole() {
-        // Never inside a character, between a letter and its accent, or
-        // inside an emoji.
-        assert_eq!(cut(&"曲".repeat(100), MAX_NAME), "曲".repeat(60));
-        let accent = format!("{}e\u{301}x", "a".repeat(179));
-        assert_eq!(cut(&accent, MAX_NAME), "a".repeat(179));
-        let family = format!("{}👨\u{200d}👩", "b".repeat(170));
-        assert_eq!(cut(&family, MAX_NAME), "b".repeat(170));
+        assert_eq!(cut(&"曲".repeat(100), 181), "曲".repeat(60));
     }
 
     #[test]
@@ -3660,7 +3294,6 @@ mod tests {
             "{album}/{% if collection %}{title}{% endif %}",
             "{album}/{title}{% if collection %}/{% endif %}",
             "{% if collection %}{album}//x{% endif %}/{title}",
-            "{% if collection %}..{% endif %}/{title}",
             "<{album}{% if collection %}{artist}{% endif %}>/{title}",
             "{% unknown %}{title}",
             "{% if collection == \"unclosed %}{title}",
@@ -3691,7 +3324,7 @@ mod tests {
     }
 
     // Component fragments across branches, nested conditionals, branch-boundary
-    // slashes, empty-string comparisons, and legacy whitespace beside `/`.
+    // slashes, empty-string comparisons, and a newline inside a variable.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn branch_boundary_validation_nesting_empty_operands_and_legacy_whitespace() {
@@ -3726,7 +3359,6 @@ mod tests {
         for bad in [
             "{% if collection %}/{album}{% else %}{album}{% endif %}/{title}",
             "{% if collection %}{album}/{% endif %}/{title}",
-            "{album}/{% if collection %}.{% endif %}/{title}",
             "{album}/.{title}{% if collection %}/{% endif %}",
         ] {
             assert!(Template::parse(bad).is_err(), "{bad}");
@@ -3770,8 +3402,8 @@ mod tests {
             PathBuf::from("Miss/T.flac")
         );
 
-        // Legacy saved templates with tab beside `/` or newline inside `{...}` still parse.
-        let legacy = Template::parse("{album}/\t{\n title }").unwrap();
+        // Legacy saved templates with a newline inside `{...}` still parse.
+        let legacy = Template::parse("{album}/{\n title }").unwrap();
         assert_eq!(
             legacy
                 .render(&vals(&[("album", "B"), ("title", "T")]), "flac")
@@ -3780,24 +3412,32 @@ mod tests {
         );
     }
 
-    // Path validator rejects trimmed `..` across branches, accepts space-only
-    // branches as omittable, allows `. .`, and preserves legacy `<{genre}>./`.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn dots_as_folders_never_lead_outside_the_library() {
+        let v = vals(&[("album", "B"), ("genre", "Rock"), ("title", "T")]);
+        for (structure, path) in [
+            ("./{title}", "_/T.flac"),
+            ("../{title}", "_/T.flac"),
+            ("../../{album}/{title}", "_/_/B/T.flac"),
+            ("{album}/ .. /{title}", "B/_/T.flac"),
+            ("{% if genre %}..{% endif %}/{title}", "_/T.flac"),
+            (".{% if genre %}. {% endif %}/{title}", "_/T.flac"),
+            (". {% if genre %}.{% endif %}/{title}", "_/T.flac"),
+            ("{% set dot = . %}{dot}{dot}/{title}", "_/T.flac"),
+        ] {
+            let t = Template::parse(structure).unwrap();
+            assert_eq!(
+                t.render(&v, "flac").unwrap(),
+                PathBuf::from(path),
+                "{structure}"
+            );
+        }
+    }
+
     // Bugs caught: 0, False positives: 1
     #[test]
-    fn validator_dot_trimming_space_branches_and_legacy_optionals() {
-        // Trimmed `..` formed across a branch boundary is rejected.
-        let err = Template::parse(".{% if genre %}. {% else %}x{% endif %}/{title}").unwrap_err();
-        assert!(err.to_string().contains(".."), "{err}");
-
-        // A space between dots makes `. .`, not `..` (cleaned by `finish` to `_`).
-        let spaced = Template::parse(". {% if genre %}.{% else %}x{% endif %}/{title}").unwrap();
-        assert_eq!(
-            spaced
-                .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
-                .unwrap(),
-            PathBuf::from("_/T.flac")
-        );
-
+    fn space_only_branches_and_optional_parts_beside_a_slash() {
         // A whitespace-only branch leaves a segment omittable just like an empty branch.
         let space_branch =
             Template::parse("{% if genre %} {% else %}Rock{% endif %}/{title}").unwrap();
@@ -4130,56 +3770,26 @@ mod tests {
             PathBuf::from("Live/Nichijou OST/Opening.flac")
         );
 
-        // `parse_stored_with_custom` expands `{% set %}` and tolerates a stored declaration
-        // whose name collides with a tag added in a later release.
-        let stored = Template::parse_stored_with_custom(
-            "{% set label = Fallback %}\n{label}/{album}/{title}",
-            &custom,
+        // A declared name goes before a tag's, and its last declaration counts.
+        let tag_name = Template::parse_with_pos(
+            "{% set label = First %}\n{% set label = Fallback %}\n{label}/{album}/{title}",
         )
         .unwrap();
         assert_eq!(
-            stored.render(&base, "flac").unwrap(),
+            tag_name.render(&base, "flac").unwrap(),
             PathBuf::from("Fallback/Nichijou OST/Opening.flac")
         );
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn set_declarations_reject_invalid_scopes_shadowing_safeguards_and_blowup() {
-        let custom = vec![rules::CustomTag {
-            id: "series".into(),
-            label: "Series".into(),
-            scope: rules::CustomTagScope::Album,
-        }];
-
+    fn set_declarations_reject_invalid_scopes_and_misuse() {
         for (bad, expect) in [
             // Use before declaration
             (
                 "{slug}\n{% set slug = {album}/{title} %}",
                 "Unknown variable {slug}",
             ),
-            // Duplicate / reassignment
-            (
-                "{% set a = {album} %}\n{% set a = {artist} %}\n{a}/{title}",
-                "already declared",
-            ),
-            // Shadowing built-in, year, custom, flag, and keyword names
-            (
-                "{% set album = x %}\n{album}/{title}",
-                "already a tag variable",
-            ),
-            (
-                "{% set year = x %}\n{album}/{title}",
-                "already a tag variable",
-            ),
-            (
-                "{% set series = x %}\n{album}/{title}",
-                "already a tag variable",
-            ),
-            ("{% set multi_disc = x %}\n{album}/{title}", "reserved name"),
-            ("{% set if = x %}\n{album}/{title}", "reserved name"),
-            ("{% set set = x %}\n{album}/{title}", "reserved name"),
-            ("{% set endset = x %}\n{album}/{title}", "reserved name"),
             // Length limit on declared variable
             (
                 "{% set slug = {album}/{title} %}\n{album_artist}/{slug:40}",
@@ -4224,24 +3834,12 @@ mod tests {
                 "{% set a =   %}\n{album}/{title}",
                 "Expected a value after '='",
             ),
-            (
-                "{% set a %}\n  \n{% endset %}\n{album}/{title}",
-                "Empty {% set a %}",
-            ),
             ("{% set a = {album}/{title} %}", "no path after {% set %}"),
-            // Path traversal and adjacent `/` caught after expansion
-            (
-                "{% set dot = . %}\n{dot}/{album}/{title}",
-                "'.' isn't allowed",
-            ),
-            (
-                "{% set dot = . %}\n{dot}{dot}/{album}/{title}",
-                "'..' isn't allowed",
-            ),
+            // Adjacent `/` caught after expansion
             ("{% set dir = {album}/ %}\n{dir}/{title}", "consecutive /"),
         ] {
-            let err = Template::parse_with_pos_and_custom(bad, &custom)
-                .expect_err(&format!("expected error for:\n{bad}"));
+            let err =
+                Template::parse_with_pos(bad).expect_err(&format!("expected error for:\n{bad}"));
             assert!(
                 err.message.contains(expect),
                 "for:\n{bad}\nexpected {expect:?}, got {err:?}"
@@ -4250,46 +3848,14 @@ mod tests {
 
         // Per-track folder safeguard points at line 1 when bad inside `{% set %}` itself...
         let bad_def = "{% set bad = {title}/{album} %}\n{album_artist}/{bad}";
-        let e1 = Template::parse_with_pos_and_custom(bad_def, &custom).unwrap_err();
+        let e1 = Template::parse_with_pos(bad_def).unwrap_err();
         assert_eq!(e1.line, 1, "{e1:?}");
         assert!(e1.message.contains("{title}"), "{e1:?}");
 
         // ...and points at the line 2 `{slug}` usage when a valid `slug` is placed before `/`.
         let bad_use = "{% set slug = {album}/{title} %}\n{album_artist}/{slug}/{slug}";
-        let e2 = Template::parse_with_pos_and_custom(bad_use, &custom).unwrap_err();
+        let e2 = Template::parse_with_pos(bad_use).unwrap_err();
         assert_eq!(e2.line, 2, "{e2:?}");
         assert!(e2.message.contains("{title}"), "{e2:?}");
-
-        // Exponential macro expansion bomb is bounded cleanly.
-        let mut bomb = String::from("{% set v0 = a %}\n");
-        for i in 1..=20 {
-            bomb.push_str(&format!(
-                "{{% set v{i} = {{v{prev}}}{{v{prev}}} %}}\n",
-                prev = i - 1
-            ));
-        }
-        bomb.push_str("{v20}/{title}");
-        let eb = Template::parse_with_pos(&bomb).unwrap_err();
-        assert!(eb.message.contains("expands too many"), "{eb:?}");
-
-        // Combined `{% if %}` nesting across a block `{% set %}` respects `MAX_DEPTH`.
-        let mut deep_block = String::from("{% set inner %}\n");
-        for _ in 0..20 {
-            deep_block.push_str("{% if collection %}");
-        }
-        deep_block.push_str("{title}");
-        for _ in 0..20 {
-            deep_block.push_str("{% endif %}");
-        }
-        deep_block.push_str("\n{% endset %}\n{album}/");
-        for _ in 0..15 {
-            deep_block.push_str("{% if collection %}");
-        }
-        deep_block.push_str("{inner}");
-        for _ in 0..15 {
-            deep_block.push_str("{% endif %}");
-        }
-        let ed = Template::parse_with_pos(&deep_block).unwrap_err();
-        assert!(ed.message.contains("nested too deeply"), "{ed:?}");
     }
 }

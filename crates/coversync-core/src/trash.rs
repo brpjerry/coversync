@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Collection, Error, Library, Result, scan, tags};
+use crate::{Collection, Error, Library, Result, scan, tags, template};
 
 /// The file in each of the trash folder's albums that makes it
 /// coversync's, saying when it was deleted, and where from.
@@ -279,13 +279,7 @@ fn entry_name(album_dir: &Path, root: &Path, title: &str) -> String {
     // Not hidden from a file manager, nor one of coversync's own names; at
     // most 200 bytes, leaving room for ` (2)` within a name's 255.
     let name = name.trim_start_matches('.').trim();
-    let end = name
-        .char_indices()
-        .map(|(i, c)| i + c.len_utf8())
-        .take_while(|&end| end <= 200)
-        .last()
-        .unwrap_or(0);
-    match name[..end].trim_end() {
+    match template::cut(name, 200).trim_end() {
         "" => "Album".to_string(),
         n => n.to_string(),
     }
