@@ -1011,7 +1011,8 @@ fn well_matched(tracks: &[Local], found: Vec<Release>) -> Vec<(u32, Candidate)> 
 }
 
 /// The releases `found` recordings are on, scored by the share of the
-/// album's ISRCs each holds (100: all of them).
+/// album's ISRCs each holds (100: all of them). One that holds under half
+/// is likely a compilation, and is left out.
 fn isrc_candidates(
     tracks: &[Local],
     isrcs: &BTreeMap<String, Vec<usize>>,
@@ -1040,6 +1041,7 @@ fn isrc_candidates(
     let mut scored: Vec<(u32, Release)> = on
         .into_values()
         .map(|(r, held)| ((held.len() * 100 / tagged.len().max(1)) as u32, r))
+        .filter(|(share, _)| *share >= 50)
         .collect();
     // Equal ones: the album's title first, then the earliest dated, as
     // originals come before reissues.
@@ -1125,9 +1127,7 @@ fn tag_candidates(
         let res = or_nothing("ISRC search", client.search_isrcs(&codes));
         saved = oldest(saved, res.saved);
         let mut found = isrc_candidates(tracks, &isrcs, res.value);
-        // At least half of them on one release: that's the album. One with
-        // fewer is likely a compilation, and isn't suggested.
-        if found.first().is_some_and(|(share, _)| *share >= 50) {
+        if !found.is_empty() {
             found.append(&mut by_barcode);
             return done(Method::Isrc, found, by, saved);
         }
@@ -2783,12 +2783,19 @@ mod tests {
             4,
             "2027-06-01",
         );
+        let single = found(
+            "e5555555-5555-4555-8555-555555555555",
+            "Single",
+            100,
+            1,
+            "2025-12-01",
+        );
         let all = serde_json::json!([deluxe, compilation, original, english]);
         let body = serde_json::json!({"recordings": [
             {"id": "r1", "isrcs": ["JPB602601761"], "releases": all},
             {"id": "r2", "isrcs": ["JPB602601762"], "releases": all},
             {"id": "r3", "isrcs": ["JPB602601763", "USXX00000001"], "releases": all},
-            {"id": "r4", "isrcs": ["JPB602601764"], "releases": [deluxe, original, english]},
+            {"id": "r4", "isrcs": ["JPB602601764"], "releases": [deluxe, original, english, single]},
         ]});
         mb::save_search(
             &cache,
@@ -2816,7 +2823,8 @@ mod tests {
             .map(|(share, c)| (*share, c.title.as_str()))
             .collect();
         // Every recording first, even on a release with a fifth track, and
-        // ahead of a compilation of the album's length holding three. Of
+        // ahead of a compilation of the album's length holding three. The
+        // single holding one is left out. Of
         // equal ones, the album's title comes before the earlier release.
         assert_eq!(
             found,
