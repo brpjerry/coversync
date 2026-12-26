@@ -89,7 +89,7 @@ export function invalid(kind: string, value: string): boolean {
 	const v = value.replace(/\u0085/g, '\t').trim();
 	if (!v) return false;
 	if (NUMERIC.has(kind)) return !/^\d+(\/\d+)?$/.test(v);
-	if (kind === 'date') return !/^(?=[ \d]*\d)[ \d]{4}[\d\-.: TZ]*$/.test(v);
+	if (kind === 'date') return !/^\d{4}[\d\-.: TZ]*$/.test(v);
 	return false;
 }
 

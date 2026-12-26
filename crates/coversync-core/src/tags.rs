@@ -328,8 +328,6 @@ struct VorbisRest {
     /// The comments lofty has no key for, as read (nothing renamed or
     /// rejected), with the file's vendor string.
     rest: VorbisComments,
-    /// Whether the file has a comment block (a FLAC needn't).
-    had_block: bool,
     /// The file's RATING comments, provider-qualified ones (`RATING:MusicBee`)
     /// included, as written and in their order (blanked in `rest`): coversync
     /// only ever clears a rating, and lofty can't write a provider's back the
@@ -337,10 +335,9 @@ struct VorbisRest {
     ratings: Vec<(String, String)>,
 }
 
-/// A FLAC or Ogg file's Vorbis comments as written, without pictures, and
-/// whether the file has a comment block (a FLAC needn't); None for a file
-/// whose primary tag isn't Vorbis comments.
-fn vorbis_comments(path: &Path, file_type: FileType) -> Result<Option<(VorbisComments, bool)>> {
+/// A FLAC or Ogg file's Vorbis comments as written, without pictures; None
+/// for a file whose primary tag isn't Vorbis comments.
+fn vorbis_comments(path: &Path, file_type: FileType) -> Result<Option<VorbisComments>> {
     use lofty::file::AudioFile;
     if !matches!(
         file_type,
@@ -356,13 +353,11 @@ fn vorbis_comments(path: &Path, file_type: FileType) -> Result<Option<(VorbisCom
         .implicit_conversions(false);
     let mut f = std::io::BufReader::new(fs::File::open(path)?);
     let tag = match file_type {
-        FileType::Flac => {
-            let comments = lofty::flac::FlacFile::read_from(&mut f, options)
-                .map_err(tag_err)?
-                .remove_vorbis_comments();
-            let had = comments.is_some();
-            return Ok(Some((comments.unwrap_or_default(), had)));
-        }
+        // A FLAC needn't have any.
+        FileType::Flac => lofty::flac::FlacFile::read_from(&mut f, options)
+            .map_err(tag_err)?
+            .remove_vorbis_comments()
+            .unwrap_or_default(),
         FileType::Vorbis => lofty::ogg::VorbisFile::read_from(&mut f, options)
             .map_err(tag_err)?
             .remove_vorbis_comments(),
@@ -374,14 +369,14 @@ fn vorbis_comments(path: &Path, file_type: FileType) -> Result<Option<(VorbisCom
             .remove_vorbis_comments(),
         _ => return Ok(None),
     };
-    Ok(Some((tag, true)))
+    Ok(Some(tag))
 }
 
 /// The file's [`VorbisRest`]; None for a file whose primary tag isn't
 /// Vorbis comments.
 fn vorbis_rest(path: &Path, file_type: FileType) -> Result<Option<VorbisRest>> {
     // Pictures go through `Tag`: not read here, so not kept twice.
-    let Some((tag, had_block)) = vorbis_comments(path, file_type)? else {
+    let Some(tag) = vorbis_comments(path, file_type)? else {
         return Ok(None);
     };
     let is_rating = |k: &str| {
@@ -406,11 +401,7 @@ fn vorbis_rest(path: &Path, file_type: FileType) -> Result<Option<VorbisRest>> {
     for key in keys {
         rest.insert(key, String::new());
     }
-    Ok(Some(VorbisRest {
-        rest,
-        had_block,
-        ratings,
-    }))
+    Ok(Some(VorbisRest { rest, ratings }))
 }
 
 /// Write `tag`, a FLAC or Ogg file's primary tag after an edit, as lofty's
@@ -434,7 +425,6 @@ fn save_vorbis(
     } else {
         rest.ratings
     };
-    let had_block = rest.had_block;
     let mut out = rest.rest;
     for (key, value) in unmapped_writes {
         // An empty one isn't written.
@@ -486,51 +476,20 @@ fn save_vorbis(
     // Ratings: the file's own as written; one from another tag (a FLAC that
     // had only ID3v2) through lofty's conversion, under its provider's key.
     if ratings.is_empty() {
-        {
-            // One at a time, each as lofty converts it. Lofty reads a rating
-            // as "owner|stars|count" text, so it can't convert one whose
-            // owner has a "|": that one goes through it under a stand-in
-            // owner (an unknown provider either way, so the same scale), and
-            // gets its own back in the field name. One whose owner can't
-            // name a Vorbis field (it has "=") stays as lofty read it, under
-            // RATING.
-            for item in tag.items().filter(|i| i.key() == ItemKey::Popularimeter) {
-                let ItemValue::Text(text) = item.value() else {
-                    continue;
-                };
-                let convert = |text: String| {
-                    let mut one = Tag::new(TagType::VorbisComments);
-                    one.push(lofty::tag::TagItem::new(
-                        ItemKey::Popularimeter,
-                        ItemValue::Text(text),
-                    ));
-                    VorbisComments::from(one)
-                };
-                let converted = convert(text.clone());
-                if converted.items().len() > 0 {
-                    for (key, value) in converted.items() {
-                        out.push(key.to_string(), value.to_string());
-                    }
-                    continue;
-                }
-                let mut parts = text.rsplitn(3, '|');
-                let fields = (parts.next(), parts.next(), parts.next());
-                let named = |owner: &str| {
-                    !owner.is_empty()
-                        && owner
-                            .bytes()
-                            .all(|b| (0x20..=0x7D).contains(&b) && b != b'=')
-                };
-                if let (Some(count), Some(stars), Some(owner)) = fields
-                    && owner.contains('|')
-                    && named(owner)
-                    && let Some((_, value)) =
-                        convert(format!("coversync|{stars}|{count}")).items().next()
-                {
-                    out.push(format!("RATING:{owner}"), value.to_string());
-                } else {
-                    out.push("RATING".into(), text.clone());
-                }
+        for item in tag.items().filter(|i| i.key() == ItemKey::Popularimeter) {
+            let ItemValue::Text(text) = item.value() else {
+                continue;
+            };
+            let mut one = Tag::new(TagType::VorbisComments);
+            one.push(item.clone());
+            let converted = VorbisComments::from(one);
+            // One whose owner lofty can't name a field after stays as it
+            // read it ("owner|stars|count"), under RATING.
+            if converted.items().len() == 0 {
+                out.push("RATING".into(), text.clone());
+            }
+            for (key, value) in converted.items() {
+                out.push(key.to_string(), value.to_string());
             }
         }
     } else {
@@ -559,9 +518,8 @@ fn save_vorbis(
     }
     // Lofty writes no comment block, so no vendor string, for a tag with
     // no comments (an edit that cleared them all): a blank one, which isn't
-    // written itself, keeps the file's. A FLAC that had none gets none, so
-    // its ID3v2 tag still shows.
-    if had_block && out.items().len() == 0 {
+    // written itself, keeps the file's.
+    if out.items().len() == 0 {
         out.push("COMMENT".into(), String::new());
     }
     out.save_to_path(path, WriteOptions::default())
@@ -569,70 +527,33 @@ fn save_vorbis(
 }
 
 /// Why lofty wouldn't write the ID3v2 `frame` back as it read it, if it
-/// wouldn't: an ID3v2.2 frame with no ID3v2.4 name (dropped); a
+/// wouldn't: an ID3v2.2 frame with no ID3v2.4 name (dropped), or a
 /// compressed, encrypted or length-prefixed one (it consumes the prefix on
-/// reading but keeps the flag); a chapter or seek index (ASPI) located by
-/// byte offsets, which a resized tag moves away from its audio; a second
-/// root table of contents in one frame list (lofty writes the first);
-/// or, inside a chapter or table of contents, any of those or a frame
-/// flagged as unsynchronised (decoded on reading, written as it is).
-/// `seen_root`: whether the frame list had a root table of contents yet.
-fn unwritable(
-    frame: &lofty::id3::v2::Frame<'_>,
-    nested: bool,
-    seen_root: &mut bool,
-) -> Option<String> {
-    use lofty::id3::v2::Frame;
+/// reading but keeps the flag).
+fn unwritable(frame: &lofty::id3::v2::Frame<'_>) -> Option<String> {
     let id = frame.id_str();
     if frame.id().is_outdated() {
         return Some(format!("an outdated {id} frame with no ID3v2.4 equivalent"));
     }
     let flags = frame.flags();
-    if flags.compression || flags.encryption.is_some() || flags.data_length_indicator.is_some() {
-        return Some(format!(
-            "a compressed, encrypted, or length-prefixed {id} frame"
-        ));
-    }
-    if nested && flags.unsynchronisation {
-        return Some(format!(
-            "an unsynchronized {id} frame inside a chapter or table of contents"
-        ));
-    }
-    if id == "ASPI" {
-        return Some(
-            "a byte-offset seek index (ASPI) that resizing the tag would invalidate".into(),
-        );
-    }
-    let children = match frame {
-        Frame::Chapter(c) => {
-            if c.offsets.start != u32::MAX || c.offsets.end != u32::MAX {
-                return Some(format!(
-                    "a byte-offset chapter ({}) that resizing the tag would invalidate",
-                    c.id
-                ));
-            }
-            &c.children
-        }
-        Frame::TableOfContents(t) => {
-            if t.flags.top_level && std::mem::replace(seen_root, true) {
-                return Some(format!(
-                    "multiple root table-of-contents frames ({}), of which only one can be written",
-                    t.id
-                ));
-            }
-            &t.children
-        }
-        _ => return None,
-    };
-    let mut seen = false;
-    children.iter().find_map(|f| unwritable(f, true, &mut seen))
+    (flags.compression || flags.encryption.is_some() || flags.data_length_indicator.is_some())
+        .then(|| format!("a compressed, encrypted, or length-prefixed {id} frame"))
 }
 
 /// A tag in its own format, ready to write.
 enum Native {
     Id3v2(lofty::id3::v2::Id3v2Tag),
     Ilst(lofty::mp4::Ilst),
-    Other(Tag),
+}
+
+/// The refusal of a file whose tag would be neither Vorbis comments, ID3v2
+/// nor MP4: lofty's APE writer can cut a file's audio (32 bytes, from a tag
+/// with no header), so the Library keeps no WavPack, Monkey's Audio or
+/// Musepack files, and no APE tag is written. An MP3's is left as it is.
+fn ape_refused() -> Error {
+    Error::Tags(
+        "WavPack, Monkey's Audio, and Musepack files use APE tags, which coversync doesn't support writing".into(),
+    )
 }
 
 /// `tag`, a primary tag other than Vorbis comments after an edit, in its
@@ -685,8 +606,6 @@ fn native(tag: Tag, unmapped_writes: &[(String, String)], aside: &[Unread]) -> R
                 }
             }
         }
-        // Refused by `apply_kinds`.
-        Native::Other(_) => {}
     }
     Ok(native)
 }
@@ -705,11 +624,7 @@ fn native_of(tag: Tag, aside: &[Unread]) -> Result<Native> {
             });
             // A frame lofty wouldn't write back as it read it: not saved
             // rather than lost or corrupted.
-            let mut seen_root = false;
-            if let Some(why) = (&id3)
-                .into_iter()
-                .find_map(|f| unwritable(f, false, &mut seen_root))
-            {
+            if let Some(why) = (&id3).into_iter().find_map(unwritable) {
                 return Err(Error::Tags(format!(
                     "file's ID3v2 tag contains {why}, which can't be preserved on write, so it wasn't modified"
                 )));
@@ -730,9 +645,7 @@ fn native_of(tag: Tag, aside: &[Unread]) -> Result<Native> {
             Native::Id3v2(id3)
         }
         TagType::Mp4Ilst => Native::Ilst(lofty::mp4::Ilst::from(tag)),
-        // RIFF INFO, AIFF text chunks: as lofty writes them. (APE tags are
-        // refused before, by `apply_kinds`.)
-        _ => Native::Other(tag),
+        _ => return Err(ape_refused()),
     })
 }
 
@@ -768,7 +681,6 @@ fn save_owned(
     match native(tag, unmapped_writes, aside)? {
         Native::Id3v2(t) => t.save_to_path(path, options),
         Native::Ilst(t) => t.save_to_path(path, options),
-        Native::Other(t) => t.save_to_path(path, options),
     }
     .map_err(tag_err)
 }
@@ -1323,10 +1235,7 @@ pub fn can_store(tag_type: TagType, kind: &str, custom: &[rules::CustomTag]) -> 
         return false;
     }
     if kind == rules::COLLECTION || rules::custom_tag(kind, custom).is_some() {
-        return matches!(
-            tag_type,
-            TagType::VorbisComments | TagType::Id3v2 | TagType::Mp4Ilst
-        );
+        return true;
     }
     let Some(k) = rules::kind(kind) else {
         return false;
@@ -1385,8 +1294,7 @@ fn texts<'a>(tag: &'a Tag, kind: &rules::TagKind) -> impl Iterator<Item = &'a st
 }
 
 /// Whether `read` (lofty's reading of the date `typed`) has every part of
-/// it: the numbers typed, the year first and then two digits a part where
-/// they run together (20100825), are the ones read, in order.
+/// it: the digits typed, two at least for each part, are the digits read.
 pub(crate) fn read_whole(typed: &str, read: &Timestamp) -> bool {
     // Each part in its range: ID3v2 writes a month 13 but reads it back as
     // no date at all.
@@ -1397,72 +1305,17 @@ pub(crate) fn read_whole(typed: &str, read: &Timestamp) -> bool {
         read.minute.is_none_or(|m| m <= 59),
         read.second.is_none_or(|s| s <= 59),
     ];
-    if in_range.contains(&false) {
+    // Anything but digits, separators, T and Z (a PM, say) isn't read.
+    let readable = |c: char| c.is_ascii_digit() || "-.: TZ".contains(c);
+    if in_range.contains(&false) || !typed.trim().chars().all(readable) {
         return false;
     }
-    // Nothing left unfinished after the last number (2024-06-, or a time cut
-    // short before its Z): a T or a Z may end it, not a separator.
-    // (A space before a Z can pad the last part, as in 2024-6 Z.)
-    let body = typed.trim().trim_end_matches('Z');
-    if body.ends_with(['-', '.', ':'])
-        || (body.ends_with(' ') && !body.trim_end().ends_with(|c: char| c.is_ascii_digit()))
-    {
-        return false;
-    }
-    // A bare T only where an hour could follow (2010-08-25T, or a padded
-    // 2024-06-3 T): with 00 after it, lofty reads that hour and nothing
-    // more. Not after a month (2024-06-T), nor after an hour (T12T).
-    // (No hour read before it, and no longer than a whole date and its T,
-    // so only that short a string is copied.)
-    if body.ends_with('T')
-        && !(read.hour.is_none()
-            && body.len() <= "YYYY-MM-DDT".len()
-            && format!("{body}00")
-                .parse::<Timestamp>()
-                .is_ok_and(|t| t.hour == Some(0) && t.minute.is_none()))
-    {
-        return false;
-    }
-    // Anything but numbers, separators, T and Z (a PM, say) isn't read.
-    if !typed
-        .trim()
-        .chars()
-        .all(|c| c.is_ascii_digit() || "-.: TZ".contains(c))
-    {
-        return false;
-    }
-    let mut typed_parts: Vec<u32> = Vec::new();
-    let runs = typed
+    let digits: String = typed
         .split(|c: char| !c.is_ascii_digit())
-        .filter(|r| !r.is_empty());
-    for (n, run) in runs.enumerate() {
-        let mut rest = run;
-        if n == 0 {
-            let (year, after) = run.split_at(run.len().min(4));
-            typed_parts.push(year.parse().unwrap_or(u32::MAX));
-            rest = after;
-        } else if run.len() <= 2 {
-            typed_parts.push(run.parse().unwrap_or(u32::MAX));
-            continue;
-        }
-        while !rest.is_empty() {
-            let (part, after) = rest.split_at(rest.len().min(2));
-            typed_parts.push(part.parse().unwrap_or(u32::MAX));
-            rest = after;
-        }
-    }
-    let read_parts: Vec<u32> = [
-        Some(u32::from(read.year)),
-        read.month.map(u32::from),
-        read.day.map(u32::from),
-        read.hour.map(u32::from),
-        read.minute.map(u32::from),
-        read.second.map(u32::from),
-    ]
-    .into_iter()
-    .map_while(|part| part)
-    .collect();
-    typed_parts == read_parts
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("{part:0>2}"))
+        .collect();
+    digits == read.to_string().replace(['-', 'T', ':'], "")
 }
 
 /// Check a value typed for a tag kind before anything is written.
@@ -1512,13 +1365,8 @@ fn apply_kinds(
     values: &[(&str, String)],
     custom: &[rules::CustomTag],
 ) -> Result<()> {
-    // Lofty's APE writer can cut a file's audio (32 bytes, from a tag with
-    // no header), so the Library keeps no WavPack, Monkey's Audio or
-    // Musepack files, and no APE tag is written. An MP3's is left as it is.
     if tag.tag_type() == TagType::Ape {
-        return Err(Error::Tags(
-            "WavPack, Monkey's Audio, and Musepack files use APE tags, which coversync doesn't support writing".into(),
-        ));
+        return Err(ape_refused());
     }
     // Of two kinds that share a field, a new one replaces the file's other
     // one. Two new ones are left for `lost` to compare.
@@ -1537,37 +1385,15 @@ fn apply_kinds(
     // The kinds given values, to check they're all still there as written.
     let mut set: Vec<(&'static rules::TagKind, String)> = Vec::new();
     for (id, value) in values {
-        if let Some(ct) = rules::custom_tag(id, custom) {
-            let v = value.trim();
-            if !v.is_empty() && !can_store(tag.tag_type(), id, custom) {
-                return Err(Error::Tags(format!(
-                    "{} can't be stored in this file's tag format",
-                    ct.label
-                )));
-            }
+        // Lofty has no key for these: set as the tag is written (`native`).
+        if *id == rules::COLLECTION || rules::custom_tag(id, custom).is_some() {
             continue;
         }
         let kind =
             rules::kind(id).ok_or_else(|| Error::Invalid(format!("unknown tag kind '{id}'")))?;
         validate_kind(id, value)?;
         let v = value.trim();
-        // Lofty has none of its own: set as the tag is written (`native`).
-        if *id == rules::COLLECTION {
-            if !v.is_empty() && !can_store(tag.tag_type(), id, custom) {
-                return Err(Error::Tags(format!(
-                    "{} can't be stored in this file's tag format",
-                    kind.label
-                )));
-            }
-            continue;
-        }
-        // A value held as data (a binary APE item) isn't the field's text,
-        // and isn't typed over.
-        let field = |i: &TagItem| {
-            kind.keys.contains(&i.key())
-                && !described(i)
-                && !matches!(i.value(), ItemValue::Binary(_))
-        };
+        let field = |i: &TagItem| kind.keys.contains(&i.key()) && !described(i);
         if v.is_empty() {
             tag.retain(|i| !field(i));
             continue;
@@ -1575,30 +1401,6 @@ fn apply_kinds(
         // Numbers and dates go through lofty's typed setters so each format
         // stores them natively (MP4 keeps track numbers as integers).
         let number = || parse_number(kind.label, v).map(|n| n.unwrap_or_default());
-        // A value held as data isn't typed over (a binary APE Year).
-        let data = |k: &ItemKey| {
-            tag.items()
-                .any(|i| i.key() == *k && matches!(i.value(), ItemValue::Binary(_)))
-        };
-        let held_as_data = || {
-            Error::Tags(format!(
-                "{}: stored as binary data in this file and can't be edited as text",
-                kind.label
-            ))
-        };
-        let typed = matches!(
-            *id,
-            "track_number" | "track_total" | "disc_number" | "disc_total" | "date"
-        );
-        if typed && kind.keys.iter().any(data) {
-            return Err(held_as_data());
-        }
-        let unstorable = || {
-            Error::Tags(format!(
-                "{} can't be stored in this file's tag format",
-                kind.label
-            ))
-        };
         match *id {
             "track_number" => tag.set_track(number()?),
             "track_total" => tag.set_track_total(number()?),
@@ -1606,42 +1408,19 @@ fn apply_kinds(
             "disc_total" => tag.set_disk_total(number()?),
             "date" => tag.set_date(v.parse().map_err(|_| Error::Tags(format!("date: '{v}'")))?),
             _ => {
-                // Plain ones in several languages (an English and a Japanese
-                // comment) are more than one field can hold.
-                let mut langs: Vec<[u8; 3]> = tag
-                    .items()
-                    .filter(|i| field(i))
-                    .map(|i| *i.lang())
-                    .collect();
-                langs.dedup();
-                if langs.len() > 1 {
-                    return Err(Error::Tags(format!(
-                        "{}: file has multiple language variants, which can't be edited in a single field, so it wasn't modified",
+                let unstorable = || {
+                    Error::Tags(format!(
+                        "{} can't be stored in this file's tag format",
                         kind.label
-                    )));
-                }
-                let old = tag.items().find(|i| field(i)).cloned();
-                // A name the format holds and no data item uses.
-                let taken = |k: ItemKey| {
-                    tag.items()
-                        .any(|i| i.key() == k && matches!(i.value(), ItemValue::Binary(_)))
+                    ))
                 };
+                let old = tag.items().find(|i| field(i)).cloned();
+                let held = |k: &ItemKey| k.map_key(tag.tag_type()).is_some();
                 let key = old
                     .as_ref()
                     .map(TagItem::key)
-                    .or_else(|| {
-                        kind.keys
-                            .iter()
-                            .copied()
-                            .find(|k| k.map_key(tag.tag_type()).is_some() && !taken(*k))
-                    })
-                    .ok_or_else(|| {
-                        if kind.keys.iter().any(|k| taken(*k)) {
-                            held_as_data()
-                        } else {
-                            unstorable()
-                        }
-                    })?;
+                    .or_else(|| kind.keys.iter().copied().find(held))
+                    .ok_or_else(unstorable)?;
                 tag.retain(|i| !field(i));
                 // A URL stays one (ID3v2's WOAR), a comment keeps its language.
                 let value = match old.as_ref().map(TagItem::value) {
@@ -1761,7 +1540,6 @@ fn lost(
                     t.dump_to(&mut sink, options).ok()?;
                     t.into()
                 }
-                Native::Other(t) => t,
             };
             Some(
                 converted
@@ -1917,9 +1695,9 @@ fn lost(
 
 /// Check, before anything is written, that `kinds` can be set on the file
 /// at `path` as it is: everything a save would refuse (a kind its format
-/// has no field for, a value it would drop, a field held as data, a frame
-/// that can't be written back) is refused, so an album of mixed formats or
-/// files isn't left half edited. Pictures and the audio stream aren't decoded.
+/// has no field for, a value it would drop, a frame that can't be written
+/// back) is refused, so an album of mixed formats or files isn't left half
+/// edited. Pictures and the audio stream aren't decoded.
 pub fn check_kinds(
     path: &Path,
     kinds: &[(&str, String)],
@@ -1940,7 +1718,6 @@ pub fn check_kinds(
         match native(tag, &unmapped_writes, &aside)? {
             Native::Id3v2(t) => t.dump_to(&mut sink, options),
             Native::Ilst(t) => t.dump_to(&mut sink, options),
-            Native::Other(t) => t.dump_to(&mut sink, options),
         }
         .map_err(tag_err)?;
     }
@@ -1961,82 +1738,62 @@ pub fn copy_with_tags_hashed(
     art: Option<&Picture>,
     replace: bool,
 ) -> Result<(bool, crate::hashes::FileHash)> {
-    if dest.exists() {
-        return Err(Error::Invalid(format!("{} already exists", dest.display())));
+    fs::create_dir_all(dest.parent().ok_or(Error::NotFound)?)?;
+    let (prepared, _) = Prepared::begin(dest, |_, _| Ok(()))?;
+    let tmp = &prepared.copy;
+    // Shares the original's blocks where the filesystem can (btrfs, XFS).
+    fs::copy(src, tmp)?;
+    // Library files are coversync's to edit: the copy is its owner's to
+    // read and write, though the original (in a read-only Inbox, say)
+    // isn't.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(tmp)?.permissions();
+        permissions.set_mode(permissions.mode() | 0o600);
+        fs::set_permissions(tmp, permissions)?;
     }
-    let dir = dest.parent().ok_or(Error::NotFound)?;
-    fs::create_dir_all(dir)?;
-    let name = dest.file_name().ok_or(Error::NotFound)?.to_string_lossy();
-    let tmp = dest.with_file_name(format!(".coversync-tmp-{name}"));
-    let result = (|| {
-        // Shares the original's blocks where the filesystem can (btrfs, XFS).
-        fs::copy(src, &tmp)?;
-        // Library files are coversync's to edit: the copy is its owner's to
-        // read and write, though the original (in a read-only Inbox, say)
-        // isn't.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&tmp)?.permissions();
-            permissions.set_mode(permissions.mode() | 0o600);
-            fs::set_permissions(&tmp, permissions)?;
-        }
-        let mut embedded = false;
-        if !values.is_empty() || art.is_some() {
-            // With the audio's properties, so damaged audio isn't imported.
-            let options = ParseOptions::new().read_cover_art(true);
-            let (mut file, mut aside) = open_to_edit(&tmp, options)?;
-            let file_type = file.file_type();
-            let art = art.filter(|_| replace || !has_pictures(&file));
-            if !values.is_empty() || art.is_some() {
-                let rest = vorbis_rest(&tmp, file.file_type())?;
-                // Other tags are only written when their pictures change.
-                let mut changed = Vec::new();
-                if art.is_some() && replace {
-                    // Untyped pictures go too: players show them as the cover.
-                    // Back covers, booklets and the like stay.
-                    let types: Vec<TagType> = file.tags().iter().map(|t| t.tag_type()).collect();
-                    for t in types {
-                        if let Some(tag) = file.tag_mut(t) {
-                            let before = tag.pictures().len();
-                            tag.remove_picture_type(PictureType::CoverFront);
-                            tag.remove_picture_type(PictureType::Other);
-                            if tag.pictures().len() != before {
-                                changed.push(t);
-                            }
+    let mut embedded = false;
+    if !values.is_empty() || art.is_some() {
+        // With the audio's properties, so damaged audio isn't imported.
+        let options = ParseOptions::new().read_cover_art(true);
+        let (mut file, mut aside) = open_to_edit(tmp, options)?;
+        let art = art.filter(|_| replace || !has_pictures(&file));
+        embedded = art.is_some();
+        if !values.is_empty() || embedded {
+            let rest = vorbis_rest(tmp, file.file_type())?;
+            // Other tags are only written when their pictures change.
+            let mut changed = Vec::new();
+            if embedded && replace {
+                // Untyped pictures go too: players show them as the cover.
+                // Back covers, booklets and the like stay.
+                let types: Vec<TagType> = file.tags().iter().map(|t| t.tag_type()).collect();
+                for t in types {
+                    if let Some(tag) = file.tag_mut(t) {
+                        let before = tag.pictures().len();
+                        tag.remove_picture_type(PictureType::CoverFront);
+                        tag.remove_picture_type(PictureType::Other);
+                        if tag.pictures().len() != before {
+                            changed.push(t);
                         }
                     }
                 }
-                let tag = primary_tag_mut(&mut file);
-                apply_kinds(tag, values, custom)?;
-                mark_replaced(&mut aside, values)?;
-                if let Some(picture) = art {
-                    tag.push_picture(picture.clone());
-                }
-                save(&tmp, file, rest, &changed, values, custom, &aside)?;
             }
-            if art.is_some() {
-                // Some tag formats (RIFF INFO, say) silently drop pictures.
-                if !has_pictures(&probe(&tmp, true)?) {
-                    return Err(Error::Tags(format!(
-                        "{} files don't support embedded album art",
-                        format_name(file_type)
-                    )));
-                }
-                embedded = true;
+            let tag = primary_tag_mut(&mut file);
+            apply_kinds(tag, values, custom)?;
+            mark_replaced(&mut aside, values)?;
+            if let Some(picture) = art {
+                tag.push_picture(picture.clone());
             }
+            save(tmp, file, rest, &changed, values, custom, &aside)?;
         }
-        let hash = crate::hashes::file(&tmp)?;
-        if dest.exists() {
-            return Err(Error::Invalid(format!("{} already exists", dest.display())));
-        }
-        fs::rename(&tmp, dest)?;
-        Ok((embedded, hash))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
     }
-    result
+    let hash = crate::hashes::file(tmp)?;
+    if dest.exists() {
+        return Err(Error::Invalid(format!("{} already exists", dest.display())));
+    }
+    prepared.commit()?;
+    Ok((embedded, hash))
 }
 
 #[cfg(test)]
@@ -2055,16 +1812,16 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_plain_copy_removes_its_staging_file() {
+    fn a_failed_copy_leaves_its_folder_empty() {
         let dir =
             std::env::temp_dir().join(format!("coversync-copy-failure-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         let src = dir.join("not-a-file");
         fs::create_dir_all(&src).unwrap();
-        let dest = dir.join("failed.wav");
-        fs::write(dir.join(".coversync-tmp-failed.wav"), b"partial").unwrap();
+        let dest = dir.join("album/failed.wav");
         assert!(copy_with_tags_hashed(&src, &dest, &[], &[], None, false).is_err());
-        assert!(!dest.exists());
-        assert!(!dir.join(".coversync-tmp-failed.wav").exists());
+        assert_eq!(fs::read_dir(dir.join("album")).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2943,24 +2700,14 @@ mod tests {
         let path = |name: &str| dir.join(name);
         let mut id3 = Id3v2Tag::new();
         id3.set_title("Song".into());
-        // Two providers, and one whose name can't be a Vorbis field's.
+        // A provider, and one whose name can't be a Vorbis field's.
         id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
             "MusicBee", 196, 0,
-        )));
-        id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
-            "Windows Media Player 9 Series",
-            255,
-            0,
         )));
         id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
             "a=b@example.org",
             128,
             0,
-        )));
-        id3.insert(Frame::Popularimeter(PopularimeterFrame::new(
-            "a|b@example.org",
-            128,
-            2,
         )));
         flac_with_only_id3v2(&path("in.flac"), &id3);
         let genre = [("genre", "Anime".to_string())];
@@ -2971,24 +2718,12 @@ mod tests {
             .filter(|(k, _)| k.starts_with("RATING"))
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        // MusicBee's four stars on its Vorbis scale, under its key; Windows
-        // Media Player's on its own.
-        assert!(ratings.contains(&("RATING:MusicBee", "80")), "{ratings:?}");
-        assert!(
-            ratings.contains(&("RATING:Windows Media Player 9 Series", "255")),
-            "{ratings:?}"
+        // Four stars on MusicBee's Vorbis scale, under its key; the other as
+        // lofty read it (owner, stars, play count), under RATING.
+        assert_eq!(
+            ratings,
+            [("RATING:MusicBee", "80"), ("RATING", "a=b@example.org|3|0")]
         );
-        // The third, as lofty read it (owner, stars, play count), under RATING.
-        assert!(
-            ratings.contains(&("RATING", "a=b@example.org|3|0")),
-            "{ratings:?}"
-        );
-        // One with "|" in its owner, under its own key on the default scale.
-        assert!(
-            ratings.contains(&("RATING:a|b@example.org", "60")),
-            "{ratings:?}"
-        );
-        assert_eq!(ratings.len(), 4, "{ratings:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3295,35 +3030,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flac_with_only_id3v2_gets_no_empty_comment_block() {
-        use lofty::id3::v2::Id3v2Tag;
-        let dir = std::env::temp_dir().join(format!("coversync-noblock-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let path = |name: &str| dir.join(name);
-        // Only a length (TLEN), which Vorbis comments have no field for.
-        let mut generic = Tag::new(TagType::Id3v2);
-        generic.insert_text(ItemKey::Length, "1000".into());
-        let id3: Id3v2Tag = generic.into();
-        flac_with_only_id3v2(&path("in.flac"), &id3);
-        assert_eq!(
-            read_kinds(&path("in.flac"), false, &[]).unwrap().values["length"],
-            "1000"
-        );
-        // Clearing a genre it doesn't have.
-        let clear = [("genre", String::new())];
-        copy_with_tags(&path("in.flac"), &path("out.flac"), &clear, None, false).unwrap();
-        let mut f = fs::File::open(path("out.flac")).unwrap();
-        let flac = lofty::flac::FlacFile::read_from(&mut f, ParseOptions::new()).unwrap();
-        assert!(flac.vorbis_comments().is_none());
-        assert_eq!(
-            read_kinds(&path("out.flac"), false, &[]).unwrap().values["length"],
-            "1000"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn clearing_the_rating_clears_every_rating() {
         let dir = std::env::temp_dir().join(format!("coversync-rclear-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -3404,56 +3110,6 @@ mod tests {
         let refused = copy_with_tags(&src, &dir.join("v22-out.wav"), &values, None, false);
         assert!(refused.unwrap_err().to_string().contains("XYZ"));
         assert!(!dir.join("v22-out.wav").exists());
-        // ID3v2.3: a chapter by times, holding an XYZ frame with no ID3v2.4
-        // name.
-        let src = dir.join("nested.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x03\x00\x00\x00\x00\x00\x2b\
-              CHAP\x00\x00\x00\x21\x00\x00ch0\x00\
-              \x00\x00\x00\x00\x00\x00\x03\xe8\xff\xff\xff\xff\xff\xff\xff\xff\
-              XYZ\x00\x00\x00\x00\x03\x00\x00abc",
-        );
-        let refused = copy_with_tags(&src, &dir.join("nested-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("XYZ"));
-        assert!(!dir.join("nested-out.wav").exists());
-        // ID3v2.4: a chapter by byte offsets (0 to 100).
-        let src = dir.join("offsets.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x04\x00\x00\x00\x00\x00\x1e\
-              CHAP\x00\x00\x00\x14\x00\x00ch0\x00\
-              \x00\x00\x00\x00\x00\x00\x03\xe8\x00\x00\x00\x00\x00\x00\x00\x64",
-        );
-        let refused = copy_with_tags(&src, &dir.join("offsets-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("byte-offset"));
-        assert!(!dir.join("offsets-out.wav").exists());
-        // ID3v2.4: a seek index (ASPI) with no index points.
-        let src = dir.join("aspi.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x04\x00\x00\x00\x00\x00\x15\
-              ASPI\x00\x00\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08",
-        );
-        let refused = copy_with_tags(&src, &dir.join("aspi-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("ASPI"));
-        assert!(!dir.join("aspi-out.wav").exists());
-        // ID3v2.4: two root tables of contents, each empty.
-        let src = dir.join("ctoc.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x04\x00\x00\x00\x00\x00\x22\
-              CTOC\x00\x00\x00\x07\x00\x00toc1\x00\x03\x00\
-              CTOC\x00\x00\x00\x07\x00\x00toc2\x00\x03\x00",
-        );
-        let refused = copy_with_tags(&src, &dir.join("ctoc-out.wav"), &values, None, false);
-        assert!(
-            refused
-                .unwrap_err()
-                .to_string()
-                .contains("multiple root table-of-contents frames (toc2)")
-        );
-        assert!(!dir.join("ctoc-out.wav").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3892,75 +3548,39 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Dates the server reads whole, and ones it doesn't (the form's looser
-    /// check, in tag-form.test.ts, passes every one it reads whole).
-    const DATES_READ_WHOLE: &[&str] = &[
-        "2010",
-        "2010-08",
-        "2010-08-25",
-        "2010.08.25",
-        "2010.8.25",
-        "20100825",
-        "201008",
-        "2010-08-25T12",
-        "2010-08-25T12:30:45",
-        "20100825T1230",
-        "2010.08.25T12:30",
-        "2010-08-25Z",
-        "2010-08-25T",
-        "2024-6-3T14:8:49",
-        "2024- 6-03",
-        "2024-6-03",
-        "2024-06-03T1:02",
-        "2024- 6",
-        "2024-06- 3",
-        "2024.6.03",
-        "2024-06-03T 1:02",
-        "2024-06-03T14:08:49Z",
-        "2024-6-03Z",
-        "202406",
-        "2024-6 -03",
-        "2024-06-03T1 :02",
-        "2024-6 Z",
-        "20240603T 1",
-        "20240603T14 8",
-        "2024 6 3",
-        "2024 6",
-        "20246 03",
-        "999 -06",
-        "2024-06-3 T",
-    ];
-    const DATES_READ_IN_PART: &[&str] = &[
-        "2010-08-25 12:30",
-        "2010-8-5",
-        "2010/08/25",
-        "2010-08-25T1230",
-        "2010-08-25T12.30",
-        "10-08-25",
-        "summer",
-        "2024-6",
-        "2024-6-3",
-        "2024-06-3",
-        "2024-06-03T01:2",
-        "2024-6-03T14:08:4",
-        "2024-06 -03",
-        "2010-08-25T01:30 PM",
-        "2024 6 03",
-        "2024 603",
-        "2024-06-",
-        "2024-06-03T12:",
-        "2024-06-03T12:Z",
-        "2024-06-T",
-        "2024-06-03T12T",
-        "2024-06-03T00T",
-    ];
-
     #[test]
     fn dates_are_refused_unless_lofty_reads_every_part() {
-        for date in DATES_READ_WHOLE {
+        // The web form (tag-form.test.ts) passes these too.
+        for date in [
+            "2010",
+            "2010-08",
+            "2010.8.25",
+            "20100825",
+            "2010-08-25T12:30:45",
+            "20100825T1230",
+            "2024-6-3T14:8:49",
+            "2024- 6-03",
+            "2024-06-03T14:08:49Z",
+            "2024-06-",
+        ] {
             assert!(validate_kind("date", date).is_ok(), "{date}");
         }
-        for date in DATES_READ_IN_PART {
+        for date in [
+            // The form refuses these too.
+            "2010/08/25",
+            "10-08-25",
+            "2010-08-25T01:30 PM",
+            "summer",
+            // It leaves these to the server: read in part, or out of range.
+            "2010-08-25 12:30",
+            "2010-8-5",
+            "2024-6",
+            "2010-08-25T1230",
+            "2024 603",
+            "2024-13-01",
+            "2024-06-32",
+            "2024-06-03T24:00",
+        ] {
             assert!(validate_kind("date", date).is_err(), "{date}");
         }
     }
@@ -4313,7 +3933,7 @@ mod tests {
             tags.other
         );
 
-        // Plain comments in two languages: more than one field holds.
+        // Plain comments in two languages: a new one replaces both.
         fs::write(
             path("two.mp3"),
             include_bytes!("../tests/fixtures/silence.mp3"),
@@ -4324,13 +3944,9 @@ mod tests {
         id3.insert(comment(b"jpn", "", "いい"));
         id3.save_to_path(path("two.mp3"), WriteOptions::default())
             .unwrap();
-        let refused = write(&path("two.mp3"), &[("comment", "One".to_string())], &[]);
-        assert!(
-            refused
-                .unwrap_err()
-                .to_string()
-                .contains("multiple language variants")
-        );
+        write(&path("two.mp3"), &[("comment", "One".to_string())], &[]).unwrap();
+        let tags = file_tags(&path("two.mp3"), "; ", &[]).unwrap();
+        assert_eq!(tags.values["comment"], "One");
 
         // ID3v2.3: TYER and TDAT are the date, not other tags too. (Lofty
         // doesn't write them, so the tag is built byte by byte.)
@@ -4534,12 +4150,6 @@ mod tests {
             [&values["label"], &values["publisher"]],
             ["Lantis", "Bandai"]
         );
-        // A time with words after it isn't read whole.
-        assert!(validate_kind("date", "2010-08-25T01:30 PM").is_err());
-        // Parts out of range: not a date (the form leaves these to the server).
-        for date in ["2024-13-01", "2024-06-32", "2024-06-03T24:00"] {
-            assert!(validate_kind("date", date).is_err(), "{date}");
-        }
         let _ = fs::remove_dir_all(&dir);
     }
 

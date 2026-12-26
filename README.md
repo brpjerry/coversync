@@ -232,8 +232,8 @@ This is an early-stage project designed for a single user with a password (see
   are written in coversync's standard format: `ORGANIZATION` as `LABEL`,
   `TOTALTRACKS` as `TRACKTOTAL`, `TRACKNUMBER=01/12` as `TRACKNUMBER=1` and
   `TRACKTOTAL=12`, and ID3v2 tags as version 2.4. If a file contains tags that
-  can't be written back intact (for example, an ID3v2 chapter frame using byte
-  offsets), the file is left untouched and the import reports the reason. Tag
+  can't be written back intact (for example, a compressed or encrypted ID3v2
+  frame), the file is left untouched and the import reports the reason. Tag
   editor saves behave the same way. FLAC is the Library's only lossless format:
   WAV, AIFF, WavPack, Monkey's Audio, and ALAC files are converted to FLAC on
   import using `ffmpeg`, and kept only if the decoded audio matches the original
