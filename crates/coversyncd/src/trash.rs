@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use coversync_core::InboxSetup;
 use coversync_core::inbox::resolved;
 use coversync_core::scan::{self, Progress};
 use coversync_core::trash::{self, Deleted};
-use coversync_core::{InboxSetup, upload};
 use serde::{Deserialize, Serialize};
 
 use crate::Shared;
@@ -108,7 +108,7 @@ pub async fn delete_albums(
         let trashed = trash.is_some();
         let trash_days = trashed.then_some(setup.trash_days);
         let keep = kept_folders(s, &setup)?;
-        let now = upload::now();
+        let now = coversync_core::now();
         let mut ids = albums;
         let mut seen = std::collections::HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
@@ -164,7 +164,7 @@ pub async fn delete_albums(
 /// empty the trash folder set in Inbox setup of the albums kept as long.
 fn empty(s: &crate::AppState) -> coversync_core::Result<()> {
     let setup = s.lib.inbox_setup()?;
-    let now = upload::now();
+    let now = coversync_core::now();
     s.lib
         .forget_saves_before(now - i64::from(setup.trash_days) * 24 * 60 * 60)?;
     let Some(folder) = setup.trash else {

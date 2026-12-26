@@ -89,7 +89,7 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
     } in &saved
     {
         let same = scan::stat(file.to.clone(), &root, coversync_core::Collection::Library)
-            .is_some_and(|now| (now.size, now.mtime_ns) == (*size, *mtime_ns));
+            .is_ok_and(|now| (now.size, now.mtime_ns) == (*size, *mtime_ns));
         if !same {
             return Err(Error::Conflict(format!(
                 "{} has changed since this save, so it wasn't undone.",

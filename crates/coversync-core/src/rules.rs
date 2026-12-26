@@ -515,11 +515,6 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// Compiled matcher for hiding matching Library tracks.
-    pub fn track_hider(&self) -> crate::hide::TrackHider {
-        self.hide_tracks.matcher()
-    }
-
     /// How these rules split tags that hold several values, and substitute
     /// in them. A substitution that no longer compiles (all did when saved)
     /// is left out.

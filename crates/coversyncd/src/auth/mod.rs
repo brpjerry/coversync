@@ -23,7 +23,7 @@ use std::io::{BufRead, IsTerminal};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
@@ -32,6 +32,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
+use coversync_core::now;
 use coversync_core::sync::DeviceSync;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
@@ -221,13 +222,6 @@ impl Auth {
         let mut stopped = self.probe.stopped.lock().unwrap();
         *stopped = Some(stopped.expect("the clock is stopped first") + by);
     }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// Why a request was turned away; the API's `code` for it.

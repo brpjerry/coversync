@@ -169,7 +169,7 @@ fn new_library_id(conn: &Connection) -> rusqlite::Result<String> {
     let mut b: Vec<u8> = conn.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let hex = crate::hex(&b);
     Ok(format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
@@ -414,15 +414,8 @@ fn existing_dir(folder: Option<&str>) -> Option<PathBuf> {
 /// index rebuilt in memory gets a new one too: its rows are numbered afresh,
 /// so ids from before must not name its tracks.
 fn new_prefix() -> i64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0),
-    );
-    1 + (h.finish() % ((1 << 20) - 1)) as i64
+    use std::hash::{BuildHasher, RandomState};
+    1 + (RandomState::new().hash_one(()) % ((1 << 20) - 1)) as i64
 }
 
 /// A Library index started here (new, or in memory) is filled by this
@@ -1109,10 +1102,7 @@ fn album_version(mut tracks: Vec<(i64, i64)>, library: Option<&str>) -> String {
         h.update(id.to_le_bytes());
         h.update(generation.to_le_bytes());
     }
-    h.finalize()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&h.finalize()[..8])
 }
 
 fn sort_tracks(tracks: &mut [Track]) {
@@ -1593,7 +1583,7 @@ impl Library {
     pub fn file_stats(&self) -> Result<HashMap<PathBuf, (i64, u64, Collection)>> {
         let conn = self.conn();
         let mut stmt =
-            conn.prepare("SELECT path, mtime, size, collection FROM temp.indexed_tracks")?;
+            conn.prepare("SELECT path, mtime_ns, size, collection FROM temp.indexed_tracks")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 PathBuf::from(r.get::<_, String>(0)?),
@@ -1605,17 +1595,6 @@ impl Library {
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Nanosecond timestamps for incremental scanning, including old rows (-1).
-    pub fn file_mtimes_ns(&self) -> Result<HashMap<PathBuf, i64>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT path, mtime_ns FROM temp.indexed_tracks")?;
-        Ok(stmt
-            .query_map([], |r| {
-                Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// Missing or stale digests, read as one snapshot with their row leases.
@@ -2043,14 +2022,14 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A bounded sample of visible albums for the folder-structure preview.
-    pub fn preview_album_ids(&self, collection: Collection, limit: i64) -> Result<Vec<String>> {
+    /// The ids of the visible albums, or of the first `limit`.
+    pub fn album_ids(&self, collection: Collection, limit: Option<i64>) -> Result<Vec<String>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
             "SELECT DISTINCT album_id FROM {} WHERE {VISIBLE} ORDER BY album_id LIMIT ?1",
             source(collection)
         ))?;
-        let rows = stmt.query_map([limit], |r| r.get(0))?;
+        let rows = stmt.query_map([limit.unwrap_or(-1)], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -2119,7 +2098,7 @@ impl Library {
         if collection == Collection::Library
             && let Some(hider) = lib_setup
                 .as_ref()
-                .map(|s| s.rules.track_hider())
+                .map(|s| s.rules.hide_tracks.matcher())
                 .filter(|h| h.is_active())
         {
             let hidden = hidden_flags(
@@ -2247,7 +2226,7 @@ impl Library {
         let words: Vec<&str> = query.split_whitespace().collect();
         let mut rows = self.all_tracks(collection)?;
         if collection == Collection::Library {
-            let hider = self.library_setup()?.rules.track_hider();
+            let hider = self.library_setup()?.rules.hide_tracks.matcher();
             let hidden = hidden_flags(
                 &hider,
                 &rows,
@@ -2342,7 +2321,7 @@ impl Library {
         }
         sort_tracks(&mut tracks);
         if collection == Collection::Library {
-            let hider = self.library_setup()?.rules.track_hider();
+            let hider = self.library_setup()?.rules.hide_tracks.matcher();
             let mask = hider.hidden_mask(tracks.iter().map(|t| t.title.as_str()));
             for (t, is_hidden) in tracks.iter_mut().zip(mask) {
                 t.hidden = is_hidden;
@@ -3816,7 +3795,7 @@ mod tests {
         assert_eq!(lib.track_path(id).unwrap(), Some(root.join("A/1.flac")));
         assert_eq!(
             lib.file_stats().unwrap()[&root.join("A/1.flac")],
-            (7, 1, Collection::Library)
+            (-1, 1, Collection::Library)
         );
         assert_eq!(
             lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
@@ -4365,7 +4344,7 @@ mod tests {
         // Unchanged files keep their index rows, so a scan has nothing to re-read.
         assert_eq!(
             lib.file_stats().unwrap()[&moved.join("A/1.flac")],
-            (7, 1, Collection::Library)
+            (-1, 1, Collection::Library)
         );
         let albums = lib
             .albums(

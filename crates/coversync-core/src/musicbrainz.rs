@@ -224,8 +224,9 @@ const META: &str = "recordings releases tracks compress";
 /// What a fingerprint's matches are saved under. AcoustID's answer depends
 /// on nothing else sent but the API key, which doesn't change it.
 fn print_request(duration: u32, fingerprint: &str) -> String {
-    let digest = Sha256::digest(format!("{META}\n{duration}\n{fingerprint}"));
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(&Sha256::digest(format!(
+        "{META}\n{duration}\n{fingerprint}"
+    )))
 }
 
 fn unreadable(service: &str, e: impl std::fmt::Display) -> Error {

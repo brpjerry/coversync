@@ -65,10 +65,7 @@ fn read(source: &CoverSource) -> Result<Vec<u8>> {
 /// it was found. Thumbnails are filed under it.
 fn version_of(art: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(art)[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&Sha256::digest(art)[..8])
 }
 
 /// What the cover pass found for an album.

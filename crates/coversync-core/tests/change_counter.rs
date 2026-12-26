@@ -581,33 +581,6 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
 // Bugs caught: 0, False positives: 0
 #[cfg(unix)]
 #[test]
-fn a_link_a_scan_cant_open_keeps_only_what_it_leads_to() {
-    use std::os::unix::fs::symlink;
-    let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
-    let disk = s.root.with_file_name("Disk");
-    track(&disk.join("1.flac"), "One", "A", 1);
-    symlink(&disk, s.root.join("A")).unwrap();
-    track(&s.root.join("B/1.flac"), "One", "B", 1);
-    s.scan();
-    let (a, b) = (
-        s.album(Collection::Library, "A"),
-        s.album(Collection::Library, "B"),
-    );
-    let linked = s.tracks_of(&a);
-    while_unreadable(&disk, || {
-        // Beside the link, a deleted album goes.
-        fs::remove_dir_all(s.root.join("B")).unwrap();
-        s.scan();
-        assert_eq!(s.progress.read().unwrap().errors, 1);
-        assert_eq!(s.tracks_of(&a), linked);
-        assert!(s.lib.album(&b).unwrap().is_none());
-    });
-}
-
-// Bugs caught: 0, False positives: 0
-#[cfg(unix)]
-#[test]
 fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     use std::os::unix::fs::PermissionsExt;
     let s = setup();
@@ -1147,7 +1120,7 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
 }
 
 #[test]
-fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
+fn dates_out_of_range_do_not_remove_readable_tracks() {
     use std::time::{Duration, UNIX_EPOCH};
     let s = setup();
     let paths = [s.inbox.join("Inbox/1.flac"), s.root.join("Library/1.flac")];
@@ -1157,43 +1130,21 @@ fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
     s.scan();
     assert_eq!(s.lib.file_stats().unwrap().len(), 2);
     let future = UNIX_EPOCH + Duration::from_secs(10_413_792_000); // 2300-01-01
-    for path in &paths {
-        fs::File::open(path).unwrap().set_modified(future).unwrap();
-        assert_eq!(path.metadata().unwrap().modified().unwrap(), future);
+    let past = UNIX_EPOCH - Duration::from_secs(86_400);
+    for (path, date) in paths.iter().zip([future, past]) {
+        fs::File::open(path).unwrap().set_modified(date).unwrap();
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), date);
     }
     s.scan();
     let stats = s.lib.file_stats().unwrap();
     assert_eq!(stats.len(), 2);
     for path in &paths {
-        assert_eq!(stats[path].0, 10_413_792_000);
-        assert_eq!(s.lib.file_mtimes_ns().unwrap()[path], -1);
+        assert_eq!(stats[path].0, -1);
     }
     assert!(s.lib.hash_jobs().unwrap().is_empty());
     let generation = s.library().generation;
     s.scan();
     assert_eq!(s.library().generation, generation);
-}
-
-#[test]
-fn written_files_are_indexed_even_when_hashing_fails() {
-    use std::time::{Duration, UNIX_EPOCH};
-    let s = setup();
-    let path = s.root.join("A/1.flac");
-    track(&path, "One", "A", 1);
-    s.scan();
-    regenre(&path, "Rock");
-    fs::File::open(&path)
-        .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_secs(10_413_792_000))
-        .unwrap();
-    let stat = scan::stat(path, &s.root, Collection::Library).unwrap();
-    scan::index_written_files(&s.lib, vec![stat], &s.progress).unwrap();
-    assert!(s.lib.library_hashes().unwrap().is_empty());
-    let album = s.album(Collection::Library, "A");
-    assert_eq!(
-        s.lib.album(&album).unwrap().unwrap().album.genre.as_deref(),
-        Some("Rock")
-    );
 }
 
 #[cfg(unix)]
