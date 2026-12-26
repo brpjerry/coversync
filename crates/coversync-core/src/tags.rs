@@ -2340,6 +2340,7 @@ mod tests {
         let src = dir.join("not-a-file");
         fs::create_dir_all(&src).unwrap();
         let dest = dir.join("failed.wav");
+        fs::write(dir.join(".coversync-tmp-failed.wav"), b"partial").unwrap();
         assert!(copy_with_tags_hashed(&src, &dest, &[], None, false).is_err());
         assert!(!dest.exists());
         assert!(!dir.join(".coversync-tmp-failed.wav").exists());
