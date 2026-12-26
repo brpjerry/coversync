@@ -1,5 +1,5 @@
 //! The sync engine (`coversync-replica`) against the whole app, served over
-//! TCP as it is in use, over a scratch Library: what SYN-05 promises.
+//! TCP as it is in use, over a scratch Library.
 
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;

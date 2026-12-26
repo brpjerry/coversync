@@ -1,5 +1,5 @@
 //! What drives the app's window: the first launch sets it up, later
-//! launches bring it up (and may switch servers), and the fallback page's
+//! launches bring it up (and may switch servers), and the app's own pages'
 //! commands, the proxies' reports and a page whose process ended all end up
 //! changing what it shows.
 //!

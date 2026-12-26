@@ -490,7 +490,7 @@ impl Shell {
             return Err(Problem::new(
                 "Sync-only pairing code",
                 format!(
-                    "The desktop app requires a Management and sync code. Create one in Add \
+                    "The desktop app requires a Manage and sync code. Create one in Add \
                      device, and remove {listed} from the server's devices."
                 ),
             )

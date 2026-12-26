@@ -22,7 +22,7 @@ pub mod qt {
         clear_cache: bool,
         /// Print pages' console messages (debug builds).
         console: bool,
-        /// The script that passes the fallback page's commands on.
+        /// The script that passes the commands of the app's own pages on.
         relay_script: String,
         /// The Content-Security-Policy of the app's own pages.
         csp: String,
@@ -30,7 +30,7 @@ pub mod qt {
         scheme: String,
         /// Their origin.
         origin: String,
-        /// Where the fallback page's commands are sent.
+        /// Where the app's own pages send their commands.
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
@@ -111,7 +111,7 @@ pub mod qt {
         /// had one (empty otherwise).
         fn raise(activation_token: &str);
 
-        /// Answers the fallback page's command `id` with `body` (JSON).
+        /// Answers command `id` of one of the app's own pages with `body` (JSON).
         fn bridge_reply(id: u64, body: &[u8]);
 
         /// Asks the user something over the page, in the window's own

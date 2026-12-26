@@ -1,4 +1,5 @@
-//! Library indexing shared by the coversync daemon and a future desktop client.
+//! What coversyncd is built on: indexing the Inbox and the Library, tags, art,
+//! MusicBrainz lookups, imports, and the settings and paths devices sync with.
 
 pub mod appearance;
 pub mod art;

@@ -1,7 +1,7 @@
 [package]
 name = "coversync-proxy"
 version.workspace = true
-description = "The desktop app's local proxy: forwards a webview's requests to a coversync server"
+description = "The desktop and Android apps' local proxy: forwards a webview's requests to a coversync server"
 edition.workspace = true
 license.workspace = true
 publish = false

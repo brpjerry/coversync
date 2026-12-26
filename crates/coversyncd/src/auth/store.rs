@@ -59,7 +59,7 @@ BEGIN DELETE FROM device_sync WHERE device_id = OLD.id; END;
 /// rebuilds an older one in.
 ///
 /// Apps and devices, each with its own token; only the token's SHA-256 is
-/// kept. A revoked device keeps its entry (and, with SYN-03, its settings)
+/// kept. A revoked device keeps its entry (and its sync settings)
 /// until it is removed, so pairing again can replace it. Ids are never
 /// reused (AUTOINCREMENT), so a page or app holding a removed device's id
 /// can't reach another device with it.
@@ -85,8 +85,8 @@ fn devices_table(name: &str) -> String {
     )
 }
 
-/// The table's columns, in order. SRV-01 made it with the first seven, and
-/// without AUTOINCREMENT.
+/// The table's columns, in order. Before devices could pair, it had the
+/// first seven, and no AUTOINCREMENT.
 const DEVICE_COLUMNS: &[&str] = &[
     "id",
     "name",
@@ -118,7 +118,7 @@ pub const TOKEN_PREFIX: &str = "cst_";
 pub enum Scope {
     /// Everything a password login can do.
     Manage,
-    /// Only syncing and browsing: its own files (SYN-04), the Library's
+    /// Only syncing and browsing: its own files, the Library's
     /// catalog and covers.
     Sync,
 }
@@ -754,7 +754,7 @@ fn sync_row(version: Option<i64>, settings: Option<String>) -> DeviceSync {
     }
 }
 
-/// Rebuild a `devices` table SRV-01 made: it lacks the columns pairing added,
+/// Rebuild a `devices` table from before pairing: it lacks the later columns,
 /// and without AUTOINCREMENT a removed device's id could be given to the
 /// next one. Its rows are copied over, ids and all. In one write transaction,
 /// so `set-password` run while the service starts can't do it twice.
@@ -1202,7 +1202,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("inbox.sqlite3");
-        // The tables as SRV-01 made them, with two devices and a session
+        // The tables from before pairing, with two devices and a session
         // traded for the second one's token.
         let old = Connection::open(&path).unwrap();
         old.execute_batch(

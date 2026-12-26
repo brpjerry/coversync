@@ -44,7 +44,7 @@ interface Held {
 }
 
 /**
- * The upload API in memory, as SRV-05 behaves: chunks at any offset, the
+ * The upload API in memory, as the server behaves: chunks at any offset, the
  * bytes of a cut chunk kept, finishing refused while bytes are missing.
  */
 class FakeServer implements Transport {

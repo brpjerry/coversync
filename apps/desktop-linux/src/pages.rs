@@ -1,9 +1,9 @@
-//! The app's own pages, at `coversync://app/`: the fallback page, built into
-//! the binary from `ui/`.
+//! The app's own pages, at `coversync://app/`: the fallback page and the
+//! settings page, built into the binary from `ui/`.
 //!
 //! The window serves them (`cpp/pages.cpp`), under a scheme registered as
 //! local, so a server's pages can't load or link to it, and as secure and
-//! CORS-enabled, which module scripts need. The fallback page's commands
+//! CORS-enabled, which module scripts need. The pages' commands
 //! travel the same way: a POST to [`BRIDGE`] (see [`crate::bridge`]).
 //!
 //! The scheme has a second use, apart from the window: a pairing link
@@ -20,7 +20,7 @@ pub const FALLBACK: &str = "coversync://app/index.html";
 pub const SETTINGS: &str = "coversync://app/settings.html";
 /// The origin of the app's pages.
 pub const ORIGIN: &str = "coversync://app";
-/// Where the fallback page's commands are sent.
+/// Where the app's own pages send their commands.
 pub const BRIDGE: &str = "coversync://app/__bridge";
 
 /// Nothing but the pages' own files; `connect-src` is for their commands,

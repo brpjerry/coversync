@@ -11,7 +11,7 @@
 //! traded for one, can list the devices but not add, change or revoke them,
 //! so a lost phone can't add devices or lock out the others.
 //!
-//! Each device also has sync settings (SYN-03), and the paths its Library
+//! Each device also has sync settings, and the paths its Library
 //! files take under them. A password login reads and changes any device's;
 //! an app may only read its own, even with a `sync` token.
 

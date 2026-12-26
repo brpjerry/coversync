@@ -1,6 +1,6 @@
 //! The desktop app playing a synced track from this computer's copy
 //! (`coversync_desktop_core::local`, behind the app's proxy), against the
-//! whole server over TCP: DSK-12's local playback.
+//! whole server over TCP.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

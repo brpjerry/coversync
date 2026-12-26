@@ -689,11 +689,11 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                 .map(|(count, title, folders)| {
                     if count == 1 {
                         format!(
-                            "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind). Imports and Move all won't split albums."
+                            "This structure puts tracks of \"{title}\" into {folders} different folders (leaving album art behind). Imports and Move files to match won't split albums."
                         )
                     } else {
                         format!(
-                            "This structure splits {count} albums across multiple folders (for example, \"{title}\", leaving album art behind). Imports and Move all won't split albums."
+                            "This structure splits {count} albums across multiple folders (for example, \"{title}\", leaving album art behind). Imports and Move files to match won't split albums."
                         )
                     }
                 })
@@ -4953,7 +4953,7 @@ mod tests {
         let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
         let mut heard = state.events.subscribe();
 
-        // 1. Add custom tags via PUT /api/setup and check catalog + appearance responses.
+        // 1. Add custom tags via PUT /api/library/setup and check catalog + appearance responses.
         let mut ls = state.lib.library_setup().unwrap();
         ls.rules.custom_tags = vec![
             rules::CustomTag {
@@ -5031,7 +5031,7 @@ mod tests {
                 .any(|s| s.id == "mood_note" && s.group == "custom")
         );
 
-        // 2. Write `series` via PATCH /api/albums/{id}/tags and read back via GET /api/albums/{id}/tags.
+        // 2. Write `series` via PUT /api/albums/{id}/tags and read back via GET /api/albums/{id}/tags.
         let albums = state
             .lib
             .albums(

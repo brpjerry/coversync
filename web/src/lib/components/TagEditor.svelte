@@ -752,14 +752,14 @@
 					</button>
 				{/if}
 			</div>
-			<div class="table" role="table" aria-label="Track tags">
-				<div class="thead" role="row">
-					{#each TRACK_CORE as kind (kind)}<span role="columnheader" class="col-{kind}">
+			<div class="table" role="group" aria-label="Track tags">
+				<div class="thead">
+					{#each TRACK_CORE as kind (kind)}<span class="col-{kind}">
 							{label(kind)}
 						</span>{/each}
 				</div>
 				{#each shownTracks as t, i (t.id)}
-					<div class={['tr', { 'hidden-track': t.hidden }]} role="row" style:--i={Math.min(i, 24)}>
+					<div class={['tr', { 'hidden-track': t.hidden }]} style:--i={Math.min(i, 24)}>
 						{#each TRACK_CORE as kind (kind)}
 							<input
 								class={[

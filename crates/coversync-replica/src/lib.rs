@@ -1,5 +1,5 @@
 //! The sync engine: one for every client. It runs the plans the server
-//! makes (`artifacts/specs/sync-api-v1.md`): it keeps no database and
+//! makes (see [`coversync_protocol`]): it keeps no database and
 //! compares nothing. A sync starts a session, lists the folder when the
 //! server asks for a reconcile, then carries out the plan: deletes, mkdirs,
 //! moves and rmdirs in order, then puts, several downloads at once, each
@@ -10,7 +10,7 @@
 //! starts a sync: [`Watch`] listens for the server's events and checks its
 //! status, and tells the client when there's something to sync.
 //!
-//! Speed comes first (the README's speed rule): downloads overlap each
+//! Speed comes first: downloads overlap each
 //! other, the network never waits for the disk, flushes happen per file on
 //! their own threads, and nothing already on the device is read back
 //! outside a reconcile.

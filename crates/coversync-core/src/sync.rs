@@ -89,9 +89,9 @@ pub struct DeviceArt {
     /// That file's name without extension, as in Library setup ("cover" →
     /// cover.jpg).
     pub cover_name: String,
-    /// The widest the cover file and the art embedded in tracks may be, in
-    /// pixels. Wider art is scaled down to it, keeping its shape, where
-    /// files are written for the device. None: art goes as it is.
+    /// The widest the cover file and the art inside Opus files may be, in
+    /// pixels. Wider art is scaled down to it, keeping its shape. Art inside
+    /// original files stays as it is. None: all art goes as it is.
     pub max_width: Option<u32>,
 }
 
@@ -258,9 +258,9 @@ pub struct DevicePaths {
 /// - With its own, the path comes from the track's tags. A variable the
 ///   track has no value for is left empty, and a name left empty is `_`, so
 ///   every track still goes to the device.
-/// - Either way, every name is one a FAT32 or exFAT card can hold, as
-///   import and templates make them (see [`template`]). How long a whole
-///   path may be is up to the device.
+/// - A name that a folder structure or an import made is one a FAT32 or
+///   exFAT card can hold (see [`template`]). Other names in the Library go
+///   as they are, and how long a whole path may be is up to the device.
 /// - A FLAC goes as `.opus` to a device that takes Opus.
 /// - Tracks that would share a path, case aside (FAT, exFAT and Android's
 ///   shared storage ignore it), are kept apart: in order of their Library

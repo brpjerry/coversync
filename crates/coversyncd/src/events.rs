@@ -1,7 +1,7 @@
 //! Change notices, pushed to clients as server-sent events from
 //! `GET /api/events`. Each client hears about scans, imports, tag edits,
-//! saved setups and finished lookups as they happen, whoever made them,
-//! instead of polling for them.
+//! deleted albums, saved setups, finished lookups and devices' syncs as they
+//! happen, whoever made them, instead of polling for them.
 //!
 //! Every event is named for what happened and carries a JSON object. A
 //! client that falls too far behind is sent `resync` (reload everything)

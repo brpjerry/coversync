@@ -1,7 +1,8 @@
-//! The desktop app's local proxy.
+//! The local proxy of the desktop and Android apps.
 //!
-//! The app's window loads the server's UI from this proxy, which listens on
-//! 127.0.0.1 on a port of its own and forwards every request to the server:
+//! The app's window (on Android, its WebView) loads the server's UI from this
+//! proxy, which listens on 127.0.0.1 on a port of its own and forwards every
+//! request to the server:
 //!
 //! - Bodies stream both ways as they arrive, so covers, audio (and its `Range`
 //!   seeks), uploads and server-sent events pass through untouched, and

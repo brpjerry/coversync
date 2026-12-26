@@ -257,7 +257,6 @@
 		</div>
 
 		{#if sync}
-			<!-- The paired devices; each will get its own sync settings (SYN-03). -->
 			<section
 				class="sync"
 				aria-labelledby="sidebar-sync-title"
