@@ -8,11 +8,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 /// Read at each end of every file.
 const EDGE: u64 = 64 * 1024;
-/// A tag area claiming more than this is read only this far: a damaged
-/// header shouldn't make a reconcile read a whole file.
-const MAX_AREA: u64 = 32 << 20;
-/// Ogg pages looked through for the header packets.
-const MAX_OGG_PAGES: usize = 4096;
 
 /// The ranges to sample in a file of `size` bytes, `[start, end)`, in
 /// order and apart.
@@ -33,9 +28,6 @@ pub fn ranges(file: &mut (impl Read + Seek), size: u64) -> io::Result<Vec<[u64; 
         areas.extend(mp4(file, at, size)?);
     }
     areas.extend(ape(file, size)?);
-    for a in &mut areas {
-        a[1] = a[1].min(a[0].saturating_add(MAX_AREA));
-    }
     Ok(merge(areas, size))
 }
 
@@ -109,7 +101,7 @@ fn flac(file: &mut (impl Read + Seek), at: u64, size: u64) -> io::Result<Option<
 fn ogg(file: &mut (impl Read + Seek), at: u64, size: u64) -> io::Result<Option<u64>> {
     let mut pos = at;
     let mut packets = 0;
-    for _ in 0..MAX_OGG_PAGES {
+    loop {
         let mut h = [0; 27];
         if read_at(file, pos, &mut h)? < 27 || &h[..4] != b"OggS" {
             return Ok((pos > at).then_some(pos));
@@ -123,7 +115,6 @@ fn ogg(file: &mut (impl Read + Seek), at: u64, size: u64) -> io::Result<Option<u
             return Ok(Some(pos));
         }
     }
-    Ok(Some(pos))
 }
 
 /// An MP4 file's `moov` box, which holds its tags, wherever it is.
