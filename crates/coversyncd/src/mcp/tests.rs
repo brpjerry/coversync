@@ -570,11 +570,10 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
     assert_eq!(plan["ready"], false);
     let failing = plan["failing"].as_array().unwrap();
     assert!(failing.contains(&json!("genre")), "{failing:?}");
-    let import = json!({
-        "album_id": first,
-        "album_tags": { "genre": "Electronic" },
-        "musicbrainz_art": release,
-    });
+    let mut import = json!({ "album_id": first, "musicbrainz_art": release });
+    let plan = client.tool("plan_import", import.clone()).await;
+    assert_eq!(plan["ready"], false);
+    import["album_tags"] = json!({ "genre": "Electronic" });
     let plan = client.tool("plan_import", import.clone()).await;
     assert_eq!(plan["ready"], true);
     let imported = client.tool("import_album", import).await;
@@ -617,7 +616,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
     assert!(path.exists());
 
     let mut events = state.events.subscribe();
-    edit["dry_run"] = json!(false);
+    edit.as_object_mut().unwrap().remove("dry_run");
     let saved = client.tool("update_album_tags", edit).await;
     assert_eq!(saved["files_written"], 1);
     assert_eq!(saved["files_moved"], 2, "the track and its cover");
