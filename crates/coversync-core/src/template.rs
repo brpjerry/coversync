@@ -67,7 +67,7 @@
 //! extension is at most [`MAX_NAME`] bytes. How long a whole path may be is
 //! up to where it goes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
@@ -1228,257 +1228,6 @@ fn is_album_kind(kind: &str, album_custom: &HashSet<String>) -> bool {
     rules::ALBUM_KINDS.contains(&kind) || album_custom.contains(kind)
 }
 
-/// Attribute a boolean disagreement in `expr` across `tracks` (each paired with
-/// a `depth`-bit bitmask of every enclosing ancestor expression's outcome from
-/// the root predicate down to `expr`) only to sub-expressions where EVERY
-/// enclosing ancestor outcome and this sub-expression's own result varied
-/// across the tracks reaching it, respecting `and`/`or` short-circuiting.
-fn blame_expr(
-    expr: &Expr,
-    tracks: &[(&HashMap<String, String>, u128)],
-    depth: u32,
-    separator: &str,
-    album_custom: &HashSet<String>,
-    out: &mut Vec<String>,
-) {
-    let Some(&(first, _)) = tracks.first() else {
-        return;
-    };
-    if tracks.len() < 2 {
-        return;
-    }
-    if depth > 0 {
-        let mask = if depth >= 128 {
-            u128::MAX
-        } else {
-            (1u128 << depth) - 1
-        };
-        let mut all_ones = mask;
-        let mut all_zeros = mask;
-        for &(_, anc) in tracks {
-            all_ones &= anc;
-            all_zeros &= !anc;
-        }
-        if (all_ones | all_zeros) & mask != 0 {
-            return;
-        }
-    }
-    let results: Vec<bool> = tracks
-        .iter()
-        .map(|(t, _)| eval_expr(expr, t, separator))
-        .collect();
-    let first_res = results[0];
-    if !results.iter().skip(1).any(|&r| r != first_res) {
-        return;
-    }
-    let next_depth = depth.saturating_add(1);
-    let children = || -> Vec<(&HashMap<String, String>, u128)> {
-        tracks
-            .iter()
-            .zip(&results)
-            .map(|(&(t, anc), &mine)| {
-                let next_anc = if depth < 128 {
-                    (anc << 1) | u128::from(mine)
-                } else {
-                    anc
-                };
-                (t, next_anc)
-            })
-            .collect()
-    };
-    match expr {
-        Expr::Not(e) => {
-            let next = children();
-            blame_expr(e, &next, next_depth, separator, album_custom, out);
-        }
-        Expr::And(a, b) => {
-            let next = children();
-            blame_expr(a, &next, next_depth, separator, album_custom, out);
-            let reaching_b: Vec<_> = next
-                .iter()
-                .copied()
-                .filter(|(t, _)| eval_expr(a, t, separator))
-                .collect();
-            blame_expr(b, &reaching_b, next_depth, separator, album_custom, out);
-        }
-        Expr::Or(a, b) => {
-            let next = children();
-            blame_expr(a, &next, next_depth, separator, album_custom, out);
-            let reaching_b: Vec<_> = next
-                .iter()
-                .copied()
-                .filter(|(t, _)| !eval_expr(a, t, separator))
-                .collect();
-            blame_expr(b, &reaching_b, next_depth, separator, album_custom, out);
-        }
-        Expr::Var(v) | Expr::In(v, _) => {
-            let k = kind_of(v);
-            if is_album_kind(k, album_custom) {
-                push_unique(out, k);
-            }
-        }
-        Expr::MultiDisc => push_unique(out, "disc_total"),
-        Expr::Single => {
-            let first_disc = one_disc(first);
-            if tracks
-                .iter()
-                .skip(1)
-                .any(|(t, _)| one_disc(t) != first_disc)
-            {
-                push_unique(out, "disc_total");
-            }
-            // At least one track is single; only a one-disc non-single also inspected track_total.
-            if tracks.iter().any(|(t, _)| one_disc(t) && !one_track(t)) {
-                push_unique(out, "track_total");
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct RenderedValues {
-    sources: HashSet<Option<String>>,
-    names: HashMap<Option<usize>, Option<String>>,
-}
-
-#[derive(Default)]
-struct Agreement {
-    kinds: Vec<String>,
-    rendered: BTreeMap<String, RenderedValues>,
-    first_one_disc: Option<bool>,
-    first_one_track: Option<bool>,
-}
-
-fn check_rendered_var(
-    v: &str,
-    limit: Option<usize>,
-    track: &HashMap<String, String>,
-    separator: &str,
-    album_custom: &HashSet<String>,
-    rendered: bool,
-    out: &mut Agreement,
-) {
-    let k = kind_of(v);
-    if !is_album_kind(k, album_custom) || out.kinds.iter().any(|x| x == k) {
-        return;
-    }
-    let source = value(track, v, separator);
-    if !rendered && source.is_some() {
-        return;
-    }
-    let seen = out.rendered.entry(v.to_string()).or_default();
-    let name = source.as_deref().map(|s| shown(s, limit));
-    if let Some(first) = seen.names.get(&limit) {
-        if *first != name {
-            out.kinds.push(k.to_string());
-            return;
-        }
-    } else {
-        seen.names.insert(limit, name);
-    }
-    seen.sources.insert(source);
-}
-
-fn check_node_disagreements(
-    nodes: &[Node],
-    tracks: &[&HashMap<String, String>],
-    separator: &str,
-    album_custom: &HashSet<String>,
-    out: &mut Agreement,
-) {
-    if tracks.is_empty() {
-        return;
-    }
-    for node in nodes {
-        match node {
-            Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, limit, _) => {
-                for track in tracks {
-                    check_rendered_var(v, *limit, track, separator, album_custom, true, out);
-                }
-            }
-            Node::Optional(parts) => {
-                if nodes_counts_discs(parts, true) {
-                    let counts_tracks = !parts
-                        .iter()
-                        .any(|p| matches!(p, Node::Var(v, _, _) if v == "disc_number"));
-                    for track in tracks {
-                        let single_disc = one_disc(track);
-                        if *out.first_one_disc.get_or_insert(single_disc) != single_disc {
-                            push_unique(&mut out.kinds, "disc_total");
-                        }
-                        if counts_tracks && single_disc {
-                            let single = one_track(track);
-                            if out.first_one_track != Some(single)
-                                && parts.iter().all(|p| match p {
-                                    Node::Var(v, _, _) => value(track, v, separator).is_some(),
-                                    _ => true,
-                                })
-                                && *out.first_one_track.get_or_insert(single) != single
-                            {
-                                push_unique(&mut out.kinds, "track_total");
-                            }
-                        }
-                    }
-                }
-                let vars: Vec<(&str, Option<usize>)> = parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        Node::Var(v, limit, _) => Some((v.as_str(), *limit)),
-                        _ => None,
-                    })
-                    .collect();
-                if !vars
-                    .iter()
-                    .any(|(v, _)| is_album_kind(kind_of(v), album_custom))
-                {
-                    continue;
-                }
-                for track in tracks {
-                    if vars.iter().any(|(v, _)| hidden_optional_number(v, track)) {
-                        continue;
-                    }
-                    let rendered = optional(parts, track, separator).is_some();
-                    for &(v, limit) in &vars {
-                        check_rendered_var(v, limit, track, separator, album_custom, rendered, out);
-                    }
-                }
-            }
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                let mut remaining: Vec<&HashMap<String, String>> = tracks.to_vec();
-                for (cond, body) in branches {
-                    if remaining.is_empty() {
-                        break;
-                    }
-                    let mut taken = Vec::new();
-                    let mut next_remaining = Vec::new();
-                    for t in remaining {
-                        if eval_expr(cond, t, separator) {
-                            taken.push(t);
-                        } else {
-                            next_remaining.push(t);
-                        }
-                    }
-                    if !taken.is_empty() && !next_remaining.is_empty() {
-                        let mut both = Vec::with_capacity(taken.len() + next_remaining.len());
-                        both.extend(taken.iter().copied().map(|t| (t, 0u128)));
-                        both.extend(next_remaining.iter().copied().map(|t| (t, 0u128)));
-                        blame_expr(cond, &both, 0, separator, album_custom, &mut out.kinds);
-                    }
-                    check_node_disagreements(body, &taken, separator, album_custom, out);
-                    remaining = next_remaining;
-                }
-                if let Some(body) = else_branch {
-                    check_node_disagreements(body, &remaining, separator, album_custom, out);
-                }
-            }
-        }
-    }
-}
-
 struct RenderedSeg {
     text: String,
     /// True while only omitted optional/conditional parts have touched this segment.
@@ -1703,42 +1452,35 @@ impl Template {
 
     /// Album-wide catalog kinds (and `disc_total`/`track_total`) that disagree
     /// across `tracks` in a way that affects where this template places them.
+    /// Every track starts with the first one's values and gets its own back
+    /// one kind at a time; the kinds that change a path are named.
     pub fn disagreeing(&self, tracks: &[&HashMap<String, String>]) -> Vec<String> {
-        if tracks.len() < 2 {
-            return Vec::new();
-        }
-        let mut out = Agreement::default();
-        check_node_disagreements(
-            &self.nodes,
-            tracks,
-            &self.separator,
-            &self.album_custom,
-            &mut out,
-        );
-        for (v, seen) in out.rendered {
-            if v == "album" && seen.sources.len() > 1 {
-                let mut titles = seen
-                    .sources
-                    .iter()
-                    .map(|s| s.as_deref().unwrap_or_default().to_lowercase());
-                if let Some(first) = titles.next()
-                    && titles.any(|title| title != first)
-                {
-                    push_unique(&mut out.kinds, "album");
-                    continue;
-                }
-            }
-            if seen.names.len() > 1
-                && !seen.sources.iter().any(|source| {
-                    seen.names
-                        .iter()
-                        .all(|(&limit, name)| source.as_deref().map(|s| shown(s, limit)) == *name)
-                })
-            {
-                push_unique(&mut out.kinds, kind_of(&v));
+        let own: Vec<_> = tracks.iter().map(|t| with_totals(t)).collect();
+        let mut kinds = self.value_kinds();
+        kinds.retain(|k| is_album_kind(k, &self.album_custom));
+        let mut values = own.clone();
+        for track in &mut values {
+            for kind in &kinds {
+                copy_kind(&own[0], track, kind);
             }
         }
-        out.kinds
+        let render = |values: &[HashMap<String, String>]| -> Vec<_> {
+            values.iter().map(|t| self.render_partial(t, "")).collect()
+        };
+        let mut paths = render(&values);
+        kinds.retain(|kind| {
+            for (track, own) in values.iter_mut().zip(&own) {
+                copy_kind(own, track, kind);
+            }
+            let before = std::mem::replace(&mut paths, render(&values));
+            // Titles that differ are two albums in the Library, even where the
+            // names cut them to the same text.
+            let title = |t: &HashMap<String, String>| {
+                value(t, kind, &self.separator).map(|v| v.to_lowercase())
+            };
+            paths != before || kind == "album" && own.iter().any(|t| title(t) != title(&own[0]))
+        });
+        kinds
     }
 
     /// Variables whose values affect a file's path with these values:
@@ -1936,6 +1678,37 @@ pub fn one_disc(values: &HashMap<String, String>) -> bool {
         Some(n) => n == 1,
         None => empty("disc_number") && empty("disc_total"),
     }
+}
+
+/// `values` with the disc and track totals in their own tags, however the
+/// track gives them ([`total`], [`one_disc`]).
+fn with_totals(values: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut out = values.clone();
+    for what in ["disc", "track"] {
+        if let Some(number) = out.get_mut(&format!("{what}_number")) {
+            number.truncate(number.find('/').unwrap_or(number.len()));
+        }
+        if total(&out, what).is_some() {
+            continue;
+        }
+        let known = match total(values, what) {
+            Some(n) => n.to_string(),
+            None if what == "track" => continue,
+            None if one_disc(values) => "1".into(),
+            // One of several, however many.
+            None => "?".into(),
+        };
+        out.insert(format!("{what}_total"), known);
+    }
+    out
+}
+
+/// Give `to` the value `from` has for `kind`, or none.
+fn copy_kind(from: &HashMap<String, String>, to: &mut HashMap<String, String>, kind: &str) {
+    match from.get(kind) {
+        Some(v) => to.insert(kind.to_string(), v.clone()),
+        None => to.remove(kind),
+    };
 }
 
 /// Whether a track's album has a track total of 1 (from `track_total` or `1/1`).
@@ -2778,6 +2551,7 @@ mod tests {
             "{% if collection %}{album}//x{% endif %}/{title}",
             "<{album}{% if collection %}{artist}{% endif %}>/{title}",
             "{% unknown %}{title}",
+            "{% set a %}{album}{% endif %}{a}/{title}",
             "{% if collection == \"unclosed %}{title}",
         ] {
             assert!(Template::parse(bad).is_err(), "{bad}");
@@ -3045,6 +2819,31 @@ mod tests {
         ]);
         assert!(parsed.disagreeing(&[&t1, &t2_same_series]).is_empty());
         assert_eq!(parsed.disagreeing(&[&t1, &t2_diff_series]), ["series"]);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn discs_are_counted_alike_however_the_tags_give_the_total() {
+        let parsed =
+            Template::parse("{album}/{% if multi_disc %}Disc {disc_number} - {% endif %}{title}")
+                .unwrap();
+        let named = |a: &[(&str, &str)], b: &[(&str, &str)]| {
+            let tracks =
+                [a, b].map(|disc| vals(&[&[("album", "A"), ("title", "T")], disc].concat()));
+            parsed.disagreeing(&[&tracks[0], &tracks[1]])
+        };
+        // One of several, with or without a total.
+        assert!(named(&[("disc_number", "1")], &[("disc_number", "2/2")]).is_empty());
+        // No disc tags at all is one disc.
+        assert!(named(&[], &[("disc_number", "1/1")]).is_empty());
+        assert_eq!(named(&[], &[("disc_number", "2")]), ["disc_total"]);
+        assert_eq!(named(&[("disc_number", "2")], &[]), ["disc_total"]);
+
+        // A track without a disc number has none to show, whatever the total.
+        let tracks = [&[("disc_number", "1/2")][..], &[]]
+            .map(|disc| vals(&[&[("album", "A"), ("title", "T")], disc].concat()));
+        let default = Template::parse(DEFAULT).unwrap();
+        assert!(default.disagreeing(&[&tracks[0], &tracks[1]]).is_empty());
     }
 
     // Bugs caught: 0, False positives: 0
