@@ -187,14 +187,6 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
     found
 }
 
-/// The configured custom tag ids, sorted: what [`Library::custom_tag_reader`] keeps.
-#[cfg(feature = "server")]
-fn custom_tag_signature(custom: &[CustomTag]) -> String {
-    let mut ids: Vec<&str> = custom.iter().map(|c| c.id.as_str()).collect();
-    ids.sort_unstable();
-    ids.join(",")
-}
-
 /// A file's tags, and the album they put it in.
 fn read(stat: &FileStat, custom: &[CustomTag]) -> Result<IndexedFile> {
     let t = tags::read(&stat.path, custom)?;
@@ -277,91 +269,61 @@ pub fn scan(
         .partition(|p| walked.may_hold(p));
     let files = walked.files;
     let total = files.len() as u64;
-    // Files the tag reader now reads differently (since each collection's
-    // index was filled, or when configured custom tags changed) are read again,
-    // once, keeping their audio digests: the files themselves haven't changed.
-    let custom_sig = custom_tag_signature(&lib.library_setup()?.rules.custom_tags);
-    let readers = [
-        (
-            Collection::Inbox,
-            lib.tag_reader(Collection::Inbox)?,
-            lib.custom_tag_reader(Collection::Inbox)?,
-        ),
-        (
-            Collection::Library,
-            lib.tag_reader(Collection::Library)?,
-            lib.custom_tag_reader(Collection::Library)?,
-        ),
-    ];
-    let needs_reread = |c: Collection| {
-        readers
-            .iter()
-            .find(|(x, _, _)| *x == c)
-            .is_some_and(|(_, r, cs)| *r < crate::tags::READER || *cs != custom_sig)
-    };
-    let digests = if needs_reread(Collection::Library) {
+    // Files the tag reader now reads differently, or looks for other custom
+    // tags in, are read again, once, keeping their audio digests: the files
+    // themselves haven't changed.
+    let reader = tags::reader(&lib.library_setup()?.rules.custom_tags);
+    let mut outdated = Vec::new();
+    for collection in [Collection::Inbox, Collection::Library] {
+        if lib.tag_reader(collection)?.as_ref() != Some(&reader) {
+            outdated.push(collection);
+        }
+    }
+    let digests = if outdated.contains(&Collection::Library) {
         lib.library_hashes()?
     } else {
         HashMap::new()
     };
-    let mut reread = Vec::new();
     let changed: Vec<FileStat> = files
         .into_iter()
         .filter_map(|mut f| {
             let unchanged = known.get(&f.path) == Some(&(f.mtime_ns, f.size, f.collection));
-            if !unchanged {
-                return Some(f);
-            }
-            if needs_reread(f.collection) {
+            if unchanged {
+                if !outdated.contains(&f.collection) {
+                    return None;
+                }
                 // Kept by path in the Library folder.
                 let rel = f.path.strip_prefix(&f.root).unwrap_or(&f.path);
                 f.hash = digests.get(rel).cloned();
-                reread.push(f);
             }
-            None
+            Some(f)
         })
         .collect();
-    let (new, for_reader) = (changed.len(), reread.len());
+    let to_read = changed.len() as u64;
     let started = std::time::Instant::now();
     update(progress, |p| {
         p.files_seen = total;
-        p.files_read = total - changed.len() as u64 - reread.len() as u64;
+        p.files_read = total - to_read;
         p.phase = "reading".into();
     });
     index_files(lib, changed, progress)?;
-    // A collection's marker moves on once every file read again for it
-    // was read (an unreadable one is tried again next time, as is one in a
-    // folder that couldn't be read; a new file that can't be read is tried
-    // again anyway, and doesn't hold it back), and after rows of files gone
-    // are removed (one coming back unchanged would otherwise keep its old row).
-    let mut done = Vec::new();
-    for (collection, read_by, custom_read) in readers {
-        if read_by >= crate::tags::READER && custom_read == custom_sig {
-            continue;
-        }
-        let errors = progress.read().map_or(0, |p| p.errors);
-        let (again, rest): (Vec<FileStat>, Vec<FileStat>) =
-            reread.into_iter().partition(|f| f.collection == collection);
-        reread = rest;
-        index_files(lib, again, progress)?;
-        let read_all = progress.read().map_or(0, |p| p.errors) == errors;
-        if read_all && !unseen.iter().any(|p| known[p].2 == collection) {
-            done.push(collection);
-        }
-    }
     tracing::info!(
         total,
-        changed = new + for_reader,
-        for_reader,
+        changed = to_read,
+        ?outdated,
         removed = removed.len(),
         unseen = unseen.len(),
         reading_ms = started.elapsed().as_millis() as u64,
         "scan"
     );
     lib.remove_paths(&removed)?;
-    for collection in done {
-        lib.set_tag_reader(collection, crate::tags::READER)?;
-        lib.set_custom_tag_reader(collection, &custom_sig)?;
+    // Once the rows of files gone are removed (one coming back unchanged would
+    // keep its old row), and not while some are in a folder that couldn't be
+    // read: those are still to be read again.
+    for collection in outdated {
+        if !unseen.iter().any(|p| known[p].2 == collection) {
+            lib.set_tag_reader(collection, &reader)?;
+        }
     }
     update(progress, |p| p.phase = "covers".into());
     look_at_covers(lib, covers, lib.cover_jobs(Some(&walked.images))?, progress)?;

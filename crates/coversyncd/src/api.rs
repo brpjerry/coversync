@@ -2078,7 +2078,7 @@ mod tests {
         // The index was filled by this tag reader.
         assert_eq!(
             state.lib.tag_reader(Collection::Inbox).unwrap(),
-            tags::READER
+            Some(tags::reader(&[]))
         );
         let albums = state
             .lib

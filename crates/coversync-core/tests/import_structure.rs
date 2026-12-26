@@ -1553,7 +1553,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
         ["series"]
     );
 
-    // Rescan without modifying file mtimes: custom_tag_reader mismatch forces a re-read.
+    // Rescan without modifying file mtimes: other custom tags force a re-read.
     rescan(&s);
     let cov_after = s.lib.tag_coverage(None).unwrap();
     assert_eq!(cov_after.tracks, 2);

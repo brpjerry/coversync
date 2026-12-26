@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use coversync_core::cover::CoverCache;
 use coversync_core::import::{self, Edits};
+use coversync_core::rules::{CustomTag, CustomTagScope};
 use coversync_core::scan::{self, Progress};
 use coversync_core::{
     Collection, InboxSetup, IngestMode, Library, LibrarySetup, LibraryVersion, tags,
@@ -528,16 +529,16 @@ fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("B/1.flac"), "One", "B", 1);
     s.scan();
-    let marker = || s.lib.tag_reader(Collection::Library).unwrap();
-    s.lib.set_tag_reader(Collection::Library, 0).unwrap();
+    let marker = || s.lib.tag_reader(Collection::Library).unwrap().unwrap();
+    s.lib.set_tag_reader(Collection::Library, "older").unwrap();
     let ran = while_unreadable(&s.root.join("A"), || {
         s.scan();
-        assert_eq!(marker(), 0, "A's files are still to be read again");
+        assert_eq!(marker(), "older", "A's files are still to be read again");
     });
     if ran {
         let generation = s.library().generation;
         s.scan();
-        assert_eq!(marker(), coversync_core::tags::READER);
+        assert_eq!(marker(), tags::reader(&[]));
         assert!(
             s.changed_paths(generation)
                 .iter()
@@ -1170,8 +1171,23 @@ fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     }
 }
 
+/// Set the `tag_reader` marker in the database at `db` as releases up to
+/// v0.2.3 did.
+fn mark_as_v0_2_3(db: &Path) {
+    let changed = rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = '8' WHERE key = 'tag_reader'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+// Bugs caught: 0, False positives: 0
 #[test]
-fn a_new_tag_reader_reads_files_again_and_keeps_their_digests() {
+fn an_earlier_releases_index_is_read_again_once_and_keeps_its_digests() {
+    use coversync_core::db::{LIBRARY_DB, LOCAL_DB};
     let s = setup();
     for n in 1..=2 {
         track(
@@ -1183,51 +1199,71 @@ fn a_new_tag_reader_reads_files_again_and_keeps_their_digests() {
     }
     s.scan();
     s.import(&s.inbox_album());
-    let before = s.lib.library_hashes().unwrap();
-    assert_eq!(before.len(), 2);
-    assert_eq!(
-        s.lib.tag_reader(Collection::Library).unwrap(),
-        coversync_core::tags::READER
-    );
-    // As if the Library's index had been filled by an older reader: the
-    // next scan reads its files again (the change counter says so), digests
-    // kept.
-    s.lib.set_tag_reader(Collection::Library, 0).unwrap();
-    let generation = s.library().generation;
+    let digests = s.lib.library_hashes().unwrap();
+    assert_eq!(digests.len(), 2);
+
+    // The change counters say what a scan read.
+    let local = s.root.with_file_name("state").join(LOCAL_DB);
+    let inbox = || -> String {
+        rusqlite::Connection::open(&local)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'inbox_generation'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    mark_as_v0_2_3(&s.root.join(LIBRARY_DB));
+    mark_as_v0_2_3(&local);
+    let before = (inbox(), s.library().generation);
     s.scan();
-    assert!(s.library().generation > generation);
-    assert_eq!(s.lib.library_hashes().unwrap(), before);
-    assert_eq!(
-        s.lib.tag_reader(Collection::Library).unwrap(),
-        coversync_core::tags::READER
-    );
-    // And once read, not again.
-    let generation = s.library().generation;
+    assert_ne!(inbox(), before.0);
+    assert_eq!(s.changed(before.1).len(), 2);
+    assert_eq!(s.lib.library_hashes().unwrap(), digests);
+    let read = (inbox(), s.library().generation);
     s.scan();
-    assert_eq!(s.library().generation, generation);
+    assert_eq!((inbox(), s.library().generation), read);
 
     // The Inbox's own marker: a new file that can't be read doesn't hold it
     // back (it's tried again anyway), and the Library isn't read again.
     fs::create_dir_all(s.inbox.join("Other")).unwrap();
     fs::write(s.inbox.join("Other/bad.mp3"), b"not audio").unwrap();
-    s.lib.set_tag_reader(Collection::Inbox, 0).unwrap();
-    let generation = s.library().generation;
+    s.lib.set_tag_reader(Collection::Inbox, "older").unwrap();
     s.scan();
     assert_eq!(
         s.lib.tag_reader(Collection::Inbox).unwrap(),
-        coversync_core::tags::READER
+        Some(tags::reader(&[]))
     );
-    assert_eq!(s.library().generation, generation);
+    assert_eq!(s.library().generation, read.1);
+}
 
-    // An index a newer reader filled, written to by this one: its marker
-    // comes down, so the newer one reads those rows again.
-    s.lib
-        .set_tag_reader(Collection::Inbox, coversync_core::tags::READER + 1)
-        .unwrap();
-    track(&s.inbox.join("Other/3.flac"), "Track 3", "Other", 3);
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_new_custom_tag_reads_files_again_once_and_a_new_library_only_once() {
+    let s = setup();
+    let custom_tag = |id: &str| {
+        let mut setup = s.lib.library_setup().unwrap();
+        setup.rules.custom_tags.push(CustomTag {
+            id: id.into(),
+            label: id.into(),
+            scope: CustomTagScope::Album,
+        });
+        s.lib.set_library_setup(setup).unwrap();
+    };
+    custom_tag("series");
+    track(&s.inbox.join("Rec/1.flac"), "Track 1", "Record", 1);
     s.scan();
-    assert_eq!(
-        s.lib.tag_reader(Collection::Inbox).unwrap(),
-        coversync_core::tags::READER
-    );
+    // Into a Library whose database the import makes, filled by this reader.
+    s.import(&s.inbox_album());
+    let filled = s.library().generation;
+    s.scan();
+    assert_eq!(s.library().generation, filled);
+
+    custom_tag("mood_note");
+    s.scan();
+    let read = s.library().generation;
+    assert!(read > filled);
+    s.scan();
+    assert_eq!(s.library().generation, read);
 }

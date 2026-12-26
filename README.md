@@ -815,11 +815,10 @@ refused and the file stays unchanged. Setting or clearing such a date yourself
 replaces it, while a damaged comment stays beside a new one. Autofill leaves such
 fields alone.
 
-After an update that reads tags differently, the next scan reads every file
-again. If an unchanged file it indexed before can't be read, or a folder holding
-such files, every scan reads the whole Inbox or Library again until it can. The
-log names the path: repair or remove the file, or restore access to the folder.
-New and changed files that can't be read don't cause this.
+After an update that reads tags differently, a new custom tag, or going back to
+an earlier version, the next scan reads every file again. While a folder holding
+files it indexed before can't be read, every scan reads the whole Inbox or
+Library again. The log names the folder: restore access to it, or remove it.
 
 Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
 hexadecimal characters), paired with the file size and nanosecond modification
