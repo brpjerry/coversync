@@ -258,11 +258,9 @@ mod tests {
     use super::*;
     use image::{Rgb, RgbImage};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-cover-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("A")).unwrap();
+    fn scratch() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("A")).unwrap();
         dir
     }
 
@@ -282,18 +280,19 @@ mod tests {
 
     #[test]
     fn the_version_follows_the_art_whatever_the_signature() {
-        let dir = temp_dir("version");
+        let dir = scratch();
+        let dir = dir.path();
         fs::create_dir_all(dir.join("cache")).unwrap();
         fs::write(dir.join("cache/a-512.jpg"), b"old layout").unwrap();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
         assert!(!dir.join("cache/a-512.jpg").exists());
-        paint(&dir, [200, 40, 40]);
-        let red = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [200, 40, 40]);
+        let red = cache.analyze(&job(dir)).unwrap();
         // Looked at again (say it left the index and came back): same art, same version.
-        assert_eq!(cache.analyze(&job(&dir)).unwrap().version, red.version);
+        assert_eq!(cache.analyze(&job(dir)).unwrap().version, red.version);
         assert!(cache.path("a", &red.version, 512).exists());
-        paint(&dir, [20, 200, 40]);
-        let green = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [20, 200, 40]);
+        let green = cache.analyze(&job(dir)).unwrap();
         assert_ne!(green.version, red.version);
         assert!(!cache.path("a", &red.version, 512).exists());
         assert!(cache.path("a", &green.version, 512).exists());
@@ -301,7 +300,8 @@ mod tests {
 
     #[test]
     fn a_failed_write_leaves_no_temporary_file() {
-        let dir = temp_dir("tmpfiles");
+        let dir = scratch();
+        let dir = dir.path();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
         // Renaming onto a directory fails after the temporary file is written.
         let target = cache.path("a", "v", 256);
@@ -318,14 +318,15 @@ mod tests {
     #[test]
     fn a_cache_that_cant_be_written_keeps_the_cover() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("readonly");
+        let dir = scratch();
+        let dir = dir.path();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        paint(&dir, [200, 40, 40]);
+        paint(dir, [200, 40, 40]);
         let lock = |mode| fs::set_permissions(dir.join("cache"), fs::Permissions::from_mode(mode));
         lock(0o555).unwrap();
         // Root writes regardless, and there's nothing to test.
         let writable = fs::write(dir.join("cache/probe"), b"").is_ok();
-        let cover = cache.analyze(&job(&dir));
+        let cover = cache.analyze(&job(dir));
         lock(0o755).unwrap();
         if writable {
             return;
@@ -336,18 +337,19 @@ mod tests {
 
     #[test]
     fn only_the_rendering_a_url_names_is_kept_for_good() {
-        let dir = temp_dir("thumbs");
+        let dir = scratch();
+        let dir = dir.path();
         let lib = Library::open(&dir.join("db.sqlite3")).unwrap();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        paint(&dir, [200, 40, 40]);
-        let red = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [200, 40, 40]);
+        let red = cache.analyze(&job(dir)).unwrap();
         lib.set_cover("a", Some(&red), "5:1").unwrap();
         let (path, current) = cache.thumbnail(&lib, "a", 256, Some(&red.version)).unwrap();
         assert!(current && path.exists());
         assert!(!cache.thumbnail(&lib, "a", 256, None).unwrap().1);
         // The art is replaced before a scan sees it: the URL of the old art
         // gets the new, but not to keep.
-        paint(&dir, [20, 200, 40]);
+        paint(dir, [20, 200, 40]);
         let (path, current) = cache
             .thumbnail(&lib, "a", 1024, Some(&red.version))
             .unwrap();

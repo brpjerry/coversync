@@ -22,6 +22,7 @@ const PASSWORD: &str = "correct horse battery";
 const LAN: &str = "192.168.1.20:50000";
 
 struct App {
+    _temp: tempfile::TempDir,
     router: Router,
     state: Shared,
     dir: PathBuf,
@@ -35,14 +36,11 @@ fn now() -> i64 {
 
 /// A daemon with an Inbox folder, a password, and an app token that may
 /// manage the Library.
-fn app(name: &str) -> App {
-    let dir =
-        std::env::temp_dir().join(format!("coversyncd-uploads-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn app() -> App {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     let inbox = dir.join("Inbox");
-    fs::create_dir_all(&inbox).unwrap();
-    let dir = dir.canonicalize().unwrap();
-    let inbox = inbox.canonicalize().unwrap();
+    fs::create_dir(&inbox).unwrap();
     let state = crate::test_state(&dir);
     state.auth.stop_clock();
     let hash = store::hash_password(PASSWORD).unwrap();
@@ -61,6 +59,7 @@ fn app(name: &str) -> App {
         .add_device("Desktop", Scope::Manage, now())
         .unwrap();
     App {
+        _temp: temp,
         router: crate::app(state.clone()),
         state,
         dir,
@@ -219,7 +218,7 @@ fn staged(app: &App) -> Vec<PathBuf> {
 
 #[tokio::test]
 async fn uploads_need_a_login_that_may_manage() {
-    let app = app("login");
+    let app = app();
     let id = app.start("A", &[("a.flac", b"abc")]).await.1["id"]
         .as_str()
         .unwrap()
@@ -293,7 +292,7 @@ async fn uploads_need_a_login_that_may_manage() {
 
 #[tokio::test]
 async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
-    let app = app("album");
+    let app = app();
     let src = app.dir.join("src");
     let one = wav(&src, "One", "Two Discs", 1);
     let two = wav(&src, "Two", "Two Discs", 2);
@@ -412,7 +411,7 @@ async fn upload(app: &App, folder: &str, files: &[(&str, &[u8])]) -> Value {
 
 #[tokio::test]
 async fn an_uploads_albums_are_found_where_it_went() {
-    let app = app("albums");
+    let app = app();
     let src = app.dir.join("src");
     let one = wav(&src, "One", "Two Discs", 1);
     let two = wav(&src, "Two", "Two Discs", 1);
@@ -459,7 +458,7 @@ async fn an_uploads_albums_are_found_where_it_went() {
 
 #[tokio::test]
 async fn bad_paths_and_chunks_are_refused() {
-    let app = app("refused");
+    let app = app();
     for bad in [
         "../escape.flac",
         "/etc/escape.flac",
@@ -517,7 +516,7 @@ async fn bad_paths_and_chunks_are_refused() {
 
 #[tokio::test]
 async fn an_existing_folder_is_never_overwritten() {
-    let app = app("clash");
+    let app = app();
     let mine = app.inbox.join("Uploads/A");
     fs::create_dir_all(&mine).unwrap();
     fs::write(mine.join("a.flac"), b"mine").unwrap();
@@ -542,7 +541,7 @@ async fn a_read_only_inbox_takes_uploads_in_a_folder_of_their_own() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let app = app("readonly");
+    let app = app();
     let src = app.dir.join("src");
     let song = wav(&src, "Song", "Elsewhere", 1);
     fs::set_permissions(&app.inbox, fs::Permissions::from_mode(0o555)).unwrap();
@@ -624,7 +623,7 @@ async fn setup_with_uploads(app: &App, uploads: &FsPath) -> Value {
 
 #[tokio::test]
 async fn an_uploads_folder_is_promised_only_where_an_upload_can_make_it() {
-    let app = app("verdict");
+    let app = app();
     let away = app.dir.join("Unmounted/Uploads");
     let check = |uploads: bool| format!("/api/fs/check?path={}&uploads={uploads}", away.display());
     // The Library is made with the folders above it, an uploads folder not.
@@ -648,7 +647,7 @@ async fn an_uploads_folder_is_promised_only_where_an_upload_can_make_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saves_at_once_leave_uploads_going_where_the_last_saved_says() {
-    let app = app("saves");
+    let app = app();
     let folders: Vec<PathBuf> = (0..6).map(|i| app.dir.join(format!("Up{i}"))).collect();
     let mut bodies = Vec::new();
     for f in &folders {
@@ -681,7 +680,7 @@ async fn saves_at_once_leave_uploads_going_where_the_last_saved_says() {
 
 #[tokio::test]
 async fn a_save_goes_on_when_its_request_is_dropped() {
-    let app = app("dropped");
+    let app = app();
     let elsewhere = app.dir.join("Elsewhere");
     let body = setup_with_uploads(&app, &elsewhere).await;
     // A scan holds the lock; the client gives up while the save waits.

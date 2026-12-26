@@ -473,9 +473,9 @@ mod tests {
     use super::*;
 
     /// A daemon with one track of `audio` bytes in its Inbox, indexed.
-    fn with_track(name: &str, audio: usize) -> (PathBuf, Shared) {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn with_track(audio: usize) -> (tempfile::TempDir, Shared) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         std::fs::create_dir_all(dir.join("Inbox/Album")).unwrap();
         // An untagged FLAC: STREAMINFO, then zeros standing for the audio.
         let mut flac = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0".to_vec();
@@ -483,25 +483,25 @@ mod tests {
         flac.extend(packed.to_be_bytes());
         flac.resize(flac.len() + 16 + audio, 0);
         std::fs::write(dir.join("Inbox/Album/01.flac"), flac).unwrap();
-        let state = test_state(&dir);
+        let state = test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("Inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
         scan_now(&state);
-        (dir, state)
+        (temp, state)
     }
 
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn settings_that_cant_be_read_forget_nothing() {
-        let (dir, state) = with_track("unreadable", 0);
+        let (dir, state) = with_track(0);
         uploads::follow_folder(&state);
         let new = serde_json::json!({ "files": [{ "path": "02.flac", "size": 9 }] });
         let upload = state
             .uploads
             .start(serde_json::from_value(new).unwrap())
             .unwrap();
-        rusqlite::Connection::open(dir.join("state").join(coversync_core::db::LOCAL_DB))
+        rusqlite::Connection::open(dir.path().join("state").join(coversync_core::db::LOCAL_DB))
             .unwrap()
             .execute(
                 "UPDATE settings SET value = x'00' WHERE key = 'inbox_setup'",
@@ -525,7 +525,6 @@ mod tests {
         assert_eq!(state.lib.file_stats().unwrap().len(), 1);
         uploads::follow_folder(&state);
         assert!(state.uploads.get(upload.id()).is_ok());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -533,7 +532,7 @@ mod tests {
     async fn a_stop_doesnt_wait_for_a_paused_player() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // More than the connection's buffers hold.
-        let (dir, state) = with_track("stop", 32 << 20);
+        let (_dir, state) = with_track(32 << 20);
         let (_, token) = state
             .auth
             .store()
@@ -559,13 +558,12 @@ mod tests {
             .expect("the server stops")
             .unwrap()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_uploads_folder_alone_is_indexed() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-roots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         std::fs::create_dir_all(dir.join("Uploads")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let s = |p: &str| Some(dir.join(p).display().to_string());
@@ -590,7 +588,6 @@ mod tests {
         );
         // One inside the Inbox folder is indexed with it.
         assert_eq!(index_roots(s("Inbox"), s("Inbox/Uploads"), None).len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -598,8 +595,8 @@ mod tests {
     #[test]
     fn a_folder_that_cant_be_looked_at_is_still_scanned() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("coversyncd-shut-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let shut = dir.join("shut");
         for sub in ["Inbox", "Uploads"] {
             std::fs::create_dir_all(shut.join(sub)).unwrap();
@@ -626,6 +623,5 @@ mod tests {
                 ]
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

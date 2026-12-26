@@ -537,19 +537,6 @@ pub fn empty(trash: &Path, days: u32, now: i64) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
 
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    fn scratch(name: &str) -> Scratch {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-trash-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
     fn touch(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"x").unwrap();
@@ -561,8 +548,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn folders_go_whole_only_when_they_hold_nothing_else() {
-        let s = scratch("plan");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let alone = root.join("Alone");
         let a = [alone.join("CD1/01.flac"), alone.join("CD2/01.flac")];
         touch(&alone.join("scan.jpg"));
@@ -595,8 +582,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn roots_kept_folders_and_coversyncs_own_are_never_taken() {
-        let s = scratch("keep");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let loose = [root.join("01.flac")];
         touch(&loose[0]);
         assert_eq!(
@@ -622,8 +609,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_restored_albums_marker_is_its_own_but_folder_links_arent() {
-        let s = scratch("marker");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let album = root.join("Back");
         let tracks = [album.join("01.flac")];
         touch(&tracks[0]);
@@ -638,8 +625,8 @@ mod tests {
         assert_eq!(plan(&album, &root, &tracks, &[]).files, tracks.to_vec());
         fs::remove_dir(album.join(MARKER)).unwrap();
 
-        fs::create_dir_all(s.0.join("Elsewhere")).unwrap();
-        std::os::unix::fs::symlink(s.0.join("Elsewhere"), album.join("More")).unwrap();
+        fs::create_dir_all(s.path().join("Elsewhere")).unwrap();
+        std::os::unix::fs::symlink(s.path().join("Elsewhere"), album.join("More")).unwrap();
         assert_eq!(plan(&album, &root, &tracks, &[]).files, tracks.to_vec());
         // A link to a file is just a file.
         fs::remove_file(album.join("More")).unwrap();
@@ -657,8 +644,8 @@ mod tests {
     #[test]
     fn a_copied_move_keeps_links_dates_and_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let s = scratch("copy");
-        let from = s.0.join("from");
+        let s = tempfile::tempdir().unwrap();
+        let from = s.path().join("from");
         let file = from.join("sub/01.flac");
         touch(&file);
         std::os::unix::fs::symlink("sub/01.flac", from.join("link")).unwrap();
@@ -670,7 +657,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
-        let to = s.0.join("to");
+        let to = s.path().join("to");
         copy(&from, &to).unwrap();
         remove(&from).unwrap();
         assert!(!from.exists());
@@ -683,8 +670,8 @@ mod tests {
         assert_eq!(copied.permissions().mode() & 0o777, 0o444);
         assert_eq!(fs::read(to.join("sub/01.flac")).unwrap(), b"x");
 
-        move_to(&from, &s.0.join("again")).unwrap();
-        assert!(!s.0.join("again").exists());
+        move_to(&from, &s.path().join("again")).unwrap();
+        assert!(!s.path().join("again").exists());
     }
 
     // On another file system, an album is copied to the trash folder and back,
@@ -694,20 +681,20 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn a_trash_folder_can_be_on_another_file_system() {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let s = scratch("across");
+        let s = tempfile::tempdir().unwrap();
         let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
         let shm = Path::new("/dev/shm");
-        if !crate::import::writable(shm) || device(shm) == device(&s.0) {
+        if !crate::import::writable(shm) || device(shm) == device(s.path()) {
             eprintln!("no second file system to move to: skipped");
             return;
         }
-        let trash = Scratch(shm.join(format!("coversync-trash-across-{}", std::process::id())));
-        let root = s.0.join("Inbox");
+        let trash = tempfile::tempdir_in(shm).unwrap();
+        let root = s.path().join("Inbox");
         let tracks = [root.join("A/CD1/01.flac"), root.join("A/CD2/01.flac")];
         for t in &tracks {
             touch(t);
         }
-        let went = put(&tracks, &root, "A", &trash.0, 5).unwrap();
+        let went = put(&tracks, &root, "A", trash.path(), 5).unwrap();
         assert!(went.iter().all(|t| t.exists()));
         assert!(tracks.iter().all(|t| !t.exists()));
         for (to, from) in went.iter().zip(&tracks) {
@@ -718,12 +705,12 @@ mod tests {
         let mode = |mode| fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
         mode(0o555);
         let locked = !crate::import::writable(&root);
-        let refused = move_to(&root.join("A"), &trash.0.join("B"));
+        let refused = move_to(&root.join("A"), &trash.path().join("B"));
         mode(0o755);
         // Root writes anywhere.
         if locked {
             assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
-            assert!(tracks.iter().all(|t| t.exists()) && !trash.0.join("B").exists());
+            assert!(tracks.iter().all(|t| t.exists()) && !trash.path().join("B").exists());
         }
     }
 
@@ -733,9 +720,9 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn originals_go_to_the_trash_together_and_come_back() {
-        let s = scratch("put");
-        let root = s.0.join("Inbox");
-        let trash = s.0.join("Trash");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
+        let trash = s.path().join("Trash");
         let tracks = [root.join("A/CD1/01.flac"), root.join("A/CD2/01.flac")];
         for t in &tracks {
             touch(t);
@@ -777,8 +764,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn emptying_takes_only_coversyncs_albums_past_their_days() {
-        let s = scratch("empty");
-        let trash = s.0.join("Trash");
+        let s = tempfile::tempdir().unwrap();
+        let trash = s.path().join("Trash");
         let now = 100 * DAY;
         let mark = |name: &str, at: i64| {
             let dir = trash.join(name);
@@ -801,7 +788,11 @@ mod tests {
         fs::write(trash.join("New").join(MARKER), br#"{"deleted_at":"#).unwrap();
         let later = now + 1_000_000 * DAY;
         assert!(empty(&trash, 30, later).unwrap().is_empty());
-        assert!(empty(&s.0.join("Missing"), 30, now).unwrap().is_empty());
+        assert!(
+            empty(&s.path().join("Missing"), 30, now)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     // A taken name gets a number; an album loose in the root is named
@@ -809,7 +800,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn trash_names_are_free_and_visible() {
-        let s = scratch("names");
+        let s = tempfile::tempdir().unwrap();
         let root = Path::new("/m/Inbox");
         assert_eq!(entry_name(&root.join("A"), root, "T"), "A");
         assert_eq!(entry_name(root, root, "AC/DC"), "AC_DC");
@@ -820,9 +811,9 @@ mod tests {
         let cut = entry_name(root, root, &long);
         assert!(cut.len() <= 200 && long.starts_with(&cut), "{}", cut.len());
         assert_eq!(cut.chars().count(), 66);
-        fs::create_dir(s.0.join("A")).unwrap();
-        fs::create_dir(s.0.join("A (2)")).unwrap();
-        assert_eq!(free_name(&s.0, "A"), s.0.join("A (3)"));
-        assert_eq!(free_name(&s.0, "B"), s.0.join("B"));
+        fs::create_dir(s.path().join("A")).unwrap();
+        fs::create_dir(s.path().join("A (2)")).unwrap();
+        assert_eq!(free_name(s.path(), "A"), s.path().join("A (3)"));
+        assert_eq!(free_name(s.path(), "B"), s.path().join("B"));
     }
 }

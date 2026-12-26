@@ -111,7 +111,7 @@ async fn paired(res: Response) -> (i64, String) {
 
 #[tokio::test]
 async fn pairing_by_typed_code_and_by_link() {
-    let app = App::with_password("pair");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let res = app
         .call("POST", "/api/pairings", &cookie, Some(phone()))
@@ -193,7 +193,7 @@ async fn pairing_by_typed_code_and_by_link() {
 
 #[tokio::test]
 async fn used_expired_and_wrong_codes_are_refused() {
-    let app = App::with_password("refused");
+    let app = App::with_password();
     let cookie = app.cookie().await;
 
     let (_, code) = app.new_code(&cookie, phone()).await;
@@ -266,7 +266,7 @@ async fn code_of(res: Response) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn ten_failures_cancel_the_waiting_codes() {
-    let app = App::with_password("failures");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (a, code) = app.new_code(&cookie, phone()).await;
     let (b, _) = app
@@ -297,7 +297,7 @@ async fn ten_failures_cancel_the_waiting_codes() {
 
 #[tokio::test]
 async fn pairing_attempts_are_rate_limited_per_client() {
-    let app = App::with_password("pair-limit");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let me = "127.0.0.5:1";
@@ -320,7 +320,7 @@ async fn pairing_attempts_are_rate_limited_per_client() {
 
 #[tokio::test]
 async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
-    let app = App::with_password("http");
+    let app = App::with_password();
     let cookie = app.cookie().await;
 
     // Straight from the LAN: coversyncd itself only speaks plain http.
@@ -441,7 +441,7 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
 
 #[tokio::test]
 async fn a_code_another_origins_page_sends_in_the_clear_is_cancelled_too() {
-    let app = App::with_password("http-cross-site");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (id, code) = app.new_code(&cookie, phone()).await;
     let mut req = pair(&code);
@@ -471,7 +471,7 @@ type Written = (Option<&'static str>, fn(&str) -> String);
 
 #[tokio::test]
 async fn a_code_sent_in_the_clear_is_cancelled_however_the_body_is_written() {
-    let app = App::with_password("http-raw");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let bodies: [Written; 7] = [
         // A form, with the code as typed.
@@ -572,7 +572,7 @@ fn nested_out_of_sight(layers: usize) -> String {
 #[tokio::test]
 async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
     use super::super::devices::codes_in;
-    let app = App::with_password("nested");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let json = |body: String| raw_pair(Some("application/json"), body);
     // As deep as a request may carry: refused as a bad request, or for
@@ -646,7 +646,7 @@ fn thousands_of_code_shaped_words_are_found_fast() {
 
 #[tokio::test]
 async fn event_streams_end_with_their_devices() {
-    let app = App::with_password("streams");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -723,7 +723,7 @@ fn code_shaped_words_are_found_in_any_body() {
 #[tokio::test]
 async fn a_panic_while_issuing_a_token_fails_the_code() {
     use std::sync::atomic::Ordering::SeqCst;
-    let app = App::with_password("issue-panic");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (id, code) = app.new_code(&cookie, phone()).await;
     app.state.auth.probe.issue_panics.store(true, SeqCst);
@@ -743,7 +743,7 @@ async fn a_panic_while_issuing_a_token_fails_the_code() {
 
 #[tokio::test]
 async fn plain_http_requests_count_against_the_pairing_limits() {
-    let app = App::with_password("http-limit");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let me = "192.168.1.50:1000";
     for _ in 0..5 {
@@ -783,7 +783,7 @@ async fn plain_http_requests_count_against_the_pairing_limits() {
 #[tokio::test]
 async fn a_device_hanging_up_mid_pair_still_ends_its_code() {
     use std::sync::atomic::Ordering::SeqCst;
-    let app = App::with_password("hang-up");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (id, code) = app.new_code(&cookie, phone()).await;
     // Keep the token's issue running a while, and hang up during it.
@@ -830,7 +830,7 @@ async fn a_device_hanging_up_mid_pair_still_ends_its_code() {
 
 #[tokio::test]
 async fn a_sync_only_token_gets_403_on_management_routes() {
-    let app = App::with_password("sync-scope");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app
         .new_code(&cookie, json!({ "name": "AP80", "scope": "sync" }))
@@ -862,7 +862,7 @@ async fn a_sync_only_token_gets_403_on_management_routes() {
 
 #[tokio::test]
 async fn a_token_cant_manage_devices() {
-    let app = App::with_password("not-password");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -917,7 +917,7 @@ async fn a_token_cant_manage_devices() {
 
 #[tokio::test]
 async fn revoking_locks_the_device_out_at_once() {
-    let app = App::with_password("revoke");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -959,7 +959,7 @@ async fn revoking_locks_the_device_out_at_once() {
 
 #[tokio::test]
 async fn replacing_a_device_keeps_its_id() {
-    let app = App::with_password("replace");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, old) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -1046,7 +1046,7 @@ async fn replacing_a_device_keeps_its_id() {
 
 #[tokio::test]
 async fn a_removed_devices_id_never_reaches_another() {
-    let app = App::with_password("reuse");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (first, _) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -1081,7 +1081,7 @@ async fn a_removed_devices_id_never_reaches_another() {
 
 #[tokio::test]
 async fn devices_can_be_renamed_and_rescoped() {
-    let app = App::with_password("rename");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -1146,7 +1146,7 @@ async fn devices_can_be_renamed_and_rescoped() {
 
 #[tokio::test]
 async fn using_a_token_notes_where_from_and_the_app_version() {
-    let app = App::with_password("seen");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
@@ -1173,7 +1173,7 @@ async fn using_a_token_notes_where_from_and_the_app_version() {
 
 #[tokio::test]
 async fn what_devices_say_about_themselves_is_checked() {
-    let app = App::with_password("about");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     for body in [
@@ -1222,7 +1222,7 @@ async fn what_devices_say_about_themselves_is_checked() {
 
 #[tokio::test]
 async fn an_app_reads_only_its_own_sync_settings() {
-    let app = App::with_password("sync-settings");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (player, player_token) = app.device(Scope::Sync);
     let (phone, phone_token) = app.device(Scope::Manage);

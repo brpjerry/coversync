@@ -697,7 +697,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sync_turns_on_only_once_theres_a_server_a_pairing_and_a_folder() {
-        let dir = scratch("panel-on");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let service = Fake::installed();
         let panel = Panel::new(file.clone(), service.clone());
@@ -770,7 +771,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_folder_is_kept_whatever_the_agent_and_a_running_agent_is_told_until_it_hears() {
-        let dir = scratch("panel-folder");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let (one, two) = (dir.join("one"), dir.join("two"));
         fs::create_dir_all(&one).unwrap();
@@ -809,13 +811,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_token_file_is_one_servers_and_isnt_taken_to_another() {
-        let dir = scratch("panel-token-file");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let (a, b) = ("https://a.example/", "https://b.example/");
         let set_up = || {
             Config {
                 server: Some(a.into()),
-                root: Some(dir.clone()),
+                root: Some(dir.to_path_buf()),
                 token_file: Some(dir.join("a-token")),
                 ..Default::default()
             }
@@ -829,7 +832,7 @@ mod tests {
         // settings spell that server.
         Config {
             server: Some("a.example".into()),
-            root: Some(dir.clone()),
+            root: Some(dir.to_path_buf()),
             token_file: Some(dir.join("a-token")),
             ..Default::default()
         }
@@ -860,7 +863,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_window_with_settings_the_agent_doesnt_read_cant_set_sync() {
-        let dir = scratch("panel-other-profile");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         fs::create_dir_all(dir.join("music")).unwrap();
         let (mine, theirs) = (dir.join("mine/sync.json"), dir.join("theirs/sync.json"));
         let service = Fake::installed();
@@ -884,7 +888,7 @@ mod tests {
         for refused in [
             panel.turn(true, Some("https://a/"), true),
             panel.turn(false, None, false),
-            panel.set_folder(&dir),
+            panel.set_folder(dir),
         ] {
             let why = refused.unwrap_err();
             assert!(
@@ -902,7 +906,7 @@ mod tests {
         for refused in [
             panel.turn(true, Some("https://a/"), true),
             panel.turn(false, None, false),
-            panel.set_folder(&dir),
+            panel.set_folder(dir),
         ] {
             let why = refused.unwrap_err();
             assert!(why.message.contains("Couldn't determine"), "{why:?}");
@@ -960,7 +964,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_settings_file_reached_another_way_is_the_same_file() {
-        let dir = scratch("same-file");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let real = dir.join("real");
         fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
@@ -994,7 +999,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn the_server_sync_is_with_is_shown_as_the_windows_is_written() {
-        let dir = scratch("panel-spelling");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let panel = Panel::new(file.clone(), Fake::installed());
         let kept = |server: &str| {
@@ -1025,7 +1031,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sync_without_the_agent_says_so() {
-        let dir = scratch("panel-missing");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let service = Arc::new(Fake::default());
         let panel = Panel::new(dir.join("sync.json"), service.clone());
         let overview = panel.overview(Some("https://a/"), true).unwrap();
@@ -1046,7 +1053,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn an_agent_that_gave_up_on_its_token_is_told_apart() {
-        let dir = scratch("panel-unpaired");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let service = Fake::installed();
         {
             let mut state = service.state.lock().unwrap();
@@ -1100,18 +1108,11 @@ mod tests {
         assert_eq!(read_state(""), ServiceState::default());
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-sync-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn settings_come_back_as_saved_with_what_this_build_doesnt_know() {
-        let dir = scratch("config");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("deeper/sync.json");
         assert_eq!(Config::load(&file).unwrap(), Config::default());
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1138,7 +1139,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_file_is_put_in_place_whole_whatever_its_name_and_whatever_was_left() {
-        let dir = scratch("whole");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         // A name as long as a folder can hold: the temporary beside it
         // must not need a longer one.
         let long = dir.join("t".repeat(255));
@@ -1152,13 +1154,13 @@ mod tests {
         assert_eq!(fs::read(&long).unwrap(), b"two");
         assert_eq!(fs::read(&orphan).unwrap(), b"left behind");
         // Nothing of this save's own stays beside the file.
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
         // A file that can't be put in place leaves no temporary either.
         let blocked = dir.join("folder");
         fs::create_dir(&blocked).unwrap();
         fs::write(blocked.join("in-it"), b"").unwrap();
         assert!(write_whole(&blocked, b"x", 0o600).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1178,8 +1180,9 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_folder_has_to_be_there() {
-        let dir = scratch("folder");
-        assert_eq!(folder(&dir).unwrap(), dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        assert_eq!(folder(dir).unwrap(), dir);
         assert!(
             folder(&dir.join("missing"))
                 .unwrap_err()
@@ -1197,7 +1200,8 @@ mod tests {
     #[test]
     fn a_path_that_json_cant_hold_is_turned_away_not_crashed_on() {
         use std::os::unix::ffi::OsStrExt;
-        let dir = scratch("not-utf8");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
         fs::create_dir(&odd).unwrap();
         assert!(path(&odd).unwrap_err().contains("UTF-8"));
@@ -1207,7 +1211,7 @@ mod tests {
         // and leaves the file as it was.
         let file = dir.join("sync.json");
         let good = Config {
-            root: Some(dir.clone()),
+            root: Some(dir.to_path_buf()),
             ..Default::default()
         };
         good.save(&file).unwrap();
@@ -1216,7 +1220,7 @@ mod tests {
             ..Default::default()
         };
         assert!(bad.save(&file).is_err());
-        assert_eq!(Config::load(&file).unwrap().root, Some(dir.clone()));
+        assert_eq!(Config::load(&file).unwrap().root, Some(dir.to_path_buf()));
     }
 
     // Bugs caught: 0, False positives: 0

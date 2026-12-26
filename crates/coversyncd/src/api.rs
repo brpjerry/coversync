@@ -1927,21 +1927,11 @@ mod tests {
         std::fs::write(path, b).unwrap();
     }
 
-    /// Removes a test's scratch folder when the test ends.
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A daemon's state over an Inbox holding one album and an empty Library
     /// folder, scanned; the Inbox album's id; and the folder, removed with it.
-    fn daemon(name: &str) -> (Shared, String, Scratch) {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let inbox = dir.join("inbox");
+    fn daemon() -> (Shared, String, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
         flac(
             &inbox.join("Artist/Record/01.flac"),
             &[
@@ -1953,8 +1943,8 @@ mod tests {
                 "CDTOC=1+96",
             ],
         );
-        std::fs::create_dir_all(dir.join("library")).unwrap();
-        let state = crate::test_state(&dir);
+        std::fs::create_dir_all(dir.path().join("library")).unwrap();
+        let state = crate::test_state(dir.path());
         state
             .lib
             .set_inbox_setup(InboxSetup {
@@ -1965,7 +1955,7 @@ mod tests {
         state
             .lib
             .set_library_setup(LibrarySetup {
-                folder: Some(dir.join("library").display().to_string()),
+                folder: Some(dir.path().join("library").display().to_string()),
                 ..Default::default()
             })
             .unwrap();
@@ -1983,7 +1973,7 @@ mod tests {
             .unwrap();
         assert_eq!(albums.len(), 1);
         let id = albums[0].id.clone();
-        (state, id, Scratch(dir))
+        (state, id, dir)
     }
 
     /// Tag values by kind.
@@ -2004,7 +1994,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_editor_reads_and_writes_every_kind() {
-        let (state, inbox_id, _dir) = daemon("kinds");
+        let (state, inbox_id, _dir) = daemon();
         let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
         let Json(imported) = import_album(State(state.clone()), Json(request))
             .await
@@ -2068,9 +2058,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_kind_one_format_cant_hold_writes_no_track() {
-        let (state, _, dir) = daemon("mixed");
+        let (state, _, dir) = daemon();
         // An M4A beside the FLAC, in the same album: MP4 has no publisher field.
-        let m4a = dir.0.join("inbox/Artist/Record/02.m4a");
+        let m4a = dir.path().join("inbox/Artist/Record/02.m4a");
         std::fs::write(
             &m4a,
             include_bytes!("../../coversync-core/tests/fixtures/silence.m4a"),
@@ -2169,7 +2159,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_that_leaves_a_file_without_a_name_is_refused() {
-        let (state, inbox_id, _dir) = daemon("relocate");
+        let (state, inbox_id, _dir) = daemon();
         let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
         let Json(imported) = import_album(State(state.clone()), Json(request))
             .await
@@ -2195,8 +2185,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_scan_moves_left_stuck_keep_from_starting_is_announced_as_failed() {
-        let (state, _root, _) =
-            library_record("relocate-scan", coversync_core::template::DEFAULT).await;
+        let (state, _root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         // A record recovery won't act on (not one it made): stuck.
         let stuck = coversync_core::db::MoveRecord {
             seq: 0,
@@ -2236,7 +2225,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_copy_a_stopped_save_left_goes_and_nothing_else_by_its_name() {
-        let (state, root) = editing_daemon("copies-left");
+        let (state, root, _dir) = editing_daemon();
         let album = detail(&state, "Record");
         // A save that stopped once its copy was made: no cleanup ran.
         let file = root.join("Record/01.flac");
@@ -2295,8 +2284,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_import_waits_for_moves_that_couldnt_be_put_back() {
-        let (state, _root, _) =
-            library_record("relocate-import", coversync_core::template::DEFAULT).await;
+        let (state, _root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         // A record recovery won't act on (not one it made): stuck.
         let stuck = coversync_core::db::MoveRecord {
             seq: 0,
@@ -2327,7 +2315,7 @@ mod tests {
     #[tokio::test]
     async fn a_save_that_would_move_files_waits_for_the_librarys_database() {
         // A Library folder scanned, never imported into: indexed for now only.
-        let (state, inbox) = inbox_daemon("relocate-unstored");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         let root = state.lib.library_folder().unwrap().unwrap();
         std::fs::create_dir_all(root.join("Artist/Record")).unwrap();
@@ -2393,13 +2381,14 @@ mod tests {
     /// The "Record" album (three tracks) imported from `editing_daemon`'s
     /// Inbox into a Library with `structure`: the daemon, the Library
     /// folder, and the album as imported.
-    async fn library_record(name: &str, structure: &str) -> (Shared, PathBuf, AlbumDetail) {
-        let (state, inbox) = inbox_daemon(name);
+    async fn library_record(structure: &str) -> (Shared, PathBuf, AlbumDetail, tempfile::TempDir) {
+        let (state, inbox, dir) = inbox_daemon();
         with_library(&state, &inbox);
         set_structure(&state, structure);
         let id = import_titled(&state, "Record").await;
         let root = state.lib.library_folder().unwrap().unwrap();
-        (state.clone(), root, state.lib.album(&id).unwrap().unwrap())
+        let album = state.lib.album(&id).unwrap().unwrap();
+        (state, root, album, dir)
     }
 
     fn set_structure(state: &Shared, structure: &str) {
@@ -2428,8 +2417,7 @@ mod tests {
 
     #[tokio::test]
     async fn moved_tracks_keep_their_ids_dates_and_rows_and_a_stale_editor_finds_them() {
-        let (state, root, base) =
-            library_record("relocate-ids", coversync_core::template::DEFAULT).await;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         // Imported long ago, each track at its own time.
         rusqlite::Connection::open(root.join(".coversync/library.sqlite3"))
             .unwrap()
@@ -2521,8 +2509,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_structure_moves_the_tracks_a_save_left_alone() {
-        let (state, root, base) =
-            library_record("relocate-structure", coversync_core::template::DEFAULT).await;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         set_structure(
             &state,
@@ -2562,8 +2549,7 @@ mod tests {
 
     #[tokio::test]
     async fn restructuring_moves_the_albums_a_new_structure_puts_elsewhere() {
-        let (state, root, _) =
-            library_record("restructure", coversync_core::template::DEFAULT).await;
+        let (state, root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         import_titled(&state, "Other").await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         // A folder holding more than an album's tracks and cover stays, and says why.
@@ -2646,8 +2632,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn saves_are_undone_one_after_another() {
-        let (state, root, album) =
-            library_record("undo-saves", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         assert_eq!(album.undo_save, None, "an import isn't a save");
         let first = files_in(&root);
@@ -2695,8 +2680,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_run_of_saves_is_undone_together() {
-        let (state, root, album) =
-            library_record("undo-run", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         let split = TagWrite {
             kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", "Bonus disc")]))]),
@@ -2723,8 +2707,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_isnt_undone_over_later_changes() {
-        let (state, root, album) =
-            library_record("undo-changed", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
         let genre = |g: &str| TagWrite {
             album_kinds: kinds(&[("genre", g)]),
@@ -2758,8 +2741,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_undo_tells_every_album_it_takes_tracks_from() {
-        let (state, _root, album) =
-            library_record("undo-told", coversync_core::template::DEFAULT).await;
+        let (state, _root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
         let here = album.album.id;
         for (title, last_there) in [("Bonus disc", true), ("Other", false)] {
@@ -2796,8 +2778,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_older_move_waits_for_the_later_ones() {
-        let (state, root, album) =
-            library_record("undo-older", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         let mut saves = Vec::new();
         for structure in ["{album}/{title}", "{title}", "{album}/{title}"] {
@@ -2824,8 +2805,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return; // Root writes anywhere.
         }
-        let (state, root, _) =
-            library_record("undo-move-later", coversync_core::template::DEFAULT).await;
+        let (state, root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         set_structure(&state, "{album}/{title}");
         let Json(moved) = restructure(State(state.clone()), Json(serde_json::json!({})))
@@ -2846,8 +2826,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn saves_are_forgotten_after_their_days() {
-        let (state, _root, album) =
-            library_record("undo-days", coversync_core::template::DEFAULT).await;
+        let (state, _root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let saved = save(&state, &album.album.id, titled("Renamed")).await;
         let offered = || {
             let album = state.lib.album(&saved.album_id).unwrap().unwrap();
@@ -2863,8 +2842,8 @@ mod tests {
 
     #[tokio::test]
     async fn restructuring_moves_an_album_into_a_place_another_one_left() {
-        let (state, root, record) =
-            library_record("restructure-chain", "{album}/<{track_number} - >{title}").await;
+        let (state, root, record, _dir) =
+            library_record("{album}/<{track_number} - >{title}").await;
         let other = state
             .lib
             .album(&import_titled(&state, "Other").await)
@@ -2890,7 +2869,7 @@ mod tests {
     #[tokio::test]
     async fn a_track_moved_to_another_album_leaves_the_rest_and_both_are_told() {
         let structure = "<{genre}>/{album_artist}/{album}/<{track_number} - >{title}";
-        let (state, root, base) = library_record("relocate-split", structure).await;
+        let (state, root, base, _dir) = library_record(structure).await;
         let mut heard = state.events.subscribe();
         let first = base.tracks[0].id;
         let body = Json(TagWrite {
@@ -2930,7 +2909,7 @@ mod tests {
 
     #[tokio::test]
     async fn placement_uses_the_values_the_files_will_hold() {
-        let (state, inbox) = inbox_daemon("relocate-values");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // An MP3, whose ID3v2 genre 17 reads back as Rock.
         let mp3 = inbox.join("Tape/song.mp3");
@@ -3015,8 +2994,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_puts_back_unindexed_moves_before_it_reads_a_file() {
-        let (state, root, base) =
-            library_record("relocate-first", coversync_core::template::DEFAULT).await;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         // Left aside by a save coversyncd didn't finish: where the index has
         // the track, nothing.
         let rel = &base.tracks[0].rel_path;
@@ -3097,7 +3075,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_title_drops_the_old_albums_cover_row() {
-        let (state, _) = editing_daemon("retitle-cover");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         scan::refresh_covers(&state.lib, &state.covers, &state.progress).unwrap();
         assert!(state.lib.cover(&base.album.id).unwrap().is_some());
@@ -3111,7 +3089,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_finds_its_file_only_once_moves_are_indexed() {
-        let (state, inbox_id, _dir) = daemon("stream-moving");
+        let (state, inbox_id, _dir) = daemon();
         let track = state.lib.album(&inbox_id).unwrap().unwrap().tracks[0].id;
         let moving = state.moving.write().await;
         let request = Request::builder()
@@ -3128,7 +3106,7 @@ mod tests {
 
     #[tokio::test]
     async fn imports_and_edits_are_published() {
-        let (state, inbox_id, _dir) = daemon("notices");
+        let (state, inbox_id, _dir) = daemon();
         let mut heard = state.events.subscribe();
 
         let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
@@ -3226,7 +3204,7 @@ mod tests {
 
     #[tokio::test]
     async fn suggestions_are_forgotten_when_names_would_split_or_join_otherwise() {
-        let (state, _, _dir) = daemon("phrases");
+        let (state, _, _dir) = daemon();
         let library = state.lib.library_setup().unwrap();
         state.identify.finished("a");
         // Saved as it was: kept.
@@ -3263,7 +3241,7 @@ mod tests {
 
     #[tokio::test]
     async fn saved_setups_are_published_and_failed_saves_are_not() {
-        let (state, _, dir) = daemon("setups");
+        let (state, _, dir) = daemon();
         let mut heard = state.events.subscribe();
         let saved = |heard: &mut tokio::sync::broadcast::Receiver<Notice>| match heard.try_recv() {
             Ok(Notice::SetupSaved { setup }) => Some(serde_json::to_value(setup).unwrap()),
@@ -3296,7 +3274,7 @@ mod tests {
         assert_eq!(saved(&mut heard), Some("inbox".into()));
 
         // Saves that fail tell nobody.
-        let file = dir.0.join("a file");
+        let file = dir.path().join("a file");
         std::fs::write(&file, b"").unwrap();
         let bad_library = LibrarySetup {
             folder: Some(file.display().to_string()),
@@ -3308,7 +3286,7 @@ mod tests {
                 .is_err()
         );
         let mut bad_inbox = inbox.clone();
-        bad_inbox["folder"] = dir.0.join("missing").display().to_string().into();
+        bad_inbox["folder"] = dir.path().join("missing").display().to_string().into();
         let bad_inbox = serde_json::from_value(bad_inbox).unwrap();
         assert!(
             save_inbox_setup(State(state.clone()), Json(bad_inbox))
@@ -3342,19 +3320,13 @@ mod tests {
         }
     }
 
-    fn daemon_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
     /// A daemon's state over an Inbox holding `two_albums`, scanned; and the
     /// Inbox folder.
-    fn inbox_daemon(name: &str) -> (Shared, PathBuf) {
-        let dir = daemon_dir(name);
-        let inbox = dir.join("inbox");
+    fn inbox_daemon() -> (Shared, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
         two_albums(&inbox);
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir.path());
         state
             .lib
             .set_inbox_setup(InboxSetup {
@@ -3363,17 +3335,17 @@ mod tests {
             })
             .unwrap();
         rescan_now(&state);
-        (state, inbox)
+        (state, inbox, dir)
     }
 
     /// A daemon's state over a Library holding `two_albums`, scanned, whose
     /// structure (`{album}/{track_number}`) keeps them where they are, so
     /// tag saves move nothing; and the Library folder.
-    fn editing_daemon(name: &str) -> (Shared, PathBuf) {
-        let dir = daemon_dir(name);
-        let root = dir.join("library");
+    fn editing_daemon() -> (Shared, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
         two_albums(&root);
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir.path());
         state
             .lib
             .set_library_setup(LibrarySetup {
@@ -3384,7 +3356,7 @@ mod tests {
             .unwrap();
         state.lib.prepare_library(&root).unwrap();
         rescan_now(&state);
-        (state, root)
+        (state, root, dir)
     }
 
     /// The details of the album titled `title`: in the Library, or else the Inbox.
@@ -3481,7 +3453,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_save_from_the_same_version_is_refused() {
-        let (state, _) = editing_daemon("conflict-twice");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let first = put(&state, &base.album.id, save_on(&base, genre("Rock")))
             .await
@@ -3531,7 +3503,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rename_saves_and_saves_after_it_follow_the_new_id() {
-        let (state, _) = editing_daemon("conflict-rename");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let title = kinds(&[("album", "Renamed")]);
         let renamed = put(&state, &base.album.id, save_on(&base, title))
@@ -3559,7 +3531,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_after_every_file_was_re_created_is_refused_with_the_album() {
-        let (state, root) = editing_daemon("conflict-recreated");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         // Renamed in place, as a tagger that names files after their tags
         // does: new tracks, under new ids, in the same album.
@@ -3597,7 +3569,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_track_id_used_again_comes_back_at_another_path() {
-        let (state, root) = editing_daemon("conflict-reused-id");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let last = base.tracks.last().unwrap();
         let folder = root.join(&base.album.title);
@@ -3621,7 +3593,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_album_whose_ids_all_went_to_new_files_is_not_followed() {
-        let (state, root) = editing_daemon("conflict-reused-album");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         std::fs::remove_dir_all(root.join(&base.album.title)).unwrap();
         rescan_now(&state);
@@ -3669,7 +3641,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_scan_asked_for_while_another_waits_sees_the_files_added_since() {
-        let (state, inbox) = inbox_daemon("rescan-queued");
+        let (state, inbox, _dir) = inbox_daemon();
         let mut heard = state.events.subscribe();
         let guard = state.jobs.lock().await;
         crate::spawn_scan(state.clone());
@@ -3693,7 +3665,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn work_keeps_the_jobs_lock_after_its_request_is_dropped() {
-        let (state, _inbox) = inbox_daemon("cancelled");
+        let (state, _inbox, _dir) = inbox_daemon();
         let (started, wait_started) = tokio::sync::oneshot::channel();
         let (release, wait_release) = std::sync::mpsc::channel::<()>();
         let s = state.clone();
@@ -3745,7 +3717,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         use std::time::Duration;
 
-        let (state, inbox) = inbox_daemon("hash-queue");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // Laid out as `track` lays files, so a save doesn't move them.
         let mut setup = state.lib.library_setup().unwrap();
@@ -3828,7 +3800,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_one_file_cant_take_changes_no_file() {
-        let (state, root) = editing_daemon("conflict-partial");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         // The second file has two icons, which only writing it finds: every
         // file's edit is written to a copy before any file changes, so the
@@ -3874,7 +3846,7 @@ mod tests {
 
     #[tokio::test]
     async fn inbox_albums_are_never_saved_and_library_saves_find_theirs_by_its_tracks() {
-        let (state, inbox) = inbox_daemon("conflict-writes-off");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // Inbox files are read-only.
         let other = detail(&state, "Other");
@@ -3910,7 +3882,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_on_an_album_no_longer_there_is_refused_with_none() {
-        let (state, root) = editing_daemon("conflict-gone");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Other");
         std::fs::remove_dir_all(root.join("Other")).unwrap();
         rescan_now(&state);
@@ -3921,7 +3893,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_without_a_version_is_written_as_before() {
-        let (state, _) = editing_daemon("conflict-unversioned");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         put(&state, &base.album.id, save_on(&base, genre("Rock")))
             .await
@@ -3941,9 +3913,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_takes_only_tags_by_kind_a_tracks_own_over_the_albums() {
-        let (state, root, album) =
-            library_record("save-form", coversync_core::template::DEFAULT).await;
-        let _scratch = Scratch(root.parent().unwrap().to_path_buf());
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         set_structure(&state, "{album}/{title}");
         let before = files_in(&root);
         let first = album.tracks[0].id.to_string();
@@ -3974,7 +3944,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_version_without_tracks_is_checked_against_the_albums_id() {
-        let (state, _) = editing_daemon("conflict-by-id");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let by_id = |album_kinds| {
             Json(TagWrite {
@@ -3998,8 +3968,8 @@ mod tests {
 
     #[tokio::test]
     async fn errors_are_never_kept() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-serve-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         std::fs::write(dir.join("c.jpg"), b"jpeg").unwrap();
         let get = || {
             axum::http::Request::builder()
@@ -4051,8 +4021,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_without_a_trash_folder_is_deleted_outright_with_its_folder() {
-        let (state, inbox) = inbox_daemon("delete-outright");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, inbox, _dir) = inbox_daemon();
         std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
         let mut heard = state.events.subscribe();
         let id = detail(&state, "Record").album.id;
@@ -4075,9 +4044,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_library_album_goes_to_the_trash_folder_and_is_emptied_after_its_days() {
-        let (state, root) = editing_daemon("delete-trash");
-        let dir = root.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, root, dir) = editing_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let before = state.lib.library_version().unwrap();
@@ -4130,8 +4098,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_sharing_its_folder_takes_only_its_tracks() {
-        let dir = daemon_dir("delete-shared");
-        let _scratch = Scratch(dir.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("inbox");
         for (file, album) in [("a1.flac", "A"), ("a2.flac", "A"), ("b1.flac", "B")] {
             flac(
@@ -4140,7 +4108,7 @@ mod tests {
             );
         }
         std::fs::write(inbox.join("Mixed/notes.txt"), b"notes").unwrap();
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir);
         state
             .lib
             .set_inbox_setup(InboxSetup {
@@ -4166,15 +4134,15 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_in_an_inbox_folder_named_cd1_takes_nothing_above_it() {
-        let dir = daemon_dir("delete-cd1");
-        let _scratch = Scratch(dir.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("Music/CD1");
         flac(
             &inbox.join("01.flac"),
             &["ARTIST=Artist", "ALBUM=A", "TITLE=Song"],
         );
         std::fs::write(dir.join("Music/notes.txt"), b"notes").unwrap();
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir);
         state
             .lib
             .set_inbox_setup(InboxSetup {
@@ -4197,8 +4165,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn deleting_a_copied_import_leaves_its_originals_hidden() {
-        let (state, inbox) = inbox_daemon("delete-copied");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         let id = import_titled(&state, "Record").await;
         assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
@@ -4214,8 +4181,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn albums_not_there_are_refused() {
-        let (state, inbox) = inbox_daemon("delete-missing");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, _, _dir) = inbox_daemon();
         let err = delete_ids(&state, &["nope".into()]).await.unwrap_err();
         assert_eq!(err.0, StatusCode::NOT_FOUND);
         let r = delete_ids(&state, &["nope".into(), detail(&state, "Other").album.id])
@@ -4230,9 +4196,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_trash_folder_must_be_apart_from_the_inbox_and_library() {
-        let (state, inbox) = inbox_daemon("delete-setup");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         with_library(&state, &inbox);
         let save = |trash: PathBuf| {
             let mut setup = state.lib.inbox_setup().unwrap();
@@ -4240,7 +4205,7 @@ mod tests {
             let body = serde_json::from_value(serde_json::to_value(setup).unwrap()).unwrap();
             save_inbox_setup(State(state.clone()), Json(body))
         };
-        for bad in [inbox.join("Trash"), dir.join("library/Trash"), dir.clone()] {
+        for bad in [inbox.join("Trash"), dir.join("library/Trash"), dir.into()] {
             let err = save(bad.clone())
                 .await
                 .err()
@@ -4272,9 +4237,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_moved_back_from_the_trash_goes_whole_again() {
-        let (state, inbox) = inbox_daemon("delete-restored");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
@@ -4310,9 +4274,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_already_gone_from_disk_is_forgotten_and_trashes_nothing() {
-        let (state, inbox) = inbox_daemon("delete-gone");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let id = detail(&state, "Record").album.id;
@@ -4330,8 +4293,8 @@ mod tests {
     #[tokio::test]
     async fn a_failed_move_leaves_nothing_in_the_trash_folder() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = daemon_dir("delete-readonly");
-        let _scratch = Scratch(dir.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("inbox");
         for (file, album) in [("a1.flac", "A"), ("b1.flac", "B")] {
             flac(
@@ -4339,7 +4302,7 @@ mod tests {
                 &["ARTIST=Artist", &format!("ALBUM={album}"), "TITLE=Song"],
             );
         }
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir);
         state
             .lib
             .set_inbox_setup(InboxSetup {
@@ -4373,8 +4336,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn setup_and_preview_understand_conditional_structures() {
-        let (state, inbox) = inbox_daemon("conditional-api");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, _, _dir) = inbox_daemon();
         let structure = r#"{% if collection == "Soundtracks" %}
   {collection}/{album}
 {% else %}
@@ -4455,8 +4417,7 @@ mod tests {
 
         // Library-only installation (empty Inbox) falls back to Library tracks,
         // skips unreadable files, and distinguishes omitted vs cleared collection.
-        let (lib_state, lib_root) = editing_daemon("conditional-lib-preview");
-        let _lib_scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (lib_state, lib_root, _dir) = editing_daemon();
         for album in ["Record", "Other"] {
             tags::write(
                 &lib_root.join(format!("{album}/01.flac")),
@@ -4522,8 +4483,7 @@ mod tests {
     // Bugs caught: 1, False positives: 3
     #[tokio::test]
     async fn custom_tags_api_setup_preview_tags_and_device_protection() {
-        let (state, lib_root) = editing_daemon("custom-tags-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
         let mut heard = state.events.subscribe();
 
         // 1. Add custom tags via PUT /api/library/setup and check catalog + appearance responses.
@@ -4723,8 +4683,7 @@ mod tests {
     // Bugs caught: 2, False positives: 1
     #[tokio::test]
     async fn restructure_refuses_album_split_and_preview_warns() {
-        let (state, lib_root) = editing_daemon("split-guard-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
 
         // Give Record's tracks different track artists and add a cover.jpg.
         let rec = lib_root.join("Record");
@@ -4884,8 +4843,7 @@ mod tests {
     // Bugs caught: 0, False positives: 2
     #[tokio::test]
     async fn custom_tag_values_and_optional_import_plan_values() {
-        let (state, lib_root) = editing_daemon("custom-tag-values-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
         let inbox_root = lib_root.parent().unwrap().join("inbox");
         std::fs::create_dir_all(&inbox_root).unwrap();
         let mut is = state.lib.inbox_setup().unwrap();

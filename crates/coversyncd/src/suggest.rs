@@ -520,10 +520,9 @@ mod tests {
 
     #[test]
     fn only_the_current_job_is_updated_and_finishes() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-jobs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = crate::test_state(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let state = crate::test_state(dir);
         state
             .identify
             .lock()
@@ -535,7 +534,6 @@ mod tests {
         assert!(!update(&state, "other", 3, |_| {}));
         assert!(update(&state, "album", 3, |j| j.stale = true));
         assert!(state.identify.lock()["album"].stale);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -561,8 +559,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn cached_weak_evidence_stays_unmatched_on_followup_request() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-weak-ev-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("inbox/album");
         std::fs::create_dir_all(&inbox).unwrap();
         // Minimal valid untagged FLAC so identify() without an AcoustID key
@@ -575,7 +573,7 @@ mod tests {
         flac.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
         std::fs::write(inbox.join("01.flac"), &flac).unwrap();
 
-        let state = crate::test_state(&dir);
+        let state = crate::test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
@@ -659,6 +657,5 @@ mod tests {
             done.candidates[0].id,
             "38e566a4-00d3-401e-b9c5-f07424e1097e"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

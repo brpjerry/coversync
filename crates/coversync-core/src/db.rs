@@ -3369,12 +3369,11 @@ mod tests {
     use crate::rules::Rules;
     use crate::tags::TrackTags;
 
-    fn temp_db(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("library.sqlite3")
+    /// An index in a folder of its own.
+    fn temp_index() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(&dir.path().join("library.sqlite3")).unwrap();
+        (dir, lib)
     }
 
     fn file(path: &str, album: &str, keys: &[&'static str]) -> IndexedFile {
@@ -3407,7 +3406,7 @@ mod tests {
 
     #[test]
     fn albums_carry_requested_sort_values() {
-        let lib = Library::open(&temp_db("sortvalues")).unwrap();
+        let (_dir, lib) = temp_index();
         let mut a = file("/m/a/1.flac", "a", &["label"]);
         a.3.values.insert("label".into(), "Maltine".into());
         let mut b = file("/m/a/2.flac", "a", &["label"]);
@@ -3440,7 +3439,7 @@ mod tests {
 
     #[test]
     fn albums_carry_every_filter_value() {
-        let lib = Library::open(&temp_db("filtervalues")).unwrap();
+        let (_dir, lib) = temp_index();
         let mut a = file("/m/a/1.flac", "a", &["genre", "artist"]);
         a.3.values.insert("genre".into(), "Rock; Pop".into());
         a.3.values.insert("artist".into(), "Kano".into());
@@ -3497,7 +3496,7 @@ mod tests {
 
     #[test]
     fn albums_missing_required_tags_need_attention() {
-        let lib = Library::open(&temp_db("attention")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title", "genre"]),
             file("/m/a/2.flac", "a", &["title"]),
@@ -3569,7 +3568,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn albums_without_art_need_attention_when_art_is_required() {
-        let lib = Library::open(&temp_db("art")).unwrap();
+        let (_dir, lib) = temp_index();
         // Track 2 alone: track 1 is missing.
         let mut b = file("/m/b/1.flac", "b", &[]);
         b.3.track_no = Some(2);
@@ -3616,7 +3615,7 @@ mod tests {
 
     #[test]
     fn coverage_counts_tracks_and_complete_albums() {
-        let lib = Library::open(&temp_db("coverage")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title", "genre"]),
             file("/m/a/2.flac", "a", &["title"]),
@@ -3645,7 +3644,7 @@ mod tests {
 
     #[test]
     fn setup_round_trips_normalized() {
-        let lib = Library::open(&temp_db("setup")).unwrap();
+        let (_dir, lib) = temp_index();
         assert_eq!(lib.library_setup().unwrap(), LibrarySetup::default());
         let saved = lib
             .set_library_setup(LibrarySetup {
@@ -3662,7 +3661,7 @@ mod tests {
 
     #[test]
     fn hidden_files_leave_the_inbox_until_unhidden() {
-        let lib = Library::open(&temp_db("hidden")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title"]),
             file("/m/a/2.flac", "a", &["title"]),
@@ -3714,7 +3713,7 @@ mod tests {
     #[test]
     fn inbox_setup_defaults_to_copy_and_round_trips() {
         use crate::inbox::IngestMode;
-        let lib = Library::open(&temp_db("inbox")).unwrap();
+        let (_dir, lib) = temp_index();
         assert_eq!(lib.inbox_setup().unwrap().ingest, IngestMode::Copy);
         lib.set_inbox_setup(InboxSetup {
             ingest: IngestMode::Move,
@@ -3726,7 +3725,7 @@ mod tests {
 
     #[test]
     fn sync_setup_defaults_to_on_and_round_trips() {
-        let lib = Library::open(&temp_db("sync")).unwrap();
+        let (_dir, lib) = temp_index();
         assert!(lib.sync_setup().unwrap().enabled);
         lib.set_sync_setup(SyncSetup { enabled: false }).unwrap();
         assert!(!lib.sync_setup().unwrap().enabled);
@@ -3740,12 +3739,13 @@ mod tests {
     }
 
     /// A fresh folder for a test, holding `parts` as empty folders.
-    fn temp_dir(name: &str, parts: &[&str]) -> PathBuf {
-        let dir = temp_db(name).parent().unwrap().canonicalize().unwrap();
+    fn temp_dir(parts: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
         for p in parts {
             std::fs::create_dir_all(dir.join(p)).unwrap();
         }
-        dir
+        (temp, dir)
     }
 
     /// A Library file at `rel` under `root`.
@@ -3784,7 +3784,7 @@ mod tests {
 
     #[test]
     fn library_tracks_live_in_the_library_folder() {
-        let dir = temp_dir("libdb", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
@@ -3856,7 +3856,7 @@ mod tests {
 
     #[test]
     fn library_albums_count_as_added_when_imported() {
-        let dir = temp_dir("libadded", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
@@ -3911,13 +3911,13 @@ mod tests {
     }
 
     /// A Library folder in a fresh test folder, set up and with its database.
-    fn new_library(name: &str) -> (PathBuf, PathBuf, Library) {
-        let dir = temp_dir(name, &["state", "Lib"]);
+    fn new_library() -> (tempfile::TempDir, PathBuf, PathBuf, Library) {
+        let (temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
         lib.prepare_library(&root).unwrap();
-        (dir, root, lib)
+        (temp, dir, root, lib)
     }
 
     fn library_version(lib: &Library) -> LibraryVersion {
@@ -3950,7 +3950,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_library_from_an_earlier_release_is_brought_up_to_date() {
-        let (dir, root, lib) = new_library("libv6");
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
         let version = library_version(&lib);
@@ -4010,7 +4010,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn databases_from_before_the_first_release_are_refused() {
-        let (dir, root, lib) = new_library("libv5");
+        let (_temp, dir, root, lib) = new_library();
         drop(lib);
         let set_version = |db: &Path, version: i64| {
             let conn = Connection::open(db).unwrap();
@@ -4033,7 +4033,7 @@ mod tests {
 
     #[test]
     fn ids_of_removed_tracks_are_never_given_out_again() {
-        let (_dir, root, lib) = new_library("libreuse");
+        let (_temp, _dir, root, lib) = new_library();
         let inbox = PathBuf::from("/m/a");
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 1),
@@ -4064,7 +4064,7 @@ mod tests {
 
     #[test]
     fn each_write_to_the_library_counts_one_change() {
-        let (_dir, root, lib) = new_library("libcount");
+        let (_temp, _dir, root, lib) = new_library();
         let start = library_version(&lib);
         assert_eq!(start.generation, 0);
         let id = &start.id;
@@ -4107,7 +4107,7 @@ mod tests {
 
     #[test]
     fn a_restored_library_gets_a_new_id_where_it_was_further_on() {
-        let (dir, root, lib) = new_library("librestore");
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
         drop(lib);
@@ -4154,7 +4154,7 @@ mod tests {
 
     #[test]
     fn a_restored_librarys_albums_get_new_versions_though_generations_come_round_again() {
-        let (dir, root, lib) = new_library("librestoreversion");
+        let (_temp, dir, root, lib) = new_library();
         let album = library_file(&root, "A/1.flac", "A", 1).1;
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
@@ -4189,7 +4189,7 @@ mod tests {
 
     #[test]
     fn a_restore_from_before_a_removal_gets_a_new_id() {
-        let (dir, root, lib) = new_library("librestoreremoval");
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 1),
             library_file(&root, "A/2.flac", "A", 1),
@@ -4214,7 +4214,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_counts_nothing() {
-        let (_dir, root, lib) = new_library("libfail");
+        let (_temp, _dir, root, lib) = new_library();
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 1),
             library_file(&root, "A/2.flac", "A", 1),
@@ -4253,7 +4253,7 @@ mod tests {
 
     #[test]
     fn each_library_has_its_own_id() {
-        let dir = temp_dir("libid", &["state", "A", "B"]);
+        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         assert_eq!(lib.library_version().unwrap(), None);
         let mut ids = Vec::new();
@@ -4280,7 +4280,7 @@ mod tests {
     // Bugs caught: 1, False positives: 0
     #[test]
     fn the_inbox_counts_its_changes() {
-        let lib = Library::open(&temp_db("inboxcount")).unwrap();
+        let (_dir, lib) = temp_index();
         let inbox = |lib: &Library| generation(&lib.conn(), "main", INBOX_GENERATION).unwrap();
         assert_eq!(inbox(&lib), 0);
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
@@ -4303,7 +4303,7 @@ mod tests {
 
     #[test]
     fn an_import_over_a_stale_row_takes_the_import_time() {
-        let dir = temp_dir("libstale", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
@@ -4330,7 +4330,7 @@ mod tests {
 
     #[test]
     fn a_moved_library_keeps_its_index_and_rules() {
-        let dir = temp_dir("libmove", &["old", "new", "Lib"]);
+        let (_temp, dir) = temp_dir(&["old", "new", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("old")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
@@ -4407,7 +4407,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn covers_are_found_again_after_the_library_moves() {
-        let dir = temp_dir("libcovers", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
@@ -4435,7 +4435,7 @@ mod tests {
 
     #[test]
     fn prepared_copies_are_recorded_one_by_one_and_forgotten_together() {
-        let lib = Library::open(&temp_db("prepared-copies")).unwrap();
+        let (_dir, lib) = temp_index();
         let copy = |n: u64| PreparedCopy {
             path: format!("/m/A/.coversync-tmp-1-{n}.flac"),
             dev: 1,
@@ -4454,7 +4454,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn a_track_a_save_moves_keeps_its_id_and_its_albums_cover_is_found_again() {
-        let dir = temp_dir("movedcover", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
@@ -4510,7 +4510,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn originals_stay_linked_to_their_copies_as_these_move() {
-        let dir = temp_dir("importlinks", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
             .unwrap();
@@ -4642,7 +4642,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn albums_carry_their_recorded_cover_version() {
-        let lib = Library::open(&temp_db("coverversion")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
         let version = |lib: &Library| {
             lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
@@ -4668,7 +4668,7 @@ mod tests {
 
     #[test]
     fn the_database_is_created_by_the_first_import() {
-        let dir = temp_dir("libwait", &["state"]);
+        let (_temp, dir) = temp_dir(&["state"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let saved = lib
@@ -4724,7 +4724,7 @@ mod tests {
 
     #[test]
     fn edits_saved_while_the_folder_is_away_win() {
-        let dir = temp_dir("libaway", &["state", "other", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "other", "Lib"]);
         let root = dir.join("Lib");
         let away = dir.join("Lib.away");
         let lib = Library::open_in(&dir.join("state")).unwrap();
@@ -4750,7 +4750,7 @@ mod tests {
 
     #[test]
     fn track_ids_of_another_library_name_nothing() {
-        let dir = temp_dir("libids", &["state", "A", "B"]);
+        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let mut ids = Vec::new();
         for name in ["A", "B"] {
@@ -4774,7 +4774,7 @@ mod tests {
     #[test]
     fn a_folder_that_cant_hold_the_database_is_indexed_in_memory() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("libro", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
         if std::fs::create_dir(root.join("probe")).is_ok() {
@@ -4810,7 +4810,7 @@ mod tests {
     #[test]
     fn a_database_that_cant_be_written_is_retried_once_fixed() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("libdbro", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
@@ -4844,7 +4844,7 @@ mod tests {
 
     #[test]
     fn rebuilding_an_in_memory_index_does_not_retarget_old_ids() {
-        let dir = temp_dir("libmemids", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let open = |rel: &str| {
             let lib = Library::open_in(&dir.join("state")).unwrap();
@@ -4864,7 +4864,7 @@ mod tests {
 
     #[test]
     fn files_of_another_library_folder_are_left_out() {
-        let dir = temp_dir("libother", &["state", "Lib", "Other"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib", "Other"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
             .unwrap();
@@ -4883,7 +4883,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn custom_tag_values_lists_each_value_once() {
-        let dir = temp_dir("custom_vals", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let root = dir.join("Lib");
         let mut setup = with_folder(&root, &[]);
@@ -4921,7 +4921,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn hide_tracks_hides_matching_library_tracks_and_restores_when_disabled() {
-        let dir = temp_dir("hide_tracks", &["state", "Lib", "Inbox"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib", "Inbox"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let root = dir.join("Lib");
         let inbox = dir.join("Inbox");

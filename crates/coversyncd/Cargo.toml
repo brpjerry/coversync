@@ -37,3 +37,4 @@ coversync-cli = { path = "../coversync-cli" }
 coversync-desktop-core = { path = "../coversync-desktop-core" }
 coversync-proxy = { path = "../coversync-proxy" }
 coversync-replica = { path = "../coversync-replica" }
+tempfile = "3.27.0"

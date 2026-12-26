@@ -724,20 +724,15 @@ pub struct DeviceFiles {
 mod tests {
     use super::*;
 
-    fn store(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "coversyncd-sync-store-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("inbox.sqlite3");
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("inbox.sqlite3");
         // The sync tables' trigger is on the login tables' devices.
         Connection::open(&path)
             .unwrap()
             .execute_batch("CREATE TABLE devices (id INTEGER PRIMARY KEY)")
             .unwrap();
-        Store::open(&path).unwrap()
+        (dir, Store::open(&path).unwrap())
     }
 
     fn put(path: &str, hash: &str) -> Fact {
@@ -770,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_report_sent_twice_changes_nothing_the_second_time() {
-        let s = store("replay");
+        let (_dir, s) = store();
         s.apply_facts(1, &[put("a", "h1"), put("b", "h2")], &[], |_, _| None, 0)
             .unwrap();
         // a and b trade places through a temporary name; the reply is lost

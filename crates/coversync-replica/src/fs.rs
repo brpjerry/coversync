@@ -934,21 +934,12 @@ mod tests {
     use crate::storage::{Entry, Storage};
     use std::io::{Read, Write};
 
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "coversync-replica-fs-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     // Bugs caught: 1, False positives: 0
     #[test]
     fn files_go_where_the_plan_says_and_nowhere_else() {
-        let dir = scratch("basic");
-        let s = FsStorage::open(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let s = FsStorage::open(dir).unwrap();
         s.create_dirs("A/B").unwrap();
         let mut p = s.write_partial("x", false).unwrap();
         p.write_all(b"hello").unwrap();
@@ -995,7 +986,8 @@ mod tests {
             ]
         );
         // Nothing leads out of the folder, or into the client's own.
-        let outside = scratch("basic-outside");
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path();
         let up = format!("../{}/x", outside.file_name().unwrap().display());
         for bad in [
             up.as_str(),
@@ -1013,9 +1005,8 @@ mod tests {
             assert!(s.rename(bad, "A/new.flac").is_err_and(invalid), "{bad}");
             drop(s.write_partial("z", false).unwrap());
             assert!(s.publish("z", bad, false).is_err_and(invalid), "{bad}");
-            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{bad}");
+            assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0, "{bad}");
         }
-        let _ = std::fs::remove_dir_all(&outside);
 
         s.write_marker(br#"{"device":1,"epoch":"e"}"#).unwrap();
         assert_eq!(
@@ -1033,7 +1024,7 @@ mod tests {
         // One sync in a folder at a time.
         let held = s.lock().unwrap();
         assert!(held.is_some());
-        let other = FsStorage::open(&dir).unwrap();
+        let other = FsStorage::open(dir).unwrap();
         assert!(other.lock().is_err());
         drop(held);
         assert!(other.lock().unwrap().is_some());
@@ -1044,46 +1035,42 @@ mod tests {
         s.end_changes().unwrap();
         assert!(!s.begin_changes().unwrap());
         s.end_changes().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
     #[cfg(unix)]
     #[test]
     fn a_folder_without_flock_is_held_once_until_its_let_go() {
-        let [dir, other] = ["in-use", "in-use-other"].map(scratch);
+        let [dir, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
         let hold = |dir: &Path| {
             let lock = std::fs::File::create(dir.join("lock")).unwrap();
             super::imp::InUse::take(lock)
         };
-        let held = hold(&dir).unwrap();
-        let refused = hold(&dir).err().unwrap();
+        let held = hold(dir.path()).unwrap();
+        let refused = hold(dir.path()).err().unwrap();
         assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
-        assert!(hold(&other).is_ok());
+        assert!(hold(other.path()).is_ok());
         drop(held);
-        assert!(hold(&dir).is_ok());
-        for dir in [dir, other] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        assert!(hold(dir.path()).is_ok());
     }
 
     // Bugs caught: 0, False positives: 1
     #[cfg(unix)]
     #[test]
     fn links_in_the_folder_are_never_followed() {
-        let dir = scratch("links");
-        let outside = scratch("links-outside");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let outside = outside.path();
         std::fs::write(outside.join("victim"), b"keep me").unwrap();
-        let s = FsStorage::open(&dir).unwrap();
+        let s = FsStorage::open(dir).unwrap();
         // Android's shared storage holds no links at all.
-        match std::os::unix::fs::symlink(&outside, dir.join("Linked")) {
+        match std::os::unix::fs::symlink(outside, dir.join("Linked")) {
             Err(e)
                 if cfg!(target_os = "android")
                     && e.kind() == std::io::ErrorKind::PermissionDenied =>
             {
                 eprintln!("skipped: {e}");
-                let _ = std::fs::remove_dir_all(&dir);
-                let _ = std::fs::remove_dir_all(&outside);
                 return;
             }
             made => made.unwrap(),
@@ -1108,7 +1095,5 @@ mod tests {
         let mut listed = Vec::new();
         s.list(&|| false, &mut |l| listed.push(l.path)).unwrap();
         assert!(listed.is_empty(), "{listed:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 }

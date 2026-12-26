@@ -18,24 +18,22 @@ const AUDIO: &[u8] = b"0123456789abcdefghij";
 
 /// A copy holding one track, number 7, which notes who asked.
 struct Copy {
+    _dir: tempfile::TempDir,
     file: std::path::PathBuf,
     asked: Mutex<Vec<i64>>,
     asker: Mutex<Option<Asker>>,
 }
 
 impl Copy {
-    fn new(name: &str) -> Arc<Self> {
-        let dir = std::env::temp_dir().join(format!(
-            "coversync-proxy-local-{name}-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("07.flac");
+    fn new() -> Arc<Self> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("07.flac");
         std::fs::File::create(&file)
             .unwrap()
             .write_all(AUDIO)
             .unwrap();
         Arc::new(Self {
+            _dir: dir,
             file,
             asked: Mutex::default(),
             asker: Mutex::default(),
@@ -72,7 +70,7 @@ async fn window_with(copy: &Arc<Copy>, prefix: &str) -> (Window, Log) {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_track_this_computer_holds_is_played_from_its_copy() {
-    let copy = Copy::new("held");
+    let copy = Copy::new();
     for (prefix, path) in [
         ("/coversync/", "/coversync/api/tracks/7/stream"),
         ("/", "/api/tracks/7/stream"),
@@ -127,7 +125,7 @@ async fn a_track_this_computer_holds_is_played_from_its_copy() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn everything_else_still_comes_from_the_server() {
-    let copy = Copy::new("not-held");
+    let copy = Copy::new();
     let (window, log) = window_with(&copy, "/coversync/").await;
     // A track the copy doesn't have.
     let res = window.get("/coversync/api/tracks/8/stream").await;
@@ -161,7 +159,7 @@ async fn everything_else_still_comes_from_the_server() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn the_app_asks_the_server_as_this_computers_device() {
-    let copy = Copy::new("asker");
+    let copy = Copy::new();
     let (window, log) = window_with(&copy, "/coversync/").await;
     window.get("/coversync/api/tracks/7/stream").await;
     let asker = copy.asker.lock().unwrap().clone().unwrap();

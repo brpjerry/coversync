@@ -1058,7 +1058,7 @@ mod tests {
     /// A scratch folder holding a state database and a Library folder with
     /// its own database, as an import leaves it; gone when dropped.
     struct Scratch {
-        dir: PathBuf,
+        dir: tempfile::TempDir,
         root: PathBuf,
         lib: Library,
     }
@@ -1069,23 +1069,13 @@ mod tests {
         }
     }
 
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
+    fn scratch() -> Scratch {
+        scratch_in(tempfile::tempdir().unwrap())
     }
 
-    fn scratch(name: &str) -> Scratch {
-        scratch_in(&std::env::temp_dir(), name)
-    }
-
-    /// A [`scratch`] folder made in `base`, new: its own, whoever else
-    /// uses `base`.
-    fn scratch_in(base: &Path, name: &str) -> Scratch {
-        let dir = base.join(format!("coversync-relocate-{name}-{}", random_id()));
-        fs::create_dir(&dir).unwrap();
-        let root = dir.join("Lib");
-        let lib = Library::open(&dir.join("state.sqlite3")).unwrap();
+    fn scratch_in(dir: tempfile::TempDir) -> Scratch {
+        let root = dir.path().join("Lib");
+        let lib = Library::open(&dir.path().join("state.sqlite3")).unwrap();
         lib.set_library_setup(LibrarySetup {
             folder: Some(root.display().to_string()),
             ..Default::default()
@@ -1117,7 +1107,7 @@ mod tests {
 
     #[test]
     fn a_new_album_title_moves_its_tracks_and_other_files_trading_places() {
-        let s = scratch("album");
+        let s = scratch();
         let old = s.root.join("Artist/Record");
         touch(&old.join("01 - One.flac"), "one");
         touch(&old.join("02 - Two.flac"), "two");
@@ -1151,7 +1141,7 @@ mod tests {
 
     #[test]
     fn a_title_change_renames_one_file_and_leaves_the_rest() {
-        let s = scratch("title");
+        let s = scratch();
         let dir = s.root.join("Artist/Record");
         touch(&dir.join("01 - One.flac"), "one");
         touch(&dir.join("02 - Two.flac"), "two");
@@ -1191,7 +1181,7 @@ mod tests {
 
     #[test]
     fn a_failed_move_puts_every_file_back_and_recovery_undoes_unindexed_ones() {
-        let s = scratch("undo");
+        let s = scratch();
         let old = s.root.join("A/Old");
         touch(&old.join("01 - One.flac"), "one");
         touch(&old.join("02 - Two.flac"), "two");
@@ -1236,7 +1226,7 @@ mod tests {
 
     #[test]
     fn removed_tracks_take_their_albums_cover_and_folders_and_nothing_else() {
-        let s = scratch("remove");
+        let s = scratch();
         let r = &s.root;
         for f in [
             "A/Rec/Disc 1/1.flac",
@@ -1284,7 +1274,7 @@ mod tests {
         assert!(r.join("Booklet/booklet.png").exists());
 
         // A link on the way stops it there, and nothing outside is touched.
-        let outside = s.dir.join("outside");
+        let outside = s.dir.path().join("outside");
         touch(&outside.join("x.flac"), "outside");
         std::os::unix::fs::symlink(&outside, r.join("Linked")).unwrap();
         std::os::unix::fs::symlink(outside.join("x.flac"), r.join("Shared/l.flac")).unwrap();
@@ -1308,8 +1298,8 @@ mod tests {
 
     #[test]
     fn links_on_the_way_are_refused_and_nothing_outside_is_touched() {
-        let s = scratch("links");
-        let outside = s.dir.join("outside");
+        let s = scratch();
+        let outside = s.dir.path().join("outside");
         touch(&outside.join("x.flac"), "outside");
         // A linked album folder, which a scan follows.
         std::os::unix::fs::symlink(&outside, s.root.join("Linked")).unwrap();
@@ -1337,7 +1327,7 @@ mod tests {
 
     #[test]
     fn a_folder_the_album_leaves_holds_only_its_tracks_and_covers() {
-        let s = scratch("contents");
+        let s = scratch();
         let old = s.root.join("A/Old");
         touch(&old.join("01 - X.flac"), "x");
         touch(&old.join("cover.jpg"), "art");
@@ -1382,7 +1372,7 @@ mod tests {
         let Some(base) = std::env::var_os("COVERSYNC_CASEFOLD_DIR") else {
             return;
         };
-        let s = scratch_in(Path::new(&base), "case");
+        let s = scratch_in(tempfile::tempdir_in(base).unwrap());
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
         assert!(
@@ -1400,7 +1390,7 @@ mod tests {
 
     #[test]
     fn a_link_to_a_path_from_its_own_folder_doesnt_move() {
-        let s = scratch("rel-link");
+        let s = scratch();
         touch(&s.root.join("A/Old/real.flac"), "x");
         let from = s.root.join("A/Old/01 - X.flac");
         std::os::unix::fs::symlink("real.flac", &from).unwrap();
@@ -1429,7 +1419,7 @@ mod tests {
 
     #[test]
     fn a_hard_link_elsewhere_isnt_taken_for_the_file_leaving() {
-        let s = scratch("hard-link");
+        let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
         // Another name for the same file, where the file would go.
@@ -1490,7 +1480,7 @@ mod tests {
     #[test]
     fn a_place_that_cant_be_looked_in_keeps_its_record() {
         use std::os::unix::fs::PermissionsExt;
-        let s = scratch("unreadable");
+        let s = scratch();
         touch(&s.root.join("A/Locked/cover.jpg"), "art");
         let r = record_of(&s, 0, "A/Locked/cover.jpg", None, "B/cover.jpg");
         let locked = s.root.join("A/Locked");
@@ -1515,7 +1505,7 @@ mod tests {
 
     #[test]
     fn a_file_replaced_after_it_was_recorded_isnt_moved() {
-        let s = scratch("replaced");
+        let s = scratch();
         touch(&s.root.join("A/01 - X.flac"), "x");
         let r = MoveRecord {
             ino: 1,
@@ -1536,7 +1526,7 @@ mod tests {
     #[test]
     fn a_folder_doesnt_take_the_place_of_a_file_that_leaves() {
         // Undoing that would find the folder in the file's way.
-        let s = scratch("file-to-folder");
+        let s = scratch();
         let from = s.root.join("A/Old.flac");
         touch(&from, "x");
         let t = Template::parse("{album_artist}/{album}/{title}", &[]).unwrap();
@@ -1551,8 +1541,8 @@ mod tests {
 
     #[test]
     fn a_record_this_coversyncd_didnt_make_is_left_alone() {
-        let s = scratch("bad-record");
-        let outside = s.dir.join("outside");
+        let s = scratch();
+        let outside = s.dir.path().join("outside");
         touch(&outside.join("x.flac"), "outside");
         touch(&s.root.join("A/x.flac"), "inside");
         let st = fs::metadata(outside.join("x.flac")).unwrap();
@@ -1593,7 +1583,7 @@ mod tests {
 
     #[test]
     fn a_rollback_leaves_empty_folders_it_didnt_make() {
-        let s = scratch("own-folders");
+        let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
         touch(&s.root.join("A/Old/02 - Y.flac"), "y");
@@ -1633,7 +1623,7 @@ mod tests {
 
     #[test]
     fn a_file_turned_into_a_link_after_planning_doesnt_move() {
-        let s = scratch("late-link");
+        let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
         touch(&s.root.join("A/Old/real.flac"), "real");
@@ -1656,9 +1646,8 @@ mod tests {
 
     #[test]
     fn moves_wait_for_the_librarys_own_database() {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-relocate-memory-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let root = dir.join("Lib");
         touch(&root.join("A/Old/01 - X.flac"), "x");
         let lib = Library::open(&dir.join("state.sqlite3")).unwrap();
@@ -1681,12 +1670,11 @@ mod tests {
         let err = apply(&lib, &p).unwrap_err().to_string();
         assert!(err.contains("database yet"), "{err}");
         assert_eq!(read(&root.join("A/Old/01 - X.flac")), "x");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn what_the_structure_cant_place_is_refused() {
-        let s = scratch("refused");
+        let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
         let one = |values| [(from.clone(), values)];
@@ -1741,7 +1729,7 @@ mod tests {
 
     #[test]
     fn covers_go_where_an_album_goes_and_stay_when_it_splits() {
-        let s = scratch("covers");
+        let s = scratch();
         // Into a folder of its own inside the old one.
         let rec = s.root.join("A/Record");
         touch(&rec.join("01 - X.flac"), "x");
@@ -1847,7 +1835,7 @@ mod tests {
 
     #[test]
     fn a_flat_album_into_disc_folders_takes_its_cover() {
-        let s = scratch("into-discs");
+        let s = scratch();
         let old = s.root.join("A/Old");
         touch(&old.join("01 - X.flac"), "x");
         touch(&old.join("02 - Y.flac"), "y");
@@ -1881,7 +1869,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_disc_taken_back_out_of_an_album_leaves_it_its_cover() {
-        let s = scratch("disc-back");
+        let s = scratch();
         for file in ["A/cover.jpg", "A/Disc 1/1.flac", "A/Disc 2/1.flac"] {
             touch(&s.root.join(file), file);
         }
@@ -1901,7 +1889,7 @@ mod tests {
 
     #[test]
     fn audio_kept_in_coversyncs_own_folder_leaves_its_files_there() {
-        let s = scratch("own-source");
+        let s = scratch();
         let own = s.root.join(".coversync");
         touch(&own.join("01 - X.flac"), "x");
         let p = plan(
@@ -1920,7 +1908,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn plan_keeping_album_refuses_to_split_album_across_folders() {
-        let s = scratch("keep-album-intact");
+        let s = scratch();
         let old = s.root.join("Old");
         touch(&old.join("01.flac"), "a");
         touch(&old.join("02.flac"), "b");

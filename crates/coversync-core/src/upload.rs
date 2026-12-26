@@ -1112,15 +1112,12 @@ mod tests {
     use super::*;
 
     /// A fresh uploads folder, and uploads taken into it.
-    fn uploads(name: &str) -> (PathBuf, Uploads) {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-upload-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let folder = dir.canonicalize().unwrap().join("Uploads");
+    fn uploads() -> (tempfile::TempDir, PathBuf, Uploads) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("Uploads");
         let u = Uploads::default();
         assert_eq!(u.set_folder(Some(folder.clone())), 0);
-        (folder, u)
+        (dir, folder, u)
     }
 
     /// Write `data` to file `index` from 0, without flushing it.
@@ -1247,7 +1244,7 @@ mod tests {
 
     #[test]
     fn chunks_land_at_their_offsets_in_any_order_and_finish_into_a_folder() {
-        let (folder, u) = uploads("chunks");
+        let (_dir, folder, u) = uploads();
         let one = bytes_of(100, 1);
         let two = bytes_of(30, 2);
         let files = [("CD1/01.flac", 100), ("CD2/01.flac", 30), ("empty.log", 0)];
@@ -1288,7 +1285,7 @@ mod tests {
 
     #[test]
     fn a_cut_chunk_keeps_what_arrived_and_resumes() {
-        let (_, u) = uploads("cut");
+        let (_dir, _, u) = uploads();
         let data = bytes_of(64, 3);
         let up = u.start(new("A", &[("a.flac", 64)])).unwrap();
         // The connection drops after 20 bytes: the writer goes without closing.
@@ -1310,7 +1307,7 @@ mod tests {
 
     #[test]
     fn finishing_flushes_what_is_left_many_at_once() {
-        let (folder, u) = uploads("flushleft");
+        let (_dir, folder, u) = uploads();
         let names: Vec<String> = (0..FLUSH_ONE_BY_ONE + 4)
             .map(|i| format!("{i:02}.flac"))
             .collect();
@@ -1333,7 +1330,7 @@ mod tests {
 
     #[test]
     fn chunks_past_the_end_are_refused() {
-        let (_, u) = uploads("past");
+        let (_dir, _, u) = uploads();
         let up = u.start(new("A", &[("a.flac", 10)])).unwrap();
         assert!(matches!(up.writer(0, 11), Err(Error::Invalid(_))));
         assert!(
@@ -1345,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_taken_name_gets_a_number_and_nothing_is_overwritten() {
-        let (folder, u) = uploads("clash");
+        let (_dir, folder, u) = uploads();
         fs::create_dir_all(folder.join("Album")).unwrap();
         fs::write(folder.join("Album/01.flac"), b"mine").unwrap();
         fs::create_dir_all(folder.join("Album (2)")).unwrap();
@@ -1360,7 +1357,7 @@ mod tests {
 
     #[test]
     fn cancelling_removes_what_was_staged() {
-        let (folder, u) = uploads("cancel");
+        let (_dir, folder, u) = uploads();
         let up = u.start(new("A", &[("a.flac", 10)])).unwrap();
         chunk(&up, 0, 0, &[1; 5]).unwrap();
         u.cancel(up.id()).unwrap();
@@ -1379,7 +1376,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let (folder, u) = uploads("readonly");
+        let (_dir, folder, u) = uploads();
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
         let refused = u.start(new("A", &[("a.flac", 1)]));
@@ -1399,7 +1396,7 @@ mod tests {
 
     #[test]
     fn uploads_that_dont_fit_are_refused_up_front() {
-        let (folder, u) = uploads("space");
+        let (_dir, folder, u) = uploads();
         let free = free_space(folder.parent().unwrap()).unwrap();
         let first = u.start(new("A", &[("a.flac", free / 2)])).unwrap();
         // What the first one has still to come counts against the second.
@@ -1420,7 +1417,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_restart_removes_what_was_staged_and_nothing_else() {
-        let (folder, u) = uploads("restart");
+        let (_dir, folder, u) = uploads();
         let up = u.start(new("A", &[("CD1/a.flac", 10)])).unwrap();
         chunk(&up, 0, 0, &[7; 6]).unwrap();
         let mine = folder.join("Mine");
@@ -1439,7 +1436,7 @@ mod tests {
 
     #[test]
     fn idle_uploads_are_removed() {
-        let (folder, u) = uploads("idle");
+        let (_dir, folder, u) = uploads();
         let idle = u.start(new("A", &[("a.flac", 1)])).unwrap();
         let busy = u.start(new("B", &[("b.flac", 2)])).unwrap();
         assert_eq!(u.expire(now() + 60), 0);
@@ -1451,7 +1448,7 @@ mod tests {
 
     #[test]
     fn a_new_uploads_folder_cancels_uploads_into_the_old_one() {
-        let (folder, u) = uploads("moved");
+        let (_dir, folder, u) = uploads();
         let up = u.start(new("A", &[("a.flac", 1)])).unwrap();
         let other = folder.with_file_name("Elsewhere");
         assert_eq!(u.set_folder(Some(other.clone())), 1);
@@ -1474,7 +1471,7 @@ mod tests {
 
     #[test]
     fn an_uploads_folder_needs_the_folder_holding_it() {
-        let (folder, _u) = uploads("parent");
+        let (_dir, folder, _u) = uploads();
         assert!(check_parent(&folder, "uploads").is_ok() && can_write(&folder));
         let away = folder.join("Unmounted/Uploads");
         assert!(check_parent(&away, "uploads").is_err());
@@ -1491,7 +1488,7 @@ mod tests {
 
     #[test]
     fn another_spelling_of_the_folder_keeps_uploads_under_way() {
-        let (folder, u) = uploads("alias");
+        let (_dir, folder, u) = uploads();
         fs::create_dir_all(&folder).unwrap();
         let up = u.start(new("A", &[("a.flac", 3)])).unwrap();
         chunk(&up, 0, 0, b"abc").unwrap();
@@ -1524,7 +1521,7 @@ mod tests {
         );
         assert!(check_files(&new("A", &[("a.flac", i64::MAX as u64)]).files).is_ok());
         // Big uploads' reservations add up without wrapping around.
-        let (_, u) = uploads("huge");
+        let (_dir, _, u) = uploads();
         for _ in 0..3 {
             assert!(matches!(
                 u.start(new("A", &[("a.flac", i64::MAX as u64)])),
@@ -1535,7 +1532,7 @@ mod tests {
 
     #[test]
     fn names_the_disk_takes_for_one_are_refused() {
-        let (folder, _u) = uploads("case");
+        let (_dir, folder, _u) = uploads();
         fs::create_dir_all(&folder).unwrap();
         // Where case doesn't count, "A.flac" finds "a.flac" made a moment
         // before; here the file is simply there already.
@@ -1551,7 +1548,7 @@ mod tests {
 
     #[test]
     fn finishing_many_files_keeps_few_open() {
-        let (folder, u) = uploads("descriptors");
+        let (_dir, folder, u) = uploads();
         let n = 300;
         let names: Vec<String> = (0..n).map(|i| format!("{i:03}.flac")).collect();
         let files: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 2)).collect();
@@ -1572,7 +1569,7 @@ mod tests {
 
     #[test]
     fn a_second_finish_waits_for_the_first_and_gets_its_answer() {
-        let (_, u) = uploads("twice");
+        let (_dir, _, u) = uploads();
         let u = Arc::new(u);
         let up = u.start(new("A", &[("a.flac", 2)])).unwrap();
         chunk(&up, 0, 0, b"ab").unwrap();
@@ -1595,7 +1592,7 @@ mod tests {
 
     #[test]
     fn a_move_that_couldnt_be_flushed_is_flushed_when_asked_again() {
-        let (folder, u) = uploads("publish");
+        let (_dir, folder, u) = uploads();
         let up = u.start(new("A", &[("a.flac", 2)])).unwrap();
         chunk(&up, 0, 0, b"ab").unwrap();
         up.probe.fail_publishing.store(true, Ordering::Relaxed);
@@ -1615,7 +1612,7 @@ mod tests {
         if root() {
             return;
         }
-        let (folder, u) = uploads("unreadable-parent");
+        let (_dir, folder, u) = uploads();
         let parent = folder.with_file_name("Shared");
         let inside = parent.join("Uploads");
         fs::create_dir_all(&inside).unwrap();
@@ -1643,7 +1640,7 @@ mod tests {
         if root() {
             return;
         }
-        let (folder, u) = uploads("staging-ro");
+        let (_dir, folder, u) = uploads();
         u.start(new("A", &[("a.flac", 1)])).unwrap();
         let staging = folder.join(STAGING);
         read_only(&staging, true);

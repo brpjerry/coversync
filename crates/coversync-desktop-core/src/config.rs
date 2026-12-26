@@ -331,40 +331,34 @@ mod tests {
         assert_eq!(config.taken_except(&server(1)), [1000]);
     }
 
-    fn open_with(name: &str, json: &str) -> (Store, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-config-{name}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("config.json"), json).unwrap();
-        (Store::open(dir.clone()), dir)
+    fn open_with(json: &str) -> (Store, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.json"), json).unwrap();
+        (Store::open(dir.path().into()), dir)
     }
 
     #[test]
     fn reads_the_first_builds_port() {
         // Kept for the saved server.
-        let (store, dir) = open_with("legacy", r#"{"server": "http://a/", "port": 4000}"#);
+        let (store, dir) = open_with(r#"{"server": "http://a/", "port": 4000}"#);
         assert!(store.get().needs_cache_clear());
         assert_eq!(store.get().ports.get("http://a/"), Some(&4000));
         assert_eq!(store.get().recent, ["http://a/"]);
         store.update(|_| ()).unwrap();
-        let written = fs::read_to_string(dir.join("config.json")).unwrap();
+        let written = fs::read_to_string(dir.path().join("config.json")).unwrap();
         assert!(!written.contains("\"port\""), "{written}");
         assert!(
-            Store::open(dir.clone()).get().needs_cache_clear(),
+            Store::open(dir.path().into()).get().needs_cache_clear(),
             "until the clear is recorded"
         );
         store.update(|config| config.version = VERSION).unwrap();
-        assert!(!Store::open(dir.clone()).get().needs_cache_clear());
-        fs::remove_dir_all(dir).unwrap();
+        assert!(!Store::open(dir.path().into()).get().needs_cache_clear());
 
         // An entry in `ports` wins, and the old port is retired.
-        let (store, dir) = open_with(
-            "legacy-ports",
-            r#"{"server": "http://a/", "port": 4000, "ports": {"http://a/": 5000}}"#,
-        );
+        let (store, _dir) =
+            open_with(r#"{"server": "http://a/", "port": 4000, "ports": {"http://a/": 5000}}"#);
         assert_eq!(store.get().ports.get("http://a/"), Some(&5000));
         assert_eq!(store.get().retired, [4000]);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -378,19 +372,19 @@ mod tests {
             server(1),
             ports.join(", ")
         );
-        let (store, dir) = open_with("ports-only", &json);
+        let (store, _dir) = open_with(&json);
         let mut config = store.get();
         assert!(config.needs_cache_clear(), "its cache may be shared too");
         assert_eq!(config.recent.len(), 4);
         let dropped = config.shown(&server(2), 4002);
         assert!(dropped.is_empty(), "{dropped:?}");
         assert_eq!(config.ports.len(), 4);
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_first_run_has_nothing_to_clear() {
-        let dir = std::env::temp_dir().join(format!("coversync-config-new-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         assert!(!Store::open(dir).get().needs_cache_clear());
     }
 
@@ -411,7 +405,8 @@ mod tests {
 
     #[test]
     fn one_process_holds_the_lock() {
-        let dir = std::env::temp_dir().join(format!("coversync-lock-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let first = ConfigLock::take(&dir).unwrap();
         let second = ConfigLock::take(&dir).err().unwrap();
         assert!(second.contains("already running"), "{second}");
@@ -420,6 +415,5 @@ mod tests {
             ConfigLock::take(&dir).is_ok(),
             "free once the first lets go"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

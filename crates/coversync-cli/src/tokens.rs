@@ -99,9 +99,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_token_file_that_couldnt_be_written_is_known_before_pairing() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-ready-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         // Somewhere it can go, with the folder still to make: ready, and
         // nothing left behind but the folder.
         let fine = Source::File(dir.join("new/token"));
@@ -128,8 +127,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_token_file_is_the_users_alone_and_read_back() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-tokens-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let file = dir.join("sub/token");
         let source = Source::File(file.clone());
         assert_eq!(source.load("https://a/").await.unwrap(), None);

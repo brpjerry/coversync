@@ -396,8 +396,8 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn folders_are_compared_as_the_scan_sees_them() {
-        let dir = std::env::temp_dir().join(format!("coversync-aliases-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         for sub in ["Inbox", "Library"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -426,7 +426,6 @@ mod tests {
         // The default, Uploads in the Inbox folder, is checked too.
         std::os::unix::fs::symlink(dir.join("Library"), dir.join("Inbox/Uploads")).unwrap();
         assert!(!uploads(None));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

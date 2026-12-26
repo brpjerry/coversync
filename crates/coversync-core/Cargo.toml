@@ -47,6 +47,9 @@ walkdir = { version = "2.5.0", optional = true }
 blake3 = "1.8.7"
 regex = "1.13.1"
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 # I/O priority on Linux, access(2) and the uploads' disk calls;
 # moving Library files one name at a time, never following a link.
 [target.'cfg(unix)'.dependencies]

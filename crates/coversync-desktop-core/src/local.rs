@@ -372,18 +372,11 @@ impl LocalFiles for Local {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-local-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::canonicalize(dir).unwrap()
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn only_a_file_in_the_folder_itself_with_the_right_size_is_opened() {
-        let dir = scratch("open");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
         let root = dir.join("music");
         std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
         std::fs::write(root.join("Artist/Album/01.flac"), b"twelve bytes").unwrap();
@@ -576,7 +569,8 @@ not json at all
             }
         }
 
-        let dir = scratch("still-on");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
         let (root, other) = (dir.join("music"), dir.join("other"));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&other).unwrap();

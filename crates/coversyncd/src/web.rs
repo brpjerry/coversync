@@ -160,9 +160,9 @@ mod tests {
     /// server, which that origin stands for, must never use it.
     #[tokio::test]
     async fn nothing_is_served_at_the_desktop_apps_path() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-app-path-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let app = crate::app(crate::test_state(&dir));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let app = crate::app(crate::test_state(dir));
         let status = async |method: &Method, path: &str| {
             let mut req = Request::builder()
                 .method(method.clone())
@@ -205,7 +205,6 @@ mod tests {
             status(&Method::POST, "/library").await,
             StatusCode::NOT_FOUND
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

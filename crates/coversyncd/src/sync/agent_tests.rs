@@ -212,7 +212,7 @@ fn edit(d: &Daemon, n: u32) {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
-    let d = Daemon::new("agent-follows");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -300,7 +300,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
-    let d = Daemon::new("agent-interrupted");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -348,7 +348,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
 // wasn't asked again once the sync was over.)
 #[tokio::test]
 async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
-    let d = Daemon::new("agent-refused");
+    let d = Daemon::new();
     let (first, token) = quick(&d, Scope::Manage);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -381,7 +381,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
 // first the first sync's end, then the empty sync that can follow it.)
 #[tokio::test]
 async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
-    let d = Daemon::new("agent-missing");
+    let d = Daemon::new();
     let (_, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -424,7 +424,7 @@ async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
 // the folder, and filled it when it was found empty.)
 #[tokio::test]
 async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
-    let d = Daemon::new("agent-emptied");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -457,7 +457,7 @@ async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
-    let d = Daemon::new("agent-off");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     let auto = |enabled| DeviceSettings {
         auto: AutoSync {
@@ -501,7 +501,7 @@ async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_sync_that_waits_for_power_still_waits_after_waking() {
-    let d = Daemon::new("agent-wake-held");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     d.settings(
         id,
@@ -550,7 +550,7 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn nothing_starts_by_itself_until_the_desktop_has_said_how_things_are() {
-    let d = Daemon::new("agent-unknown");
+    let d = Daemon::new();
     let (_, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -594,7 +594,7 @@ async fn nothing_starts_by_itself_until_the_desktop_has_said_how_things_are() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn auto_sync_turned_off_while_idle_shows_in_the_status() {
-    let d = Daemon::new("agent-off-idle");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -622,7 +622,7 @@ async fn auto_sync_turned_off_while_idle_shows_in_the_status() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
-    let d = Daemon::new("agent-emptied-running");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -661,7 +661,7 @@ async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() {
-    let d = Daemon::new("agent-wake-off-on");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;

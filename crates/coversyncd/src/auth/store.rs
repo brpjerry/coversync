@@ -735,12 +735,10 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
 
-    fn store(name: &str) -> Store {
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-store-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Store::open(&dir.join("inbox.sqlite3")).unwrap()
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("inbox.sqlite3")).unwrap();
+        (dir, store)
     }
 
     #[test]
@@ -754,7 +752,7 @@ mod tests {
 
     #[test]
     fn the_first_password_and_a_reset() {
-        let s = store("password");
+        let (_dir, s) = store();
         assert_eq!(s.password_hash().unwrap(), None);
         assert!(!s.set_password_hash("$first", 10).unwrap());
         assert_eq!(s.password_hash().unwrap().as_deref(), Some("$first"));
@@ -775,7 +773,7 @@ mod tests {
 
     #[test]
     fn a_reset_during_a_login_leaves_no_session() {
-        let s = store("race");
+        let (_dir, s) = store();
         s.set_password_hash("$old", 0).unwrap();
         // A login reads the hash and checks the password against it, while
         // set-password commits a new one.
@@ -792,10 +790,8 @@ mod tests {
 
     #[test]
     fn a_reset_waits_for_another_writer() {
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-store-busy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("inbox.sqlite3");
         let s = Store::open(&path).unwrap();
         s.conn().execute_batch("PRAGMA journal_mode = WAL").unwrap();
@@ -824,10 +820,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn noting_a_use_doesnt_hold_up_a_check() {
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-store-touch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("inbox.sqlite3");
         let s = Store::open(&path).unwrap();
         s.conn().execute_batch("PRAGMA journal_mode = WAL").unwrap();
@@ -852,7 +846,7 @@ mod tests {
 
     #[test]
     fn sessions_slide_and_expire() {
-        let s = store("sessions");
+        let (_dir, s) = store();
         s.set_password_hash("$pw", 0).unwrap();
         let id = s.create_password_session("$pw", 1000).unwrap().unwrap();
         let fresh = s.session(&id, 1000 + 60).unwrap().unwrap();
@@ -871,7 +865,7 @@ mod tests {
 
     #[test]
     fn logging_out_ends_only_that_session() {
-        let s = store("logout");
+        let (_dir, s) = store();
         s.set_password_hash("$pw", 0).unwrap();
         let a = s.create_password_session("$pw", 0).unwrap().unwrap();
         let b = s.create_password_session("$pw", 0).unwrap().unwrap();
@@ -882,7 +876,7 @@ mod tests {
 
     #[test]
     fn tokens_are_stored_hashed_and_revocable() {
-        let s = store("tokens");
+        let (_dir, s) = store();
         let (id, token) = s.add_device("Desktop", Scope::Manage, 0).unwrap();
         assert!(token.starts_with(TOKEN_PREFIX));
         assert_eq!(token.len(), TOKEN_PREFIX.len() + 43);
@@ -908,7 +902,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_session_with_a_device_isnt_accepted() {
-        let s = store("device-session");
+        let (_dir, s) = store();
         s.set_password_hash("$pw", 0).unwrap();
         let (device, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
         let id = s.create_password_session("$pw", 0).unwrap().unwrap();
@@ -933,7 +927,7 @@ mod tests {
 
     #[test]
     fn pairing_adds_a_device_and_replacing_keeps_its_id() {
-        let s = store("pair");
+        let (_dir, s) = store();
         let (id, token) = s.pair_device(&phone(None), 100).unwrap().unwrap();
         let d = s.device_info(id).unwrap().unwrap();
         assert_eq!(
@@ -992,7 +986,7 @@ mod tests {
 
     #[test]
     fn ids_of_removed_devices_are_never_reused() {
-        let s = store("reuse");
+        let (_dir, s) = store();
         let (a, _) = s.add_device("A", Scope::Manage, 0).unwrap();
         let (b, _) = s.add_device("B", Scope::Manage, 0).unwrap();
         // The highest one goes: SQLite would hand its id out again without
@@ -1007,7 +1001,7 @@ mod tests {
 
     #[test]
     fn revoked_devices_are_kept_until_removed() {
-        let s = store("revoke");
+        let (_dir, s) = store();
         let (a, token) = s.add_device("A", Scope::Manage, 0).unwrap();
         let (b, _) = s.add_device("B", Scope::Sync, 0).unwrap();
         assert!(s.revoke_device(a, 10).unwrap());
@@ -1029,7 +1023,7 @@ mod tests {
 
     #[test]
     fn using_a_token_notes_where_from() {
-        let s = store("seen");
+        let (_dir, s) = store();
         let (id, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
         s.touch_device(id, 10, Some("192.168.1.5"), Some("0.1.0"))
             .unwrap();
@@ -1043,7 +1037,7 @@ mod tests {
 
     #[test]
     fn pairing_setup_round_trips() {
-        let s = store("pairing-setup");
+        let (_dir, s) = store();
         assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
         let setup = PairingSetup { allow_http: true };
         s.set_pairing_setup(&setup).unwrap();
@@ -1054,7 +1048,7 @@ mod tests {
 
     #[test]
     fn sync_settings_are_removed_with_their_device() {
-        let s = store("sync-settings");
+        let (_dir, s) = store();
         let own = DeviceSettings {
             structure: Some("{album}/{title}".into()),
             ..Default::default()
@@ -1080,10 +1074,8 @@ mod tests {
 
     #[test]
     fn a_devices_table_from_before_pairing_is_rebuilt_in_place() {
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-store-migrate-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("inbox.sqlite3");
         // The table from before pairing, with two devices.
         let old = Connection::open(&path).unwrap();

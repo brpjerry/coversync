@@ -19,24 +19,24 @@ const LAN: &str = "192.168.1.20:50000";
 struct App {
     router: Router,
     state: Shared,
+    _dir: Arc<tempfile::TempDir>,
 }
 
-fn app(name: &str) -> App {
-    let dir = std::env::temp_dir().join(format!("coversyncd-auth-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let state = crate::test_state(&dir);
+fn app() -> App {
+    let dir = tempfile::tempdir().unwrap();
+    let state = crate::test_state(dir.path());
     // However slow the password checks, no try comes back mid-test.
     state.auth.stop_clock();
     App {
         router: crate::app(state.clone()),
         state,
+        _dir: Arc::new(dir),
     }
 }
 
 impl App {
-    fn with_password(name: &str) -> App {
-        let app = app(name);
+    fn with_password() -> App {
+        let app = app();
         app.set_password(PASSWORD);
         app
     }
@@ -122,7 +122,7 @@ async fn code(res: Response) -> (StatusCode, String) {
 
 #[tokio::test]
 async fn nothing_is_reachable_before_a_password_is_set() {
-    let app = app("first");
+    let app = app();
     let res = app.get("/api/status", None).await;
     assert!(res.headers().contains_key(header::WWW_AUTHENTICATE));
     let (status, code_) = code(res).await;
@@ -195,7 +195,7 @@ const UNKNOWN: &[&str] = &[
 
 #[tokio::test]
 async fn every_api_route_needs_a_login() {
-    let app = App::with_password("routes");
+    let app = App::with_password();
     let registered = registered_paths();
     assert!(registered.len() >= 25, "{registered:?}");
     assert!(registered.contains(&"/api/tracks/x1/stream".to_owned()));
@@ -235,7 +235,7 @@ async fn every_api_route_needs_a_login() {
 
 #[tokio::test]
 async fn a_login_sets_a_cookie_for_the_ui_path_only() {
-    let app = App::with_password("login");
+    let app = App::with_password();
     let res = app.login_from(LAN, "wrong password").await;
     assert_eq!(
         code(res).await,
@@ -292,7 +292,7 @@ async fn a_login_sets_a_cookie_for_the_ui_path_only() {
 
 #[tokio::test]
 async fn cookie_paths_are_checked() {
-    let app = App::with_password("paths");
+    let app = App::with_password();
     for path in [
         "coversync/",
         "",
@@ -321,7 +321,7 @@ async fn cookie_paths_are_checked() {
 
 #[tokio::test]
 async fn another_sites_page_cant_act_with_the_cookie() {
-    let app = App::with_password("cross-site");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let rescan = |site: Option<&str>| {
         let mut req = Request::post("/api/rescan").header(header::COOKIE, &cookie);
@@ -357,7 +357,7 @@ async fn another_sites_page_cant_act_with_the_cookie() {
 
 #[tokio::test]
 async fn logging_out_ends_the_session() {
-    let app = App::with_password("logout");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let other = app.cookie().await;
     let req = Request::post("/api/logout")
@@ -397,7 +397,7 @@ fn bearer(path: &str, token: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn app_tokens_open_the_api_by_scope() {
-    let app = App::with_password("tokens");
+    let app = App::with_password();
     let (id, token) = app.device(Scope::Manage);
     for path in registered_paths()
         .iter()
@@ -449,7 +449,7 @@ async fn app_tokens_open_the_api_by_scope() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn the_header_tells_a_refused_token_from_other_refusals() {
-    let app = App::with_password("challenge");
+    let app = App::with_password();
     let challenge = |res: Response| {
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
         let value = &res.headers()[header::WWW_AUTHENTICATE];
@@ -470,7 +470,7 @@ async fn the_header_tells_a_refused_token_from_other_refusals() {
 
 #[tokio::test]
 async fn the_event_stream_needs_a_login_and_ends_with_it() {
-    let app = App::with_password("events");
+    let app = App::with_password();
     let res = app.get("/api/events", None).await;
     assert_eq!(
         code(res).await,
@@ -504,7 +504,7 @@ async fn the_event_stream_needs_a_login_and_ends_with_it() {
 
 #[tokio::test]
 async fn resetting_the_password_signs_browsers_out() {
-    let app = App::with_password("reset");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, token) = app.device(Scope::Manage);
     app.set_password("a brand new password");
@@ -526,7 +526,7 @@ async fn resetting_the_password_signs_browsers_out() {
 
 #[tokio::test]
 async fn failed_logins_are_limited_per_client() {
-    let app = App::with_password("limit");
+    let app = App::with_password();
     let me = "192.168.1.30:1000";
     for _ in 0..5 {
         let res = app.login_from(me, "guess").await;
@@ -574,7 +574,7 @@ fn proxied_login(client: &str, password: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn behind_the_proxy_each_client_is_limited_on_its_own() {
-    let app = App::with_password("proxy");
+    let app = App::with_password();
     let caddy = "127.0.0.1:41000";
     for _ in 0..5 {
         let res = app
@@ -595,7 +595,7 @@ async fn behind_the_proxy_each_client_is_limited_on_its_own() {
 
 #[tokio::test]
 async fn failed_logins_are_limited_overall() {
-    let app = App::with_password("overall");
+    let app = App::with_password();
     for i in 0..20 {
         let res = app.login_from(&format!("10.0.3.{i}:1000"), "guess").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "attempt {i}");
@@ -614,7 +614,7 @@ async fn failed_logins_are_limited_overall() {
 
 #[tokio::test]
 async fn what_a_login_is_served_stays_in_the_browser() {
-    let app = App::with_password("private");
+    let app = App::with_password();
     let cookie = app.cookie().await;
     for path in [
         "/api/status",
@@ -657,7 +657,7 @@ async fn what_a_login_is_served_stays_in_the_browser() {
 async fn logins_given_up_on_keep_their_check_slot_until_it_ends() {
     use std::sync::atomic::Ordering::SeqCst;
     use std::time::Duration;
-    let app = App::with_password("slots");
+    let app = App::with_password();
     let probe = &app.state.auth.probe;
     *probe.check_delay.lock().unwrap() = Duration::from_millis(400);
     // Rounds of logins whose clients give up while their passwords are being
@@ -699,7 +699,7 @@ async fn logins_given_up_on_keep_their_check_slot_until_it_ends() {
 
 #[tokio::test]
 async fn hello_needs_no_login() {
-    let app = App::with_password("hello");
+    let app = App::with_password();
     let res = app.get("/api/hello", None).await;
     assert_eq!(res.status(), StatusCode::OK);
     let b = body(res).await;
@@ -790,7 +790,7 @@ fn the_forwarded_scheme_is_the_nearest_proxys() {
 
 #[tokio::test]
 async fn a_cookie_is_secure_only_if_the_nearest_proxy_saw_https() {
-    let app = App::with_password("secure");
+    let app = App::with_password();
     for (lines, secure) in [
         (&["https", "http"][..], false),
         (&["https, http"][..], false),
@@ -827,8 +827,8 @@ mod devices;
 
 #[test]
 fn set_password_works_on_a_new_state_directory() {
-    let dir = std::env::temp_dir().join(format!("coversyncd-setpw-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().join("new");
     // What the command does after reading the password.
     let db = dir.join(coversync_core::db::LOCAL_DB);
     coversync_core::Library::open_in(&dir).unwrap();
