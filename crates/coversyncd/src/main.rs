@@ -106,8 +106,6 @@ pub struct AppState {
     pub uploads: Uploads,
     /// Change notices for clients listening on `/api/events`.
     pub events: events::Events,
-    /// Each device's Library paths, as last worked out.
-    pub device_paths: coversync_core::sync::PathCache,
     /// Devices' syncs: their targets, inventories and sessions.
     pub sync: sync::SyncState,
 }
@@ -372,7 +370,6 @@ async fn run() -> anyhow::Result<()> {
         auth,
         uploads: Uploads::default(),
         events: events::Events::default(),
-        device_paths: Default::default(),
         sync,
     });
     tracing::info!(roots = ?state.roots()?, "starting");
@@ -455,7 +452,6 @@ pub(crate) fn test_state(dir: &std::path::Path) -> Shared {
         auth: auth::Auth::open(&state_dir).unwrap(),
         uploads: Uploads::default(),
         events: events::Events::default(),
-        device_paths: Default::default(),
         sync: sync::SyncState::open(&state_dir, &dir.join("cache")).unwrap(),
     })
 }

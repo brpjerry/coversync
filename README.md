@@ -387,7 +387,8 @@ This is an early-stage project designed for a single user with a password (see
   settings in Sync setup: either the Library's folder structure or a custom one,
   its audio files (the originals, or Opus at 128 to 256 kbit/s), its art
   settings (external cover file and maximum cover width), and automatic sync
-  conditions. For a device that takes Opus, the server converts the Library's
+  conditions. If a custom structure uses a custom tag the Library no longer has,
+  the device's syncs stop with an error naming it. For a device that takes Opus, the server converts the Library's
   FLACs with `ffmpeg` ahead of its syncs, on every core at low priority, and
   keeps the results in the cache folder until no device uses them. Tags,
   pictures, and gapless lengths are preserved, a tag edit reaches the device

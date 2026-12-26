@@ -22,7 +22,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
-use coversync_core::sync::{DeviceSettings, DeviceSync};
+use coversync_core::sync::{DeviceSettings, DeviceSync, device_paths};
 use serde::{Deserialize, Serialize};
 
 use super::pairing::{self, Cancelled, Refused};
@@ -269,7 +269,7 @@ async fn sync_settings(
 }
 
 /// Change a device's sync settings. Saving them unchanged keeps their
-/// version, and with it the paths worked out for them.
+/// version.
 async fn save_sync_settings(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -281,13 +281,9 @@ async fn save_sync_settings(
     let custom = blocking(move || s.lib.library_setup().map(|l| l.rules.custom_tags))
         .await?
         .map_err(Refusal::failed)?;
-    let settings = settings.normalize_with_custom(&custom).map_err(|e| {
-        Refusal::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "bad_settings",
-            e.to_string(),
-        )
-    })?;
+    let settings = settings
+        .normalize_with_custom(&custom)
+        .map_err(bad_settings)?;
     let s = state.clone();
     let sync = blocking(move || {
         let saved = s.auth.store.set_device_sync(id, &settings)?;
@@ -312,8 +308,13 @@ async fn save_sync_settings(
     Ok(Json(sync).into_response())
 }
 
-/// Where every Library file goes on a device: worked out once per version
-/// of its settings and of the Library (see `coversync_core::sync`).
+fn bad_settings(e: coversync_core::Error) -> Refusal {
+    let status = StatusCode::UNPROCESSABLE_ENTITY;
+    Refusal::new(status, "bad_settings", e.to_string())
+}
+
+/// Where every Library file goes on a device (see
+/// `coversync_core::sync::device_paths`).
 async fn sync_paths(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -328,12 +329,14 @@ async fn sync_paths(
             .device_sync(id)
             .map_err(Refusal::failed)?
             .ok_or_else(Refusal::no_device)?;
-        let paths = s
-            .device_paths
-            .paths(&s.lib, id, &sync)
+        let rules = s.lib.library_setup().map_err(Refusal::failed)?.rules;
+        let template = sync.settings.template(&rules).map_err(bad_settings)?;
+        let catalog = s
+            .lib
+            .sync_catalog(template.is_some())
             .map_err(Refusal::failed)?;
-        let body = match paths {
-            Some(paths) => serde_json::to_vec(&*paths),
+        let body = match catalog {
+            Some(catalog) => serde_json::to_vec(&device_paths(catalog, &sync, template)),
             // No Library folder: nothing to sync.
             None => serde_json::to_vec(&serde_json::json!({
                 "library": null,
@@ -409,9 +412,8 @@ async fn remove(
     if !db(&state, move |s| s.remove_device(id)).await? {
         return Err(Refusal::no_device());
     }
-    // A code that would have brought it back goes too, as do its paths.
+    // A code that would have brought it back goes too.
     state.auth.pairings().forget_device(id);
-    state.device_paths.forget(id);
     state.sync.forget(id);
     tracing::info!(device = id, "removed a device");
     Ok(StatusCode::NO_CONTENT.into_response())

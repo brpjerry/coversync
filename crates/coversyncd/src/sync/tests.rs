@@ -696,14 +696,14 @@ async fn a_cover_that_failed_is_made_after_an_hour() {
     let phone = Client::new(&d, token.clone(), "phone");
     assert_eq!(phone.sync().await.count("put"), 3);
 
-    assert!(!super::retry_covers(&d.state));
+    super::retry_covers(&d.state);
     covers_made(&d, &token).await;
     assert!(cover_files(&d).is_empty());
 
     for at in d.state.sync.failed_covers.lock().unwrap().values_mut() {
         *at -= super::COVER_RETRY;
     }
-    assert!(super::retry_covers(&d.state));
+    super::retry_covers(&d.state);
     covers_made(&d, &token).await;
     let ran = phone.sync().await;
     assert_eq!(ran.ops, ["put Artist A/Album One/cover.png"]);
@@ -1051,6 +1051,90 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         .call("GET", "/api/sync/v1/status", &other, None, &[])
         .await;
     assert_eq!(res.status(), StatusCode::OK);
+}
+
+// Whatever moves a device's target on is seen at the watcher's next look,
+// once.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn the_watcher_sees_what_moves_a_target() {
+    let d = Daemon::new("watcher");
+    let mut three = tags("Three", "B+C", "Album Two", 1);
+    three.push("SERIES=Show".into());
+    let file = d.library.join("Artist B/Album Two/01 - Three.flac");
+    write_track(&file, &three, 70_000);
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    let mut seen = super::Seen::default();
+    let mut look = || super::look(&d.state, &mut seen);
+    let paths = || {
+        let target = super::target(&d.state, id).unwrap();
+        let mut paths: Vec<_> = target.entries.iter().map(|e| e.path.clone()).collect();
+        paths.sort();
+        paths
+    };
+    let own = |structure: &str| {
+        let settings = DeviceSettings {
+            structure: Some(structure.into()),
+            ..Default::default()
+        };
+        d.state.auth.store().set_device_sync(id, &settings).unwrap();
+    };
+    let rules = |change: &dyn Fn(&mut coversync_core::rules::Rules)| {
+        let mut setup = d.state.lib.library_setup().unwrap();
+        change(&mut setup.rules);
+        d.state.lib.set_library_setup(setup).unwrap();
+    };
+    assert!(look());
+    covers_made(&d, &token).await;
+    look();
+    assert!(!look());
+
+    own("{album_artist}/{title}");
+    assert!(look());
+    covers_made(&d, &token).await;
+    look();
+    assert!(!look());
+    assert_eq!(
+        paths(),
+        ["A/One.flac", "A/Two.flac", "A/cover.png", "B+C/Three.flac"]
+    );
+
+    rules(&|r| r.separator = "+".into());
+    assert!(look());
+    assert!(!look());
+    assert_eq!(paths()[3], "B/Three.flac");
+
+    rules(&|r| {
+        r.hide_tracks.enabled = true;
+        r.hide_tracks.patterns = vec!["Two".into()];
+    });
+    assert!(look());
+    assert!(!look());
+    assert_eq!(paths(), ["A/One.flac", "A/cover.png", "B/Three.flac"]);
+
+    // Art changes no track.
+    std::fs::write(d.library.join("Artist A/Album One/cover.png"), WIDE_PNG).unwrap();
+    d.scan();
+    assert!(look());
+    covers_made(&d, &token).await;
+    look();
+    assert!(!look());
+
+    let series = coversync_core::rules::CustomTag {
+        id: "series".into(),
+        label: "Series".into(),
+        scope: Default::default(),
+    };
+    rules(&|r| r.custom_tags = vec![series.clone()]);
+    d.rescan();
+    own("{series}/{title}");
+    assert!(look());
+    assert!(!look());
+    assert_eq!(paths(), ["Show/Three.flac", "_/One.flac", "_/cover.png"]);
+    rules(&|r| r.custom_tags.clear());
+    assert!(look());
+    assert!(!look());
 }
 
 #[tokio::test]

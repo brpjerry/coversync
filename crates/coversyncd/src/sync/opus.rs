@@ -28,7 +28,7 @@ use coversync_core::scan::is_gone;
 use coversync_core::sync::{AudioFormat, DeviceSettings};
 
 use super::store::Store;
-use super::target;
+use super::{NoTarget, target};
 use crate::Shared;
 use crate::events::Notice;
 
@@ -424,8 +424,9 @@ fn tidy(state: &Shared) -> anyhow::Result<()> {
     for (device, sync) in state.auth.device_syncs()? {
         if sync.settings.audio.format == AudioFormat::Opus {
             kinds.insert(kind(&sync.settings));
-            if target(state, device).is_err() {
-                return Ok(());
+            match target(state, device) {
+                Ok(_) | Err(NoTarget::BadStructure(_)) => {}
+                Err(_) => return Ok(()),
             }
         }
     }
