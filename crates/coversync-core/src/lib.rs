@@ -51,8 +51,7 @@ pub use inbox::{HiddenStats, InboxSetup, IngestMode};
 #[cfg(feature = "server")]
 pub use lookups::LookupCache;
 pub use model::{
-    Album, AlbumDetail, Collection, IndexVersions, LibraryChanges, LibraryVersion, Save,
-    ScanProgress, TagCoverage, TagEdit, Track,
+    Album, AlbumDetail, Collection, LibraryVersion, Save, ScanProgress, TagCoverage, TagEdit, Track,
 };
 pub use rules::LibrarySetup;
 

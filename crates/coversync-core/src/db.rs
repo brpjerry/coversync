@@ -22,8 +22,8 @@ use crate::cover::Cover;
 use crate::hashes::{FileHash, HashJob};
 use crate::inbox::{HiddenStats, InboxSetup};
 use crate::model::{
-    Album, AlbumDetail, Attention, ChangedTrack, Collection, InboxVersion, IndexVersions,
-    KindCoverage, LibraryChanges, LibraryVersion, RemovedTrack, Save, TagCoverage, Track,
+    Album, AlbumDetail, Attention, Collection, KindCoverage, LibraryVersion, Save, TagCoverage,
+    Track,
 };
 use crate::rules::{self, LibrarySetup};
 use crate::split::Splitter;
@@ -34,9 +34,7 @@ use crate::{Error, Result};
 /// The local database's tables, the Inbox's tracks among them. A removed
 /// track's id is never given to another file (AUTOINCREMENT): clients keep
 /// track ids, and one given out again would point them at the wrong file.
-fn local_schema() -> String {
-    format!(
-        r#"
+const LOCAL_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     path         TEXT NOT NULL UNIQUE,
@@ -63,7 +61,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     format       TEXT NOT NULL,
     tag_keys     TEXT NOT NULL DEFAULT '',
     collection   TEXT NOT NULL DEFAULT 'inbox',
-    tag_values   TEXT NOT NULL DEFAULT '{{}}',
+    tag_values   TEXT NOT NULL DEFAULT '{}',
     -- The Inbox's change counter when the row was last written (see GENERATION).
     generation   INTEGER NOT NULL DEFAULT 0,
     -- Modification time in nanoseconds; -1 when unknown.
@@ -107,15 +105,13 @@ CREATE TABLE IF NOT EXISTS seen_libraries (
     id         TEXT PRIMARY KEY,
     generation INTEGER NOT NULL
 );
-{}
-{}
-INSERT OR IGNORE INTO settings (key, value)
-    VALUES ('{INBOX_GENERATION}', '0'), ('{INBOX_PENDING}', '0');
-"#,
-        stamp_triggers("main", INBOX_GENERATION),
-        inbox_pending_triggers()
-    )
-}
+-- Releases up to v0.2.3 made these; nothing needs them.
+DROP TRIGGER IF EXISTS main.tracks_stamp_insert;
+DROP TRIGGER IF EXISTS main.tracks_stamp_update;
+DROP TRIGGER IF EXISTS main.tracks_pending_delete;
+DROP TRIGGER IF EXISTS main.hidden_pending_insert;
+DROP TRIGGER IF EXISTS main.hidden_pending_delete;
+";
 
 /// The local database's file name, in the state directory.
 pub const LOCAL_DB: &str = "inbox.sqlite3";
@@ -152,23 +148,13 @@ const DATA_COLUMNS: &[&str] = &[
     "mtime_ns",
 ];
 
-/// Change counters, under these keys in each database's settings: the
-/// Library database's counts changes to the Library's tracks, and the local
-/// database's those to the Inbox's (and to which Inbox files are hidden). A
-/// counter only goes up. Each transaction that writes raises it by one, and
-/// the rows it writes (and, in the Library, the removals it records) take
-/// the new value as their `generation`, so in the Library "what changed
-/// since N" is the rows above N. The Inbox keeps no removals, and hiding
-/// files writes no track rows.
+/// Change counters, under these keys in each database's settings, the
+/// Library's and the Inbox's. A counter only goes up. Each transaction that
+/// writes tracks raises it by one, and the rows it writes take the new value as
+/// their `generation`, which an album's version is made from. Removing tracks
+/// from the Library raises its counter too.
 const GENERATION: &str = "generation";
 const INBOX_GENERATION: &str = "inbox_generation";
-
-/// Inbox changes an older coversyncd made that leave no stamped track behind
-/// (deleted tracks, files hidden or shown again): triggers set it to one
-/// above the Inbox's counter, which catches up with it when the local
-/// database next opens. This build's own such writes raise the counter to
-/// the same value themselves.
-const INBOX_PENDING: &str = "inbox_pending_generation";
 
 /// The Library database's own id: a random UUID created with its counter.
 /// A different id is a different Library, whose counter means nothing to a
@@ -176,92 +162,6 @@ const INBOX_PENDING: &str = "inbox_pending_generation";
 /// [`ID_SPAN`]), which only has to tell Libraries apart within one
 /// installation and is too short to be unique everywhere.
 const LIBRARY_ID: &str = "library_id";
-
-/// The value a write takes under `key`: one above its counter, in the
-/// settings of the database the trigger using it belongs to.
-fn next_generation_sql(key: &str) -> String {
-    format!("COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = '{key}'), 0) + 1")
-}
-
-/// Triggers for writes to `schema`'s tracks that leave the generation as it
-/// was, as an older coversyncd's do (it doesn't know the column): they set
-/// it to one above the counter under `key`, the value this build's own
-/// writes take, so those writes are counted too. The counter itself catches
-/// up when this build next opens the local database or attaches the
-/// Library's. A row already above the counter is left alone.
-fn stamp_triggers(schema: &str, key: &str) -> String {
-    let next = next_generation_sql(key);
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS {schema}.tracks_stamp_insert AFTER INSERT ON tracks
-            WHEN NEW.generation = 0
-            BEGIN UPDATE tracks SET generation = {next} WHERE id = NEW.id; END;
-         CREATE TRIGGER IF NOT EXISTS {schema}.tracks_stamp_update AFTER UPDATE ON tracks
-            WHEN NEW.generation = OLD.generation AND NEW.generation < {next}
-            BEGIN UPDATE tracks SET generation = {next} WHERE id = NEW.id; END;"
-    )
-}
-
-/// What the Library database's change counter needs beyond the `generation`
-/// column: indexes for asking what changed since a generation, a record of
-/// every track removed (its row id and its path relative to the folder, as
-/// the tracks have them), and triggers that keep both up to date whatever
-/// writes or deletes a track. A file back at a removed path is a new track,
-/// under a new id (no id is given out twice: see [`library_schema`]);
-/// its removal stays recorded, so a client applying the changes in order
-/// (see [`LibraryChanges`]) sees the old track go before the new one arrives.
-fn counter_schema(schema: &str) -> String {
-    let next = next_generation_sql(GENERATION);
-    let stamps = stamp_triggers(schema, GENERATION);
-    format!(
-        "CREATE INDEX IF NOT EXISTS {schema}.tracks_generation ON tracks (generation);
-         CREATE TABLE IF NOT EXISTS {schema}.removed (
-             track_id   INTEGER NOT NULL,
-             path       TEXT NOT NULL,
-             album_id   TEXT NOT NULL,
-             generation INTEGER NOT NULL,
-             -- Unix seconds.
-             removed_at INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS {schema}.removed_generation ON removed (generation);
-         {stamps}
-         CREATE TRIGGER IF NOT EXISTS {schema}.tracks_removed AFTER DELETE ON tracks
-            BEGIN INSERT INTO removed (track_id, path, album_id, generation, removed_at)
-                VALUES (OLD.id, OLD.path, OLD.album_id, {next},
-                    CAST(strftime('%s', 'now') AS INTEGER));
-            END;"
-    )
-}
-
-/// Triggers that keep an older coversyncd's Inbox changes that leave no
-/// stamped track behind counted (see [`INBOX_PENDING`]).
-fn inbox_pending_triggers() -> String {
-    let next = next_generation_sql(INBOX_GENERATION);
-    let set = format!("UPDATE settings SET value = {next} WHERE key = '{INBOX_PENDING}'");
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS main.tracks_pending_delete AFTER DELETE ON tracks
-            BEGIN {set}; END;
-         CREATE TRIGGER IF NOT EXISTS main.hidden_pending_insert AFTER INSERT ON hidden
-            BEGIN {set}; END;
-         CREATE TRIGGER IF NOT EXISTS main.hidden_pending_delete AFTER DELETE ON hidden
-            BEGIN {set}; END;"
-    )
-}
-
-/// Raise the Inbox's counter past an older coversyncd's changes: tracks it
-/// wrote (stamped one above the counter) and those it left pending.
-fn settle_inbox_generation(conn: &Connection) -> Result<()> {
-    let highest: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(generation), 0) FROM main.tracks",
-        [],
-        |r| r.get(0),
-    )?;
-    let current = generation(conn, "main", INBOX_GENERATION)?;
-    let settled = highest.max(generation(conn, "main", INBOX_PENDING)?);
-    if settled > current {
-        put_setting(conn, "main", INBOX_GENERATION, &settled)?;
-    }
-    Ok(())
-}
 
 /// A random (version 4) UUID, from SQLite's generator, which the operating
 /// system seeds.
@@ -285,30 +185,11 @@ fn generation(conn: &Connection, schema: &str, key: &str) -> Result<i64> {
     Ok(get_setting(conn, schema, key)?.unwrap_or(0))
 }
 
-/// Raise `schema`'s counter under `key` by one, for a transaction that has
-/// written with the value one above it.
-fn bump(conn: &Connection, schema: &str, key: &str) -> Result<()> {
-    let next = generation(conn, schema, key)? + 1;
-    put_setting(conn, schema, key, &next)
-}
-
-/// Raise the Library database's counter to the highest generation it holds:
-/// rows an older coversyncd wrote are one above it (see [`stamp_triggers`]).
-fn settle_generation(conn: &Connection, schema: &str) -> Result<()> {
-    let highest: Option<i64> = conn.query_row(
-        &format!(
-            "SELECT MAX(g) FROM (SELECT MAX(generation) AS g FROM {schema}.tracks
-                UNION ALL SELECT MAX(generation) FROM {schema}.removed)"
-        ),
-        [],
-        |r| r.get(0),
-    )?;
-    if let Some(highest) = highest
-        && highest > generation(conn, schema, GENERATION)?
-    {
-        put_setting(conn, schema, GENERATION, &highest)?;
-    }
-    Ok(())
+/// Raise the Library's counter by one, for a transaction that has written with
+/// the value one above it.
+fn bump(conn: &Connection) -> Result<()> {
+    let next = generation(conn, "lib", GENERATION)? + 1;
+    put_setting(conn, "lib", GENERATION, &next)
 }
 
 /// The Library database's tables, in the database attached as `schema`, and
@@ -363,14 +244,26 @@ CREATE TABLE IF NOT EXISTS {schema}.settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-{}
+-- Unused, but releases up to v0.2.3 read it when they open a Library.
+CREATE TABLE IF NOT EXISTS {schema}.removed (
+    track_id   INTEGER NOT NULL,
+    path       TEXT NOT NULL,
+    album_id   TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    removed_at INTEGER NOT NULL
+);
+-- Those releases made these; nothing needs them.
+DROP TRIGGER IF EXISTS {schema}.tracks_stamp_insert;
+DROP TRIGGER IF EXISTS {schema}.tracks_stamp_update;
+DROP TRIGGER IF EXISTS {schema}.tracks_removed;
+DROP INDEX IF EXISTS {schema}.tracks_generation;
+DROP INDEX IF EXISTS {schema}.removed_generation;
 {}
 {}
 {}
 INSERT OR IGNORE INTO {schema}.settings (key, value)
     VALUES ('{LIBRARY_ID}', '"{id}"'), ('{GENERATION}', '0');
 "#,
-        counter_schema(schema),
         hash_trigger(schema),
         moves_schema(schema),
         saves_schema(schema)
@@ -572,16 +465,7 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
     conn.execute("ATTACH DATABASE ?1 AS lib_new", [db.to_string_lossy()])?;
     let prepared = (|| -> Result<(i64, bool)> {
         create_library(conn, "lib_new")?;
-        // Before anything raises the counter: an older coversyncd's writes to
-        // a restored copy could take it back up to what was seen.
         renew_if_restored(conn, "lib_new")?;
-        // An older coversyncd, opening the folder elsewhere, adds files
-        // without a time; date them by their modification time now.
-        conn.execute(
-            "UPDATE lib_new.tracks SET added_at = mtime WHERE added_at = 0 AND mtime != 0",
-            [],
-        )?;
-        settle_generation(conn, "lib_new")?;
         // SQLite opens a file it can't write read-only without saying so;
         // writing the prefix (again) checks the file and its folder, which
         // holds the journal, take writes.
@@ -594,9 +478,8 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
         start_reader(conn, "lib_new")?;
         if carry.is_some() {
             // The index carries on, as clients may have seen it: the same
-            // rows, generations and removals, under the same id and counter,
-            // and no id it gave out, even to a track since removed, is given
-            // out again.
+            // rows and generations, under the same id and counter, and no id
+            // it gave out, even to a track since removed, is given out again.
             let cols = [
                 "id",
                 "path",
@@ -612,10 +495,8 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
             .copied()
             .collect::<Vec<_>>()
             .join(", ");
-            let removed = "track_id, path, album_id, generation, removed_at";
             conn.execute_batch(&format!(
                 "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
-                 INSERT INTO lib_new.removed ({removed}) SELECT {removed} FROM lib.removed;
                  INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
                  DELETE FROM lib_new.sqlite_sequence WHERE name = 'tracks';
                  INSERT INTO lib_new.sqlite_sequence
@@ -648,10 +529,7 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
 /// copy, so the generations clients saw beyond its counter will be reused
 /// for other changes. Under a new id, clients start over. Raising the
 /// counter instead wouldn't do: the generations between, which clients saw,
-/// would still name other changes than the ones this copy holds. It reads
-/// the counter as stored, so it runs before anything raises it: an older
-/// coversyncd's writes to the copy, stamped one above, could otherwise take
-/// it back up to what was seen.
+/// would still name other changes than the ones this copy holds.
 fn renew_if_restored(conn: &Connection, schema: &str) -> Result<()> {
     let Some(id) = get_setting::<String>(conn, schema, LIBRARY_ID)? else {
         return Ok(());
@@ -952,14 +830,6 @@ const HIDE: &str = "INSERT INTO hidden (path, hidden_at, copy) VALUES (?1, ?2, ?
 
 /// SQL condition selecting tracks the Inbox shows (not hidden).
 const VISIBLE: &str = "path NOT IN (SELECT path FROM hidden)";
-
-/// Library tracks and removals after a generation. Both read their
-/// generation index from that point on, so they cost the same however large
-/// the Library is.
-const CHANGED_TRACKS: &str = "SELECT id, path, album_id, generation FROM lib.tracks
-    WHERE generation > ?1 ORDER BY generation, id";
-const REMOVED_TRACKS: &str = "SELECT track_id, path, album_id, generation, removed_at
-    FROM lib.removed WHERE generation > ?1 ORDER BY generation, rowid";
 
 /// A file ready to index: its stat data, album id, album directory and tags.
 pub type IndexedFile = (FileStat, String, PathBuf, TrackTags);
@@ -1488,8 +1358,7 @@ impl Library {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        create_tables(&conn, "main", LOCAL_DB, 9..=9, &local_schema())?;
-        settle_inbox_generation(&conn)?;
+        create_tables(&conn, "main", LOCAL_DB, 9..=9, LOCAL_SCHEMA)?;
         conn.execute_batch(&temp_schema())?;
         attach_memory(&conn, None, None)?;
         Ok(Self {
@@ -1615,53 +1484,10 @@ impl Library {
         }
     }
 
-    /// The attached Library's id and change counter, and the Inbox's counter.
-    pub fn index_versions(&self) -> Result<IndexVersions> {
-        let conn = self.conn();
-        Ok(IndexVersions {
-            library: library_version(&conn)?,
-            inbox: InboxVersion {
-                generation: generation(&conn, "main", INBOX_GENERATION)?,
-            },
-        })
-    }
-
-    /// What changed in the Library after generation `since`: the tracks
-    /// written since, and the files removed since. None without a Library
+    /// The attached Library's id and change counter. None without a Library
     /// folder.
-    pub fn library_changes(&self, since: i64) -> Result<Option<LibraryChanges>> {
-        let conn = self.conn();
-        let (Some(library), Some(a)) = (library_version(&conn)?, attached(&conn)?) else {
-            return Ok(None);
-        };
-        let mut stmt = conn.prepare_cached(CHANGED_TRACKS)?;
-        let tracks = stmt
-            .query_map([since], |r| {
-                Ok(ChangedTrack {
-                    id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
-                    path: r.get(1)?,
-                    album_id: r.get(2)?,
-                    generation: r.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut stmt = conn.prepare_cached(REMOVED_TRACKS)?;
-        let removed = stmt
-            .query_map([since], |r| {
-                Ok(RemovedTrack {
-                    id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
-                    path: r.get(1)?,
-                    album_id: r.get(2)?,
-                    generation: r.get(3)?,
-                    removed_at: r.get(4)?,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(Some(LibraryChanges {
-            library,
-            tracks,
-            removed,
-        }))
+    pub fn library_version(&self) -> Result<Option<LibraryVersion>> {
+        library_version(&self.conn())
     }
 
     /// The attached Library's version and folder, read together, while the
@@ -1865,7 +1691,7 @@ impl Library {
             )?;
         }
         if count > 0 {
-            bump(&tx, "lib", GENERATION)?;
+            bump(&tx)?;
         }
         tx.commit()?;
         if count > 0 {
@@ -2147,9 +1973,7 @@ impl Library {
         Ok(())
     }
 
-    /// Forget files, from whichever database holds them. Each database
-    /// that loses a row counts one change; the Library's records each file
-    /// it lost as removed then (see `counter_schema`).
+    /// Forget files, from whichever database holds them.
     pub fn remove_paths(&self, paths: &[PathBuf]) -> Result<()> {
         self.forget(paths, &[])
     }
@@ -2171,13 +1995,13 @@ impl Library {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let library = library_root(&tx)?;
-        let (mut inbox_gone, mut lib_gone) = (0, 0);
+        let mut lib_gone = 0;
         {
             let mut inbox = tx.prepare_cached("DELETE FROM main.tracks WHERE path = ?1")?;
             let mut lib = tx.prepare_cached("DELETE FROM lib.tracks WHERE path = ?1")?;
             let mut show = tx.prepare_cached("DELETE FROM main.hidden WHERE path = ?1")?;
             for p in paths {
-                inbox_gone += inbox.execute([p.to_string_lossy()])?;
+                inbox.execute([p.to_string_lossy()])?;
                 if let Some(rel) = library.as_deref().and_then(|r| p.strip_prefix(r).ok()) {
                     lib_gone += lib.execute([rel.to_string_lossy()])?;
                     // A copy forgotten is no import's any more: a file put
@@ -2186,14 +2010,11 @@ impl Library {
                 }
             }
             for p in shown {
-                inbox_gone += show.execute([p.to_string_lossy()])?;
+                show.execute([p.to_string_lossy()])?;
             }
         }
-        if inbox_gone > 0 {
-            bump(&tx, "main", INBOX_GENERATION)?;
-        }
         if lib_gone > 0 {
-            bump(&tx, "lib", GENERATION)?;
+            bump(&tx)?;
         }
         tx.execute(
             "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
@@ -3255,11 +3076,10 @@ impl Library {
 
     /// Hide the Inbox originals an import copied into the Library, each
     /// linked to its copy (an absolute path in the attached Library folder)
-    /// for [`Self::import_links`]. Hiding any counts as a change to the Inbox.
+    /// for [`Self::import_links`].
     pub fn hide_copied(&self, copied: &[(PathBuf, PathBuf)], now: i64) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let mut hidden = 0;
         {
             // A copy is one original's: another's link to its path is stale.
             let mut unlink =
@@ -3270,15 +3090,12 @@ impl Library {
             for (original, copy) in copied {
                 unlink.execute([copy.to_string_lossy(), original.to_string_lossy()])?;
                 unlink_trashed.execute([copy.to_string_lossy()])?;
-                hidden += stmt.execute(params![
+                stmt.execute(params![
                     original.to_string_lossy(),
                     now,
                     copy.to_string_lossy()
                 ])?;
             }
-        }
-        if hidden > 0 {
-            bump(&tx, "main", INBOX_GENERATION)?;
         }
         tx.commit()?;
         Ok(())
@@ -3330,7 +3147,6 @@ impl Library {
                 ])?;
             }
         }
-        bump(&tx, "main", INBOX_GENERATION)?;
         tx.commit()?;
         Ok(())
     }
@@ -3360,14 +3176,7 @@ impl Library {
 
     /// Show every hidden file in the Inbox again. Returns how many were hidden.
     pub fn unhide_all(&self) -> Result<u32> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let shown = tx.execute("DELETE FROM hidden", [])?;
-        if shown > 0 {
-            bump(&tx, "main", INBOX_GENERATION)?;
-        }
-        tx.commit()?;
-        Ok(shown as u32)
+        Ok(self.conn().execute("DELETE FROM hidden", [])? as u32)
     }
 
     /// Inbox tracks with a value longer than its limit in `limits` (kind,
@@ -4174,28 +3983,18 @@ mod tests {
     }
 
     fn library_version(lib: &Library) -> LibraryVersion {
-        lib.index_versions().unwrap().library.unwrap()
-    }
-
-    fn changes(lib: &Library, since: i64) -> LibraryChanges {
-        lib.library_changes(since).unwrap().unwrap()
+        lib.library_version().unwrap().unwrap()
     }
 
     /// The paths and generations of the Library's tracks changed since `since`.
     fn changed(lib: &Library, since: i64) -> Vec<(String, i64)> {
-        changes(lib, since)
-            .tracks
-            .into_iter()
-            .map(|t| (t.path, t.generation))
-            .collect()
-    }
-
-    fn removed(lib: &Library, since: i64) -> Vec<(String, i64)> {
-        changes(lib, since)
-            .removed
-            .into_iter()
-            .map(|t| (t.path, t.generation))
-            .collect()
+        lib.conn()
+            .prepare("SELECT path, generation FROM lib.tracks WHERE generation > ?1 ORDER BY path")
+            .unwrap()
+            .query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     /// The public id of the track indexed at `path`, Inbox or Library.
@@ -4220,7 +4019,10 @@ mod tests {
         let id = track_id(&lib, root.join("A/1.flac"));
         let objects = |lib: &Library| -> Vec<String> {
             lib.conn()
-                .prepare("SELECT name FROM lib.sqlite_schema ORDER BY 1")
+                .prepare(
+                    "SELECT name FROM lib.sqlite_schema
+                     UNION ALL SELECT name FROM main.sqlite_schema ORDER BY 1",
+                )
                 .unwrap()
                 .query_map([], |r| r.get(0))
                 .unwrap()
@@ -4234,10 +4036,26 @@ mod tests {
         own.execute_batch(
             "DROP TRIGGER saved_tracks_removed;
              DROP TABLE saved_tracks;
+             CREATE INDEX tracks_generation ON tracks (generation);
+             CREATE INDEX removed_generation ON removed (generation);
+             CREATE TRIGGER tracks_removed AFTER DELETE ON tracks BEGIN SELECT 1; END;
+             CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
+             CREATE TRIGGER tracks_stamp_update AFTER UPDATE ON tracks BEGIN SELECT 1; END;
              PRAGMA user_version = 6;",
         )
         .unwrap();
         drop(own);
+        let local = Connection::open(dir.join("state").join(LOCAL_DB)).unwrap();
+        local
+            .execute_batch(
+                "CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
+                 CREATE TRIGGER tracks_stamp_update AFTER UPDATE ON tracks BEGIN SELECT 1; END;
+                 CREATE TRIGGER tracks_pending_delete AFTER DELETE ON tracks BEGIN SELECT 1; END;
+                 CREATE TRIGGER hidden_pending_insert AFTER INSERT ON hidden BEGIN SELECT 1; END;
+                 CREATE TRIGGER hidden_pending_delete AFTER DELETE ON hidden BEGIN SELECT 1; END;",
+            )
+            .unwrap();
+        drop(local);
 
         let lib = Library::open_in(&dir.join("state")).unwrap();
         assert_eq!(lib.library_problem().unwrap(), None);
@@ -4335,106 +4153,18 @@ mod tests {
         // The Inbox counts its own changes.
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
         assert_eq!(library_version(&lib).generation, 2);
-        assert_eq!(lib.index_versions().unwrap().inbox.generation, 1);
 
-        // A removed file is recorded, with its album, and leaves the tracks.
-        let album = changes(&lib, 0).tracks[0].album_id.clone();
+        // A removal counts too.
         lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
         assert_eq!(library_version(&lib).generation, 3);
-        let gone = changes(&lib, 2);
-        assert!(gone.tracks.is_empty());
-        assert_eq!(gone.removed.len(), 1);
-        assert_eq!(
-            (
-                gone.removed[0].path.as_str(),
-                gone.removed[0].album_id.as_str()
-            ),
-            ("A/1.flac", album.as_str())
-        );
-        assert_eq!(gone.removed[0].generation, 3);
-        assert!(gone.removed[0].removed_at > 0);
-        let old_id = gone.removed[0].id;
-        assert!(old_id < -ID_SPAN, "a public track id: {old_id}");
+        assert_eq!(changed(&lib, 0), [("A/2.flac".into(), 2)]);
         // Nothing removed, nothing counted.
         lib.remove_paths(&[root.join("A/9.flac"), "/m/b/1.flac".into()])
             .unwrap();
         lib.remove_paths(&[]).unwrap();
         assert_eq!(library_version(&lib).generation, 3);
 
-        // A file back at a removed path is a new track, after the removal,
-        // which stays: in order, the old id goes and the new one arrives.
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 3)])
-            .unwrap();
-        assert_eq!(library_version(&lib).generation, 4);
-        let back = changes(&lib, 2);
-        assert_eq!(
-            (back.removed[0].id, back.removed[0].generation),
-            (old_id, 3)
-        );
-        assert_eq!(back.tracks.len(), 1);
-        assert_eq!(
-            (back.tracks[0].path.as_str(), back.tracks[0].generation),
-            ("A/1.flac", 4)
-        );
-        assert_ne!(back.tracks[0].id, old_id);
-        // Public track ids, as the rest of the API has them.
-        let ids: HashSet<i64> = changes(&lib, 0).tracks.iter().map(|t| t.id).collect();
-        let listed: HashSet<i64> = lib.album_track_ids(&album).unwrap().into_iter().collect();
-        assert_eq!(ids, listed);
         assert_eq!(library_version(&lib).id, start.id);
-    }
-
-    #[test]
-    fn an_older_coversyncds_writes_are_counted() {
-        let (dir, root, lib) = new_library("libolder");
-        lib.upsert(&[
-            library_file(&root, "A/1.flac", "A", 1),
-            library_file(&root, "A/2.flac", "A", 1),
-        ])
-        .unwrap();
-        drop(lib);
-
-        // What an older coversyncd does to the database: its upsert and
-        // delete know nothing of the generation.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        let upsert = "INSERT INTO tracks (path, mtime, size, album_id, album_dir, title, artist,
-                album, duration_ms, format, added_at)
-             VALUES (?1, 5, 1, 'x', 'A', 't', 'a', 'A', 0, 'FLAC', 5)
-             ON CONFLICT (path) DO UPDATE SET mtime = excluded.mtime, title = excluded.title";
-        own.execute(upsert, ["A/1.flac"]).unwrap();
-        own.execute(upsert, ["A/3.flac"]).unwrap();
-        own.execute("DELETE FROM tracks WHERE path = 'A/2.flac'", [])
-            .unwrap();
-        let rows: Vec<(String, i64)> = own
-            .prepare("SELECT path, generation FROM tracks ORDER BY path")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
-        // One above the counter, which it leaves as it was.
-        assert_eq!(rows, [("A/1.flac".into(), 2), ("A/3.flac".into(), 2)]);
-        let counter: String = own
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'generation'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(counter, "1");
-        drop(own);
-
-        // This build catches the counter up when it attaches the database.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib).generation, 2);
-        assert_eq!(
-            changed(&lib, 1),
-            [("A/1.flac".into(), 2), ("A/3.flac".into(), 2)]
-        );
-        assert_eq!(removed(&lib, 1), [("A/2.flac".into(), 2)]);
-        lib.upsert(&[library_file(&root, "A/3.flac", "A", 9)])
-            .unwrap();
-        assert_eq!(changed(&lib, 2), [("A/3.flac".into(), 3)]);
     }
 
     #[test]
@@ -4499,16 +4229,9 @@ mod tests {
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 2)])
             .unwrap();
         let seen = lib.album(&album).unwrap().unwrap();
-        let pairs = |lib: &Library| -> Vec<(i64, i64)> {
-            let changes = lib.library_changes(0).unwrap().unwrap();
-            changes
-                .tracks
-                .iter()
-                .map(|t| (t.id, t.generation))
-                .collect()
-        };
+        let pairs = |lib: &Library| (track_id(lib, root.join("A/1.flac")), changed(lib, 0));
         let seen_pairs = pairs(&lib);
-        assert_eq!(seen_pairs[0].1, 2);
+        assert_eq!(seen_pairs.1, [("A/1.flac".into(), 2)]);
         drop(lib);
 
         // Restored from the backup, then written again (other contents):
@@ -4524,46 +4247,6 @@ mod tests {
             "the Library's new id tells them apart"
         );
         assert_eq!(lib.album(&album).unwrap().unwrap().version, now.version);
-    }
-
-    #[test]
-    fn a_restore_an_older_coversyncd_wrote_to_still_gets_a_new_id() {
-        let (dir, root, lib) = new_library("librestoreolder");
-        for i in 1..=9 {
-            lib.upsert(&[library_file(&root, &format!("A/{i}.flac"), "A", 1)])
-                .unwrap();
-        }
-        assert_eq!(library_version(&lib).generation, 9);
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "B/1.flac", "B", 1)])
-            .unwrap();
-        let seen = library_version(&lib);
-        assert_eq!(seen.generation, 10);
-        drop(lib);
-
-        // Restored at 9, then written to by an older coversyncd, whose row is
-        // stamped 10: settled, the counter is back at what was seen.
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let older = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        older
-            .execute(
-                "INSERT INTO tracks (path, mtime, size, album_id, album_dir, title, artist,
-                    album, duration_ms, format, added_at)
-                 VALUES ('C/1.flac', 5, 1, 'x', 'C', 't', 'a', 'C', 0, 'FLAC', 5)",
-                [],
-            )
-            .unwrap();
-        drop(older);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let now = library_version(&lib);
-        assert_eq!(now.generation, 10);
-        assert_ne!(
-            now.id, seen.id,
-            "the same id and counter for other contents"
-        );
     }
 
     #[test]
@@ -4592,20 +4275,6 @@ mod tests {
     }
 
     #[test]
-    fn files_with_no_modification_time_count_nothing_on_reattach() {
-        let (dir, root, lib) = new_library("libzerotime");
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 0)])
-            .unwrap();
-        assert_eq!(library_version(&lib).generation, 1);
-        drop(lib);
-        for _ in 0..3 {
-            let lib = Library::open_in(&dir.join("state")).unwrap();
-            assert_eq!(library_version(&lib).generation, 1);
-            assert!(changed(&lib, 1).is_empty());
-        }
-    }
-
-    #[test]
     fn a_failed_write_counts_nothing() {
         let (_dir, root, lib) = new_library("libfail");
         lib.upsert(&[
@@ -4614,7 +4283,7 @@ mod tests {
         ])
         .unwrap();
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        let before = lib.index_versions().unwrap();
+        let before = library_version(&lib);
         lib.conn()
             .execute_batch(
                 "CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON lib.tracks
@@ -4623,7 +4292,7 @@ mod tests {
                     WHEN OLD.path = 'A/2.flac' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
             )
             .unwrap();
-        // Rows, stamps, removals and counters go back together.
+        // Rows and counter go back together.
         assert!(
             lib.upsert(&[
                 file("/m/b/1.flac", "b", &[]),
@@ -4636,50 +4305,19 @@ mod tests {
             lib.remove_paths(&[root.join("A/1.flac"), root.join("A/2.flac")])
                 .is_err()
         );
-        assert_eq!(lib.index_versions().unwrap(), before);
+        assert_eq!(library_version(&lib), before);
         assert_eq!(
             changed(&lib, 0),
             [("A/1.flac".into(), 1), ("A/2.flac".into(), 1)]
         );
-        assert!(removed(&lib, 0).is_empty());
         assert_eq!(lib.file_stats().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn changes_since_a_generation_are_read_from_its_index() {
-        let (_dir, root, lib) = new_library("libplan");
-        let files: Vec<IndexedFile> = (0..500)
-            .map(|i| library_file(&root, &format!("A{}/{i}.flac", i / 10), "A", 1))
-            .collect();
-        lib.upsert(&files).unwrap();
-        lib.remove_paths(&[root.join("A0/0.flac")]).unwrap();
-        lib.upsert(&files[1..3]).unwrap();
-        let since = library_version(&lib).generation - 1;
-        assert_eq!(changes(&lib, since).tracks.len(), 2);
-        let conn = lib.conn();
-        for query in [CHANGED_TRACKS, REMOVED_TRACKS] {
-            let plan: Vec<String> = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
-                .unwrap()
-                .query_map([since], |r| r.get::<_, String>(3))
-                .unwrap()
-                .collect::<rusqlite::Result<_>>()
-                .unwrap();
-            let plan = plan.join("; ");
-            assert!(
-                plan.contains("INDEX tracks_generation (generation>?)")
-                    || plan.contains("INDEX removed_generation (generation>?)"),
-                "{query}: {plan}"
-            );
-            assert!(!plan.contains("TEMP B-TREE"), "{query}: {plan}");
-        }
     }
 
     #[test]
     fn each_library_has_its_own_id() {
         let dir = temp_dir("libid", &["state", "A", "B"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(lib.index_versions().unwrap().library, None);
+        assert_eq!(lib.library_version().unwrap(), None);
         let mut ids = Vec::new();
         for name in ["A", "B", "A"] {
             let root = dir.join(name);
@@ -4705,7 +4343,7 @@ mod tests {
     #[test]
     fn the_inbox_counts_its_changes() {
         let lib = Library::open(&temp_db("inboxcount")).unwrap();
-        let inbox = |lib: &Library| lib.index_versions().unwrap().inbox.generation;
+        let inbox = |lib: &Library| generation(&lib.conn(), "main", INBOX_GENERATION).unwrap();
         assert_eq!(inbox(&lib), 0);
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
             .unwrap();
@@ -4722,126 +4360,7 @@ mod tests {
         assert_eq!(generations(&lib), [1, 1]);
         lib.upsert(&[file("/m/a/2.flac", "a", &[])]).unwrap();
         assert_eq!((inbox(&lib), generations(&lib)), (2, vec![1, 2]));
-        // Hiding and showing files changes what the Inbox lists.
-        lib.hide_copied(&[("/m/a/1.flac".into(), "/lib/A/1.flac".into())], 1)
-            .unwrap();
-        assert_eq!(inbox(&lib), 3);
-        lib.hide_copied(&[("/m/a/1.flac".into(), "/lib/A/1.flac".into())], 2)
-            .unwrap();
-        assert_eq!(inbox(&lib), 3, "it was hidden already");
-        lib.unhide_all().unwrap();
-        lib.unhide_all().unwrap();
-        assert_eq!(inbox(&lib), 4);
-        lib.remove_paths(&["/m/a/1.flac".into()]).unwrap();
-        lib.remove_paths(&["/m/a/1.flac".into()]).unwrap();
-        assert_eq!(inbox(&lib), 5);
-        // A write that doesn't set the generation, as an older build's, takes
-        // one above the counter.
-        lib.conn()
-            .execute("UPDATE main.tracks SET title = 'x'", [])
-            .unwrap();
-        assert_eq!(generations(&lib), [6]);
-        assert_eq!(lib.index_versions().unwrap().library, None);
-    }
-
-    #[test]
-    fn this_builds_own_inbox_changes_count_nothing_more_once_reopened() {
-        let path = temp_db("inboxown");
-        let inbox = |lib: &Library| lib.index_versions().unwrap().inbox.generation;
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
-            .unwrap();
-        drop(lib);
-        // Hiding, showing and removing set the pending value the triggers
-        // keep for an older coversyncd, at the value they raise the counter
-        // to themselves: reopening finds nothing more to count.
-        for what in ["hide", "unhide", "remove"] {
-            let lib = Library::open(&path).unwrap();
-            let before = inbox(&lib);
-            match what {
-                "hide" => lib
-                    .hide_copied(&[("/m/a/1.flac".into(), "/lib/A/1.flac".into())], 1)
-                    .unwrap(),
-                "unhide" => assert_eq!(lib.unhide_all().unwrap(), 1),
-                _ => lib.remove_paths(&["/m/a/2.flac".into()]).unwrap(),
-            }
-            let after = inbox(&lib);
-            assert_eq!(after, before + 1, "{what}");
-            drop(lib);
-            let lib = Library::open(&path).unwrap();
-            assert_eq!(inbox(&lib), after, "{what}, reopened");
-        }
-    }
-
-    #[test]
-    fn an_older_coversyncds_inbox_changes_count_once_reopened() {
-        let path = temp_db("inboxolder");
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
-            .unwrap();
-        let inbox = |lib: &Library| lib.index_versions().unwrap().inbox.generation;
-        let mut last = inbox(&lib);
-        assert_eq!(last, 1);
-        drop(lib);
-        // What an older coversyncd does to the local database, each time
-        // before this build opens it again.
-        for (what, sql) in [
-            (
-                "insert",
-                "INSERT INTO tracks (path, root, mtime, size, album_id, album_dir, title, artist,
-                    album, duration_ms, format)
-                 VALUES ('/m/a/3.flac', '/m', 1, 1, 'a', '/m/a', 't', 'a', 'b', 0, 'FLAC')",
-            ),
-            (
-                "update",
-                "UPDATE tracks SET mtime = 2 WHERE path = '/m/a/1.flac'",
-            ),
-            ("delete", "DELETE FROM tracks WHERE path = '/m/a/2.flac'"),
-            (
-                "hide",
-                "INSERT INTO hidden (path, hidden_at) VALUES ('/m/a/1.flac', 1)",
-            ),
-            ("unhide", "DELETE FROM hidden"),
-        ] {
-            let older = Connection::open(&path).unwrap();
-            older.execute_batch(sql).unwrap();
-            drop(older);
-            let lib = Library::open(&path).unwrap();
-            let now = inbox(&lib);
-            assert!(now > last, "{what}: {now}, from {last}");
-            last = now;
-        }
-        // This build's next change counts on from there.
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/4.flac", "a", &[])]).unwrap();
-        assert_eq!(inbox(&lib), last + 1);
-        drop(lib);
-        let lib = Library::open(&path).unwrap();
-        assert_eq!(inbox(&lib), last + 1, "and opening counts nothing more");
-    }
-
-    #[test]
-    fn missing_added_times_are_filled_from_the_files() {
-        let (dir, root, lib) = new_library("libzero");
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
-            .unwrap();
-        drop(lib);
-        // A row an older coversyncd added without a time.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        own.execute("UPDATE tracks SET added_at = 0", []).unwrap();
-        drop(own);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(albums[0].added_at, 70);
+        assert_eq!(lib.library_version().unwrap(), None);
     }
 
     #[test]
@@ -5009,7 +4528,6 @@ mod tests {
         lib.set_cover(&job.album_id, Some(&cover), &job.signature)
             .unwrap();
         let id = lib.album(&job.album_id).unwrap().unwrap().tracks[0].id;
-        let since = lib.library_changes(0).unwrap().unwrap().library.generation;
 
         // Renamed, its time as it was (a rename leaves it).
         lib.upsert_moving(
@@ -5023,9 +4541,6 @@ mod tests {
         assert_eq!(album.tracks[0].id, id);
         assert_eq!(album.tracks[0].rel_path, "A/0.flac");
         assert_eq!(album.tracks[0].moved_from, ["A/1.flac"]);
-        let changes = lib.library_changes(since).unwrap().unwrap();
-        assert!(changes.removed.is_empty());
-        assert_eq!(changes.tracks[0].path, "A/0.flac");
         // The cover named the old file: looked at again.
         let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
@@ -5235,6 +4750,7 @@ mod tests {
             .unwrap();
         lib.upsert(&[library_file(&root, "A/2.flac", "A", 1)])
             .unwrap();
+        let gone = track_id(&lib, root.join("A/2.flac")).unwrap();
         lib.remove_paths(&[root.join("A/2.flac")]).unwrap();
         let before = lib
             .album_track_ids(
@@ -5255,7 +4771,7 @@ mod tests {
         assert_eq!(version.generation, 5);
 
         // The import creates the database and keeps what was indexed, with
-        // its id, counter and removals.
+        // its id and counter.
         lib.prepare_library(&root).unwrap();
         assert!(root.join(LIBRARY_DB).is_file());
         assert_eq!(Library::library_in(&root), Some(1));
@@ -5274,13 +4790,8 @@ mod tests {
         assert_eq!(albums[0].added_at, 1);
         assert_eq!(library_version(&lib), version);
         assert_eq!(changed(&lib, 0), [("A/1.flac".into(), 3)]);
-        assert_eq!(
-            removed(&lib, 0),
-            [("A/1.flac".into(), 2), ("A/2.flac".into(), 5)]
-        );
         // Nor does it give out an id it gave before: A/2.flac's was the
         // highest.
-        let gone = changes(&lib, 0).removed[1].id;
         lib.upsert(&[library_file(&root, "A/3.flac", "A", 1)])
             .unwrap();
         let id = track_id(&lib, root.join("A/3.flac")).unwrap();

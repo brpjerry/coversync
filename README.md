@@ -809,16 +809,13 @@ can safely copy `.coversync` along with the music files.
 The database also stores a random Library ID and a change counter, both reported
 by `/api/status`. The counter increments once for each committed batch of
 changes: an import, a tag edit, or a scan that detects added, modified, or
-removed files (large scans and imports commit in multiple batches). Written
-tracks and removed file records store the new counter value. There is no
-endpoint to query changes since a specific counter; devices detect updates from
-the sync API's `target`, a hash of the files they should hold. If a Library's
-counter is ever lower than the highest value this installation previously
-recorded (for example, after restoring an older backup), `coversyncd` assigns a
-new Library ID so clients start fresh rather than trusting stale state. Moving a
-Library to another installation keeps its existing ID. An older `coversyncd`
-version can still open a database upgraded by a newer one, and its changes
-increment the counter as well.
+removed files (large scans and imports commit in multiple batches). Devices
+detect updates from the sync API's `target`, a hash of the files they should
+hold. If a Library's counter is ever lower than the highest value this
+installation previously recorded (for example, after restoring an older backup),
+`coversyncd` assigns a new Library ID so clients start fresh rather than trusting
+stale state. Moving a Library to another installation keeps its existing ID.
+Older `coversyncd` versions, back to v0.1.0, can still open the database.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates

@@ -107,7 +107,6 @@ export interface Status {
 	};
 	/** null while no Library folder is set up. */
 	library: { id: string; generation: number } | null;
-	inbox: { generation: number };
 }
 
 export type TagField =
