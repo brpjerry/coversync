@@ -309,8 +309,8 @@ impl Ctx {
             Ok(reply) => {
                 sending.failures = 0;
                 self.facts.confirmed(n);
-                if reply.changed && !self.changed.swap(true, Ordering::Relaxed) {
-                    tracing::info!("the Library changed during the sync: planning again");
+                if reply.changed {
+                    self.changed.store(true, Ordering::Relaxed);
                 }
                 Ok(())
             }
@@ -635,6 +635,7 @@ async fn run_plans(
         if !ctx.changed.load(Ordering::Relaxed) {
             break;
         }
+        tracing::info!("the Library changed during the sync: planning again");
     }
     // Plans ran out with the target still moving (a long import): what's
     // left waits for a later sync, which the report asks for.

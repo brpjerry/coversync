@@ -31,12 +31,10 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 type Https = hyper_rustls::HttpsConnector<HttpConnector>;
 
 /// Where the server is, and how to talk to it.
-#[derive(Clone, Debug)]
 pub struct Server {
     /// The server's address, as paired: `https://host/coversync`.
     pub url: String,
-    /// The `Authorization` header that carries the device's token: a secret,
-    /// so marked sensitive.
+    /// The `Authorization` header that carries the device's token.
     pub authorization: HeaderValue,
 }
 
