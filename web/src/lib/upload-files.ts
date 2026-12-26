@@ -18,21 +18,6 @@ export interface Picked {
 	skipped: string[];
 }
 
-/** The parts of the File and Directory Entries API a drop gives (`webkitGetAsEntry`). */
-export interface Entry {
-	name: string;
-	isFile: boolean;
-	isDirectory: boolean;
-}
-interface FileEntry extends Entry {
-	file(ok: (file: File) => void, fail: (error: DOMException) => void): void;
-}
-interface DirectoryEntry extends Entry {
-	createReader(): {
-		readEntries(ok: (entries: Entry[]) => void, fail: (error: DOMException) => void): void;
-	};
-}
-
 const hidden = (name: string) => name.startsWith('.');
 
 /** A file the server takes: no hidden names on its path, and one of `extensions`. */
@@ -51,26 +36,26 @@ function sortFiles(files: PickedFile[]) {
 }
 
 /** Every entry of a folder: browsers hand them over in batches (Chromium's are 100 long). */
-async function readAll(dir: DirectoryEntry): Promise<Entry[]> {
+async function readAll(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
 	const reader = dir.createReader();
-	const all: Entry[] = [];
+	const all: FileSystemEntry[] = [];
 	for (;;) {
-		const batch = await new Promise<Entry[]>((ok, fail) => reader.readEntries(ok, fail));
+		const batch = await new Promise<FileSystemEntry[]>((ok, fail) => reader.readEntries(ok, fail));
 		if (!batch.length) return all;
 		all.push(...batch);
 	}
 }
 
-const fileOf = (entry: FileEntry) => new Promise<File>((ok, fail) => entry.file(ok, fail));
+const fileOf = (entry: FileSystemFileEntry) =>
+	new Promise<File>((ok, fail) => entry.file(ok, fail));
 
-/** The files under `dir`, with paths starting `prefix`; what's left out goes in `skipped`. */
+/** The files in `entries` and under them, with paths starting `prefix`; what's left out goes in `skipped`. */
 async function walk(
-	dir: DirectoryEntry,
+	entries: FileSystemEntry[],
 	prefix: string,
 	extensions: ReadonlySet<string>,
 	skipped: string[]
 ): Promise<PickedFile[]> {
-	const entries = await readAll(dir);
 	// The folders' walks and the files' lookups all at once: each is a trip to
 	// the browser's file thread.
 	const found = await Promise.all(
@@ -81,14 +66,14 @@ async function walk(
 					skipped.push(`${path}/`);
 					return [];
 				}
-				return walk(entry as DirectoryEntry, `${path}/`, extensions, skipped);
+				const inside = await readAll(entry as FileSystemDirectoryEntry);
+				return walk(inside, `${path}/`, extensions, skipped);
 			}
-			if (!entry.isFile) return [];
 			if (!takes(path, extensions)) {
 				skipped.push(path);
 				return [];
 			}
-			return [{ path, file: await fileOf(entry as FileEntry) }];
+			return [{ path, file: await fileOf(entry as FileSystemFileEntry) }];
 		})
 	);
 	return found.flat();
@@ -101,30 +86,25 @@ async function walk(
  * no files, whose `skipped` says why.
  */
 export async function fromEntries(
-	entries: Entry[],
+	entries: FileSystemEntry[],
 	extensions: ReadonlySet<string>
 ): Promise<Picked[]> {
-	const loose: Picked = { folder: '', files: [], skipped: [] };
-	const folders = await Promise.all(
-		entries
+	const upload = async (folder: string, inside: FileSystemEntry[]): Promise<Picked> => {
+		const skipped: string[] = [];
+		const files = await walk(inside, '', extensions, skipped);
+		return { folder, files: sortFiles(files), skipped };
+	};
+	const loose = entries.filter((entry) => entry.isFile);
+	return Promise.all([
+		...entries
 			.filter((entry) => entry.isDirectory)
-			.map(async (dir): Promise<Picked> => {
-				const skipped: string[] = [];
-				if (hidden(dir.name)) return { folder: dir.name, files: [], skipped: [`${dir.name}/`] };
-				const files = await walk(dir as DirectoryEntry, '', extensions, skipped);
-				return { folder: dir.name, files: sortFiles(files), skipped };
-			})
-	);
-	const files = entries.filter((entry) => entry.isFile);
-	loose.skipped = files.filter((f) => !takes(f.name, extensions)).map((f) => f.name);
-	loose.files = sortFiles(
-		await Promise.all(
-			files
-				.filter((f) => takes(f.name, extensions))
-				.map(async (f) => ({ path: f.name, file: await fileOf(f as FileEntry) }))
-		)
-	);
-	return loose.files.length || loose.skipped.length ? [...folders, loose] : folders;
+			.map(async (dir) =>
+				hidden(dir.name)
+					? { folder: dir.name, files: [], skipped: [`${dir.name}/`] }
+					: upload(dir.name, await readAll(dir as FileSystemDirectoryEntry))
+			),
+		...(loose.length ? [upload('', loose)] : [])
+	]);
 }
 
 /**

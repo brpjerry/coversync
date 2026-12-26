@@ -1,18 +1,9 @@
-// Uploads sent from this page: picked files go to the server in chunks,
-// through the upload API (`POST /api/uploads`, then `PUT` each chunk at its
-// offset, then finish). After a dropped connection an upload carries on from
-// what the server has, and after a restart of coversyncd it starts over, for
-// as long as the page is open: it can't read the files again after a reload.
-//
-// Speed (the speed rule: only the network, the disks or the CPUs may hold
-// an upload back): one pool of chunks in flight across all uploads, so the
-// link stays full from one album to the next. Once an upload has no chunks
-// left to hand out, the next one starts while its last chunks are still on
-// their way, and its finishing (the server's flush and move) overlaps the
-// next one's sending. Chunks are large (the server's size, 16 MiB), and the
-// browser reads each slice from disk as it sends it. What's in flight is
-// bounded twice, by requests and by bytes: over HTTP/2 many small files go
-// fastest with many requests at once, and large chunks with a few.
+// Sends uploads: files go to the server in chunks, through the upload API
+// (see README.md, Uploading albums). All uploads share one pool of chunks in
+// flight, and the next upload starts while the last chunks of the one before
+// are on their way, so the link stays full. The pool is bounded twice, by
+// requests and by bytes: many small files go fastest with many requests at
+// once, large chunks with a few.
 
 import type { FinishedUpload, ServerUpload } from './api';
 import type { Picked } from './upload-files';
@@ -43,8 +34,7 @@ export interface Transport {
 		signal: AbortSignal
 	): Promise<void>;
 	finish(id: string): Promise<FinishedUpload>;
-	/** `keepalive`: sent even as the page goes away. */
-	cancel(id: string, keepalive?: boolean): Promise<void>;
+	cancel(id: string): Promise<void>;
 }
 
 export interface Options {
@@ -163,10 +153,6 @@ export class Uploader {
 	#busy = 0;
 	/** Their bytes. */
 	#load = 0;
-	/** Uploads being started. */
-	#starting = 0;
-	/** Uploads being cancelled on the server, asked again while it can't be reached. */
-	#deleting = new Set<string>();
 
 	constructor(
 		private transport: Transport,
@@ -209,22 +195,6 @@ export class Uploader {
 		if (!u.active) this.#uploads = this.#uploads.filter((x) => x !== u);
 	}
 
-	/**
-	 * The page is going away, and its files with it: cancel what's under way,
-	 * so the server doesn't keep half an upload until it expires.
-	 */
-	abandon() {
-		for (const id of this.#deleting) this.transport.cancel(id, true).catch(() => {});
-		const stopped = this.#uploads.filter((u) => u.cancellable);
-		for (const u of stopped) {
-			const id = u.id;
-			this.#halt(u, 'cancelled');
-			if (id) this.transport.cancel(id, true).catch(() => {});
-		}
-		// Once the cancels are out: a page kept in the back-forward cache shows them when it's back.
-		for (const u of stopped) this.#changed(u);
-	}
-
 	#changed(u: Upload, progress = false) {
 		this.options.changed(u, progress);
 	}
@@ -254,14 +224,15 @@ export class Uploader {
 		}
 		// One at a time, and not while one waits to retry: coversyncd is away.
 		const waiting = (x: Upload) =>
-			(x.phase === 'sending' && x.pending.length) || x.phase === 'retrying';
-		if (this.#starting || this.#uploads.some(waiting)) return;
+			x.phase === 'starting' ||
+			(x.phase === 'sending' && x.pending.length) ||
+			x.phase === 'retrying';
+		if (this.#uploads.some(waiting)) return;
 		const next = this.#uploads.find((x) => x.phase === 'queued');
 		if (next) void this.#start(next);
 	}
 
 	async #start(u: Upload) {
-		this.#starting++;
 		u.phase = 'starting';
 		this.#changed(u);
 		const files = u.picked.files.map((f) => ({ path: f.path, size: f.file.size }));
@@ -278,7 +249,6 @@ export class Uploader {
 		} catch (e) {
 			if (u.phase === 'starting') this.#trouble(u, 'start', e);
 		} finally {
-			this.#starting--;
 			this.#changed(u);
 			this.#settle(u);
 			this.#pump();
@@ -335,7 +305,7 @@ export class Uploader {
 			if (u.inflight.get(chunk) === flight) {
 				u.held = u.received;
 				u.inflight.delete(chunk);
-				if (u.phase === 'sending') await this.#troubleSending(u, chunk, e);
+				await this.#troubleSending(u, chunk, e);
 			}
 		} finally {
 			this.#busy--;
@@ -436,11 +406,9 @@ export class Uploader {
 		this.#changed(u);
 		try {
 			u.result = await this.transport.finish(u.id!);
-			if (u.phase !== 'finishing') return;
 			u.phase = 'done';
 			u.failures = 0;
 		} catch (e) {
-			if (u.phase !== 'finishing') return;
 			this.#trouble(u, 'finish', e);
 		}
 		this.#changed(u);
@@ -470,27 +438,8 @@ export class Uploader {
 		if (phase !== 'retrying') u.held = 0;
 	}
 
-	/**
-	 * Cancel upload `id` on the server, asking again while it can't be
-	 * reached, for as long as the page is open (and once more as it goes).
-	 */
-	async #drop(id: string) {
-		if (this.#deleting.has(id)) return;
-		this.#deleting.add(id);
-		const delays = this.options.delays ?? DELAYS;
-		try {
-			for (let i = 0; ; i++) {
-				try {
-					return await this.transport.cancel(id);
-				} catch (e) {
-					const status = statusOf(e);
-					if (status === 404 || !transient(status)) return;
-					if (!unlimited(status) && i >= SERVER_FAILURES) return;
-					await new Promise((r) => setTimeout(r, delays[Math.min(i, delays.length - 1)]));
-				}
-			}
-		} finally {
-			this.#deleting.delete(id);
-		}
+	/** Cancel upload `id` on the server. If that fails, the server removes it after a day without data. */
+	#drop(id: string) {
+		this.transport.cancel(id).catch(() => {});
 	}
 }

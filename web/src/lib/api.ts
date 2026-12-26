@@ -1067,9 +1067,8 @@ export const api = {
 	/** The Inbox albums with files where an upload went (finishing's `path`), as the last scan found them. */
 	uploadAlbums: (path: string) =>
 		request<{ albums: string[] }>(`/api/uploads/albums?path=${encodeURIComponent(path)}`),
-	/** `keepalive`: sent even as the page goes away. */
-	cancelUpload: (id: string, keepalive = false) =>
-		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	cancelUpload: (id: string) =>
+		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 	albumTags: (id: string) => request<AlbumTags>(`/api/albums/${id}/tags`),
 	/** Throws TagConflict when `body.version` is no longer the album's. */
 	writeTags: (id: string, body: TagWrite) =>

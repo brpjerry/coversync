@@ -645,8 +645,8 @@ itself after a restart of `coversyncd`. If the restart came while an upload was
 finishing, the panel asks you to check the Inbox before trying again, as the
 album may have arrived. Once an upload is indexed in the Inbox, clicking
 **Show** in the panel opens its album. Because browsers can't re-read local
-files after a reload, leaving the page prompts for confirmation and cancels
-active uploads on the server if you proceed.
+files after a reload, leaving the page during an upload asks for confirmation
+first. If you proceed, the server removes the partial upload after 24 hours.
 
 Any reverse proxy in front of `coversyncd` must permit and stream chunk-sized
 request bodies. Caddy imposes no body limit and streams by default; nginx

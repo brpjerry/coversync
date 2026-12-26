@@ -346,6 +346,50 @@ describe('Uploader', () => {
 		expect(server.finished).toHaveLength(0);
 	});
 
+	// Bugs caught: 0, False positives: 0
+	it('gives up a cancel that fails, and goes on with the next upload', async () => {
+		const server = new FakeServer();
+		let asked = 0;
+		server.cancel = async () => {
+			asked++;
+			throw new HttpError(0);
+		};
+		let send = () => {};
+		server.holdChunks = new Promise((r) => (send = r));
+		const { engine, until } = uploader(server);
+		const first = engine.add(album(['01.flac', 8 * CHUNK]));
+		await until(first, 'sending');
+		const second = engine.add({ ...album(['01.flac', CHUNK]), folder: 'Second' });
+		engine.cancel(first);
+		send();
+		await until(second, 'done');
+		await new Promise((r) => setTimeout(r, 20));
+		expect(first.phase).toBe('cancelled');
+		expect(asked).toBe(1);
+		expect(server.finished.map((f) => f.folder)).toEqual(['Second']);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('says why the server refused to finish, and trying again starts over', async () => {
+		const server = new FakeServer();
+		const finish = server.finish.bind(server);
+		server.finish = async () => {
+			server.finish = finish;
+			throw new HttpError(409, 'not in full');
+		};
+		const { engine, until } = uploader(server);
+		const picked = album(['01.flac', 3 * CHUNK]);
+		const upload = engine.add(picked);
+		await until(upload, 'failed');
+		expect(upload.error).toBe('not in full');
+		expect(server.uploads.size).toBe(0);
+
+		engine.retry(upload);
+		await until(upload, 'done');
+		await sameBytes(server, picked);
+		expect(server.started).toBe(2);
+	});
+
 	it('a failed upload leaves nothing on the server, and trying again starts over', async () => {
 		const server = new FakeServer();
 		server.refuse = { index: 1, status: 422 };

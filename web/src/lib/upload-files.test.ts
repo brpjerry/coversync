@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { fromEntries, fromFiles, type Entry } from './upload-files';
+import { fromEntries, fromFiles } from './upload-files';
 
 const EXTENSIONS = new Set(['flac', 'jpg', 'cue', 'log']);
 
 /** A dropped file, as `webkitGetAsEntry()` gives it. */
-function file(name: string): Entry {
+function file(name: string): FileSystemEntry {
 	return {
 		name,
 		isFile: true,
 		isDirectory: false,
 		file: (ok: (f: File) => void) => ok(new File([name], name))
-	} as Entry;
+	} as unknown as FileSystemEntry;
 }
 
 /** A dropped folder, handing its entries over in batches of 100, as Chromium does. */
-function folder(name: string, entries: Entry[]): Entry {
+function folder(name: string, entries: FileSystemEntry[]): FileSystemEntry {
 	return {
 		name,
 		isFile: false,
@@ -22,14 +22,14 @@ function folder(name: string, entries: Entry[]): Entry {
 		createReader() {
 			let at = 0;
 			return {
-				readEntries(ok: (batch: Entry[]) => void) {
+				readEntries(ok: (batch: FileSystemEntry[]) => void) {
 					const batch = entries.slice(at, at + 100);
 					at += batch.length;
 					setTimeout(() => ok(batch));
 				}
 			};
 		}
-	} as Entry;
+	} as unknown as FileSystemEntry;
 }
 
 const tracks = (n: number) =>
