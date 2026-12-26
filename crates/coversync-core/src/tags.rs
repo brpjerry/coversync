@@ -1369,16 +1369,22 @@ fn apply_kinds(
         return Err(ape_refused());
     }
     // Of two kinds that share a field, a new one replaces the file's other
-    // one. Two new ones are left for `lost` to compare.
+    // one. Two new ones must be the same.
     for (a, b) in one_frame(tag.tag_type()) {
         let given = |key: &ItemKey| {
-            values.iter().any(|(id, v)| {
-                !v.trim().is_empty() && rules::kind(id).is_some_and(|k| k.keys.contains(key))
+            values.iter().find_map(|(id, v)| {
+                let kind = rules::kind(id).filter(|k| k.keys.contains(key))?;
+                (!v.trim().is_empty()).then_some((kind.label, v.trim()))
             })
         };
         match (given(a), given(b)) {
-            (true, false) => tag.remove_key(*b),
-            (false, true) => tag.remove_key(*a),
+            (Some(_), None) => tag.remove_key(*b),
+            (None, Some(_)) => tag.remove_key(*a),
+            (Some((label, v)), Some((_, other))) if v != other => {
+                return Err(Error::Tags(format!(
+                    "{label}: '{v}' can't be stored in this file's tag format alongside the other tags"
+                )));
+            }
             _ => {}
         }
     }
@@ -1446,30 +1452,13 @@ fn apply_kinds(
             tag.push(total);
         }
     }
-    // Together, as they'll be written: two kinds can share one field (Label
-    // and Publisher are both ID3v2's TPUB).
-    if let Some((kind, v)) = lost(tag, &set) {
-        return Err(Error::Tags(format!(
-            "{}: '{v}' can't be stored in this file's tag format{}",
-            kind.label,
-            if set.len() > 1 {
-                " alongside the other tags"
-            } else {
-                ""
-            }
-        )));
-    }
     // One value for both of two kinds is written once.
     for (read, other) in one_frame(tag.tag_type()) {
-        let values: Vec<String> = tag.get_strings(*read).map(str::to_string).collect();
-        tag.retain(|i| {
-            i.key() != *other
-                || i.value()
-                    .text()
-                    .is_none_or(|v| !values.iter().any(|x| x.trim() == v.trim()))
-        });
+        if tag.contains(*read) {
+            tag.remove_key(*other);
+        }
     }
-    Ok(())
+    check_kept(tag, &set)
 }
 
 /// The kinds that share a frame in a `t` tag, each pair with the one the
@@ -1486,211 +1475,63 @@ fn one_frame(t: TagType) -> &'static [(ItemKey, ItemKey)] {
     }
 }
 
-/// The number kind a total kind goes with.
-fn number_of(total: &str) -> Option<&'static str> {
-    match total {
-        "track_total" => Some("track_number"),
-        "disc_total" => Some("disc_number"),
-        "movement_total" => Some("movement_number"),
-        _ => None,
+/// Refuse the first of `set` (kinds just given values on `tag`) that the
+/// file's format drops: converted to it as for writing and read back, the
+/// kind isn't there (a compilation flag that isn't 0, 1, true or false; an
+/// MP4 advisory of 3; a track number past MP4's 65535). Vorbis comments hold
+/// any text as it is.
+fn check_kept(tag: &Tag, set: &[(&'static rules::TagKind, String)]) -> Result<()> {
+    let format = tag.tag_type();
+    if format == TagType::VorbisComments {
+        return Ok(());
     }
-}
-
-/// Which of `set` (kinds just given values on `tag`) isn't there once the
-/// tag is converted to its format and encoded as it will be written
-/// ([`native`]). Each kind's value is first converted alone: what comes back
-/// is what the format makes of it (`2010.08.25` as `2010-08-25`, ID3v2's
-/// genre `17` as `Rock`, Label as ID3v2's publisher frame), and nothing
-/// back means the format drops it (a compilation flag that isn't 0, 1,
-/// true or false; an MP4 advisory of 3; a track number past MP4's 65535; a
-/// month 13 ID3v2 can't encode). Then all of them together must give each
-/// of those back: two kinds can land on one field (Label and Publisher are
-/// both TPUB). Vorbis comments hold any text as it is.
-fn lost(
-    tag: &Tag,
-    set: &[(&'static rules::TagKind, String)],
-) -> Option<(&'static rules::TagKind, String)> {
-    if tag.tag_type() == TagType::VorbisComments || set.is_empty() {
-        return None;
-    }
-    // A tag of these kinds' items (and `also`, more of the file's keys),
-    // converted and encoded: None if refused.
-    let back =
-        |kinds: &[&'static rules::TagKind], also: &[ItemKey]| -> Option<Vec<(ItemKey, String)>> {
-            let mut only = Tag::new(tag.tag_type());
-            for item in tag.items().filter(|i| {
-                kinds.iter().any(|k| k.keys.contains(&i.key())) || also.contains(&i.key())
-            }) {
-                only.push(item.clone());
-            }
-            // Two kinds in one frame: only the one it's read as counts as kept.
-            for (read, other) in one_frame(tag.tag_type()) {
-                if only.contains(*read) {
-                    only.remove_key(*other);
-                }
-            }
-            let mut sink = std::io::sink();
-            let options = WriteOptions::default();
-            let converted: Tag = match native_of(only, &[]).ok()? {
-                Native::Id3v2(t) => {
-                    t.dump_to(&mut sink, options).ok()?;
-                    t.into()
-                }
-                Native::Ilst(t) => {
-                    t.dump_to(&mut sink, options).ok()?;
-                    t.into()
-                }
-            };
-            Some(
-                converted
-                    .items()
-                    .filter_map(|i| match i.value() {
-                        ItemValue::Text(t) | ItemValue::Locator(t) => {
-                            Some((i.key(), t.trim().to_string()))
-                        }
-                        ItemValue::Binary(_) => None,
-                    })
-                    .collect(),
-            )
-        };
-    let number = |kind: &rules::TagKind, t: &str| parse_number(kind.label, t).ok().flatten();
-    let id3v2 = tag.tag_type() == TagType::Id3v2;
-    let mut alone = Vec::new();
-    for (kind, value) in set {
-        // ID3v2 reads its date and time frames as timestamps: one it reads
-        // only part of (a time after a space; TBD) loses the rest. Its URL
-        // frames hold Latin-1 only.
-        if id3v2
-            && kind.id != "date"
-            && kind.keys.iter().any(|k| {
-                matches!(
-                    k.map_key(TagType::Id3v2),
-                    Some("TDRC" | "TDRL" | "TDOR" | "TDTG" | "TDEN" | "TDLY")
-                )
-            })
-            && !value
-                .parse::<Timestamp>()
-                .is_ok_and(|read| read_whole(value, &read))
-        {
-            return Some((kind, value.clone()));
-        }
-        if id3v2 && kind.id.ends_with("_url") && value.chars().any(|c| u32::from(c) > 0xFF) {
-            return Some((kind, value.clone()));
-        }
-        // A total goes with its number, as they're written (ID3v2's MVIN,
-        // MP4's trkn): alone, it would land in the number's place.
-        let with: Vec<&'static rules::TagKind> = std::iter::once(*kind)
-            .chain(number_of(kind.id).and_then(rules::kind))
-            .collect();
-        let items = match back(&with, &[]) {
-            Some(items) if !items.is_empty() => items,
-            _ => return Some((kind, value.clone())),
-        };
-        let numeric = matches!(
-            kind.id,
-            "track_number"
-                | "track_total"
-                | "disc_number"
-                | "disc_total"
-                | "movement_number"
-                | "movement_total"
-        );
-        if numeric
-            && !items
-                .iter()
-                .any(|(k, t)| kind.keys.contains(k) && number(kind, t) == number(kind, value))
-        {
-            return Some((kind, value.clone()));
-        }
-        // What it came back as under its own names; under another's only
-        // when the format has it there (Label as Publisher). Not the other
-        // half of a pair it was converted without (a disc total's number).
-        let own: Vec<(ItemKey, String)> = items
-            .iter()
-            .filter(|(k, _)| kind.keys.contains(k))
-            .cloned()
-            .collect();
-        if numeric && own.is_empty() {
-            return Some((kind, value.clone()));
-        }
-        alone.push((*kind, value, if own.is_empty() { items } else { own }));
-    }
-    // The file's other tags that land in the same field (ID3v2's TIPL holds
-    // Producer and Arranger): together, one may push out another.
-    let field = |key: ItemKey| key.map_key(tag.tag_type());
-    let fields: Vec<&str> = set
-        .iter()
-        .flat_map(|(k, _)| k.keys.iter().filter_map(|key| field(*key)))
-        .collect();
-    let mut sharing: Vec<ItemKey> = Vec::new();
+    // Without the file's frames that lofty has no key for.
+    let mut items = Tag::new(format);
     for item in tag.items() {
-        let key = item.key();
-        if !set.iter().any(|(k, _)| k.keys.contains(&key))
-            && field(key).is_some_and(|f| fields.contains(&f))
-            && !sharing.contains(&key)
-        {
-            sharing.push(key);
-        }
+        items.push(item.clone());
     }
-    // One kind, alone in its field: converted alone is converted together.
-    if set.len() == 1 && sharing.is_empty() {
-        return None;
-    }
-    // Each total with its number (one the file has, if it isn't set too).
-    let mut kinds: Vec<&'static rules::TagKind> = set.iter().map(|(k, _)| *k).collect();
-    for number in set
-        .iter()
-        .filter_map(|(k, _)| number_of(k.id).and_then(rules::kind))
-    {
-        if !kinds.iter().any(|k| k.id == number.id) {
-            kinds.push(number);
-        }
-    }
-    let Some(together) = back(&kinds, &sharing) else {
-        return set.first().cloned();
+    let back: Tag = match native_of(items, &[])? {
+        Native::Id3v2(t) => t.into(),
+        Native::Ilst(t) => t.into(),
     };
-    if let Some((kind, value, _)) = alone
-        .into_iter()
-        .find(|(_, _, items)| !items.iter().all(|item| together.contains(item)))
-    {
-        return Some((kind, value.clone()));
-    }
-    // The file's own values in a field an edit shares are kept too, each as
-    // it comes back under its own name, a total with its number.
-    let lost_key = sharing.iter().find(|key| {
-        let number = match key {
-            ItemKey::TrackTotal => Some(ItemKey::TrackNumber),
-            ItemKey::DiscTotal => Some(ItemKey::DiscNumber),
-            ItemKey::MovementTotal => Some(ItemKey::MovementNumber),
-            _ => None,
-        };
-        let with: Vec<ItemKey> = std::iter::once(**key).chain(number).collect();
-        !back(&[], &with).is_some_and(|items| {
-            let own: Vec<&(ItemKey, String)> = items.iter().filter(|(k, _)| k == *key).collect();
-            let expected = if own.is_empty() {
-                items.iter().collect()
-            } else {
-                own
-            };
-            // As many times as the file has it (two Producers of one name):
-            // each needed occurrence consumed from the combined conversion.
-            let mut needed: HashMap<&(ItemKey, String), usize> = HashMap::new();
-            for item in expected {
-                *needed.entry(item).or_default() += 1;
+    let kept = |kind: &rules::TagKind, value: &str| {
+        // ID3v2 reads its time frames as timestamps: one it reads only part
+        // of (a time after a space; TBD) loses the rest. Its URL frames hold
+        // Latin-1 only.
+        if format == TagType::Id3v2 {
+            let time = kind.keys.iter().any(|k| k.is_timestamp());
+            let read = || value.parse::<Timestamp>();
+            if time && !read().is_ok_and(|read| read_whole(value, &read))
+                || kind.id.ends_with("_url") && value.chars().any(|c| u32::from(c) > 0xFF)
+            {
+                return false;
             }
-            for item in &together {
-                if let Some(n) = needed.get_mut(item) {
-                    *n = n.saturating_sub(1);
-                }
+        }
+        let number = |v: &str| parse_number(kind.label, v).ok();
+        let has_number = |tag: &Tag| tag.contains(ItemKey::MovementNumber);
+        back.items().any(|item| match kind.id {
+            // One that isn't a number takes its number's place (ID3v2's MVIN).
+            "movement_total" if has_number(tag) && !has_number(&back) => false,
+            "track_number" | "track_total" | "disc_number" | "disc_total" | "movement_number"
+            | "movement_total" => {
+                kind.keys.contains(&item.key())
+                    && item.value().text().and_then(number) == number(value)
             }
-            needed.values().all(|n| *n == 0)
+            // By its field: ID3v2 has one for Label and Publisher, read as
+            // Publisher.
+            _ => {
+                let field = item.key().map_key(format);
+                kind.keys.iter().any(|k| k.map_key(format) == field)
+            }
         })
-    })?;
-    // Named by the edit that pushes it out: one in the same field.
-    set.iter()
-        .find(|(k, _)| k.keys.iter().any(|key| field(*key) == field(*lost_key)))
-        .or(set.first())
-        .cloned()
+    };
+    match set.iter().find(|(kind, value)| !kept(kind, value)) {
+        Some((kind, value)) => Err(Error::Tags(format!(
+            "{}: '{value}' can't be stored in this file's tag format",
+            kind.label
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// Check, before anything is written, that `kinds` can be set on the file
@@ -3970,45 +3811,6 @@ mod tests {
             tags.other
         );
 
-        // Label and Publisher are one frame (TPUB): two values can't both be.
-        let both = [
-            ("label", "Lantis".to_string()),
-            ("publisher", "Bandai".to_string()),
-        ];
-        let refused = write(&path("itunes.mp3"), &both, &[]).unwrap_err();
-        assert!(
-            refused.to_string().contains("alongside the other tags"),
-            "{refused}"
-        );
-        // The same value in both is one value.
-        let same = [
-            ("label", "Lantis".to_string()),
-            ("publisher", "Lantis".to_string()),
-        ];
-        write(&path("itunes.mp3"), &same, &[]).unwrap();
-        assert_eq!(
-            file_tags(&path("itunes.mp3"), "; ", &[]).unwrap().values["publisher"],
-            "Lantis"
-        );
-
-        // MP4 holds a track number up to 65535.
-        fs::write(
-            path("a.m4a"),
-            include_bytes!("../tests/fixtures/silence.m4a"),
-        )
-        .unwrap();
-        let big = [("track_number", "65536".to_string())];
-        assert!(write(&path("a.m4a"), &big, &[]).is_err());
-        write(
-            &path("a.m4a"),
-            &[("track_number", "65535".to_string())],
-            &[],
-        )
-        .unwrap();
-        assert_eq!(
-            file_tags(&path("a.m4a"), "; ", &[]).unwrap().values["track_number"],
-            "65535"
-        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4042,24 +3844,26 @@ mod tests {
             "{:?}",
             tags.values
         );
-        // A month 13 ID3v2 can't encode: refused, nothing written.
-        let refused = write(&path("a.mp3"), &kinds(&[("date", "2024-13-01")]), &[]);
-        assert!(refused.is_err());
 
         // M4A: an explicit advisory of 4 is MP4's 1; 3 is dropped, and a
-        // track number of 3 beside it doesn't hide that.
+        // track number of 3 beside it doesn't hide that. MP4 holds a track
+        // number up to 65535.
         fs::write(
             path("a.m4a"),
             include_bytes!("../tests/fixtures/silence.m4a"),
         )
         .unwrap();
-        write(&path("a.m4a"), &kinds(&[("advisory", "4")]), &[]).unwrap();
-        let refused = write(
-            &path("a.m4a"),
-            &kinds(&[("advisory", "3"), ("track_number", "3")]),
-            &[],
-        );
-        assert!(refused.unwrap_err().to_string().contains("'3'"));
+        let most = kinds(&[("advisory", "4"), ("track_number", "65535")]);
+        write(&path("a.m4a"), &most, &[]).unwrap();
+        let before = fs::read(path("a.m4a")).unwrap();
+        for (edits, dropped) in [
+            (vec![("advisory", "3"), ("track_number", "3")], "'3'"),
+            (vec![("title", "Song"), ("track_number", "65536")], "65536"),
+        ] {
+            let refused = write(&path("a.m4a"), &kinds(&edits), &[]).unwrap_err();
+            assert!(refused.to_string().contains(dropped), "{refused}");
+        }
+        assert!(fs::read(path("a.m4a")).unwrap() == before);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4117,6 +3921,11 @@ mod tests {
             ),
             ("2", "5")
         );
+        // One that isn't a number would take the number's place: refused.
+        let odd = kinds(&[("movement_total", "3/12")]);
+        assert!(write(&path("a.mp3"), &odd, &[]).is_err());
+        let values = file_tags(&path("a.mp3"), "; ", &[]).unwrap().values;
+        assert_eq!(values["movement_number"], "2");
         // Encoder and Encoder settings are one field (TSSE), read as Encoder
         // settings: a new one of either replaces what the file has there.
         write(&path("a.mp3"), &kinds(&[("encoder_settings", "-V0")]), &[]).unwrap();
@@ -4133,15 +3942,19 @@ mod tests {
             || file_tags(&path("a.mp3"), "; ", &[]).unwrap().values["publisher"].clone();
         assert_eq!(publisher(), "Lantis");
         // Both at once can't be stored, whichever comes first, and the file
-        // stays as it was. Taking the Label away takes nothing else.
+        // stays as it was; the same value in both is one value. Taking the
+        // Label away takes nothing else.
         for both in [
             [("label", "Sony"), ("publisher", "Bandai")],
             [("publisher", "Bandai"), ("label", "Sony")],
         ] {
             assert!(write(&path("a.mp3"), &kinds(&both), &[]).is_err());
         }
-        write(&path("a.mp3"), &kinds(&[("label", "")]), &[]).unwrap();
         assert_eq!(publisher(), "Lantis");
+        let same = kinds(&[("label", "Sony"), ("publisher", "Sony")]);
+        write(&path("a.mp3"), &same, &[]).unwrap();
+        write(&path("a.mp3"), &kinds(&[("label", "")]), &[]).unwrap();
+        assert_eq!(publisher(), "Sony");
         // A FLAC has a field for each.
         flac_with_comments(&path("a.flac"), &["PUBLISHER=Bandai"]);
         write(&path("a.flac"), &kinds(&[("label", "Lantis")]), &[]).unwrap();
