@@ -2,7 +2,6 @@ package io.github.brpjerry.coversync.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -10,7 +9,6 @@ import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.toColorInt
 
 /** What a cover's main color gives its album, as in the web UI (its color.ts). */
-@Immutable
 data class Tones(
     /** Vivid and readable on the background. */
     val accent: Color,
