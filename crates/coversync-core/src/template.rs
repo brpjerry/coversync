@@ -172,83 +172,43 @@ fn known(name: &str, custom: &[rules::CustomTag]) -> Option<String> {
     rules::custom_tag(name, custom).map(|c| c.id.clone())
 }
 
-/// 1-based line and character column of byte offset `at` in `source`.
-fn line_col(source: &str, at: usize) -> (usize, usize) {
-    let prefix = &source[..at.min(source.len())];
-    let mut line = 1;
-    let mut col = 1;
-    let mut chars = prefix.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            line += 1;
-            col = 1;
-        } else if c == '\n' {
-            line += 1;
-            col = 1;
-        } else {
-            col += 1;
-        }
-    }
-    (line, col)
-}
+/// What the parser's functions give: an error is its byte offset and text,
+/// which [`Template::parse_inner`] turns into a line and column.
+type Parsed<T> = std::result::Result<T, (usize, String)>;
 
-fn err_at(source: &str, at: usize, message: impl Into<String>) -> ParseError {
-    let (line, column) = line_col(source, at);
-    ParseError {
-        message: message.into(),
-        line,
-        column,
-    }
+fn fail<T>(at: usize, message: impl Into<String>) -> Parsed<T> {
+    Err((at, message.into()))
 }
 
 /// Clean a literal text chunk. If it spans lines, strip indentation and
 /// trailing whitespace around line breaks while keeping inline spaces on the
 /// same line; validate each retained source slice at its exact byte offset.
-fn clean_literal(raw: &str, source: &str, at: usize) -> std::result::Result<String, ParseError> {
+fn clean_literal(raw: &str, mut at: usize) -> Parsed<String> {
     let mut cleaned = String::new();
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    let mut first = true;
-    while i < bytes.len() {
-        let line_start = i;
-        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
-            i += 1;
-        }
-        let content_end = i;
-        let has_break = i < bytes.len();
-        if has_break {
-            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
-                i += 2;
-            } else {
-                i += 1;
-            }
-        }
-        let line = &raw[line_start..content_end];
-        let piece = if first { line } else { line.trim_start() };
-        let start = at + line_start + (line.len() - piece.len());
-        let piece = if has_break { piece.trim_end() } else { piece };
+    for (i, line) in raw.split_inclusive('\n').enumerate() {
+        let piece = if i == 0 { line } else { line.trim_start() };
+        let start = at + line.len() - piece.len();
+        let piece = match line.ends_with('\n') {
+            true => piece.trim_end(),
+            false => piece,
+        };
         if let Some((off, c)) = piece
             .char_indices()
             .find(|(_, c)| c.is_control() || NOT_IN_NAMES.contains(c))
         {
-            let what = if c.is_control() {
-                "A control character".to_string()
-            } else {
-                format!("'{c}'")
+            let what = match c.is_control() {
+                true => "A control character".to_string(),
+                false => format!("'{c}'"),
             };
-            return Err(err_at(
-                source,
+            return fail(
                 start + off,
                 format!(
                     "{what} isn't allowed in file or folder names on Windows or removable media; use - or _ instead."
                 ),
-            ));
+            );
         }
         cleaned.push_str(piece);
-        first = false;
+        at += line.len();
     }
     Ok(cleaned)
 }
@@ -267,7 +227,7 @@ fn parse_var_token(
     end_limit: usize,
     custom: &[rules::CustomTag],
     vars: &HashMap<String, Vec<Node>>,
-) -> std::result::Result<(VarToken, usize), ParseError> {
+) -> Parsed<(VarToken, usize)> {
     let slice = &source[at..end_limit];
     let mut close = None;
     for (i, c) in slice[1..].char_indices() {
@@ -281,7 +241,7 @@ fn parse_var_token(
         }
     }
     let Some(end) = close else {
-        return Err(err_at(source, at, "Unclosed {."));
+        return fail(at, "Unclosed {.");
     };
     let inner = slice[1..end].trim();
     let (name, limit) = match inner.split_once(':') {
@@ -290,31 +250,29 @@ fn parse_var_token(
     };
     if vars.contains_key(name) {
         if let Some(lim) = limit {
-            return Err(err_at(
-                source,
+            return fail(
                 at,
                 format!(
                     "Length limits like {{{name}:{lim}}} only work on tag variables; put the limit inside {{% set {name} ... %}} instead."
                 ),
-            ));
+            );
         }
         return Ok((VarToken::Declared(name.to_string(), at), at + end + 1));
     }
     let Some(id) = known(name, custom) else {
-        return Err(err_at(source, at, format!("Unknown variable {{{name}}}.")));
+        return fail(at, format!("Unknown variable {{{name}}}."));
     };
     let limit = match limit {
         None => None,
         Some(n) => match n.parse::<usize>() {
             Ok(n @ 1..=MAX_LIMIT) => Some(n),
             _ => {
-                return Err(err_at(
-                    source,
+                return fail(
                     at,
                     format!(
                         "{{{inner}}}: length limit must be a number from 1 to {MAX_LIMIT} (e.g., {{{name}:40}})."
                     ),
-                ));
+                );
             }
         },
     };
@@ -322,67 +280,30 @@ fn parse_var_token(
 }
 
 /// Parse a legacy `< ... >` optional section starting at `at` (pointing at `<`).
-/// Cannot contain `/`, newlines, nested `< >`, or `{% %}`.
+/// Cannot contain `/`, nested `< >`, or `{% %}`.
 fn parse_optional(
     source: &str,
     at: usize,
     end_limit: usize,
     custom: &[rules::CustomTag],
     vars: &HashMap<String, Vec<Node>>,
-) -> std::result::Result<(Node, usize), ParseError> {
-    let slice = &source[at + 1..end_limit];
-    let mut close = None;
-    let bytes = slice.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'>' => {
-                close = Some(i);
-                break;
-            }
-            b'<' => {
-                return Err(err_at(
-                    source,
-                    at + 1 + i,
-                    "Nested < > sections aren't allowed.",
-                ));
-            }
-            b'/' => {
-                return Err(err_at(source, at, "Unclosed <."));
-            }
-            b'{' if bytes.get(i + 1) == Some(&b'%') => {
-                return Err(err_at(
-                    source,
-                    at + 1 + i,
-                    "A {% ... %} block can't be inside < >; put < > inside {% if %} instead.",
-                ));
-            }
-            _ => i += 1,
-        }
-    }
-    let Some(end) = close else {
-        return Err(err_at(source, at, "Unclosed <."));
-    };
+) -> Parsed<(Node, usize)> {
     let inner_start = at + 1;
-    let inner_end = inner_start + end;
+    let inner_end = match source[inner_start..end_limit].find(['>', '<', '/']) {
+        Some(len) if source[inner_start + len..].starts_with('>') => inner_start + len,
+        _ => return fail(at, "Unclosed <."),
+    };
     let mut parts = Vec::new();
     let mut pos = inner_start;
     while pos < inner_end {
         let rest = &source[pos..inner_end];
-        match rest.find(['{', '}', '\n', '\r']) {
-            Some(off) if matches!(rest.as_bytes()[off], b'\n' | b'\r') => {
-                return Err(err_at(
-                    source,
-                    pos + off,
-                    "A literal in < > can't span lines.",
-                ));
-            }
+        match rest.find(['{', '}']) {
             Some(off) if rest.as_bytes()[off] == b'}' => {
-                return Err(err_at(source, pos + off, "Unmatched }."));
+                return fail(pos + off, "Unmatched }.");
             }
             Some(off) => {
                 if off > 0 {
-                    let lit = clean_literal(&rest[..off], source, pos)?;
+                    let lit = clean_literal(&rest[..off], pos)?;
                     if !lit.is_empty() {
                         parts.push(Node::Text(lit, pos));
                     }
@@ -391,19 +312,18 @@ fn parse_optional(
                 match tok {
                     VarToken::Tag(var) => parts.push(var),
                     VarToken::Declared(name, var_at) => {
-                        return Err(err_at(
-                            source,
+                        return fail(
                             var_at,
                             format!(
                                 "Declared variable {{{name}}} can't be used inside < >; put < > inside {{% set %}} or use {{% if %}} instead."
                             ),
-                        ));
+                        );
                     }
                 }
                 pos = next;
             }
             None => {
-                let lit = clean_literal(rest, source, pos)?;
+                let lit = clean_literal(rest, pos)?;
                 if !lit.is_empty() {
                     parts.push(Node::Text(lit, pos));
                 }
@@ -412,11 +332,10 @@ fn parse_optional(
         }
     }
     if !parts.iter().any(|p| matches!(p, Node::Var(..))) {
-        return Err(err_at(
-            source,
+        return fail(
             at,
             "An optional < > section must contain at least one variable (e.g., <{disc_number}->).",
-        ));
+        );
     }
     Ok((Node::Optional(parts), inner_end + 1))
 }
@@ -426,6 +345,7 @@ static SET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)^\s*set\b(?:\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=\s*(\S.*?)\s*)?$)?").unwrap()
 });
 
+/// A `{% ... %}` other than `{% set %}`.
 enum Directive {
     If(Expr),
     Elif(Expr),
@@ -443,12 +363,8 @@ enum ExprTok<'a> {
 }
 use ExprTok::{Sign, Str, Word};
 
-/// Tokenize the inside of a `{% ... %}` directive. `base` is the byte offset of `raw` in `source`.
-fn lex_expr<'a>(
-    raw: &'a str,
-    source: &str,
-    base: usize,
-) -> std::result::Result<Vec<(ExprTok<'a>, usize)>, ParseError> {
+/// Tokenize the inside of a `{% ... %}` directive. `base` is the byte offset of `raw` in the source.
+fn lex_expr<'a>(raw: &'a str, base: usize) -> Parsed<Vec<(ExprTok<'a>, usize)>> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)|"([^"]*)"|'([^']*)'|(==|!=|[(),])|\S"#).unwrap()
     });
@@ -472,7 +388,7 @@ fn lex_expr<'a>(
                 }
                 other => &format!("Unexpected '{other}' in {{% ... %}}."),
             };
-            return Err(err_at(source, pos, message));
+            return fail(pos, message);
         };
         out.push((tok, pos));
     }
@@ -480,7 +396,6 @@ fn lex_expr<'a>(
 }
 
 struct ExprParser<'a> {
-    source: &'a str,
     tokens: Vec<(ExprTok<'a>, usize)>,
     pos: usize,
     end_pos: usize,
@@ -504,7 +419,7 @@ impl<'a> ExprParser<'a> {
         self.tokens.get(self.pos).map_or(self.end_pos, |(_, p)| *p)
     }
 
-    fn parse_or(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+    fn parse_or(&mut self, depth: usize) -> Parsed<Expr> {
         let mut lhs = self.parse_and(depth)?;
         while self.take(Word("or")) {
             let rhs = self.parse_and(depth)?;
@@ -513,7 +428,7 @@ impl<'a> ExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_and(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+    fn parse_and(&mut self, depth: usize) -> Parsed<Expr> {
         let mut lhs = self.parse_not(depth)?;
         while self.take(Word("and")) {
             let rhs = self.parse_not(depth)?;
@@ -522,34 +437,32 @@ impl<'a> ExprParser<'a> {
         Ok(lhs)
     }
 
-    fn parse_not(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+    fn parse_not(&mut self, depth: usize) -> Parsed<Expr> {
         let pos = self.cur_pos();
         if self.take(Word("not")) {
             if depth >= MAX_DEPTH {
-                return Err(err_at(self.source, pos, "Condition is nested too deeply."));
+                return fail(pos, "Condition is nested too deeply.");
             }
             return Ok(Expr::Not(Box::new(self.parse_not(depth + 1)?)));
         }
         self.parse_atom(depth)
     }
 
-    fn parse_atom(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
+    fn parse_atom(&mut self, depth: usize) -> Parsed<Expr> {
         let pos = self.cur_pos();
-        let source = self.source;
-        let fail = |message: &str| Err(err_at(source, pos, message));
         let Some(tok) = self.peek() else {
-            return fail("Expected a condition in {% ... %}.");
+            return fail(pos, "Expected a condition in {% ... %}.");
         };
         self.pos += 1;
         let name = match tok {
             Sign("(") => {
                 if depth >= MAX_DEPTH {
-                    return fail("Condition is nested too deeply.");
+                    return fail(pos, "Condition is nested too deeply.");
                 }
                 let inner = self.parse_or(depth + 1)?;
                 return match self.take(Sign(")")) {
                     true => Ok(inner),
-                    false => fail("Unclosed '(' in {% ... %} condition."),
+                    false => fail(pos, "Unclosed '(' in {% ... %} condition."),
                 };
             }
             Word("multi_disc") => return Ok(Expr::MultiDisc),
@@ -557,18 +470,20 @@ impl<'a> ExprParser<'a> {
             Word(name) => name,
             Str(_) => {
                 return fail(
+                    pos,
                     "Put the variable name on the left of '==' (e.g., collection == \"Soundtracks\").",
                 );
             }
-            Sign(_) => return fail("Expected a variable name or '(' in condition."),
+            Sign(_) => return fail(pos, "Expected a variable name or '(' in condition."),
         };
         let Some(id) = known(name, self.custom) else {
-            return fail(&match self.vars.contains_key(name) {
+            let message = match self.vars.contains_key(name) {
                 true => format!(
                     "'{name}' is a declared variable and can't be used in a condition; test the tags inside it instead."
                 ),
                 false => format!("Unknown variable '{name}' in condition."),
-            });
+            };
+            return fail(pos, message);
         };
         let after = self.tokens.get(self.pos + 1).map(|(tok, _)| *tok);
         let (values, negated) = match self.peek() {
@@ -593,35 +508,29 @@ impl<'a> ExprParser<'a> {
         })
     }
 
-    fn expect_string(&mut self) -> std::result::Result<String, ParseError> {
+    fn expect_string(&mut self) -> Parsed<String> {
         let Some(Str(text)) = self.peek() else {
-            return Err(err_at(
-                self.source,
+            return fail(
                 self.cur_pos(),
                 "Expected a quoted value, like \"Soundtracks\".",
-            ));
+            );
         };
         self.pos += 1;
         Ok(text.to_string())
     }
 
     /// The values after `in`; a comma may follow the last.
-    fn parse_string_list(&mut self) -> std::result::Result<Vec<String>, ParseError> {
+    fn parse_string_list(&mut self) -> Parsed<Vec<String>> {
         if !self.take(Sign("(")) {
-            return Err(err_at(
-                self.source,
+            return fail(
                 self.cur_pos(),
                 "Expected a parenthesized list after 'in', like in (\"Anime\", \"Games\").",
-            ));
+            );
         }
         let mut items = vec![self.expect_string()?];
         while !self.take(Sign(")")) {
             if !self.take(Sign(",")) {
-                return Err(err_at(
-                    self.source,
-                    self.cur_pos(),
-                    "Expected ',' or ')' in value list.",
-                ));
+                return fail(self.cur_pos(), "Expected ',' or ')' in value list.");
             }
             if self.peek() != Some(Sign(")")) {
                 items.push(self.expect_string()?);
@@ -637,116 +546,40 @@ fn parse_directive(
     close: usize,
     custom: &[rules::CustomTag],
     vars: &HashMap<String, Vec<Node>>,
-) -> std::result::Result<Directive, ParseError> {
-    let inner_start = at + 2;
-    let raw = &source[inner_start..close];
-    let tokens = lex_expr(raw, source, inner_start)?;
+) -> Parsed<Directive> {
+    let tokens = lex_expr(&source[at + 2..close], at + 2)?;
     if let Some((_, pos)) = tokens
         .iter()
         .filter(|(tok, _)| matches!(tok, Word("and" | "or")))
         .nth(MAX_DEPTH)
     {
-        return Err(err_at(
-            source,
-            *pos,
-            "Too many boolean operators in condition.",
-        ));
+        return fail(*pos, "Too many boolean operators in condition.");
     }
-    let Some(&(first, first_pos)) = tokens.first() else {
-        return Err(err_at(source, at, "Empty {% %} block."));
-    };
-    let Word(kw) = first else {
-        return Err(err_at(
-            source,
-            first_pos,
-            "Expected 'if', 'elif', 'else', 'endif', 'set', or 'endset' after '{%'.",
-        ));
-    };
+    let first = tokens.first().copied();
     let mut parser = ExprParser {
-        source,
         tokens,
         pos: 1,
         end_pos: close,
         custom,
         vars,
     };
-    match kw {
-        "if" => {
-            let expr = parser.parse_or(0)?;
-            if parser.peek().is_some() {
-                return Err(err_at(
-                    source,
-                    parser.cur_pos(),
-                    "Unexpected text after condition in {% if %}.",
-                ));
-            }
-            Ok(Directive::If(expr))
+    let directive = match first {
+        Some((Word("if"), _)) => Directive::If(parser.parse_or(0)?),
+        Some((Word("elif"), _)) => Directive::Elif(parser.parse_or(0)?),
+        Some((Word("else"), _)) => Directive::Else,
+        Some((Word("endif"), _)) => Directive::Endif,
+        Some((Word("endset"), _)) => Directive::Endset,
+        _ => {
+            return fail(
+                first.map_or(at, |(_, pos)| pos),
+                "Expected if, elif, else, endif, set, or endset after '{%'.",
+            );
         }
-        "elif" => {
-            let expr = parser.parse_or(0)?;
-            if parser.peek().is_some() {
-                return Err(err_at(
-                    source,
-                    parser.cur_pos(),
-                    "Unexpected text after condition in {% elif %}.",
-                ));
-            }
-            Ok(Directive::Elif(expr))
-        }
-        "else" => {
-            if parser.peek().is_some() {
-                return Err(err_at(
-                    source,
-                    parser.cur_pos(),
-                    "{% else %} doesn't take a condition; use {% elif ... %}.",
-                ));
-            }
-            Ok(Directive::Else)
-        }
-        "endif" => {
-            if parser.peek().is_some() {
-                return Err(err_at(
-                    source,
-                    parser.cur_pos(),
-                    "Unexpected text in {% endif %}.",
-                ));
-            }
-            Ok(Directive::Endif)
-        }
-        "endset" => {
-            if parser.peek().is_some() {
-                return Err(err_at(
-                    source,
-                    parser.cur_pos(),
-                    "Unexpected text in {% endset %}.",
-                ));
-            }
-            Ok(Directive::Endset)
-        }
-        other => Err(err_at(
-            source,
-            first_pos,
-            format!(
-                "Unknown directive '{{% {other} %}}'; expected if, elif, else, endif, set, or endset."
-            ),
-        )),
+    };
+    match parser.peek() {
+        None => Ok(directive),
+        Some(_) => fail(parser.cur_pos(), "Unexpected text in {% ... %}."),
     }
-}
-
-enum Stop {
-    End,
-    Elif(Expr, usize),
-    Else(usize),
-    Endif,
-    Endset,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParseCtx {
-    TopLevel,
-    IfBranch { inside_set: bool },
-    SetBlock,
-    InlineSet,
 }
 
 fn remap_offsets(nodes: &mut [Node], at: usize) {
@@ -778,195 +611,74 @@ struct Parser<'a> {
     check_folder_vars: bool,
 }
 
-impl<'a> Parser<'a> {
-    fn parse_nodes(
-        &mut self,
-        ctx: ParseCtx,
-        depth: usize,
-    ) -> std::result::Result<(Vec<Node>, Stop), ParseError> {
+const STRAY: &str = "This tag doesn't fit here; check the {% if %} and {% set %} before it.";
+
+/// The tag that ended a block and its offset, or None where the text ended.
+type End = Option<(Directive, usize)>;
+
+/// The error for a block opened at `open` with an `end` that isn't its own.
+fn unclosed<T>(end: End, open: usize, missing: &str) -> Parsed<T> {
+    match end {
+        Some((_, at)) => fail(at, STRAY),
+        None => fail(open, missing),
+    }
+}
+
+impl Parser<'_> {
+    /// Up to the first tag that isn't an `{% if %}` or `{% set %}`.
+    fn parse_nodes(&mut self, depth: usize) -> Parsed<(Vec<Node>, End)> {
         let mut nodes = Vec::new();
         while self.pos < self.end {
-            let rest = &self.source[self.pos..self.end];
-            // Find the next special delimiter.
-            let next_special = rest.find(['/', '<', '>', '{', '}']);
-            let text_len = next_special.unwrap_or(rest.len());
-            if text_len > 0 {
-                let lit = clean_literal(&rest[..text_len], self.source, self.pos)?;
+            let at = self.pos;
+            let rest = &self.source[at..self.end];
+            let text = rest.find(['/', '<', '>', '{', '}']).unwrap_or(rest.len());
+            if text > 0 {
+                let lit = clean_literal(&rest[..text], at)?;
                 if !lit.is_empty() {
-                    nodes.push(Node::Text(lit, self.pos));
+                    nodes.push(Node::Text(lit, at));
                 }
-                self.pos += text_len;
-                if self.pos >= self.end {
-                    break;
-                }
+                self.pos += text;
+                continue;
             }
-            let b = self.source.as_bytes()[self.pos];
-            match b {
+            match rest.as_bytes()[0] {
                 b'/' => {
-                    nodes.push(Node::Slash(self.pos));
+                    nodes.push(Node::Slash(at));
                     self.pos += 1;
                 }
-                b'>' => return Err(err_at(self.source, self.pos, "Unmatched >.")),
-                b'}' => return Err(err_at(self.source, self.pos, "Unmatched }.")),
                 b'<' => {
-                    let opt_pos = self.pos;
                     let (opt, next) =
-                        parse_optional(self.source, opt_pos, self.end, self.custom, &self.vars)?;
+                        parse_optional(self.source, at, self.end, self.custom, &self.vars)?;
                     nodes.push(opt);
                     self.pos = next;
                 }
-                b'{' if self.source.as_bytes().get(self.pos + 1) == Some(&b'%') => {
-                    let dir_pos = self.pos;
-                    if ctx == ParseCtx::InlineSet {
-                        return Err(err_at(
-                            self.source,
-                            dir_pos,
-                            "Inline {% set name = ... %} can't contain {% ... %}; use {% set name %}...{% endset %} instead.",
-                        ));
-                    }
-                    let inside = dir_pos + 2;
-                    let Some(close) = self.source[inside..self.end].find("%}") else {
-                        return Err(err_at(self.source, dir_pos, "Unclosed {%."));
+                b'{' if rest.starts_with("{%") => {
+                    let inside = at + 2;
+                    let Some(len) = rest[2..].find("%}") else {
+                        return fail(at, "Unclosed {%.");
                     };
-                    let close = inside + close;
+                    let close = inside + len;
+                    self.pos = close + 2;
                     if let Some(set) = SET.captures(&self.source[inside..close]) {
-                        match ctx {
-                            ParseCtx::IfBranch { .. } => {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "{% set %} must be at the top level, not inside {% if %}.",
-                                ));
-                            }
-                            ParseCtx::SetBlock => {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "{% set %} blocks can't be nested.",
-                                ));
-                            }
-                            ParseCtx::InlineSet => unreachable!(),
-                            ParseCtx::TopLevel => {}
-                        }
-                        let Some(name) = set.get(1) else {
-                            return Err(err_at(
-                                self.source,
-                                dir_pos,
-                                "Expected {% set name = ... %} or {% set name %}...{% endset %}.",
-                            ));
-                        };
-                        self.pos = close + 2;
-                        let body = if let Some(value) = set.get(2) {
-                            let saved = (self.pos, self.end);
-                            (self.pos, self.end) = (inside + value.start(), inside + value.end());
-                            let parsed = self.parse_nodes(ParseCtx::InlineSet, 0);
-                            (self.pos, self.end) = saved;
-                            parsed?.0
-                        } else {
-                            let (body, stop) = self.parse_nodes(ParseCtx::SetBlock, 0)?;
-                            match stop {
-                                Stop::Endset => body,
-                                Stop::End => {
-                                    return Err(err_at(
-                                        self.source,
-                                        dir_pos,
-                                        "Unclosed {% set %}: missing {% endset %}.",
-                                    ));
-                                }
-                                Stop::Elif(_, _) | Stop::Else(_) | Stop::Endif => unreachable!(),
-                            }
-                        };
-                        if self.check_folder_vars {
-                            validate_folder_vars(&body, false, self.source, self.custom)?;
-                        }
-                        self.vars.insert(name.as_str().to_string(), body);
+                        self.parse_set(&set, at, depth)?;
                         continue;
                     }
-                    let dir =
-                        parse_directive(self.source, dir_pos, close, self.custom, &self.vars)?;
-                    self.pos = close + 2;
-                    let in_if = matches!(ctx, ParseCtx::IfBranch { .. });
-                    match dir {
-                        Directive::If(cond) => {
-                            if depth >= MAX_DEPTH {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "{% if %} blocks are nested too deeply.",
-                                ));
-                            }
-                            let inside_set = match ctx {
-                                ParseCtx::SetBlock => true,
-                                ParseCtx::IfBranch { inside_set } => inside_set,
-                                ParseCtx::TopLevel | ParseCtx::InlineSet => false,
-                            };
-                            let node = self.parse_if(cond, dir_pos, inside_set, depth + 1)?;
-                            nodes.push(node);
+                    match parse_directive(self.source, at, close, self.custom, &self.vars)? {
+                        Directive::If(_) if depth >= MAX_DEPTH => {
+                            return fail(at, "{% if %} blocks are nested too deeply.");
                         }
-                        Directive::Elif(cond) => {
-                            if !in_if {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "Unexpected {% elif %} without a matching {% if %}.",
-                                ));
-                            }
-                            return Ok((nodes, Stop::Elif(cond, dir_pos)));
-                        }
-                        Directive::Else => {
-                            if !in_if {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "Unexpected {% else %} without a matching {% if %}.",
-                                ));
-                            }
-                            return Ok((nodes, Stop::Else(dir_pos)));
-                        }
-                        Directive::Endif => {
-                            if !in_if {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "Unexpected {% endif %} without a matching {% if %}.",
-                                ));
-                            }
-                            return Ok((nodes, Stop::Endif));
-                        }
-                        Directive::Endset => match ctx {
-                            ParseCtx::SetBlock => return Ok((nodes, Stop::Endset)),
-                            ParseCtx::IfBranch { inside_set: true } => {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "Unexpected {% endset %} inside {% if %}; close {% if %} with {% endif %} first.",
-                                ));
-                            }
-                            _ => {
-                                return Err(err_at(
-                                    self.source,
-                                    dir_pos,
-                                    "Unexpected {% endset %} without a matching {% set %}.",
-                                ));
-                            }
-                        },
+                        Directive::If(cond) => nodes.push(self.parse_if(cond, at, depth + 1)?),
+                        end => return Ok((nodes, Some((end, at)))),
                     }
                 }
                 b'{' => {
-                    let tok_pos = self.pos;
                     let (tok, next) =
-                        parse_var_token(self.source, tok_pos, self.end, self.custom, &self.vars)?;
+                        parse_var_token(self.source, at, self.end, self.custom, &self.vars)?;
                     match tok {
-                        VarToken::Tag(var) => {
-                            // `{collection}` outside `< >` stays auto-optional.
-                            let node = match &var {
-                                Node::Var(id, _, _) if id == rules::COLLECTION => {
-                                    Node::Optional(vec![var])
-                                }
-                                _ => var,
-                            };
-                            nodes.push(node);
+                        // `{collection}` outside `< >` stays auto-optional.
+                        VarToken::Tag(Node::Var(id, limit, at)) if id == rules::COLLECTION => {
+                            nodes.push(Node::Optional(vec![Node::Var(id, limit, at)]));
                         }
+                        VarToken::Tag(var) => nodes.push(var),
                         VarToken::Declared(name, use_at) => {
                             let mut expanded = self.vars[&name].clone();
                             remap_offsets(&mut expanded, use_at);
@@ -975,75 +687,71 @@ impl<'a> Parser<'a> {
                     }
                     self.pos = next;
                 }
-                _ => unreachable!(),
+                other => return fail(at, format!("Unmatched {}.", other as char)),
             }
         }
-        Ok((nodes, Stop::End))
+        Ok((nodes, None))
     }
 
-    fn parse_if(
-        &mut self,
-        first_cond: Expr,
-        if_pos: usize,
-        inside_set: bool,
-        depth: usize,
-    ) -> std::result::Result<Node, ParseError> {
-        let ctx = ParseCtx::IfBranch { inside_set };
-        let mut branches = Vec::new();
-        let mut cur_cond = first_cond;
-        let mut else_branch = None;
-        loop {
-            let (body, stop) = self.parse_nodes(ctx, depth)?;
-            if else_branch.is_some() {
-                unreachable!();
-            }
-            branches.push((cur_cond, body));
-            match stop {
-                Stop::Elif(next_cond, _) => {
-                    cur_cond = next_cond;
-                }
-                Stop::Else(_) => {
-                    let (else_body, stop2) = self.parse_nodes(ctx, depth)?;
-                    match stop2 {
-                        Stop::Endif => {
-                            else_branch = Some(else_body);
-                            break;
-                        }
-                        Stop::Elif(_, p) => {
-                            return Err(err_at(
-                                self.source,
-                                p,
-                                "{% elif %} can't follow {% else %}.",
-                            ));
-                        }
-                        Stop::Else(p) => {
-                            return Err(err_at(
-                                self.source,
-                                p,
-                                "Duplicate {% else %} in {% if %} block.",
-                            ));
-                        }
-                        Stop::End => {
-                            return Err(err_at(
-                                self.source,
-                                if_pos,
-                                "Unclosed {% if %}: missing {% endif %}.",
-                            ));
-                        }
-                        Stop::Endset => unreachable!(),
-                    }
-                }
-                Stop::Endif => break,
-                Stop::End => {
-                    return Err(err_at(
-                        self.source,
-                        if_pos,
-                        "Unclosed {% if %}: missing {% endif %}.",
-                    ));
-                }
-                Stop::Endset => unreachable!(),
-            }
+    /// Declares what the `{% set %}` at `at` names; `set` is what [`SET`] found.
+    fn parse_set(&mut self, set: &regex::Captures, at: usize, depth: usize) -> Parsed<()> {
+        if depth > 0 {
+            return fail(
+                at,
+                "{% set %} must be at the top level, not inside {% if %} or another {% set %}.",
+            );
         }
+        let Some(name) = set.get(1) else {
+            return fail(
+                at,
+                "Expected {% set name = ... %} or {% set name %}...{% endset %}.",
+            );
+        };
+        let body = if let Some(value) = set.get(2) {
+            let start = at + 2 + value.start();
+            if let Some(tag) = value.as_str().find("{%") {
+                return fail(
+                    start + tag,
+                    "Inline {% set name = ... %} can't contain {% ... %}; use {% set name %}...{% endset %} instead.",
+                );
+            }
+            let saved = (self.pos, self.end);
+            (self.pos, self.end) = (start, start + value.len());
+            let parsed = self.parse_nodes(1);
+            (self.pos, self.end) = saved;
+            parsed?.0
+        } else {
+            match self.parse_nodes(1)? {
+                (body, Some((Directive::Endset, _))) => body,
+                (_, end) => {
+                    return unclosed(end, at, "Unclosed {% set %}: missing {% endset %}.");
+                }
+            }
+        };
+        if self.check_folder_vars {
+            validate_folder_vars(&body, false, self.custom)?;
+        }
+        self.vars.insert(name.as_str().to_string(), body);
+        Ok(())
+    }
+
+    /// The `{% if %}` at `at`, up to its `{% endif %}`.
+    fn parse_if(&mut self, mut cond: Expr, at: usize, depth: usize) -> Parsed<Node> {
+        const MISSING: &str = "Unclosed {% if %}: missing {% endif %}.";
+        let mut branches = Vec::new();
+        let else_branch = loop {
+            let (body, end) = self.parse_nodes(depth)?;
+            branches.push((cond, body));
+            match end {
+                Some((Directive::Elif(next), _)) => cond = next,
+                Some((Directive::Else, _)) => match self.parse_nodes(depth)? {
+                    (body, Some((Directive::Endif, _))) => break Some(body),
+                    (_, end) => return unclosed(end, at, MISSING),
+                },
+                Some((Directive::Endif, _)) => break None,
+                end => return unclosed(end, at, MISSING),
+            }
+        };
         Ok(Node::If {
             branches,
             else_branch,
@@ -1060,19 +768,15 @@ fn is_blank_nodes(nodes: &[Node]) -> bool {
 }
 
 /// Refuses a `/` at the start and two in a row, also across `{% if %}`
-/// branches. `refuse` is what a `/` right here gets, or None after anything
-/// that names a folder or can be left out with it. Gives what one gets at the
-/// end of `nodes`.
-fn check_slashes(
-    nodes: &[Node],
-    mut refuse: Option<&'static str>,
-    source: &str,
-) -> std::result::Result<Option<&'static str>, ParseError> {
+/// branches. `refuse` is the error a `/` would give before `nodes`. Returns
+/// the one it would give after them. None: a `/` is fine there, after
+/// anything that names a folder or can be left out with it.
+fn check_slashes(nodes: &[Node], mut refuse: Option<&'static str>) -> Parsed<Option<&'static str>> {
     for node in nodes {
         match node {
             Node::Slash(at) => {
                 if let Some(message) = refuse {
-                    return Err(err_at(source, *at, message));
+                    return fail(*at, message);
                 }
                 refuse = Some("Folder structure contains an empty segment (consecutive /).");
             }
@@ -1085,7 +789,7 @@ fn check_slashes(
                 let mut after = None;
                 for body in branches.iter().map(|(_, b)| b).chain(else_branch) {
                     if !is_blank_nodes(body) {
-                        after = after.or(check_slashes(body, refuse, source)?);
+                        after = after.or(check_slashes(body, refuse)?);
                     }
                 }
                 refuse = after;
@@ -1136,33 +840,30 @@ fn nodes_can_slash(nodes: &[Node]) -> bool {
 fn validate_folder_vars(
     nodes: &[Node],
     slash_after: bool,
-    source: &str,
     custom: &[rules::CustomTag],
-) -> std::result::Result<(), ParseError> {
+) -> Parsed<()> {
     for (i, node) in nodes.iter().enumerate() {
         let before_slash = slash_after || nodes_can_slash(&nodes[i + 1..]);
         match node {
             Node::Var(name, _, at) if before_slash && is_track_only(name, custom) => {
-                return Err(err_at(
-                    source,
+                return fail(
                     *at,
                     format!(
                         "{{{name}}} is a per-track tag and can't be used in a folder name (before '/'); it would put each track in its own folder."
                     ),
-                ));
+                );
             }
             Node::Optional(parts) if before_slash => {
                 for part in parts {
                     if let Node::Var(name, _, at) = part
                         && is_track_only(name, custom)
                     {
-                        return Err(err_at(
-                            source,
+                        return fail(
                             *at,
                             format!(
                                 "{{{name}}} is a per-track tag and can't be used in a folder name (before '/'); it would put each track in its own folder."
                             ),
-                        ));
+                        );
                     }
                 }
             }
@@ -1171,10 +872,10 @@ fn validate_folder_vars(
                 else_branch,
             } => {
                 for (_, body) in branches {
-                    validate_folder_vars(body, before_slash, source, custom)?;
+                    validate_folder_vars(body, before_slash, custom)?;
                 }
                 if let Some(body) = else_branch {
-                    validate_folder_vars(body, before_slash, source, custom)?;
+                    validate_folder_vars(body, before_slash, custom)?;
                 }
             }
             _ => {}
@@ -1894,9 +1595,25 @@ impl Template {
         custom: &[rules::CustomTag],
         check_folder_vars: bool,
     ) -> std::result::Result<Self, ParseError> {
+        Self::parse_source(source, custom, check_folder_vars).map_err(|(at, message)| {
+            let before = &source[..at];
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            ParseError {
+                message,
+                line: before.matches('\n').count() + 1,
+                column: before[line_start..].chars().count() + 1,
+            }
+        })
+    }
+
+    fn parse_source(
+        source: &str,
+        custom: &[rules::CustomTag],
+        check_folder_vars: bool,
+    ) -> Parsed<Self> {
         let trimmed = source.trim();
         if trimmed.is_empty() {
-            return Err(err_at(source, 0, "The folder structure is empty."));
+            return fail(0, "The folder structure is empty.");
         }
         let start = source
             .find(|c: char| !c.is_whitespace())
@@ -1914,30 +1631,31 @@ impl Template {
             vars: HashMap::new(),
             check_folder_vars,
         };
-        let (nodes, stop) = parser.parse_nodes(ParseCtx::TopLevel, 0)?;
-        debug_assert!(matches!(stop, Stop::End));
+        let (nodes, end_tag) = parser.parse_nodes(0)?;
+        if let Some((_, at)) = end_tag {
+            return fail(at, STRAY);
+        }
         if is_blank_nodes(&nodes) {
             let msg = if parser.vars.is_empty() {
                 "The folder structure is empty."
             } else {
                 "The folder structure has no path after {% set %}."
             };
-            return Err(err_at(source, start, msg));
+            return fail(start, msg);
         }
         let leading =
             "Folder structure must be relative to the library folder; remove the leading /.";
-        if check_slashes(&nodes, Some(leading), source)?.is_some() {
-            return Err(err_at(source, end, "Folder structure can't end with /."));
+        if check_slashes(&nodes, Some(leading))?.is_some() {
+            return fail(end, "Folder structure can't end with /.");
         }
         if check_folder_vars {
-            validate_folder_vars(&nodes, false, source, custom)?;
+            validate_folder_vars(&nodes, false, custom)?;
         }
         if check_tail(&nodes) != Tail::HasVar {
-            return Err(err_at(
-                source,
+            return fail(
                 end,
                 "The file name (after the last /) needs at least one variable outside < > on every branch.",
-            ));
+            );
         }
         let album_custom = custom
             .iter()
@@ -2943,7 +2661,7 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_quoted_value_can_hold_the_other_kind_of_quote() {
+    fn a_quoted_value_can_hold_the_other_quotes_and_backslashes() {
         for (structure, collection) in [
             (
                 r#"{% if collection == "Rock 'n' Roll" %}Hit/{% endif %}{title}"#,
@@ -2952,6 +2670,10 @@ mod tests {
             (
                 r#"{% if collection in ("Live", '12" Mixes',) %}Hit/{% endif %}{title}"#,
                 "12\" Mixes",
+            ),
+            (
+                r#"{% if collection == "A\B" %}Hit/{% endif %}{title}"#,
+                r"A\B",
             ),
         ] {
             let v = vals(&[("collection", collection), ("title", "T")]);
@@ -2964,6 +2686,44 @@ mod tests {
                 "{structure}"
             );
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn windows_line_breaks_give_the_same_paths_and_error_places() {
+        let plain = "\
+{% set slug %}
+  {album}/
+  <{track_number} -
+  {disc_number}>
+  {title}
+{% endset %}
+{% if genre %}
+  {genre}/{slug}
+{% else %}
+  {slug}
+{% endif %}";
+        let path = |structure: &str, genre: &str| {
+            let v = vals(&[
+                ("album", "B"),
+                ("disc_number", "2/2"),
+                ("genre", genre),
+                ("title", "T"),
+                ("track_number", "3"),
+            ]);
+            Template::parse(structure)
+                .unwrap()
+                .render(&v, "flac")
+                .unwrap()
+        };
+        let windows = plain.replace('\n', "\r\n");
+        for structure in [plain, &windows] {
+            assert_eq!(path(structure, "Rock"), PathBuf::from("Rock/B/03 -2T.flac"));
+            assert_eq!(path(structure, ""), PathBuf::from("B/03 -2T.flac"));
+        }
+        let e = Template::parse_with_pos("{album}/\r\n  {% if nope %}x{% endif %}/{title}")
+            .unwrap_err();
+        assert_eq!((e.line, e.column), (2, 9));
     }
 
     // Both slash-outside (`{% if c %}{a}{% endif %}/{b}`) and slash-inside
@@ -3029,6 +2789,15 @@ mod tests {
         assert_eq!((e.line, e.column), (2, 9));
         assert!(e.message.contains("nope"), "{}", e.message);
 
+        // A closing tag that doesn't fit is the error; a missing one is its opening tag's.
+        for (bad, place) in [
+            ("{album}/\n{% if genre %}x\n  {% endset %}/{title}", (3, 3)),
+            ("{album}/\n{% if genre %}x\n  /{title}", (2, 1)),
+        ] {
+            let e = Template::parse_with_pos(bad).unwrap_err();
+            assert_eq!((e.line, e.column), place, "{bad}");
+        }
+
         // Unicode filename without a variable doesn't panic on byte boundaries.
         let uni = Template::parse_with_pos("{album}/音楽").unwrap_err();
         assert_eq!((uni.line, uni.column), (1, 11));
@@ -3081,6 +2850,7 @@ mod tests {
         for bad in [
             "{% if collection %}/{album}{% else %}{album}{% endif %}/{title}",
             "{% if collection %}{album}/{% endif %}/{title}",
+            "{% if collection %}{album}/{% else %}{artist}{% endif %}/{title}",
             "{album}/.{title}{% if collection %}/{% endif %}",
         ] {
             assert!(Template::parse(bad).is_err(), "{bad}");
@@ -3534,7 +3304,7 @@ mod tests {
             ),
             (
                 "{% set a %}{% set b = {album} %}{b}{% endset %}\n{a}/{title}",
-                "can't be nested",
+                "must be at the top level",
             ),
             // Inline `{% set = %}` containing `{% if %}`
             (
@@ -3543,13 +3313,10 @@ mod tests {
             ),
             // Unclosed / mismatched `{% set %}` / `{% endset %}`
             ("{% set a %}\n{album}/{title}", "missing {% endset %}"),
-            (
-                "{% endset %}\n{album}/{title}",
-                "without a matching {% set %}",
-            ),
+            ("{% endset %}\n{album}/{title}", "doesn't fit here"),
             (
                 "{% set a %}{% if collection %}{album}{% endset %}{% endif %}\n{a}/{title}",
-                "close {% if %} with {% endif %} first",
+                "doesn't fit here",
             ),
             // Malformed declarations and declaration-only templates
             ("{% set = x %}\n{album}/{title}", "Expected {% set name"),
