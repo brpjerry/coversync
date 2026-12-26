@@ -4,13 +4,14 @@
 A small reference client, for trying the API and measuring it:
 
     tools/upload.py https://n5pro.internal/coversync/ ~/Music/Album
-    tools/upload.py URL FOLDER --resume ID     # carry on with an upload
+    tools/upload.py URL FOLDER --resume ID     # carry on after a lost connection
     tools/upload.py URL FOLDER --parallel 8 --chunk 16M --keep   # don't finish
 
 It signs in with COVERSYNC_PASSWORD (or --password), or sends an app token
 from COVERSYNC_TOKEN (or --token). Files coversync doesn't take (and hidden
 ones) are left out. Several chunks are in flight at once, one connection
 per worker; a resumed upload sends only the byte ranges the server lacks.
+coversyncd forgets unfinished uploads when it restarts: start those over.
 """
 
 import argparse
@@ -116,7 +117,7 @@ def main():
     ap.add_argument("--token", default=os.environ.get("COVERSYNC_TOKEN"))
     ap.add_argument("--parallel", type=int, default=6, help="chunks in flight at once (default 6)")
     ap.add_argument("--chunk", type=size_arg, help="chunk size, such as 16M (default: the server's)")
-    ap.add_argument("--resume", metavar="ID", help="carry on with this upload")
+    ap.add_argument("--resume", metavar="ID", help="carry on with this upload, unless coversyncd restarted since")
     ap.add_argument("--keep", action="store_true", help="send the files but don't finish")
     ap.add_argument("--insecure", action="store_true", help="don't check the TLS certificate")
     args = ap.parse_args()
@@ -198,7 +199,7 @@ def main():
     rate = sent[0] / took / 1e6 if took else 0
     print(f"sent {sent[0]} of {to_send} bytes in {took:.2f} s: {rate:.1f} MB/s", flush=True)
     if errors:
-        sys.exit(f"failed: {errors[0]} (resume with --resume {upload_id})")
+        sys.exit(f"failed: {errors[0]} (resume with --resume {upload_id}, unless coversyncd restarted)")
     if args.keep:
         return
     began = time.monotonic()

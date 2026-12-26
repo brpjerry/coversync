@@ -4,29 +4,29 @@
 //! Each upload becomes one new folder in the uploads folder: `Uploads` in
 //! the Inbox folder, unless Inbox setup names another one (which lets an
 //! Inbox coversyncd can't write to take uploads; the scan covers that folder
-//! as part of the Inbox). An upload is staged in
-//! `<uploads folder>/.coversync-uploads/<id>/`, on the same filesystem:
+//! as part of the Inbox). An upload's files are staged at their paths in
+//! `<uploads folder>/.coversync-uploads/<id>/`, on the same filesystem. Chunks
+//! are written in place at their offsets, in any order and several at once,
+//! and a file is flushed to disk once, in the background, when its last byte
+//! is written.
 //!
-//! - `manifest.json`: the folder's name and each file's path and size,
-//!   written once when the upload starts.
-//! - `progress.json`: the byte ranges of each file written so far, saved
-//!   every few seconds ([`Uploads::save`]), so that an upload carries on
-//!   after coversyncd restarts.
-//! - `files/`: the files, at their paths. Chunks are written in place at
-//!   their offsets, in any order and several at once, and a file is flushed
-//!   to disk once, in the background, when its last byte is written.
+//! What has arrived is known in memory only: an upload carries on after a
+//! dropped connection, and starts over after coversyncd restarts, which
+//! removes what was staged before.
 //!
-//! Finishing flushes what is left, then renames `files/` into the uploads
-//! folder under the upload's folder name, or `Name (2)`, `Name (3)`… when
-//! that is taken. Nothing is ever overwritten, and the album appears whole or
-//! not at all.
+//! Finishing flushes what is left, then renames the staged folder into the
+//! uploads folder under the upload's folder name, or `Name (2)`, `Name (3)`…
+//! when that is taken. Nothing is ever overwritten, and the album appears
+//! whole or not at all.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, mpsc};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -58,9 +58,6 @@ const OTHER_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "cue", "log", "txt", "nfo", "m3u",
     "m3u8", "accurip", "md5", "ffp", "sfv", "pdf",
 ];
-const MANIFEST: &str = "manifest.json";
-const PROGRESS: &str = "progress.json";
-const FILES: &str = "files";
 
 /// The file extensions an upload may carry, lowercase: the audio formats
 /// coversync reads, images, cue sheets, rip logs and the like.
@@ -92,7 +89,7 @@ pub struct NewUpload {
     pub files: Vec<NewFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct NewFile {
     /// Relative to the upload's folder, with `/` between folders, as in
     /// `CD1/01 Intro.flac`.
@@ -250,32 +247,14 @@ fn complete(ranges: &Ranges, size: u64) -> bool {
     size == 0 || ranges.as_slice() == [(0, size)]
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct Manifest {
-    folder: String,
-    created_at: i64,
-    files: Vec<NewFile>,
-}
-
-/// What `progress.json` holds.
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct Progress {
-    /// The boot the ranges were written in (see [`boot_id`]).
-    boot: String,
-    updated_at: i64,
-    files: Vec<FileState>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Default)]
 struct FileState {
     ranges: Ranges,
     /// Flushed to disk since it was last written to. Its name was made
     /// durable when the upload started (see [`stage`]), so its data is all
     /// a flush has to cover.
-    #[serde(default)]
     flushed: bool,
     /// Writes so far, to tell whether one came in during a flush.
-    #[serde(skip)]
     writes: u64,
 }
 
@@ -309,14 +288,9 @@ pub struct Upload {
     created_at: i64,
     files: Vec<Staged>,
     updated_at: AtomicI64,
-    /// Progress not saved to `progress.json` yet.
-    dirty: AtomicBool,
     /// Held shared by each write while it runs, so closing waits for writes
     /// under way, and only for those.
     phase: RwLock<Phase>,
-    /// Held while the progress file is written, so two saves don't write
-    /// it at once. Writes to the files never wait for it.
-    saving: Mutex<()>,
     /// Held while the upload is finished, so a second request to finish it
     /// waits for the first, then gives its answer.
     finishing: Mutex<()>,
@@ -386,9 +360,7 @@ impl Upload {
             created_at,
             files,
             updated_at: AtomicI64::new(created_at),
-            dirty: AtomicBool::new(false),
             phase: RwLock::new(Phase::Open),
-            saving: Mutex::new(()),
             finishing: Mutex::new(()),
             #[cfg(test)]
             probe: Probe::default(),
@@ -431,7 +403,7 @@ impl Upload {
     }
 
     fn staged_path(&self, index: usize) -> PathBuf {
-        self.dir.join(FILES).join(&self.files[index].path)
+        self.dir.join(&self.files[index].path)
     }
 
     /// The uploads folder it goes into.
@@ -513,7 +485,6 @@ impl Upload {
         state.writes += 1;
         drop(state);
         self.updated_at.fetch_max(now(), Ordering::Relaxed);
-        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Flush file `index` to disk, unless the upload is finishing (which
@@ -529,7 +500,6 @@ impl Upload {
                 let mut state = self.files[index].state();
                 if state.writes == writes {
                     state.flushed = true;
-                    self.dirty.store(true, Ordering::Relaxed);
                 }
             }
             Err(e) => tracing::warn!(
@@ -538,22 +508,6 @@ impl Upload {
                 "couldn't flush an uploaded file: {e}"
             ),
         }
-    }
-
-    /// Save its progress, unless it's finishing or gone: that waits, as
-    /// writes do, so the folder isn't removed under the save.
-    fn save(&self) -> Result<()> {
-        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
-        let phase = self.phase.read().unwrap_or_else(|e| e.into_inner());
-        if *phase != Phase::Open {
-            return Ok(());
-        }
-        let progress = Progress {
-            boot: boot_id(),
-            updated_at: self.updated_at(),
-            files: self.files.iter().map(|f| f.state().clone()).collect(),
-        };
-        write_json(&self.dir.join(PROGRESS), &progress, false)
     }
 
     /// Flush every file and folder, then move them into the uploads folder
@@ -566,27 +520,9 @@ impl Upload {
             let _ = started.send(());
             let _ = go_on.recv();
         }
-        let uploads = self.uploads_folder();
-        let mut unflushed = Vec::new();
-        for (i, f) in self.files.iter().enumerate() {
-            // Only looked at, not kept open: an upload can hold more files
-            // than a process may have open.
-            let len = fs::metadata(self.staged_path(i))
-                .map_err(|e| io_error(e, uploads))?
-                .len();
-            if len != f.size {
-                // Changed behind coversyncd's back: it has to come again.
-                *f.state() = FileState::default();
-                self.dirty.store(true, Ordering::Relaxed);
-                return Err(Error::Conflict(format!(
-                    "\"{}\" changed on the server before the upload finished; re-upload it.",
-                    f.path
-                )));
-            }
-            if !f.state().flushed {
-                unflushed.push(i);
-            }
-        }
+        let unflushed: Vec<usize> = (0..self.files.len())
+            .filter(|&i| !self.files[i].state().flushed)
+            .collect();
         #[cfg(test)]
         {
             *self.probe.open_files.lock().unwrap() = open_files();
@@ -602,86 +538,8 @@ impl Upload {
         for i in unflushed {
             self.files[i].state().flushed = true;
         }
-        let tree = self.dir.join(FILES);
-        sync_folders(&tree)?;
-        place(&tree, uploads, &self.folder)
-    }
-
-    /// An upload staged in `dir` before, or an error: [`Error::Io`] (other
-    /// than a missing manifest) if storage failed while it was read or put
-    /// back together, another if it can't be used.
-    /// After a reboot, only files flushed to disk keep their progress: what
-    /// wasn't may have been lost. A file that is gone, or shorter than its
-    /// progress says, starts over.
-    fn load(dir: &Path, id: &str, boot: &str) -> Result<Upload> {
-        let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join(MANIFEST))?)
-            .map_err(|e| Error::Invalid(format!("invalid manifest: {e}")))?;
-        check_files(&manifest.files)?;
-        let folder = check_folder(&manifest.folder)?;
-        let root = dir.join(FILES);
-        // Gone means finished (or never staged); failing to look is storage
-        // trouble, which keeps the upload for later.
-        match fs::metadata(&root) {
-            Ok(m) if m.is_dir() => {}
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-            _ => {
-                return Err(Error::Invalid(
-                    "staged files are missing (upload may have already finished)".into(),
-                ));
-            }
-        }
-        let progress: Progress = fs::read(dir.join(PROGRESS))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        let same_boot = !boot.is_empty() && progress.boot == boot;
-        let mut saved = progress.files.into_iter();
-        let mut remade = false;
-        let mut files = Vec::with_capacity(manifest.files.len());
-        for f in manifest.files {
-            let mut state = saved.next().unwrap_or_default();
-            let valid = state.ranges.iter().all(|(a, b)| a < b && *b <= f.size)
-                && state.ranges.windows(2).all(|w| w[0].1 < w[1].0);
-            if !valid || !(same_boot || state.flushed) {
-                state = FileState::default();
-            }
-            let path = root.join(&f.path);
-            let end = state.ranges.last().map_or(0, |r| r.1);
-            match fs::metadata(&path) {
-                Ok(m) if m.len() >= end => {}
-                Ok(_) => state = FileState::default(),
-                Err(e) if e.kind() == ErrorKind::NotFound => {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    File::create(&path)?;
-                    remade = true;
-                    state = FileState::default();
-                }
-                Err(e) => return Err(e.into()),
-            }
-            files.push(Staged {
-                path: f.path,
-                size: f.size,
-                state: Mutex::new(state),
-            });
-        }
-        // Their names are made durable, as when the upload started.
-        if remade {
-            sync_folders(&root)?;
-        }
-        let upload = Upload::new(
-            id.to_string(),
-            dir.to_path_buf(),
-            folder,
-            manifest.created_at,
-            files,
-        );
-        upload.updated_at.store(
-            progress.updated_at.max(manifest.created_at),
-            Ordering::Relaxed,
-        );
-        Ok(upload)
+        sync_folders(&self.dir)?;
+        place(&self.dir, self.uploads_folder(), &self.folder)
     }
 }
 
@@ -882,21 +740,20 @@ impl Uploads {
     }
 
     /// Take uploads into `folder` from now on (`None`: no uploads). Uploads
-    /// under way into another folder are cancelled, and the ones staged in
-    /// this folder before are picked up again. Another spelling of the same
-    /// folder (through a link, say) changes nothing. Returns how many were
-    /// cancelled.
+    /// under way into another folder are cancelled, and what was staged in
+    /// this folder before coversyncd restarted is removed. Another spelling of
+    /// the same folder (through a link, say) changes nothing. Returns how many
+    /// were cancelled.
     pub fn set_folder(&self, folder: Option<PathBuf>) -> usize {
         let folder = folder.as_deref().map(crate::inbox::resolved);
         let mut inner = self.lock();
         if inner.folder == folder {
             return 0;
         }
-        let found = folder
-            .as_deref()
-            .map(|f| load(&f.join(STAGING), now()))
-            .unwrap_or_default();
-        let old = std::mem::replace(&mut inner.uploads, found);
+        if let Some(folder) = &folder {
+            remove_leftovers(&folder.join(STAGING));
+        }
+        let old = std::mem::take(&mut inner.uploads);
         inner.folder = folder;
         drop(inner);
         let n = old.len();
@@ -914,13 +771,12 @@ impl Uploads {
             Error::Invalid("Choose an Inbox folder in Inbox setup before uploading.".into())
         })?;
         check_parent(&uploads)?;
-        make_folder(&uploads).map_err(|e| io_error(e, &uploads))?;
         let staging = uploads.join(STAGING);
-        make_folder(&staging).map_err(|e| io_error(e, &uploads))?;
+        fs::create_dir_all(&staging).map_err(|e| io_error(e, &uploads))?;
         let id = new_id();
         let dir = staging.join(&id);
         let created_at = now();
-        let staged = stage(&dir, &folder, &new.files, created_at).and_then(|()| {
+        let staged = stage(&dir, &new.files).and_then(|()| {
             // The folders it's in are on disk before anything counts as
             // received in them: flushed by every start, as another one (or
             // an earlier try) that made them may not have got that far.
@@ -956,31 +812,25 @@ impl Uploads {
         // The space check and taking the upload on happen together, so two
         // uploads starting at once can't both count on the same free space.
         let mut inner = self.lock();
-        let refused = if inner.folder.as_ref() != Some(&uploads) {
-            Some(Error::Conflict(
-                "The uploads folder changed while starting this upload. Start it again.".into(),
-            ))
-        } else {
-            let pending = inner
-                .uploads
-                .values()
-                .fold(0u64, |total, u| total.saturating_add(u.remaining()));
-            let need = upload.size().saturating_add(pending).saturating_add(SPARE);
-            match free_space(&dir) {
-                Ok(free) if free < need => Some(Error::NoSpace(format!(
-                    "Not enough free space in {}: requires {}{}, but only {} is available.",
-                    uploads.display(),
-                    bytes(upload.size()),
-                    if pending > 0 {
-                        format!(" (plus {} reserved for active uploads)", bytes(pending))
-                    } else {
-                        String::new()
-                    },
-                    bytes(free.saturating_sub(SPARE)),
-                ))),
-                Ok(_) => None,
-                Err(e) => Some(e.into()),
-            }
+        let pending = inner
+            .uploads
+            .values()
+            .fold(0u64, |total, u| total.saturating_add(u.remaining()));
+        let need = upload.size().saturating_add(pending).saturating_add(SPARE);
+        let refused = match free_space(&dir) {
+            Ok(free) if free < need => Some(Error::NoSpace(format!(
+                "Not enough free space in {}: requires {}{}, but only {} is available.",
+                uploads.display(),
+                bytes(upload.size()),
+                if pending > 0 {
+                    format!(" (plus {} reserved for active uploads)", bytes(pending))
+                } else {
+                    String::new()
+                },
+                bytes(free.saturating_sub(SPARE)),
+            ))),
+            Ok(_) => None,
+            Err(e) => Some(e.into()),
         };
         if let Some(e) = refused {
             drop(inner);
@@ -1065,9 +915,6 @@ impl Uploads {
         );
         drop(inner);
         let _ = upload.turn(Phase::Finishing, Phase::Closed);
-        if let Err(e) = fs::remove_dir_all(&upload.dir) {
-            tracing::warn!(dir = %upload.dir.display(), "couldn't clean up a finished upload: {e}");
-        }
         #[cfg(test)]
         if upload.probe.fail_publishing.swap(false, Ordering::Relaxed) {
             return Err(Error::Io(io::Error::other("the move couldn't be flushed")));
@@ -1101,20 +948,6 @@ impl Uploads {
         upload.turn(Phase::Open, Phase::Closed)?;
         self.lock().uploads.remove(id);
         remove_staged(&upload.dir)
-    }
-
-    /// Save the progress of uploads that moved on since the last save. It
-    /// isn't flushed: a reboot discards what wasn't flushed anyway (see
-    /// [`Upload::load`]), and anything lost is just sent again.
-    pub fn save(&self) {
-        for upload in self.list() {
-            if upload.dirty.swap(false, Ordering::Relaxed)
-                && let Err(e) = upload.save()
-            {
-                upload.dirty.store(true, Ordering::Relaxed);
-                tracing::warn!(upload = upload.id, "couldn't save upload progress: {e}");
-            }
-        }
     }
 
     /// Remove uploads no chunk has reached for [`IDLE_LIMIT`]. Returns how
@@ -1187,41 +1020,23 @@ pub fn can_write(uploads: &Path) -> bool {
         .is_some_and(|p| p.is_dir() && crate::import::writable(p))
 }
 
-/// Make a folder whose parent exists, unless it's there.
-fn make_folder(dir: &Path) -> io::Result<()> {
-    match fs::create_dir(dir) {
-        Err(e) if e.kind() != ErrorKind::AlreadyExists || !dir.is_dir() => Err(e),
-        _ => Ok(()),
-    }
-}
-
-/// Create an upload's staging folder: its folders and every file, empty,
-/// and last its manifest, so a folder without one is a start that never
-/// ended. Each file is made new, so two paths the filesystem takes for the
-/// same name (`a.flac` and `A.flac` where case doesn't count) are refused.
-/// The folders are then flushed, so the files' names are on disk before
-/// any of their contents count as received.
-fn stage(dir: &Path, folder: &str, files: &[NewFile], created_at: i64) -> Result<()> {
-    let root = dir.join(FILES);
+/// Create an upload's staging folder: its folders and every file, empty.
+/// Each file is made new, so two paths the filesystem takes for the same name
+/// (`a.flac` and `A.flac` where case doesn't count) are refused. The folders
+/// are then flushed, so the files' names are on disk before any of their
+/// contents count as received.
+fn stage(dir: &Path, files: &[NewFile]) -> Result<()> {
     fs::create_dir(dir)?;
-    fs::create_dir(&root)?;
     let folders: HashSet<&Path> = files
         .iter()
         .filter_map(|f| Path::new(&f.path).parent())
         .filter(|p| !p.as_os_str().is_empty())
         .collect();
     for f in folders {
-        fs::create_dir_all(root.join(f))?;
+        fs::create_dir_all(dir.join(f))?;
     }
-    create_files(&root, files)?;
-    let manifest = Manifest {
-        folder: folder.to_string(),
-        created_at,
-        files: files.to_vec(),
-    };
-    write_json(&dir.join(MANIFEST), &manifest, true)?;
-    sync_folders(&root)?;
-    sync_dir(dir)?;
+    create_files(dir, files)?;
+    sync_folders(dir)?;
     if let Some(staging) = dir.parent() {
         sync_dir(staging)?;
     }
@@ -1249,47 +1064,17 @@ fn create_files(root: &Path, files: &[NewFile]) -> Result<()> {
     Ok(())
 }
 
-/// The uploads staged in `staging`, leaving out (and removing) ones that
-/// can't be used or have been idle too long.
-fn load(staging: &Path, now: i64) -> HashMap<String, Arc<Upload>> {
-    let mut found = HashMap::new();
-    let Ok(entries) = fs::read_dir(staging) else {
-        return found;
-    };
-    let boot = boot_id();
-    for entry in entries.flatten() {
+/// Remove the uploads staged in `staging` before coversyncd restarted: only
+/// folders it named itself.
+fn remove_leftovers(staging: &Path) {
+    for entry in fs::read_dir(staging).into_iter().flatten().flatten() {
         let dir = entry.path();
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !valid_id(&id) || !dir.is_dir() {
-            continue;
-        }
-        match Upload::load(&dir, &id, &boot) {
-            Ok(u) if u.updated_at() + IDLE_LIMIT > now => {
-                found.insert(id, Arc::new(u));
-                continue;
-            }
-            Ok(u) => tracing::info!(
-                upload = id,
-                folder = u.folder,
-                "removing an abandoned upload"
-            ),
-            // Storage trouble (a full disk, a failing one) while putting it
-            // back together: kept as it is, for a later start to try again.
-            Err(Error::Io(e)) if e.kind() != ErrorKind::NotFound => {
-                tracing::warn!(dir = %dir.display(), "couldn't take an upload back up; leaving it for next time: {e}");
-                continue;
-            }
-            Err(e) => {
-                tracing::warn!(dir = %dir.display(), "removing an upload that can't go on: {e}")
-            }
-        }
-        if let Err(e) = remove_staged(&dir) {
-            tracing::warn!(dir = %dir.display(), "couldn't remove it: {e}");
+        if entry.file_name().to_str().is_some_and(valid_id)
+            && let Err(e) = remove_staged(&dir)
+        {
+            tracing::warn!(dir = %dir.display(), "couldn't remove an unfinished upload: {e}");
         }
     }
-    found
 }
 
 /// Move `src` (a folder) into `parent` as `name`, or as `name (2)`,
@@ -1318,19 +1103,6 @@ fn place(src: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     Err(Error::Conflict(format!(
         "Too many existing folders named \"{name}\" in the uploads folder."
     )))
-}
-
-/// Write JSON to `path` through a temporary file, so a reader sees the old
-/// contents or the new.
-fn write_json(path: &Path, value: &impl Serialize, flush: bool) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let mut file = File::create(&tmp)?;
-    file.write_all(&serde_json::to_vec(value).expect("upload state serializes"))?;
-    if flush {
-        file.sync_data()?;
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 /// An error writing into the uploads folder `folder`: one it can't write
@@ -1367,14 +1139,6 @@ fn bytes(n: u64) -> String {
     } else {
         format!("{:.0} MB", (n as f64 / 1e6).ceil())
     }
-}
-
-/// This boot's id. Data written but not flushed survives coversyncd
-/// restarting, but not the machine; empty where unknown.
-fn boot_id() -> String {
-    fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
 }
 
 fn new_id() -> String {
@@ -1547,7 +1311,7 @@ mod tests {
         let files = [("CD1/01.flac", 100), ("CD2/01.flac", 30), ("empty.log", 0)];
         let up = u.start(new("Album", &files)).unwrap();
         // Staged where the scanner doesn't look.
-        let staged = folder.join(STAGING).join(up.id()).join(FILES);
+        let staged = folder.join(STAGING).join(up.id());
         assert!(staged.join("CD1").is_dir() && staged.join("empty.log").is_file());
         // Out of order, and partly twice over: chunks can be sent again.
         assert_eq!(chunk(&up, 0, 60, &one[60..]).unwrap().ranges, [(60, 100)]);
@@ -1712,56 +1476,26 @@ mod tests {
         ));
     }
 
+    // An upload under way when coversyncd stops starts over: its staged files
+    // go, and nothing else in the uploads folder.
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn progress_carries_on_after_a_restart() {
+    fn a_restart_removes_what_was_staged_and_nothing_else() {
         let (folder, u) = uploads("restart");
-        let up = u.start(new("A", &[("a.flac", 10), ("b.flac", 4)])).unwrap();
+        let up = u.start(new("A", &[("CD1/a.flac", 10)])).unwrap();
         chunk(&up, 0, 0, &[7; 6]).unwrap();
-        chunk(&up, 1, 0, &[8; 4]).unwrap();
-        assert!(flushed(&up, 1));
-        u.save();
-        let progress = folder.join(STAGING).join(up.id()).join(PROGRESS);
-        assert!(progress.is_file());
+        let mine = folder.join("Mine");
+        let other = folder.join(STAGING).join("not-an-upload");
+        fs::create_dir_all(&mine).unwrap();
+        fs::write(mine.join("a.flac"), b"mine").unwrap();
+        fs::create_dir_all(&other).unwrap();
 
         let again = Uploads::default();
         again.set_folder(Some(folder.clone()));
-        let back = again.get(up.id()).unwrap();
-        assert_eq!(back.file_status(0).unwrap().ranges, [(0, 6)]);
-        assert!(back.file_status(1).unwrap().complete);
-        assert_eq!(back.status(false).folder, "A");
-
-        // After a reboot, only what was flushed is trusted.
-        let mut saved: Progress = serde_json::from_slice(&fs::read(&progress).unwrap()).unwrap();
-        saved.boot = "another boot".into();
-        fs::write(&progress, serde_json::to_vec(&saved).unwrap()).unwrap();
-        let rebooted = Uploads::default();
-        rebooted.set_folder(Some(folder.clone()));
-        let back = rebooted.get(up.id()).unwrap();
-        assert_eq!(back.file_status(0).unwrap().received, 0);
-        assert!(back.file_status(1).unwrap().complete);
-        chunk(&back, 0, 0, &[7; 10]).unwrap();
-        let done = rebooted.finish(up.id()).unwrap();
-        assert_eq!(
-            fs::read(Path::new(&done.path).join("a.flac")).unwrap(),
-            [7; 10]
-        );
-    }
-
-    #[test]
-    fn staging_left_unusable_is_cleaned_up() {
-        let (folder, u) = uploads("leftovers");
-        let up = u.start(new("A", &[("a.flac", 1)])).unwrap();
-        let staging = folder.join(STAGING);
-        // A start that never wrote its manifest, and something not ours.
-        let broken = staging.join("0123456789abcdef0123456789abcdef");
-        fs::create_dir_all(broken.join(FILES)).unwrap();
-        fs::create_dir_all(staging.join("not-an-upload")).unwrap();
-        let again = Uploads::default();
-        again.set_folder(Some(folder.clone()));
-        assert_eq!(again.list().len(), 1);
-        assert!(again.get(up.id()).is_ok());
-        assert!(!broken.exists());
-        assert!(staging.join("not-an-upload").exists());
+        assert!(matches!(again.get(up.id()), Err(Error::NotFound)));
+        assert!(!folder.join(STAGING).join(up.id()).exists());
+        assert_eq!(fs::read(mine.join("a.flac")).unwrap(), b"mine");
+        assert!(other.exists());
     }
 
     #[test]
@@ -1774,19 +1508,6 @@ mod tests {
         assert_eq!(u.expire(now() + IDLE_LIMIT + 1), 1);
         assert!(!folder.join(STAGING).join(idle.id()).exists());
         assert!(u.get(busy.id()).is_ok());
-        // One left idle while coversyncd was stopped goes when it's next read.
-        let long_ago = now() - IDLE_LIMIT - 1;
-        busy.updated_at.store(long_ago, Ordering::Relaxed);
-        busy.dirty.store(true, Ordering::Relaxed);
-        u.save();
-        let manifest = folder.join(STAGING).join(busy.id()).join(MANIFEST);
-        let mut m: Manifest = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        m.created_at = long_ago;
-        fs::write(&manifest, serde_json::to_vec(&m).unwrap()).unwrap();
-        let again = Uploads::default();
-        again.set_folder(Some(folder.clone()));
-        assert!(again.list().is_empty());
-        assert!(!folder.join(STAGING).join(busy.id()).exists());
     }
 
     #[test]
@@ -1947,116 +1668,6 @@ mod tests {
         let done = u.finish(up.id()).unwrap();
         assert_eq!(done.path, folder.join("A").display().to_string());
         assert!(u.lock().finished[up.id()].flushed);
-    }
-
-    #[test]
-    fn progress_saves_never_overlap() {
-        let (folder, u) = uploads("saves");
-        let u = Arc::new(u);
-        let up = u.start(new("A", &[("a.flac", 1 << 16)])).unwrap();
-        let saving: Vec<_> = (0..8)
-            .map(|t| {
-                let (u, up) = (u.clone(), up.clone());
-                std::thread::spawn(move || {
-                    for i in 0..50u64 {
-                        let at = (t * 50 + i) * 16;
-                        chunk(&up, 0, at, &[1; 16]).unwrap();
-                        up.dirty.store(true, Ordering::Relaxed);
-                        u.save();
-                        assert!(up.save().is_ok());
-                    }
-                })
-            })
-            .collect();
-        for t in saving {
-            t.join().unwrap();
-        }
-        let saved = fs::read(folder.join(STAGING).join(up.id()).join(PROGRESS)).unwrap();
-        let progress: Progress = serde_json::from_slice(&saved).unwrap();
-        assert_eq!(progress.files[0].ranges, [(0, 8 * 50 * 16)]);
-    }
-
-    #[test]
-    fn staged_files_lost_or_cut_short_start_over() {
-        let (folder, u) = uploads("recover");
-        let up = u
-            .start(new("A", &[("CD1/a.flac", 4), ("b.flac", 4), ("c.flac", 4)]))
-            .unwrap();
-        for i in 0..3 {
-            chunk(&up, i, 0, b"abcd").unwrap();
-            assert!(flushed(&up, i));
-        }
-        u.save();
-        let files = folder.join(STAGING).join(up.id()).join(FILES);
-        fs::remove_dir_all(files.join("CD1")).unwrap();
-        fs::write(files.join("b.flac"), b"ab").unwrap();
-        let again = Uploads::default();
-        again.set_folder(Some(folder.clone()));
-        let back = again.get(up.id()).unwrap();
-        let received: Vec<u64> = (0..3)
-            .map(|i| back.file_status(i).unwrap().received)
-            .collect();
-        assert_eq!(received, [0, 0, 4]);
-        assert!(files.join("CD1/a.flac").is_file(), "made again, empty");
-        chunk(&back, 0, 0, b"abcd").unwrap();
-        chunk(&back, 1, 0, b"abcd").unwrap();
-        let done = again.finish(up.id()).unwrap();
-        assert_eq!(
-            fs::read(Path::new(&done.path).join("b.flac")).unwrap(),
-            b"abcd"
-        );
-    }
-
-    #[test]
-    fn an_upload_storage_fails_to_put_back_together_is_kept_for_later() {
-        if root() {
-            return;
-        }
-        let (folder, u) = uploads("recover-later");
-        let up = u.start(new("A", &[("a.flac", 4), ("b.flac", 4)])).unwrap();
-        for i in 0..2 {
-            chunk(&up, i, 0, b"abcd").unwrap();
-            assert!(flushed(&up, i));
-        }
-        u.save();
-        let staged = folder.join(STAGING).join(up.id());
-        let files = staged.join(FILES);
-        // A file to make again, where nothing can be made for now.
-        fs::remove_file(files.join("a.flac")).unwrap();
-        read_only(&files, true);
-        let failing = Uploads::default();
-        failing.set_folder(Some(folder.clone()));
-        let kept = staged.join(MANIFEST).is_file() && files.join("b.flac").is_file();
-        read_only(&files, false);
-        assert!(matches!(failing.get(up.id()), Err(Error::NotFound)));
-        assert!(kept, "the upload is left as it was");
-        // Once storage is fine again, the next start takes it back up.
-        let later = Uploads::default();
-        later.set_folder(Some(folder.clone()));
-        let back = later.get(up.id()).unwrap();
-        assert_eq!(back.file_status(0).unwrap().received, 0);
-        assert!(back.file_status(1).unwrap().complete);
-
-        // Its files can't even be looked at for now (a disk away behind a
-        // link, say): kept too, not taken for gone.
-        let away = folder.with_file_name("Away");
-        fs::create_dir(&away).unwrap();
-        fs::rename(&files, away.join(FILES)).unwrap();
-        std::os::unix::fs::symlink(away.join(FILES), &files).unwrap();
-        let mode = |m| {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&away, fs::Permissions::from_mode(m)).unwrap()
-        };
-        mode(0o000);
-        let blocked = Uploads::default();
-        blocked.set_folder(Some(folder.clone()));
-        let kept = staged.join(MANIFEST).is_file();
-        mode(0o755);
-        assert!(matches!(blocked.get(up.id()), Err(Error::NotFound)));
-        assert!(kept, "the upload is left as it was");
-        let later = Uploads::default();
-        later.set_folder(Some(folder.clone()));
-        assert!(later.get(up.id()).unwrap().file_status(1).unwrap().complete);
     }
 
     #[test]
