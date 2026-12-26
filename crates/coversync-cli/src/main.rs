@@ -15,7 +15,7 @@ use coversync_cli::tokens::Source;
 use coversync_desktop_core::config::Device;
 use coversync_desktop_core::{ConfigLock, Store};
 use coversync_proxy::{AboutApp, Upstream};
-use coversync_replica::{CancellationToken, Options, WatchOptions};
+use coversync_replica::CancellationToken;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The settings can't be used as they are: nothing a restart mends.
@@ -181,8 +181,6 @@ async fn run(
         root,
         tokens,
         state_file: Some(config::state_file()),
-        watch: WatchOptions::default(),
-        options: Options::default(),
         look_again: agent::LOOK_AGAIN,
     };
     status.0.ready();

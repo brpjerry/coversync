@@ -281,9 +281,6 @@ async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
     let r = sync(&e).await;
     assert!(r.reconciled.is_none(), "{r:?}");
     assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
-    assert!(
-        matches!(r.again, coversync_replica::Again::After(_)),
-        "{r:?}"
-    );
+    assert!(r.again.is_some(), "{r:?}");
     assert_eq!(tree(&root), after);
 }

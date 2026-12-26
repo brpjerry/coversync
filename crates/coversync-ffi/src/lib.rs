@@ -16,11 +16,8 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use coversync_proxy::{AboutApp, Proxy, Upstream};
-use coversync_replica::{
-    Again, CancellationToken, Client, Engine, FsStorage, Options, Server, StatusCheck, Tls, Token,
-    WatchOptions,
-};
+use coversync_proxy::{AboutApp, Proxy, Token, Upstream};
+use coversync_replica::{CancellationToken, Client, Engine, FsStorage, Options, Server};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -243,8 +240,6 @@ pub enum Phase {
     Checking,
     /// The server's plan is in.
     Planned {
-        files: u64,
-        bytes: u64,
         moves: u64,
         deletes: u64,
     },
@@ -279,12 +274,10 @@ impl coversync_replica::Observer for Listening {
         use coversync_replica::Phase as P;
         self.0.phase(match phase {
             P::Starting => Phase::Starting,
-            P::Listing | P::Sampling { .. } => Phase::Checking,
+            P::Listing => Phase::Checking,
             // Part of the check that has just ended.
             P::Marked => return,
             P::Planned { totals } => Phase::Planned {
-                files: totals.put,
-                bytes: totals.put_bytes,
                 moves: totals.moves,
                 deletes: totals.delete,
             },
@@ -310,7 +303,7 @@ impl coversync_replica::Observer for Listening {
 #[derive(uniffi::Record)]
 pub struct FailedFile {
     pub path: String,
-    /// The server's word for it: `no_space`, `path_too_long`, `protected`, …
+    /// The server's word for it: `no_space`, `path_too_long`, `io`, …
     pub error: String,
     pub detail: Option<String>,
 }
@@ -326,7 +319,6 @@ pub struct Report {
     pub moved: u64,
     pub deleted: u64,
     pub failed: Vec<FailedFile>,
-    pub preparing: u64,
     /// Room the phone would still need.
     pub short_bytes: u64,
     /// Worth syncing again after this long.
@@ -353,12 +345,8 @@ impl From<coversync_replica::Report> for Report {
                     detail: f.detail,
                 })
                 .collect(),
-            preparing: r.preparing,
             short_bytes: r.short_bytes,
-            again_seconds: match r.again {
-                Again::After(wait) => Some(wait.as_secs()),
-                Again::No | Again::WhenChanged => None,
-            },
+            again_seconds: r.again.map(|wait| wait.as_secs()),
             target: r.target,
         }
     }
@@ -404,10 +392,10 @@ impl Replica {
             .and_then(|()| FsStorage::open(folder))
             .map_err(|e| failed(format!("Can't use {}: {e}.", folder.display())))
             .and_then(|storage| {
+                let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
                 let server = Server {
                     url: server,
-                    token: Token::new(token).ok_or(SyncError::Unauthorized)?,
-                    tls: Tls::System,
+                    authorization: token.authorization(),
                 };
                 let options = Options {
                     client: Client {
@@ -425,13 +413,7 @@ impl Replica {
 
     pub async fn status(&self) -> Result<Status, SyncError> {
         let engine = self.engine.clone();
-        let check = on_runtime(async move { engine.status(None).await }).await?;
-        let StatusCheck::Changed { status, .. } = check else {
-            // Only an answer to an ETag, and none was sent.
-            return Err(SyncError::Failed {
-                reason: "The server sent no status.".into(),
-            });
-        };
+        let status = on_runtime(async move { engine.status().await }).await?;
         Ok(Status {
             pending_files: status.pending.files,
             pending_bytes: status.pending.bytes,
@@ -465,8 +447,7 @@ impl Replica {
 
     /// Listens for the server's word that there's something to sync.
     pub fn watch(&self) -> Arc<Watch> {
-        let watch = self.engine.watch(WatchOptions::default());
-        Arc::new(Watch(Arc::new(Mutex::new(watch))))
+        Arc::new(Watch(Arc::new(Mutex::new(self.engine.watch()))))
     }
 }
 
@@ -492,7 +473,7 @@ impl Watch {
         on_runtime(async move {
             let mut watch = watch.lock().await;
             loop {
-                let reason = watch.next().await?.reason;
+                let reason = watch.next().await?;
                 let auto = match watch.auto() {
                     Some(auto) => auto,
                     None if reason == coversync_replica::Reason::User => Default::default(),
@@ -546,7 +527,7 @@ impl WebUi {
         let upstream = Upstream::parse(&server).map_err(|e| SyncError::Failed {
             reason: e.to_string(),
         })?;
-        let token = coversync_proxy::Token::new(token).ok_or(SyncError::Unauthorized)?;
+        let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
         let start = Proxy::builder()
             .upstream(Some(
                 upstream.with_authorization(Some(token.authorization())),

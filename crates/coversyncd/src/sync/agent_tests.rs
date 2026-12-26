@@ -12,7 +12,7 @@ use coversync_cli::system::{Conditions, Feed, Nudge, System};
 use coversync_cli::tokens::Source;
 use coversync_core::sync::DeviceSettings;
 use coversync_protocol::AutoSync;
-use coversync_replica::{CancellationToken, Options, WatchOptions};
+use coversync_replica::CancellationToken;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -95,11 +95,6 @@ fn start_with(
         root: root.clone(),
         tokens: Source::File(token_file.clone()),
         state_file: Some(d.dir.join(format!("{name}.state.json"))),
-        watch: WatchOptions {
-            heartbeat: 15,
-            ..Default::default()
-        },
-        options: Options::default(),
         look_again: Duration::from_millis(100),
     };
     let (system, feed) = System::manual(conditions);

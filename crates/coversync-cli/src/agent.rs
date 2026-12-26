@@ -29,9 +29,8 @@ use std::time::Duration;
 
 use coversync_proxy::Token;
 use coversync_replica::{
-    Again, AutoSync, CLIENT_DIR, CancellationToken, Engine, Error, FsStorage, Observer, Options,
-    Outcome, Phase, Progress, Reason, Report, Server, StatusCheck, Storage, Tls, Watch,
-    WatchOptions,
+    AutoSync, CLIENT_DIR, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome,
+    Phase, Progress, Reason, Report, Server, Storage, Watch,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -56,8 +55,6 @@ pub struct Settings {
     /// Where the agent remembers that the folder has held its marker
     /// ([`crate::config::state_file`]); nowhere, in tests.
     pub state_file: Option<PathBuf>,
-    pub watch: WatchOptions,
-    pub options: Options,
     /// [`LOOK_AGAIN`], but for tests.
     pub look_again: Duration,
 }
@@ -231,7 +228,7 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
         // The engine asks for another go (the network or the server was
         // away, or the Library kept changing). Its interval is for a try
         // that got somewhere; ones that don't are spaced out.
-        (_, Again::After(wait)) => {
+        (_, Some(wait)) => {
             *failures = if moved_on { 0 } else { *failures + 1 };
             let doubled = wait.saturating_mul(1 << failures.saturating_sub(1).min(8));
             Some(doubled.min(Duration::from_secs(600).max(wait)))
@@ -441,7 +438,7 @@ struct Progressing {
 impl Observer for Progressing {
     fn phase(&self, phase: Phase) {
         match phase {
-            Phase::Listing | Phase::Sampling { .. } => self.shows.status("Checking sync folder."),
+            Phase::Listing => self.shows.status("Checking sync folder."),
             Phase::Marked => self.marked.notify_one(),
             _ => {}
         }
@@ -496,10 +493,9 @@ pub async fn run(
         };
         let server = Server {
             url: settings.server.clone(),
-            token: coversync_replica::Token::new(token.expose()).ok_or(Stop::NotPaired)?,
-            tls: Tls::System,
+            authorization: token.authorization(),
         };
-        let engine = Engine::new(&server, folder.storage.clone(), settings.options.clone())
+        let engine = Engine::new(&server, folder.storage.clone(), Options::default())
             .map_err(|e| Stop::Setup(format!("Failed to start sync agent: {e}.")))?;
         let mut session = Session {
             settings: &settings,
@@ -509,7 +505,7 @@ pub async fn run(
             shows: &shows,
             shutdown: &shutdown,
             memory: &mut memory,
-            watch: engine.watch(settings.watch.clone()),
+            watch: engine.watch(),
             conditions_gone: false,
             nudges_gone: false,
         };
@@ -711,10 +707,10 @@ impl Session<'_> {
             let look = pending.look_at(Instant::now(), self.settings.look_again);
             tokio::select! {
                 _ = self.shutdown.cancelled() => return Ended::Stopped,
-                trigger = self.watch.next() => match trigger {
-                    Ok(trigger) => {
-                        tracing::debug!(?trigger, "time to sync");
-                        pending.want(trigger.reason);
+                due = self.watch.next() => match due {
+                    Ok(reason) => {
+                        tracing::debug!(?reason, "time to sync");
+                        pending.want(reason);
                         // The server is there, and has something.
                         pending.hurry();
                     }
@@ -747,12 +743,9 @@ impl Session<'_> {
     /// Whether the server has nothing more for this device and nobody has
     /// asked. False when it can't be told.
     async fn nothing_left(&self) -> bool {
-        match self.engine.status(None).await {
-            Ok(StatusCheck::Changed { status, .. }) => {
-                status.pending.files == 0 && status.preparing == 0 && !status.requested
-            }
-            _ => false,
-        }
+        self.engine.status().await.is_ok_and(|status| {
+            status.pending.files == 0 && status.preparing == 0 && !status.requested
+        })
     }
 
     fn nudged(&mut self, nudge: Nudge) {
@@ -761,7 +754,7 @@ impl Session<'_> {
             // stream a new connection (the old one died in its sleep).
             Nudge::Woke => {
                 tracing::info!("woke from sleep: checking the server");
-                self.watch = self.engine.watch(self.settings.watch.clone());
+                self.watch = self.engine.watch();
             }
             Nudge::NetworkBack => {
                 tracing::debug!("the network is back: checking the server");
@@ -802,8 +795,8 @@ impl Session<'_> {
                     stopping = true;
                     cancel.cancel();
                 }
-                trigger = self.watch.next(), if !refused => match trigger {
-                    Ok(trigger) => queued = Some(stronger(queued, trigger.reason)),
+                due = self.watch.next(), if !refused => match due {
+                    Ok(reason) => queued = Some(stronger(queued, reason)),
                     Err(Error::Unauthorized) => {
                         refused = true;
                         cancel.cancel();
@@ -1105,14 +1098,14 @@ mod tests {
             files,
             ..Default::default()
         };
-        let away = report(Outcome::Partial, Again::After(Duration::from_secs(30)), 0);
+        let away = report(Outcome::Partial, Some(Duration::from_secs(30)), 0);
         let mut failures = 0;
         let waits: Vec<u64> = (0..7)
             .map(|_| follow_up(&away, &mut failures).unwrap().as_secs())
             .collect();
         assert_eq!(waits, [30, 60, 120, 240, 480, 600, 600]);
         // One that got somewhere starts over at the engine's interval.
-        let some = report(Outcome::Partial, Again::After(Duration::from_secs(30)), 4);
+        let some = report(Outcome::Partial, Some(Duration::from_secs(30)), 4);
         assert_eq!(
             follow_up(&some, &mut failures),
             Some(Duration::from_secs(30))
@@ -1121,7 +1114,7 @@ mod tests {
 
         // The folder failing the sync as a whole is tried again too, more
         // rarely: nothing else would.
-        let broken = report(Outcome::Failed, Again::No, 0);
+        let broken = report(Outcome::Failed, None, 0);
         let waits: Vec<u64> = (0..5)
             .map(|_| follow_up(&broken, &mut failures).unwrap().as_secs())
             .collect();
@@ -1129,14 +1122,12 @@ mod tests {
 
         // Done, or waiting for something only a change or a person ends.
         assert_eq!(
-            follow_up(&report(Outcome::Complete, Again::No, 9), &mut failures),
+            follow_up(&report(Outcome::Complete, None, 9), &mut failures),
             None
         );
         assert_eq!(failures, 0);
-        let full = report(Outcome::Partial, Again::No, 0);
+        let full = report(Outcome::Partial, None, 0);
         assert_eq!(follow_up(&full, &mut failures), None);
-        let preparing = report(Outcome::Partial, Again::WhenChanged, 0);
-        assert_eq!(follow_up(&preparing, &mut failures), None);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1224,8 +1215,6 @@ mod tests {
             root: root.into(),
             tokens: Source::Keychain,
             state_file: Some(dir.join("state/sync-state.json")),
-            watch: WatchOptions::default(),
-            options: Options::default(),
             look_again: LOOK_AGAIN,
         };
         let mut memory = Memory::open(&settings("https://a/", "/music"));

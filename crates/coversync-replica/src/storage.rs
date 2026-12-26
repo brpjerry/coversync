@@ -3,11 +3,10 @@
 //! folder, on a computer or a phone ([`crate::FsStorage`]), or a player's
 //! card.
 //!
-//! Paths are relative to the sync folder, with `/` between names, and the
-//! engine only passes ones [`coversync_protocol::valid_path`] allows. A
-//! storage still never follows a symbolic link inside the folder: the plan's
-//! paths are the server's, but links are the device's own and could lead
-//! anywhere.
+//! Paths are relative to the sync folder, with `/` between names. They are
+//! the server's, and nothing else checks them: a storage refuses any that
+//! [`coversync_protocol::valid_path`] doesn't allow, and never follows a
+//! symbolic link inside the folder, which could lead anywhere.
 //!
 //! Every call blocks. The engine makes them on blocking threads, never on
 //! the async runtime's.
@@ -33,7 +32,7 @@ pub trait Partial: Write + Send {
     fn sync(&mut self) -> io::Result<()>;
 }
 
-/// A file opened for reading (a reconcile's samples and hashes).
+/// A file opened for reading (a reconcile's samples).
 pub trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
 
@@ -53,10 +52,8 @@ pub trait Storage: Send + Sync + 'static {
 
     /// Every file in the sync folder, with its size, except the client's own
     /// folder ([`coversync_protocol::CLIENT_DIR`]). Links aren't followed or
-    /// listed. A file or folder whose path `skip` takes is left out, and a
-    /// folder isn't even entered (a player's `.rockbox`, or everything once
-    /// the sync is cancelled).
-    fn list(&self, skip: &dyn Fn(&str) -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()>;
+    /// listed. It ends early once the sync is `cancelled`.
+    fn list(&self, cancelled: &dyn Fn() -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()>;
 
     /// What's at `path`, without following a link. None if nothing is.
     fn stat(&self, path: &str) -> io::Result<Option<Entry>>;
