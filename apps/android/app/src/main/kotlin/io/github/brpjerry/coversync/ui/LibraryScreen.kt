@@ -141,15 +141,11 @@ fun LibraryScreen(
     var focused by remember { mutableStateOf(false) }
     val density = LocalDensity.current
     val accessibility = LocalContext.current.getSystemService<AccessibilityManager>()!!
+    val stays = { focused || library.query.text.isNotEmpty() || !grid.canScrollBackward }
     val row = remember(density) {
-        Leaving(with(density) { (BAR + BAR_ROOM * 2).toPx() }) {
-            focused || library.query.text.isNotEmpty() || accessibility.isTouchExplorationEnabled
-        }
+        Leaving(with(density) { (BAR + BAR_ROOM * 2).toPx() }) { stays() || accessibility.isTouchExplorationEnabled }
     }
-    LaunchedEffect(row) {
-        snapshotFlow { focused || library.query.text.isNotEmpty() || !grid.canScrollBackward }
-            .collectLatest { if (it) row.settle(0f) }
-    }
+    LaunchedEffect(row) { snapshotFlow(stays).collectLatest { if (it) row.settle(0f) } }
 
     val top = insets.calculateTopPadding() + BAR + BAR_ROOM * 2
     val content = with(density) { Offset(sides.calculateLeftPadding(direction).toPx(), top.toPx()) }

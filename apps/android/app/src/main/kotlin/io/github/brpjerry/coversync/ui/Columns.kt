@@ -126,6 +126,8 @@ fun Modifier.pinched(grid: LazyGridState, columns: Int, choice: IntRange, conten
                 if (event.changes.count { it.pressed && it.previousPressed } > 1) {
                     pinch.center = event.calculateCentroid()
                     val point = pinch.center - content
+                    // There's a picture of the grid from the next frame on.
+                    val pictured = pinch.active
                     if (!pinch.active) {
                         pinch.active = true
                         start = now
@@ -138,7 +140,9 @@ fun Modifier.pinched(grid: LazyGridState, columns: Int, choice: IntRange, conten
                     pinch.give = (now / wanted).pow(0.35f).coerceIn(0.9f, 1.1f)
                     val next = wanted.roundToInt().coerceIn(choice)
                     // Not back and forth halfway between two.
-                    if (next != now && abs(wanted - now) > 0.6f) album?.let { pinch.change(it, point, now, next, set) }
+                    if (pictured && next != now && abs(wanted - now) > 0.6f) {
+                        album?.let { pinch.change(it, point, now, next, set) }
+                    }
                 }
                 if (pinch.active) event.changes.forEach { it.consume() }
             } while (event.changes.any { it.pressed })
