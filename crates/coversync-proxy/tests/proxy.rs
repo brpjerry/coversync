@@ -268,6 +268,38 @@ async fn adds_the_apps_authorization() {
     assert_eq!(log.last().headers[AUTHORIZATION], "Bearer app-token");
 }
 
+// The server learns the app's version from the requests its token goes on,
+// so that Sync setup shows the current one after an update.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn requests_with_a_token_name_the_apps_version() {
+    let version = "coversync-app-version";
+    let log = Log::default();
+    let addr = serve(echo(log.clone())).await;
+    let window = Window::open(addr, "/coversync/").await;
+    window.get("/coversync/api/status").await;
+    assert!(!log.last().headers.contains_key(version));
+
+    let token = HeaderValue::from_static("Bearer app-token");
+    let up = upstream(addr, "/coversync/").with_authorization(Some(token));
+    window.proxy.set_upstream(Some(up));
+    // In place of one the page sent.
+    let req = window
+        .request(Method::GET, "/coversync/api/status")
+        .header(version, "0.0.1")
+        .body(Body::empty())
+        .unwrap();
+    window.send(req).await;
+    let sent: Vec<_> = log
+        .last()
+        .headers
+        .get_all(version)
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(sent, [env!("CARGO_PKG_VERSION")]);
+}
+
 #[tokio::test]
 async fn answers_name_the_server() {
     // A header of the server's own with that name doesn't get through.

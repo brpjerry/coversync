@@ -13,6 +13,9 @@ use crate::upstream::Upstream;
 /// gives other devices the server's address (pairing).
 pub const SERVER: HeaderName = HeaderName::from_static("coversync-server");
 
+/// The app's version, on every request with its token: Sync setup shows it.
+const APP_VERSION: HeaderName = HeaderName::from_static("coversync-app-version");
+
 /// Headers that describe one connection, not the request or response.
 const HOP_BY_HOP: [&str; 9] = [
     "connection",
@@ -67,6 +70,9 @@ pub(crate) fn to_upstream(headers: &mut HeaderMap, local_origin: &str, upstream:
     }
     if let Some(authorization) = upstream.authorization() {
         headers.insert(AUTHORIZATION, authorization.clone());
+        // The proxy's own version is the app's: they are released together.
+        let version = HeaderValue::from_static(env!("CARGO_PKG_VERSION"));
+        headers.insert(APP_VERSION, version);
     }
 }
 
