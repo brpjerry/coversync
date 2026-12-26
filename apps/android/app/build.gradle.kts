@@ -1,7 +1,4 @@
-import java.io.File
 import java.util.Properties
-import javax.inject.Inject
-import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.application)
@@ -27,7 +24,7 @@ fun signingSecret(property: String, environment: String): String? =
     (keystoreProperties.getProperty(property) ?: System.getenv(environment))?.takeIf { it.isNotBlank() }
 
 val releaseKeystore = signingSecret("storeFile", "RELEASE_STORE_FILE")
-    ?.let { path -> File(path).takeIf(File::isAbsolute) ?: rootProject.file(path) }
+    ?.let { path -> rootProject.file(path) }
 
 android {
     namespace = "io.github.brpjerry.coversync"
@@ -82,10 +79,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-}
-
-kotlin {
-    jvmToolchain(17)
 }
 
 /** crates/coversync-ffi: the libraries and their Kotlin side. */
@@ -165,5 +158,4 @@ dependencies {
     implementation(libs.rustls.platform.verifier) { version { strictly(verifier) } }
     implementation(libs.zxing.embedded)
     testImplementation(libs.junit)
-    testImplementation(libs.icu4j)
 }

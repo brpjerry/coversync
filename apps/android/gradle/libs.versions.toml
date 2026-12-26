@@ -13,7 +13,6 @@ serialization = "1.13.0"
 okhttp = "5.5.1"
 coil = "3.7.0"
 media3 = "1.11.2"
-icu = "79.1"
 junit = "4.13.2"
 
 [libraries]
@@ -37,8 +36,6 @@ coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" 
 androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
 androidx-media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 androidx-media3-datasource-okhttp = { module = "androidx.media3:media3-datasource-okhttp", version.ref = "media3" }
-# Android's own collator, for the unit tests.
-icu4j = { module = "com.ibm.icu:icu4j", version.ref = "icu" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

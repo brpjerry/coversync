@@ -11,8 +11,6 @@ class QueueTest {
     private fun Shuffled.played() =
         generateSequence(firstIndex.takeIf { it != C.INDEX_UNSET }) { getNextIndex(it).takeIf { next -> next != C.INDEX_UNSET } }.toList()
 
-    private fun Any.played() = (this as Shuffled).played()
-
     // Bugs caught: 0, False positives: 0
     @Test
     fun aShuffledQueueStartsWithTheCurrentTrackAndPlaysAllOthers() {

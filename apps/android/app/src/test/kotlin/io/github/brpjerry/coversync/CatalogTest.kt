@@ -18,7 +18,7 @@ class CatalogTest {
                "collection": "library", "sort_values": {"label": "Own"}, "filter_values": {"attention": ["Genre"], "label": []},
                "attention": {"missing": ["genre"], "later": 1},
                "incomplete": {"tracks": [{"disc": 1, "from": 2, "to": 3}, {"from": 5, "to": 5}], "discs": [2]},
-               "tracks": [{"id": -3849467518255119, "title": "One", "artist": "Someone", "track_no": 1, "disc_no": 1, "disc_total": 2,
+               "tracks": [{"id": -3849467518255119, "title": "One", "artist": "Someone", "track_no": 3, "disc_no": 1, "disc_total": 2,
                  "duration_ms": 234773, "format": "FLAC", "sample_rate": 44100, "bit_depth": 16, "bitrate": 928}]},
               {"id": "b2", "title": "Bare", "artist": "", "year": null, "genre": null, "track_count": 0, "duration_ms": 0,
                "color": null, "has_cover": false, "cover_version": null, "added_at": 0, "format": "MP3", "collection": "library",
@@ -29,10 +29,13 @@ class CatalogTest {
         assertEquals(listOf(Choice("attention", "Needs attention")), catalog.appearance.filters)
         val (full, bare) = catalog.albums
         assertEquals("ee5b", full.coverVersion)
+        assertEquals(mapOf("label" to "Own"), full.sortValues)
         assertEquals(mapOf("attention" to listOf("Genre"), "label" to emptyList()), full.filterValues)
         assertEquals(Incomplete(listOf(Gap(1, 2, 3), Gap(null, 5, 5)), listOf(2)), full.incomplete)
-        assertEquals(-3849467518255119, full.tracks.single().id)
-        assertEquals("FLAC · 16/44.1", full.tracks.single().quality())
+        val track = full.tracks.single()
+        assertEquals(-3849467518255119, track.id)
+        assertEquals(Triple(3, 1, 2), Triple(track.number, track.disc, track.discs))
+        assertEquals("FLAC · 16/44.1", track.quality())
         assertEquals(Triple(null, null, null), Triple(bare.year, bare.coverVersion, bare.attention))
         assertEquals("MP3", bare.tracks.single().quality())
     }

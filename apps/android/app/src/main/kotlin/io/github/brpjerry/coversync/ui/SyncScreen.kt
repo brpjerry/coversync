@@ -112,7 +112,7 @@ private fun UnderWay(running: Running, stop: () -> Unit) {
         } else {
             val shown by animateFloatAsState(fraction, tween(900))
             Ring(shown)
-            Text("${(fraction * 100).toInt()}%", fontSize = 38.sp, fontWeight = FontWeight.SemiBold, style = numbers)
+            Text("${(fraction * 100).toInt()}%", fontSize = 38.sp, fontWeight = FontWeight.SemiBold, style = NUMBERS)
         }
     })
     Section {
@@ -358,8 +358,6 @@ private fun Turning() = CircularProgressIndicator(
 
 private val RING = 9.dp
 
-private val numbers @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
-
 @Composable
 private fun Title(text: String) = Text(text, style = MaterialTheme.typography.titleMedium)
 
@@ -373,7 +371,7 @@ private fun Fact(name: String, value: String, dot: Color? = null) = FlowRow(
         if (dot != null) Box(Modifier.size(10.dp).background(dot, CircleShape))
         Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    Text(value, style = numbers)
+    Text(value, style = NUMBERS)
 }
 
 /** A file's name over its folder, or over [why]. */
