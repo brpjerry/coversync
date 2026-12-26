@@ -6,7 +6,7 @@
 //! (a few kilobytes, unless a cover is among them), not the audio. A file
 //! whose audio did change (Ogg's pages can) is kept whole.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
@@ -121,7 +121,7 @@ pub fn restore(
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
     }
     file.write_all(&kept.tail)?;
-    file.set_permissions(fs::metadata(path)?.permissions())?;
+    file.set_permissions(saved.metadata()?.permissions())?;
     let modified = Duration::from_nanos(kept.mtime_ns.unsigned_abs());
     file.set_modified(UNIX_EPOCH + modified)?;
     file.sync_all()?;
@@ -131,6 +131,7 @@ pub fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn dir(name: &str) -> std::path::PathBuf {
         let dir =

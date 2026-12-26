@@ -1324,13 +1324,12 @@ pub(crate) async fn write_tags_inner(
             s,
             files,
             Placing {
-                current,
                 tracks: ids,
                 prepared,
                 recorded,
                 plan,
                 kept,
-                done: "Tags saved",
+                undoes: None,
             },
         )
         .map(Ok)
@@ -1343,9 +1342,7 @@ pub(crate) async fn write_tags_inner(
 /// Files ready to be put in place by a save, or by undoing one: every one
 /// checked, and its new content in a copy beside it.
 pub(crate) struct Placing {
-    /// The album, as it was.
-    pub current: AlbumDetail,
-    /// The tracks concerned: the album's.
+    /// The tracks concerned: the album's, or an undone save's.
     pub tracks: Vec<i64>,
     /// Each track with new content, its folder's root, and the copy.
     pub prepared: Vec<(i64, PathBuf, tags::Prepared)>,
@@ -1356,8 +1353,8 @@ pub(crate) struct Placing {
     /// What each file with new content loses, by its path, to undo this
     /// save; None when this save can't be undone.
     pub kept: Option<HashMap<PathBuf, Kept>>,
-    /// What has been done if only the moves fail: "Tags saved".
-    pub done: &'static str,
+    /// The save this undoes, forgotten with it.
+    pub undoes: Option<i64>,
 }
 
 /// Remember a save, by the files it wrote (at the paths they had) and moved,
@@ -1396,15 +1393,28 @@ pub(crate) fn put_in_place(
     placing: Placing,
 ) -> coversync_core::Result<TagWriteResult> {
     let Placing {
-        current,
         tracks: ids,
         prepared,
         mut recorded,
         plan,
         mut kept,
-        done: said,
+        undoes,
     } = placing;
     let library = s.lib.library_folder()?;
+    // The albums the tracks are in now, each with the track that says where
+    // it went: the first written, or the first.
+    let mut before: Vec<(String, i64)> = Vec::new();
+    for track in prepared.iter().map(|(track, ..)| track).chain(&ids) {
+        if let Some(a) = s.lib.track_album(*track)?
+            && !before.iter().any(|(b, _)| *b == a)
+        {
+            before.push((a, *track));
+        }
+    }
+    let (previous, followed) = before
+        .first()
+        .cloned()
+        .ok_or(coversync_core::Error::NotFound)?;
     // Files put in place before one fails are indexed all the same, so
     // their tracks (and the album's version) say they changed.
     let mut written: Vec<(i64, PathBuf, PathBuf)> = Vec::new();
@@ -1430,6 +1440,11 @@ pub(crate) fn put_in_place(
         tracing::warn!("couldn't forget the prepared copies' records: {e}");
     }
     let count = written.len();
+    let unmoved = match (count, undoes) {
+        (0, _) => "Files couldn't be moved",
+        (_, None) => "Tags saved, but files couldn't be moved",
+        (_, Some(_)) => "Tags restored, but files couldn't be moved",
+    };
     // Then the files go where their tags now put them, and the index
     // follows, before a stream can look for one (see `moving`).
     let moving = plan
@@ -1448,12 +1463,12 @@ pub(crate) fn put_in_place(
         match relocate::apply(&s.lib, plan) {
             Ok(done) => moved = done,
             Err(e) => {
-                tracing::warn!(error = %e, "{said}, but files not moved");
+                tracing::warn!(error = %e, "{unmoved}");
                 pending = pending_moves(&s.lib)?;
                 warning = Some(match pending.len() {
-                    0 => format!("{said}, but files couldn't be moved: {e}"),
+                    0 => format!("{unmoved}: {e}"),
                     n => format!(
-                        "{said}, but files couldn't be moved ({e}), and {n} couldn't be restored. Check coversyncd logs."
+                        "{unmoved} ({e}), and {n} couldn't be restored. Check coversyncd logs."
                     ),
                 });
             }
@@ -1523,10 +1538,10 @@ pub(crate) fn put_in_place(
         tracing::warn!(error = %e, "moved files not indexed; restoring them");
         let stuck = relocate::recover(&s.lib)?.stuck;
         warning = Some(match stuck {
-            0 => format!("{said}, but files couldn't be moved: {e}"),
-            _ => format!(
-                "{said}, but files couldn't be moved ({e}), and {stuck} couldn't be restored. Check coversyncd logs."
-            ),
+            0 => format!("{unmoved}: {e}"),
+            _ => {
+                format!("{unmoved} ({e}), and {stuck} couldn't be restored. Check coversyncd logs.")
+            }
         });
         moved = relocate::Applied::default();
         // Back where the index has them: indexed as saved, but for any
@@ -1547,21 +1562,18 @@ pub(crate) fn put_in_place(
         }
         _ => None,
     };
+    // Before anyone is told: the album then offers the save before it.
+    if let Some(id) = undoes
+        && failed.is_none()
+        && count + moved.files > 0
+    {
+        s.lib.forget_save(id)?;
+    }
     drop(files);
     scan::refresh_covers(&s.lib, &s.covers, &s.progress)?;
     // The albums the tracks are in now (a moved track keeps its id):
     // the first written track's, which the editor follows, and any other.
-    let previous = current.album.id;
-    // With none written (the structure applied anew), the first track's.
-    let followed = written
-        .first()
-        .map(|(track, ..)| *track)
-        .or(ids.first().copied());
-    let new_id = match followed {
-        Some(track) => s.lib.track_album(track)?,
-        None => None,
-    }
-    .unwrap_or_else(|| previous.clone());
+    let new_id = s.lib.track_album(followed)?.unwrap_or(previous);
     let mut albums = vec![new_id.clone()];
     for track in &ids {
         if let Some(a) = s.lib.track_album(*track)?
@@ -1572,20 +1584,40 @@ pub(crate) fn put_in_place(
     }
     let album = s.lib.album(&new_id)?;
     if count > 0 || failed.is_none() {
-        // A rename only when none of the tracks is left in the album the
-        // edits were for: one that keeps some (a genre-led split, say) stays.
-        let renamed = !albums.contains(&previous);
+        // An album left by all of the tracks went where they did, unless it
+        // has others. One that keeps some (a genre-led split, say) stays.
+        let mut renamed = Vec::new();
+        for (was, track) in before {
+            if albums.contains(&was) {
+                continue;
+            }
+            if s.lib.album(&was)?.is_some() {
+                albums.push(was);
+            } else if let Some(to) = s.lib.track_album(track)? {
+                renamed.push((was, to));
+            }
+        }
         for id in albums {
             let version = match id == new_id {
                 true => album.as_ref().map(|a| a.version.clone()),
                 false => s.lib.album(&id)?.map(|a| a.version),
             };
-            s.events.publish(Notice::AlbumChanged {
-                previous_id: (renamed && id == new_id).then(|| previous.clone()),
-                id,
-                collection: Collection::Library,
-                version,
-            });
+            let mut names: Vec<_> = renamed
+                .iter()
+                .filter(|(_, to)| *to == id)
+                .map(|(was, _)| Some(was.clone()))
+                .collect();
+            if names.is_empty() {
+                names.push(None);
+            }
+            for previous_id in names {
+                s.events.publish(Notice::AlbumChanged {
+                    previous_id,
+                    id: id.clone(),
+                    collection: Collection::Library,
+                    version: version.clone(),
+                });
+            }
         }
     }
     if let Some(e) = failed {
@@ -2814,6 +2846,93 @@ mod tests {
         let now = state.lib.album(&album.album.id).unwrap().unwrap();
         assert_eq!(now.undo_save, None);
         assert!(undo(&state, &run[..1]).await.is_err());
+    }
+
+    // Every album an undo takes tracks from is told: one it empties that it
+    // is the album they came from again, one with others that it changed.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_undo_tells_every_album_it_takes_tracks_from() {
+        let (state, _root, album) =
+            library_record("undo-told", coversync_core::template::DEFAULT).await;
+        let other = import_titled(&state, "Other").await;
+        let here = album.album.id;
+        for (title, last_there) in [("Bonus disc", true), ("Other", false)] {
+            let split = TagWrite {
+                album: TagEdit {
+                    genre: Some(title.into()),
+                    ..Default::default()
+                },
+                tracks: HashMap::from([(album.tracks[2].id, titled(title).album)]),
+                ..Default::default()
+            };
+            let saved = save(&state, &here, split).await;
+            let there = state.lib.track_album(album.tracks[2].id).unwrap().unwrap();
+            assert_ne!(there, here);
+            assert_eq!(there == other, !last_there);
+            let mut heard = state.events.subscribe();
+            undo(&state, &[saved.save_id.unwrap()]).await.unwrap();
+            let mut told = Vec::new();
+            while let Ok(n) = heard.try_recv() {
+                if let Notice::AlbumChanged {
+                    id, previous_id, ..
+                } = n
+                {
+                    told.push((id, previous_id));
+                }
+            }
+            let expected = match last_there {
+                true => vec![(here.clone(), Some(there))],
+                false => vec![(here.clone(), None), (there, None)],
+            };
+            assert_eq!(told, expected, "{title}");
+        }
+    }
+
+    // Moves that can't be taken back leave the save to be undone later.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_move_that_cant_be_undone_yet_can_be_later() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // Root writes anywhere.
+        }
+        let (state, root, _) =
+            library_record("undo-move-later", coversync_core::template::DEFAULT).await;
+        let first = files_in(&root);
+        set_structure(&state, "{album}/{title}");
+        let Json(moved) = restructure(State(state.clone()), Json(serde_json::json!({})))
+            .await
+            .unwrap();
+        let writable = |mode| {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        writable(0o555);
+        let refused = undo(&state, &moved.saves).await;
+        writable(0o755);
+        let why = refused.unwrap_err().1;
+        assert!(!why.contains("restored,"), "{why}");
+        undo(&state, &moved.saves).await.unwrap();
+        assert!(files_in(&root) == first);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn saves_are_forgotten_after_their_days() {
+        let (state, _root, album) =
+            library_record("undo-days", coversync_core::template::DEFAULT).await;
+        let saved = save(&state, &album.album.id, titled("Renamed")).await;
+        let offered = || {
+            let album = state.lib.album(&saved.album_id).unwrap().unwrap();
+            album.undo_save
+        };
+        let at = offered().unwrap().saved_at;
+        state.lib.forget_saves_before(at).unwrap();
+        assert!(offered().is_some());
+        state.lib.forget_saves_before(at + 1).unwrap();
+        assert_eq!(offered(), None);
+        assert!(undo(&state, &[saved.save_id.unwrap()]).await.is_err());
     }
 
     #[tokio::test]

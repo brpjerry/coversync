@@ -937,7 +937,8 @@ fn moves_schema(schema: &str) -> String {
 /// v7: the tag saves that can be undone, each with the tracks it wrote or
 /// moved: where each was and what the save took from it (see
 /// [`crate::kept`]; null when it only moved), and where and as what the save
-/// left it. A save can be undone while they're all still so.
+/// left it. A save can be undone while they're all still so; a track gone
+/// since is no part of it any more.
 fn saves_schema(schema: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {schema}.saves (
@@ -975,6 +976,16 @@ pub struct SavedFile {
     pub to: PathBuf,
     /// What the save took from it; None when it only moved.
     pub kept: Option<crate::kept::Kept>,
+}
+
+/// A track of a save that can be undone, and its file since the save.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTrack {
+    pub id: i64,
+    pub file: SavedFile,
+    pub size: u64,
+    pub mtime_ns: i64,
 }
 
 /// SQL condition: the save `{id}` left its tracks as they are now.
@@ -2959,6 +2970,9 @@ impl Library {
     /// when it did nothing.
     #[cfg(unix)]
     pub fn record_save(&self, files: &[SavedFile], now: i64) -> Result<Option<i64>> {
+        if files.is_empty() {
+            return Ok(None);
+        }
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let root = library_root(&tx)?.ok_or(Error::NotFound)?;
@@ -3022,15 +3036,15 @@ impl Library {
             .optional()?)
     }
 
-    /// The files save `id` wrote or moved, by track id, in order. Refused
-    /// when it's no longer kept, or any has changed since.
+    /// The tracks save `id` wrote or moved, by id. Refused when it's no
+    /// longer kept, or any has changed since.
     #[cfg(unix)]
-    pub fn saved_files(&self, id: i64) -> Result<Vec<(i64, SavedFile)>> {
+    pub fn saved_tracks(&self, id: i64) -> Result<Vec<SavedTrack>> {
         let conn = self.conn();
         let root = library_root(&conn)?.ok_or(Error::NotFound)?;
         let mut stmt = conn.prepare_cached(
             "SELECT r.prefix, f.track_id, from_path, to_path, was_mtime_ns, head, run_from,
-                run_len, tail FROM lib.saved_tracks f JOIN temp.lib_root r
+                run_len, tail, size, mtime_ns FROM lib.saved_tracks f JOIN temp.lib_root r
              WHERE save_id = ?1 ORDER BY f.track_id",
         )?;
         let files = stmt
@@ -3051,7 +3065,12 @@ impl Library {
                     to: root.join(r.get::<_, String>(3)?),
                     kept,
                 };
-                Ok((track, file))
+                Ok(SavedTrack {
+                    id: track,
+                    file,
+                    size: r.get::<_, i64>(9)? as u64,
+                    mtime_ns: r.get(10)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if files.is_empty() {
@@ -3067,22 +3086,6 @@ impl Library {
             ));
         }
         Ok(files)
-    }
-
-    /// The size and modification time (in nanoseconds) the index has of each
-    /// of these Library tracks.
-    pub fn track_stats(&self, tracks: &[i64]) -> Result<Vec<(u64, i64)>> {
-        let conn = self.conn();
-        let mut stmt =
-            conn.prepare_cached("SELECT size, mtime_ns FROM lib.tracks WHERE id = ?1")?;
-        tracks
-            .iter()
-            .map(|t| {
-                Ok(stmt.query_row([-t % ID_SPAN], |r| {
-                    Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))
-                })?)
-            })
-            .collect()
     }
 
     /// Forget a save, undone.

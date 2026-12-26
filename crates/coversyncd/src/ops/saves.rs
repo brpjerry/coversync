@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use coversync_core::db::SavedTrack;
 use coversync_core::{Error, kept, relocate, scan};
 use serde::Serialize;
 
@@ -76,18 +77,19 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
     let files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
     reclaim_copies(&s.lib)?;
     moves_put_back(s, "undone")?;
-    let saved = s.lib.saved_files(id)?;
+    let saved = s.lib.saved_tracks(id)?;
     let root = s.lib.library_folder()?.ok_or(Error::NotFound)?;
-    let first = s.lib.track_album(saved[0].0)?.ok_or(Error::NotFound)?;
-    let current = s.lib.album(&first)?.ok_or(Error::NotFound)?;
     // As the index has them on disk, too: a file changed since the last scan
     // isn't the one the save made.
-    let indexed = s
-        .lib
-        .track_stats(&saved.iter().map(|(t, _)| *t).collect::<Vec<_>>())?;
-    for ((_, file), (size, mtime_ns)) in saved.iter().zip(indexed) {
+    for SavedTrack {
+        file,
+        size,
+        mtime_ns,
+        ..
+    } in &saved
+    {
         let same = scan::stat(file.to.clone(), &root, coversync_core::Collection::Library)
-            .is_some_and(|now| now.size == size && now.mtime_ns == mtime_ns);
+            .is_some_and(|now| (now.size, now.mtime_ns) == (*size, *mtime_ns));
         if !same {
             return Err(Error::Conflict(format!(
                 "{} has changed since this save, so it wasn't undone.",
@@ -97,12 +99,12 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
     }
     let pairs: Vec<(PathBuf, PathBuf)> = saved
         .iter()
-        .map(|(_, f)| (f.to.clone(), f.from.clone()))
+        .map(|t| (t.file.to.clone(), t.file.from.clone()))
         .collect();
     let plan = relocate::plan_back(&root, &pairs)?;
     let mut prepared = Vec::new();
     let mut recorded = Vec::new();
-    for (track, file) in &saved {
+    for SavedTrack { id, file, .. } in &saved {
         let Some(kept) = &file.kept else { continue };
         let copy = kept::restore(&file.to, kept, |copy, file| {
             record_copy(&s.lib, copy, file)?;
@@ -110,22 +112,25 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
             Ok(())
         })
         .map_err(|e| named(&file.to, e))?;
-        prepared.push((*track, root.clone(), copy));
+        prepared.push((*id, root.clone(), copy));
     }
     let done = put_in_place(
         s,
         files,
         Placing {
-            current,
-            tracks: saved.iter().map(|(track, _)| *track).collect(),
+            tracks: saved.iter().map(|t| t.id).collect(),
             prepared,
             recorded,
             plan: Some(plan),
             kept: None,
-            done: "Tags restored",
+            undoes: Some(id),
         },
     )?;
-    s.lib.forget_save(id)?;
+    if done.files_written + done.files_moved == 0
+        && let Some(why) = done.warning
+    {
+        return Err(Error::Invalid(why));
+    }
     Ok(UndoneSave {
         save_id: id,
         album_id: done.album_id,
