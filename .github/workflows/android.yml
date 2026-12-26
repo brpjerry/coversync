@@ -29,6 +29,13 @@ jobs:
     name: Android app
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Nobody runs what this builds, so the Rust library is built fast, not
+    # optimized for size and speed.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,19 +49,37 @@ jobs:
         with:
           targets: aarch64-linux-android,x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # As in CI, only main saves it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Get Gradle's wrapper
         working-directory: apps/android
         run: ./bootstrap-wrapper.sh
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # A change to the build files starts from main's last cache, too.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
         with:
-          # The default is a closed component with its own terms of use.
-          cache-provider: basic
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**', 'apps/android/gradle.properties') }}
+          restore-keys: gradle-
       - name: Build, test and lint
         working-directory: apps/android
         # The runner's default NDK is older than r28, the first to align
         # libraries for 16 KB pages. One library comes from GitHub's raw file
         # server, which can answer 503 for a while: 8 tries take 2 minutes.
+        # The release build is main's, as the packages are in CI.
+        # A daemon would still write to the caches while they're saved.
         run: |
-          ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./gradlew \
+          ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME ./gradlew --no-daemon \
             -Dorg.gradle.internal.repository.max.tentatives=8 \
-            :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+            :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
+            ${{ github.ref == 'refs/heads/main' && ':app:assembleRelease' || '' }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}

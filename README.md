@@ -1210,17 +1210,18 @@ On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 `Cargo.toml`, `version` in `apps/desktop-linux/Cargo.toml`, and `pkgver` in
 `packaging/arch/PKGBUILD` match, runs `pnpm lint`,
 `pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
-errors (with and without `server`), workspace tests, cross-platform client
-builds, and builds and verifies the Arch packages (`packaging/arch/check.sh`)
-via `brpjerry/workflows`.
+errors (with and without `server`), workspace tests (with `cargo-nextest`) and
+cross-platform client builds. Everywhere but on pull requests, where it would
+take longer than all the rest, it also builds and verifies the Arch packages
+(`packaging/arch/check.sh`) via `brpjerry/workflows`.
 
 Changes to the desktop app or its proxy also run
-`.github/workflows/desktop.yml`, which builds the app against Qt in an Arch
-Linux container and runs rustfmt, Clippy, and its tests.
+`.github/workflows/desktop.yml`, which runs rustfmt, Clippy, and the app's tests
+against Qt in an Arch Linux container.
 
 Changes to the Android app or the crates it uses also run
-`.github/workflows/android.yml`, which builds the debug APK and an unsigned
-release APK and runs the app's unit tests and lint.
+`.github/workflows/android.yml`, which builds the debug APK and runs the app's
+unit tests and lint, and on `main` also builds an unsigned release APK.
 
 `lofty` needs the crate `paste`, which is no longer maintained
 (RUSTSEC-2024-0436), so `[patch.crates-io]` in the root `Cargo.toml` puts
