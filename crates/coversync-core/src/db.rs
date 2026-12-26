@@ -2981,13 +2981,13 @@ impl Library {
         // Tabs saved by another build (or for a custom tag since removed) are dropped.
         let saved: Option<AppearanceSetup> = self.setting("appearance")?;
         Ok(saved
-            .and_then(|s| s.prune_unknown(&custom).normalize_with_custom(&custom).ok())
+            .and_then(|s| s.prune_unknown(&custom).normalize(&custom).ok())
             .unwrap_or_default())
     }
 
     pub fn set_appearance(&self, setup: AppearanceSetup) -> Result<AppearanceSetup> {
         let custom = self.library_setup()?.rules.custom_tags;
-        let setup = setup.normalize_with_custom(&custom)?;
+        let setup = setup.normalize(&custom)?;
         self.put_setting("appearance", &setup)?;
         Ok(setup)
     }

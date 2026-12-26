@@ -664,7 +664,7 @@ impl LibrarySetup {
         }
         self.rules.split_at =
             crate::split::normalize_phrases(std::mem::take(&mut self.rules.split_at))?;
-        self.rules.substitutions = crate::substitute::normalize_with_custom(
+        self.rules.substitutions = crate::substitute::normalize(
             std::mem::take(&mut self.rules.substitutions),
             &self.rules.custom_tags,
         )?;

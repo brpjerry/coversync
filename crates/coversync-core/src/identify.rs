@@ -2530,7 +2530,7 @@ fn track_suggestions(
                 .into_iter()
                 // A substitution can make a value the import would refuse.
                 .filter(|(kind, value)| {
-                    tags::can_store(local.tag_type, kind)
+                    tags::can_store(local.tag_type, kind, &[])
                         && tags::validate_kind(kind, value).is_ok()
                 })
                 .filter_map(|(kind, value)| {

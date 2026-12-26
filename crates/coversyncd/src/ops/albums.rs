@@ -459,7 +459,7 @@ pub async fn get_album_view(
                     .lib
                     .track_root(t.id)?
                     .ok_or(coversync_core::Error::NotFound)?;
-                let ft = tags::file_tags_with_custom(&path, separator, custom)?;
+                let ft = tags::file_tags(&path, separator, custom)?;
                 raw_tracks.push((t.id, ft));
             }
             let now = s.lib.album(&album_id)?.map(|d| d.version);

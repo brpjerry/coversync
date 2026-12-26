@@ -163,7 +163,7 @@ pub async fn dry_run_album_tags(
                     .extension()
                     .map(|e| e.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let mut values = tags::read_kinds_with_custom(&path, false, custom)?.values;
+                let mut values = tags::read_kinds(&path, false, custom)?.values;
                 if let Ok(dest) = template.render(&values, &ext) {
                     pre_edit_dirs.insert(scan::album_dir(&dest));
                 }
@@ -179,17 +179,14 @@ pub async fn dry_run_album_tags(
                 }
                 placed.push((path, values));
             }
-            let plan = if edits.is_empty() || pre_edit_dirs.len() > 1 {
-                relocate::plan_keeping_album(&template, &root, &placed, custom)
-            } else {
-                relocate::plan_with_custom(&template, &root, &placed, custom)
-            }
-            .map_err(|e| match e {
-                coversync_core::Error::Invalid(m) => {
-                    coversync_core::Error::Invalid(format!("{m} Nothing would be saved."))
-                }
-                e => e,
-            })?;
+            let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
+            let plan = relocate::plan(&template, &root, &placed, custom, keep_together)
+                .map_err(|e| match e {
+                    coversync_core::Error::Invalid(m) => {
+                        coversync_core::Error::Invalid(format!("{m} Nothing would be saved."))
+                    }
+                    e => e,
+                })?;
             if !plan.is_empty() && !s.lib.library_stored()? {
                 return Err(coversync_core::Error::Invalid(
                     "Moving files to match the folder structure requires the Library database (created on first import). Nothing would be saved.".into(),
@@ -379,7 +376,7 @@ async fn update_batch_album(
                 .lib
                 .track_root(t.id)?
                 .ok_or(coversync_core::Error::NotFound)?;
-            let has = tags::file_tags_with_custom(&path, &rules.separator, &rules.custom_tags)?;
+            let has = tags::file_tags(&path, &rules.separator, &rules.custom_tags)?;
             let differs = |(kind, value): (&String, &String)| {
                 has.values.get(kind).map_or("", |v| v.trim()) != value.trim()
             };

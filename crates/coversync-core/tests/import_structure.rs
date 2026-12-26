@@ -310,7 +310,8 @@ fn names_are_split_at_library_setups_phrases() {
     let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
     let done = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
     assert_eq!(done.files, 2);
-    let copy = |name: &str| tags::read_kinds(&s.root.join("Ado/Record").join(name), false).unwrap();
+    let copy =
+        |name: &str| tags::read_kinds(&s.root.join("Ado/Record").join(name), false, &[]).unwrap();
     assert_eq!(copy("01 - One.flac").values["artist"], "Ado;Eve");
     assert_eq!(copy("02 - Two.flac").values["artist"], "Rin;Riho");
     assert_eq!(copy("02 - Two.flac").values["album_artist"], "Ado;Eve");
@@ -379,7 +380,7 @@ fn substitutions_change_tags_on_import_once_names_are_split() {
 
     let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
     import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
-    let copy = tags::read_kinds(&s.root.join("ADO/Record/01 - One.flac"), false).unwrap();
+    let copy = tags::read_kinds(&s.root.join("ADO/Record/01 - One.flac"), false, &[]).unwrap();
     assert_eq!(copy.values["title"], "One");
     assert_eq!(copy.values["artist"], "ADO;Eve");
     assert_eq!(copy.values["album_artist"], "ADO");
@@ -422,7 +423,7 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
     .unwrap();
     import::execute(&s.lib, &covers, &s.album, &edits, None).unwrap();
     let path = s.root.join("Saga/Record/02 - Two.flac");
-    let copy = tags::read_kinds(&path, false).unwrap();
+    let copy = tags::read_kinds(&path, false, &[]).unwrap();
     assert_eq!(copy.values["collection"], "Saga");
     #[cfg(unix)]
     assert_eq!(
@@ -694,7 +695,7 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
             Some(lofty::file::FileType::Flac),
             "{name}"
         );
-        let read = tags::read_kinds(&path, true).unwrap();
+        let read = tags::read_kinds(&path, true, &[]).unwrap();
         assert_eq!(read.values["title"], title);
         assert_eq!(read.values["collection"], "Saga");
         if name.starts_with("02") {
