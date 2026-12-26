@@ -17,7 +17,7 @@ pub fn list_resources() -> Vec<Resource> {
         Resource::new(URI_STATUS, "coversync-status")
             .with_title("Server Status")
             .with_description(
-                "Current daemon version, scan/hash progress, the Library's change counter, and Inbox/Library album counts.",
+                "Current daemon version, scan progress, whether files are being hashed, the Library's change counter, and Inbox/Library album counts.",
             )
             .with_mime_type("application/json"),
         Resource::new(URI_SETUP_LIBRARY, "coversync-library-setup")

@@ -1613,24 +1613,13 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether jobs captured together still belong to the attached Library.
-    /// Generation changes are expected during a pass; identity/root changes
-    /// mean its remaining reads cannot be published and should stop.
-    pub(crate) fn hash_library_matches(&self, job: &HashJob) -> Result<bool> {
-        let conn = self.conn();
-        Ok(
-            library_version(&conn)?.is_some_and(|v| v.id == job.library_id)
-                && library_root(&conn)?.as_ref() == Some(&job.root),
-        )
-    }
-
     /// Missing or stale digests, read as one snapshot with their row leases.
     pub fn hash_jobs(&self) -> Result<Vec<HashJob>> {
         let conn = self.conn();
         let (Some(version), Some(root)) = (library_version(&conn)?, library_root(&conn)?) else {
             return Ok(Vec::new());
         };
-        let mut stmt = conn.prepare("SELECT id, path, generation, size, mtime_ns FROM lib.tracks
+        let mut stmt = conn.prepare("SELECT id, path, generation FROM lib.tracks
             WHERE mtime_ns >= 0 AND (hash IS NULL OR hash_size IS NOT size OR hash_mtime_ns IS NOT mtime_ns)
             ORDER BY path")?;
         Ok(stmt
@@ -1641,36 +1630,31 @@ impl Library {
                     id: r.get(0)?,
                     path: root.join(r.get::<_, String>(1)?),
                     generation: r.get(2)?,
-                    size: r.get::<_, i64>(3)? as u64,
-                    mtime_ns: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Publish a batch only while each row still names the file hashed. A
-    /// generation bump makes newly available digests visible to sync clients.
-    pub fn store_hashes(&self, batch: &[(&HashJob, FileHash)]) -> Result<usize> {
+    /// Store the digests of rows that are as they were when the job was made
+    /// and still have the size and time of the file hashed: every index write
+    /// gives a row a new generation. The change is counted, so sync clients
+    /// see the new digests. False when another Library is attached by now,
+    /// which none of the jobs are for.
+    pub fn store_hashes(&self, batch: &[(&HashJob, FileHash)]) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let (Some(version), Some(root)) = (library_version(&tx)?, library_root(&tx)?) else {
-            return Ok(0);
+            return Ok(false);
         };
+        // The jobs were made together, so one speaks for all.
+        if batch
+            .first()
+            .is_some_and(|(job, _)| job.library_id != version.id || job.root != root)
+        {
+            return Ok(false);
+        }
         let mut count = 0;
         for (job, hash) in batch {
-            if job.library_id != version.id
-                || job.root != root
-                || hash.size != job.size
-                || hash.mtime_ns != job.mtime_ns
-            {
-                continue;
-            }
-            let Ok(meta) = job.path.metadata() else {
-                continue;
-            };
-            if meta.len() != job.size || crate::hashes::mtime_ns(&meta).ok() != Some(job.mtime_ns) {
-                continue;
-            }
             count += tx.execute(
                 "UPDATE lib.tracks SET hash = ?1, hash_size = ?2,
                 hash_mtime_ns = ?3, content_generation = COALESCE(content_generation, generation),
@@ -1697,7 +1681,7 @@ impl Library {
         if count > 0 {
             remember_library(&conn);
         }
-        Ok(count)
+        Ok(true)
     }
 
     /// Stored digests with the size and timestamp they cover, keyed by relative

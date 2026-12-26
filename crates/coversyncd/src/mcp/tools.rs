@@ -667,8 +667,9 @@ struct SetupReply<T> {
 
 #[tool_router(vis = "pub(crate)")]
 impl CoversyncMcp {
-    /// Get coversync daemon status, scan and hash progress, the Library's change counter,
-    /// and Inbox/Library album counts (including how many need attention).
+    /// Get coversync daemon status, scan progress, whether files are being hashed,
+    /// the Library's change counter, and Inbox/Library album counts (including
+    /// how many need attention).
     #[tool(annotations(
         title = "Get server status",
         read_only_hint = true,

@@ -316,13 +316,9 @@ pub fn index_written_files(
         if stat.collection != Collection::Library {
             return;
         }
-        if stat.hash.as_ref().is_some_and(|h| h.size != stat.size || h.mtime_ns != stat.mtime_ns) {
-            stat.hash = None;
-        }
         if stat.hash.is_none() {
             match crate::hashes::file(&stat.path) {
-                Ok(hash) if hash.size == stat.size && hash.mtime_ns == stat.mtime_ns => stat.hash = Some(hash),
-                Ok(_) => tracing::warn!(path = %stat.path.display(), "file changed while indexing its hash"),
+                Ok(hash) => stat.hash = Some(hash),
                 Err(e) => tracing::warn!(path = %stat.path.display(), "hash after write: {e}"),
             }
         }

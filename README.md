@@ -822,18 +822,16 @@ New and changed files that can't be read don't cause this.
 Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
 hexadecimal characters), paired with the file size and nanosecond modification
 time it covers. Imports copy tracks in parallel, preserving filesystem reflinks
-where available and otherwise hashing while streaming. Files whose tags are
-rewritten are hashed after `lofty` finishes its seek-based writes. Tag edits
-immediately invalidate the old digest and queue a rehash after writing. Scans
-invalidate stale hashes and queue a separate parallel pass at low CPU and I/O
-priority on Linux. That pass doesn't block scans, imports, or tag edits,
-discards results from superseded rows or a different Library, and stops during
-daemon shutdown. `/api/status` includes a `hashes` object with `running`,
-`files_total`, `files_done`, `bytes_hashed`, `errors`, and `skipped` (files or
-rows modified during the pass). Switching Libraries stops the previous pass at
-its next batch boundary. Publishing a batch of hashes advances the Library's
-change counter while leaving album tag-edit versions unchanged. Inbox files are
-not hashed. Files with modification times outside the supported nanosecond range
+where available, and hash each finished copy. Tag edits immediately invalidate
+the old digest and queue a rehash after writing. Scans invalidate stale hashes
+and queue a separate parallel pass at low CPU and I/O priority on Linux. That
+pass doesn't block scans, imports, or tag edits, discards results from
+superseded rows or a different Library, and stops during daemon shutdown.
+`/api/status` says in `hashes.running` whether one is running; files that can't
+be read are in the log. Switching Libraries stops the previous pass at its next
+batch boundary. Publishing a batch of hashes advances the Library's change
+counter while leaving album tag-edit versions unchanged. Inbox files are not
+hashed. Files with modification times outside the supported nanosecond range
 remain indexed without a digest until their timestamp is representable. A
 Library indexed only in memory keeps its hashes in memory too; the first import
 persists both the index and existing hashes.
