@@ -4,7 +4,6 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use coversync_cli::agent::{self, Settings, Shows, Stop};
@@ -14,7 +13,7 @@ use coversync_cli::system::System;
 use coversync_cli::tokens::Source;
 use coversync_desktop_core::config::Device;
 use coversync_desktop_core::{ConfigLock, Store};
-use coversync_proxy::{AboutApp, Upstream};
+use coversync_proxy::{AboutApp, PAIR_TIMEOUT, Upstream};
 use coversync_replica::CancellationToken;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -22,9 +21,6 @@ use tokio::signal::unix::{SignalKind, signal};
 const EXIT_SETUP: u8 = 2;
 /// This computer isn't paired with the server, or not any more.
 const EXIT_UNPAIRED: u8 = 3;
-
-/// How long the server gets to answer a pairing.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Sync a coversync server's Library to a local folder.
 #[derive(Parser, Debug)]

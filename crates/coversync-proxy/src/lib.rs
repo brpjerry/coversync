@@ -622,6 +622,9 @@ fn entry_key(query: Option<&str>) -> Option<&str> {
     query?.split('&').find_map(|pair| pair.strip_prefix("k="))
 }
 
+/// How long the server gets to answer a pairing.
+pub const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Trades a pairing code from `upstream`'s Add device for a token, as
 /// [`Proxy::pair`] does, for a program with no proxy of its own: the sync
 /// agent's `coversync pair`, on a computer that syncs without the app.

@@ -232,7 +232,7 @@ class Syncer(private val context: Context, private val store: Store) {
                 beganAt = beganAt,
                 endedAt = System.currentTimeMillis(),
                 complete = complete,
-                stopped = report.outcome == Outcome.STOPPED,
+                stopped = report.outcome == Outcome.CANCELLED,
                 message = report.message,
                 files = report.files.toLong(),
                 bytes = report.bytes.toLong(),
@@ -393,7 +393,7 @@ class Syncer(private val context: Context, private val store: Store) {
             if (forPairing == pairing && inFolder == folder) return replica
         }
         val replica = withContext(Dispatchers.IO) {
-            Replica.open(pairing.server, pairing.token, folder.path, BuildConfig.VERSION_NAME)
+            Replica.open(pairing.server, pairing.token, folder.path)
         }
         // The old one is closed with its last use, by its cleaner.
         open = Triple(pairing, folder, replica)
