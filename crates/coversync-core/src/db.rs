@@ -596,7 +596,8 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
                  INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
                  {given}
                  INSERT OR REPLACE INTO lib_new.settings
-                    SELECT * FROM lib.settings WHERE key IN ('{LIBRARY_ID}', '{GENERATION}');"
+                    SELECT * FROM lib.settings
+                    WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}');"
             ))?;
         }
         Ok((prefix, true))
@@ -1023,6 +1024,8 @@ pub struct PreparedCopy {
 /// Each [`PreparedCopy`] is a setting of its own, under this and its path.
 const PREPARED_COPY: &str = "prepared_copy:";
 
+/// The Library's setting holding [`Library::partly_indexed`].
+const PARTLY_INDEXED: &str = "partly_indexed";
 /// The setting holding [`Library::tag_reader`].
 const TAG_READER: &str = "tag_reader";
 /// The setting holding [`Library::custom_tag_reader`] (sorted custom tag ids).
@@ -3451,6 +3454,17 @@ impl Library {
             )
             .optional()?;
         Ok(row.map(|(source, version)| (source.as_deref().and_then(CoverSource::decode), version)))
+    }
+
+    /// Whether the Library folder may have files its index lacks: from the
+    /// start of a new index's first scan until one has read every folder.
+    /// Kept in the Library's database, as a scan can be cut short.
+    pub fn partly_indexed(&self) -> Result<bool> {
+        Ok(get_setting(&self.conn(), "lib", PARTLY_INDEXED)?.unwrap_or(false))
+    }
+
+    pub fn set_partly_indexed(&self, partly: bool) -> Result<()> {
+        put_setting(&self.conn(), "lib", PARTLY_INDEXED, &partly)
     }
 
     /// The tag reader `collection`'s index was last filled by (see

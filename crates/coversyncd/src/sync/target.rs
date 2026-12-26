@@ -62,7 +62,7 @@ pub struct Target {
     sources: HashMap<String, Source>,
     paths: HashMap<String, usize>,
     /// Tracks still being hashed or made into Opus, by id, the sizes of
-    /// those being hashed, and where the Opus files go.
+    /// those being hashed, and where they all go.
     waiting_tracks: HashSet<i64>,
     waiting_sizes: HashSet<u64>,
     waiting_paths: HashSet<String>,
@@ -85,7 +85,7 @@ impl Target {
 
     /// Whether a file the device holds, at `path`, is of a track or cover
     /// whose new content isn't ready: its copy stays meanwhile, wherever it
-    /// is. A file also stays where an Opus file or cover is being made, as
+    /// is. A file also stays where a track or cover that isn't ready goes, as
     /// its track or album may have a new id since. A file the server doesn't
     /// know the owner of (one recorded before owners were) stays while
     /// anything is being prepared.
@@ -106,8 +106,8 @@ impl Target {
 
     /// Whether a file found on the device might be content still being
     /// hashed or made: one of a waiting track's size, or where a waiting
-    /// Opus file or cover goes. A check waits for such content while it's on
-    /// its way.
+    /// track or cover goes. A check waits for such content while it's on its
+    /// way.
     pub fn might_be_waiting(&self, path: &str, size: u64) -> bool {
         self.waiting_sizes.contains(&size)
             || self.waiting_paths.contains(path)
@@ -197,8 +197,8 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
             target.preparing += 1;
             target.waiting_tracks.insert(f.track_id);
             target.waiting_sizes.insert(f.content.size);
+            target.waiting_paths.insert(f.path.clone());
             if f.opus {
-                target.waiting_paths.insert(f.path.clone());
                 target.opus.total += 1;
                 target.opus.unhashed += 1;
             }

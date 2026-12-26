@@ -120,6 +120,13 @@ impl Daemon {
         d
     }
 
+    /// Start the daemon over. The Library has no database until an import,
+    /// so its index is made anew.
+    fn restart(&mut self) {
+        self.state = crate::test_state(&self.dir);
+        self.router = crate::app(self.state.clone());
+    }
+
     /// Index and hash the Library as it is now.
     pub(super) fn rescan(&self) {
         self.scan();
@@ -631,6 +638,113 @@ async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
             "rmdir Artist B"
         ]
     );
+}
+
+// A new index gives every track a new id, and its files are hashed again. A
+// device keeps its copies meanwhile, but for what left the Library.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn an_index_made_anew_costs_a_device_nothing() {
+    let mut d = Daemon::new("anew");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(phone.sync().await.count("put"), 4);
+
+    d.restart();
+    std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
+    d.scan();
+    let phone = Client::new(&d, token, "phone");
+    let ran = phone.sync().await;
+    assert_eq!(
+        ran.ops,
+        [
+            "delete Artist B/Album Two/01 - Three.flac",
+            "rmdir Artist B/Album Two",
+            "rmdir Artist B"
+        ]
+    );
+    d.rescan();
+    let ran = phone.sync().await;
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(tree(&phone.root), d.files());
+}
+
+// The first scan of a new index stores the tracks a batch at a time: those
+// it hasn't got to yet haven't left the Library.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_sync_amid_the_first_scan_deletes_nothing() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut d = Daemon::new("first-scan");
+    for n in 1..=1000 {
+        write_track(
+            &d.library.join(format!("Many/Tracks/{n}.flac")),
+            &tags(&format!("Track {n}"), "Many", "Tracks", n),
+            100,
+        );
+    }
+    d.rescan();
+    let (_, token) = d.device(Scope::Sync);
+    rt.block_on(covers_made(&d, &token));
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(rt.block_on(phone.sync()).count("put"), 1004);
+
+    d.restart();
+    let progress = coversync_core::scan::Progress::default();
+    let scan = std::thread::spawn({
+        let (s, progress) = (d.state.clone(), progress.clone());
+        move || coversync_core::scan::scan(&s.lib, &s.covers, &s.roots(), &progress).unwrap()
+    });
+    // A scan that can't report its progress waits: held here, it stays
+    // where it is.
+    let held = loop {
+        let p = progress.read().unwrap();
+        if p.files_read > 0 {
+            break p;
+        }
+        drop(p);
+        std::thread::sleep(Duration::from_micros(100));
+    };
+    assert!(held.files_read < 1003, "the scan was over");
+    let phone = Client::new(&d, token, "phone");
+    let ran = rt.block_on(phone.sync());
+    drop(held);
+    scan.join().unwrap();
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+
+    d.rescan();
+    let ran = rt.block_on(phone.sync());
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+}
+
+// A folder the first scan of a new index can't read has unknown tracks, not
+// none.
+// Bugs caught: 0, False positives: 0
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_the_first_scan_cant_read_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = Daemon::new("first-unreadable");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let phone = Client::new(&d, token.clone(), "phone");
+    assert_eq!(phone.sync().await.count("put"), 4);
+
+    d.restart();
+    let folder = d.library.join("Artist B");
+    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    d.rescan();
+    let phone = Client::new(&d, token, "phone");
+    let ran = phone.sync().await;
+    mode(0o755);
+    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+
+    // Read at last, it holds nothing back any more.
+    std::fs::remove_dir_all(&folder).unwrap();
+    d.rescan();
+    assert_eq!(phone.sync().await.count("delete"), 1);
 }
 
 #[tokio::test]
