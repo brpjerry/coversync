@@ -12,7 +12,8 @@ pub enum IngestMode {
     /// The Library gets a copy; the original stays on disk, hidden from the Inbox.
     #[default]
     Copy,
-    /// The file itself moves into the Library directory.
+    /// The Library gets a copy; the original goes to the trash folder, or is
+    /// deleted for good without one.
     Move,
 }
 
