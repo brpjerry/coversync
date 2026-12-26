@@ -489,35 +489,28 @@ pub fn present(tag: &Tag) -> Vec<&'static str> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Rules {
     /// Catalog ids every managed file must have a value for.
-    #[serde(default)]
     pub required_tags: Vec<String>,
-    #[serde(default)]
     pub art: crate::art::ArtRules,
     /// Joins the values of a tag that holds several (artists, genres…) in
     /// what MusicBrainz suggests.
-    #[serde(default = "default_separator")]
     pub separator: String,
     /// Phrases that join names in tags naming people, like "feat.": the
     /// import and MusicBrainz's suggestions put the separator there
     /// instead, and filters split at them (see [`crate::split`]).
-    #[serde(default = "default_split_at")]
     pub split_at: Vec<String>,
     /// Regular expressions the import and MusicBrainz's suggestions run on
     /// tags, after names are split (see [`crate::substitute`]).
-    #[serde(default)]
     pub substitutions: Vec<crate::substitute::Substitution>,
     /// The collections the import offers for an album's [`COLLECTION`].
-    #[serde(default)]
     pub collections: Vec<String>,
     /// User-defined free-text tags stored in audio files and usable across
     /// rules, folder structures, tag editors, filters, and substitutions.
-    #[serde(default)]
     pub custom_tags: Vec<CustomTag>,
     /// Case-insensitive title patterns for automatically hiding tracks
     /// (such as off-vocal or instrumental versions) in the Library.
-    #[serde(default)]
     pub hide_tracks: crate::hide::HideTracks,
 }
 
@@ -545,8 +538,11 @@ impl Default for Rules {
         Self {
             required_tags: Vec::new(),
             art: Default::default(),
-            separator: default_separator(),
-            split_at: default_split_at(),
+            separator: DEFAULT_SEPARATOR.to_string(),
+            split_at: crate::split::DEFAULT_PHRASES
+                .iter()
+                .map(|p| p.to_string())
+                .collect(),
             substitutions: Vec::new(),
             collections: Vec::new(),
             custom_tags: Vec::new(),
@@ -555,19 +551,8 @@ impl Default for Rules {
     }
 }
 
-fn default_split_at() -> Vec<String> {
-    crate::split::DEFAULT_PHRASES
-        .iter()
-        .map(|p| p.to_string())
-        .collect()
-}
-
 /// The separator for multiple values unless Library setup says otherwise.
 pub const DEFAULT_SEPARATOR: &str = ";";
-
-fn default_separator() -> String {
-    DEFAULT_SEPARATOR.to_string()
-}
 
 /// Kinds that normally hold one value for a whole album; the import editor
 /// asks for these once rather than per track.
@@ -606,20 +591,14 @@ pub const ALBUM_KINDS: &[&str] = &[
 /// Kinds that can't be typed in as text (ratings are binary frames).
 pub const NOT_EDITABLE: &[&str] = &["rating"];
 
-fn default_structure() -> String {
-    crate::template::DEFAULT.to_string()
-}
-
 /// How files in the Library are managed. Stored by the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LibrarySetup {
-    #[serde(default)]
     pub rules: Rules,
     /// Absolute path of the folder coversync manages.
-    #[serde(default)]
     pub folder: Option<String>,
     /// Where files go inside `folder`; see `template`.
-    #[serde(default = "default_structure")]
     pub structure: String,
 }
 
@@ -628,7 +607,7 @@ impl Default for LibrarySetup {
         Self {
             rules: Rules::default(),
             folder: None,
-            structure: default_structure(),
+            structure: crate::template::DEFAULT.to_string(),
         }
     }
 }

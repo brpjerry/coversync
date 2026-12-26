@@ -18,37 +18,30 @@ pub enum IngestMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InboxSetup {
-    #[serde(default)]
     pub ingest: IngestMode,
     /// Absolute path of the folder scanned for unmanaged music.
-    #[serde(default)]
     pub folder: Option<String>,
     /// Where uploaded albums go, if not `Uploads` in the Inbox folder: an
     /// absolute path, inside the Inbox folder or apart from it. One apart is
     /// scanned as part of the Inbox.
-    #[serde(default)]
     pub uploads: Option<String>,
     /// Empty tags filled with safe assumptions on import.
-    #[serde(default)]
     pub autofill: crate::autofill::Autofill,
-    #[serde(default)]
     pub suggestions: Suggestions,
     /// Preserve modification date: an imported album keeps the date it has
     /// in the Inbox (its newest file's modification time) as its date added
     /// in the Library, instead of the import time, so Recently added lists
     /// the Library in the Inbox's order.
-    #[serde(default)]
     pub keep_added: bool,
     /// Where deleted albums and the originals of Move imports go, an
     /// absolute path apart from the Inbox, uploads and Library folders; kept
     /// there `trash_days`, then deleted for good. None: they're deleted
     /// outright.
-    #[serde(default)]
     pub trash: Option<String>,
     /// Days an album stays in the trash folder, and what a tag save replaced
     /// is kept to undo it (that, with or without a trash folder).
-    #[serde(default = "trash_days")]
     pub trash_days: u32,
 }
 
@@ -72,24 +65,18 @@ pub const DEFAULT_TRASH_DAYS: u32 = 30;
 /// The most days Inbox setup keeps a deleted album: ten years.
 pub const MAX_TRASH_DAYS: u32 = 3650;
 
-fn trash_days() -> u32 {
-    DEFAULT_TRASH_DAYS
-}
-
 /// Smart suggestions: identify albums on MusicBrainz when importing and
 /// offer its tags. The AcoustID API key is stored apart from these settings
 /// (see `Library::acoustid_key`) and never sent back to the browser.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Suggestions {
-    #[serde(default)]
     pub enabled: bool,
     /// For releases whose titles and names don't sort A–Z (Japanese, Korean,
     /// Cyrillic…), suggest MusicBrainz's romanized or English ones.
-    #[serde(default)]
     pub prefer_english: bool,
     /// With `prefer_english`: people's names romanized from Chinese, Japanese
     /// or Korean put the family name first ("Nishikino Maki").
-    #[serde(default)]
     pub family_name_first: bool,
 }
 
@@ -257,18 +244,11 @@ mod tests {
         assert!(on.keep_added);
     }
 
-    // A setup saved before the trash folder deletes outright and keeps 30
-    // days; the days are checked, and a trash folder must be apart from
-    // the Inbox, uploads and Library folders, either way round.
+    // The days are checked, and a trash folder must be apart from the
+    // Inbox, uploads and Library folders, either way round.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn the_trash_folder_is_optional_and_apart() {
-        let old: InboxSetup = serde_json::from_str(r#"{"ingest":"copy"}"#).unwrap();
-        assert_eq!(
-            (old.trash.as_deref(), old.trash_days),
-            (None, DEFAULT_TRASH_DAYS)
-        );
-        assert_eq!(InboxSetup::default().trash_days, DEFAULT_TRASH_DAYS);
         let with = |trash: &str, days| InboxSetup {
             trash: Some(trash.into()),
             trash_days: days,
@@ -292,13 +272,32 @@ mod tests {
         assert!(check_trash(None, Some("/m"), None, None).is_ok());
     }
 
+    // What a setup saved by an older version lacks is read as this.
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn defaults_to_copy_and_uses_lowercase_names() {
-        assert_eq!(InboxSetup::default().ingest, IngestMode::Copy);
+    fn an_empty_setup_has_the_defaults() {
+        let empty: InboxSetup = serde_json::from_str("{}").unwrap();
+        let defaults = InboxSetup {
+            ingest: IngestMode::Copy,
+            folder: None,
+            uploads: None,
+            autofill: crate::autofill::Autofill::default(),
+            suggestions: Suggestions {
+                enabled: false,
+                prefer_english: false,
+                family_name_first: false,
+            },
+            keep_added: false,
+            trash: None,
+            trash_days: 30,
+        };
+        assert_eq!(empty, defaults);
+    }
+
+    #[test]
+    fn import_modes_have_lowercase_names() {
         let parsed: InboxSetup = serde_json::from_str(r#"{"ingest":"move"}"#).unwrap();
         assert_eq!(parsed.ingest, IngestMode::Move);
-        let empty: InboxSetup = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty.ingest, IngestMode::Copy);
         assert!(serde_json::from_str::<InboxSetup>(r#"{"ingest":"link"}"#).is_err());
     }
 
@@ -356,9 +355,6 @@ mod tests {
             ..Default::default()
         };
         assert!(rel.normalize().is_err());
-        // Saved before uploads existed.
-        let before: InboxSetup = serde_json::from_str(r#"{"folder":"/m"}"#).unwrap();
-        assert_eq!(before.uploads, None);
     }
 
     #[test]
@@ -417,7 +413,5 @@ mod tests {
         assert_eq!(acoustid_key("  ").unwrap(), None);
         assert!(acoustid_key("abc def").is_err());
         assert!(acoustid_key("key&client=x").is_err());
-        let off: InboxSetup = serde_json::from_str("{}").unwrap();
-        assert!(!off.suggestions.enabled);
     }
 }

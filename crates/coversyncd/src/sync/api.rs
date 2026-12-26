@@ -358,7 +358,6 @@ async fn start(
 
 #[derive(Deserialize)]
 struct Part {
-    #[serde(default)]
     last: Option<u8>,
 }
 
@@ -721,7 +720,6 @@ async fn samples(
 
 #[derive(Deserialize)]
 struct Cursor {
-    #[serde(default)]
     after: Option<String>,
 }
 
@@ -1017,7 +1015,6 @@ pub(super) fn json_or_unchanged(headers: &HeaderMap, body: Vec<u8>) -> Response 
 
 #[derive(Deserialize)]
 struct Heartbeat {
-    #[serde(default)]
     heartbeat: Option<u32>,
 }
 

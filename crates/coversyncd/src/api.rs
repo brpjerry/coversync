@@ -174,7 +174,6 @@ async fn rescan(State(state): State<Shared>) -> StatusCode {
 
 #[derive(Deserialize)]
 struct AlbumsQuery {
-    #[serde(default)]
     collection: Option<String>,
 }
 
@@ -456,7 +455,6 @@ struct SaveInboxSetup {
     #[serde(flatten)]
     setup: InboxSetup,
     /// A new AcoustID API key; empty removes it, absent keeps it.
-    #[serde(default)]
     acoustid_key: Option<String>,
 }
 
@@ -613,10 +611,8 @@ pub(crate) struct PreviewQuery {
     /// Folder structure template to validate and preview (e.g. "{album_artist}/{year} - {album}/{track_number} - {title}").
     pub structure: String,
     /// Optional multi-value separator override; defaults to Library setup's separator.
-    #[serde(default)]
     pub separator: Option<String>,
     /// Optional collection override for preview ("" simulates no collection).
-    #[serde(default)]
     pub collection: Option<String>,
     /// True when previewing a device's folder structure (skips Library split warning).
     #[serde(default)]
@@ -788,10 +784,8 @@ struct ImportRequest {
     #[serde(default)]
     edits: import::Edits,
     /// Album art chosen in the import editor, base64-encoded.
-    #[serde(default)]
     art: Option<String>,
     /// Or MusicBrainz's cover for this release, as suggested.
-    #[serde(default)]
     musicbrainz_art: Option<String>,
 }
 
@@ -1028,7 +1022,6 @@ pub(crate) struct TagWrite {
     /// is 409 Conflict, with the album as it is now (see [`TagConflict`]).
     /// Without one, the edits are written whatever changed since, as for
     /// clients from before versions.
-    #[serde(default)]
     pub version: Option<String>,
     /// The album's tracks the edits were made on, from the same details:
     /// their ids and paths. With a version, the album is found by these, so

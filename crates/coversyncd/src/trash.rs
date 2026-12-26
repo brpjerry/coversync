@@ -185,8 +185,6 @@ fn empty(s: &crate::AppState) -> coversync_core::Result<()> {
 /// Empty the trash folder now, and every [`EMPTY_EVERY`] after.
 pub async fn housekeeping(state: Shared) {
     let mut tick = tokio::time::interval(EMPTY_EVERY);
-    // A machine waking from sleep empties once, not once an hour missed.
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         // Not while an undo takes an import's originals from there.

@@ -141,25 +141,15 @@ fn default_tabs() -> Vec<String> {
     DEFAULT_TABS.iter().map(|s| s.to_string()).collect()
 }
 
-fn default_filters() -> Vec<String> {
-    DEFAULT_FILTERS.iter().map(|s| s.to_string()).collect()
-}
-
-fn default_cover_size() -> u32 {
-    DEFAULT_COVER_SIZE
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppearanceSetup {
     /// The top bar's sort menu, in order.
-    #[serde(default = "default_tabs")]
     pub sort_tabs: Vec<String>,
     /// Tag kinds the sidebar filters albums by, in its dropdown's order.
-    #[serde(default = "default_filters")]
     pub filter_tags: Vec<String>,
     /// How wide album grid covers are at least, in CSS pixels; each row's
     /// covers stretch to fill it. Phones show them a fifth smaller.
-    #[serde(default = "default_cover_size")]
     pub cover_size: u32,
 }
 
@@ -167,7 +157,7 @@ impl Default for AppearanceSetup {
     fn default() -> Self {
         Self {
             sort_tabs: default_tabs(),
-            filter_tags: default_filters(),
+            filter_tags: DEFAULT_FILTERS.iter().map(|s| s.to_string()).collect(),
             cover_size: DEFAULT_COVER_SIZE,
         }
     }

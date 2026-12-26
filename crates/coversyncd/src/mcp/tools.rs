@@ -118,7 +118,6 @@ impl ProgressReporter {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetSetupParams {
     /// Which section to return: "all" (default), "library", or "inbox".
-    #[serde(default)]
     pub section: Option<String>,
 }
 
@@ -130,10 +129,8 @@ pub struct ListTagValuesToolParams {
     /// "date", any custom tag id, or "needs_attention").
     pub kind: String,
     /// Optional case-insensitive substring filter on returned values.
-    #[serde(default)]
     pub query: Option<String>,
     /// Maximum distinct values to return (1–500, default 100).
-    #[serde(default)]
     pub limit: Option<usize>,
 }
 
@@ -154,7 +151,6 @@ pub struct GetAlbumCoverToolParams {
     /// The album ID (from `list_albums`).
     pub album_id: String,
     /// Target thumbnail size in pixels (256, 512, or 1024; default 512).
-    #[serde(default)]
     pub size: Option<u32>,
 }
 
@@ -163,7 +159,6 @@ pub struct IdentifyAlbumToolParams {
     #[serde(flatten)]
     pub request: IdentifyRequest,
     /// Maximum seconds to wait for completion (5–120, default 60).
-    #[serde(default)]
     pub timeout_secs: Option<u64>,
 }
 
@@ -172,10 +167,8 @@ pub struct GetMusicBrainzCoverToolParams {
     /// MusicBrainz release MBID (from `identify_album`).
     pub release_id: String,
     /// Optional MusicBrainz release-group MBID used as a fallback if the release has no cover.
-    #[serde(default)]
     pub release_group_id: Option<String>,
     /// Maximum image width in pixels returned to the client (256–1024, default 512).
-    #[serde(default)]
     pub max_width: Option<u32>,
 }
 
@@ -263,7 +256,6 @@ pub struct TriggerRescanToolParams {
     #[serde(default)]
     pub wait: bool,
     /// Maximum seconds to wait when `wait` is true (5–300, default 120).
-    #[serde(default)]
     pub timeout_secs: Option<u64>,
 }
 
