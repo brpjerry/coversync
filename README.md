@@ -684,10 +684,10 @@ without affecting other devices, and only the browser ever handles the password.
   receive 401, and scope changes take effect immediately for both the token and
   cookies exchanged from it. Revoked devices stay listed so they can be replaced
   until explicitly removed.
-- **Only a password login can add, modify, or revoke devices** or change the
-  pairing settings below. App tokens (and cookies exchanged from them) can list
-  devices but receive 403 `password_required` for all modifications, so a lost
-  phone can't add devices or lock out other devices.
+- **Only a password login can add, modify, or revoke devices** or allow pairing
+  over plain HTTP. App tokens (and cookies exchanged from them) can list devices
+  but receive 403 `password_required` for all modifications, so a lost phone
+  can't add devices or lock out other devices.
 - **Invalid pairing codes are rate-limited** like logins (5 tries per client,
   then 1 per minute, tracked separately from logins). After 10 failed pairing
   attempts overall, all pending codes are canceled. Retrying an already-used
