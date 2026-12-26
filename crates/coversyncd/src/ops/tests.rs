@@ -11,7 +11,7 @@ use super::albums::{
     status_counts,
 };
 use super::identify::{identify_and_wait, rescan_and_wait};
-use super::import::{execute_import_unified, plan_import_unified, undo_import};
+use super::import::{ImportParams, execute_import_unified, plan_import_unified, undo_import};
 use super::maintenance::{apply_restructure, delete_albums, preview_restructure};
 use super::setup::{
     HideTracksPatch, InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
@@ -532,23 +532,19 @@ async fn dry_run_write_conflict_and_batch_update_tags() {
     .unwrap();
     let imp_a = execute_import_unified(
         &state,
-        inbox_albums.albums[0].id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_albums.albums[0].id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
     let imp_b = execute_import_unified(
         &state,
-        inbox_albums.albums[1].id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_albums.albums[1].id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -690,12 +686,10 @@ async fn plan_import_execute_and_undo_unified() {
     // Without edits, plan reports missing genre.
     let plan_missing = plan_import_unified(
         &state,
-        inbox_id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -706,12 +700,11 @@ async fn plan_import_execute_and_undo_unified() {
     let edits = HashMap::from([("genre".into(), "Indie".into())]);
     let plan_ok = plan_import_unified(
         &state,
-        inbox_id.clone(),
-        edits.clone(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_id.clone(),
+            album_tags: edits.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -719,12 +712,11 @@ async fn plan_import_execute_and_undo_unified() {
 
     let imported = execute_import_unified(
         &state,
-        inbox_id.clone(),
-        edits,
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_id.clone(),
+            album_tags: edits,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -919,12 +911,10 @@ async fn restructure_preview_and_apply() {
         .clone();
     execute_import_unified(
         &state,
-        inbox_id,
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_id,
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -1152,23 +1142,19 @@ async fn batch_update_albums_finishes_when_caller_aborts() {
     .unwrap();
     let imp_a = execute_import_unified(
         &state,
-        inbox_albums.albums[0].id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_albums.albums[0].id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
     let imp_b = execute_import_unified(
         &state,
-        inbox_albums.albums[1].id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_albums.albums[1].id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -1286,12 +1272,10 @@ async fn hide_tracks_imports_copies_hides_and_edits() {
     // Import copies both tracks into the Library.
     let imported = execute_import_unified(
         &state,
-        inbox_list.albums[0].id.clone(),
-        HashMap::new(),
-        HashMap::new(),
-        None,
-        None,
-        None,
+        ImportParams {
+            album_id: inbox_list.albums[0].id.clone(),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();

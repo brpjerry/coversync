@@ -18,6 +18,7 @@ use coversync_core::art::{self, Art};
 use coversync_core::identify::{self, Evidence, Identification, Stage, Step};
 use coversync_core::musicbrainz::CoverFrom;
 use coversync_core::{musicbrainz, romanize};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -148,20 +149,20 @@ impl From<&Job> for Snapshot {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 pub struct IdentifyRequest {
+    /// Inbox album ID to identify via AcoustID fingerprints and MusicBrainz.
     pub album_id: String,
-    /// Suggest from this release instead of the best match.
+    /// Optional MusicBrainz release MBID to switch to using cached identification evidence.
     #[serde(default)]
     pub release_id: Option<String>,
-    /// Romanize titles and names that don't sort A–Z; None: as Inbox setup says.
+    /// Override Inbox setup's Prefer English / romanization toggle for this lookup.
     #[serde(default)]
     pub romanize: Option<bool>,
-    /// Start over even if a recent result exists.
+    /// Re-run identification even if a recent result is cached in memory.
     #[serde(default)]
     pub refresh: bool,
-    /// Ask AcoustID and MusicBrainz again rather than use their saved
-    /// answers, and save the new ones; implies `refresh`.
+    /// Query AcoustID and MusicBrainz fresh instead of using saved lookup cache (implies refresh).
     #[serde(default)]
     pub fresh: bool,
 }

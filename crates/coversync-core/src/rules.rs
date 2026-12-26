@@ -18,6 +18,7 @@ const MAX_CUSTOM_ID: usize = 64;
 
 /// Whether a custom tag is normally edited once per album or per track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum CustomTagScope {
     #[default]
@@ -27,6 +28,7 @@ pub enum CustomTagScope {
 
 /// A user-defined free-text tag configured in Custom tags setup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CustomTag {
     /// Stable catalog id and folder-structure variable name (`[a-z][a-z0-9_]*`).
     /// Derived from `label` when left empty.

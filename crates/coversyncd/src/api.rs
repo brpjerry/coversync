@@ -20,11 +20,13 @@ use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
     TagEdit, relocate, rules, tags, upload,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::events::{Notice, Setup};
+use crate::ops::setup::{apply_inbox_setup, apply_library_setup};
 use crate::{Shared, spawn_scan};
 
 pub fn router() -> Router<Shared> {
@@ -357,7 +359,7 @@ async fn save_library_setup(
     State(state): State<Shared>,
     Json(setup): Json<LibrarySetup>,
 ) -> ApiResult<Json<SetupResponse>> {
-    crate::ops::setup::save_library_setup(&state, setup)
+    save_exclusively(&state, Setup::Library, |s| apply_library_setup(s, setup))
         .await
         .map(Json)
 }
@@ -465,9 +467,16 @@ async fn save_inbox_setup(
     State(state): State<Shared>,
     Json(body): Json<SaveInboxSetup>,
 ) -> ApiResult<Json<InboxSetupResponse>> {
-    crate::ops::setup::save_inbox_setup(&state, body.setup, body.acoustid_key)
-        .await
-        .map(Json)
+    let key = body
+        .acoustid_key
+        .as_deref()
+        .map(coversync_core::inbox::acoustid_key)
+        .transpose()?;
+    save_exclusively(&state, Setup::Inbox, |s| {
+        apply_inbox_setup(s, body.setup, key)
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Serialize)]
@@ -597,17 +606,19 @@ async fn folder_check(
     .map(Json)
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, JsonSchema)]
 pub(crate) struct PreviewQuery {
+    /// Folder structure template to validate and preview (e.g. "{album_artist}/{year} - {album}/{track_number} - {title}").
     pub structure: String,
-    /// The separator being edited; Library setup's when left out.
+    /// Optional multi-value separator override; defaults to Library setup's separator.
+    #[serde(default)]
     pub separator: Option<String>,
-    /// Pretend the previewed tracks are in this collection (`""` for none);
-    /// omitted keeps each track's own tag.
+    /// Optional collection override for preview ("" simulates no collection).
     #[serde(default)]
     pub collection: Option<String>,
     /// True when previewing a device's folder structure (skips Library split warning).
     #[serde(default)]
+    #[schemars(skip)]
     pub device: bool,
 }
 
@@ -1034,10 +1045,11 @@ pub(crate) struct TagWrite {
 }
 
 /// A track a tag save's edits were made on.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, JsonSchema)]
 pub(crate) struct BaseTrack {
+    /// Track ID from `get_album`.
     pub id: i64,
-    /// As the album's details give it.
+    /// Track `rel_path` from `get_album`.
     pub rel_path: String,
 }
 

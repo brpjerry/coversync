@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Which folder a file was found in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Collection {
     /// Unmanaged files in the Inbox folder.

@@ -6,11 +6,13 @@ use base64::Engine;
 use coversync_core::art::Art;
 use coversync_core::import::{self, ImportPlan, ImportResult, Undone};
 use coversync_core::scan::Progress;
+use schemars::JsonSchema;
+use serde::Deserialize;
 
-use crate::Shared;
 use crate::api::{ApiResult, blocking, exclusively, moves_put_back};
 use crate::events::Notice;
 use crate::ops::tags::expand_unified_kinds;
+use crate::{AppState, Shared};
 
 fn decode_art(art_b64: Option<String>) -> coversync_core::Result<Option<Art>> {
     art_b64
@@ -25,33 +27,55 @@ fn decode_art(art_b64: Option<String>) -> coversync_core::Result<Option<Art>> {
         .transpose()
 }
 
+/// An Inbox album to import, and the tags and cover to give it.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportParams {
+    /// Inbox album ID to import into the Library.
+    pub album_id: String,
+    /// Tag values applied to every track of the album (catalog or custom tag kind -> value;
+    /// empty string removes a tag).
+    #[serde(default)]
+    pub album_tags: HashMap<String, String>,
+    /// Per-track tag overrides keyed by integer track ID as a string (e.g. "42": {"title": "..."}).
+    #[serde(default)]
+    #[schemars(with = "HashMap<String, HashMap<String, String>>")]
+    pub track_tags: HashMap<i64, HashMap<String, String>>,
+    /// Optional MusicBrainz release MBID whose Cover Art Archive front cover should be used.
+    #[serde(default)]
+    pub musicbrainz_art: Option<String>,
+    /// Optional MusicBrainz release-group MBID fallback when the release has no front cover.
+    #[serde(default)]
+    pub musicbrainz_release_group: Option<String>,
+    /// Optional base64-encoded JPEG, PNG, or WebP cover image to use on import.
+    #[serde(default)]
+    pub art_base64: Option<String>,
+}
+
+/// The edits `p` asks for, on each of its album's tracks.
+fn unified_edits(s: &AppState, p: &ImportParams) -> coversync_core::Result<import::Edits> {
+    let detail = s
+        .lib
+        .album(&p.album_id)?
+        .ok_or(coversync_core::Error::NotFound)?;
+    let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
+    expand_unified_kinds(&ids, &p.album_tags, &p.track_tags)
+}
+
 /// Plan importing an Inbox album with unified `album_tags` + `track_tags`.
-pub async fn plan_import_unified(
-    state: &Shared,
-    album_id: String,
-    album_tags: HashMap<String, String>,
-    track_tags: HashMap<i64, HashMap<String, String>>,
-    musicbrainz_art: Option<String>,
-    musicbrainz_release_group: Option<String>,
-    art_base64: Option<String>,
-) -> ApiResult<ImportPlan> {
+pub async fn plan_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportPlan> {
     blocking(state, move |s| {
-        let detail = s
-            .lib
-            .album(&album_id)?
-            .ok_or(coversync_core::Error::NotFound)?;
-        let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
-        let edits = expand_unified_kinds(&ids, &album_tags, &track_tags)?;
-        let art = decode_art(art_base64)?;
-        let art = match (art, musicbrainz_art.as_deref()) {
+        let edits = unified_edits(s, &p)?;
+        let art = decode_art(p.art_base64)?;
+        let art = match (art, p.musicbrainz_art.as_deref()) {
             (None, Some(release)) => Some(crate::suggest::chosen_or_fetched_art(
                 s,
                 release,
-                musicbrainz_release_group.as_deref(),
+                p.musicbrainz_release_group.as_deref(),
             )?),
             (art, _) => art,
         };
-        import::plan(&s.lib, &album_id, &edits, art.as_ref())
+        import::plan(&s.lib, &p.album_id, &edits, art.as_ref())
     })
     .await
 }
@@ -95,33 +119,21 @@ pub async fn execute_import(
 }
 
 /// Execute importing an Inbox album with unified `album_tags` + `track_tags`.
-pub async fn execute_import_unified(
-    state: &Shared,
-    album_id: String,
-    album_tags: HashMap<String, String>,
-    track_tags: HashMap<i64, HashMap<String, String>>,
-    musicbrainz_art: Option<String>,
-    musicbrainz_release_group: Option<String>,
-    art_base64: Option<String>,
-) -> ApiResult<ImportResult> {
-    let id_c = album_id.clone();
-    let release = musicbrainz_art.clone().filter(|_| art_base64.is_none());
-    let edits = blocking(state, move |s| {
-        let detail = s.lib.album(&id_c)?.ok_or(coversync_core::Error::NotFound)?;
-        let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
-        let edits = expand_unified_kinds(&ids, &album_tags, &track_tags)?;
+pub async fn execute_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportResult> {
+    let (p, edits) = blocking(state, move |s| {
+        let edits = unified_edits(s, &p)?;
         // Cached before the import takes the jobs lock: a download can be slow.
-        if let Some(release) = release {
+        if let (None, Some(release)) = (&p.art_base64, &p.musicbrainz_art) {
             crate::suggest::chosen_or_fetched_art(
                 s,
-                &release,
-                musicbrainz_release_group.as_deref(),
+                release,
+                p.musicbrainz_release_group.as_deref(),
             )?;
         }
-        Ok(edits)
+        Ok((p, edits))
     })
     .await?;
-    execute_import(state, album_id, edits, art_base64, musicbrainz_art).await
+    execute_import(state, p.album_id, edits, p.art_base64, p.musicbrainz_art).await
 }
 
 /// Undo the import of a Library album, guarded by its `version`.
