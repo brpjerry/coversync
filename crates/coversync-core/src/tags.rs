@@ -2026,7 +2026,6 @@ pub fn copy_with_tags_hashed(
                 embedded = true;
             }
         }
-        fs::File::open(&tmp)?.sync_all()?;
         let hash = crate::hashes::file(&tmp)?;
         if dest.exists() {
             return Err(Error::Invalid(format!("{} already exists", dest.display())));

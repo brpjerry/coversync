@@ -259,40 +259,29 @@ fn a_move_import_takes_the_inbox_files() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
-fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
-    use std::os::unix::fs::PermissionsExt;
-    let s = setup("importmovekept");
+fn a_move_whose_copies_fail_leaves_the_originals() {
+    let s = setup("importmovefails");
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
-    track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
+    let originals = ["Rec/1.flac", "Rec/2.flac"].map(|f| s.inbox.join(f));
+    track(&originals[0], "One", "Record", 1);
+    track(&originals[1], "Two", "Record", 2);
+    image::DynamicImage::new_rgb8(2, 2)
+        .save(s.inbox.join("Rec/cover.png"))
+        .unwrap();
     s.scan();
-    // Files can be added to the folder, but it can't be opened to sync it.
-    let folder = s.root.join("Record");
-    fs::create_dir(&folder).unwrap();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
-    let shut = fs::File::open(&folder).is_err();
-    let result = s.import(&s.inbox_album());
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    // Root opens it all the same.
-    if !shut {
-        return;
-    }
-    let why = result.not_moved.expect("says why");
-    assert!(why.contains("Record"), "{why}");
-    assert_eq!(result.mode, IngestMode::Copy);
-    assert!(s.inbox.join("Rec/1.flac").is_file());
-    assert!(folder.join("01 - One.flac").is_file());
-    // Hidden from the Inbox, as a copied album is, and undone like one now
-    // that the folder can be opened.
-    assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
-    import::undo(&s.lib, &s.covers, &result.album_id).unwrap();
-    assert!(!folder.exists());
-    assert!(s.inbox.join("Rec/1.flac").is_file());
+    // Both tracks can be copied, but not the cover after them: a folder has
+    // the name it's written under.
+    let record = s.root.join("Record");
+    fs::create_dir_all(record.join(".coversync-tmp-cover.png")).unwrap();
+    let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
+    assert!(result.is_err());
+    let left = fs::read_dir(&record).unwrap().map(|e| e.unwrap());
+    assert_eq!(left.filter(|e| e.path().is_file()).count(), 0);
+    assert!(originals.iter().all(|f| f.is_file()));
     assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
-    s.inbox_album();
 }
 
 #[test]

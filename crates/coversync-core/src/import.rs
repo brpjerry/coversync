@@ -118,9 +118,8 @@ pub struct ImportResult {
     /// `not_moved` says why.
     pub mode: IngestMode,
     /// Why the originals were kept (and hidden, as in Copy mode) by an
-    /// import that was to move them: they leave the Inbox only once the
-    /// copies are on disk (a filesystem that can't sync folders moves them
-    /// anyway), and if there's a trash folder, only for there.
+    /// import that was to move them: with a trash folder they leave the
+    /// Inbox only for there, and it couldn't take them.
     pub not_moved: Option<String>,
     /// What happened to the album art, e.g. "cover.jpg" or "embedded in 12 files".
     pub art: Option<String>,
@@ -519,7 +518,7 @@ pub fn plan(
     // Missing on some tracks already; that says what to fill in.
     disagree.retain(|k| !failing.contains(k));
     if disagree.is_empty() {
-        let dest_dirs: std::collections::BTreeSet<PathBuf> = tracks
+        let dest_dirs: BTreeSet<PathBuf> = tracks
             .iter()
             .filter_map(|(_, t)| t.dest.as_deref())
             .map(|d| scan::album_dir(Path::new(d)))
@@ -630,12 +629,6 @@ pub fn execute(
             .as_deref()
             .expect("ready plans have a folder"),
     );
-    // Where the folders the import creates start, for `sync_folders`.
-    let base = folder
-        .ancestors()
-        .find(|p| p.is_dir())
-        .unwrap_or(&folder)
-        .to_path_buf();
     // The first import creates the Library folder and its database; nothing
     // is copied, hidden or deleted unless the database is there to index it.
     lib.prepare_library(&folder)?;
@@ -718,9 +711,7 @@ pub fn execute(
                 }
                 let target = dir.join(art_rules.file_for(art));
                 let tmp = dir.join(format!(".coversync-tmp-{}", file_name(&target)));
-                // On disk before it has its name, as the audio files are.
                 fs::write(&tmp, &bytes)
-                    .and_then(|_| fs::File::open(&tmp)?.sync_all())
                     .and_then(|_| fs::rename(&tmp, &target))
                     .inspect_err(|_| {
                         let _ = fs::remove_file(&tmp);
@@ -728,7 +719,9 @@ pub fn execute(
                 art_files.push(target);
             }
         }
-        Ok(())
+        // Files, names and folders at once, before the originals leave: were
+        // the power to go, neither they nor the copies might be left.
+        crate::upload::sync_filesystem(&folder)
     })();
     if let Err(e) = copied {
         for f in written.iter().chain(&art_files) {
@@ -772,24 +765,15 @@ pub fn execute(
         }
         return Err(e);
     }
-    // The files are on disk, but their names may not be yet: were the power
-    // to go once the originals are deleted, neither might be left.
-    let not_moved = match plan.mode {
-        IngestMode::Copy => None,
-        IngestMode::Move => sync_folders(&written, &base).err().map(|e| {
-            tracing::warn!("originals kept, the Library's folders can't be written to disk: {e}");
-            format!("Couldn't confirm the new files are safely on disk ({e}).")
-        }),
-    };
     // Into the trash folder, if there's one, from where the import can be
     // undone; one that can't take them all takes none.
-    let trash = match (plan.mode, &not_moved) {
-        (IngestMode::Move, None) => lib.inbox_setup()?.trash,
-        _ => None,
+    let trash = match plan.mode {
+        IngestMode::Move => lib.inbox_setup()?.trash,
+        IngestMode::Copy => None,
     };
     let mut links = Vec::new();
     let not_moved = match trash {
-        None => not_moved,
+        None => None,
         Some(trash) => match trash_originals(lib, album_id, &sources, &copies, &trash, now) {
             Ok(trashed) => {
                 links = trashed;
@@ -872,32 +856,6 @@ fn trash_originals(
             }),
         })
         .collect())
-}
-
-/// Write the folders holding `files` to disk, and each above them down from
-/// `base` (some may be new too), so the files' names are there should the
-/// power go. A filesystem without a way to (some network ones say so) has
-/// done all it can.
-fn sync_folders(files: &[PathBuf], base: &Path) -> std::io::Result<()> {
-    use std::io::ErrorKind::{InvalidInput, Unsupported};
-    let folders: BTreeSet<&Path> = files
-        .iter()
-        .filter_map(|f| f.parent())
-        .flat_map(|dir| dir.ancestors().take_while(|d| d.starts_with(base)))
-        .collect();
-    for dir in folders {
-        match fs::File::open(dir).and_then(|d| d.sync_all()) {
-            Err(e) if matches!(e.kind(), InvalidInput | Unsupported) => {
-                tracing::debug!(dir = %dir.display(), "can't sync folders here: {e}");
-            }
-            Err(e) => {
-                let what = format!("{}: {e}", dir.display());
-                return Err(std::io::Error::new(e.kind(), what));
-            }
-            Ok(()) => {}
-        }
-    }
-    Ok(())
 }
 
 fn art_summary(file: Option<&PathBuf>, embedded: usize) -> Option<String> {
