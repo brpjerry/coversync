@@ -716,6 +716,71 @@ fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
     assert!(cover().is_some());
 }
 
+/// Save a plain image as an album's cover file.
+fn paint(path: &Path, rgb: [u8; 3]) {
+    let image = image::RgbImage::from_pixel(64, 64, image::Rgb(rgb));
+    image.save(path).unwrap();
+}
+
+// An image replaced or added beside tracks that stay as they are shows after
+// the next scan, which looks at no other cover.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
+    let s = setup("cover-alone");
+    for album in ["A", "B", "C"] {
+        track(&s.root.join(album).join("1.flac"), "One", album, 1);
+    }
+    paint(&s.root.join("A/cover.png"), [200, 40, 40]);
+    paint(&s.root.join("C/cover.png"), [200, 40, 40]);
+    s.scan();
+    let looked = || s.progress.read().unwrap().covers_total;
+    let version = |title: &str| {
+        let cover = s.lib.cover(&s.album(Collection::Library, title)).unwrap();
+        cover.unwrap().1
+    };
+    let red = version("A");
+    assert_eq!((looked(), version("B")), (3, None));
+    s.scan();
+    assert_eq!(looked(), 0);
+
+    paint(&s.root.join("A/cover.png"), [20, 200, 40]);
+    paint(&s.root.join("B/cover.png"), [20, 200, 40]);
+    s.scan();
+    assert_eq!(looked(), 2);
+    let green = version("A");
+    assert!(green.is_some() && green != red);
+    assert_eq!(version("B"), green);
+    let album = s.album(Collection::Library, "A");
+    let thumbnail = s.covers.thumbnail(&s.lib, &album, 256, green.as_deref());
+    assert!(thumbnail.unwrap().1, "the new image's");
+    s.scan();
+    assert_eq!(looked(), 0);
+
+    // A save sees only what it touched: it doesn't walk the folders.
+    paint(&s.root.join("A/cover.png"), [40, 40, 200]);
+    let track_b = s.root.join("B/1.flac");
+    regenre(&track_b, "Jazz");
+    let stat = scan::stat(track_b, &s.root, Collection::Library).unwrap();
+    scan::index_files(&s.lib, vec![stat], &s.progress).unwrap();
+    scan::refresh_covers(&s.lib, &s.covers, &s.progress).unwrap();
+    assert_eq!((looked(), version("A")), (1, green));
+    s.scan();
+    assert_eq!(looked(), 1);
+
+    // Nor does an import: the next scan notices an image deleted since.
+    let (track_d, image) = (s.root.join("D/1.flac"), s.root.join("D/cover.png"));
+    track(&track_d, "One", "D", 1);
+    paint(&image, [200, 40, 40]);
+    let stat = scan::stat(track_d, &s.root, Collection::Library).unwrap();
+    scan::index_files(&s.lib, vec![stat], &s.progress).unwrap();
+    scan::refresh_covers(&s.lib, &s.covers, &s.progress).unwrap();
+    assert_eq!(version("D"), red);
+    fs::remove_file(image).unwrap();
+    s.scan();
+    assert_eq!(version("D"), None);
+}
+
 /// Retag a file with a genre, as an edit made outside coversync would.
 fn regenre(path: &Path, genre: &str) {
     retag(

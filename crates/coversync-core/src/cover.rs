@@ -220,12 +220,8 @@ impl CoverCache {
     }
 
     /// A JPEG of the album's art at least `size` pixels across (or the largest
-    /// bucket), and whether it is the rendering of the version `wanted`, which
-    /// a browser can then keep for good.
-    ///
-    /// The recorded version's thumbnails are served while they last. Without
-    /// them the art is read as it is now; if it has changed since the cover
-    /// pass looked, its new version is recorded, so album lists name it.
+    /// bucket), made now if it wasn't yet, and whether it is of the version
+    /// `wanted`, which a browser can then keep for good.
     pub fn thumbnail(
         &self,
         lib: &Library,
@@ -238,26 +234,22 @@ impl CoverCache {
             .copied()
             .find(|s| *s >= size)
             .unwrap_or(*SIZES.last().unwrap());
-        let (source, recorded) = lib.cover(album_id)?.ok_or(Error::NotFound)?;
-        if let Some(version) = recorded.as_deref() {
-            let path = self.path(album_id, version, bucket);
-            if path.exists() {
-                return Ok((path, wanted == Some(version)));
-            }
+        let (Some(source), Some(version)) = lib.cover(album_id)?.ok_or(Error::NotFound)? else {
+            return Err(Error::NotFound);
+        };
+        let path = self.path(album_id, &version, bucket);
+        if path.exists() {
+            return Ok((path, wanted == Some(version.as_str())));
         }
-        let art = read(&source.ok_or(Error::NotFound)?)?;
+        // Filed under the art there is now, which may have been replaced
+        // since the last scan.
+        let art = read(&source)?;
         let version = version_of(&art);
-        let img = fit(&image::load_from_memory(&art)?, bucket);
         let path = self.path(album_id, &version, bucket);
         if !path.exists() {
-            self.write(&path, &img)?;
+            self.write(&path, &fit(&image::load_from_memory(&art)?, bucket))?;
         }
-        if recorded.as_deref() != Some(version.as_str()) {
-            lib.set_cover_version(album_id, &version, &dominant_color(&img))?;
-            self.clear(album_id, Some(&version));
-        }
-        let current = wanted == Some(version.as_str());
-        Ok((path, current))
+        Ok((path, wanted == Some(version.as_str())))
     }
 }
 
@@ -353,16 +345,14 @@ mod tests {
         let (path, current) = cache.thumbnail(&lib, "a", 256, Some(&red.version)).unwrap();
         assert!(current && path.exists());
         assert!(!cache.thumbnail(&lib, "a", 256, None).unwrap().1);
-        // The art is replaced on its own and the thumbnails cleared: the old URL
-        // gets the new art, but not to keep, and the new version is recorded.
+        // The art is replaced before a scan sees it: the URL of the old art
+        // gets the new, but not to keep.
         paint(&dir, [20, 200, 40]);
-        fs::remove_dir_all(dir.join("cache/a")).unwrap();
-        let (path, current) = cache.thumbnail(&lib, "a", 256, Some(&red.version)).unwrap();
+        let (path, current) = cache
+            .thumbnail(&lib, "a", 1024, Some(&red.version))
+            .unwrap();
         assert!(!current);
-        let green = lib.cover("a").unwrap().unwrap().1.unwrap();
-        assert_ne!(green, red.version);
-        assert_eq!(path, cache.path("a", &green, 256));
-        assert!(cache.thumbnail(&lib, "a", 1024, Some(&green)).unwrap().1);
+        assert_ne!(path, cache.path("a", &red.version, 1024));
     }
 
     #[test]

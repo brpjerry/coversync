@@ -1034,6 +1034,8 @@ pub struct CoverJob {
     pub album_id: String,
     pub album_dir: PathBuf,
     pub first_track: PathBuf,
+    /// What the pass goes by: the album's tracks, then on a line of its own
+    /// the image files beside them, as the last scan saw them.
     pub signature: String,
 }
 
@@ -3031,8 +3033,10 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Albums whose cover data is missing or stale.
-    pub fn cover_jobs(&self) -> Result<Vec<CoverJob>> {
+    /// Albums whose cover data is missing or stale: their tracks changed, or
+    /// their image files did, going by `images`, which a scan found in each
+    /// folder.
+    pub fn cover_jobs(&self, images: Option<&HashMap<PathBuf, u64>>) -> Result<Vec<CoverJob>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT t.album_id, t.album_dir, MIN(t.path),
@@ -3061,8 +3065,22 @@ impl Library {
         })?;
         let mut jobs = Vec::new();
         for row in rows {
-            let (job, existing) = row?;
-            if existing.as_deref() != Some(job.signature.as_str()) {
+            let (mut job, existing) = row?;
+            let (tracks, seen) = match existing.as_deref() {
+                Some(s) => s.rsplit_once('\n').unwrap_or((s, "")),
+                // Differs from what any scan notes, so the next one looks.
+                None => ("", "?"),
+            };
+            let beside = match images {
+                Some(images) => [Some(job.album_dir.as_path()), job.first_track.parent()]
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, dir)| Some(format!("{i}:{:x} ", images.get(dir?)?)))
+                    .collect(),
+                None => seen.to_string(),
+            };
+            if tracks != job.signature || seen != beside {
+                job.signature = format!("{}\n{beside}", job.signature);
                 jobs.push(job);
             }
         }
@@ -3084,15 +3102,6 @@ impl Library {
                 cover.map(|c| c.version.as_str()),
                 signature
             ],
-        )?;
-        Ok(())
-    }
-
-    /// An album's art changed after the cover pass looked: record its version.
-    pub fn set_cover_version(&self, album_id: &str, version: &str, color: &str) -> Result<()> {
-        self.conn().execute(
-            "UPDATE covers SET version = ?2, color = ?3 WHERE album_id = ?1",
-            params![album_id, version, color],
         )?;
         Ok(())
     }
@@ -4948,12 +4957,12 @@ mod tests {
         lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
-        let jobs = lib.cover_jobs().unwrap();
+        let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
         let cover = found(CoverSource::File(root.join("A/cover.jpg")), "1");
         lib.set_cover(&jobs[0].album_id, Some(&cover), &jobs[0].signature)
             .unwrap();
-        assert!(lib.cover_jobs().unwrap().is_empty());
+        assert!(lib.cover_jobs(None).unwrap().is_empty());
         drop(lib);
 
         // Same installation, new path: same album id, so the cover row stays,
@@ -4962,7 +4971,7 @@ mod tests {
         std::fs::rename(&root, &moved).unwrap();
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&moved, &[])).unwrap();
-        let jobs = lib.cover_jobs().unwrap();
+        let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].first_track, moved.join("A/1.flac"));
     }
@@ -4995,7 +5004,7 @@ mod tests {
         lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
-        let job = lib.cover_jobs().unwrap().remove(0);
+        let job = lib.cover_jobs(None).unwrap().remove(0);
         let cover = found(CoverSource::Embedded(root.join("A/1.flac")), "1");
         lib.set_cover(&job.album_id, Some(&cover), &job.signature)
             .unwrap();
@@ -5018,7 +5027,7 @@ mod tests {
         assert!(changes.removed.is_empty());
         assert_eq!(changes.tracks[0].path, "A/0.flac");
         // The cover named the old file: looked at again.
-        let jobs = lib.cover_jobs().unwrap();
+        let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].first_track, root.join("A/0.flac"));
 
@@ -5026,10 +5035,10 @@ mod tests {
         // another file first.
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
-        let job = lib.cover_jobs().unwrap().remove(0);
+        let job = lib.cover_jobs(None).unwrap().remove(0);
         lib.set_cover(&job.album_id, Some(&cover), &job.signature)
             .unwrap();
-        assert!(lib.cover_jobs().unwrap().is_empty());
+        assert!(lib.cover_jobs(None).unwrap().is_empty());
         lib.upsert_moving(
             &[
                 library_file(&root, "A/0.flac", "A", 7),
@@ -5042,7 +5051,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(lib.cover_jobs().unwrap().len(), 1, "looked at again");
+        assert_eq!(lib.cover_jobs(None).unwrap().len(), 1, "looked at again");
     }
 
     // Bugs caught: 0, False positives: 0
@@ -5190,18 +5199,15 @@ mod tests {
         };
         assert_eq!(version(&lib), None);
         let source = CoverSource::File("/m/a/cover.jpg".into());
-        let job = lib.cover_jobs().unwrap().remove(0);
+        let job = lib.cover_jobs(None).unwrap().remove(0);
         lib.set_cover("a", Some(&found(source.clone(), "1")), &job.signature)
             .unwrap();
         assert_eq!(version(&lib).as_deref(), Some("1"));
-        // Art found changed when a thumbnail was made, with the tracks as they were.
-        lib.set_cover_version("a", "2", "#ffffff").unwrap();
-        assert_eq!(version(&lib).as_deref(), Some("2"));
         assert_eq!(
             lib.cover("a").unwrap(),
-            Some((Some(source), Some("2".into())))
+            Some((Some(source), Some("1".into())))
         );
-        assert!(lib.cover_jobs().unwrap().is_empty(), "the signature stays");
+        assert!(lib.cover_jobs(None).unwrap().is_empty());
         // No art, no cover URL to version.
         lib.set_cover("a", None, "sig").unwrap();
         assert_eq!(version(&lib), None);
