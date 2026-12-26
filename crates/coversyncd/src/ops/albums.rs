@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use coversync_core::model::{Attention, Incomplete};
 use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, import, rules, tags};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiResult, blocking};
@@ -82,26 +83,47 @@ pub async fn status_counts(state: &Shared) -> ApiResult<StatusCounts> {
     .await
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListAlbumsParams {
+    /// Which collection to query: "inbox" or "library".
     pub collection: Collection,
+    /// Optional case-insensitive text search across album title, artist, album artist,
+    /// track titles, genre, relative paths, and indexed tag values. Each word has to
+    /// match somewhere on the album.
+    #[serde(default)]
     pub query: Option<String>,
-    /// Map of tag kind (or `"attention"` / `"needs_attention"`) -> accepted values.
-    /// Values within a kind are ORed; multiple kinds are ANDed.
-    /// Use `NONE_VALUE` (`"__none__"`) to match albums without a value for that kind.
+    /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
+    /// "collection", custom tag id, or "needs_attention") to accepted values.
+    /// For "needs_attention" these are the labels of missing tags, "Album art",
+    /// and "Incomplete" (gaps in the track or disc numbering).
+    /// Values within one tag are ORed; multiple tags are ANDed. Use "__none__"
+    /// to match albums with no value for that tag.
+    #[serde(default)]
     pub filters: HashMap<String, Vec<String>>,
-    /// `Some(true)` = any album needing attention or incomplete;
-    /// `Some(false)` = albums with nothing missing and not incomplete.
+    /// Filter by whether an album needs attention (missing required tags, art, or
+    /// incomplete numbering). True = needs attention, false = clean.
+    #[serde(default)]
     pub needs_attention: Option<bool>,
+    /// If true, return only albums with no cover art.
+    #[serde(default)]
     pub missing_cover: bool,
+    /// Sort field: "recent" (newest first by default), "title", "artist", "year",
+    /// "genre", or any catalog/custom tag kind id.
+    #[serde(default)]
     pub sort: Option<String>,
-    /// When left out: newest first for `recent`/`added`, ascending otherwise.
+    /// Sort direction: "asc" or "desc". Defaults to "desc" for "recent", "asc" otherwise.
+    #[serde(default)]
     pub order: Option<SortOrder>,
+    /// Page size (1–100, default 25).
+    #[serde(default)]
     pub limit: Option<usize>,
+    /// Zero-based pagination offset (default 0).
+    #[serde(default)]
     pub offset: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     #[default]
@@ -178,10 +200,7 @@ fn list_albums_sync(
     let setup = s.lib.library_setup()?;
     let custom = &setup.rules.custom_tags;
 
-    let mut filter_keys: Vec<String> = vec![
-        rules::COLLECTION.to_string(),
-        appearance::ATTENTION.to_string(),
-    ];
+    let mut filter_keys: Vec<String> = vec![rules::COLLECTION.to_string()];
     for raw_key in params.filters.keys() {
         let key = normalize_filter_key(raw_key);
         if key != appearance::ATTENTION && !rules::is_known(key, custom) {

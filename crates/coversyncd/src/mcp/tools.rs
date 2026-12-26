@@ -6,13 +6,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use coversync_core::Collection;
-use coversync_core::art::{Art, Placement};
+use coversync_core::art::Art;
 use coversync_core::db::CoverSource;
 use coversync_core::identify::{Identification, Suggestion};
 use coversync_core::import::ImportPlan;
-use coversync_core::inbox::IngestMode;
-use coversync_core::rules::{CustomTag, CustomTagScope};
-use coversync_core::substitute::Substitution;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CallToolResult, ContentBlock, IntoContents, ProgressNotificationParam, ProgressToken,
@@ -26,19 +23,16 @@ use serde_json::json;
 use super::resources;
 use super::server::CoversyncMcp;
 use crate::api::{ApiError, BaseTrack, PreviewQuery, TagWriteError, blocking, preview_structure};
-use crate::ops::albums::{
-    ListAlbumsParams, SortOrder, get_album_view, list_albums, list_tag_values,
-};
+use crate::ops::albums::{ListAlbumsParams, get_album_view, list_albums, list_tag_values};
 use crate::ops::identify::{
     DEFAULT_IDENTIFY_TIMEOUT_SECS, DEFAULT_RESCAN_TIMEOUT_SECS, MAX_IDENTIFY_TIMEOUT_SECS,
     MAX_RESCAN_TIMEOUT_SECS, fetch_mb_cover_bytes, identify_and_wait, rescan_and_wait,
 };
-use crate::ops::import::{execute_import_unified, plan_import_unified, undo_import};
+use crate::ops::import::{ImportParams, execute_import_unified, plan_import_unified, undo_import};
 use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
 use crate::ops::saves::undo_saves;
 use crate::ops::setup::{
-    ArtRulesPatch, AutofillPatch, HideTracksPatch, InboxSetupPatch, LibrarySetupPatch,
-    SuggestionsPatch, patch_inbox_setup, patch_library_setup,
+    InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
 };
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::spawn_scan;
@@ -112,33 +106,6 @@ impl ProgressReporter {
     }
 }
 
-fn parse_track_tags(
-    raw: HashMap<String, HashMap<String, String>>,
-) -> Result<HashMap<i64, HashMap<String, String>>, String> {
-    let mut out = HashMap::with_capacity(raw.len());
-    for (k, v) in raw {
-        let id = k.trim().parse::<i64>().map_err(|_| {
-            format!(
-                "Invalid track_id '{k}' in track_tags: expected an integer track ID from get_album."
-            )
-        })?;
-        if out.insert(id, v).is_some() {
-            return Err(format!("Duplicate track_id {id} in track_tags."));
-        }
-    }
-    Ok(out)
-}
-
-fn parse_collection(value: &str) -> Result<Collection, String> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "inbox" => Ok(Collection::Inbox),
-        "library" => Ok(Collection::Library),
-        other => Err(format!(
-            "Invalid collection '{other}': expected 'inbox' or 'library'."
-        )),
-    }
-}
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetSetupParams {
     /// Which section to return: "all" (default), "library", or "inbox".
@@ -147,49 +114,9 @@ pub struct GetSetupParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ListAlbumsToolParams {
-    /// Which collection to query: "inbox" or "library".
-    pub collection: String,
-    /// Optional case-insensitive text search across album title, artist, album artist,
-    /// track titles, genre, relative paths, and indexed tag values. Each word has to
-    /// match somewhere on the album.
-    #[serde(default)]
-    pub query: Option<String>,
-    /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
-    /// "collection", custom tag id, or "needs_attention") to accepted values.
-    /// For "needs_attention" these are the labels of missing tags, "Album art",
-    /// and "Incomplete" (gaps in the track or disc numbering).
-    /// Values within one tag are ORed; multiple tags are ANDed. Use "__none__"
-    /// to match albums with no value for that tag.
-    #[serde(default)]
-    pub filters: HashMap<String, Vec<String>>,
-    /// Filter by whether an album needs attention (missing required tags, art, or
-    /// incomplete numbering). True = needs attention, false = clean.
-    #[serde(default)]
-    pub needs_attention: Option<bool>,
-    /// If true, return only albums with no cover art.
-    #[serde(default)]
-    pub missing_cover: bool,
-    /// Sort field: "recent" (newest first by default), "title", "artist", "year",
-    /// "genre", or any catalog/custom tag kind id.
-    #[serde(default)]
-    pub sort: Option<String>,
-    /// Sort direction: "asc" or "desc". Defaults to "desc" for "recent", "asc" otherwise.
-    #[serde(default)]
-    pub order: Option<String>,
-    /// Page size (1–100, default 25).
-    #[serde(default)]
-    pub limit: Option<usize>,
-    /// Zero-based pagination offset (default 0).
-    #[serde(default)]
-    pub offset: usize,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListTagValuesToolParams {
     /// Which collection to inspect: "inbox" or "library".
-    pub collection: String,
+    pub collection: Collection,
     /// Tag kind id to facet (e.g. "genre", "album_artist", "collection",
     /// "date", any custom tag id, or "needs_attention").
     pub kind: String,
@@ -222,22 +149,10 @@ pub struct GetAlbumCoverToolParams {
     pub size: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 pub struct IdentifyAlbumToolParams {
-    /// Inbox album ID to identify via AcoustID fingerprints and MusicBrainz.
-    pub album_id: String,
-    /// Optional MusicBrainz release MBID to switch to using cached identification evidence.
-    #[serde(default)]
-    pub release_id: Option<String>,
-    /// Override Inbox setup's Prefer English / romanization toggle for this lookup.
-    #[serde(default)]
-    pub romanize: Option<bool>,
-    /// Re-run identification even if a recent result is cached in memory.
-    #[serde(default)]
-    pub refresh: bool,
-    /// Query AcoustID and MusicBrainz fresh instead of using saved lookup cache (implies refresh).
-    #[serde(default)]
-    pub fresh: bool,
+    #[serde(flatten)]
+    pub request: IdentifyRequest,
     /// Maximum seconds to wait for completion (5–120, default 60).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
@@ -258,65 +173,8 @@ pub struct GetMusicBrainzCoverToolParams {
     pub max_width: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct PreviewFolderStructureToolParams {
-    /// Folder structure template to validate and preview (e.g. "{album_artist}/{year} - {album}/{track_number} - {title}").
-    pub structure: String,
-    /// Optional multi-value separator override; defaults to Library setup's separator.
-    #[serde(default)]
-    pub separator: Option<String>,
-    /// Optional collection override for preview ("" simulates no collection).
-    #[serde(default)]
-    pub collection: Option<String>,
-}
-
 fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct PlanImportToolParams {
-    /// Inbox album ID to plan importing into the Library.
-    pub album_id: String,
-    /// Tag values applied to every track of the album (catalog or custom tag kind -> value;
-    /// empty string removes a tag).
-    #[serde(default)]
-    pub album_tags: HashMap<String, String>,
-    /// Per-track tag overrides keyed by integer track ID as a string (e.g. "42": {"title": "..."}).
-    #[serde(default)]
-    pub track_tags: HashMap<String, HashMap<String, String>>,
-    /// Optional MusicBrainz release MBID whose Cover Art Archive front cover should be used.
-    #[serde(default)]
-    pub musicbrainz_art: Option<String>,
-    /// Optional MusicBrainz release-group MBID fallback when the release has no front cover.
-    #[serde(default)]
-    pub musicbrainz_release_group: Option<String>,
-    /// Optional base64-encoded JPEG, PNG, or WebP cover image to use on import.
-    #[serde(default)]
-    pub art_base64: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ImportAlbumToolParams {
-    /// Inbox album ID to import into the Library.
-    pub album_id: String,
-    /// Tag values applied to every track of the album (catalog or custom tag kind -> value;
-    /// empty string removes a tag).
-    #[serde(default)]
-    pub album_tags: HashMap<String, String>,
-    /// Per-track tag overrides keyed by integer track ID as a string (e.g. "42": {"title": "..."}).
-    #[serde(default)]
-    pub track_tags: HashMap<String, HashMap<String, String>>,
-    /// Optional MusicBrainz release MBID whose Cover Art Archive front cover should be applied.
-    #[serde(default)]
-    pub musicbrainz_art: Option<String>,
-    /// Optional MusicBrainz release-group MBID fallback when the release has no front cover.
-    #[serde(default)]
-    pub musicbrainz_release_group: Option<String>,
-    /// Optional base64-encoded JPEG, PNG, or WebP cover image to apply on import.
-    #[serde(default)]
-    pub art_base64: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -337,15 +195,7 @@ pub struct UndoSavesToolParams {
     pub save_ids: Vec<i64>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct BaseTrackInput {
-    /// Track ID from `get_album`.
-    pub id: i64,
-    /// Track `rel_path` from `get_album`.
-    pub rel_path: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAlbumTagsToolParams {
     /// Library album ID to edit.
@@ -355,7 +205,7 @@ pub struct UpdateAlbumTagsToolParams {
     /// Optional track snapshot (`id` and `rel_path` from `get_album`) for conflict detection
     /// even if a concurrent edit renamed the album and changed its ID.
     #[serde(default)]
-    pub base_tracks: Option<Vec<BaseTrackInput>>,
+    pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag values applied to every track (catalog or custom tag kind -> value;
     /// empty string "" removes the tag). Leave both `album_tags` and `track_tags`
     /// empty to relocate the album to match the current folder structure without editing tags.
@@ -363,7 +213,8 @@ pub struct UpdateAlbumTagsToolParams {
     pub album_tags: HashMap<String, String>,
     /// Per-track tag overrides keyed by integer track ID as a string (e.g. "42": {"title": "..."}).
     #[serde(default)]
-    pub track_tags: HashMap<String, HashMap<String, String>>,
+    #[schemars(with = "HashMap<String, HashMap<String, String>>")]
+    pub track_tags: HashMap<i64, HashMap<String, String>>,
     /// If true, validate tags and preview exact file relocations without modifying disk.
     #[serde(default)]
     pub dry_run: bool,
@@ -395,173 +246,6 @@ pub struct DeleteAlbumsToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ArtRulesInput {
-    /// Whether cover art is required before an album can be imported.
-    #[serde(default)]
-    pub required: Option<bool>,
-    /// Where imported albums store cover art: "file", "embedded", or "both".
-    #[serde(default)]
-    pub placement: Option<String>,
-    /// Cover filename without extension (e.g. "cover", "folder", "front").
-    #[serde(default)]
-    pub file_name: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct SubstitutionInput {
-    /// Vim-style regex substitution `s/pattern/replacement/flags` (flags: `g`, `i`).
-    pub expression: String,
-    /// Catalog or custom tag kind IDs this substitution applies to.
-    pub tags: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CustomTagInput {
-    /// Stable catalog ID / template variable (`[a-z][a-z0-9_]*`). Leave empty when adding
-    /// a new tag to derive it automatically from `label`.
-    #[serde(default)]
-    pub id: String,
-    /// Display name shown in setup, tag editor, filters, etc.
-    pub label: String,
-    /// Scope: "album" (default) or "track".
-    #[serde(default)]
-    pub scope: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateLibrarySetupToolParams {
-    /// Absolute path to the managed Library folder ("" clears it).
-    #[serde(default)]
-    pub folder: Option<String>,
-    /// Folder structure template (test with `preview_folder_structure` first).
-    #[serde(default)]
-    pub structure: Option<String>,
-    /// Full list of required tag kind IDs.
-    #[serde(default)]
-    pub required_tags: Option<Vec<String>>,
-    /// Partial patch to album art rules (omitted fields stay unchanged).
-    #[serde(default)]
-    pub art: Option<ArtRulesInput>,
-    /// Multi-value tag separator (default ";").
-    #[serde(default)]
-    pub separator: Option<String>,
-    /// Phrases that split person names on import and in suggestions (e.g. ["feat.", "ft."]).
-    #[serde(default)]
-    pub split_at: Option<Vec<String>>,
-    /// Full list of regex substitution rules.
-    #[serde(default)]
-    pub substitutions: Option<Vec<SubstitutionInput>>,
-    /// Full replacement list of collection names (cannot be combined with add/remove_collections).
-    #[serde(default)]
-    pub collections: Option<Vec<String>>,
-    /// Incrementally add collection names without overwriting existing ones.
-    #[serde(default)]
-    pub add_collections: Option<Vec<String>>,
-    /// Incrementally remove collection names (case-insensitive).
-    #[serde(default)]
-    pub remove_collections: Option<Vec<String>>,
-    /// Full replacement list of custom tags (cannot be combined with add/remove_custom_tag_ids).
-    #[serde(default)]
-    pub custom_tags: Option<Vec<CustomTagInput>>,
-    /// Incrementally add custom tags without overwriting existing ones.
-    #[serde(default)]
-    pub add_custom_tags: Option<Vec<CustomTagInput>>,
-    /// Incrementally remove custom tags by ID.
-    #[serde(default)]
-    pub remove_custom_tag_ids: Option<Vec<String>>,
-    /// Partial patch to hide-tracks rules (enabled toggle and/or regex patterns).
-    #[serde(default)]
-    pub hide_tracks: Option<HideTracksInput>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct HideTracksInput {
-    /// Enable or disable hiding matching tracks in the Library (and excluding them from sync).
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    /// Full replacement list of case-insensitive regular expressions matched against track titles.
-    #[serde(default)]
-    pub patterns: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct AutofillInput {
-    #[serde(default)]
-    pub album_artist_from_artist: Option<bool>,
-    #[serde(default)]
-    pub various_artists: Option<bool>,
-    #[serde(default)]
-    pub artist_from_album_artist: Option<bool>,
-    #[serde(default)]
-    pub album_tags_from_tracks: Option<bool>,
-    #[serde(default)]
-    pub single_track: Option<bool>,
-    #[serde(default)]
-    pub single_disc: Option<bool>,
-    #[serde(default)]
-    pub disc_from_folder: Option<bool>,
-    #[serde(default)]
-    pub totals: Option<bool>,
-    #[serde(default)]
-    pub track_from_file_name: Option<bool>,
-    #[serde(default)]
-    pub title_from_file_name: Option<bool>,
-    #[serde(default)]
-    pub album_from_folder: Option<bool>,
-    #[serde(default)]
-    pub year_from_folder: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SuggestionsInput {
-    /// Enable Smart suggestions during import.
-    #[serde(default)]
-    pub enabled: Option<bool>,
-    /// Suggest romanized or English titles/names for non-Latin scripts.
-    #[serde(default)]
-    pub prefer_english: Option<bool>,
-    /// Format CJK person names family-name first when romanizing.
-    #[serde(default)]
-    pub family_name_first: Option<bool>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateInboxSetupToolParams {
-    /// Ingest mode: "copy" or "move".
-    #[serde(default)]
-    pub ingest: Option<String>,
-    /// Absolute path to the Inbox folder ("" clears it).
-    #[serde(default)]
-    pub folder: Option<String>,
-    /// Absolute path to the uploads folder ("" resets to Inbox/Uploads).
-    #[serde(default)]
-    pub uploads: Option<String>,
-    /// Partial patch to Inbox autofill rules (omitted fields stay unchanged).
-    #[serde(default)]
-    pub autofill: Option<AutofillInput>,
-    /// Partial patch to Smart suggestions toggles (omitted fields stay unchanged;
-    /// the AcoustID API key is never exposed or modified via MCP).
-    #[serde(default)]
-    pub suggestions: Option<SuggestionsInput>,
-    /// Preserve Inbox file modification time as Library date added.
-    #[serde(default)]
-    pub keep_added: Option<bool>,
-    /// Absolute path to the trash folder for deleted albums and the originals
-    /// of Move imports ("" disables trash).
-    #[serde(default)]
-    pub trash: Option<String>,
-    /// Days the trash folder keeps files, and tag saves can be undone (1–3650).
-    #[serde(default)]
-    pub trash_days: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 pub struct RestructureLibraryToolParams {
     /// If true (default), list misplaced and blocked albums without moving files.
     /// Set to false to relocate all misplaced Library albums to match the current folder structure.
@@ -579,50 +263,6 @@ pub struct TriggerRescanToolParams {
     /// Maximum seconds to wait when `wait` is true (5–300, default 120).
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-}
-
-fn parse_placement(s: &str) -> Result<Placement, String> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "file" => Ok(Placement::File),
-        "embedded" => Ok(Placement::Embedded),
-        "both" => Ok(Placement::Both),
-        other => Err(format!(
-            "Invalid art placement '{other}': expected 'file', 'embedded', or 'both'."
-        )),
-    }
-}
-
-fn parse_ingest_mode(s: &str) -> Result<IngestMode, String> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "copy" => Ok(IngestMode::Copy),
-        "move" => Ok(IngestMode::Move),
-        other => Err(format!(
-            "Invalid ingest mode '{other}': expected 'copy' or 'move'."
-        )),
-    }
-}
-
-fn convert_custom_tags(items: Vec<CustomTagInput>) -> Result<Vec<CustomTag>, String> {
-    items
-        .into_iter()
-        .map(|c| {
-            let scope = match c.scope.as_deref().map(str::trim) {
-                None | Some("") => CustomTagScope::Album,
-                Some(s) if s.eq_ignore_ascii_case("album") => CustomTagScope::Album,
-                Some(s) if s.eq_ignore_ascii_case("track") => CustomTagScope::Track,
-                Some(other) => {
-                    return Err(format!(
-                        "Invalid custom tag scope '{other}': expected 'album' or 'track'."
-                    ));
-                }
-            };
-            Ok(CustomTag {
-                id: c.id,
-                label: c.label,
-                scope,
-            })
-        })
-        .collect()
 }
 
 /// An identification with the suggestions that all its tracks share moved to
@@ -717,30 +357,8 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn list_albums(&self, Parameters(p): Parameters<ListAlbumsToolParams>) -> ToolResult {
-        let collection = parse_collection(&p.collection).map_err(ToolError)?;
-        let order = match p.order.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(s) if s.eq_ignore_ascii_case("asc") => Some(SortOrder::Asc),
-            Some(s) if s.eq_ignore_ascii_case("desc") => Some(SortOrder::Desc),
-            Some(other) => {
-                return Err(ToolError(format!(
-                    "Invalid order '{other}': expected 'asc' or 'desc'."
-                )));
-            }
-        };
-        let params = ListAlbumsParams {
-            collection,
-            query: p.query,
-            filters: p.filters,
-            needs_attention: p.needs_attention,
-            missing_cover: p.missing_cover,
-            sort: p.sort,
-            order,
-            limit: p.limit,
-            offset: p.offset,
-        };
-        json_ok(&list_albums(&self.state, params).await?)
+    async fn list_albums(&self, Parameters(p): Parameters<ListAlbumsParams>) -> ToolResult {
+        json_ok(&list_albums(&self.state, p).await?)
     }
 
     /// List distinct values and album counts for any tag kind (or "needs_attention")
@@ -757,8 +375,7 @@ impl CoversyncMcp {
         &self,
         Parameters(p): Parameters<ListTagValuesToolParams>,
     ) -> ToolResult {
-        let collection = parse_collection(&p.collection).map_err(ToolError)?;
-        json_ok(&list_tag_values(&self.state, collection, p.kind, p.query, p.limit).await?)
+        json_ok(&list_tag_values(&self.state, p.collection, p.kind, p.query, p.limit).await?)
     }
 
     /// Get full details for a single album: tracks, audio properties, folder,
@@ -891,17 +508,10 @@ impl CoversyncMcp {
             .timeout_secs
             .unwrap_or(DEFAULT_IDENTIFY_TIMEOUT_SECS)
             .clamp(5, MAX_IDENTIFY_TIMEOUT_SECS);
-        let req = IdentifyRequest {
-            album_id: p.album_id,
-            release_id: p.release_id,
-            romanize: p.romanize,
-            refresh: p.refresh,
-            fresh: p.fresh,
-        };
         let mut progress = ProgressReporter::new(&ctx);
         let found = identify_and_wait(
             &self.state,
-            req,
+            p.request,
             Duration::from_secs(timeout_secs),
             move |stage, done, total| {
                 progress.send(None, format!("identify: {stage:?} ({done}/{total})"))
@@ -971,14 +581,8 @@ impl CoversyncMcp {
     ))]
     async fn preview_folder_structure(
         &self,
-        Parameters(p): Parameters<PreviewFolderStructureToolParams>,
+        Parameters(q): Parameters<PreviewQuery>,
     ) -> ToolResult {
-        let q = PreviewQuery {
-            structure: p.structure,
-            separator: p.separator,
-            collection: p.collection,
-            device: false,
-        };
         json_ok(&preview_structure(&self.state, q).await?)
     }
 
@@ -993,18 +597,8 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = true
     ))]
-    async fn plan_import(&self, Parameters(p): Parameters<PlanImportToolParams>) -> ToolResult {
-        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
-        let plan = plan_import_unified(
-            &self.state,
-            p.album_id,
-            p.album_tags,
-            track_tags,
-            p.musicbrainz_art,
-            p.musicbrainz_release_group,
-            p.art_base64,
-        )
-        .await?;
+    async fn plan_import(&self, Parameters(p): Parameters<ImportParams>) -> ToolResult {
+        let plan = plan_import_unified(&self.state, p).await?;
         let ready = plan.ready();
         json_ok(&PlanReply { plan, ready })
     }
@@ -1019,20 +613,8 @@ impl CoversyncMcp {
         idempotent_hint = false,
         open_world_hint = true
     ))]
-    async fn import_album(&self, Parameters(p): Parameters<ImportAlbumToolParams>) -> ToolResult {
-        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
-        json_ok(
-            &execute_import_unified(
-                &self.state,
-                p.album_id,
-                p.album_tags,
-                track_tags,
-                p.musicbrainz_art,
-                p.musicbrainz_release_group,
-                p.art_base64,
-            )
-            .await?,
-        )
+    async fn import_album(&self, Parameters(p): Parameters<ImportParams>) -> ToolResult {
+        json_ok(&execute_import_unified(&self.state, p).await?)
     }
 
     /// Undo the import of a Library album: deletes the Library copy (and any
@@ -1082,25 +664,15 @@ impl CoversyncMcp {
         &self,
         Parameters(p): Parameters<UpdateAlbumTagsToolParams>,
     ) -> ToolResult {
-        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
-        let base_tracks = p.base_tracks.map(|tracks| {
-            tracks
-                .into_iter()
-                .map(|t| BaseTrack {
-                    id: t.id,
-                    rel_path: t.rel_path,
-                })
-                .collect()
-        });
         if p.dry_run {
             json_ok(
                 &dry_run_album_tags(
                     &self.state,
                     p.album_id,
                     p.version,
-                    base_tracks,
+                    p.base_tracks,
                     p.album_tags,
-                    track_tags,
+                    p.track_tags,
                 )
                 .await?,
             )
@@ -1110,9 +682,9 @@ impl CoversyncMcp {
                     &self.state,
                     p.album_id,
                     p.version,
-                    base_tracks,
+                    p.base_tracks,
                     p.album_tags,
-                    track_tags,
+                    p.track_tags,
                 )
                 .await?,
             )
@@ -1178,54 +750,8 @@ impl CoversyncMcp {
     ))]
     async fn update_library_setup(
         &self,
-        Parameters(p): Parameters<UpdateLibrarySetupToolParams>,
+        Parameters(patch): Parameters<LibrarySetupPatch>,
     ) -> ToolResult {
-        let parse_art = |a: ArtRulesInput| {
-            Ok(ArtRulesPatch {
-                required: a.required,
-                placement: a.placement.as_deref().map(parse_placement).transpose()?,
-                file_name: a.file_name,
-            })
-        };
-        let art = p.art.map(parse_art).transpose().map_err(ToolError)?;
-        let substitutions = p.substitutions.map(|subs| {
-            subs.into_iter()
-                .map(|s| Substitution {
-                    expression: s.expression,
-                    tags: s.tags,
-                })
-                .collect()
-        });
-        let custom_tags = p
-            .custom_tags
-            .map(convert_custom_tags)
-            .transpose()
-            .map_err(ToolError)?;
-        let add_custom_tags = p
-            .add_custom_tags
-            .map(convert_custom_tags)
-            .transpose()
-            .map_err(ToolError)?;
-        let hide_tracks = p.hide_tracks.map(|h| HideTracksPatch {
-            enabled: h.enabled,
-            patterns: h.patterns,
-        });
-        let patch = LibrarySetupPatch {
-            folder: p.folder,
-            structure: p.structure,
-            required_tags: p.required_tags,
-            art,
-            separator: p.separator,
-            split_at: p.split_at,
-            substitutions,
-            collections: p.collections,
-            add_collections: p.add_collections,
-            remove_collections: p.remove_collections,
-            custom_tags,
-            add_custom_tags,
-            remove_custom_tag_ids: p.remove_custom_tag_ids,
-            hide_tracks,
-        };
         let (setup, rescan_triggered) = patch_library_setup(&self.state, patch).await?;
         json_ok(&SetupReply {
             setup,
@@ -1245,43 +771,8 @@ impl CoversyncMcp {
     ))]
     async fn update_inbox_setup(
         &self,
-        Parameters(p): Parameters<UpdateInboxSetupToolParams>,
+        Parameters(patch): Parameters<InboxSetupPatch>,
     ) -> ToolResult {
-        let ingest = p
-            .ingest
-            .as_deref()
-            .map(parse_ingest_mode)
-            .transpose()
-            .map_err(ToolError)?;
-        let autofill = p.autofill.map(|a| AutofillPatch {
-            album_artist_from_artist: a.album_artist_from_artist,
-            various_artists: a.various_artists,
-            artist_from_album_artist: a.artist_from_album_artist,
-            album_tags_from_tracks: a.album_tags_from_tracks,
-            single_track: a.single_track,
-            single_disc: a.single_disc,
-            disc_from_folder: a.disc_from_folder,
-            totals: a.totals,
-            track_from_file_name: a.track_from_file_name,
-            title_from_file_name: a.title_from_file_name,
-            album_from_folder: a.album_from_folder,
-            year_from_folder: a.year_from_folder,
-        });
-        let suggestions = p.suggestions.map(|s| SuggestionsPatch {
-            enabled: s.enabled,
-            prefer_english: s.prefer_english,
-            family_name_first: s.family_name_first,
-        });
-        let patch = InboxSetupPatch {
-            ingest,
-            folder: p.folder,
-            uploads: p.uploads,
-            autofill,
-            suggestions,
-            keep_added: p.keep_added,
-            trash: p.trash,
-            trash_days: p.trash_days,
-        };
         let (setup, rescan_triggered) = patch_inbox_setup(&self.state, patch).await?;
         json_ok(&SetupReply {
             setup,

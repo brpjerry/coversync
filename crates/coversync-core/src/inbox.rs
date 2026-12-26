@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// What happens to an Inbox file when it is ingested into the Library.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum IngestMode {
     /// The Library gets a copy; the original stays on disk, hidden from the Inbox.

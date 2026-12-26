@@ -23,10 +23,11 @@ const SIZE_LIMIT: usize = 1 << 20;
 
 /// One of Library setup's substitutions, as saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct Substitution {
-    /// `s/pattern/replacement/flags`, as typed.
+    /// Vim-style `s/pattern/replacement/flags` (flags: `g`, `i`), as typed.
     pub expression: String,
-    /// Catalog ids of the tags it changes.
+    /// Catalog or custom ids of the tags it changes.
     pub tags: Vec<String>,
 }
 
