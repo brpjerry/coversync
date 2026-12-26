@@ -13,26 +13,14 @@
 	import ShieldX from '@lucide/svelte/icons/shield-x';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import KeyRound from '@lucide/svelte/icons/key-round';
-	import FileBadge from '@lucide/svelte/icons/file-badge';
-	import CircleCheck from '@lucide/svelte/icons/circle-check';
-	import CircleX from '@lucide/svelte/icons/circle-x';
-	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Lock from '@lucide/svelte/icons/lock';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import FileMusic from '@lucide/svelte/icons/file-music';
-	import {
-		api,
-		OPUS_BITRATES,
-		type CaInfo,
-		type Device,
-		type DeviceSettings,
-		type Scope
-	} from '#lib/api.ts';
+	import { api, OPUS_BITRATES, type Device, type DeviceSettings, type Scope } from '#lib/api.ts';
 	import { ago, devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
-	import { session } from '#lib/session.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
@@ -203,70 +191,6 @@
 			`paired ${ago(d.paired_at)}`
 		].filter(Boolean);
 	}
-
-	// The CA certificate path, checked as it's typed (after a short pause), and
-	// again after signing back in.
-	let caCheck = $state<{
-		path: string;
-		ca: CaInfo | null;
-		error: string | null;
-		/** When it was asked, to tell it from a refused save of the same path. */
-		at: number;
-	} | null>(null);
-	let caChecking = $state(false);
-	let seq = 0;
-	$effect(() => {
-		void session.generation;
-		const path = syncSetup.caPath.trim();
-		const mine = ++seq;
-		if (!path || path === syncSetup.savedCaPath || !devices.canManage) {
-			caChecking = false;
-			return;
-		}
-		caChecking = true;
-		const timer = setTimeout(async () => {
-			let result: typeof caCheck;
-			const at = Date.now();
-			try {
-				result = { path, ca: await api.checkCa(path), error: null, at };
-			} catch (e) {
-				result = {
-					path,
-					ca: null,
-					error: (e as Error).message,
-					at
-				};
-			}
-			if (mine === seq) {
-				caCheck = result;
-				caChecking = false;
-			}
-		}, 300);
-		return () => clearTimeout(timer);
-	});
-
-	type Verdict = { tone: 'ok' | 'none' | 'error'; text: string; sha?: string };
-	let caVerdict = $derived.by((): Verdict | null => {
-		const path = syncSetup.caPath.trim();
-		if (!path)
-			return {
-				tone: 'none',
-				text: 'None. Apps use system certificate trust.'
-			};
-		if (path === syncSetup.savedCaPath) {
-			if (syncSetup.ca) return { tone: 'ok', text: 'In use. SHA-256', sha: syncSetup.ca.sha256 };
-			if (syncSetup.caProblem) return { tone: 'error', text: syncSetup.caProblem };
-			return null;
-		}
-		// Why saving refused this path, until a later check of it says otherwise.
-		const refused = syncSetup.caRefused?.path === path ? syncSetup.caRefused : null;
-		if (caChecking || caCheck?.path !== path || (refused && refused.at > caCheck.at))
-			return refused ? { tone: 'error', text: refused.why } : null;
-		if (caCheck.error) return { tone: 'error', text: caCheck.error };
-		if (caCheck.ca)
-			return { tone: 'ok', text: 'Valid CA certificate. SHA-256', sha: caCheck.ca.sha256 };
-		return null;
-	});
 </script>
 
 <SetupPane {back} title="Sync setup">
@@ -637,42 +561,6 @@
 				</div>
 			</header>
 			<div class="card-body pairing">
-				<div class="ca">
-					<label for="ca-path" class="field-label">
-						<FileBadge size={15} /> CA certificate for apps
-					</label>
-					<input
-						id="ca-path"
-						class={['path', { bad: caVerdict?.tone === 'error' }]}
-						bind:value={syncSetup.caPath}
-						placeholder="~/.local/share/mkcert/rootCA.pem"
-						disabled={!devices.canManage}
-						spellcheck="false"
-						autocomplete="off"
-						autocapitalize="off"
-					/>
-					{#if caChecking}
-						<p class="verdict muted">
-							<span class="spin"><LoaderCircle size={14} /></span> Checking…
-						</p>
-					{:else if caVerdict}
-						<p class="verdict {caVerdict.tone}" in:fade={{ duration: 160 }}>
-							{#if caVerdict.tone === 'ok'}<CircleCheck size={14} />
-							{:else if caVerdict.tone === 'error'}<CircleX size={14} />
-							{:else}<CircleAlert size={14} />{/if}
-							<span>
-								{caVerdict.text}
-								{#if caVerdict.sha}<code class="sha">{caVerdict.sha}</code>{/if}
-							</span>
-						</p>
-					{/if}
-					<p class="help">
-						Path to the public CA certificate (never the private key) for self-signed or private CA
-						setups such as mkcert. The Android app downloads and verifies it against the QR code.
-						Leave blank if using a publicly trusted certificate; desktop apps use system
-						certificates.
-					</p>
-				</div>
 				<Toggle
 					bind:checked={syncSetup.allowHttp}
 					label="Allow pairing over plain HTTP"
@@ -956,10 +844,6 @@
 		display: grid;
 		gap: 16px;
 	}
-	.ca {
-		display: grid;
-		gap: 8px;
-	}
 	.field-label {
 		display: flex;
 		align-items: center;
@@ -968,60 +852,8 @@
 		font-weight: 600;
 		color: var(--text-2);
 	}
-	.path {
-		height: 44px;
-		padding: 0 14px;
-		border-radius: 12px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
-		font-size: 14px;
-		outline: 0;
-		transition:
-			border-color 160ms,
-			background 160ms,
-			box-shadow 200ms;
-	}
-	.path:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	.path.bad {
-		border-color: color-mix(in oklab, var(--danger) 60%, transparent);
-	}
-	.path:disabled {
-		opacity: 0.6;
-	}
-	.verdict {
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		margin: 0;
-		font-size: 13px;
-	}
-	.verdict :global(svg) {
-		flex: none;
-		margin-top: 2px;
-	}
-	.verdict.ok {
-		color: var(--success);
-	}
-	.verdict.none,
 	.muted {
 		color: var(--text-3);
-	}
-	.verdict.error {
-		color: var(--danger);
-	}
-	.sha {
-		display: block;
-		margin-top: 2px;
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
-		font-size: 12px;
-		color: var(--text-2);
-		overflow-wrap: anywhere;
 	}
 	.help {
 		margin: 0;

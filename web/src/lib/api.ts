@@ -780,9 +780,6 @@ export interface NewPairing {
 	/** 8 characters, shown as two groups of four. */
 	code: string;
 	expires_in: number;
-	/** The CA certificate's SHA-256 (hex), for the link's `ca=`. */
-	ca: string | null;
-	ca_problem: string | null;
 	allow_http: boolean;
 }
 
@@ -796,24 +793,12 @@ export type PairingStatus =
 	| { state: 'failed' };
 
 export interface PairingSetup {
-	/** The public certificate of the CA that signed the server's certificate, for Android apps. */
-	ca_path: string | null;
 	/** Pairing over plain http, for a network that is encrypted already. */
 	allow_http: boolean;
 }
 
-export interface CaInfo {
-	/** SHA-256 in lowercase hex, as in the pairing link. */
-	fingerprint: string;
-	/** As `openssl x509 -noout -fingerprint -sha256` prints it. */
-	sha256: string;
-}
-
 export interface PairingSetupResponse {
 	setup: PairingSetup;
-	ca: CaInfo | null;
-	/** Why the CA certificate can't be used, if it can't. */
-	ca_problem: string | null;
 }
 
 /** How this browser is signed in (`GET /api/session`). */
@@ -1107,9 +1092,6 @@ export const api = {
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
 	savePairingSetup: (setup: PairingSetup) =>
 		request<PairingSetupResponse>('/api/pairing/setup', json('PUT', setup)),
-	/** Check a CA certificate path as it's typed; null for an empty one. */
-	checkCa: (path: string) =>
-		request<CaInfo | null>(`/api/pairing/check-ca?path=${encodeURIComponent(path)}`),
 	/** Move every Library album to where the saved folder structure puts it. */
 	restructureLibrary: () => request<Restructured>('/api/library/restructure', json('POST', {})),
 	unhideAll: () =>

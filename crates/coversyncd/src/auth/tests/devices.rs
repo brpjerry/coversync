@@ -11,11 +11,6 @@ use super::*;
 
 /// The server itself: a desktop app on it, or curl.
 const LOCAL: &str = "127.0.0.1:50000";
-const CA: &str = include_str!("../testdata/ca.pem");
-/// `openssl x509 -noout -fingerprint -sha256 -in testdata/ca.pem`
-const OPENSSL: &str = "26:43:AD:A5:72:9B:B0:FE:6C:D0:50:0D:65:BB:48:C9:12:02:37:66:0E:00:0B:0C:9D:84:6C:4C:7D:48:0C:D4";
-/// Not a real key: only the armor matters.
-const KEY: &str = "-----BEGIN PRIVATE KEY-----\nTm90IGEga2V5\n-----END PRIVATE KEY-----\n";
 
 fn request(method: &str, path: &str, auth: Option<&str>, body: Option<Value>) -> Request<Body> {
     let mut req = Request::builder().method(method).uri(path);
@@ -69,13 +64,8 @@ impl App {
         super::body(self.call("GET", "/api/devices", auth, None).await).await
     }
 
-    async fn pairing_setup(
-        &self,
-        cookie: &str,
-        ca_path: Option<&str>,
-        allow_http: bool,
-    ) -> Response {
-        let body = json!({ "ca_path": ca_path, "allow_http": allow_http });
+    async fn pairing_setup(&self, cookie: &str, allow_http: bool) -> Response {
+        let body = json!({ "allow_http": allow_http });
         self.call("PUT", "/api/pairing/setup", cookie, Some(body))
             .await
     }
@@ -128,10 +118,7 @@ async fn pairing_by_typed_code_and_by_link() {
         .await;
     let b = body(res).await;
     assert_eq!(b["expires_in"], 600);
-    assert_eq!(
-        (b["ca"].clone(), b["allow_http"].clone()),
-        (Value::Null, json!(false))
-    );
+    assert_eq!(b["allow_http"], false);
     let (id, code) = (b["id"].as_str().unwrap(), b["code"].as_str().unwrap());
     assert_eq!(code.len(), 8);
     assert_eq!(app.pairing(&cookie, id).await["state"], "waiting");
@@ -445,7 +432,7 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
     }
 
     // With the override, for a network that's encrypted already.
-    let res = app.pairing_setup(&cookie, None, true).await;
+    let res = app.pairing_setup(&cookie, true).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(body(res).await["setup"]["allow_http"], true);
     let (_, code) = app.new_code(&cookie, phone()).await;
@@ -911,12 +898,7 @@ async fn neither_a_token_nor_its_cookie_can_manage_devices() {
             (
                 "PUT",
                 "/api/pairing/setup".to_owned(),
-                Some(json!({ "ca_path": null, "allow_http": true })),
-            ),
-            (
-                "GET",
-                "/api/pairing/check-ca?path=/etc/hostname".to_owned(),
-                None,
+                Some(json!({ "allow_http": true })),
             ),
         ] {
             let res = app.call(method, &path, auth, body).await;
@@ -1235,139 +1217,6 @@ async fn devices_can_be_renamed_and_rescoped() {
         )
         .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-}
-
-fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("coversyncd-ca-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-#[tokio::test]
-async fn the_ca_setting_refuses_private_keys_and_serves_the_certificate() {
-    let app = App::with_password("ca");
-    let cookie = app.cookie().await;
-    let dir = scratch("setting");
-    let (cert, key, both) = (
-        dir.join("rootCA.pem"),
-        dir.join("rootCA-key.pem"),
-        dir.join("both.pem"),
-    );
-    std::fs::write(&cert, CA).unwrap();
-    std::fs::write(&key, KEY).unwrap();
-    std::fs::write(&both, format!("{CA}{KEY}")).unwrap();
-
-    // None yet.
-    let res = app.get("/api/hello/ca", None).await;
-    assert_eq!(code_of(res).await, (StatusCode::NOT_FOUND, "no_ca".into()));
-    // Checking nothing is answered as the API answers.
-    let res = app.get("/api/pairing/check-ca", Some(&cookie)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::BAD_REQUEST, "bad_request".into())
-    );
-
-    for path in [&key, &both] {
-        let res = app.pairing_setup(&cookie, path.to_str(), false).await;
-        let status = res.status();
-        let b = body(res).await;
-        assert_eq!(
-            (status, b["code"].as_str()),
-            (StatusCode::UNPROCESSABLE_ENTITY, Some("bad_ca"))
-        );
-        assert!(b["error"].as_str().unwrap().contains("private key"), "{b}");
-        let res = app
-            .call(
-                "GET",
-                &format!("/api/pairing/check-ca?path={}", path.display()),
-                &cookie,
-                None,
-            )
-            .await;
-        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    for bad in ["rootCA.pem", "/nowhere/rootCA.pem"] {
-        let res = app.pairing_setup(&cookie, Some(bad), false).await;
-        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
-    }
-    let res = app.get("/api/hello/ca", None).await;
-    assert_eq!(
-        res.status(),
-        StatusCode::NOT_FOUND,
-        "nothing refused was saved"
-    );
-
-    let res = app
-        .call(
-            "GET",
-            &format!("/api/pairing/check-ca?path={}", cert.display()),
-            &cookie,
-            None,
-        )
-        .await;
-    assert_eq!(body(res).await["sha256"], OPENSSL);
-    let res = app.pairing_setup(&cookie, cert.to_str(), false).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let b = body(res).await;
-    assert_eq!(b["ca"]["sha256"], OPENSSL);
-    let hex = OPENSSL.replace(':', "").to_lowercase();
-    assert_eq!(b["ca"]["fingerprint"], hex);
-    assert_eq!(b["ca_problem"], Value::Null);
-
-    // Served without a login, and its fingerprint goes in the QR code.
-    let res = app.get("/api/hello/ca", None).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(
-        res.headers()[header::CONTENT_TYPE],
-        "application/x-pem-file"
-    );
-    let served = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(served, CA.as_bytes());
-    let res = app
-        .call("POST", "/api/pairings", &cookie, Some(phone()))
-        .await;
-    assert_eq!(body(res).await["ca"], hex);
-
-    // A key put in its place later is never served.
-    std::fs::write(&cert, format!("{CA}{KEY}")).unwrap();
-    let res = app.get("/api/hello/ca", None).await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let text = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert!(!String::from_utf8_lossy(&text).contains("PRIVATE"));
-    let b = body(app.call("GET", "/api/pairing/setup", &cookie, None).await).await;
-    assert!(b["ca_problem"].as_str().unwrap().contains("private key"));
-    let b = body(
-        app.call("POST", "/api/pairings", &cookie, Some(phone()))
-            .await,
-    )
-    .await;
-    assert_eq!(b["ca"], Value::Null);
-    assert!(b["ca_problem"].is_string());
-
-    // The rest of the setup can still be saved with that path unchanged;
-    // the answer says what's wrong with it.
-    let res = app.pairing_setup(&cookie, cert.to_str(), true).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let b = body(res).await;
-    assert_eq!(b["setup"]["allow_http"], true);
-    assert_eq!(b["setup"]["ca_path"], cert.to_str().unwrap());
-    assert!(b["ca_problem"].as_str().unwrap().contains("private key"));
-    assert_eq!(
-        app.get("/api/hello/ca", None).await.status(),
-        StatusCode::INTERNAL_SERVER_ERROR
-    );
-    // A new path is still checked.
-    let res = app.pairing_setup(&cookie, both.to_str(), false).await;
-    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
-
-    // Cleared: back to none.
-    let res = app.pairing_setup(&cookie, Some(""), false).await;
-    assert_eq!(body(res).await["setup"]["ca_path"], Value::Null);
 }
 
 #[tokio::test]

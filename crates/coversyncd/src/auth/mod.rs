@@ -2,18 +2,16 @@
 //! and the guard in front of the API.
 //!
 //! The API is the boundary. Every `/api` route needs a session cookie or an
-//! app token, except the few [`OPEN`] lists: `/api/hello` and the CA
-//! certificate for apps, logging in and out, trading a token for a cookie,
-//! and pairing with a code. The UI's own files stay open (they are the app's
-//! source and hold no data); it shows its login view when the API answers
-//! 401. Covers and streams are loaded by `<img>` and `<audio>`, which send
-//! the cookie, being same-origin.
+//! app token, except the few [`OPEN`] lists: `/api/hello`, logging in and
+//! out, trading a token for a cookie, and pairing with a code. The UI's own
+//! files stay open (they are the app's source and hold no data); it shows its
+//! login view when the API answers 401. Covers and streams are loaded by
+//! `<img>` and `<audio>`, which send the cookie, being same-origin.
 //!
 //! The password is set on the server with `coversyncd set-password`, never
 //! from the web. Until it is, the API answers 401 with the code
 //! `no_password`.
 
-mod ca;
 mod devices;
 mod limit;
 mod pairing;
@@ -60,7 +58,6 @@ const API_VERSIONS: &[&str] = &["1"];
 /// Routes open without a login. Everything else under `/api` is guarded.
 const OPEN: &[&str] = &[
     "/api/hello",
-    "/api/hello/ca",
     "/api/login",
     "/api/login/token",
     "/api/logout",
