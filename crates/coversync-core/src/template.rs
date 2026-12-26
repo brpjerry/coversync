@@ -1032,32 +1032,6 @@ fn collect_vars(nodes: &[Node], out: &mut Vec<String>) {
     }
 }
 
-fn collect_limits(nodes: &[Node], out: &mut Vec<(String, usize)>) {
-    for node in nodes {
-        match node {
-            Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, Some(max), _) => {
-                if !out.iter().any(|(x, _)| x == v) {
-                    out.push((v.clone(), *max));
-                }
-            }
-            Node::Var(_, None, _) => {}
-            Node::Optional(inner) => collect_limits(inner, out),
-            Node::If {
-                branches,
-                else_branch,
-            } => {
-                for (_, body) in branches {
-                    collect_limits(body, out);
-                }
-                if let Some(body) = else_branch {
-                    collect_limits(body, out);
-                }
-            }
-        }
-    }
-}
-
 fn nodes_counts_discs(nodes: &[Node], in_optional: bool) -> bool {
     for node in nodes {
         match node {
@@ -1507,14 +1481,6 @@ impl Template {
             push_unique(&mut kinds, kind_of(&v));
         }
         kinds
-    }
-
-    /// Variables with a length limit, and the limit (the first, if a
-    /// variable appears more than once).
-    pub fn limits(&self) -> Vec<(String, usize)> {
-        let mut out = Vec::new();
-        collect_limits(&self.nodes, &mut out);
-        out
     }
 
     /// Catalog kinds a file needs values for on every branch of this template:
@@ -2038,7 +2004,6 @@ mod tests {
     fn optional_parts_go_without_their_values_and_take_their_folder() {
         let t = Template::parse("{album}< ({year:4})>/<Disc {disc_number}>/{title}", &[]).unwrap();
         assert_eq!(t.required_kinds(), ["album", "title"]);
-        assert_eq!(t.limits(), [("year".to_string(), 4)]);
         let v = vals(&[
             ("album", "B"),
             ("date", "2003-01-02"),
@@ -2185,14 +2150,6 @@ mod tests {
         assert_eq!(
             t.required_kinds(),
             ["album_artist", "date", "album", "track_number", "title"]
-        );
-        assert_eq!(
-            t.limits(),
-            [
-                ("album_artist".to_string(), 12),
-                ("album".to_string(), 20),
-                ("title".to_string(), 8)
-            ]
         );
         let v = vals(&[
             ("album_artist", "Kevin Penkin feat. Raj Ramayya"),
@@ -2993,7 +2950,6 @@ mod tests {
         let t = Template::parse_with_pos(inline_src, &custom).unwrap();
         assert!(!t.folders_can_vary_within_album());
         assert!(t.counts_discs());
-        assert_eq!(t.limits(), vec![("album".to_string(), 40)]);
         assert_eq!(t.required_kinds(), vec!["album", "title"]);
         let used = t.used_kinds();
         for k in [

@@ -339,15 +339,7 @@
 					<span>{preview.warning}</span>
 				</p>
 			{/if}
-			{#if device && preview.examples.length}
-				<p class="requires">Example paths shown before device filename deduplication.</p>
-			{/if}
-			{#if device && (preview.requires.length || preview.examples.some((e) => e.missing.length))}
-				<p class="requires">
-					Files with missing tags still sync. Missing values are omitted, or replaced with <b>_</b>
-					if an entire segment is empty.
-				</p>
-			{:else if preview.requires.length}
+			{#if !device && preview.requires.length}
 				<p class="requires">
 					Files require
 					{#each preview.requires as id, i (id)}<b>{label(id)}</b>{i < preview.requires.length - 1
