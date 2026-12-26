@@ -80,8 +80,7 @@
 	.scrim {
 		position: fixed;
 		inset: 0;
-		/* Over the import dialogs it can be opened on (45), under the toasts (50). */
-		z-index: 46;
+		z-index: 45;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
 		place-items: center;

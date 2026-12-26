@@ -333,8 +333,9 @@ This is an early-stage project designed for a single user with a password (see
   selection clears once saves begin; queued cards appear dimmed and a toast
   tracks progress (the page warns before you leave while saves are in progress).
   Albums that couldn't be saved as requested (failed, or saved but not moved)
-  are listed via the toast's **Show** link, which stays open until dismissed;
-  **Select these** re-selects failed albums so you can retry them.
+  are listed via the toast's **Show** link, once no other dialog is open; the
+  toast stays until its links are used or it is dismissed. **Select these**
+  re-selects failed albums so you can retry them.
 - **Inbox setup**: configures Copy or Move mode; **Preserve modification date**,
   which uses an album's Inbox date (its newest file's modification time) as its
   Library date added instead of the import timestamp so Recently added keeps the
