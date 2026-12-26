@@ -24,7 +24,7 @@ time every 100 ms, and the run stops at the first check that fails:
    seen, the spinner stays while it waits and the time doesn't move.
 4. Pausing: the spinner goes, and the button reads Play.
 
-Read-only: it only plays. Like ui_smoke.py, it needs geckodriver.
+Read-only: it only plays. It needs the same programs as ui_smoke.py.
 """
 
 import array
