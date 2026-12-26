@@ -628,22 +628,21 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
 
     // An edit of what the album was before gets the album as it is now, also
     // when it names a track that has gone since.
-    let conflict = client
-        .call_tool(
-            "update_album_tags",
-            json!({
-                "album_id": renamed,
-                "version": version,
-                "album_tags": { "genre": "Jazz" },
-                "track_tags": { "999999": { "title": "Gone" } }
-            }),
-        )
-        .await;
-    assert_eq!(conflict["isError"], true);
-    let conflict: Value =
-        serde_json::from_str(conflict["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(conflict["conflict"], true);
-    assert!(conflict["album"].is_object());
+    let stale = json!({
+        "album_id": renamed,
+        "version": version,
+        "album_tags": { "genre": "Jazz" }
+    });
+    let mut gone = stale.clone();
+    gone["track_tags"] = json!({ "999999": { "title": "Gone" } });
+    for edit in [stale, gone] {
+        let conflict = client.call_tool("update_album_tags", edit).await;
+        assert_eq!(conflict["isError"], true);
+        let conflict: Value =
+            serde_json::from_str(conflict["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(conflict["conflict"], true);
+        assert!(conflict["album"].is_object());
+    }
 
     // The second album has the genre already.
     let batch = client
