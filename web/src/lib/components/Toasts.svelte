@@ -6,6 +6,9 @@
 	import { flip } from 'svelte/animate';
 	import { fly } from 'svelte/transition';
 	import { dismiss, toasts } from '#lib/toast.svelte.ts';
+
+	/** A click here leaves the focus, and so the keys, with the dialog that's open. */
+	const keepFocus = (e: MouseEvent) => e.preventDefault();
 </script>
 
 <div class="toasts" aria-live="polite">
@@ -24,6 +27,7 @@
 			{#each t.actions as action (action.label)}
 				<button
 					class="action"
+					onmousedown={keepFocus}
 					onclick={() => {
 						action.run();
 						t.actions = t.actions.filter((a) => a !== action);
@@ -33,7 +37,9 @@
 					{action.label}
 				</button>
 			{/each}
-			<button class="x" onclick={() => dismiss(t.id)} aria-label="Dismiss"><X size={14} /></button>
+			<button class="x" onmousedown={keepFocus} onclick={() => dismiss(t.id)} aria-label="Dismiss">
+				<X size={14} />
+			</button>
 		</div>
 	{/each}
 </div>
