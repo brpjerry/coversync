@@ -3324,7 +3324,7 @@ mod tests {
     }
 
     // Component fragments across branches, nested conditionals, branch-boundary
-    // slashes, empty-string comparisons, and legacy whitespace beside `/`.
+    // slashes, empty-string comparisons, and a newline inside a variable.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn branch_boundary_validation_nesting_empty_operands_and_legacy_whitespace() {
