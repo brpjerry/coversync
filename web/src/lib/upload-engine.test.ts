@@ -289,6 +289,12 @@ describe('Uploader', () => {
 		await until(arrived, 'failed');
 		expect(arrived.error).toContain('Check the Inbox');
 
+		// The connection was lost once before this one started, not since.
+		const start = server.start.bind(server);
+		server.start = async () => {
+			server.start = start;
+			throw new HttpError(0);
+		};
 		let send = () => {};
 		server.holdChunks = new Promise((r) => (send = r));
 		const canceled = engine.add(album(['01.flac', 2 * CHUNK]));

@@ -199,7 +199,7 @@ def main():
     rate = sent[0] / took / 1e6 if took else 0
     print(f"sent {sent[0]} of {to_send} bytes in {took:.2f} s: {rate:.1f} MB/s", flush=True)
     if errors:
-        sys.exit(f"failed: {errors[0]} (resume with --resume {upload_id})")
+        sys.exit(f"failed: {errors[0]} (resume with --resume {upload_id}, unless coversyncd restarted)")
     if args.keep:
         return
     began = time.monotonic()
