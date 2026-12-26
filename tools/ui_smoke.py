@@ -142,7 +142,7 @@ class Driver:
         """Open a setup screen by its name in the sidebar."""
         self.click_xpath(f"//nav[@aria-label='Setup']//button[normalize-space(.)='{name}']")
         self.wait("return document.querySelector('nav[aria-label=Setup] .on')?.textContent.trim() === arguments[0]"
-                  " && !!document.querySelector('.setup .head') && !document.querySelector('.setup .skeleton')", 15, name)
+                  " && !!document.querySelector('.setup > section.card')", 15, name)
 
     def right_click(self, css):
         self.settle()
@@ -168,7 +168,10 @@ class Driver:
         return self.js("return document.querySelector(arguments[0])?.textContent.replace(/\\s+/g, ' ').trim()", css)
 
     def wait_toast(self, text):
-        self.wait("return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes(arguments[0]))", 20, text)
+        """Wait for a notice; one that reports an error ends the run."""
+        self.wait("const error = document.querySelector('.toast.error .message');"
+                  " if (error) throw new Error(error.textContent);"
+                  " return [...document.querySelectorAll('.toast')].some(t => t.textContent.includes(arguments[0]))", 20, text)
 
     def press(self, *keys):
         """Press a key, or several held together, wherever focus is."""
@@ -186,8 +189,9 @@ class Driver:
         self.wait("return innerWidth === arguments[0]", 15, width)
 
     def settle(self):
-        """Wait for the covers in view, and for every animation that ends."""
-        self.wait("return [...document.images].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
+        """Wait for the covers in view, and for every animation that ends.
+        Appearance's preview cuts off some of its covers, which then never load."""
+        self.wait("return [...document.querySelectorAll('img:not(.cover-preview img)')].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
                   " && document.getAnimations().every(a =>"
                   " a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity)")
 
