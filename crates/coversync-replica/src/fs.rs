@@ -1003,15 +1003,16 @@ mod tests {
             ".coversync-replica/device.json",
             "a//b",
         ] {
-            assert!(s.stat(bad).is_err(), "{bad}");
-            assert!(s.open(bad).is_err(), "{bad}");
-            assert!(s.remove_file(bad).is_err(), "{bad}");
-            assert!(s.remove_dir(bad).is_err(), "{bad}");
-            assert!(s.create_dirs(bad).is_err(), "{bad}");
-            assert!(s.rename("A/one.flac", bad).is_err(), "{bad}");
-            assert!(s.rename(bad, "A/new.flac").is_err(), "{bad}");
+            let invalid = |e: io::Error| e.kind() == io::ErrorKind::InvalidInput;
+            assert!(s.stat(bad).is_err_and(invalid), "{bad}");
+            assert!(s.open(bad).is_err_and(invalid), "{bad}");
+            assert!(s.remove_file(bad).is_err_and(invalid), "{bad}");
+            assert!(s.remove_dir(bad).is_err_and(invalid), "{bad}");
+            assert!(s.create_dirs(bad).is_err_and(invalid), "{bad}");
+            assert!(s.rename("A/one.flac", bad).is_err_and(invalid), "{bad}");
+            assert!(s.rename(bad, "A/new.flac").is_err_and(invalid), "{bad}");
             drop(s.write_partial("z", false).unwrap());
-            assert!(s.publish("z", bad, false).is_err(), "{bad}");
+            assert!(s.publish("z", bad, false).is_err_and(invalid), "{bad}");
             assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{bad}");
         }
         let _ = std::fs::remove_dir_all(&outside);

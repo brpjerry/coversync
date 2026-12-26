@@ -635,7 +635,7 @@ async fn run_plans(
         if !ctx.changed.load(Ordering::Relaxed) {
             break;
         }
-        tracing::info!("the Library changed during the sync: planning again");
+        tracing::info!("planning again: the Library may have changed");
     }
     // Plans ran out with the target still moving (a long import): what's
     // left waits for a later sync, which the report asks for.
