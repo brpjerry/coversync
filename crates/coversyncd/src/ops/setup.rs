@@ -311,7 +311,6 @@ pub struct SuggestionsPatch {
     pub enabled: Option<bool>,
     pub prefer_english: Option<bool>,
     pub family_name_first: Option<bool>,
-    pub save_lookups: Option<bool>,
 }
 
 /// Partial patch for Inbox setup (never exposes or modifies the AcoustID key).
@@ -392,9 +391,6 @@ pub async fn patch_inbox_setup(
             }
             if let Some(v) = sg.family_name_first {
                 setup.suggestions.family_name_first = v;
-            }
-            if let Some(v) = sg.save_lookups {
-                setup.suggestions.save_lookups = v;
             }
         }
         if let Some(keep_added) = patch.keep_added {

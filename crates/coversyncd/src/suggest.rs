@@ -1,8 +1,7 @@
 //! Smart suggestions as background jobs. Identifying an album takes a few
 //! seconds (fingerprinting, rate-limited web lookups), so the import dialog
 //! starts a job and polls it for progress and the result. The lookups'
-//! answers are saved (unless Inbox setup's Save lookups is off), so
-//! identifying the album again only fingerprints it.
+//! answers are saved, so identifying the album again only fingerprints it.
 //! MusicBrainz's cover art is downloaded when the dialog asks for it, and
 //! cached.
 
@@ -249,8 +248,7 @@ pub fn start_job(
             let best = evidence
                 .as_ref()
                 .and_then(|ev| ev.auto_release().map(str::to_string));
-            // Saved lookups are used and kept only while Inbox setup says so.
-            let lookups = setup.save_lookups.then_some(&state.lookups);
+            let lookups = &state.lookups;
             match (release.as_deref().or(best.as_deref()), evidence) {
                 (Some(r), Some(ev)) => Ok((
                     None,
@@ -621,7 +619,7 @@ mod tests {
         let album_id = albums[0].id.clone();
 
         let client = musicbrainz::Client {
-            cache: None,
+            cache: &state.lookups,
             fresh: false,
         };
         let split = state.lib.library_setup().unwrap().rules.splitter();

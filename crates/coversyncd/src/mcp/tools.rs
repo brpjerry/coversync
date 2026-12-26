@@ -491,9 +491,6 @@ pub struct SuggestionsInput {
     /// Format CJK person names family-name first when romanizing.
     #[serde(default)]
     pub family_name_first: Option<bool>,
-    /// Cache AcoustID and MusicBrainz lookups on disk.
-    #[serde(default)]
-    pub save_lookups: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1417,7 +1414,6 @@ impl CoversyncMcp {
             enabled: s.enabled,
             prefer_english: s.prefer_english,
             family_name_first: s.family_name_first,
-            save_lookups: s.save_lookups,
         });
         let patch = InboxSetupPatch {
             ingest,

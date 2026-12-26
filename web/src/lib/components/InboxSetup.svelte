@@ -306,12 +306,6 @@
 							disabled={!inboxSetup.preferEnglish}
 							nested
 						/>
-						<Toggle
-							bind:checked={inboxSetup.saveLookups}
-							label="Save lookups"
-							description="Cache AcoustID and MusicBrainz results so previously checked albums aren't queried again. When off, every lookup runs fresh and cached results are ignored."
-							nested
-						/>
 					</div>
 					<div class="suggest-setup" transition:slide={{ duration: 260, easing: cubicOut }}>
 						<label class="key-label" for="acoustid-key">

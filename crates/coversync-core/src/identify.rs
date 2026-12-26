@@ -301,7 +301,7 @@ impl Evidence {
             other_artist: None,
         }
     }
-    fn release(&self, cache: Option<&LookupCache>, id: &str) -> Result<mb::Answer<Arc<Release>>> {
+    fn release(&self, cache: &LookupCache, id: &str) -> Result<mb::Answer<Arc<Release>>> {
         let cached = self
             .releases
             .lock()
@@ -335,7 +335,7 @@ impl Evidence {
     /// the candidates sharing its recordings.
     fn tracklist(
         &self,
-        cache: Option<&LookupCache>,
+        cache: &LookupCache,
         release: &Release,
     ) -> Option<mb::Answer<Arc<Release>>> {
         // With a disc it doesn't list (a DVD), an edition without it can still
@@ -374,7 +374,7 @@ impl Evidence {
     /// bound MusicBrainz requests).
     fn resolve_official(
         &self,
-        cache: Option<&LookupCache>,
+        cache: &LookupCache,
         source: &Release,
     ) -> Option<mb::Answer<Arc<Release>>> {
         let source_tracks: u32 = source.media.iter().map(Medium::size).sum();
@@ -1510,11 +1510,11 @@ fn should_auto_select(tracks: &[Local], method: Method, trusted: bool, best: &Ca
 /// Latin script where MusicBrainz has them, written as its options say.
 /// Tags with several values have them joined by `split`'s separator, and
 /// names are split at its phrases (on the album's side too). Releases are
-/// fetched as `identify` fetched the evidence: from `cache` (if saving) where
-/// they were fetched before, unless it asked the services again.
+/// fetched as `identify` fetched the evidence: from `cache` where they were
+/// fetched before, unless it asked the services again.
 pub fn suggest(
     evidence: &Evidence,
-    cache: Option<&LookupCache>,
+    cache: &LookupCache,
     release_id: &str,
     chosen: bool,
     romanize: Option<romanize::Options>,
@@ -2610,7 +2610,7 @@ mod tests {
     /// Searches answered from saved lookups; one that isn't saved fails.
     fn searching(cache: &LookupCache) -> mb::Client<'_> {
         mb::Client {
-            cache: Some(cache),
+            cache,
             fresh: false,
         }
     }
@@ -4253,6 +4253,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn auto_pick_replaces_pseudo_release_with_official_and_keeps_romanization() {
+        let cache = LookupCache::in_memory();
         let pseudo_id = "f109dcbc-6632-4ecb-b545-788e71605bf1";
         let official_id = "398c02bd-5042-40e7-bbd5-abac7258deb7";
         let official_json = format!(
@@ -4351,7 +4352,7 @@ mod tests {
         );
         let got = suggest(
             &ev,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4379,14 +4380,14 @@ mod tests {
             "SECL-1193"
         );
         // With Prefer English off, auto-pick still picks Official (in original script).
-        let raw = suggest(&ev, None, pseudo_id, false, None, &split, &noop).unwrap();
+        let raw = suggest(&ev, &cache, pseudo_id, false, None, &split, &noop).unwrap();
         assert_eq!(raw.release.as_ref().unwrap().id, official_id);
         assert_eq!(find(&raw.tracks[0], "title").unwrap().value, "ルミナス");
 
         // 2. Manual selection (chosen=true) respects the user picking the Pseudo-Release.
         let manual = suggest(
             &ev,
-            None,
+            &cache,
             pseudo_id,
             true,
             Some(romanize::Options::default()),
@@ -4410,7 +4411,7 @@ mod tests {
         }
         let kept = suggest(
             &ev_tagged,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4428,7 +4429,7 @@ mod tests {
         );
         let got = suggest(
             &ev_missing,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4444,7 +4445,7 @@ mod tests {
         assert_eq!(ev_missing.candidates[0].title, "ルミナス");
         let toggled = suggest(
             &ev_missing,
-            None,
+            &cache,
             &ev_missing.candidates[0].id,
             false,
             None,
@@ -4470,7 +4471,7 @@ mod tests {
         );
         let got = suggest(
             &ev_unlinked,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4503,7 +4504,7 @@ mod tests {
         );
         let got = suggest(
             &ev_rejected,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4538,7 +4539,7 @@ mod tests {
         );
         let got = suggest(
             &ev_multi,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4565,7 +4566,7 @@ mod tests {
         );
         let got = suggest(
             &ev_capped,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4582,7 +4583,7 @@ mod tests {
         );
         let got = suggest(
             &ev_solo,
-            None,
+            &cache,
             pseudo_id,
             false,
             Some(romanize::Options::default()),
@@ -4596,6 +4597,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sparse_single_track_acoustid_hit_is_not_trusted_or_auto_selected() {
+        let cache = LookupCache::in_memory();
         let split = Splitter::new(";", &[]);
         // 11-track compilation ("Athenarium"): track 4 ("YUC'e") matches an
         // unrelated 11-track solo album ("Future Cαke"), track 8 matches a VA
@@ -4707,7 +4709,7 @@ mod tests {
         assert!(unmatched.release.is_none());
         assert_eq!(unmatched.candidates.len(), 2);
         assert!(unmatched.notes.iter().any(|n| n.contains("Pick a release")));
-        let manual = suggest(&ev, None, "future-cake", true, None, &split, &|_| {}).unwrap();
+        let manual = suggest(&ev, &cache, "future-cake", true, None, &split, &|_| {}).unwrap();
         assert!(manual.release.is_some());
         assert!(!manual.notes.iter().any(|n| n.contains("Pick a release")));
     }
@@ -4715,6 +4717,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn map_tracks_skips_position_pairing_when_unaligned_or_uncorroborated() {
+        let cache = LookupCache::in_memory();
         let four_track: Release = serde_json::from_str(
             r#"{
                 "id": "rel-4",
@@ -4954,7 +4957,7 @@ mod tests {
         };
         let manual = suggest(
             &ev_manual,
-            None,
+            &cache,
             "rel-4",
             true,
             None,
@@ -5069,6 +5072,7 @@ mod tests {
     // Bugs caught: 0, False positives: 1
     #[test]
     fn auto_pick_replaces_withdrawn_and_other_non_official_releases() {
+        let cache = LookupCache::in_memory();
         let withdrawn_id = "53b4035a-d519-4644-a97b-28c5f6da94bb";
         let bootleg_id = "11111111-1111-4111-8111-111111111111";
         let official_id = "69558e9d-4c27-4e3a-9114-3e9c09bf9c03";
@@ -5188,7 +5192,7 @@ mod tests {
         );
         let got = suggest(
             &ev,
-            None,
+            &cache,
             withdrawn_id,
             false,
             Some(romanize::Options::default()),
@@ -5216,7 +5220,7 @@ mod tests {
         );
 
         // 2. Manual selection (chosen=true) respects picking the Withdrawn release.
-        let manual = suggest(&ev, None, withdrawn_id, true, None, &split, &noop).unwrap();
+        let manual = suggest(&ev, &cache, withdrawn_id, true, None, &split, &noop).unwrap();
         assert_eq!(manual.release.as_ref().unwrap().id, withdrawn_id);
         assert!(manual.notes.is_empty());
 
@@ -5226,12 +5230,12 @@ mod tests {
             vec![withdrawn.clone(), official.clone()],
             Some(withdrawn_id),
         );
-        let kept = suggest(&ev_tagged, None, withdrawn_id, false, None, &split, &noop).unwrap();
+        let kept = suggest(&ev_tagged, &cache, withdrawn_id, false, None, &split, &noop).unwrap();
         assert_eq!(kept.release.as_ref().unwrap().id, withdrawn_id);
 
         // 4. Solo Withdrawn release with no Official alternative stays as-is.
         let ev_solo = make_ev(vec![cand(withdrawn_id, "XW")], vec![withdrawn], None);
-        let solo = suggest(&ev_solo, None, withdrawn_id, false, None, &split, &noop).unwrap();
+        let solo = suggest(&ev_solo, &cache, withdrawn_id, false, None, &split, &noop).unwrap();
         assert_eq!(solo.release.as_ref().unwrap().id, withdrawn_id);
 
         // 5. Promotion, Cancelled, Expunged, and Bootleg also redirect to Official,
@@ -5252,7 +5256,7 @@ mod tests {
                 vec![bad, official.clone()],
                 None,
             );
-            let res = suggest(&ev_bad, None, bootleg_id, false, None, &split, &noop).unwrap();
+            let res = suggest(&ev_bad, &cache, bootleg_id, false, None, &split, &noop).unwrap();
             assert_eq!(res.release.as_ref().unwrap().id, official_id);
         }
     }
