@@ -9,6 +9,7 @@
 //! tracks the same shape.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -30,62 +31,13 @@ use crate::sync::{Catalog, CatalogTrack, Content, SyncSetup};
 use crate::tags::TrackTags;
 use crate::{Error, Result};
 
-/// The local database's tables, the Inbox's tracks among them.
+/// The local database's tables, the Inbox's tracks among them. A removed
+/// track's id is never given to another file (AUTOINCREMENT): clients keep
+/// track ids, and one given out again would point them at the wrong file.
 fn local_schema() -> String {
     format!(
         r#"
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-{}
-CREATE INDEX IF NOT EXISTS tracks_album ON tracks (album_id);
--- Inbox files already copied into the Library; kept by path so rescans keep them hidden.
--- `copy`: the file's copy in the Library (absolute; null from before v9), which
--- undoing its import deletes.
-CREATE TABLE IF NOT EXISTS hidden (
-    path      TEXT PRIMARY KEY,
-    hidden_at INTEGER NOT NULL,
-    copy      TEXT
-);
--- Inbox files a Move import put in the trash folder, at `path` there; undoing
--- it takes them back to `original`, of the Inbox album `album_id` found in the
--- folder `root`. `copy`: as in `hidden`.
-CREATE TABLE IF NOT EXISTS trashed (
-    path     TEXT PRIMARY KEY,
-    original TEXT NOT NULL,
-    root     TEXT NOT NULL,
-    album_id TEXT NOT NULL,
-    copy     TEXT
-);
-CREATE INDEX IF NOT EXISTS trashed_copy ON trashed (copy);
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS covers (
-    album_id  TEXT PRIMARY KEY,
-    source    TEXT,
-    color     TEXT,
-    signature TEXT NOT NULL,
-    version   TEXT
-);
--- The highest change counter this installation has seen for each Library
--- database it attached, so that one restored from an older copy is noticed.
-CREATE TABLE IF NOT EXISTS seen_libraries (
-    id         TEXT PRIMARY KEY,
-    generation INTEGER NOT NULL
-);
-"#,
-        inbox_tracks_table("tracks")
-    )
-}
-
-/// The Inbox's tracks table, made as `name`: `tracks`, or the copy
-/// [`migrate`] rebuilds an older one in. A removed track's id is never
-/// given to another file (AUTOINCREMENT): clients keep track ids, and one
-/// given out again would point them at the wrong file.
-fn inbox_tracks_table(name: &str) -> String {
-    format!(
-        r#"CREATE TABLE IF NOT EXISTS {name} (
+CREATE TABLE IF NOT EXISTS tracks (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     path         TEXT NOT NULL UNIQUE,
     root         TEXT NOT NULL,
@@ -116,15 +68,57 @@ fn inbox_tracks_table(name: &str) -> String {
     generation   INTEGER NOT NULL DEFAULT 0,
     -- Modification time in nanoseconds; -1 when unknown.
     mtime_ns     INTEGER NOT NULL DEFAULT -1
-);"#
+);
+CREATE INDEX IF NOT EXISTS tracks_album ON tracks (album_id);
+-- Inbox files already copied into the Library; kept by path so rescans keep them hidden.
+-- `copy`: the file's copy in the Library (absolute), which undoing its import
+-- deletes.
+CREATE TABLE IF NOT EXISTS hidden (
+    path      TEXT PRIMARY KEY,
+    hidden_at INTEGER NOT NULL,
+    copy      TEXT
+);
+CREATE INDEX IF NOT EXISTS hidden_copy ON hidden (copy);
+-- Inbox files a Move import put in the trash folder, at `path` there; undoing
+-- it takes them back to `original`, of the Inbox album `album_id` found in the
+-- folder `root`. `copy`: as in `hidden`.
+CREATE TABLE IF NOT EXISTS trashed (
+    path     TEXT PRIMARY KEY,
+    original TEXT NOT NULL,
+    root     TEXT NOT NULL,
+    album_id TEXT NOT NULL,
+    copy     TEXT
+);
+CREATE INDEX IF NOT EXISTS trashed_copy ON trashed (copy);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS covers (
+    album_id  TEXT PRIMARY KEY,
+    source    TEXT,
+    color     TEXT,
+    signature TEXT NOT NULL,
+    version   TEXT
+);
+-- The highest change counter this installation has seen for each Library
+-- database it attached, so that one restored from an older copy is noticed.
+CREATE TABLE IF NOT EXISTS seen_libraries (
+    id         TEXT PRIMARY KEY,
+    generation INTEGER NOT NULL
+);
+{}
+{}
+INSERT OR IGNORE INTO settings (key, value)
+    VALUES ('{INBOX_GENERATION}', '0'), ('{INBOX_PENDING}', '0');
+"#,
+        stamp_triggers("main", INBOX_GENERATION),
+        inbox_pending_triggers()
     )
 }
 
 /// The local database's file name, in the state directory.
 pub const LOCAL_DB: &str = "inbox.sqlite3";
-
-/// What the local database was called before the Library got its own.
-const LEGACY_DB: &str = "library.sqlite3";
 
 /// The Library's own database, relative to the Library folder.
 pub const LIBRARY_DB: &str = ".coversync/library.sqlite3";
@@ -212,7 +206,7 @@ fn stamp_triggers(schema: &str, key: &str) -> String {
 /// every track removed (its row id and its path relative to the folder, as
 /// the tracks have them), and triggers that keep both up to date whatever
 /// writes or deletes a track. A file back at a removed path is a new track,
-/// under a new id (no id is given out twice: see [`library_tracks_table`]);
+/// under a new id (no id is given out twice: see [`library_schema`]);
 /// its removal stays recorded, so a client applying the changes in order
 /// (see [`LibraryChanges`]) sees the old track go before the new one arrives.
 fn counter_schema(schema: &str) -> String {
@@ -317,32 +311,14 @@ fn settle_generation(conn: &Connection, schema: &str) -> Result<()> {
     Ok(())
 }
 
-/// The Library database's tables, in the database attached as `schema`.
-/// It keeps a rollback journal rather than a write-ahead log, so a copy of
-/// the folder taken while coversyncd is stopped holds every change.
-fn library_schema(schema: &str) -> String {
+/// The Library database's tables, in the database attached as `schema`, and
+/// its `id` if it has none. A removed track's id is never given to another
+/// file (AUTOINCREMENT): clients keep track ids, and one given out again
+/// would point them at the wrong file.
+fn library_schema(schema: &str, id: &str) -> String {
     format!(
         r#"
-PRAGMA {schema}.journal_mode = DELETE;
-{}
-CREATE INDEX IF NOT EXISTS {schema}.tracks_album ON tracks (album_id);
-CREATE TABLE IF NOT EXISTS {schema}.settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-"#,
-        library_tracks_table(schema, "tracks")
-    )
-}
-
-/// The Library's tracks table, made as `name` in the database attached as
-/// `schema`: `tracks`, or the copy [`migrate_library`] rebuilds an older one
-/// in. A removed track's id is never given to another file (AUTOINCREMENT):
-/// clients keep track ids, and one given out again would point them at the
-/// wrong file.
-fn library_tracks_table(schema: &str, name: &str) -> String {
-    format!(
-        r#"CREATE TABLE IF NOT EXISTS {schema}.{name} (
+CREATE TABLE IF NOT EXISTS {schema}.tracks (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     path         TEXT NOT NULL UNIQUE,
     mtime        INTEGER NOT NULL,
@@ -381,8 +357,61 @@ fn library_tracks_table(schema: &str, name: &str) -> String {
     -- The generation of the row's last content write, once publishing its
     -- digest has raised `generation` past it; NULL until then.
     content_generation INTEGER
-);"#
+);
+CREATE INDEX IF NOT EXISTS {schema}.tracks_album ON tracks (album_id);
+CREATE TABLE IF NOT EXISTS {schema}.settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+{}
+{}
+{}
+{}
+INSERT OR IGNORE INTO {schema}.settings (key, value)
+    VALUES ('{LIBRARY_ID}', '"{id}"'), ('{GENERATION}', '0');
+"#,
+        counter_schema(schema),
+        hash_trigger(schema),
+        moves_schema(schema),
+        saves_schema(schema)
     )
+}
+
+/// Make the Library database attached as `schema`, or bring one an earlier
+/// release made up to date: v6, up to v0.2.3, kept no saves. It keeps a
+/// rollback journal rather than a write-ahead log, so a copy of the folder
+/// taken while coversyncd is stopped holds every change.
+fn create_library(conn: &Connection, schema: &str) -> Result<()> {
+    conn.execute_batch(&format!("PRAGMA {schema}.journal_mode = DELETE"))?;
+    let tables = library_schema(schema, &new_library_id(conn)?);
+    create_tables(conn, schema, LIBRARY_DB, 6..=7, &tables)
+}
+
+/// Make the `tables` the database `file`, attached as `schema`, doesn't have
+/// yet. `versions` are those a release has written as its `user_version`, up
+/// to this build's. One from before the first release lacks columns too, and
+/// is refused.
+fn create_tables(
+    conn: &Connection,
+    schema: &str,
+    file: &str,
+    versions: RangeInclusive<i64>,
+    tables: &str,
+) -> Result<()> {
+    let version: i64 =
+        conn.query_row(&format!("PRAGMA {schema}.user_version"), [], |r| r.get(0))?;
+    // A new database is at version 0 too, with no tables.
+    if version < *versions.start() && conn.table_exists(Some(schema), "tracks")? {
+        return Err(Error::Invalid(format!(
+            "{file} was made before coversync 0.1.0, and can't be upgraded. Move it away to start a new one."
+        )));
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(tables)?;
+    if version < *versions.end() {
+        tx.pragma_update(Some(schema), "user_version", versions.end())?;
+    }
+    Ok(tx.commit()?)
 }
 
 /// Library track ids are public as -(prefix * 2^32 + row id), with a prefix
@@ -519,8 +548,7 @@ fn reader_schema(collection: Collection) -> &'static str {
 fn attach_memory(conn: &Connection, dir: Option<&Path>, problem: Option<&str>) -> Result<()> {
     let _ = conn.execute("DETACH DATABASE lib", []);
     conn.execute("ATTACH DATABASE ':memory:' AS lib", [])?;
-    conn.execute_batch(&library_schema("lib"))?;
-    migrate_library(conn, "lib")?;
+    create_library(conn, "lib")?;
     start_reader(conn, "lib")?;
     conn.execute("DELETE FROM temp.lib_root", [])?;
     if let Some(dir) = dir {
@@ -543,8 +571,7 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
     }
     conn.execute("ATTACH DATABASE ?1 AS lib_new", [db.to_string_lossy()])?;
     let prepared = (|| -> Result<(i64, bool)> {
-        conn.execute_batch(&library_schema("lib_new"))?;
-        migrate_library(conn, "lib_new")?;
+        create_library(conn, "lib_new")?;
         // Before anything raises the counter: an older coversyncd's writes to
         // a restored copy could take it back up to what was seen.
         renew_if_restored(conn, "lib_new")?;
@@ -586,15 +613,13 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
             .collect::<Vec<_>>()
             .join(", ");
             let removed = "track_id, path, album_id, generation, removed_at";
-            let given = track_ids_past(
-                "lib_new",
-                "(SELECT COALESCE(MAX(seq), 0) FROM lib.sqlite_sequence WHERE name = 'tracks')",
-            );
             conn.execute_batch(&format!(
                 "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
                  INSERT INTO lib_new.removed ({removed}) SELECT {removed} FROM lib.removed;
                  INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
-                 {given}
+                 DELETE FROM lib_new.sqlite_sequence WHERE name = 'tracks';
+                 INSERT INTO lib_new.sqlite_sequence
+                    SELECT * FROM lib.sqlite_sequence WHERE name = 'tracks';
                  INSERT OR REPLACE INTO lib_new.settings
                     SELECT * FROM lib.settings
                     WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}');"
@@ -687,223 +712,7 @@ fn hash_trigger(schema: &str) -> String {
     )
 }
 
-/// Add columns transactionally; checking each column also supports a database
-/// whose schema version was reset by an older installation.
-fn hash_schema(
-    conn: &Connection,
-    schema: &str,
-    library: bool,
-    version: i64,
-) -> rusqlite::Result<()> {
-    let mut columns = vec![("mtime_ns", "INTEGER NOT NULL DEFAULT -1")];
-    if library {
-        columns.extend([
-            ("hash", "TEXT"),
-            ("hash_size", "INTEGER"),
-            ("hash_mtime_ns", "INTEGER"),
-            ("content_generation", "INTEGER"),
-        ]);
-    }
-    let mut sql = String::from("BEGIN;");
-    for (name, ty) in columns {
-        if !conn
-            .prepare(&format!(
-                "SELECT 1 FROM pragma_table_info('tracks', '{schema}') WHERE name = ?1"
-            ))?
-            .exists([name])?
-        {
-            sql.push_str(&format!(
-                "ALTER TABLE {schema}.tracks ADD COLUMN {name} {ty};"
-            ));
-        }
-    }
-    if library {
-        sql.push_str(&hash_trigger(schema));
-    }
-    sql.push_str(&format!(
-        "PRAGMA {schema}.user_version = {version}; COMMIT;"
-    ));
-    conn.execute_batch(&sql).inspect_err(|_| {
-        let _ = conn.execute_batch("ROLLBACK");
-    })
-}
-
-/// Rebuild `schema`'s tracks table if it was made without AUTOINCREMENT, as
-/// before Library v5 and local v8: SQLite then gives the highest id to the
-/// next new file once its track is removed. `table` makes the new table
-/// under the name it is given, with every column the old one has; the rows
-/// are copied over, ids and all. Dropping the old table drops its indexes
-/// and triggers, so `after` makes them again. In one write transaction,
-/// which also sets the version, so the rebuild is done once and in full. An
-/// older coversyncd opening the database later finds the table as it is,
-/// and its new rows get new ids too.
-fn autoincrement_tracks(
-    conn: &Connection,
-    schema: &str,
-    table: impl Fn(&str) -> String,
-    after: &str,
-    version: i64,
-) -> rusqlite::Result<()> {
-    conn.execute_batch("BEGIN")?;
-    let done = (|| {
-        // Setting the version first takes this database's write lock (and
-        // only its own: BEGIN IMMEDIATE would lock every one attached), so
-        // the table is looked at as no other connection can change it.
-        conn.execute_batch(&format!("PRAGMA {schema}.user_version = {version}"))?;
-        let sql: String = conn.query_row(
-            &format!(
-                "SELECT sql FROM {schema}.sqlite_schema WHERE type = 'table' AND name = 'tracks'"
-            ),
-            [],
-            |r| r.get(0),
-        )?;
-        // A new database's table has it already, as has one another
-        // connection rebuilt meanwhile.
-        if !sql.to_ascii_uppercase().contains("AUTOINCREMENT") {
-            let columns: Vec<String> = conn
-                .prepare(&format!(
-                    "SELECT name FROM pragma_table_info('tracks', '{schema}')"
-                ))?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let columns = columns.join(", ");
-            conn.execute_batch(&format!(
-                "DROP TABLE IF EXISTS {schema}.tracks_rebuilt;
-                 {}
-                 INSERT INTO {schema}.tracks_rebuilt ({columns})
-                    SELECT {columns} FROM {schema}.tracks;
-                 DROP TABLE {schema}.tracks;
-                 ALTER TABLE {schema}.tracks_rebuilt RENAME TO tracks;
-                 {after}",
-                table("tracks_rebuilt")
-            ))?;
-        }
-        conn.execute_batch("COMMIT")
-    })();
-    done.inspect_err(|_| {
-        let _ = conn.execute_batch("ROLLBACK");
-    })
-}
-
-/// SQL that sets the Library database `schema`'s track id sequence past
-/// `floor` (an SQL expression) and every id its tracks and removals hold.
-/// AUTOINCREMENT gives out ids above it, so a removed track's id, even the
-/// highest, doesn't come back.
-fn track_ids_past(schema: &str, floor: &str) -> String {
-    format!(
-        "INSERT INTO {schema}.sqlite_sequence (name, seq)
-            SELECT 'tracks', 0 WHERE NOT EXISTS
-                (SELECT 1 FROM {schema}.sqlite_sequence WHERE name = 'tracks');
-         UPDATE {schema}.sqlite_sequence SET seq = MAX(seq, {floor},
-                (SELECT COALESCE(MAX(id), 0) FROM {schema}.tracks),
-                (SELECT COALESCE(MAX(track_id), 0) FROM {schema}.removed))
-            WHERE name = 'tracks';"
-    )
-}
-
-/// Bring a Library database up to the current schema (its own `user_version`).
-fn migrate_library(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
-    let version: i64 =
-        conn.query_row(&format!("PRAGMA {schema}.user_version"), [], |r| r.get(0))?;
-    if version < 1 {
-        conn.execute_batch(&format!("PRAGMA {schema}.user_version = 1"))?;
-    }
-    if version < 2 {
-        // v2 records when each file joined the Library. Earlier imports
-        // wrote their files then, so their modification time stands in. One
-        // transaction, so an interrupted upgrade is redone in full.
-        let has_column = conn
-            .prepare(&format!(
-                "SELECT 1 FROM pragma_table_info('tracks', '{schema}') WHERE name = 'added_at'"
-            ))?
-            .exists([])?;
-        let add = if has_column {
-            String::new()
-        } else {
-            format!("ALTER TABLE {schema}.tracks ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0;")
-        };
-        conn.execute_batch(&format!(
-            "BEGIN;
-             {add}
-             UPDATE {schema}.tracks SET added_at = mtime WHERE added_at = 0 AND mtime != 0;
-             PRAGMA {schema}.user_version = 2;
-             COMMIT;"
-        ))
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
-    }
-    if version < 3 {
-        // v3 gives the Library an id and counts changes to it. The rows
-        // already there start at generation 0, with the counter, and adding
-        // the column doesn't rewrite them. An older coversyncd still opens
-        // the database; its writes are counted by the triggers.
-        let has_column = conn
-            .prepare(&format!(
-                "SELECT 1 FROM pragma_table_info('tracks', '{schema}') WHERE name = 'generation'"
-            ))?
-            .exists([])?;
-        let add = if has_column {
-            String::new()
-        } else {
-            format!("ALTER TABLE {schema}.tracks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;")
-        };
-        let id = serde_json::to_string(&new_library_id(conn)?).expect("ids serialize");
-        conn.execute_batch(&format!(
-            "BEGIN;
-             {add}
-             {}
-             INSERT OR IGNORE INTO {schema}.settings (key, value)
-                VALUES ('{LIBRARY_ID}', '{id}'), ('{GENERATION}', '0');
-             PRAGMA {schema}.user_version = 3;
-             COMMIT;",
-            counter_schema(schema)
-        ))
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
-    }
-    if version < 4 {
-        hash_schema(conn, schema, true, 4)?;
-    }
-    if version < 5 {
-        // v5 gives no track's id out twice (see library_tracks_table). Its
-        // sequence starts past every id the tracks and removals hold: a
-        // client may know a removed track's id too.
-        let after = format!(
-            "CREATE INDEX IF NOT EXISTS {schema}.tracks_album ON tracks (album_id);
-             {}
-             {}
-             {}",
-            counter_schema(schema),
-            hash_trigger(schema),
-            track_ids_past(schema, "0")
-        );
-        autoincrement_tracks(
-            conn,
-            schema,
-            |name| library_tracks_table(schema, name),
-            &after,
-            5,
-        )?;
-    }
-    for (v, tables) in [(6, moves_schema(schema)), (7, saves_schema(schema))] {
-        if version < v {
-            conn.execute_batch(&format!(
-                "BEGIN;
-                 {tables}
-                 PRAGMA {schema}.user_version = {v};
-                 COMMIT;"
-            ))
-            .inspect_err(|_| {
-                let _ = conn.execute_batch("ROLLBACK");
-            })?;
-        }
-    }
-    Ok(())
-}
-
-/// v6: what a tag save that moves an album's files needs (see
+/// What a tag save that moves an album's files needs (see
 /// `relocate`). A moved track keeps its row, and so its id, at its new
 /// path; `moved_from` keeps the paths it had, for a client that still knows
 /// one. `moves` records a save's moves before it makes them, so files left
@@ -936,7 +745,7 @@ fn moves_schema(schema: &str) -> String {
     )
 }
 
-/// v7: the tag saves that can be undone, by the tracks each wrote or moved:
+/// The tag saves that can be undone, by the tracks each wrote or moved:
 /// where each was and what the save took from it (see
 /// [`crate::kept`]; null when it only moved), and where and as what the save
 /// left it. A save can be undone while they're all still so; a track gone
@@ -1601,133 +1410,6 @@ fn attention_with_structure(
     })
 }
 
-/// Bring an older database up to the current schema (tracked in `user_version`).
-fn migrate(conn: &Connection) -> Result<()> {
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 1 {
-        // v1 records which tag kinds each file has. Existing rows predate it,
-        // so mark them stale and let the next scan re-read every file.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'tag_keys'")?
-            .exists([])?;
-        if !has_column {
-            conn.execute_batch(
-                "ALTER TABLE tracks ADD COLUMN tag_keys TEXT NOT NULL DEFAULT '';
-                 UPDATE tracks SET mtime = -1;",
-            )?;
-        }
-        conn.execute_batch("PRAGMA user_version = 1")?;
-    }
-    if version < 2 {
-        // v2 indexes the Library folder too; everything indexed before was Inbox.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'collection'")?
-            .exists([])?;
-        if !has_column {
-            conn.execute_batch(
-                "ALTER TABLE tracks ADD COLUMN collection TEXT NOT NULL DEFAULT 'inbox'",
-            )?;
-        }
-        conn.execute_batch("PRAGMA user_version = 2")?;
-    }
-    if version < 3 {
-        // v3 keeps every tag's value so any tag can be a sort tab; existing
-        // rows predate it, so the next scan re-reads every file.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'tag_values'")?
-            .exists([])?;
-        if !has_column {
-            conn.execute_batch(
-                "ALTER TABLE tracks ADD COLUMN tag_values TEXT NOT NULL DEFAULT '{}';
-                 UPDATE tracks SET mtime = -1;",
-            )?;
-        }
-        conn.execute_batch("PRAGMA user_version = 3")?;
-    }
-    if version < 4 {
-        // v4 moves the Library's index into the Library folder's own
-        // database; the next scan reads its files into that one.
-        conn.execute_batch(
-            "DELETE FROM tracks WHERE collection = 'library';
-             DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM tracks);
-             PRAGMA user_version = 4;",
-        )?;
-    }
-    if version < 5 {
-        // v5 versions each cover by its art; the next scan's cover pass looks
-        // at every album again to record it.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('covers') WHERE name = 'version'")?
-            .exists([])?;
-        if !has_column {
-            conn.execute_batch("ALTER TABLE covers ADD COLUMN version TEXT")?;
-        }
-        conn.execute_batch(
-            "UPDATE covers SET signature = '';
-             PRAGMA user_version = 5;",
-        )?;
-    }
-    if version < 6 {
-        // v6 counts changes to the Inbox, as the Library database does its
-        // own; rows already there start at generation 0, with the counter.
-        // Triggers keep an older coversyncd's changes counted too.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name = 'generation'")?
-            .exists([])?;
-        let add = if has_column {
-            ""
-        } else {
-            "ALTER TABLE tracks ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;"
-        };
-        conn.execute_batch(&format!(
-            "BEGIN;
-             {add}
-             {}
-             {}
-             INSERT OR IGNORE INTO settings (key, value)
-                VALUES ('{INBOX_GENERATION}', '0'), ('{INBOX_PENDING}', '0');
-             PRAGMA user_version = 6;
-             COMMIT;",
-            stamp_triggers("main", INBOX_GENERATION),
-            inbox_pending_triggers()
-        ))
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
-    }
-    if version < 7 {
-        hash_schema(conn, "main", false, 7)?;
-    }
-    if version < 8 {
-        // v8 gives no track's id out twice (see inbox_tracks_table). Copying
-        // the rows starts its sequence past the highest id there; the Inbox
-        // keeps no record of the tracks removed before.
-        let after = format!(
-            "CREATE INDEX IF NOT EXISTS main.tracks_album ON tracks (album_id);
-             {}
-             {}",
-            stamp_triggers("main", INBOX_GENERATION),
-            inbox_pending_triggers()
-        );
-        autoincrement_tracks(conn, "main", inbox_tracks_table, &after, 8)?;
-    }
-    if version < 9 {
-        // v9 links each hidden file to its copy in the Library, so its
-        // import can be undone; files hidden before have no link.
-        let has_column = conn
-            .prepare("SELECT 1 FROM pragma_table_info('hidden') WHERE name = 'copy'")?
-            .exists([])?;
-        if !has_column {
-            conn.execute_batch("ALTER TABLE hidden ADD COLUMN copy TEXT")?;
-        }
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS hidden_copy ON hidden (copy);
-             PRAGMA user_version = 9;",
-        )?;
-    }
-    Ok(())
-}
-
 /// Once a Library's own database is attached: take its setup over the copy
 /// kept locally, unless that copy holds edits saved while the database
 /// wasn't open; a new database starts from the local copy.
@@ -1788,39 +1470,11 @@ fn upsert_sql(table: &str, head: &[&str], kept: &[&str]) -> String {
 }
 
 impl Library {
-    /// Open the local database in `state_dir`, taking over the one from
-    /// before the Library had its own, then attach the Library folder's.
+    /// Open the local database in `state_dir`, then attach the Library
+    /// folder's.
     pub fn open_in(state_dir: &Path) -> Result<Self> {
-        let path = state_dir.join(LOCAL_DB);
-        let legacy = state_dir.join(LEGACY_DB);
-        let migrated = !path.exists() && legacy.exists();
-        if migrated {
-            // Fold the write-ahead log into the file first, so a single rename
-            // moves everything and can't leave committed changes behind.
-            let conn = Connection::open(&legacy)?;
-            let mode: String = conn.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))?;
-            drop(conn);
-            if !mode.eq_ignore_ascii_case("delete") {
-                return Err(Error::Invalid(format!(
-                    "Couldn't checkpoint {} before renaming it (journal mode {mode}).",
-                    legacy.display()
-                )));
-            }
-            std::fs::rename(&legacy, &path)?;
-            tracing::info!(from = %legacy.display(), to = %path.display(), "renamed the local database");
-        }
-        let lib = Self::open(&path)?;
+        let lib = Self::open(&state_dir.join(LOCAL_DB))?;
         lib.refresh_library()?;
-        if migrated
-            && let Some(folder) = lib.library_setup()?.folder
-            && Path::new(&folder).is_dir()
-        {
-            // That folder already was this installation's Library: keep its
-            // index in its own database rather than re-reading it every start.
-            if let Err(e) = lib.prepare_library(Path::new(&folder)) {
-                tracing::warn!(folder = %folder, "couldn't create the Library database: {e}");
-            }
-        }
         Ok(lib)
     }
 
@@ -1831,8 +1485,8 @@ impl Library {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch(&local_schema())?;
-        migrate(&conn)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        create_tables(&conn, "main", LOCAL_DB, 9..=9, &local_schema())?;
         settle_inbox_generation(&conn)?;
         conn.execute_batch(&temp_schema())?;
         attach_memory(&conn, None, None)?;
@@ -3996,83 +3650,6 @@ mod tests {
     }
 
     #[test]
-    fn migrating_v0_marks_rows_for_rescan() {
-        let path = temp_db("migrate");
-        let conn = Connection::open(&path).unwrap();
-        // The v0 table had neither tag_keys nor collection, and gave out
-        // ids without AUTOINCREMENT; there was no record of Libraries seen.
-        let schema = local_schema();
-        let v0 = schema[..schema.find("-- The highest change counter").unwrap()]
-            .replace(" AUTOINCREMENT", "")
-            .replace(",\n    tag_keys     TEXT NOT NULL DEFAULT ''", "")
-            .replace(",\n    collection   TEXT NOT NULL DEFAULT 'inbox'", "")
-            .replace(",\n    tag_values   TEXT NOT NULL DEFAULT '{}'", "")
-            .replace(
-                ",\n    -- The Inbox's change counter when the row was last written (see GENERATION).\n    generation   INTEGER NOT NULL DEFAULT 0",
-                "",
-            )
-            .replace(
-                ",\n    -- Modification time in nanoseconds; -1 when unknown.\n    mtime_ns     INTEGER NOT NULL DEFAULT -1",
-                "",
-            );
-        assert!(
-            !v0.contains("tag_keys")
-                && !v0.contains("collection")
-                && !v0.contains("tag_values")
-                && !v0.contains("generation")
-                && !v0.contains("mtime_ns")
-                && !v0.contains("AUTOINCREMENT")
-        );
-        conn.execute_batch(&v0).unwrap();
-        conn.execute(
-            "INSERT INTO tracks (path, root, mtime, size, album_id, album_dir, title, artist, album,
-                duration_ms, format) VALUES ('/m/a/1.flac', '/m', 5, 1, 'a', '/m/a', 't', 'a', 'b', 0, 'FLAC')",
-            [],
-        )
-        .unwrap();
-        drop(conn);
-        let lib = Library::open(&path).unwrap();
-        let stats = lib.file_stats().unwrap();
-        let row = stats[Path::new("/m/a/1.flac")];
-        assert_eq!((row.0, row.2), (-1, Collection::Inbox));
-        let version: i64 = lib
-            .conn()
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 9);
-        // The Inbox's counter starts with the rows already there.
-        assert_eq!(lib.index_versions().unwrap().inbox.generation, 0);
-        let generation: i64 = lib
-            .conn()
-            .query_row("SELECT generation FROM main.tracks", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(generation, 0);
-        lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        assert_eq!(lib.index_versions().unwrap().inbox.generation, 1);
-    }
-
-    #[test]
-    fn migrating_v4_versions_covers_on_the_next_cover_pass() {
-        let path = temp_db("migratecovers");
-        let conn = Connection::open(&path).unwrap();
-        let v4 = local_schema().replace(",\n    version   TEXT", "");
-        assert!(!v4.contains("version   TEXT"));
-        conn.execute_batch(&v4).unwrap();
-        conn.execute_batch(
-            "INSERT INTO covers (album_id, source, color, signature)
-                 VALUES ('a', 'file:/m/a/cover.jpg', '#000000', '5:1');
-             PRAGMA user_version = 4;",
-        )
-        .unwrap();
-        drop(conn);
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        // The cover row stays, unversioned, and its album is looked at again.
-        assert_eq!(lib.cover("a").unwrap().unwrap().1, None);
-        assert_eq!(lib.cover_jobs().unwrap().len(), 1);
-    }
-
-    #[test]
     fn albums_carry_requested_sort_values() {
         let lib = Library::open(&temp_db("sortvalues")).unwrap();
         let mut a = file("/m/a/1.flac", "a", &["label"]);
@@ -4578,62 +4155,6 @@ mod tests {
         assert_eq!(inbox[0].added_at, 40);
     }
 
-    #[test]
-    fn an_older_library_database_gets_added_times_from_its_files() {
-        let dir = temp_dir("libv1", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
-            .unwrap();
-        drop(lib);
-        // As the first version of the Library database left it.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        as_v2(&own);
-        own.execute_batch(
-            "ALTER TABLE tracks DROP COLUMN added_at;
-             UPDATE tracks SET mtime = 70;
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-        drop(own);
-
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(albums[0].added_at, 70);
-        let version: i64 = lib
-            .conn()
-            .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 7);
-    }
-
-    /// Turn a Library database this build made into what v2 left: no
-    /// counter, id, removed tracks or generations.
-    fn as_v2(own: &Connection) {
-        own.execute_batch(
-            "DROP TRIGGER tracks_stamp_insert;
-             DROP TRIGGER tracks_stamp_update;
-             DROP TRIGGER tracks_removed;
-             DROP TABLE removed;
-             DROP INDEX tracks_generation;
-             ALTER TABLE tracks DROP COLUMN generation;
-             DELETE FROM settings WHERE key IN ('library_id', 'generation');
-             PRAGMA user_version = 2;",
-        )
-        .unwrap();
-    }
-
     /// A Library folder in a fresh test folder, set up and with its database.
     fn new_library(name: &str) -> (PathBuf, PathBuf, Library) {
         let dir = temp_dir(name, &["state", "Lib"]);
@@ -4681,42 +4202,69 @@ mod tests {
             .unwrap()
     }
 
-    /// The indexes and triggers on `schema`'s tracks table.
-    fn tracks_objects(conn: &Connection, schema: &str) -> Vec<String> {
-        conn.prepare(&format!(
-            "SELECT type || ' ' || name FROM {schema}.sqlite_schema
-             WHERE tbl_name = 'tracks' AND type IN ('index', 'trigger') ORDER BY 1"
-        ))
-        .unwrap()
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_library_from_an_earlier_release_is_brought_up_to_date() {
+        let (dir, root, lib) = new_library("libv6");
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
+            .unwrap();
+        let version = library_version(&lib);
+        let id = track_id(&lib, root.join("A/1.flac"));
+        let objects = |lib: &Library| -> Vec<String> {
+            lib.conn()
+                .prepare("SELECT name FROM lib.sqlite_schema ORDER BY 1")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let all = objects(&lib);
+        drop(lib);
+        // As v0.2.3 left it.
+        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
+        own.execute_batch(
+            "DROP TRIGGER saved_tracks_removed;
+             DROP TABLE saved_tracks;
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        drop(own);
+
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        assert_eq!(lib.library_problem().unwrap(), None);
+        assert_eq!(objects(&lib), all);
+        assert_eq!(library_version(&lib), version);
+        assert_eq!(track_id(&lib, root.join("A/1.flac")), id);
+        let schema: i64 = lib
+            .conn()
+            .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(schema, 7);
     }
 
-    /// Turn a database this build made into what an older build left at
-    /// `version`: its tracks table without AUTOINCREMENT, so that SQLite
-    /// gives the highest id out again once its track is removed. The
-    /// keyword changes nothing else on disk, so the table's definition is
-    /// edited in place.
-    fn without_autoincrement(conn: &Connection, version: i64) {
-        conn.execute_batch(&format!(
-            "PRAGMA writable_schema = ON;
-             UPDATE sqlite_schema SET sql = replace(sql, ' AUTOINCREMENT', '')
-                WHERE type = 'table' AND name = 'tracks';
-             PRAGMA writable_schema = OFF;
-             DELETE FROM sqlite_sequence WHERE name = 'tracks';
-             PRAGMA user_version = {version};"
-        ))
-        .unwrap();
-        let sql: String = conn
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'tracks'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(!sql.contains("AUTOINCREMENT"), "{sql}");
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn databases_from_before_the_first_release_are_refused() {
+        let (dir, root, lib) = new_library("libv5");
+        drop(lib);
+        let set_version = |db: &Path, version: i64| {
+            let conn = Connection::open(db).unwrap();
+            conn.pragma_update(None, "user_version", version).unwrap();
+        };
+        set_version(&root.join(LIBRARY_DB), 5);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let problem = lib.library_problem().unwrap().unwrap();
+        let refused = "library.sqlite3 was made before coversync 0.1.0";
+        assert!(problem.contains(refused), "{problem}");
+        drop(lib);
+        set_version(&dir.join("state").join(LOCAL_DB), 8);
+        let problem = Library::open_in(&dir.join("state"))
+            .err()
+            .unwrap()
+            .to_string();
+        let refused = "inbox.sqlite3 was made before coversync 0.1.0";
+        assert!(problem.contains(refused), "{problem}");
     }
 
     #[test]
@@ -4826,106 +4374,6 @@ mod tests {
         let listed: HashSet<i64> = lib.album_track_ids(&album).unwrap().into_iter().collect();
         assert_eq!(ids, listed);
         assert_eq!(library_version(&lib).id, start.id);
-    }
-
-    // Bugs caught: 0, False positives: 1
-    #[test]
-    fn a_library_from_before_the_counter_gets_one() {
-        let (dir, root, lib) = new_library("libv2");
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
-            .unwrap();
-        drop(lib);
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        as_v2(&own);
-        drop(own);
-
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let conn = lib.conn();
-        let version: i64 = conn
-            .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
-            .unwrap();
-        let journal: String = conn
-            .query_row("PRAGMA lib.journal_mode", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!((version, journal.as_str()), (7, "delete"));
-        drop(conn);
-        // The rows there start at generation 0, with the counter: nothing
-        // has changed since.
-        let version = library_version(&lib);
-        assert_eq!((version.id.len(), version.generation), (36, 0));
-        assert_eq!(changed(&lib, -1), [("A/1.flac".into(), 0)]);
-        assert!(changed(&lib, 0).is_empty());
-        lib.upsert(&[library_file(&root, "A/2.flac", "A", 70)])
-            .unwrap();
-        assert_eq!(changed(&lib, 0), [("A/2.flac".into(), 1)]);
-        drop(lib);
-
-        // The id is made once.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib).id, version.id);
-        assert_eq!(library_version(&lib).generation, 1);
-    }
-
-    #[test]
-    fn a_library_from_before_autoincrement_stops_giving_out_removed_ids() {
-        let (dir, root, lib) = new_library("libv4");
-        let mut hashed = library_file(&root, "A/1.flac", "A", 1);
-        hashed.0.hash = Some(FileHash {
-            hash: "blake3:1".into(),
-            size: 1,
-            mtime_ns: -1,
-        });
-        lib.upsert(&[
-            hashed,
-            library_file(&root, "A/2.flac", "A", 1),
-            library_file(&root, "A/3.flac", "A", 1),
-        ])
-        .unwrap();
-        let ids =
-            ["A/1.flac", "A/2.flac", "A/3.flac"].map(|p| track_id(&lib, root.join(p)).unwrap());
-        let objects = tracks_objects(&lib.conn(), "lib");
-        drop(lib);
-        // As v4 left it; an older coversyncd then removes the track with
-        // the highest id.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        without_autoincrement(&own, 4);
-        own.execute("DELETE FROM tracks WHERE path = 'A/3.flac'", [])
-            .unwrap();
-        drop(own);
-
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let version: i64 = lib
-            .conn()
-            .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 7);
-        // The rows came along, ids, digests and generations and all, with
-        // every index and trigger, and the removal is still recorded.
-        assert_eq!(tracks_objects(&lib.conn(), "lib"), objects);
-        assert_eq!(track_id(&lib, root.join("A/1.flac")), Some(ids[0]));
-        assert_eq!(track_id(&lib, root.join("A/2.flac")), Some(ids[1]));
-        assert_eq!(lib.library_hashes().unwrap().len(), 1);
-        assert_eq!(library_version(&lib).generation, 2);
-        assert_eq!(
-            changed(&lib, 0),
-            [("A/1.flac".into(), 1), ("A/2.flac".into(), 1)]
-        );
-        assert_eq!(removed(&lib, 0), [("A/3.flac".into(), 2)]);
-
-        // A new file's id is past the removed track's.
-        lib.upsert(&[library_file(&root, "B/1.flac", "B", 1)])
-            .unwrap();
-        let new = track_id(&lib, root.join("B/1.flac")).unwrap();
-        assert!(new.abs() > ids[2].abs(), "{new} after {}", ids[2]);
-        // Rewriting a file drops its digest; removing one is recorded.
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 2)])
-            .unwrap();
-        assert!(lib.library_hashes().unwrap().is_empty());
-        lib.remove_paths(&[root.join("A/2.flac")]).unwrap();
-        assert_eq!(
-            removed(&lib, 0),
-            [("A/3.flac".into(), 2), ("A/2.flac".into(), 5)]
-        );
     }
 
     #[test]
@@ -5147,15 +4595,6 @@ mod tests {
             assert_eq!(library_version(&lib).generation, 1);
             assert!(changed(&lib, 1).is_empty());
         }
-        // Nor when an older database with such a file is upgraded.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        as_v2(&own);
-        drop(own);
-        for _ in 0..2 {
-            let lib = Library::open_in(&dir.join("state")).unwrap();
-            assert_eq!(library_version(&lib).generation, 0);
-            assert!(changed(&lib, 0).is_empty());
-        }
     }
 
     #[test]
@@ -5374,75 +4813,18 @@ mod tests {
     }
 
     #[test]
-    fn files_hidden_before_v9_stay_hidden_with_no_import_to_undo() {
-        let path = temp_db("inboxv8");
-        drop(Library::open(&path).unwrap());
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(
-            "DROP INDEX hidden_copy;
-             ALTER TABLE hidden DROP COLUMN copy;
-             INSERT INTO hidden (path, hidden_at) VALUES ('/m/a/1.flac', 1);
-             PRAGMA user_version = 8;",
-        )
-        .unwrap();
-        drop(old);
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        assert_eq!(lib.hidden_stats().unwrap().files, 1);
-        let copy: Option<String> = lib
-            .conn()
-            .query_row("SELECT copy FROM hidden", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(copy, None);
-    }
-
-    #[test]
-    fn an_inbox_from_before_autoincrement_stops_giving_out_removed_ids() {
-        let path = temp_db("inboxv7");
-        let lib = Library::open(&path).unwrap();
-        lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
-            .unwrap();
-        let ids = ["/m/a/1.flac", "/m/a/2.flac"].map(|p| track_id(&lib, p).unwrap());
-        let objects = tracks_objects(&lib.conn(), "main");
-        drop(lib);
-        let old = Connection::open(&path).unwrap();
-        without_autoincrement(&old, 7);
-        drop(old);
-
-        let lib = Library::open(&path).unwrap();
-        let inbox = |lib: &Library| lib.index_versions().unwrap().inbox.generation;
-        let version: i64 = lib
-            .conn()
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, 9);
-        assert_eq!(tracks_objects(&lib.conn(), "main"), objects);
-        assert_eq!(track_id(&lib, "/m/a/1.flac"), Some(ids[0]));
-        assert_eq!(track_id(&lib, "/m/a/2.flac"), Some(ids[1]));
-        assert_eq!(inbox(&lib), 1);
-
-        // The track with the highest id goes; a new file's id is past it.
-        lib.remove_paths(&["/m/a/2.flac".into()]).unwrap();
-        lib.upsert(&[file("/m/a/3.flac", "a", &[])]).unwrap();
-        assert!(track_id(&lib, "/m/a/3.flac").unwrap() > ids[1]);
-        assert_eq!(inbox(&lib), 3);
-    }
-
-    #[test]
     fn missing_added_times_are_filled_from_the_files() {
-        let dir = temp_dir("libzero", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
-        lib.upsert(&[
-            library_file(&root, "A/1.flac", "A", 70),
-            library_file(&root, "B/1.flac", "B", 80),
-        ])
-        .unwrap();
+        let (dir, root, lib) = new_library("libzero");
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
+            .unwrap();
         drop(lib);
-        let added = |lib: &Library, title: &str| {
-            lib.albums(
+        // A row an older coversyncd added without a time.
+        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
+        own.execute("UPDATE tracks SET added_at = 0", []).unwrap();
+        drop(own);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let albums = lib
+            .albums(
                 Collection::Library,
                 &[],
                 &[],
@@ -5450,32 +4832,8 @@ mod tests {
                 &[],
                 None,
             )
-            .unwrap()
-            .into_iter()
-            .find(|a| a.title == title)
-            .unwrap()
-            .added_at
-        };
-
-        // An upgrade cut short after adding the column, and a row an older
-        // coversyncd added without a time.
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        own.execute_batch(
-            "UPDATE tracks SET added_at = 0 WHERE path = 'A/1.flac';
-             PRAGMA user_version = 1;",
-        )
-        .unwrap();
-        drop(own);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(added(&lib, "A"), 70);
-        drop(lib);
-
-        let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
-        own.execute("UPDATE tracks SET added_at = 0 WHERE path = 'B/1.flac'", [])
             .unwrap();
-        drop(own);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(added(&lib, "B"), 80);
+        assert_eq!(albums[0].added_at, 70);
     }
 
     #[test]
@@ -6100,54 +5458,6 @@ mod tests {
         assert_eq!(lib.file_stats().unwrap().len(), 1);
         lib.remove_paths(&[dir.join("Lib/A/1.flac")]).unwrap();
         assert!(lib.file_stats().unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_old_local_database_is_taken_over() {
-        let dir = temp_dir("legacy", &["state"]);
-        let state = dir.join("state");
-        let old = Library::open(&state.join(LEGACY_DB)).unwrap();
-        old.set_sync_setup(SyncSetup { enabled: false }).unwrap();
-        // A Library track indexed before the split.
-        old.conn()
-            .execute(
-                "INSERT INTO main.tracks (path, root, mtime, size, album_id, album_dir, title,
-                    artist, album, duration_ms, format, collection)
-                 VALUES ('/l/a/1.flac', '/l', 5, 1, 'x', '/l/a', 't', 'a', 'b', 0, 'FLAC', 'library')",
-                [],
-            )
-            .unwrap();
-        old.conn().execute_batch("PRAGMA user_version = 3").unwrap();
-        drop(old);
-
-        let lib = Library::open_in(&state).unwrap();
-        assert!(state.join(LOCAL_DB).is_file());
-        for name in [LEGACY_DB, "library.sqlite3-wal"] {
-            assert!(!state.join(name).exists(), "{name} is left behind");
-        }
-        assert!(!lib.sync_setup().unwrap().enabled);
-        // The next scan reads the Library's files into its own database.
-        assert!(lib.file_stats().unwrap().is_empty());
-    }
-
-    #[test]
-    fn an_existing_library_gets_its_database_on_takeover() {
-        let dir = temp_dir("legacylib", &["state", "Lib"]);
-        let state = dir.join("state");
-        let root = dir.join("Lib");
-        let old = Library::open(&state.join(LEGACY_DB)).unwrap();
-        old.put_setting("library_setup", &with_folder(&root, &["title", "genre"]))
-            .unwrap();
-        old.conn().execute_batch("PRAGMA user_version = 3").unwrap();
-        drop(old);
-
-        let lib = Library::open_in(&state).unwrap();
-        assert!(root.join(LIBRARY_DB).is_file());
-        assert_eq!(lib.library_problem().unwrap(), None);
-        drop(lib);
-        let other = Library::open_in(&dir.join("other")).unwrap();
-        let opened = other.set_library_setup(with_folder(&root, &[])).unwrap();
-        assert_eq!(opened.rules.required_tags, ["title", "genre"]);
     }
 
     // Bugs caught: 0, False positives: 0

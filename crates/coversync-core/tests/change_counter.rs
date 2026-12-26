@@ -1207,43 +1207,6 @@ fn written_files_rehash_stale_supplied_digests_and_index_even_when_hashing_fails
     );
 }
 
-#[test]
-fn a_v3_library_gets_nanosecond_metadata_then_hashes_after_its_next_scan() {
-    use coversync_core::hashes;
-    let mut s = setup("hash-v3");
-    track(&s.root.join("A/1.flac"), "One", "A", 1);
-    s.scan();
-    s.lib.prepare_library(&s.root).unwrap();
-    let state_dir = s.root.parent().unwrap().join("state");
-    drop(s.lib);
-    let own = rusqlite::Connection::open(s.root.join(coversync_core::db::LIBRARY_DB)).unwrap();
-    own.execute_batch(
-        "DROP TRIGGER tracks_hash_invalidated;
-        ALTER TABLE tracks DROP COLUMN hash;
-        ALTER TABLE tracks DROP COLUMN hash_size;
-        ALTER TABLE tracks DROP COLUMN hash_mtime_ns;
-        ALTER TABLE tracks DROP COLUMN content_generation;
-        ALTER TABLE tracks DROP COLUMN mtime_ns;
-        PRAGMA user_version = 3;",
-    )
-    .unwrap();
-    drop(own);
-    s.lib = Library::open_in(&state_dir).unwrap();
-    assert_eq!(
-        s.lib.file_mtimes_ns().unwrap()[&s.root.join("A/1.flac")],
-        -1
-    );
-    assert!(s.lib.library_hashes().unwrap().is_empty());
-    assert!(s.lib.hash_jobs().unwrap().is_empty());
-    s.scan();
-    assert_eq!(s.lib.hash_jobs().unwrap().len(), 1);
-    hashes::run(&s.lib, &Default::default()).unwrap();
-    assert_eq!(
-        s.lib.library_hashes().unwrap()[Path::new("A/1.flac")],
-        hashes::file(&s.root.join("A/1.flac")).unwrap()
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {

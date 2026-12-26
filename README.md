@@ -505,10 +505,8 @@ all options:
   `$XDG_CACHE_HOME/coversync`). The local database stores the Inbox index,
   previously imported Inbox files, and local installation settings: Inbox setup,
   Appearance, Sync setup, the Library folder path, and the AcoustID key (which
-  is never sent to the browser). A legacy `library.sqlite3` from before the
-  Library had its own database is renamed automatically on first start; rename
-  it back before downgrading to an older release. Everything in the cache
-  directory is rebuilt automatically if missing.
+  is never sent to the browser). Everything in the cache directory is rebuilt
+  automatically if missing.
 - Tag edits are written only to Library files (never APE tags; see Import).
   Writes go to a temporary file alongside the target and are renamed into place,
   and all edits are validated before any file is modified.
@@ -540,8 +538,7 @@ browser sessions; paired apps keep their tokens.
 
 **Until a password is set, only the login page is accessible.** The UI prompts
 you to run `coversyncd set-password`, and the API returns HTTP 401 with code
-`no_password`. Upgrading from a release without authentication therefore locks
-the UI until you run the command on the server.
+`no_password`.
 
 - **Browsers** sign in on the login page and receive a `coversync_session`
   cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` when the proxy sends

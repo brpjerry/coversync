@@ -945,8 +945,7 @@ pub fn set_password(state_dir: &Path) -> anyhow::Result<()> {
     let password = read_password()?;
     let hash = store::hash_password(&password)?;
     let db = state_dir.join(coversync_core::db::LOCAL_DB);
-    // A new state directory gets its database the way the service makes it
-    // (or takes over one from an older release).
+    // A new state directory gets its database the way the service makes it.
     if !db.exists() {
         coversync_core::Library::open_in(state_dir)?;
     }
