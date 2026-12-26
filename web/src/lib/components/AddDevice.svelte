@@ -428,7 +428,7 @@
 			</form>
 		{:else if phase === 'code' && pairing}
 			<div class="body code-view" in:fade={{ duration: 200 }}>
-				<div class="qr-box" data-link={link}>
+				<div class="qr-box">
 					<QrCode text={link} label="Pairing QR code for {name}" />
 				</div>
 				<div class="code-side">
