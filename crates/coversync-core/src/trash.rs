@@ -154,6 +154,9 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else if kind.is_file() {
+        // Never over another of the album's files, whose name may differ only
+        // by case.
+        fs::File::create_new(to)?;
         fs::copy(from, to)?;
         let copied = fs::File::open(to)?;
         copied.set_modified(meta.modified()?)?;
@@ -684,8 +687,8 @@ mod tests {
         assert!(!s.0.join("again").exists());
     }
 
-    // On another file system, an album arrives in the trash folder whole
-    // before it leaves its own; one that couldn't be removed isn't copied.
+    // On another file system, an album is copied to the trash folder and back,
+    // unless the folder it's in can't be written to.
     // Bugs caught: 0, False positives: 0
     #[test]
     #[cfg(target_os = "linux")]
@@ -769,7 +772,8 @@ mod tests {
     }
 
     // Emptying takes coversync's albums kept their days, and leaves newer
-    // ones and anything else in the folder, however old.
+    // ones and anything else in the folder, however old, such as an album
+    // whose marker was cut off by a crash.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn emptying_takes_only_coversyncs_albums_past_their_days() {
@@ -794,6 +798,9 @@ mod tests {
         assert!(trash.join("New/01.flac").exists());
         assert!(trash.join("Mine/01.flac").exists());
         assert!(trash.join("note.txt").exists());
+        fs::write(trash.join("New").join(MARKER), br#"{"deleted_at":"#).unwrap();
+        let later = now + 1_000_000 * DAY;
+        assert!(empty(&trash, 30, later).unwrap().is_empty());
         assert!(empty(&s.0.join("Missing"), 30, now).unwrap().is_empty());
     }
 
