@@ -328,11 +328,12 @@ class Syncer(private val context: Context, private val store: Store) {
             val (report, stopped) = ended.onSubscription { SyncService.start(context, due.reason, terms) }.first()
             if (stopped == Stopped.BY_TERMS) continue
             val complete = report?.outcome == Outcome.COMPLETE
-            if (complete) watch.synced(report.target)
+            // Stopped by hand, it waits for the next change.
+            if (complete || stopped == Stopped.BY_USER) watch.synced(report?.target)
             // Tries that get nowhere are spaced out.
             failures = if (complete || report?.changedNothing() == false) 0 else minOf(failures + 1, 7)
             val again = if (report == null) LOOK_AGAIN else report.againSeconds?.toLong()?.seconds
-            due = watch.due(again?.times(1 shl maxOf(failures - 1, 0)))
+            due = watch.due(again?.takeIf { stopped == null }?.times(1 shl maxOf(failures - 1, 0)))
         }
     }
 
@@ -343,8 +344,8 @@ class Syncer(private val context: Context, private val store: Store) {
             val word = flow { emit(left?.let { next(it) } ?: next()) }
             when (val first = merge(word, ended).first()) {
                 is Due -> return first
-                is Ended -> if (first.report?.outcome == Outcome.COMPLETE) {
-                    synced(first.report.target)
+                is Ended -> if (first.stopped == Stopped.BY_USER || first.report?.outcome == Outcome.COMPLETE) {
+                    synced(first.report?.target)
                     left = null
                 }
             }
