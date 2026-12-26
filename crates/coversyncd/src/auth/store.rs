@@ -1062,7 +1062,7 @@ mod tests {
         let (a, _) = s.add_device("Player", Scope::Sync, 0).unwrap();
         let (b, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
         assert_eq!(s.set_device_sync(a, &own).unwrap().unwrap().version, 1);
-        // Unchanged, they keep their version (and the paths cached for it).
+        // Unchanged, they keep their version.
         assert_eq!(s.set_device_sync(a, &own).unwrap().unwrap().version, 1);
         s.set_device_sync(b, &own).unwrap();
         s.remove_device(a).unwrap();

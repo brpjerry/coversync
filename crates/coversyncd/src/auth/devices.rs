@@ -269,7 +269,7 @@ async fn sync_settings(
 }
 
 /// Change a device's sync settings. Saving them unchanged keeps their
-/// version, and with it the paths worked out for them.
+/// version.
 async fn save_sync_settings(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
