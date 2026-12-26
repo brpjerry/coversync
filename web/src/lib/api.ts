@@ -803,8 +803,8 @@ export interface PairingSetupResponse {
 
 /** How this browser is signed in (`GET /api/session`). */
 export interface Access {
-	/** A password login, an app's token, or a session traded for one. */
-	via: 'password' | 'token' | 'token_session';
+	/** A password login or an app's token. */
+	via: 'password' | 'token';
 	scope: 'manage' | 'sync';
 	device: number | null;
 }

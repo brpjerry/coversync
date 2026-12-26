@@ -6,9 +6,9 @@
 //! lists the devices, renames, re-scopes and revokes them, and holds the
 //! pairing setup: whether plain http may carry a token.
 //!
-//! Only a password login may change any of it: an app's token, or a cookie
-//! traded for one, can list the devices but not add, change or revoke them,
-//! so a lost phone can't add devices or lock out the others.
+//! Only a password login may change any of it: an app's token can list the
+//! devices but not add, change or revoke them, so a lost phone can't add
+//! devices or lock out the others.
 //!
 //! Each device also has sync settings, and the paths its Library
 //! files take under them. A password login reads and changes any device's;
@@ -220,8 +220,7 @@ async fn list(State(state): State<Shared>, Extension(access): Extension<Access>)
 }
 
 /// Whether this request may read device `id`'s sync settings and paths: a
-/// password login may read any device's, and an app (its token, or a
-/// session traded for it) only its own.
+/// password login may read any device's, and an app only its own.
 fn may_read(access: &Access, id: i64) -> bool {
     access.password_login() || access.device == Some(id)
 }

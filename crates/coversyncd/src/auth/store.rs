@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS password (
     hash   TEXT NOT NULL,
     set_at INTEGER NOT NULL
 );
--- Browser sessions, by their id's SHA-256. One traded for an app's token
--- names that device, has its scope, and ends when the device is revoked.
+-- Browser sessions, by their id's SHA-256. Older servers also made some for
+-- apps, with a device_id; those are no longer accepted.
 CREATE TABLE IF NOT EXISTS sessions (
     id_hash    BLOB PRIMARY KEY,
     device_id  INTEGER,
@@ -149,8 +149,6 @@ pub enum Via {
     Password,
     /// An app's token, sent as `Authorization: Bearer`.
     Token,
-    /// A browser session traded for an app's token (Android's WebView).
-    TokenSession,
 }
 
 /// Who a request comes from, as the login guard found. Handlers can take it
@@ -159,13 +157,13 @@ pub enum Via {
 pub struct Access {
     pub via: Via,
     pub scope: Scope,
-    /// The device whose token this is, or was traded for.
+    /// The device whose token this is.
     pub device: Option<i64>,
 }
 
 impl Access {
     /// A password login: the only kind that may add, change or revoke
-    /// devices. Neither a token nor a cookie traded for one is.
+    /// devices.
     pub fn password_login(&self) -> bool {
         self.via == Via::Password
     }
@@ -217,9 +215,6 @@ pub struct Session {
     pub access: Access,
     /// Its last use should be written down (see [`Store::touch_session`]).
     pub stale: bool,
-    /// So should its device's, for one traded for a token (see
-    /// [`Store::touch_device`]).
-    pub device_stale: bool,
 }
 
 /// A device whose token the guard found valid.
@@ -330,8 +325,8 @@ impl Store {
     }
 
     /// Store a new password hash. Browsers signed in with the old password
-    /// are signed out; app tokens and the sessions traded for them stay.
-    /// Returns whether a password was replaced.
+    /// are signed out; app tokens stay. Returns whether a password was
+    /// replaced.
     pub fn set_password_hash(&self, hash: &str, now: i64) -> rusqlite::Result<bool> {
         let mut conn = self.conn();
         // Take the write lock first: a deferred transaction that read before
@@ -346,7 +341,7 @@ impl Store {
              ON CONFLICT (id) DO UPDATE SET hash = excluded.hash, set_at = excluded.set_at",
             params![hash, now],
         )?;
-        tx.execute("DELETE FROM sessions WHERE device_id IS NULL", [])?;
+        tx.execute("DELETE FROM sessions", [])?;
         tx.commit()?;
         Ok(replaced)
     }
@@ -368,76 +363,32 @@ impl Store {
             [now - SESSION_IDLE],
         )?;
         let inserted = conn.execute(
-            "INSERT INTO sessions (id_hash, device_id, scope, created_at, seen_at)
-             SELECT ?1, NULL, 'manage', ?2, ?2 FROM password WHERE id = 1 AND hash = ?3",
+            "INSERT INTO sessions (id_hash, scope, created_at, seen_at)
+             SELECT ?1, 'manage', ?2, ?2 FROM password WHERE id = 1 AND hash = ?3",
             params![&digest(&id)[..], now, checked],
         )?;
         Ok((inserted == 1).then_some(id))
     }
 
-    /// Start a session traded for a device's token, if `token` still belongs
-    /// to a device that isn't revoked. Checking and inserting in one
-    /// statement orders it against pairing again or revoking: before it,
-    /// they end the session; after it, nothing matches. Returns the session
-    /// id for the cookie; only its hash is kept.
-    pub fn create_device_session(&self, token: &str, now: i64) -> rusqlite::Result<Option<String>> {
-        let id = random_secret()?;
-        let conn = self.conn();
-        conn.execute(
-            "DELETE FROM sessions WHERE seen_at <= ?1",
-            [now - SESSION_IDLE],
-        )?;
-        let inserted = conn.execute(
-            "INSERT INTO sessions (id_hash, device_id, scope, created_at, seen_at)
-             SELECT ?1, id, scope, ?2, ?2 FROM devices
-             WHERE token_hash = ?3 AND revoked_at IS NULL",
-            params![&digest(&id)[..], now, &digest(token)[..]],
-        )?;
-        Ok((inserted == 1).then_some(id))
-    }
-
-    /// The session with this id, unless it has been idle too long, ended,
-    /// or its device revoked.
+    /// The session with this id, unless it has been idle too long or ended.
     pub fn session(&self, id: &str, now: i64) -> rusqlite::Result<Option<Session>> {
-        let row = self
-            .conn()
+        self.conn()
             .query_row(
-                "SELECT s.device_id, s.scope, s.seen_at, d.scope, d.last_seen_at
-                 FROM sessions s LEFT JOIN devices d ON d.id = s.device_id
-                 WHERE s.id_hash = ?1 AND s.seen_at > ?2
-                   AND (s.device_id IS NULL OR (d.id IS NOT NULL AND d.revoked_at IS NULL))",
+                "SELECT seen_at FROM sessions
+                 WHERE id_hash = ?1 AND seen_at > ?2 AND device_id IS NULL",
                 params![&digest(id)[..], now - SESSION_IDLE],
                 |r| {
-                    Ok((
-                        r.get::<_, Option<i64>>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<i64>>(4)?,
-                    ))
+                    Ok(Session {
+                        access: Access {
+                            via: Via::Password,
+                            scope: Scope::Manage,
+                            device: None,
+                        },
+                        stale: r.get::<_, i64>(0)? <= now - SESSION_REFRESH,
+                    })
                 },
             )
-            .optional()?;
-        Ok(row.map(|(device, scope, seen, device_scope, device_seen)| {
-            // A session traded for a token has its device's scope as it is
-            // now, so re-scoping the device either way applies at once.
-            let scope = Scope::parse(device_scope.as_deref().unwrap_or(&scope));
-            Session {
-                access: Access {
-                    via: if device.is_some() {
-                        Via::TokenSession
-                    } else {
-                        Via::Password
-                    },
-                    scope,
-                    device,
-                },
-                stale: seen <= now - SESSION_REFRESH,
-                // Using a traded session counts as using the device.
-                device_stale: device.is_some()
-                    && device_seen.is_none_or(|s| s <= now - DEVICE_REFRESH),
-            }
-        }))
+            .optional()
     }
 
     /// Note that a session was used, which keeps it from expiring.
@@ -512,9 +463,9 @@ impl Store {
     /// Issue a token to a device that redeemed a pairing code. Returns the
     /// device's id and the token; only the token's hash is kept. A device
     /// that replaces another takes over its entry, revoked or not: the id
-    /// and whatever hangs off it stay, while the old token and the sessions
-    /// traded for it end. `None` if that entry has been removed meanwhile:
-    /// a device removed by hand doesn't come back.
+    /// and whatever hangs off it stay, while the old token ends. `None` if
+    /// that entry has been removed meanwhile: a device removed by hand
+    /// doesn't come back.
     pub fn pair_device(
         &self,
         new: &NewDevice,
@@ -522,11 +473,10 @@ impl Store {
     ) -> rusqlite::Result<Option<(i64, String)>> {
         let token = new_token()?;
         let hash = &digest(&token)[..];
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let conn = self.conn();
         let id = match new.replace {
             Some(id) => {
-                let found = tx.execute(
+                let found = conn.execute(
                     "UPDATE devices SET name = ?2, scope = ?3, token_hash = ?4, platform = ?5,
                      hostname = ?6, app_version = ?7, last_ip = ?8, last_seen_at = ?9,
                      paired_at = ?9, revoked_at = NULL
@@ -546,11 +496,10 @@ impl Store {
                 if found == 0 {
                     return Ok(None);
                 }
-                tx.execute("DELETE FROM sessions WHERE device_id = ?1", [id])?;
                 id
             }
             None => {
-                tx.execute(
+                conn.execute(
                     "INSERT INTO devices (name, scope, token_hash, created_at, platform,
                          hostname, app_version, last_ip, last_seen_at, paired_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?4, ?4)",
@@ -565,42 +514,33 @@ impl Store {
                         new.ip
                     ],
                 )?;
-                tx.last_insert_rowid()
+                conn.last_insert_rowid()
             }
         };
-        tx.commit()?;
         Ok(Some((id, token)))
     }
 
-    /// Revoke a device: its token and the sessions traded for it stop
-    /// working at once. Its entry stays, marked revoked. Returns whether
-    /// there is such a device.
+    /// Revoke a device: its token stops working at once. Its entry stays,
+    /// marked revoked. Returns whether there is such a device.
     pub fn revoke_device(&self, id: i64, now: i64) -> rusqlite::Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let found = tx.execute(
+        let found = self.conn().execute(
             "UPDATE devices SET revoked_at = COALESCE(revoked_at, ?2) WHERE id = ?1",
             params![id, now],
         )?;
-        tx.execute("DELETE FROM sessions WHERE device_id = ?1", [id])?;
-        tx.commit()?;
         Ok(found == 1)
     }
 
     /// Forget a device, revoking it if it wasn't. Returns whether there was
     /// such a device.
     pub fn remove_device(&self, id: i64) -> rusqlite::Result<bool> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM sessions WHERE device_id = ?1", [id])?;
-        let found = tx.execute("DELETE FROM devices WHERE id = ?1", [id])?;
-        tx.commit()?;
+        let found = self
+            .conn()
+            .execute("DELETE FROM devices WHERE id = ?1", [id])?;
         Ok(found == 1)
     }
 
-    /// Rename or re-scope a device. A new scope applies to its token and the
-    /// sessions traded for it from their next request. Returns whether there
-    /// is such a device.
+    /// Rename or re-scope a device. A new scope applies to its token from the
+    /// next request. Returns whether there is such a device.
     pub fn update_device(
         &self,
         id: i64,
@@ -709,15 +649,6 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub fn device_last_seen(&self, id: i64) -> rusqlite::Result<Option<i64>> {
-        self.conn().query_row(
-            "SELECT last_seen_at FROM devices WHERE id = ?1",
-            [id],
-            |r| r.get(0),
-        )
-    }
-
-    #[cfg(test)]
     pub fn forget_last_seen(&self, id: i64) -> rusqlite::Result<()> {
         self.conn()
             .execute("UPDATE devices SET last_seen_at = NULL WHERE id = ?1", [id])?;
@@ -823,12 +754,10 @@ mod tests {
         assert_eq!(s.password_hash().unwrap().as_deref(), Some("$first"));
         let browser = s.create_password_session("$first", 20).unwrap().unwrap();
         let (_, token) = s.add_device("Phone", Scope::Manage, 20).unwrap();
-        let traded = s.create_device_session(&token, 20).unwrap().unwrap();
         assert!(s.set_password_hash("$second", 30).unwrap());
         assert_eq!(s.password_hash().unwrap().as_deref(), Some("$second"));
         // A reset signs browsers out, but leaves apps alone.
         assert!(s.session(&browser, 40).unwrap().is_none());
-        assert!(s.session(&traded, 40).unwrap().is_some());
         assert!(s.device(&token, 40).unwrap().is_some());
     }
 
@@ -968,57 +897,20 @@ mod tests {
         assert!(s.device("cst_unknown", 21).unwrap().is_none());
     }
 
+    // A session an older server made for an app must not count as a password
+    // login.
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn traded_sessions_follow_their_device() {
-        let s = store("traded");
-        let (id, token) = s.add_device("Phone", Scope::Manage, 0).unwrap();
-        let session = s.create_device_session(&token, 0).unwrap().unwrap();
-        // Using the session counts as using the device.
-        assert!(s.session(&session, 1).unwrap().unwrap().device_stale);
-        s.touch_device(id, 1, None, None).unwrap();
-        assert!(!s.session(&session, 2).unwrap().unwrap().device_stale);
-        let found = s.session(&session, 1).unwrap().unwrap().access;
-        assert_eq!(
-            found,
-            Access {
-                via: Via::TokenSession,
-                scope: Scope::Manage,
-                device: Some(id)
-            }
-        );
-        assert!(!found.password_login());
-        // Re-scoping the device, either way, applies to its sessions at once.
-        s.update_device(id, None, Some(Scope::Sync)).unwrap();
-        assert_eq!(
-            s.session(&session, 2).unwrap().unwrap().access.scope,
-            Scope::Sync
-        );
-        s.update_device(id, None, Some(Scope::Manage)).unwrap();
-        assert_eq!(
-            s.session(&session, 2).unwrap().unwrap().access.scope,
-            Scope::Manage
-        );
-        s.revoke_device(id, 3).unwrap();
-        assert!(s.session(&session, 4).unwrap().is_none());
-        // Nor can a session be traded for its token any more.
-        assert!(s.create_device_session(&token, 5).unwrap().is_none());
-        assert!(s.create_device_session("cst_unknown", 5).unwrap().is_none());
-    }
-
-    #[test]
-    fn a_sync_session_is_promoted_with_its_device() {
-        let s = store("promote");
-        let (id, token) = s.add_device("Player", Scope::Sync, 0).unwrap();
-        let session = s.create_device_session(&token, 0).unwrap().unwrap();
-        assert_eq!(
-            s.session(&session, 1).unwrap().unwrap().access.scope,
-            Scope::Sync
-        );
-        s.update_device(id, None, Some(Scope::Manage)).unwrap();
-        assert_eq!(
-            s.session(&session, 1).unwrap().unwrap().access.scope,
-            Scope::Manage
-        );
+    fn a_session_with_a_device_isnt_accepted() {
+        let s = store("device-session");
+        s.set_password_hash("$pw", 0).unwrap();
+        let (device, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
+        let id = s.create_password_session("$pw", 0).unwrap().unwrap();
+        assert!(s.session(&id, 1).unwrap().is_some());
+        s.conn()
+            .execute("UPDATE sessions SET device_id = ?1", [device])
+            .unwrap();
+        assert!(s.session(&id, 1).unwrap().is_none());
     }
 
     fn phone(replace: Option<i64>) -> NewDevice<'static> {
@@ -1054,11 +946,10 @@ mod tests {
                 revoked_at: None,
             }
         );
-        let traded = s.create_device_session(&token, 100).unwrap().unwrap();
         let (other, _) = s.add_device("Desktop", Scope::Manage, 100).unwrap();
 
         // Reinstalled: a new token for the same entry, which ends the old
-        // one and its sessions.
+        // one.
         let again = NewDevice {
             name: "Pixel 8 (new)",
             scope: Scope::Sync,
@@ -1069,10 +960,6 @@ mod tests {
         assert_eq!(same, id);
         assert_ne!(new_token, token);
         assert!(s.device(&token, 201).unwrap().is_none());
-        assert!(s.session(&traded, 201).unwrap().is_none());
-        // A trade that checked the old token just before can't start a
-        // session with it now.
-        assert!(s.create_device_session(&token, 201).unwrap().is_none());
         assert_eq!(s.device(&new_token, 201).unwrap().unwrap().id, id);
         let d = s.device_info(id).unwrap().unwrap();
         assert_eq!(
@@ -1117,10 +1004,8 @@ mod tests {
         let s = store("revoke");
         let (a, token) = s.add_device("A", Scope::Manage, 0).unwrap();
         let (b, _) = s.add_device("B", Scope::Sync, 0).unwrap();
-        let session = s.create_device_session(&token, 0).unwrap().unwrap();
         assert!(s.revoke_device(a, 10).unwrap());
         assert!(s.device(&token, 11).unwrap().is_none());
-        assert!(s.session(&session, 11).unwrap().is_none());
         // Revoking again keeps the first time.
         assert!(s.revoke_device(a, 20).unwrap());
         assert_eq!(s.device_info(a).unwrap().unwrap().revoked_at, Some(10));
@@ -1194,19 +1079,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("inbox.sqlite3");
-        // The tables from before pairing, with two devices and a session
-        // traded for the second one's token.
+        // The table from before pairing, with two devices.
         let old = Connection::open(&path).unwrap();
         old.execute_batch(
             "CREATE TABLE devices (
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                 scope TEXT NOT NULL CHECK (scope IN ('manage', 'sync')),
                 token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL,
-                last_seen_at INTEGER, revoked_at INTEGER);
-             CREATE TABLE sessions (
-                id_hash BLOB PRIMARY KEY, device_id INTEGER,
-                scope TEXT NOT NULL CHECK (scope IN ('manage', 'sync')),
-                created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL);",
+                last_seen_at INTEGER, revoked_at INTEGER);",
         )
         .unwrap();
         let tokens = [new_token().unwrap(), new_token().unwrap()];
@@ -1218,11 +1098,6 @@ mod tests {
             )
             .unwrap();
         }
-        old.execute(
-            "INSERT INTO sessions VALUES (?1, 2, 'manage', 5, 5)",
-            [&digest("traded")[..]],
-        )
-        .unwrap();
         drop(old);
 
         let s = Store::open(&path).unwrap();
@@ -1244,7 +1119,6 @@ mod tests {
             (5, 5, Some(7))
         );
         assert_eq!(info.platform, None);
-        assert!(s.session("traded", 10).unwrap().is_some());
         s.touch_device(2, 10, Some("192.168.1.9"), None).unwrap();
         assert_eq!(
             s.device_info(2).unwrap().unwrap().last_ip.as_deref(),

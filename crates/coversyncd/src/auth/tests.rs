@@ -445,72 +445,6 @@ async fn app_tokens_open_the_api_by_scope() {
     );
 }
 
-fn trade(token: Option<&str>, path: Option<&str>) -> Request<Body> {
-    let mut req =
-        Request::post("/api/login/token").header(header::CONTENT_TYPE, "application/json");
-    if let Some(t) = token {
-        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
-    }
-    let body = serde_json::json!({ "path": path });
-    req.body(Body::from(body.to_string())).unwrap()
-}
-
-#[tokio::test]
-async fn a_token_can_be_traded_for_a_cookie() {
-    let app = App::with_password("trade");
-    let (id, token) = app.device(Scope::Manage);
-    let res = app.send(trade(Some(&token), Some("/coversync/"))).await;
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(set_cookie(&res).contains("Path=/coversync/"));
-    let cookie = cookie_of(&res);
-    let res = app.get("/api/session", Some(&cookie)).await;
-    assert_eq!(
-        body(res).await,
-        serde_json::json!({ "via": "token_session", "scope": "manage", "device": id })
-    );
-    let session = cookie.split_once('=').unwrap().1;
-    let access = app
-        .state
-        .auth
-        .store()
-        .session(session, now())
-        .unwrap()
-        .unwrap()
-        .access;
-    assert!(!access.password_login());
-
-    let res = app.send(trade(Some("cst_unknown"), Some("/"))).await;
-    assert_eq!(
-        code(res).await,
-        (StatusCode::UNAUTHORIZED, "invalid_token".into())
-    );
-    let res = app.send(trade(None, Some("/"))).await;
-    assert_eq!(
-        code(res).await,
-        (StatusCode::UNAUTHORIZED, "invalid_token".into())
-    );
-    let res = app.send(trade(Some(&token), None)).await;
-    assert_eq!(
-        code(res).await,
-        (StatusCode::BAD_REQUEST, "bad_path".into())
-    );
-
-    // A sync-only device's cookie is sync-only too.
-    let (_, sync) = app.device(Scope::Sync);
-    let res = app.send(trade(Some(&sync), Some("/"))).await;
-    let sync_cookie = cookie_of(&res);
-    let res = app.get("/api/albums", Some(&sync_cookie)).await;
-    assert_eq!(code(res).await, (StatusCode::FORBIDDEN, "sync_only".into()));
-
-    // Revoking the device ends the sessions traded for its token.
-    app.state.auth.store().revoke_device(id, now()).unwrap();
-    let res = app.get("/api/status", Some(&cookie)).await;
-    assert_eq!(
-        code(res).await,
-        (StatusCode::UNAUTHORIZED, "session_expired".into())
-    );
-}
-
 #[tokio::test]
 async fn the_event_stream_needs_a_login_and_ends_with_it() {
     let app = App::with_password("events");
@@ -602,9 +536,6 @@ async fn failed_logins_are_limited_per_client() {
         app.send_from(me, req).await.status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    // A token trade counts the same way.
-    let res = app.send_from(me, trade(Some("cst_x"), Some("/"))).await;
-    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 
 fn proxied_login(client: &str, password: &str) -> Request<Body> {
@@ -697,29 +628,6 @@ async fn what_a_login_is_served_stays_in_the_browser() {
     );
     assert_eq!(res(Some("public, max-age=60")), "private, max-age=60");
     assert_eq!(res(Some("no-store")), "no-store");
-}
-
-#[tokio::test]
-async fn a_session_traded_for_a_token_counts_as_the_device_being_used() {
-    let app = App::with_password("lastseen");
-    let (id, token) = app.device(Scope::Manage);
-    let res = app.send(trade(Some(&token), Some("/"))).await;
-    let cookie = cookie_of(&res);
-    let seen = || -> Option<i64> { app.state.auth.store().device_last_seen(id).unwrap() };
-    assert!(seen().is_some(), "the trade itself is a use");
-    app.state.auth.store().forget_last_seen(id).unwrap();
-    assert_eq!(
-        app.get("/api/status", Some(&cookie)).await.status(),
-        StatusCode::OK
-    );
-    // Written in the background.
-    for _ in 0..250 {
-        if seen().is_some() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("a request through the traded session didn't note the device's use");
 }
 
 #[tokio::test]
