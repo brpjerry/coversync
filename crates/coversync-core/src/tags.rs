@@ -98,27 +98,15 @@ fn unmapped_kinds(custom: &[rules::CustomTag]) -> Vec<(&str, String)> {
     out
 }
 
-/// Add to `values` (those of `tag`, the tag of `file` read) the first non-blank
-/// value for `collection` and every configured custom tag; returns the ids found.
+/// Add to `values` (those of `tag`) the first non-blank value for `collection`
+/// and every configured custom tag; returns the ids found.
 fn read_unmapped_kinds(
-    path: &Path,
-    file: &TaggedFile,
-    tag: Option<&Tag>,
+    tag: &Tag,
     custom: &[rules::CustomTag],
     values: &mut HashMap<String, String>,
-) -> Result<Vec<String>> {
-    let Some(t) = tag
-        .map(Tag::tag_type)
-        .filter(|t| can_store(*t, rules::COLLECTION))
-    else {
-        return Ok(Vec::new());
-    };
-    let comments = vorbis_comments(path, file.file_type())?.map(|(raw, _)| raw);
-    let items: Vec<(String, String)> = unmapped_items(path, file.file_type(), comments, &[t])?
-        .into_iter()
-        .filter(|(block, _)| *block == t)
-        .flat_map(|(_, items)| items)
-        .collect();
+) -> Vec<String> {
+    let t = tag.tag_type();
+    let items = unmapped_items(tag);
     let mut found_ids = Vec::new();
     for (id, file_key) in unmapped_kinds(custom) {
         if let Some((_, v)) = items
@@ -129,7 +117,7 @@ fn read_unmapped_kinds(
             found_ids.push(id.to_string());
         }
     }
-    Ok(found_ids)
+    found_ids
 }
 
 /// `e` with what caused it: lofty names the tag field only there.
@@ -175,16 +163,6 @@ fn or_in_part<T>(
 
 fn open(path: &Path, options: ParseOptions) -> Result<TaggedFile> {
     or_in_part(path, options, |options| read_whole_file(path, options)).map(|(file, _)| file)
-}
-
-/// An MP3 in lofty's own form.
-fn open_mp3(path: &Path, options: ParseOptions) -> Result<lofty::mpeg::MpegFile> {
-    use lofty::file::AudioFile;
-    let read = |options| {
-        let mut f = io::BufReader::new(fs::File::open(path)?);
-        lofty::mpeg::MpegFile::read_from(&mut f, options).map_err(tag_err)
-    };
-    or_in_part(path, options, read).map(|(file, _)| file)
 }
 
 /// The file at `path`, read for an edit: with everything it has. The frames
@@ -314,7 +292,7 @@ pub fn read_with_custom(path: &Path, custom: &[rules::CustomTag]) -> Result<Trac
             .map(str::to_string)
             .collect();
         out.values = values_of(tag);
-        let extra = read_unmapped_kinds(path, &file, Some(tag), custom, &mut out.values)?;
+        let extra = read_unmapped_kinds(tag, custom, &mut out.values);
         out.tag_keys.extend(extra);
     }
     Ok(out)
@@ -843,40 +821,26 @@ fn save_owned(
     .map_err(tag_err)
 }
 
-/// A tag block's items, as (key, value) text in the file's own naming.
-type Block = (TagType, Vec<(String, String)>);
-
-/// What each of the file's tag blocks holds that lofty's generic [`Tag`]
-/// has no key for, as (key, value) text in the file's own naming; binary
-/// ones by their size. For showing: an edit keeps them (see [`save`]).
-/// `comments`: a FLAC or Ogg file's Vorbis comments, as written; `blocks`:
-/// the tag blocks the file has (a FLAC is read again only for an ID3v2 one).
-fn unmapped_items(
-    path: &Path,
-    file_type: FileType,
-    comments: Option<VorbisComments>,
-    blocks: &[TagType],
-) -> Result<Vec<Block>> {
-    use lofty::file::AudioFile;
+/// What `tag` holds that lofty has no key for, as (key, value) text in the
+/// file's own naming; binary ones by their size. For showing: an edit keeps
+/// them (see [`save`]).
+fn unmapped_items(tag: &Tag) -> Vec<(String, String)> {
     use lofty::id3::v2::{Frame, Id3v2Tag};
-    use lofty::mp4::{AtomData, AtomIdent};
-    // As the writer reads them (ID3v2.3's TYER and TDAT as the date, an MP4
-    // gnre atom as the genre), so what it converts isn't listed again; FLAC
-    // and Ogg comments are read as written.
-    let options = ParseOptions::new()
-        .read_properties(false)
-        .read_cover_art(false);
-    // Opened only for a native read.
-    macro_rules! read {
-        ($file:ty) => {
-            <$file>::read_from(&mut std::io::BufReader::new(fs::File::open(path)?), options)
-                .map_err(tag_err)?
-        };
-    }
+    use lofty::iff::wav::RiffInfoList;
+    use lofty::mp4::{AtomData, AtomIdent, Ilst};
+    // Lofty keeps these beside the items it knows. With those gone, they are
+    // all that is left in the tag's own format.
+    let mut rest = tag.clone();
+    rest.clear();
     let bytes = |n: usize| format!("({n} bytes of data)");
-    let id3v2 = |tag: &Id3v2Tag| -> Block {
-        let rest = tag.clone().split_tag().0;
-        let items = (&*rest)
+    match rest.tag_type() {
+        TagType::VorbisComments => VorbisComments::from(rest).take_items().collect(),
+        TagType::RiffInfo => RiffInfoList::from(rest).into_iter().collect(),
+        TagType::Ape => lofty::ape::ApeTag::from(rest)
+            .into_iter()
+            .map(|item| (item.key().to_string(), value_text(item.value())))
+            .collect(),
+        TagType::Id3v2 => Id3v2Tag::from(rest)
             .into_iter()
             .map(|frame| {
                 let id = frame.id_str().to_string();
@@ -908,96 +872,31 @@ fn unmapped_items(
                     _ => (id, "(data)".to_string()),
                 }
             })
-            .collect();
-        (TagType::Id3v2, items)
-    };
-    let ape = |tag: &lofty::ape::ApeTag| -> Block {
-        let rest = tag.clone().split_tag().0;
-        let items = (&*rest)
+            .collect(),
+        TagType::Mp4Ilst => Ilst::from(rest)
             .into_iter()
-            .map(|item| (item.key().to_string(), value_text(item.value())))
-            .collect();
-        (TagType::Ape, items)
-    };
-    let vorbis = |tag: VorbisComments| -> Block {
-        // As read: ratings lofty can't read included.
-        let items = VorbisComments::from(tag.split_tag().0)
-            .items()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        (TagType::VorbisComments, items)
-    };
-    let mut out = Vec::new();
-    match file_type {
-        FileType::Flac => {
-            out.extend(comments.map(vorbis));
-            // Only a FLAC with an ID3v2 tag is read again for it.
-            if blocks.contains(&TagType::Id3v2) {
-                out.extend(read!(lofty::flac::FlacFile).id3v2().map(id3v2));
-            }
-        }
-        FileType::Vorbis | FileType::Opus | FileType::Speex => out.extend(comments.map(vorbis)),
-        FileType::Mpeg => {
-            let mpeg = open_mp3(path, options)?;
-            out.extend(mpeg.id3v2().map(id3v2));
-            out.extend(mpeg.ape().map(ape));
-        }
-        FileType::Aac => out.extend(read!(lofty::aac::AacFile).id3v2().map(id3v2)),
-        FileType::Aiff => out.extend(read!(lofty::iff::aiff::AiffFile).id3v2().map(id3v2)),
-        FileType::Wav => {
-            let wav = read!(lofty::iff::wav::WavFile);
-            out.extend(wav.id3v2().map(id3v2));
-            if let Some(info) = wav.riff_info() {
-                let items = info
-                    .into_iter()
-                    .filter(|(k, _)| ItemKey::from_key(TagType::RiffInfo, k).is_none())
-                    .cloned()
-                    .collect();
-                out.push((TagType::RiffInfo, items));
-            }
-        }
-        FileType::Ape => {
-            let file = read!(lofty::ape::ApeFile);
-            out.extend(file.ape().map(ape));
-            out.extend(file.id3v2().map(id3v2));
-        }
-        FileType::WavPack => out.extend(read!(lofty::wavpack::WavPackFile).ape().map(ape)),
-        FileType::Mpc => {
-            let file = read!(lofty::musepack::MpcFile);
-            out.extend(file.ape().map(ape));
-            out.extend(file.id3v2().map(id3v2));
-        }
-        FileType::Mp4 => {
-            if let Some(ilst) = read!(lofty::mp4::Mp4File).ilst() {
-                let rest = ilst.clone().split_tag().0;
-                let items = (&*rest)
-                    .into_iter()
-                    .map(|atom| {
-                        let key = match atom.ident() {
-                            // Byte codes: ©nam's first byte is 0xA9, not UTF-8.
-                            AtomIdent::Fourcc(code) => code.iter().map(|b| *b as char).collect(),
-                            AtomIdent::Freeform { mean, name } => format!("----:{mean}:{name}"),
-                        };
-                        let values: Vec<String> = atom
-                            .data()
-                            .map(|d| match d {
-                                AtomData::UTF8(t) | AtomData::UTF16(t) => t.clone(),
-                                AtomData::SignedInteger(n) => n.to_string(),
-                                AtomData::UnsignedInteger(n) => n.to_string(),
-                                AtomData::Bool(b) => b.to_string(),
-                                AtomData::Picture(p) => bytes(p.data().len()),
-                                AtomData::Unknown { data, .. } => bytes(data.len()),
-                            })
-                            .collect();
-                        (key, values.join("; "))
+            .map(|atom| {
+                let key = match atom.ident() {
+                    // Byte codes: ©nam's first byte is 0xA9, not UTF-8.
+                    AtomIdent::Fourcc(code) => code.iter().map(|b| *b as char).collect(),
+                    AtomIdent::Freeform { mean, name } => format!("----:{mean}:{name}"),
+                };
+                let values: Vec<String> = atom
+                    .data()
+                    .map(|d| match d {
+                        AtomData::UTF8(t) | AtomData::UTF16(t) => t.clone(),
+                        AtomData::SignedInteger(n) => n.to_string(),
+                        AtomData::UnsignedInteger(n) => n.to_string(),
+                        AtomData::Bool(b) => b.to_string(),
+                        AtomData::Picture(p) => bytes(p.data().len()),
+                        AtomData::Unknown { data, .. } => bytes(data.len()),
                     })
                     .collect();
-                out.push((TagType::Mp4Ilst, items));
-            }
-        }
-        _ => {}
+                (key, values.join("; "))
+            })
+            .collect(),
+        _ => Vec::new(),
     }
-    Ok(out)
 }
 
 /// Bytes as text if they are printable UTF-8, else as hex.
@@ -1084,8 +983,6 @@ pub fn file_tags_with_custom(
                 .insert(kind.id.to_string(), values.join(separator));
         }
     }
-    // FLAC and Ogg comments as written, read once.
-    let comments = vorbis_comments(path, file.file_type())?.map(|(raw, _)| raw);
     let covered: Vec<ItemKey> = rules::CATALOG
         .iter()
         .flat_map(|k| k.keys.iter().copied())
@@ -1110,34 +1007,23 @@ pub fn file_tags_with_custom(
         out.other
             .push((native(shown, item), value_text(item.value())));
     }
-    // …and what it has no key for.
-    let present: Vec<TagType> = file.tags().iter().map(|t| t.tag_type()).collect();
-    let mut blocks = unmapped_items(path, file.file_type(), comments, &present)?;
-    if let Some(at) = blocks.iter().position(|(t, _)| *t == shown) {
-        // Collection and configured custom tags are kinds, not "other" tags.
-        let kinds = unmapped_kinds(custom);
-        let mut by_kind: HashMap<String, Vec<String>> = HashMap::new();
-        let mut rest = Vec::new();
-        for (key, value) in blocks.remove(at).1 {
-            if let Some((id, _)) = kinds
-                .iter()
-                .find(|(_, file_key)| matches_unmapped_key(shown, &key, file_key))
-            {
-                let v = value.trim();
-                if !v.is_empty() {
-                    by_kind
-                        .entry((*id).to_string())
-                        .or_default()
-                        .push(v.to_string());
-                }
-            } else {
-                rest.push((key, value));
+    // …and what it has no key for. The collection and configured custom tags
+    // are kinds, not "other" tags.
+    let kinds = unmapped_kinds(custom);
+    for (key, value) in unmapped_items(tag) {
+        let kind = kinds
+            .iter()
+            .find(|(_, file_key)| matches_unmapped_key(shown, &key, file_key));
+        match (kind, value.trim()) {
+            (None, _) => out.other.push((key, value)),
+            (Some(_), "") => {}
+            (Some((id, _)), v) => {
+                out.values
+                    .entry(id.to_string())
+                    .and_modify(|held| *held = format!("{held}{separator}{v}"))
+                    .or_insert_with(|| v.to_string());
             }
         }
-        for (id, vals) in by_kind {
-            out.values.insert(id, vals.join(separator));
-        }
-        out.other.extend(rest);
     }
     // The file's other tag blocks, whole.
     for block in file.tags().iter().filter(|t| t.tag_type() != shown) {
@@ -1149,10 +1035,8 @@ pub fn file_tags_with_custom(
                 value_text(item.value()),
             ));
         }
-        if let Some(at) = blocks.iter().position(|(b, _)| *b == t) {
-            for (key, value) in blocks.remove(at).1 {
-                out.other.push((format!("{name} · {key}"), value));
-            }
+        for (key, value) in unmapped_items(block) {
+            out.other.push((format!("{name} · {key}"), value));
         }
     }
     Ok(out)
@@ -1406,7 +1290,9 @@ pub fn read_kinds_with_custom(
     let file = probe_tags(path, pictures)?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let mut values = tag.map(values_of).unwrap_or_default();
-    read_unmapped_kinds(path, &file, tag, custom, &mut values)?;
+    if let Some(tag) = tag {
+        read_unmapped_kinds(tag, custom, &mut values);
+    }
     Ok(KindValues {
         values,
         has_art: pictures && has_pictures(&file),
@@ -1439,8 +1325,8 @@ pub fn read_kinds_split_with_custom(
     let file = probe_tags(path, pictures)?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let mut values = tag.map(values_of).unwrap_or_default();
-    read_unmapped_kinds(path, &file, tag, custom, &mut values)?;
     if let Some(tag) = tag {
+        read_unmapped_kinds(tag, custom, &mut values);
         for kind in rules::CATALOG
             .iter()
             .filter(|k| crate::split::holds_several(k.id))
@@ -1479,7 +1365,7 @@ pub fn carry_tags_with_custom(src: &Path, flac: &Path, custom: &[rules::CustomTa
         return Ok(());
     };
     let mut values = HashMap::new();
-    read_unmapped_kinds(src, &file, Some(tag), custom, &mut values)?;
+    read_unmapped_kinds(tag, custom, &mut values);
     let mut tag = tag.clone();
     // Lofty keeps an APE tag's covers as items, not pictures.
     if tag.tag_type() == TagType::Ape {
@@ -1523,54 +1409,20 @@ pub fn check_flac_kinds_with_custom(
     apply_kinds(&mut Tag::new(TagType::VorbisComments), kinds, custom)
 }
 
-/// The UPC some stores tag files with instead of a barcode, which lofty
-/// leaves out of its generic tags: a Vorbis comment (FLAC, Ogg) or an ID3v2
-/// TXXX frame (MP3, or an ID3v2 tag on a FLAC file).
+/// The UPC some stores tag files with instead of a barcode, which lofty has
+/// no key for: the first one the file's primary tag holds, or another tag's.
 pub fn upc(path: &Path) -> Option<String> {
-    use lofty::flac::FlacFile;
-    use lofty::ogg::{OpusFile, VorbisFile};
-    let file_type = Probe::open(path)
-        .ok()?
-        .guess_file_type()
-        .ok()?
-        .file_type()?;
-    // As written: lofty's number conversions can reorder two UPCs.
-    let options = ParseOptions::new()
-        .read_properties(false)
-        .read_cover_art(false)
-        .implicit_conversions(false);
-    let mut f = fs::File::open(path).ok()?;
-    let found = match file_type {
-        FileType::Flac => {
-            let file = FlacFile::read_from(&mut f, options).ok()?;
-            let vorbis = file
-                .vorbis_comments()
-                .and_then(|t| t.get("UPC"))
-                .filter(|v| !v.trim().is_empty());
-            vorbis
-                .or_else(|| file.id3v2().and_then(|t| t.get_user_text("UPC")))
-                .map(str::to_string)
-        }
-        FileType::Vorbis => VorbisFile::read_from(&mut f, options)
-            .ok()?
-            .vorbis_comments()
-            .get("UPC")
-            .map(str::to_string),
-        FileType::Opus => OpusFile::read_from(&mut f, options)
-            .ok()?
-            .vorbis_comments()
-            .get("UPC")
-            .map(str::to_string),
-        FileType::Mpeg => open_mp3(path, options)
-            .ok()?
-            .id3v2()?
-            .get_user_text("UPC")
-            .map(str::to_string),
-        _ => None,
-    };
-    found
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    let file = probe_tags(path, false).ok()?;
+    file.primary_tag()
+        .into_iter()
+        .chain(file.tags())
+        .flat_map(|tag| {
+            unmapped_items(tag)
+                .into_iter()
+                .filter(|(key, _)| matches_unmapped_key(tag.tag_type(), key, "UPC"))
+        })
+        .map(|(_, value)| value.trim().to_string())
+        .find(|value| !value.is_empty())
 }
 
 /// Whether coversync can write `kind` as text in a `tag_type` tag: numbers
@@ -2533,6 +2385,9 @@ mod tests {
                 .values
                 .contains_key("barcode")
         );
+        // Of several, the first.
+        flac_with_comments(&path, &["UPC=111", "TRACKNUMBER=1/10", "UPC=222"]);
+        assert_eq!(upc(&path).as_deref(), Some("111"));
         flac_with_comments(&path, &["TITLE=もし、", "UPC= "]);
         assert_eq!(upc(&path), None);
         flac_with_comments(&path, &["TITLE=もし、"]);
