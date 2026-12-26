@@ -62,10 +62,14 @@ class WordsTest {
         assertEquals("Syncs at 1060000 if nothing else changes.", why(now = 1_059_999))
         assertEquals("The next sync starts soon.", why())
         val stopped = LastSync(
-            beganAt = 0, endedAt = 1, complete = false, stopped = true, message = null,
+            beganAt = 0, endedAt = 1_000_001, complete = false, stopped = true, message = null,
             files = 0, bytes = 0, deleted = 0, shortBytes = 0, failed = 0, failures = emptyList(),
         )
-        assertEquals("The last sync was stopped. The next one starts when your library changes.", why(last = stopped))
+        val waits = "The last sync was stopped. The next one starts when your library changes."
+        assertEquals(waits, why(last = stopped))
+        assertEquals(waits, why(last = stopped, now = 1_059_999))
+        // The library changed since.
+        assertEquals("Syncs at 1060000 if nothing else changes.", why(last = stopped.copy(endedAt = 999_999), now = 1_059_999))
     }
 
     // Bugs caught: 0, False positives: 0

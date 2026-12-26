@@ -53,7 +53,8 @@ fun Progress.timeLeft(): String? {
 
 /** Why what's to sync isn't synced yet. Times are in milliseconds since 1970, which [clock] puts in words. */
 fun waitWords(status: Status, phone: Phone, last: LastSync?, now: Long, clock: (Long) -> String): String {
-    val quietAt = ((status.changedAt ?: 0) + status.quietSeconds.toLong()) * 1000
+    val changedAt = (status.changedAt ?: 0) * 1000
+    val quietAt = changedAt + status.quietSeconds.toLong() * 1000
     val terms = listOfNotNull(
         if (status.unmeteredOnly) "on Wi-Fi" else "online",
         "charging".takeIf { status.chargingOnly },
@@ -61,8 +62,9 @@ fun waitWords(status: Status, phone: Phone, last: LastSync?, now: Long, clock: (
     return when {
         !status.autoEnabled -> "Auto sync is off for this phone."
         !phone.allows(status.terms) -> "Syncs once the phone is ${terms.joinToString(" and ")}."
+        last?.stopped == true && changedAt <= last.endedAt ->
+            "The last sync was stopped. The next one starts when your library changes."
         now < quietAt -> "Syncs at ${clock(quietAt)} if nothing else changes."
-        last?.stopped == true -> "The last sync was stopped. The next one starts when your library changes."
         else -> "The next sync starts soon."
     }
 }

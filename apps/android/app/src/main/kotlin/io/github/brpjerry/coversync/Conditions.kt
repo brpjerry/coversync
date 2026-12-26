@@ -31,7 +31,10 @@ data class Phone(val online: Boolean, val unmetered: Boolean, val charging: Bool
     fun allows(terms: Terms) = online && (unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
 }
 
-/** The phone's network and power, as they change. */
+/** Whether the storage it's on is there: a card can be taken out and put back. */
+fun File.mounted() = Environment.getExternalStorageState(this) == Environment.MEDIA_MOUNTED
+
+/** The phone's network, power and card, as they change. */
 class Conditions(private val context: Context) {
     val phone: Flow<Phone> get() = combine(connection, charging) { connection, charging ->
         Phone(connection != null, connection?.unmetered == true, charging)
@@ -61,10 +64,10 @@ class Conditions(private val context: Context) {
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
 
-    /** Whether the storage that [folder] is on is there: a card can be taken out and put back. */
+    /** Whether [folder] is [mounted]. */
     fun mounted(folder: File): Flow<Boolean> = callbackFlow {
         val storage = context.getSystemService<StorageManager>()!!
-        fun look() = trySend(Environment.getExternalStorageState(folder) == Environment.MEDIA_MOUNTED)
+        fun look() = trySend(folder.mounted())
         val callback = object : StorageManager.StorageVolumeCallback() {
             override fun onStateChanged(volume: StorageVolume) {
                 look()

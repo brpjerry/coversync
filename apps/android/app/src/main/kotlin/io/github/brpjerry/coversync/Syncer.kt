@@ -263,7 +263,8 @@ class Syncer(private val context: Context, private val store: Store) {
      */
     suspend fun follow() = conditions.mounted(store.folder.value).collectLatest { mounted ->
         _cardOut.value = !mounted
-        if (mounted) followServer()
+        // What's open of it is of no use once the card is back.
+        if (mounted) followServer() else open = null
     }
 
     private suspend fun followServer() = coroutineScope {
@@ -372,6 +373,7 @@ class Syncer(private val context: Context, private val store: Store) {
         val pairing = store.pairing.value ?: return null
         if (!Environment.isExternalStorageManager()) return null
         val folder = store.folder.value
+        if (!folder.mounted()) return null
         open?.let { (forPairing, inFolder, replica) ->
             if (forPairing == pairing && inFolder == folder) return replica
         }
