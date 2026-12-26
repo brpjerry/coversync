@@ -132,22 +132,26 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 #[derive(Serialize)]
-struct Status {
-    version: &'static str,
-    scan: coversync_core::ScanProgress,
-    hashes: coversync_core::hashes::HashProgress,
+pub(crate) struct Status {
+    pub version: &'static str,
+    pub scan: coversync_core::ScanProgress,
+    pub hashes: coversync_core::hashes::HashProgress,
     /// Null without a Library folder.
-    library: Option<LibraryVersion>,
+    pub library: Option<LibraryVersion>,
 }
 
 async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
+    current_status(&state).await.map(Json)
+}
+
+pub(crate) async fn current_status(state: &Shared) -> ApiResult<Status> {
     let scan = state
         .progress
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let library = blocking(&state, |s| s.lib.library_version()).await?;
-    Ok(Json(Status {
+    let library = blocking(state, |s| s.lib.library_version()).await?;
+    Ok(Status {
         version: env!("CARGO_PKG_VERSION"),
         scan,
         hashes: state
@@ -156,7 +160,7 @@ async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
             .unwrap_or_else(|e| e.into_inner())
             .clone(),
         library,
-    }))
+    })
 }
 
 async fn rescan(State(state): State<Shared>) -> StatusCode {
@@ -322,7 +326,11 @@ pub(crate) fn setup_response(
 }
 
 async fn library_setup(State(state): State<Shared>) -> ApiResult<Json<SetupResponse>> {
-    blocking(&state, |s| {
+    current_library_setup(&state).await.map(Json)
+}
+
+pub(crate) async fn current_library_setup(state: &Shared) -> ApiResult<SetupResponse> {
+    blocking(state, |s| {
         Ok(setup_response(
             s.lib.library_setup()?,
             false,
@@ -330,7 +338,6 @@ async fn library_setup(State(state): State<Shared>) -> ApiResult<Json<SetupRespo
         ))
     })
     .await
-    .map(Json)
 }
 
 pub(crate) fn must_be_folder(path: Option<&str>, what: &str) -> coversync_core::Result<()> {

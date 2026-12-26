@@ -166,13 +166,10 @@ pub struct IdentifyRequest {
     pub fresh: bool,
 }
 
-/// Start identifying an album, or reuse an in-flight / recent job.
-/// Returns the current snapshot and, if the job is still running, a watch
-/// receiver that yields every progress update through completion.
-pub fn start_job(
-    state: &Shared,
-    req: IdentifyRequest,
-) -> ApiResult<(Snapshot, Option<watch::Receiver<Snapshot>>)> {
+/// Start identifying an album, or reuse an in-flight / recent job. The
+/// receiver has the job's current snapshot, and yields every update through
+/// completion.
+pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Receiver<Snapshot>> {
     if let Some(r) = req
         .release_id
         .as_deref()
@@ -195,8 +192,7 @@ pub fn start_job(
             JobState::Failed(_) => false,
         };
         if fresh {
-            let rx = matches!(job.state, JobState::Running(_)).then(|| job.watch.subscribe());
-            return Ok((job.into(), rx));
+            return Ok(job.watch.subscribe());
         }
     }
     let evidence = reusable.and_then(|j| j.evidence.clone());
@@ -207,8 +203,7 @@ pub fn start_job(
         done: 0,
         total: 0,
     });
-    let snapshot = Snapshot::from_state(&initial_state);
-    let (tx, rx) = watch::channel(snapshot.clone());
+    let (tx, rx) = watch::channel(Snapshot::from_state(&initial_state));
     let job = Job {
         release: req.release_id.clone(),
         romanize: req.romanize,
@@ -324,7 +319,7 @@ pub fn start_job(
             });
         }
     });
-    Ok((snapshot, Some(rx)))
+    Ok(rx)
 }
 
 /// Start identifying an album, or report on the job already under way.
@@ -332,7 +327,8 @@ pub async fn start(
     State(state): State<Shared>,
     Json(req): Json<IdentifyRequest>,
 ) -> ApiResult<Json<Snapshot>> {
-    let (snapshot, _) = start_job(&state, req)?;
+    let rx = start_job(&state, req)?;
+    let snapshot = rx.borrow().clone();
     Ok(Json(snapshot))
 }
 

@@ -21,7 +21,7 @@ use crate::Shared;
 use crate::api::TagWriteError;
 use crate::events::Notice;
 use crate::scan_now;
-use crate::suggest::{IdentifyRequest, Snapshot};
+use crate::suggest::IdentifyRequest;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -264,12 +264,12 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     .unwrap();
     assert_eq!(res.total, 2);
 
-    // Incomplete-only and needs_attention.
+    // Only the incomplete ones.
     let res = list_albums(
         &state,
         ListAlbumsParams {
             collection: Collection::Inbox,
-            incomplete_only: true,
+            filters: HashMap::from([("needs_attention".into(), vec!["Incomplete".into()])]),
             needs_attention: Some(true),
             ..Default::default()
         },
@@ -966,7 +966,7 @@ async fn rescan_and_identify_await_completion() {
     let inbox = tmp.path().join("inbox");
     flac(&inbox.join("Untagged/01.flac"), &[]);
 
-    let progress = rescan_and_wait(&state, true, Duration::from_secs(10), |_| async {})
+    let progress = rescan_and_wait(&state, Duration::from_secs(10), |_| async {})
         .await
         .unwrap();
     assert!(!progress.running);
@@ -985,7 +985,7 @@ async fn rescan_and_identify_await_completion() {
         .id
         .clone();
 
-    let snap = identify_and_wait(
+    identify_and_wait(
         &state,
         IdentifyRequest {
             album_id,
@@ -999,7 +999,6 @@ async fn rescan_and_identify_await_completion() {
     )
     .await
     .unwrap();
-    assert!(matches!(snap, Snapshot::Done { .. }));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -1072,9 +1071,9 @@ async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
     let guard = state.jobs.lock().await;
     let waiter = {
         let s = state.clone();
-        tokio::spawn(async move {
-            rescan_and_wait(&s, true, Duration::from_secs(10), |_| async {}).await
-        })
+        tokio::spawn(
+            async move { rescan_and_wait(&s, Duration::from_secs(10), |_| async {}).await },
+        )
     };
     tokio::time::sleep(Duration::from_millis(50)).await;
     // Publish an earlier scan's ScanFinished while still holding the lock,
@@ -1121,11 +1120,7 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     state.identify.forget(&album_id);
 
-    let err = waiter
-        .await
-        .unwrap()
-        .err()
-        .expect("must fail when forgotten");
+    let err = waiter.await.unwrap().expect_err("must fail when forgotten");
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
 
