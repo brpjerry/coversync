@@ -26,10 +26,8 @@
 					class="action"
 					onclick={() => {
 						action.run();
-						if (action.keep) return;
-						// One that stays can still be used after another.
 						t.actions = t.actions.filter((a) => a !== action);
-						if (!t.actions.some((a) => a.keep)) dismiss(t.id);
+						if (!t.actions.length) dismiss(t.id);
 					}}
 				>
 					{action.label}
