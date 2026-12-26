@@ -1195,6 +1195,10 @@ Changes to the desktop app or its proxy also run
 `.github/workflows/desktop.yml`, which builds the app against Qt in an Arch
 Linux container and runs rustfmt, Clippy, and its tests.
 
+Changes to the Android app or the crates it uses also run
+`.github/workflows/android.yml`, which builds the debug APK and an unsigned
+release APK and runs the app's unit tests and lint.
+
 `lofty` needs the crate `paste`, which is no longer maintained
 (RUSTSEC-2024-0436), so `[patch.crates-io]` in the root `Cargo.toml` puts
 `crates/paste` in its place: one line that passes the macro on to `pastey`, its

@@ -7,7 +7,7 @@ destination="$root/gradle/wrapper/gradle-wrapper.jar"
 temporary=$(mktemp "${destination}.tmp.XXXXXX")
 trap 'rm -f "$temporary"' 0
 trap 'exit 1' HUP INT TERM
-curl --fail --location "$url" --output "$temporary"
+curl --fail --location --retry 7 "$url" --output "$temporary"
 echo "$expected  $temporary" | sha256sum --check --status
 chmod 644 "$temporary"
 mv -f "$temporary" "$destination"
