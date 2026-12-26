@@ -24,10 +24,8 @@ export const VIEWS: View[] = [
 	'sync-setup'
 ];
 
-/** The view named in a URL's `?view=`; accepts legacy aliases `setup` and `collections-setup`. */
+/** The view named in a URL's `?view=`. */
 export function parseView(v: string | null): View {
-	if (v === 'setup') return 'library-setup';
-	if (v === 'collections-setup' || v === 'custom-tags') return 'custom-tags-setup';
 	return VIEWS.includes(v as View) ? (v as View) : 'inbox';
 }
 
@@ -40,14 +38,6 @@ export const isSetup = (v: View) => v.endsWith('-setup') || v === 'appearance';
 
 /** A sort: a tag kind id, or 'added'. Which ones the sort menu offers is set in Appearance. */
 export type Sort = string;
-
-/** Earlier builds stored these names for the original four tabs. */
-const OLD_SORTS: Record<string, Sort> = {
-	artist: 'album_artist',
-	title: 'album',
-	year: 'date'
-};
-export const migrateSort = (s: string) => OLD_SORTS[s] ?? s;
 
 /** Preferences storage refused (blocked, or full): kept for this page instead. */
 const unsaved = new Map<string, string>();

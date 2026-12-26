@@ -37,7 +37,6 @@
 	import {
 		collection,
 		isSetup,
-		migrateSort,
 		parseView,
 		readPref,
 		writePref,
@@ -101,7 +100,7 @@
 	let loaded = $state(false);
 	let query = $state('');
 	let sort = $state<Sort>(
-		migrateSort(readPref(SORT_KEY, (v): v is string => typeof v === 'string', 'album_artist'))
+		readPref(SORT_KEY, (v): v is string => typeof v === 'string', 'album_artist')
 	);
 	/** The sort in use: the chosen one, or the menu's first if it was removed in Appearance. */
 	let activeSort = $derived(

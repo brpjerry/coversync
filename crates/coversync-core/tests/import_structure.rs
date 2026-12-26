@@ -1678,35 +1678,14 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
         ["Custom/Macross/One.flac", "Custom/Macross/Two.flac"]
     );
 
-    // Appearance accepts `series` in sort/filter lists, migrates legacy
-    // `attention`/`collection` sort tabs through `Library::appearance()`, and
-    // prunes removed custom tags cleanly.
-    let legacy = coversync_core::appearance::AppearanceSetup {
-        sort_tabs: vec![
-            "attention".into(),
-            "collection".into(),
-            "series".into(),
-            "album_artist".into(),
-        ],
-        filter_tags: vec!["genre".into(), "series".into()],
-        cover_size: 176,
-    };
-    {
-        let conn = rusqlite::Connection::open(dir.join("state").join(coversync_core::db::LOCAL_DB))
-            .unwrap();
-        let json = serde_json::to_string(&legacy).unwrap();
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('appearance', ?1)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [json],
-        )
+    // Appearance accepts `series` in its sort and filter lists.
+    s.lib
+        .set_appearance(coversync_core::appearance::AppearanceSetup {
+            sort_tabs: vec!["series".into(), "album_artist".into()],
+            filter_tags: vec!["genre".into(), "series".into()],
+            cover_size: 176,
+        })
         .unwrap();
-    }
-    let loaded = s.lib.appearance().unwrap();
-    assert!(loaded.sort_tabs.contains(&"series".to_string()));
-    assert!(loaded.filter_tags.contains(&"attention".to_string()));
-    assert!(loaded.filter_tags.contains(&"collection".to_string()));
-    assert!(loaded.filter_tags.contains(&"series".to_string()));
 
     // Removing `series` from custom tags prunes Appearance, drops it on rescan,
     // and lets PathCache fall back to the Library's paths rather than erroring.
@@ -1721,9 +1700,8 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     let cov_stripped = s.lib.tag_coverage(None).unwrap();
     assert!(!cov_stripped.kinds.iter().any(|k| k.id == "series"));
     let pruned = s.lib.appearance().unwrap();
-    assert!(!pruned.sort_tabs.contains(&"series".to_string()));
-    assert!(!pruned.filter_tags.contains(&"series".to_string()));
-    assert!(pruned.filter_tags.contains(&"attention".to_string()));
+    assert_eq!(pruned.sort_tabs, ["album_artist"]);
+    assert_eq!(pruned.filter_tags, ["genre"]);
     let fallback = cache.paths(&s.lib, 1, &dev_sync).unwrap().unwrap();
     assert_eq!(
         fallback
