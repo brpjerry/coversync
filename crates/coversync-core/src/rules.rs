@@ -822,10 +822,10 @@ mod tests {
         let labels: Vec<String> = many("Tag ");
         let mut setup = LibrarySetup::default();
         setup.rules.custom_tags = labels
-            .into_iter()
+            .iter()
             .map(|label| CustomTag {
                 id: String::new(),
-                label,
+                label: label.clone(),
                 scope: CustomTagScope::Album,
             })
             .collect();
@@ -845,7 +845,7 @@ mod tests {
         assert_eq!(saved.split_at, setup.rules.split_at);
         assert_eq!(saved.hide_tracks, setup.rules.hide_tracks);
         assert_eq!(saved.substitutions, setup.rules.substitutions);
-        assert_eq!(saved.custom_tags.len(), 80);
+        assert!(saved.custom_tags.iter().map(|t| &t.label).eq(&labels));
 
         // Every one of them can be a sort and a filter.
         let ids: Vec<String> = saved.custom_tags.into_iter().map(|t| t.id).collect();

@@ -235,7 +235,7 @@ export interface SetupResponse {
 	not_editable: string[];
 	suggestions: string[];
 	/** Folder structure variables; `group` is the tag group ('core' includes {year}). */
-	variables: { id: string; label: string; group: string }[];
+	variables: TagKind[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
 	/** Default regular expressions for hiding off-vocal/instrumental tracks. */

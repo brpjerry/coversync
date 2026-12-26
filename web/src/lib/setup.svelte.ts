@@ -41,7 +41,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	albumKinds = $state<string[]>([]);
 	notEditable = $state<string[]>([]);
 	suggestions = $state<string[]>([]);
-	variables = $state<{ id: string; label: string; group: string }[]>([]);
+	variables = $state<TagKind[]>([]);
 	artFileNames = $state<string[]>([]);
 	hideTrackDefaults = $state<string[]>([]);
 	coverage = $state<TagCoverage | null>(null);
