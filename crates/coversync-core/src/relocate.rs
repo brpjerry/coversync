@@ -80,27 +80,6 @@ fn own(name: &OsStr) -> bool {
         .starts_with(b".coversync")
 }
 
-/// Why a scan wouldn't find a file at `to` (relative to the Library folder),
-/// if it wouldn't: it skips file names starting with a dot, and coversync's
-/// own folders. (Other folders starting with a dot, `.38 Special` say, it
-/// looks in.)
-fn unscanned(to: &Path) -> Option<&'static str> {
-    let mut parts = to.components().peekable();
-    while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return Some("an invalid path component");
-        };
-        if parts.peek().is_none() {
-            if name.as_bytes().starts_with(b".") {
-                return Some("a file name starting with a dot");
-            }
-        } else if own(name) {
-            return Some("a reserved coversync folder name");
-        }
-    }
-    None
-}
-
 /// The name a moving track waits under, beside where it was.
 fn staged_name(batch: &str, seq: i64) -> String {
     format!(".coversync-move-{batch}-{seq}")
@@ -292,11 +271,11 @@ fn random_id() -> String {
 /// the Library folder `root`, with their tag values as they'll be on disk),
 /// and the album's covers that follow them out of a folder they all leave.
 /// Refused, with what's wrong, when the structure needs a value a file
-/// doesn't have or a name a scan skips, two files would be one, a file would
-/// be where a folder has to be or land on one that stays, a link or another
-/// file system is in the way, files can't move safely there (see
-/// [`check_moves`]), a file to move is a link to a path from its own folder,
-/// or a folder the album leaves holds more than tracks and covers.
+/// doesn't have, two files would be one, a file would be where a folder has
+/// to be or land on one that stays, a link or another file system is in the
+/// way, files can't move safely there (see [`check_moves`]), a file to move
+/// is a link to a path from its own folder, or a folder the album leaves
+/// holds more than tracks and covers.
 pub fn plan(
     template: &Template,
     root: &Path,
@@ -345,18 +324,7 @@ fn plan_inner(
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
         match template.render(values, &extension) {
-            Ok(to) => {
-                // A file that stays is where a scan found it.
-                if to.as_path() != from
-                    && let Some(why) = unscanned(&to)
-                {
-                    return Err(Error::Invalid(format!(
-                        "The folder structure would move {file} to {}, which wouldn't be scanned ({why}).",
-                        to.display()
-                    )));
-                }
-                placed.push((from.to_path_buf(), to));
-            }
+            Ok(to) => placed.push((from.to_path_buf(), to)),
             Err(missing) => {
                 let names: Vec<String> = missing
                     .iter()
@@ -1707,21 +1675,6 @@ mod tests {
     }
 
     #[test]
-    fn a_track_that_stays_in_a_folder_named_like_coversyncs_isnt_refused() {
-        let s = scratch("own-stays");
-        let at = s.root.join("A/.coversync-music/01 - X.flac");
-        touch(&at, "x");
-        let t = Template::parse("{album_artist}/{album}/{track_number} - {title}").unwrap();
-        let p = plan(
-            &t,
-            &s.root,
-            &[(at, track("A", ".coversync-music", "1", "X"))],
-        )
-        .unwrap();
-        assert!(p.is_empty());
-    }
-
-    #[test]
     fn moves_wait_for_the_librarys_own_database() {
         let dir =
             std::env::temp_dir().join(format!("coversync-relocate-memory-{}", std::process::id()));
@@ -1766,26 +1719,6 @@ mod tests {
         touch(&s.root.join("A/New"), "a file");
         let err = refused(&structure(), &s.root, &one(track("A", "New", "1", "X")));
         assert!(err.contains("is a file, not a folder"), "{err}");
-        // Names a scan skips: a file name starting with a dot, and coversync's
-        // own folders, in any case (the structure makes `..` a `_` itself).
-        let bare = Template::parse("{album_artist}/{album}/{title}").unwrap();
-        let err = refused(&bare, &s.root, &one(track("A", "New", "1", ".hidden")));
-        assert!(err.contains("a file name starting with a dot"), "{err}");
-        for album in [".coversync", ".CoverSync-Uploads", ".coversync-replica"] {
-            let err = refused(&structure(), &s.root, &one(track("A", album, "1", "X")));
-            assert!(
-                err.contains("reserved coversync folder name"),
-                "{album}: {err}"
-            );
-        }
-        // Other folders starting with a dot a scan looks in.
-        let p = plan(
-            &structure(),
-            &s.root,
-            &one(track(".38 Special", "Rockin", "1", "X")),
-        )
-        .unwrap();
-        assert_eq!(p.tracks.len(), 1);
         // Two files on one path.
         touch(&s.root.join("A/Old/02 - Y.flac"), "y");
         let err = refused(

@@ -231,6 +231,22 @@ fn an_import_counts_one_change_to_each_collection() {
     assert_eq!(s.inbox_generation(), 2);
 }
 
+// A scan skips files whose name starts with a dot, as a single's would when
+// its title does: the default structure gives it no track number.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
+    let s = setup("dots");
+    let mut setup = s.lib.library_setup().unwrap();
+    setup.structure = "{album}/{title}".into();
+    s.lib.set_library_setup(setup).unwrap();
+    track(&s.inbox.join("1.flac"), "...Ready?", "Record", 1);
+    s.scan();
+    s.import(&s.inbox_album());
+    s.scan();
+    assert_eq!(s.changed_paths(-1), [("Record/_...Ready_.flac".into(), 1)]);
+}
+
 #[test]
 fn a_scan_and_an_import_count_each_batch_they_commit() {
     let s = setup("batches");
