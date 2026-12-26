@@ -33,11 +33,17 @@ class Store(context: Context) {
     /** The folder on shared storage that the copy of the Library is in. */
     val folder: StateFlow<File> = _folder.asStateFlow()
 
+    /** Whether the folder has held a whole copy of this server's Library. */
+    var filled: Boolean
+        get() = prefs.getBoolean(FILLED, false)
+        set(filled) = prefs.edit { putBoolean(FILLED, filled) }
+
     fun pair(pairing: Pairing) {
         prefs.edit {
             putString(SERVER, pairing.server)
             putString(DEVICE, pairing.device)
             putString(TOKEN, TokenKey.encrypt(pairing.token))
+            remove(FILLED)
         }
         _pairing.value = pairing
     }
@@ -47,12 +53,16 @@ class Store(context: Context) {
             remove(SERVER)
             remove(DEVICE)
             remove(TOKEN)
+            remove(FILLED)
         }
         _pairing.value = null
     }
 
     fun setFolder(folder: File) {
-        prefs.edit { putString(FOLDER, folder.path) }
+        prefs.edit {
+            putString(FOLDER, folder.path)
+            remove(FILLED)
+        }
         _folder.value = folder
     }
 
@@ -68,6 +78,7 @@ class Store(context: Context) {
         const val DEVICE = "device"
         const val TOKEN = "token"
         const val FOLDER = "folder"
+        const val FILLED = "filled"
 
         // A debug build beside the real app stays out of its folder.
         val DEFAULT_FOLDER = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
@@ -81,10 +92,10 @@ private object TokenKey {
     private const val CIPHER = "AES/GCM/NoPadding"
     private const val TAG_BITS = 128
 
-    /** The nonce and what it encrypted, in Base64. */
+    /** The nonce and what it encrypted, in Base64. Each pairing makes a new key: the old may be damaged. */
     fun encrypt(token: String): String {
         val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.ENCRYPT_MODE, key() ?: newKey())
+        cipher.init(Cipher.ENCRYPT_MODE, newKey())
         val sealed = cipher.iv + cipher.doFinal(token.encodeToByteArray())
         return Base64.encodeToString(sealed, Base64.NO_WRAP)
     }

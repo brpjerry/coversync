@@ -52,12 +52,17 @@ class SyncService : Service() {
         }
         val now = notification(syncer.running.value ?: Running())
         startForeground(NOTIFICATION, now, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        if (syncing?.isActive != true) syncing = scope.launch { sync() }
+        if (syncing?.isActive != true) {
+            val reason = Reason.entries[intent?.getIntExtra(REASON, 0) ?: 0]
+            val terms = intent?.takeIf { it.hasExtra(UNMETERED) }
+                ?.run { Terms(getBooleanExtra(UNMETERED, true), getBooleanExtra(CHARGING, false)) }
+            syncing = scope.launch { sync(reason, terms) }
+        }
         return START_NOT_STICKY
     }
 
     @OptIn(FlowPreview::class)
-    private suspend fun sync() {
+    private suspend fun sync(reason: Reason, terms: Terms?) {
         val awake = getSystemService<PowerManager>()!!
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "coversync:sync")
         awake.acquire(LIMIT.inWholeMilliseconds)
@@ -68,7 +73,7 @@ class SyncService : Service() {
             }
         }
         try {
-            syncer.sync(Reason.USER)
+            syncer.sync(reason, terms)
         } finally {
             shown.cancel()
             awake.release()
@@ -103,7 +108,6 @@ class SyncService : Service() {
             .addAction(0, "Stop", stop)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
@@ -114,8 +118,15 @@ class SyncService : Service() {
         private const val PROGRESS_STEPS = 1000
         private val LIMIT = 6.hours
 
+        private const val REASON = "reason"
+        private const val UNMETERED = "unmetered"
+        private const val CHARGING = "charging"
+
         /** Only with the app in sight, as Android has it. */
-        fun start(context: Context) =
-            ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java))
+        fun start(context: Context, reason: Reason = Reason.USER, terms: Terms? = null) {
+            val intent = Intent(context, SyncService::class.java).putExtra(REASON, reason.ordinal)
+            if (terms != null) intent.putExtra(UNMETERED, terms.unmeteredOnly).putExtra(CHARGING, terms.chargingOnly)
+            ContextCompat.startForegroundService(context, intent)
+        }
     }
 }

@@ -3,6 +3,7 @@ package io.github.brpjerry.coversync
 import android.content.Context
 import android.text.format.Formatter
 import io.github.brpjerry.coversync.engine.Phase
+import io.github.brpjerry.coversync.engine.Status
 import java.io.File
 
 /** A sync's state for the screen and the notification. */
@@ -22,6 +23,19 @@ fun Running.words(context: Context): RunningWords {
         )
         else -> RunningWords("Syncing", null, null)
     }
+}
+
+/** When the phone syncs by itself, by its settings on the server. */
+fun autoSyncWords(status: Status): String = when {
+    !status.autoEnabled -> "Off"
+    else -> "On" + (if (status.unmeteredOnly) ", on Wi-Fi only" else ", on any network") +
+        if (status.chargingOnly) ", while charging" else ""
+}
+
+/** What an automatic sync waits for that the phone no longer allowed. */
+fun Terms.waitWords(): String {
+    val conditions = listOfNotNull(if (unmeteredOnly) "on Wi-Fi" else "online", "charging".takeIf { chargingOnly })
+    return "The sync continues once the phone is ${conditions.joinToString(" and ")}."
 }
 
 fun count(n: ULong): String = "%,d".format(n.toLong())

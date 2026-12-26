@@ -9,5 +9,6 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Native.init(this)
+        if (store.pairing.value != null) AutoSync.schedule(this)
     }
 }

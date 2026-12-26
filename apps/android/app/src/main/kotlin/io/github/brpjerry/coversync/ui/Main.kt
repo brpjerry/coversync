@@ -17,12 +17,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.brpjerry.coversync.MainModel
 
 @Composable
@@ -34,6 +38,14 @@ fun Main(model: MainModel) {
         model.refresh()
         // Seen by now; a link or scan that comes back with another is read later.
         onPauseOrDispose { model.dismissProblem() }
+    }
+
+    // Anew for another server or folder, or once files are allowed.
+    val folder by model.folder.collectAsStateWithLifecycle()
+    val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(pairing, folder, storageAllowed) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.follow() }
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
