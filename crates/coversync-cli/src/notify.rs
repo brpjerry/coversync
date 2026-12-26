@@ -63,9 +63,8 @@ mod tests {
     // Bugs caught: 0, False positives: 1
     #[test]
     fn says_it_to_the_socket_it_was_given() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-notify-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("notify");
         let manager = UnixDatagram::bind(&path).unwrap();
         let notifier = Notifier::to(path.to_str());

@@ -550,8 +550,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn the_keychain_isnt_paired_behind_the_open_apps_back() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-lock-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         // No app open: the pairing holds the lock itself, for as long as
         // it takes.
         let held = apps_lock(&Source::Keychain, Some(&dir)).unwrap();
@@ -571,20 +571,19 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn switching_between_a_token_file_and_the_keychain_is_kept() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-setup-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let token = dir.join("token");
-        setup(&file, None, Some(dir.clone()), Some(token.clone()), false).unwrap();
+        setup(&file, None, Some(dir.into()), Some(token.clone()), false).unwrap();
         let saved = Config::load(&file).unwrap();
         assert_eq!(saved.token_file.as_deref(), Some(token.as_path()));
-        assert_eq!(saved.root.as_deref(), Some(dir.as_path()));
+        assert_eq!(saved.root.as_deref(), Some(dir));
         // Back to the keychain: the folder stays.
         setup(&file, None, None, None, true).unwrap();
         let saved = Config::load(&file).unwrap();
         assert_eq!(saved.token_file, None);
-        assert_eq!(saved.root.as_deref(), Some(dir.as_path()));
+        assert_eq!(saved.root.as_deref(), Some(dir));
         // A token file is one server's: moving to another server lets go
         // of it, unless that server's is named in the same breath.
         let a = Some("https://a.example".to_owned());
@@ -641,8 +640,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_pairing_into_the_keychain_is_told_to_the_app() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-note-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let url = "https://music.example/";
         let paired = |manages| coversync_proxy::Paired {
             device_id: 12,

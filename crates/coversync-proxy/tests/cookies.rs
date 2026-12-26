@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Router;
@@ -36,24 +35,6 @@ fn last_cookies(log: &Log) -> Option<String> {
         .headers
         .get(COOKIE)
         .map(|c| c.to_str().unwrap().to_owned())
-}
-
-/// A file in a folder of its own, removed with it.
-struct TempFile(PathBuf);
-
-impl TempFile {
-    fn new(name: &str) -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-proxy-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir.join("cookies.json"))
-    }
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
-    }
 }
 
 #[tokio::test]
@@ -121,14 +102,15 @@ async fn servers_never_see_each_others_cookies() {
 
 #[tokio::test]
 async fn persistent_cookies_last_across_restarts() {
-    let file = TempFile::new("restart");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cookies.json");
     let log = Log::default();
     let addr = serve(cookie_server(log.clone())).await;
     let open = || {
         Window::open_with(
             Proxy::builder()
                 .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(Cookies::open(Some(file.0.clone()))),
+                .cookies(Cookies::open(Some(file.clone()))),
         )
     };
 
@@ -140,7 +122,7 @@ async fn persistent_cookies_last_across_restarts() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file.0).unwrap().permissions().mode();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "only the user can read it");
     }
 
@@ -156,13 +138,14 @@ async fn persistent_cookies_last_across_restarts() {
 
 #[tokio::test]
 async fn expired_cookies_are_not_sent() {
-    let file = TempFile::new("expired");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cookies.json");
     let log = Log::default();
     let addr = serve(cookie_server(log.clone())).await;
     let window = Window::open_with(
         Proxy::builder()
             .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.0.clone()))),
+            .cookies(Cookies::open(Some(file.clone()))),
     )
     .await;
 
@@ -180,7 +163,7 @@ async fn expired_cookies_are_not_sent() {
     let again = Window::open_with(
         Proxy::builder()
             .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.0.clone()))),
+            .cookies(Cookies::open(Some(file.clone()))),
     )
     .await;
     again.get("/coversync/api/status").await;

@@ -115,7 +115,7 @@ async fn request(addr: SocketAddr, path: &str, headers: &str) -> Answer {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_synced_track_plays_from_this_computers_copy_while_sync_is_on() {
-    let d = Daemon::new("local-playback");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Manage);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;

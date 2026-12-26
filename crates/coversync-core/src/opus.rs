@@ -572,14 +572,6 @@ impl<W: Write> Write for Hashing<W> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-opus-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn ffmpeg(args: &[&str]) -> Vec<u8> {
         let mut ffmpeg = Command::new("ffmpeg");
         let out = ffmpeg.args(["-v", "error", "-y"]).args(args).output();
@@ -706,7 +698,8 @@ mod tests {
             eprintln!("ffmpeg can't make Opus: skipped");
             return;
         }
-        let dir = scratch("tags");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let made = dir.join("made");
         let tags = [
             "TITLE=Ünï",
@@ -764,7 +757,6 @@ mod tests {
         assert_eq!((art.width, art.height), (150, 100));
         // Only what was made is there.
         assert_eq!(fs::read_dir(&made).unwrap().count(), 2);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // The file plays exactly as long as the FLAC, whatever the sample rate,
@@ -776,7 +768,8 @@ mod tests {
             eprintln!("ffmpeg can't make Opus: skipped");
             return;
         }
-        let dir = scratch("lengths");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let side = "aevalsrc=sin(t)|sin(t)|0|0|sin(t)|0:c=5.1(side):s=48000:d=1.5";
         for (source, channels, expected) in [
             ("sine=d=2.345:r=44100", 1, 112_560),
@@ -785,12 +778,11 @@ mod tests {
             (side, 6, 72_000),
         ] {
             let flac = flac(&dir.join("a.flac"), source, &["TITLE=x"], &[]);
-            let made = flac.encode(192, None, &dir).unwrap();
+            let made = flac.encode(192, None, dir).unwrap();
             let path = dir.join(format!("{}.opus", made.hash));
             let got = samples(&path, channels);
             assert!(got.abs_diff(expected) <= 1, "{source}: {got}");
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // Nothing is made of a FLAC that's damaged, or that isn't the one asked
@@ -802,7 +794,8 @@ mod tests {
             eprintln!("ffmpeg can't make Opus: skipped");
             return;
         }
-        let dir = scratch("damaged");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         let good = flac(&path, "sine=d=3", &["TITLE=x"], &[]);
         let made = good.encode(128, None, &dir.join("good")).unwrap();
@@ -836,7 +829,6 @@ mod tests {
         let made = good.encode(128, None, &to);
         assert!(matches!(made, Err(Error::Changed)), "{made:?}");
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // A FLAC without tags is fine, but not one that only has them where they
@@ -844,7 +836,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn tags_only_in_an_id3_tag_arent_lost() {
-        let dir = scratch("id3");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         let mut bare = b"fLaC\x80\0\0\x22".to_vec();
         bare.extend([1; 34]);
@@ -852,7 +845,6 @@ mod tests {
         assert!(open(&path).is_ok());
         fs::write(&path, [b"ID3\x04\0\0\0\0\0\x05extra", &bare[..]].concat()).unwrap();
         assert!(matches!(open(&path), Err(Error::File(_))));
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     // ReplayGain (to -18 LUFS) becomes Opus's gain (to -23, in 256ths of a

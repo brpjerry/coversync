@@ -14,6 +14,7 @@ use coversync_core::{
 };
 
 struct Setup {
+    _dir: tempfile::TempDir,
     root: PathBuf,
     lib: Library,
     album: String,
@@ -23,14 +24,12 @@ struct Setup {
 
 /// An Inbox album "Record" of two tracks, One and Two, numbered 1 and 2,
 /// and a Library folder with `structure`.
-fn setup(name: &str, structure: &str) -> Setup {
-    let dir =
-        std::env::temp_dir().join(format!("coversync-structure-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn setup(structure: &str) -> Setup {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     for sub in ["Inbox", "Lib", "cache"] {
-        fs::create_dir_all(dir.join(sub)).unwrap();
+        fs::create_dir(dir.join(sub)).unwrap();
     }
-    let dir = dir.canonicalize().unwrap();
     let (inbox, root) = (dir.join("Inbox"), dir.join("Lib"));
     let lib = Library::open_in(&dir.join("state")).unwrap();
     lib.set_inbox_setup(InboxSetup {
@@ -68,6 +67,7 @@ fn setup(name: &str, structure: &str) -> Setup {
     let detail = lib.album(&album).unwrap().unwrap();
     let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
     Setup {
+        _dir: temp,
         root,
         lib,
         album,
@@ -135,7 +135,7 @@ fn a_date_with_no_year_leaves_a_required_year_unplaced() {
         }
         rescan(s);
     };
-    let s = setup("no-year", "{year}/{album}/{title}");
+    let s = setup("{year}/{album}/{title}");
     undated(&s);
     let plan = s.plan([&[], &[]]);
     assert!(!plan.ready());
@@ -146,7 +146,7 @@ fn a_date_with_no_year_leaves_a_required_year_unplaced() {
         ["Date \"03.05.99\" doesn't contain a 4-digit year for {year} in the folder structure."]
     );
     // Optional, it's left out.
-    let s = setup("no-year-optional", "{album}< ({year})>/{title}");
+    let s = setup("{album}< ({year})>/{title}");
     undated(&s);
     let plan = s.plan([&[], &[]]);
     assert!(plan.ready(), "{:?}", plan.problems);
@@ -155,7 +155,7 @@ fn a_date_with_no_year_leaves_a_required_year_unplaced() {
 
 #[test]
 fn optional_album_wide_values_have_to_agree() {
-    let s = setup("wide", "{album}< ({genre})>/<{track_number} - >{title}");
+    let s = setup("{album}< ({genre})>/<{track_number} - >{title}");
     // Not required: an album without a genre goes in one folder.
     let plan = s.plan([&[], &[]]);
     assert!(plan.failing.is_empty() && plan.disagree.is_empty());
@@ -183,7 +183,7 @@ fn optional_album_wide_values_have_to_agree() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn tracks_that_would_share_a_file_name_arent_imported() {
-    let s = setup("same-name", "{album}/{title}");
+    let s = setup("{album}/{title}");
     assert!(s.plan([&[], &[]]).ready());
     let plan = s.plan([&[], &[("title", "One")]]);
     assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
@@ -192,10 +192,7 @@ fn tracks_that_would_share_a_file_name_arent_imported() {
 
 #[test]
 fn values_only_in_parts_every_track_leaves_out_needn_t_agree() {
-    let s = setup(
-        "left-out",
-        "{album}< ({genre} {label})>/<{track_number} - >{title}",
-    );
+    let s = setup("{album}< ({genre} {label})>/<{track_number} - >{title}");
     // No track has a label: the part goes on both, whatever their genres.
     let plan = s.plan([&[("genre", "Rock")], &[("genre", "Pop")]]);
     assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
@@ -210,10 +207,7 @@ fn values_only_in_parts_every_track_leaves_out_needn_t_agree() {
 
 #[test]
 fn an_albums_discs_have_to_count_alike() {
-    let s = setup(
-        "discs",
-        "{album}/<{disc_number}-><{track_number} - >{title}",
-    );
+    let s = setup("{album}/<{disc_number}-><{track_number} - >{title}");
     let disc = |n: &'static str, total: &'static str| -> [(&'static str, &'static str); 2] {
         [("disc_number", n), ("disc_total", total)]
     };
@@ -247,7 +241,7 @@ fn an_albums_discs_have_to_count_alike() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_wrong_value_is_reported_once() {
-    let s = setup("wrong-values", "{album}/{disc_number}-{title}");
+    let s = setup("{album}/{disc_number}-{title}");
     let retag = |track_no: &str| {
         for n in [1, 2] {
             let path = s
@@ -287,7 +281,7 @@ fn a_wrong_value_is_reported_once() {
 
 #[test]
 fn names_are_split_at_library_setups_phrases() {
-    let s = setup("split", "{album_artist}/{album}/<{track_number} - >{title}");
+    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, artist) in [(1, "Ado feat. Eve"), (2, "Rin (CV. Riho)")] {
         let edit = [
@@ -329,7 +323,7 @@ fn names_are_split_at_library_setups_phrases() {
 
 #[test]
 fn tracks_need_only_the_first_album_artist_alike() {
-    let s = setup("first", "{album_artist}/{album}/<{track_number} - >{title}");
+    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, credit) in [(1, "Ado;Eve"), (2, "Ado;Rin")] {
         let edit = [("album_artist", credit.into())];
@@ -348,10 +342,7 @@ fn tracks_need_only_the_first_album_artist_alike() {
 
 #[test]
 fn substitutions_change_tags_on_import_once_names_are_split() {
-    let s = setup(
-        "substitute",
-        "{album_artist}/{album}/<{track_number} - >{title}",
-    );
+    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let mut setup = s.lib.library_setup().unwrap();
     setup.rules.substitutions = vec![
         Substitution {
@@ -398,10 +389,7 @@ fn substitutions_change_tags_on_import_once_names_are_split() {
 
 #[test]
 fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
-    let s = setup(
-        "collection",
-        "{collection}/{album}/<{track_number} - >{title}",
-    );
+    let s = setup("{collection}/{album}/<{track_number} - >{title}");
     let plan = s.plan([&[], &[]]);
     assert!(plan.ready(), "{:?}", plan.problems);
     assert_eq!(
@@ -444,7 +432,7 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
 
 #[test]
 fn an_undone_import_leaves_the_library_and_shows_in_the_inbox_again() {
-    let s = setup("undo", "{collection}/{album}/<{track_number} - >{title}");
+    let s = setup("{collection}/{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
     let covers = CoverCache::new(dir.join("cache")).unwrap();
     let edits: Edits = s
@@ -507,7 +495,7 @@ fn move_import(s: &Setup, covers: &CoverCache, trash: &Path) -> import::ImportRe
 // Bugs caught: 0, False positives: 0
 #[test]
 fn an_undone_move_brings_the_originals_back_from_the_trash() {
-    let s = setup("undo-move", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
     let covers = CoverCache::new(dir.join("cache")).unwrap();
     let (inbox, trash) = (dir.join("Inbox/Record"), dir.join("Trash"));
@@ -561,7 +549,7 @@ fn an_undone_move_brings_the_originals_back_from_the_trash() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn an_undo_stopped_part_way_can_be_done_again() {
-    let s = setup("undo-move-again", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
     let covers = CoverCache::new(dir.join("cache")).unwrap();
     // Two discs, and a file takes the place of the second's folder.
@@ -591,7 +579,7 @@ fn an_undo_stopped_part_way_can_be_done_again() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_move_without_its_trash_folder_is_a_copy() {
-    let s = setup("move-no-trash", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
     let covers = CoverCache::new(dir.join("cache")).unwrap();
     let done = move_import(&s, &covers, &dir.join("Unmounted/Trash"));
@@ -636,7 +624,7 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
         eprintln!("ffmpeg isn't installed: skipped");
         return;
     }
-    let s = setup("convert", "{collection}/{album}/<{track_number} - >{title}");
+    let s = setup("{collection}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     fs::remove_file(inbox.join("2.flac")).unwrap();
     wav(&inbox.join("2.wav"), false);
@@ -741,7 +729,7 @@ fn float_audio_isnt_imported() {
         eprintln!("ffmpeg isn't installed: skipped");
         return;
     }
-    let s = setup("float", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     fs::remove_file(inbox.join("2.flac")).unwrap();
     wav(&inbox.join("2.wav"), true);
@@ -764,7 +752,7 @@ fn float_audio_isnt_imported() {
 
 #[test]
 fn no_phrases_split_nothing() {
-    let s = setup("no-split", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     let mut setup = s.lib.library_setup().unwrap();
     setup.rules.split_at.clear();
     s.lib.set_library_setup(setup).unwrap();
@@ -778,10 +766,7 @@ fn no_phrases_split_nothing() {
 
 #[test]
 fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
-    let s = setup(
-        "split-filled",
-        "{album_artist}/{album}/<{track_number} - >{title}",
-    );
+    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for n in [1, 2] {
         let edit = [("artist", "Ado feat. Eve".into())];
@@ -805,7 +790,7 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
-    let mut s = setup("unreadable-date", "{album}/<{track_number} - >{title}");
+    let mut s = setup("{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, title, date) in [(1, "One", "2010/08/25"), (2, "Two", "2012")] {
         // Byte by byte: lofty doesn't write a date it can't read.
@@ -875,7 +860,7 @@ fn rescan(s: &Setup) {
 
 #[test]
 fn preserve_modification_date_keeps_the_albums_inbox_date() {
-    let s = setup("keep-added", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
     // The Inbox's date: its newest file's.
     let inbox_date = s.lib.album(&s.album).unwrap().unwrap().album.added_at;
@@ -920,7 +905,7 @@ fn preserve_modification_date_keeps_the_albums_inbox_date() {
 
 #[test]
 fn without_it_an_import_is_added_when_it_happens() {
-    let s = setup("import-time", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
     let before = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -944,7 +929,7 @@ fn without_it_an_import_is_added_when_it_happens() {
 
 #[test]
 fn with_no_inbox_date_it_falls_back_to_the_import_time() {
-    let s = setup("keep-unknown", "{album}/<{track_number} - >{title}");
+    let s = setup("{album}/<{track_number} - >{title}");
     touch_and_rescan(&s, [0, 0]);
     assert_eq!(s.lib.album(&s.album).unwrap().unwrap().album.added_at, 0);
     let mut inbox = s.lib.inbox_setup().unwrap();
@@ -1015,8 +1000,8 @@ fn comments(path: &Path) -> (String, Vec<(String, String)>) {
 
 #[test]
 fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
-    let dir = std::env::temp_dir().join(format!("coversync-unmapped-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
     for sub in ["Inbox", "Lib", "cache"] {
         fs::create_dir_all(dir.join(sub)).unwrap();
     }
@@ -1096,7 +1081,6 @@ fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
     assert!(!items.iter().any(|(k, _)| k == "ENCODER"), "{items:?}");
     // The original is untouched.
     assert_eq!(fs::read(&source).unwrap(), original);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 // Conditional folder structures only require and enforce agreement on the
@@ -1112,7 +1096,7 @@ fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement
 {% endif %}
 /{title}
 "#;
-    let s = setup("conditional-plan", structure);
+    let s = setup(structure);
 
     // Soundtracks branch: album_artist is neither required nor checked for agreement.
     let ost = s.plan([
@@ -1172,7 +1156,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
   Other/{album}/{% if not single %}{track_number} - {% endif %}{title}
 {% endif %}
 "#;
-    let s = setup("pred-agreement", structure);
+    let s = setup(structure);
     // Use `; ` as separator so multi-value genres split.
     let mut ls = s.lib.library_setup().unwrap();
     ls.rules.separator = "; ".into();
@@ -1252,10 +1236,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
 fn compound_condition_attribution_and_unparseable_year_attention() {
     // 1. `single or track_number == "01"` on a 2-track, 1-disc album: `single`
     // is false on both tracks; only `track_number` differs (allowed per track).
-    let s1 = setup(
-        "compound-single",
-        r#"{album}/{% if single or track_number == "01" %}Lead - {% endif %}{title}"#,
-    );
+    let s1 = setup(r#"{album}/{% if single or track_number == "01" %}Lead - {% endif %}{title}"#);
     let ok = s1.plan([
         &[("disc_total", "1"), ("track_total", "2")],
         &[("disc_total", "1"), ("track_total", "2")],
@@ -1288,7 +1269,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // 2. `year == "2020" and track_number == "01"` where tracks have different
     // months in 2020: the `year` atom is true on both, so `date` is not flagged.
     let s2 = setup(
-        "compound-year",
         r#"{album}/{% if year == "2020" and track_number == "01" %}First - {% endif %}{title}"#,
     );
     let same_year = s2.plan([&[("date", "2020-01")], &[("date", "2020-02")]]);
@@ -1303,7 +1283,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // track 01 short-circuits without reading genre; tracks 02 & 03 differ in genre but both
     // take the false branch, so `genre` must not be flagged.
     let s2b = setup(
-        "compound-shortcircuit",
         r#"{album}/{% if track_number == "01" or (genre == "Live" and title == "Encore") %}Special - {% endif %}{title}"#,
     );
     track(
@@ -1342,7 +1321,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // the `and` sub-expression is false on both tracks even though genre differs;
     // only track_number selects the branch -> `genre` must not be flagged.
     let s2c = setup(
-        "compound-false-and",
         r#"{album}/{% if (genre == "Live" and title == "Encore") or track_number == "01" %}Special - {% endif %}{title}"#,
     );
     let false_and = s2c.plan([&[("genre", "Live")], &[("genre", "Rock")]]);
@@ -1357,7 +1335,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // track 01 is Intro (true); tracks 02 and 03 differ in genre and neither is Intro (both false).
     // Only 02 & 03 inspect genre and both take the false branch -> `genre` must not be flagged.
     let s2d = setup(
-        "compound-inner-or",
         r#"{album}/{% if (track_number == "01" or genre == "Live") and title == "Intro" %}Special - {% endif %}{title}"#,
     );
     track(
@@ -1401,7 +1378,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // 2e. Same album folder tag rendered in separate branches of a per-track condition:
     // differing `label` across branches must still be flagged so one album isn't split.
     let s2e = setup(
-        "cross-branch-label",
         r#"{% if track_number == "01" %}{label}/Lead - {% else %}{label}/{% endif %}{title}"#,
     );
     let split_label = s2e.plan([&[("label", "Sony")], &[("label", "Warner")]]);
@@ -1411,7 +1387,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // tracks 02 & 03 differ in genre and in outer predicate outcome, but their enclosing `and` is
     // false for both -> `genre` must not be flagged.
     let s2f = setup(
-        "nested-parent-and",
         r#"{album}/{% if ((track_number == "01" or genre == "Live") and title == "Intro") or track_number == "02" %}Hit - {% endif %}{title}"#,
     );
     track(
@@ -1449,7 +1424,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // 2g. Length-limited tag agreeing after truncation across branches (`Sony US` / `Sony UK` -> `Sony`),
     // while a label only one track has is named, even where the other's folder has that text.
     let s2g = setup(
-        "cross-branch-limit",
         r#"{% if track_number == "01" %}{label:4}/Lead - {% else %}{label:4}/{% endif %}{title}"#,
     );
     let same_prefix = s2g.plan([&[("label", "Sony US")], &[("label", "Sony UK")]]);
@@ -1459,7 +1433,6 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         same_prefix.disagree
     );
     let s2h = setup(
-        "cross-branch-suppressed-opt",
         r#"{% if track_number == "01" %}Indie<{disc_number}-{label}>/Lead - {% else %}{label}/{% endif %}{title}"#,
     );
     let suppressed = s2h.plan([
@@ -1471,13 +1444,10 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // 2h. `{album:6}` still flags distinct album titles (`Record US` vs `Record UK`) so the index
     // doesn't split one folder into two Library albums; `<{track_number} of {track_total} - >`
     // flags disagreeing `track_total` (1 vs 2) even when track 1 hides the optional as a single.
-    let s2i = setup("album-limit-split", "{album:6}/{title}");
+    let s2i = setup("{album:6}/{title}");
     let album_split = s2i.plan([&[("album", "Record US")], &[("album", "Record UK")]]);
     assert_eq!(album_split.disagree, ["album"]);
-    let s2j = setup(
-        "opt-track-total",
-        "{album}/<{track_number} of {track_total} - >{title}",
-    );
+    let s2j = setup("{album}/<{track_number} of {track_total} - >{title}");
     let opt_total = s2j.plan([
         &[("disc_total", "1"), ("track_total", "1")],
         &[("disc_total", "1"), ("track_total", "2")],
@@ -1487,10 +1457,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     // 3. Needs attention: `date` is statically required AND `{year}` is used in a
     // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
     // (never `missing: []` with `tracks: 1`).
-    let s3 = setup(
-        "year-attention",
-        r#"{% if collection %}{collection}/{% endif %}{year}/{album}/{title}"#,
-    );
+    let s3 = setup(r#"{% if collection %}{collection}/{% endif %}{year}/{album}/{title}"#);
     let mut ls = s3.lib.library_setup().unwrap();
     ls.rules.required_tags = vec!["date".into()];
     s3.lib.set_library_setup(ls.clone()).unwrap();
@@ -1540,10 +1507,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
 fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     use coversync_core::rules::{CustomTag, CustomTagScope};
 
-    let s = setup(
-        "custom-tags-e2e",
-        "{album_artist}/{album}/<{track_number} - >{title}",
-    );
+    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
     let inbox_dir = dir.join("Inbox/Record");
     // Write a raw Vorbis comment `SERIES=Macross` BEFORE `series` is registered as a custom tag.
@@ -1679,7 +1643,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn import_plan_refuses_structure_that_splits_album_across_folders() {
-    let s = setup("split-guard", "{artist}/{album}/{title}");
+    let s = setup("{artist}/{album}/{title}");
     let plan = s.plan([&[("artist", "Alice")], &[("artist", "Bob")]]);
     assert!(!plan.ready());
     assert!(
@@ -1691,7 +1655,7 @@ fn import_plan_refuses_structure_that_splits_album_across_folders() {
     );
 
     // Multi-disc subfolders share one album directory and remain allowed.
-    let discs = setup("disc-guard", "{album}/Disc {disc_number}/{title}");
+    let discs = setup("{album}/Disc {disc_number}/{title}");
     let ok = discs.plan([&[("disc_number", "1")], &[("disc_number", "2")]]);
     assert!(ok.ready(), "{ok:?}");
 }

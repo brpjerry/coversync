@@ -1,5 +1,4 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -10,31 +9,6 @@ use tower::ServiceExt;
 use crate::auth::Scope;
 use crate::events::Notice;
 use crate::{Shared, app, test_state};
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-mcp-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Minimal valid FLAC file with Vorbis comments.
 fn flac(path: &Path, comments: &[&str]) {
@@ -198,7 +172,7 @@ fn album_id(list: &Value, index: usize) -> String {
 // Bugs caught: 1, False positives: 0
 #[tokio::test]
 async fn mcp_requires_manage_auth_and_enforces_origin() {
-    let tmp = Scratch::new("auth-origin");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     let store = state.auth.store();
     let (id, manage) = store.add_device("other", Scope::Manage, 1).unwrap();
@@ -236,7 +210,7 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
 // Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn mcp_handshake_lists_tools_resources_and_prompts() {
-    let tmp = Scratch::new("handshake");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     state.lib.set_acoustid_key(Some("top-secret-9876")).unwrap();
 
@@ -331,7 +305,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_read_tools_end_to_end_including_cover_images() {
-    let tmp = Scratch::new("read-tools");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
     let track = |file: &str, artist: &str, title: &str, number: &str| {
@@ -519,7 +493,7 @@ fn identify_reply_moves_shared_suggestions_to_the_album() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
-    let tmp = Scratch::new("mcp-mutations");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -696,7 +670,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_setup_patch_restructure_rescan_and_delete() {
-    let tmp = Scratch::new("mcp-maintenance");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     state
         .lib

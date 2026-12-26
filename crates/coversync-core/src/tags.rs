@@ -1654,15 +1654,13 @@ mod tests {
 
     #[test]
     fn a_failed_copy_leaves_its_folder_empty() {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-copy-failure-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let src = dir.join("not-a-file");
         fs::create_dir_all(&src).unwrap();
         let dest = dir.join("album/failed.wav");
         assert!(copy_with_tags_hashed(&src, &dest, &[], &[], None, false).is_err());
         assert_eq!(fs::read_dir(dir.join("album")).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1717,8 +1715,8 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn a_new_primary_tag_keeps_values_from_the_old_one() {
-        let dir = std::env::temp_dir().join(format!("coversync-tags-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
         let _ = fs::remove_file(&dest);
         wav_with_info(&src);
@@ -1740,14 +1738,13 @@ mod tests {
         assert!(embedded_cover(&dest).unwrap().is_some());
         // The source is only read.
         assert!(embedded_cover(&src).unwrap().is_none());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn replaced_art_takes_the_front_covers_place() {
-        let dir = std::env::temp_dir().join(format!("coversync-art-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         for name in ["old.wav", "kept.wav", "new.wav"] {
             let _ = fs::remove_file(path(name));
@@ -1798,7 +1795,6 @@ mod tests {
         let fronts = types.iter().filter(|t| **t == PictureType::CoverFront);
         assert_eq!(fronts.count(), 1);
         assert!(types.contains(&PictureType::CoverBack));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A FLAC file with these Vorbis comments and a few bytes standing for
@@ -1832,8 +1828,8 @@ mod tests {
 
     #[test]
     fn a_upc_comment_is_read_though_lofty_leaves_it_out() {
-        let dir = std::env::temp_dir().join(format!("coversync-upc-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         flac_with_comments(&path, &["TITLE=もし、", "upc= 4547366860535 "]);
         assert_eq!(upc(&path).as_deref(), Some("4547366860535"));
@@ -1852,13 +1848,12 @@ mod tests {
         flac_with_comments(&path, &["TITLE=もし、"]);
         assert_eq!(upc(&path), None);
         assert_eq!(upc(&dir.join("missing.flac")), None);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn names_held_several_times_are_read_together_when_one_splits() {
-        let dir = std::env::temp_dir().join(format!("coversync-multi-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         let split = crate::split::Splitter::new(";", &["feat.".into()]);
         flac_with_comments(&path, &["ARTIST=A feat. B", "ARTIST=C", "TITLE=T"]);
@@ -1942,7 +1937,6 @@ mod tests {
             month.rewrite("date", &read.values["date"]).unwrap(),
             "2003-06-01"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A FLAC file's own Vorbis comments: its vendor string and every
@@ -1973,9 +1967,8 @@ mod tests {
 
     #[test]
     fn an_import_keeps_the_tags_lofty_has_no_key_for() {
-        let dir = std::env::temp_dir().join(format!("coversync-keep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.flac"), dir.join("out.flac"));
         let comments = [
             "TITLE=Song",
@@ -2007,14 +2000,12 @@ mod tests {
         assert_eq!(keys(&items, "ENCODER").count(), 0, "{items:?}");
         // The source is only read.
         assert_eq!(vorbis(&src).1.len(), comments.len());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_vendor_string_and_encoder_stay_apart() {
-        let dir = std::env::temp_dir().join(format!("coversync-vendor-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(&path("in.flac"), &["TITLE=Song", "ENCODER=EAC"]);
         let number = [("track_number", "1".to_string())];
@@ -2034,14 +2025,12 @@ mod tests {
         let (vendor, items) = vorbis(&path("c.flac"));
         assert_eq!(vendor, "coversync");
         assert_eq!(keys(&items, "ENCODER").collect::<Vec<_>>(), ["X"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_tag_edit_keeps_the_tags_lofty_has_no_key_for() {
-        let dir = std::env::temp_dir().join(format!("coversync-edit-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         flac_with_comments(&path, &["TITLE=Song", "TITLE_KO=노래", "ARTIST=A"]);
         let edit = [("title", "New".into())];
@@ -2052,16 +2041,14 @@ mod tests {
         assert!(has(&items, "ARTIST", "A"));
         assert_eq!(vendor, "coversync");
         assert_eq!(keys(&items, "ENCODER").count(), 0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_collection_is_a_kind_written_in_each_formats_own_way() {
         use lofty::file::AudioFile;
         use lofty::mp4::AtomIdent;
-        let dir = std::env::temp_dir().join(format!("coversync-collection-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(&path("a.flac"), &["TITLE=Song", "collection=Old"]);
         assert_eq!(
@@ -2155,16 +2142,14 @@ mod tests {
                 .any(|(k, _)| k.eq_ignore_ascii_case("COLLECTION")),
             "{items:?}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(unix)]
     fn a_prepared_copy_is_private_and_named_to_its_owner_first() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("coversync-prepare-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         flac_with_comments(&path, &["TITLE=Song"]);
         let (copy, _file) = new_beside(&path).unwrap();
@@ -2189,15 +2174,13 @@ mod tests {
         });
         assert!(err.is_err());
         assert!(!refused.unwrap().exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn flac_pictures_and_kept_tags_go_together() {
-        let dir = std::env::temp_dir().join(format!("coversync-flacart-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(&path("in.flac"), &["TITLE=Song", "ALBUM_JP=アルバム"]);
         let mut png = std::io::Cursor::new(Vec::new());
@@ -2233,14 +2216,12 @@ mod tests {
         let (_, items) = vorbis(&path("again.flac"));
         assert!(has(&items, "ALBUM_JP", "アルバム"));
         assert!(has(&items, "TITLE", "New"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_edit_keeps_order_ratings_and_flags_as_written() {
-        let dir = std::env::temp_dir().join(format!("coversync-order-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2272,16 +2253,14 @@ mod tests {
         let (vendor, items) = vorbis(&path("enc.flac"));
         assert_eq!(vendor, "coversync");
         assert_eq!(keys(&items, "ENCODER").collect::<Vec<_>>(), ["coversync"]);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn replacing_art_leaves_a_tag_the_format_cant_write() {
         use lofty::id3::v2::{Frame, Id3v2Tag, PrivateFrame};
-        let dir = std::env::temp_dir().join(format!("coversync-roid3-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let cover = |edge: u32| {
             let mut png = std::io::Cursor::new(Vec::new());
@@ -2327,7 +2306,6 @@ mod tests {
                 if private.owner == "coversync" && private.private_data.as_ref() == [1, 2, 3]
         )));
         assert_eq!(kept.title().as_deref(), Some("Song"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2335,9 +2313,8 @@ mod tests {
     fn an_mp3s_ape_tag_is_left_as_it_is() {
         use lofty::ape::{ApeItem, ApeTag};
         use lofty::id3::v2::Id3v2Tag;
-        let dir = std::env::temp_dir().join(format!("coversync-mp3ape-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.mp3"), dir.join("out.mp3"));
         fs::write(&src, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
         let cover = |edge: u32| {
@@ -2383,14 +2360,12 @@ mod tests {
         assert!(copy_with_tags(&src, &dest, &[("title", "New".into())], Some(&new), true).unwrap());
         assert_eq!(embedded_cover(&dest).unwrap().unwrap(), new.data());
         assert_eq!(after_id3v2(&dest), before);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ratings_and_comments_lofty_cant_name_stay_as_written() {
-        let dir = std::env::temp_dir().join(format!("coversync-ratings-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2412,16 +2387,14 @@ mod tests {
         assert!(has(&items, "GENRE", "Anime"));
         // A comment with no name, as read.
         assert!(has(&items, "", "legacy"), "{items:?}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn id3v2_urls_and_untouched_tags_are_kept() {
         use lofty::id3::v2::{Frame, FrameId, Id3v2Tag, UrlLinkFrame};
-        let dir = std::env::temp_dir().join(format!("coversync-id3url-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
         wav_with_info(&src);
         // A RIFF INFO item lofty has no key for, beside the ID3v2 tag.
@@ -2450,15 +2423,13 @@ mod tests {
         assert_eq!(tag.track(), Some(1));
         // The RIFF INFO tag wasn't touched.
         assert_eq!(wav.riff_info().unwrap().get("IXYZ"), Some("kept"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn mp4_atoms_lofty_has_no_key_for_are_kept() {
         use lofty::mp4::{Atom, AtomData, AtomIdent, Mp4File};
-        let dir = std::env::temp_dir().join(format!("coversync-mp4-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.m4a"), dir.join("out.m4a"));
         fs::write(&src, include_bytes!("../tests/fixtures/silence.m4a")).unwrap();
         let mut ilst = lofty::mp4::Ilst::default();
@@ -2487,14 +2458,12 @@ mod tests {
         );
         assert_eq!(ilst.title().as_deref(), Some("Song"));
         assert_eq!(ilst.track(), Some(1));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ape_tags_arent_written() {
-        let dir = std::env::temp_dir().join(format!("coversync-ape-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wv"), dir.join("out.wv"));
         fs::write(&src, include_bytes!("../tests/fixtures/silence.wv")).unwrap();
         let refused_whole = || {
@@ -2513,7 +2482,6 @@ mod tests {
         lofty::tag::Accessor::set_title(&mut ape, "Song".into());
         ape.save_to_path(&src, WriteOptions::default()).unwrap();
         refused_whole();
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A FLAC file with no Vorbis comments at all, behind `id3`.
@@ -2535,9 +2503,8 @@ mod tests {
     #[test]
     fn a_rating_from_another_tag_gets_its_providers_key() {
         use lofty::id3::v2::{Frame, Id3v2Tag, PopularimeterFrame};
-        let dir = std::env::temp_dir().join(format!("coversync-popm-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let mut id3 = Id3v2Tag::new();
         id3.set_title("Song".into());
@@ -2565,15 +2532,13 @@ mod tests {
             ratings,
             [("RATING:MusicBee", "80"), ("RATING", "a=b@example.org|3|0")]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn two_icons_of_one_kind_leave_the_file_unchanged() {
-        let dir = std::env::temp_dir().join(format!("coversync-icons-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(&path("in.flac"), &["TITLE=Song"]);
         let icon = |edge: u32| {
@@ -2597,16 +2562,14 @@ mod tests {
         let refused = copy_with_tags(&path("in.flac"), &path("out.flac"), &genre, None, false);
         assert!(refused.unwrap_err().to_string().contains("duplicate icon"));
         assert!(!path("out.flac").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn unsynchronised_id3v2_frames_are_written_back_plainly() {
         use lofty::id3::v2::Frame;
-        let dir = std::env::temp_dir().join(format!("coversync-unsync-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
         // Both the tag and its PRIV frame are unsynchronised: FF 00 00 and
         // FF 00 E0 on disk decode to FF 00 and FF E0.
@@ -2638,14 +2601,12 @@ mod tests {
             read_kinds(&dest, false, &[]).unwrap().values["track_number"],
             "1"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ratings_keep_their_order_whatever_the_case_of_their_names() {
-        let dir = std::env::temp_dir().join(format!("coversync-rorder-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2663,14 +2624,12 @@ mod tests {
             ratings,
             [("RATING:MusicBee", "80"), ("rating:MusicBee", "60")]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn taking_ratings_out_leaves_the_other_comments_in_order() {
-        let dir = std::env::temp_dir().join(format!("coversync-corder-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2703,7 +2662,6 @@ mod tests {
         );
         // The blank that stood in for the rating isn't written.
         assert!(items.iter().all(|(_, v)| !v.is_empty()), "{items:?}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -2712,9 +2670,8 @@ mod tests {
         // As the live Inbox had them (2026-11-28): a total in its own field
         // and again in the number or under the TOTALTRACKS alias. The
         // imports wrote TRACKTOTAL or DISCTOTAL twice.
-        let dir = std::env::temp_dir().join(format!("coversync-total2-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         // Each file, and what it has after a genre-only edit (as a tag save
         // sends): TRACKNUMBER, TRACKTOTAL, DISCNUMBER, DISCTOTAL.
         type Numbers<'a> = [&'a [&'a str]; 4];
@@ -2786,14 +2743,12 @@ mod tests {
                 );
             }
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn number_pairs_dont_reorder_the_other_comments() {
-        let dir = std::env::temp_dir().join(format!("coversync-npair-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2822,14 +2777,12 @@ mod tests {
         assert!(has(&items, "TRACKNUMBER", "1"));
         assert!(has(&items, "TRACKTOTAL", "10"));
         assert!(!items.iter().any(|(k, _)| k == "TOTALTRACKS"), "{items:?}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_cleared_track_number_doesnt_come_back_from_its_old_name() {
-        let dir = std::env::temp_dir().join(format!("coversync-tracknum-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2867,14 +2820,12 @@ mod tests {
             "{items:?}"
         );
         assert!(has(&items, "UPC", "111"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clearing_the_rating_clears_every_rating() {
-        let dir = std::env::temp_dir().join(format!("coversync-rclear-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         flac_with_comments(
             &path("in.flac"),
@@ -2904,7 +2855,6 @@ mod tests {
         let (vendor, items) = vorbis(&path("only-out.flac"));
         assert_eq!(vendor, "coversync");
         assert!(items.is_empty(), "{items:?}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `wav_with_info`'s WAV with `id3` as its ID3 chunk.
@@ -2927,9 +2877,8 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn id3v2_frames_lofty_cant_write_back_leave_the_file_unchanged() {
-        let dir = std::env::temp_dir().join(format!("coversync-id3refuse-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let values = [("track_number", "1".to_string())];
         // ID3v2.4: a PRIV frame with a data length indicator (flags 00 01),
         // its payload led by the four-byte length.
@@ -2951,16 +2900,14 @@ mod tests {
         let refused = copy_with_tags(&src, &dir.join("v22-out.wav"), &values, None, false);
         assert!(refused.unwrap_err().to_string().contains("XYZ"));
         assert!(!dir.join("v22-out.wav").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn a_chapter_by_times_is_kept() {
         use lofty::id3::v2::Frame;
-        let dir = std::env::temp_dir().join(format!("coversync-chap-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
         // ID3v2.4: chapter ch0, 0 to 1000 ms, no byte offsets, titled Intro.
         wav_with_id3_chunk(
@@ -2991,16 +2938,14 @@ mod tests {
             _ => None,
         });
         assert_eq!(title.as_deref(), Some("Intro"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn id3v2_frames_lofty_has_no_key_for_are_kept() {
         use lofty::id3::v2::{Frame, Id3v2Tag, PrivateFrame};
-        let dir = std::env::temp_dir().join(format!("coversync-id3-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
         wav_with_info(&src);
         // WAV's primary tag: ID3v2, with a user text frame and a private one.
@@ -3025,14 +2970,12 @@ mod tests {
         )));
         assert_eq!(tag.title().as_deref(), Some("Song"));
         assert_eq!(tag.track(), Some(1));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_editor_sees_every_kind_and_the_tags_no_kind_names() {
-        let dir = std::env::temp_dir().join(format!("coversync-filetags-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         flac_with_comments(
             &path,
@@ -3069,14 +3012,12 @@ mod tests {
             !other.iter().any(|(k, _)| *k == "LABEL" || *k == "TITLE"),
             "{other:?}"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_edit_sets_any_kind_and_keeps_the_rest() {
-        let dir = std::env::temp_dir().join(format!("coversync-kindedit-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.flac");
         flac_with_comments(
             &path,
@@ -3103,14 +3044,12 @@ mod tests {
             file_tags(&path, "; ", &[]).unwrap().values["track_total"],
             "13"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_editor_doesnt_take_the_vendor_for_an_encoder() {
-        let dir = std::env::temp_dir().join(format!("coversync-noenc-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         // The fixture's vendor string is "coversync".
         flac_with_comments(&path("plain.flac"), &["TITLE=Song"]);
@@ -3139,7 +3078,6 @@ mod tests {
             read_kinds(&path("enc.flac"), false, &[]).unwrap().values["encoder"],
             "flac 1.4"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An MP3 with an ID3v2 tag holding a title, an artist URL (WOAR), a
@@ -3190,9 +3128,8 @@ mod tests {
         use lofty::ape::{ApeItem, ApeTag};
         use lofty::id3::v2::{ExtendedTextFrame, Frame, Id3v2Tag};
         use lofty::mp4::{Atom, AtomData, AtomIdent};
-        let dir = std::env::temp_dir().join(format!("coversync-blocks-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let other = |tags: &FileTags| -> Vec<(String, String)> { tags.other.clone() };
         let has_other = |tags: &FileTags, k: &str, v: &str| {
@@ -3319,15 +3256,13 @@ mod tests {
             "{:?}",
             other(&tags)
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn an_edit_writes_a_kind_where_the_file_has_it() {
-        let dir = std::env::temp_dir().join(format!("coversync-kindkey-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
 
         // FLAC: lyrics edited where they are (UNSYNCEDLYRICS), not added
@@ -3386,7 +3321,6 @@ mod tests {
         let publisher = [("publisher", "Lantis".to_string())];
         assert!(check_kinds(&path("a.m4a"), &publisher, &[]).is_err());
         assert!(check_kinds(&path("a.flac"), &publisher, &[]).is_ok());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3431,9 +3365,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_damaged_aac_file_is_read_in_finite_time() {
-        let dir = std::env::temp_dir().join(format!("coversync-aac-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("damaged.aac");
         let mut bytes = b"RS\0mvhdhdlp\0Nsvpk".to_vec();
         bytes.extend([0xFF, 0xF1, 0, 0, 0, b'p', b'k', 0xFF, 0xF1, 0, 0, 0, 0]);
@@ -3444,15 +3377,13 @@ mod tests {
         std::thread::spawn(move || done.send(read(&path, &[]).is_err()));
         let refused = finished.recv_timeout(std::time::Duration::from_secs(20));
         assert_eq!(refused, Ok(true));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_whole_date_in_an_id3v23_year_frame_is_read_and_kept() {
-        let dir = std::env::temp_dir().join(format!("coversync-tyer-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.mp3");
         // Byte by byte, as lofty doesn't write ID3v2.3's TYER.
         let mut file = b"ID3\x03\x00\x00\x00\x00\x00\x15TYER\0\0\0\x0b\0\0\x002010-08-25".to_vec();
@@ -3467,7 +3398,6 @@ mod tests {
         let edit = [("title", "Song".into())];
         write(&path, &edit, &[]).unwrap();
         assert_eq!(read(&path, &[]).unwrap().values["date"], "2010-08-25");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// An MP3 with an ID3v2 tag of `version` made of `frames`, byte by byte.
@@ -3506,9 +3436,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn an_mp3s_unreadable_fields_are_left_out_but_kept_by_edits() {
-        let dir = std::env::temp_dir().join(format!("coversync-unread-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (path, copy) = (dir.join("a.mp3"), dir.join("copy.mp3"));
         let long = [b"\0".as_slice(), &b"some time in 2010, ".repeat(20)].concat();
         // The tag's version, its unreadable frames, their names in the
@@ -3608,15 +3537,13 @@ mod tests {
                 assert_eq!(read(&path, &[]).unwrap().album.as_deref(), Some(album));
             }
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_date_typed_or_cleared_replaces_one_that_cant_be_read() {
-        let dir = std::env::temp_dir().join(format!("coversync-baddate-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.mp3");
         let (date, comment) = (b"\x002010/08/25", b"\0eng");
         for typed in ["2010-08-25", ""] {
@@ -3634,15 +3561,13 @@ mod tests {
         mp3_with_frames(&path, 4, &[("TDRC", b"\x032010/08/25")]);
         write(&path, &[("date", String::new())], &[]).unwrap();
         assert!(!read(&path, &[]).unwrap().values.contains_key("date"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn an_unreadable_field_an_edit_couldnt_keep_leaves_the_file_unchanged() {
-        let dir = std::env::temp_dir().join(format!("coversync-unkept-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.mp3");
         let edit = [("album", "Album".into())];
         let title: (&str, &[u8]) = ("TIT2", b"\0Song");
@@ -3671,7 +3596,7 @@ mod tests {
             assert!(refused.contains(what), "{refused}");
             assert!(refused.contains("it wasn't modified"), "{refused}");
             assert_eq!(fs::read(&path).unwrap(), before);
-            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
         }
         // Of a track number and total in one frame, neither is known.
         mp3_with_frames(&path, 4, &[title, ("TRCK", b"\x095/12")]);
@@ -3685,15 +3610,13 @@ mod tests {
         }
         write(&path, &[number, total], &[]).unwrap();
         assert!(has_frame(&path, "TRCK", b"\x035/12"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_file_whose_audio_is_cut_off_isnt_imported_with_new_tags() {
-        let dir = std::env::temp_dir().join(format!("coversync-noaudio-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (path, dest) = (dir.join("a.mp3"), dir.join("copy.mp3"));
         mp3_with_frames(&path, 4, &[("TIT2", b"\0Song")]);
         // Cut off within the first frame of audio: the tag can still be read.
@@ -3704,16 +3627,14 @@ mod tests {
         assert!(probe_tags(&path, false).is_ok());
         let genre = [("genre", "Rock".to_string())];
         assert!(copy_with_tags(&path, &dest, &genre, None, false).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn each_of_two_alike_unreadable_frames_has_to_be_kept() {
-        let dir = std::env::temp_dir().join(format!("coversync-alike-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = dir.join("a.mp3");
         let comment: (&str, &[u8]) = ("COMM", b"\x03eng");
         mp3_with_frames(&path, 4, &[comment, comment]);
@@ -3721,7 +3642,6 @@ mod tests {
         assert!(unread::all_kept(&fs::read(&path).unwrap(), &aside));
         mp3_with_frames(&path, 4, &[comment]);
         assert!(!unread::all_kept(&fs::read(&path).unwrap(), &aside));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 1, False positives: 0
@@ -3730,9 +3650,8 @@ mod tests {
     fn mp3_comments_and_dates_as_their_formats_hold_them() {
         use lofty::TextEncoding;
         use lofty::id3::v2::{CommentFrame, Frame, Id3v2Tag, UniqueFileIdentifierFrame};
-        let dir = std::env::temp_dir().join(format!("coversync-mp3fmt-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let comment = |lang: &[u8; 3], description: &str, text: &str| {
             Frame::Comment(CommentFrame::new(
@@ -3810,16 +3729,13 @@ mod tests {
             "{:?}",
             tags.other
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn values_the_format_writes_its_own_way_are_kept_and_dropped_ones_refused() {
-        let dir = std::env::temp_dir().join(format!("coversync-norm-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let kinds = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
@@ -3866,16 +3782,14 @@ mod tests {
             assert!(refused.to_string().contains(dropped), "{refused}");
         }
         assert!(fs::read(path("a.m4a")).unwrap() == before);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 1, False positives: 0
     #[test]
     #[cfg(feature = "server")]
     fn id3v2_dates_urls_and_pairs_as_they_are_written() {
-        let dir = std::env::temp_dir().join(format!("coversync-id3pairs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         let kinds = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
@@ -3965,7 +3879,6 @@ mod tests {
             [&values["label"], &values["publisher"]],
             ["Lantis", "Bandai"]
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3978,10 +3891,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn custom_tags_round_trip_across_flac_mp3_and_m4a() {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-custom-tags-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let custom = vec![
             rules::CustomTag {
                 id: "series".into(),
@@ -4118,7 +4029,5 @@ mod tests {
                 Some("Macross")
             );
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

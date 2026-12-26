@@ -79,7 +79,7 @@ async fn the_watcher_sees_opus_files_made() {
         eprintln!("ffmpeg can't make Opus: skipped");
         return;
     }
-    let d = Daemon::new("opus-watched");
+    let d = Daemon::new();
     tone(&d.library.join("C/1.flac"), 300, &["TITLE=One"]);
     d.rescan();
     let (id, _) = d.device(Scope::Sync);
@@ -115,7 +115,7 @@ async fn a_device_takes_opus_and_goes_back() {
         return;
     }
     // Its FLACs have no audio in them: they can't be Opus.
-    let d = Daemon::new("opus");
+    let d = Daemon::new();
     let album = d.library.join("Artist C/Album Three");
     let tags = |title: &str| [format!("TITLE={title}"), "MY OWN=x".into()];
     let write = |name: &str, hz: u32, title: &str| {
@@ -193,7 +193,7 @@ async fn a_restart_carries_on() {
         eprintln!("ffmpeg can't make Opus: skipped");
         return;
     }
-    let mut d = Daemon::new("opus-restart");
+    let mut d = Daemon::new();
     for n in 1..5 {
         let path = d.library.join(format!("Artist C/Album Three/{n}.flac"));
         tone(&path, 100 * n, &["TITLE=One"]);
@@ -231,7 +231,7 @@ async fn a_check_amid_a_change_to_opus_leaves_no_flacs() {
         eprintln!("ffmpeg can't make Opus: skipped");
         return;
     }
-    let d = Daemon::new("opus-check");
+    let d = Daemon::new();
     let album = d.library.join("Artist C/Album Three");
     tone(&album.join("1.flac"), 300, &["TITLE=One"]);
     tone(&album.join("2.flac"), 400, &["TITLE=Two"]);
@@ -274,7 +274,7 @@ async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
         eprintln!("ffmpeg can't make Opus: skipped");
         return;
     }
-    let d = Daemon::new("opus-amid");
+    let d = Daemon::new();
     let album = d.library.join("Artist C/Album Three");
     tone(&album.join("1.flac"), 300, &["TITLE=One"]);
     tone(&album.join("2.flac"), 400, &["TITLE=Two"]);

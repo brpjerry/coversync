@@ -180,9 +180,8 @@ mod tests {
             eprintln!("ffmpeg isn't installed: skipped");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("coversync-transcode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         for (name, codec, converted) in [
             ("a.wav", "pcm_s24le", true),
@@ -224,6 +223,5 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(refused.contains("unsupported extra streams"), "{refused}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

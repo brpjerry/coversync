@@ -1,6 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::time::Duration;
 
 use coversync_core::Collection;
@@ -21,31 +20,6 @@ use crate::api::TagWriteError;
 use crate::events::Notice;
 use crate::scan_now;
 use crate::suggest::IdentifyRequest;
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-ops-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Minimal valid FLAC file with Vorbis comments and a short frame sync header.
 fn flac(path: &Path, comments: &[&str]) {
@@ -88,7 +62,7 @@ fn setup_state(dir: &Path) -> Shared {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn list_albums_filters_sorts_searches_and_paginates() {
-    let tmp = Scratch::new("list-albums");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -334,7 +308,7 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
-    let tmp = Scratch::new("bad-structure");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let mut lib_setup = state.lib.library_setup().unwrap();
     lib_setup.rules.required_tags = vec!["genre".into()];
@@ -369,7 +343,7 @@ async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn sorting_albums_puts_those_without_a_value_last() {
-    let tmp = Scratch::new("sort-albums");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     for (artist, tags) in [
         ("Alpha", &[][..]),
@@ -413,7 +387,7 @@ async fn sorting_albums_puts_those_without_a_value_last() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn list_tag_values_counts_facets_and_none() {
-    let tmp = Scratch::new("tag-values");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -458,7 +432,7 @@ async fn list_tag_values_counts_facets_and_none() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn get_album_view_compacts_shared_and_mixed_tags() {
-    let tmp = Scratch::new("compact-tags");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -526,7 +500,7 @@ async fn get_album_view_compacts_shared_and_mixed_tags() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn patch_library_and_inbox_setup_preserves_untouched_fields() {
-    let tmp = Scratch::new("setup-patch");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     state.lib.set_acoustid_key(Some("secret-key-1234")).unwrap();
 
@@ -603,7 +577,7 @@ async fn patch_library_and_inbox_setup_preserves_untouched_fields() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn dry_run_refuses_move_without_stored_library_db() {
-    let tmp = Scratch::new("dry-run-unstored");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let library = tmp.path().join("library");
     // Place a track directly in Library before any import (so no .coversync DB exists).
@@ -651,7 +625,7 @@ async fn dry_run_refuses_move_without_stored_library_db() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
-    let tmp = Scratch::new("rescan-busy");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
     scan_now(&state);
@@ -685,7 +659,7 @@ async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn identify_and_wait_errors_when_job_is_forgotten() {
-    let tmp = Scratch::new("identify-forgotten");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let album_id = "album-replaced".to_string();
     state.identify.running(&album_id);
@@ -720,7 +694,7 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn hide_tracks_imports_copies_hides_and_edits() {
-    let tmp = Scratch::new("hide-tracks-ops");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 

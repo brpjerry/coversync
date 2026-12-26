@@ -1208,8 +1208,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_marked_folder_is_remembered_for_its_server_only() {
-        let dir = std::env::temp_dir().join(format!("coversync-cli-memory-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let settings = |server: &str, root: &str| Settings {
             server: server.into(),
             root: root.into(),

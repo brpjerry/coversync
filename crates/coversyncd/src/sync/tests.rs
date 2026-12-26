@@ -76,24 +76,18 @@ pub(super) fn write_track(path: &Path, tags: &[String], audio: usize) {
 }
 
 pub(super) struct Daemon {
+    _temp: tempfile::TempDir,
     pub(super) dir: PathBuf,
     pub(super) library: PathBuf,
     pub(super) state: Shared,
     pub(super) router: Router,
 }
 
-impl Drop for Daemon {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 impl Daemon {
     /// A daemon over a Library of two albums, the first with a cover image.
-    pub(super) fn new(name: &str) -> Daemon {
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-sync-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    pub(super) fn new() -> Daemon {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_path_buf();
         let library = dir.join("library");
         let one = library.join("Artist A/Album One");
         write_track(
@@ -118,6 +112,7 @@ impl Daemon {
             })
             .unwrap();
         let d = Daemon {
+            _temp: temp,
             router: crate::app(state.clone()),
             dir,
             library,
@@ -518,7 +513,7 @@ pub(super) async fn covers_made(d: &Daemon, token: &str) {
 
 #[tokio::test]
 async fn a_device_follows_the_library() {
-    let d = Daemon::new("follows");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let phone = Client::new(&d, token.clone(), "phone");
@@ -615,7 +610,7 @@ async fn a_device_follows_the_library() {
 #[tokio::test]
 async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
     use std::os::unix::fs::PermissionsExt;
-    let d = Daemon::new("unreadable");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let phone = Client::new(&d, token.clone(), "phone");
@@ -652,7 +647,7 @@ async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn an_index_made_anew_costs_a_device_nothing() {
-    let mut d = Daemon::new("anew");
+    let mut d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let phone = Client::new(&d, token.clone(), "phone");
@@ -687,7 +682,7 @@ fn cover_files(d: &Daemon) -> Vec<String> {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_cover_that_failed_is_made_after_an_hour() {
-    let d = Daemon::new("cover-again");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     let image = d.library.join("Artist A/Album One/cover.png");
     std::fs::remove_file(&image).unwrap();
@@ -714,7 +709,7 @@ async fn a_cover_that_failed_is_made_after_an_hour() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn cover_files_no_device_takes_are_removed() {
-    let d = Daemon::new("cover-tidy");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     let tidied = async || {
         covers_made(&d, &token).await;
@@ -755,7 +750,7 @@ async fn cover_files_no_device_takes_are_removed() {
 #[test]
 fn a_sync_amid_the_first_scan_deletes_nothing() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let mut d = Daemon::new("first-scan");
+    let mut d = Daemon::new();
     for n in 1..=1000 {
         write_track(
             &d.library.join(format!("Many/Tracks/{n}.flac")),
@@ -806,7 +801,7 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
 #[tokio::test]
 async fn a_folder_the_first_scan_cant_read_deletes_nothing() {
     use std::os::unix::fs::PermissionsExt;
-    let mut d = Daemon::new("first-unreadable");
+    let mut d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let phone = Client::new(&d, token.clone(), "phone");
@@ -830,7 +825,7 @@ async fn a_folder_the_first_scan_cant_read_deletes_nothing() {
 
 #[tokio::test]
 async fn a_copied_folder_is_adopted_by_samples() {
-    let d = Daemon::new("adopt");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Manage);
     covers_made(&d, &token).await;
     let player = Client::new(&d, token, "player");
@@ -884,7 +879,7 @@ async fn a_copied_folder_is_adopted_by_samples() {
 
 #[tokio::test]
 async fn downloads_resume_and_changed_files_are_gone() {
-    let d = Daemon::new("content");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     let path = d.library.join("Artist A/Album One/01 - One.flac");
     let data = std::fs::read(&path).unwrap();
@@ -929,7 +924,7 @@ async fn downloads_resume_and_changed_files_are_gone() {
 #[tokio::test]
 async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
     use std::os::unix::fs::PermissionsExt;
-    let d = Daemon::new("content-shut");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     let folder = d.library.join("Artist A/Album One");
     let path = folder.join("01 - One.flac");
@@ -975,7 +970,7 @@ async fn next_event(stream: &mut BodyDataStream) -> String {
 
 #[tokio::test]
 async fn devices_hear_of_changes_and_check_cheaply() {
-    let d = Daemon::new("events");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
 
@@ -1058,7 +1053,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn the_watcher_sees_what_moves_a_target() {
-    let d = Daemon::new("watcher");
+    let d = Daemon::new();
     let mut three = tags("Three", "B+C", "Album Two", 1);
     three.push("SERIES=Show".into());
     let file = d.library.join("Artist B/Album Two/01 - Three.flac");
@@ -1139,7 +1134,7 @@ async fn the_watcher_sees_what_moves_a_target() {
 
 #[tokio::test]
 async fn files_a_check_cant_tell_yet_are_left_alone() {
-    let d = Daemon::new("waiting");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let tablet = Client::new(&d, token, "tablet");
@@ -1175,7 +1170,7 @@ async fn files_a_check_cant_tell_yet_are_left_alone() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_file_waiting_for_new_content_is_listed_with_its_track() {
-    let d = Daemon::new("inventory-owners");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     Client::new(&d, token.clone(), "phone").sync().await;
@@ -1242,7 +1237,7 @@ async fn read_inventory(d: &Daemon, token: &str, after: Option<&str>) -> (Vec<He
 #[tokio::test]
 async fn the_inventory_pages_in_path_order() {
     use coversync_protocol::PAGE_OPS;
-    let d = Daemon::new("inventory");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     let store = |n: usize| {
         // Paths whose byte order isn't their order by case or by character.

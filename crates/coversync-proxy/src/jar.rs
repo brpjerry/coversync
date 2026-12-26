@@ -255,7 +255,8 @@ mod tests {
 
     #[test]
     fn forgets_a_server() {
-        let dir = std::env::temp_dir().join(format!("coversync-jar-forget-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let file = dir.join("cookies.json");
         let jar = Cookies::open(Some(file.clone()));
         set(
@@ -267,7 +268,6 @@ mod tests {
         jar.forget(ORIGIN);
         assert!(jar.origins().is_empty());
         assert!(Cookies::open(Some(file)).origins().is_empty(), "saved");
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use coversync_core::{
 };
 
 struct Setup {
+    _dir: tempfile::TempDir,
     inbox: PathBuf,
     root: PathBuf,
     lib: Library,
@@ -20,13 +21,12 @@ struct Setup {
 }
 
 /// An Inbox and a Library folder in a fresh test folder.
-fn setup(name: &str) -> Setup {
-    let dir = std::env::temp_dir().join(format!("coversync-counter-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn setup() -> Setup {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     for sub in ["Inbox", "Lib", "cache"] {
-        fs::create_dir_all(dir.join(sub)).unwrap();
+        fs::create_dir(dir.join(sub)).unwrap();
     }
-    let dir = dir.canonicalize().unwrap();
     let (inbox, root) = (dir.join("Inbox"), dir.join("Lib"));
     let lib = Library::open_in(&dir.join("state")).unwrap();
     lib.set_inbox_setup(InboxSetup {
@@ -41,6 +41,7 @@ fn setup(name: &str) -> Setup {
     })
     .unwrap();
     Setup {
+        _dir: temp,
         inbox,
         root,
         lib,
@@ -174,7 +175,7 @@ impl Setup {
 
 #[test]
 fn an_import_counts_one_change() {
-    let s = setup("import");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
@@ -204,7 +205,7 @@ fn an_import_counts_one_change() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
-    let s = setup("dots");
+    let s = setup();
     let mut setup = s.lib.library_setup().unwrap();
     setup.structure = "{album}/{title}".into();
     s.lib.set_library_setup(setup).unwrap();
@@ -217,7 +218,7 @@ fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
 
 #[test]
 fn an_import_counts_each_batch_it_commits() {
-    let s = setup("batches");
+    let s = setup();
     // More files than one batch (256) holds.
     for i in 1..=300 {
         track(
@@ -244,7 +245,7 @@ fn an_import_counts_each_batch_it_commits() {
 
 #[test]
 fn a_move_import_takes_the_inbox_files() {
-    let s = setup("importmove");
+    let s = setup();
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
@@ -263,7 +264,7 @@ fn a_move_import_takes_the_inbox_files() {
 #[test]
 fn a_move_whose_flush_fails_leaves_the_originals() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("importflushfails");
+    let s = setup();
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
@@ -294,7 +295,7 @@ fn a_move_whose_flush_fails_leaves_the_originals() {
 #[test]
 fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("importfail");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
@@ -331,7 +332,7 @@ fn an_import_that_fails_to_index_its_copies_counts_nothing() {
 
 #[test]
 fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
-    let s = setup("tags");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
@@ -375,7 +376,7 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
 
 #[test]
 fn a_scan_counts_new_changed_removed_and_moved_files() {
-    let s = setup("scan");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("A/2.flac"), "Two", "A", 2);
@@ -430,7 +431,7 @@ fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
 #[cfg(unix)]
 #[test]
 fn a_folder_a_scan_cant_read_keeps_its_tracks() {
-    let s = setup("unreadable");
+    let s = setup();
     track(&s.inbox.join("A/1.flac"), "One", "A", 1);
     track(&s.inbox.join("A/2.flac"), "Two", "A", 2);
     track(&s.inbox.join("B/1.flac"), "One", "B", 1);
@@ -480,7 +481,7 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
 #[cfg(unix)]
 #[test]
 fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
-    let s = setup("unreadable-root");
+    let s = setup();
     track(&s.inbox.join("A/1.flac"), "One", "A", 1);
     s.scan();
     let inbox = s.album(Collection::Inbox, "A");
@@ -522,7 +523,7 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
-    let s = setup("unreadable-reader");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("B/1.flac"), "One", "B", 1);
@@ -550,7 +551,7 @@ fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
 #[test]
 fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     use std::os::unix::fs::symlink;
-    let s = setup("links");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     let disk = s.root.with_file_name("Disk");
     track(&disk.join("1.flac"), "One", "A", 1);
@@ -582,7 +583,7 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
 #[test]
 fn a_link_a_scan_cant_open_keeps_only_what_it_leads_to() {
     use std::os::unix::fs::symlink;
-    let s = setup("shut-link");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     let disk = s.root.with_file_name("Disk");
     track(&disk.join("1.flac"), "One", "A", 1);
@@ -609,7 +610,7 @@ fn a_link_a_scan_cant_open_keeps_only_what_it_leads_to() {
 #[test]
 fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("listed-only");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     s.scan();
@@ -630,7 +631,7 @@ fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
 #[cfg(unix)]
 #[test]
 fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
-    let s = setup("shut-disc");
+    let s = setup();
     s.lib.prepare_library(&s.root).unwrap();
     let (cd1, cd2) = (s.root.join("A/CD1"), s.root.join("A/CD2"));
     track(&cd1.join("1.flac"), "One", "A", 1);
@@ -663,7 +664,7 @@ fn paint(path: &Path, rgb: [u8; 3]) {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
-    let s = setup("cover-alone");
+    let s = setup();
     for album in ["A", "B", "C"] {
         track(&s.root.join(album).join("1.flac"), "One", album, 1);
     }
@@ -724,7 +725,7 @@ fn regenre(path: &Path, genre: &str) {
 
 #[test]
 fn an_inbox_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup("version-inbox");
+    let s = setup();
     for n in 1..=3 {
         track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
     }
@@ -779,7 +780,7 @@ fn an_inbox_albums_version_changes_with_its_tracks_and_only_then() {
 
 #[test]
 fn a_library_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup("version-library");
+    let s = setup();
     for n in 1..=3 {
         track(
             &s.inbox.join(format!("Rec/{n}.flac")),
@@ -827,7 +828,7 @@ fn a_library_albums_version_changes_with_its_tracks_and_only_then() {
 
 #[test]
 fn an_albums_tracks_find_it_under_a_new_id() {
-    let s = setup("album-of-tracks");
+    let s = setup();
     for n in 1..=3 {
         track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
     }
@@ -900,7 +901,7 @@ fn an_albums_tracks_find_it_under_a_new_id() {
 #[test]
 fn imports_and_background_tag_rehashes_publish_hashes_of_the_final_bytes() {
     use coversync_core::hashes;
-    let s = setup("hash-import");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     s.scan();
     let album = s.import(&s.inbox_album()).album_id;
@@ -944,7 +945,7 @@ fn imports_and_background_tag_rehashes_publish_hashes_of_the_final_bytes() {
 fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     use coversync_core::hashes;
     use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-scan");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     let timestamp = |ns| {
@@ -991,7 +992,7 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
 #[test]
 fn a_background_hash_cannot_overwrite_a_newer_row_or_another_library() {
     use coversync_core::hashes;
-    let s = setup("hash-lease");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
@@ -1024,7 +1025,7 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
     use coversync_core::hashes::{self, FileHash};
     for (saved_time, indexed_first) in [(false, false), (false, true), (true, false), (true, true)]
     {
-        let s = setup("hash-save");
+        let s = setup();
         let path = s.root.join("A/1.flac");
         track(&path, "One", "A", 1);
         s.scan();
@@ -1067,7 +1068,7 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
 #[test]
 fn hashes_survive_persisting_the_library() {
     use coversync_core::hashes;
-    let s = setup("hash-persist");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
@@ -1084,7 +1085,7 @@ fn hashes_survive_persisting_the_library() {
 fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     use coversync_core::hashes;
     use std::sync::atomic::AtomicBool;
-    let s = setup("hash-compat");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
@@ -1111,7 +1112,7 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
 #[test]
 fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("hash-import-rollback");
+    let s = setup();
     let mut setup = s.lib.library_setup().unwrap();
     setup.structure = "{album}/CD{disc_number}/{track_number} - {title}".into();
     s.lib.set_library_setup(setup).unwrap();
@@ -1148,7 +1149,7 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
 #[test]
 fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
     use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-future-time");
+    let s = setup();
     let paths = [s.inbox.join("Inbox/1.flac"), s.root.join("Library/1.flac")];
     for path in &paths {
         track(path, "Song", "Album", 1);
@@ -1176,7 +1177,7 @@ fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
 #[test]
 fn written_files_are_indexed_even_when_hashing_fails() {
     use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-written");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
@@ -1200,7 +1201,7 @@ fn written_files_are_indexed_even_when_hashing_fails() {
 fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     use coversync_core::hashes;
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("hash-multi-import");
+    let s = setup();
     for n in 1..=5 {
         let path = s.inbox.join(format!("Rec/{n}.flac"));
         track(&path, &format!("Track {n}"), "Record", n);
@@ -1220,7 +1221,7 @@ fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
 
 #[test]
 fn a_new_tag_reader_reads_files_again_and_keeps_their_digests() {
-    let s = setup("reader-digests");
+    let s = setup();
     for n in 1..=2 {
         track(
             &s.inbox.join(format!("Rec/{n}.flac")),

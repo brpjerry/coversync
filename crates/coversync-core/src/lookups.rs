@@ -192,9 +192,8 @@ mod tests {
 
     #[test]
     fn answers_survive_reopening_and_damage_reads_as_missing() {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-test-{}-lookups", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let path = dir.join(FILE);
         LookupCache::open(&path)
             .unwrap()
@@ -207,7 +206,6 @@ mod tests {
             .execute("UPDATE answers SET body = x'00ff'", [])
             .unwrap();
         assert!(cache.get(Service::MusicBrainz, "r").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

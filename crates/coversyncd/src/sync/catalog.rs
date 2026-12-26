@@ -173,7 +173,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_syncing_device_reads_the_albums_with_their_tracks_and_covers() {
-        let d = Daemon::new("catalog");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         let catalog: Value = body(ask(&d, &token, None).await).await;
         assert_eq!(
@@ -218,7 +218,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn the_etag_follows_the_library_its_art_and_the_settings() {
-        let d = Daemon::new("catalog-etag");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         let mut known = etag(&ask(&d, &token, None).await);
         let edits: [&dyn Fn(); 4] = [
@@ -257,7 +257,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn two_editions_of_an_album_keep_their_order() {
-        let d = Daemon::new("catalog-editions");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         for (edition, len) in [("First", 70_002), ("Second", 70_003)] {
             let track = d.library.join(edition).join("01 - Same.flac");
@@ -275,7 +275,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_library_thats_away_has_no_catalog() {
-        let d = Daemon::new("catalog-away");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         std::fs::rename(&d.library, d.dir.join("elsewhere")).unwrap();
         let res = ask(&d, &token, None).await;

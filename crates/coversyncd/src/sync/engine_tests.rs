@@ -82,7 +82,7 @@ fn rescan(state: &Shared) {
 
 #[tokio::test]
 async fn the_engine_follows_the_library() {
-    let d = Daemon::new("engine-follows");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -170,7 +170,7 @@ async fn the_engine_follows_the_library() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_structure_that_stops_working_moves_nothing() {
-    let d = Daemon::new("engine-structure");
+    let d = Daemon::new();
     let custom_tags = |ids: &[&str]| {
         let mut setup = d.state.lib.library_setup().unwrap();
         setup.rules.custom_tags = ids
@@ -222,7 +222,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[tokio::test]
 async fn a_copied_folder_is_adopted_where_it_lies() {
-    let d = Daemon::new("engine-adopt");
+    let d = Daemon::new();
     // Thirty tracks all the same size: each must be told apart from
     // the others by its sample, not taken for the first of its size.
     for n in 10..40 {
@@ -327,7 +327,7 @@ async fn bad_relay(
 
 #[tokio::test]
 async fn a_cut_connection_resumes_where_it_stopped() {
-    let d = Daemon::new("engine-cut");
+    let d = Daemon::new();
     let big = 3_000_000;
     write_track(
         &d.library.join("Artist C/Big/01 - Big.flac"),
@@ -366,7 +366,7 @@ async fn a_cut_connection_resumes_where_it_stopped() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_download_damaged_on_the_way_is_thrown_away_and_fetched_again() {
-    let d = Daemon::new("engine-damaged");
+    let d = Daemon::new();
     let big = 3_000_000;
     write_track(
         &d.library.join("Artist C/Big/01 - Big.flac"),
@@ -517,7 +517,7 @@ impl Storage for Tight {
 
 #[tokio::test]
 async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
-    let d = Daemon::new("engine-full");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -574,7 +574,7 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
 
 #[tokio::test]
 async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
-    let d = Daemon::new("engine-crash");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -733,7 +733,7 @@ impl Storage for Hooked {
 
 #[tokio::test]
 async fn the_library_changing_mid_sync_is_followed_to_the_end() {
-    let d = Daemon::new("engine-moving");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -809,7 +809,7 @@ async fn a_client_hears_which_files_are_under_way_and_which_failed() {
         }
     }
 
-    let d = Daemon::new("engine-heard");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -844,7 +844,7 @@ async fn a_client_hears_which_files_are_under_way_and_which_failed() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_stopped_sync_reports_what_it_finished() {
-    let d = Daemon::new("engine-stopped");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -886,7 +886,7 @@ async fn next(w: &mut coversync_replica::Watch) -> Reason {
 
 #[tokio::test]
 async fn the_watch_says_when_to_sync() {
-    let d = Daemon::new("engine-watch");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     d.settings(
         id,
@@ -1008,7 +1008,7 @@ async fn the_watch_says_when_to_sync() {
 // Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_sync_that_never_finished_has_its_folder_checked() {
-    let d = Daemon::new("engine-unfinished");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -1069,7 +1069,7 @@ async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
         }
     }
 
-    let d = Daemon::new("engine-marked");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
@@ -1094,7 +1094,7 @@ async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_sync_notes_the_apps_version() {
-    let d = Daemon::new("engine-version");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     let addr = serve(&d).await;
     let (_, storage) = folder(&d, "laptop");
@@ -1126,7 +1126,7 @@ async fn a_sync_notes_the_apps_version() {
 
 #[tokio::test]
 async fn old_partial_files_give_their_room_back() {
-    let d = Daemon::new("engine-spare");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
