@@ -213,6 +213,9 @@ class Syncer(private val context: Context, private val store: Store) {
             if (report?.outcome == Outcome.COMPLETE && !left) {
                 reached = report.target
                 store.filled = true
+            } else if (stopped == Stopped.BY_USER) {
+                // Halfway to another state: a change back to this one is work, too.
+                reached = null
             }
             // Before anyone hears of the end, and starts another that shouldn't be.
             if (!left) remember(report, ran.beganAt, byUser = stopped == Stopped.BY_USER)
