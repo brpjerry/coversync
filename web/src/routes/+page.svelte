@@ -667,8 +667,8 @@
 		const status = await api.status().catch(() => null);
 		if (!status || scan !== before) return;
 		scan = status.scan;
-		// It ended while the stream was down.
-		if (before?.running && !scan.running) scanEnded(scan);
+		// It ended while the stream was down, or an upload's came and went. A failure is told once.
+		if (!scan.running && (before?.running || scan.phase !== 'failed')) scanEnded(scan);
 	}
 
 	/**
