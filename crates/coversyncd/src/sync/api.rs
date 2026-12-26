@@ -125,6 +125,9 @@ impl From<NoTarget> for Problem {
                 "no_library",
                 "The Library folder isn't available for syncing.",
             ),
+            NoTarget::BadStructure(e) => {
+                Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "bad_settings", e)
+            }
             NoTarget::Failed(e) => Problem::failed(e),
         }
     }

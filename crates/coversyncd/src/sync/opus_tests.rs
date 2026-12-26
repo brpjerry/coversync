@@ -83,23 +83,24 @@ async fn the_watcher_sees_opus_files_made() {
     tone(&d.library.join("C/1.flac"), 300, &["TITLE=One"]);
     d.rescan();
     let (id, _) = d.device(Scope::Sync);
-    d.settings(id, takes_opus(128));
+    // Covers made meanwhile would count as a change too.
+    let mut settings = takes_opus(128);
+    settings.art.cover_file = false;
+    d.settings(id, settings);
     let mut seen = Seen::default();
     assert!(look(&d.state, &mut seen));
     let made = async {
-        while seen.targets.as_ref().unwrap()[&id]
-            .as_ref()
-            .unwrap()
-            .at("C/1.opus")
-            .is_none()
-        {
+        loop {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            look(&d.state, &mut seen);
+            let changed = look(&d.state, &mut seen);
+            let target = seen.targets.as_ref().unwrap()[&id].as_ref().unwrap();
+            if target.at("C/1.opus").is_some() {
+                return changed;
+            }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), made)
-        .await
-        .expect("the Opus file");
+    let made = tokio::time::timeout(Duration::from_secs(20), made).await;
+    assert!(made.expect("the Opus file"));
 }
 
 // A device that changes to Opus gets every FLAC as Opus, and other files

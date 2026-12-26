@@ -1641,14 +1641,13 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
             ..Default::default()
         },
     };
-    let dev_paths = || {
-        let catalog = s.lib.sync_catalog(true).unwrap().unwrap();
+    let template = || {
         let rules = s.lib.library_setup().unwrap().rules;
-        coversync_core::sync::device_paths(catalog, &dev_sync, &rules)
+        dev_sync.settings.template(&rules)
     };
+    let catalog = s.lib.sync_catalog(true).unwrap().unwrap();
     assert_eq!(
-        dev_paths()
-            .unwrap()
+        coversync_core::sync::device_paths(catalog, &dev_sync, template().unwrap())
             .files
             .iter()
             .map(|f| f.path.as_str())
@@ -1680,7 +1679,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     let pruned = s.lib.appearance().unwrap();
     assert_eq!(pruned.sort_tabs, ["album_artist"]);
     assert_eq!(pruned.filter_tags, ["genre"]);
-    let error = dev_paths().unwrap_err().to_string();
+    let error = template().unwrap_err().to_string();
     assert!(error.contains("{series}"), "{error}");
 }
 

@@ -115,6 +115,9 @@ pub enum NoTarget {
     /// There's no Library folder, or it's unavailable. Devices keep what
     /// they have rather than being emptied.
     NoLibrary,
+    /// The device's own structure can't be read, and why. Nothing changes on
+    /// the device until it's fixed.
+    BadStructure(String),
     Failed(String),
 }
 
@@ -224,11 +227,13 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
             return Ok(c.target.clone());
         }
     }
+    let template = sync.settings.template(&rules);
+    let template = template.map_err(|e| NoTarget::BadStructure(e.to_string()))?;
     let catalog = state
         .lib
-        .sync_catalog(sync.settings.structure.is_some())?
+        .sync_catalog(template.is_some())?
         .ok_or_else(no_library)?;
-    let paths = device_paths(catalog, &sync, &rules)?;
+    let paths = device_paths(catalog, &sync, template);
     let art = state.lib.cover_versions()?;
     // The cache folder can be cleared, or moved: a cover file that isn't
     // there any more is made again.
@@ -468,7 +473,7 @@ fn look(state: &Shared, seen: &mut Seen) -> bool {
         let mut targets = BTreeMap::new();
         for device in state.auth.device_syncs()?.into_keys() {
             let target = target(state, device);
-            if let Err(NoTarget::Failed(e)) = &target {
+            if let Err(NoTarget::Failed(e) | NoTarget::BadStructure(e)) = &target {
                 errors.push(format!("device {device}: {e}"));
             }
             targets.insert(device, target.ok());

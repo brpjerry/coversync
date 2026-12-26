@@ -105,6 +105,16 @@ impl Default for DeviceArt {
 }
 
 impl DeviceSettings {
+    /// The device's own structure, if it has one. An error if it can't be
+    /// read, as when it uses a custom tag the Library no longer has.
+    pub fn template(&self, rules: &Rules) -> Result<Option<Template>> {
+        let Some(structure) = &self.structure else {
+            return Ok(None);
+        };
+        let template = Template::parse_stored_with_custom(structure, &rules.custom_tags)?;
+        Ok(Some(template.with_separator(&rules.separator)))
+    }
+
     /// Check settings as typed, and tidy them. A folder structure of its
     /// own must be one: a blank one is refused, not taken for the Library's.
     pub fn normalize(self) -> Result<Self> {
@@ -153,7 +163,7 @@ pub struct DeviceSync {
 }
 
 /// Every Library track as working out device paths needs it, read in one
-/// go (see [`Library::sync_catalog`]).
+/// go (see [`crate::Library::sync_catalog`]).
 pub struct Catalog {
     pub library: LibraryVersion,
     /// The Library folder.
@@ -221,9 +231,8 @@ pub struct DevicePaths {
 }
 
 /// Where each Library track in `catalog` goes on a device with the settings
-/// `sync` under the Library's `rules`, in one pass, without touching the
-/// files or the database. An error if the device's own structure can't be
-/// read, as when it uses a custom tag the Library no longer has.
+/// `sync` and their `template`, in one pass, without touching the files or
+/// the database.
 ///
 /// - Following the Library's folder structure, a track keeps its path in the
 ///   Library.
@@ -237,14 +246,12 @@ pub struct DevicePaths {
 /// - Tracks that would share a path, case aside (FAT, exFAT and Android's
 ///   shared storage ignore it), are kept apart: in order of their Library
 ///   paths, the first keeps it and the next get " (2)", " (3)" and so on.
-pub fn device_paths(catalog: Catalog, sync: &DeviceSync, rules: &Rules) -> Result<DevicePaths> {
+pub fn device_paths(
+    catalog: Catalog,
+    sync: &DeviceSync,
+    template: Option<Template>,
+) -> DevicePaths {
     let settings = &sync.settings;
-    let template = settings
-        .structure
-        .as_deref()
-        .map(|s| Template::parse_stored_with_custom(s, &rules.custom_tags))
-        .transpose()?
-        .map(|t| t.with_separator(&rules.separator));
     let mut incomplete = 0;
     let mut files = Vec::with_capacity(catalog.tracks.len());
     for track in catalog.tracks {
@@ -271,14 +278,14 @@ pub fn device_paths(catalog: Catalog, sync: &DeviceSync, rules: &Rules) -> Resul
         });
     }
     let renamed = keep_apart(&mut files);
-    Ok(DevicePaths {
+    DevicePaths {
         library: catalog.library,
         root: catalog.root,
         settings_version: sync.version,
         incomplete,
         renamed,
         files,
-    })
+    }
 }
 
 /// A path's extension, or nothing.
@@ -384,7 +391,8 @@ mod tests {
             version: 1,
             settings: settings.normalize().unwrap(),
         };
-        let p = device_paths(catalog, &sync, &Rules::default()).unwrap();
+        let template = sync.settings.template(&Rules::default()).unwrap();
+        let p = device_paths(catalog, &sync, template);
         let files = p.files.into_iter().map(|f| f.path).collect();
         (files, p.incomplete, p.renamed)
     }

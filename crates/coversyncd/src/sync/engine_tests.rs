@@ -202,9 +202,10 @@ async fn a_structure_that_stops_working_moves_nothing() {
     let failed = e
         .sync(Reason::User, Arc::new(()), CancellationToken::new())
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(failed.contains("{series}"), "{failed}");
+        .unwrap_err();
+    assert!(failed.to_string().contains("{series}"), "{failed}");
+    // Trying again helps only once someone has fixed the structure.
+    assert!(!failed.is_transient());
     assert_eq!(tree(&root), before);
 }
 
