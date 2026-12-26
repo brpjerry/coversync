@@ -261,38 +261,34 @@ fn a_move_import_takes_the_inbox_files() {
 // Bugs caught: 0, False positives: 0
 #[cfg(unix)]
 #[test]
-fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
+fn a_move_whose_flush_fails_leaves_the_originals() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("importmovekept");
+    let s = setup("importflushfails");
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
-    track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
+    let originals = ["Rec/1.flac", "Rec/2.flac"].map(|f| s.inbox.join(f));
+    track(&originals[0], "One", "Record", 1);
+    track(&originals[1], "Two", "Record", 2);
     s.scan();
-    // Files can be added to the folder, but it can't be opened to sync it.
+    // Files can be added to the folder, but it can't be opened to flush it.
     let folder = s.root.join("Record");
     fs::create_dir(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
     let shut = fs::File::open(&folder).is_err();
-    let result = s.import(&s.inbox_album());
+    let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     // Root opens it all the same.
     if !shut {
         return;
     }
-    let why = result.not_moved.expect("says why");
-    assert!(why.contains("Record"), "{why}");
-    assert_eq!(result.mode, IngestMode::Copy);
-    assert!(s.inbox.join("Rec/1.flac").is_file());
-    assert!(folder.join("01 - One.flac").is_file());
-    // Hidden from the Inbox, as a copied album is, and undone like one now
-    // that the folder can be opened.
-    assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
-    import::undo(&s.lib, &s.covers, &result.album_id).unwrap();
-    assert!(!folder.exists());
-    assert!(s.inbox.join("Rec/1.flac").is_file());
+    assert!(matches!(
+        result.unwrap_err(),
+        coversync_core::Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert!(originals.iter().all(|f| f.is_file()));
     assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
-    s.inbox_album();
 }
 
 #[test]

@@ -632,7 +632,7 @@ fn flush_later(upload: Arc<Upload>, index: usize, writes: u64) {
 
 /// Flush everything written to the filesystem holding `dir`. Only used on
 /// Linux, where `syncfs` flushes files' contents along with the rest.
-fn sync_filesystem(dir: &Path) -> Result<()> {
+pub(crate) fn sync_filesystem(dir: &Path) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
