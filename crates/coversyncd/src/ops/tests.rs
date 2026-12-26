@@ -190,6 +190,23 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Moonbeam");
 
+    // Each word can be anywhere on the album, on another track too, but none can be missing.
+    for (query, found) in [
+        ("beta moonbeam", &["Moonbeam"][..]),
+        ("桜 light", &["Moonbeam"]),
+        ("beta starlight", &[]),
+        (" ", &["Starlight", "Moonbeam", "Daybreak"]),
+    ] {
+        let params = ListAlbumsParams {
+            collection: Collection::Inbox,
+            query: Some(query.into()),
+            ..Default::default()
+        };
+        let res = list_albums(&state, params).await.unwrap();
+        let titles: Vec<&str> = res.albums.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, found, "query '{query}'");
+    }
+
     // Search must not match tag key names ("title") or the Inbox root folder name ("inbox").
     for noise in ["title", "inbox", "album_artist"] {
         let res = list_albums(
@@ -300,6 +317,52 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     .unwrap();
     let recent_titles: Vec<&str> = recent.albums.iter().map(|a| a.title.as_str()).collect();
     assert_eq!(recent_titles, vec!["Moonbeam", "Daybreak", "Starlight"]);
+}
+
+/// As in the web UI and the Android app: albums without a value come last in
+/// either order, and equal ones stay by artist.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn sorting_albums_puts_those_without_a_value_last() {
+    let tmp = Scratch::new("sort-albums");
+    let state = setup_state(tmp.path());
+    for (artist, tags) in [
+        ("Alpha", &[][..]),
+        ("Beta", &["DATE=2020", "GENRE=Rock", "LABEL=Moon"]),
+        ("Delta", &["DATE=2024", "GENRE=Jazz", "LABEL=Sun"]),
+        ("Gamma", &["DATE=2024", "GENRE=Jazz", "LABEL=Sun"]),
+    ] {
+        let names = [
+            format!("ALBUM={artist} Songs"),
+            format!("ALBUMARTIST={artist}"),
+        ];
+        let mut comments: Vec<&str> = names.iter().map(String::as_str).collect();
+        comments.extend(tags);
+        flac(
+            &tmp.path().join(format!("inbox/{artist}/01.flac")),
+            &comments,
+        );
+    }
+    scan_now(&state);
+    let sorted = async |sort: &str, order| {
+        let params = ListAlbumsParams {
+            collection: Collection::Inbox,
+            sort: Some(sort.into()),
+            order: Some(order),
+            ..Default::default()
+        };
+        let found = list_albums(&state, params).await.unwrap().albums;
+        let artists: Vec<String> = found.into_iter().map(|a| a.artist).collect();
+        artists.join(" ")
+    };
+    for (sort, rising, falling) in [
+        ("year", "Beta Delta Gamma Alpha", "Delta Gamma Beta Alpha"),
+        ("genre", "Delta Gamma Beta Alpha", "Beta Delta Gamma Alpha"),
+        ("label", "Beta Delta Gamma Alpha", "Delta Gamma Beta Alpha"),
+    ] {
+        assert_eq!(sorted(sort, SortOrder::Asc).await, rising, "{sort}");
+        assert_eq!(sorted(sort, SortOrder::Desc).await, falling, "{sort}");
+    }
 }
 
 // Bugs caught: 0, False positives: 0

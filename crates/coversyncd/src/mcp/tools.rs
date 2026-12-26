@@ -110,7 +110,8 @@ pub struct ListAlbumsToolParams {
     /// Which collection to query: "inbox" or "library".
     pub collection: String,
     /// Optional case-insensitive text search across album title, artist, album artist,
-    /// track titles, genre, relative paths, and indexed tag values.
+    /// track titles, genre, relative paths, and indexed tag values. Each word has to
+    /// match somewhere on the album.
     #[serde(default)]
     pub query: Option<String>,
     /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
