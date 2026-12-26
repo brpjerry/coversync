@@ -724,12 +724,15 @@ async fn cover_files_no_device_takes_are_removed() {
     let whole = tidied().await;
     assert_eq!(whole.len(), 1);
 
-    let mut settings = DeviceSettings::default();
-    settings.art.max_width = Some(16);
-    d.settings(id, settings.clone());
     let image = d.library.join("Artist A/Album One/cover.png");
     std::fs::write(&image, WIDE_PNG).unwrap();
     d.rescan();
+    super::tidy_covers(&d.state).unwrap();
+    assert!(cover_files(&d).is_empty());
+
+    let mut settings = DeviceSettings::default();
+    settings.art.max_width = Some(16);
+    d.settings(id, settings.clone());
     let narrow = tidied().await;
     assert_eq!(narrow.len(), 1);
     assert_ne!(narrow, whole);

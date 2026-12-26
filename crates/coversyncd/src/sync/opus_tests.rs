@@ -238,7 +238,6 @@ async fn a_check_amid_a_change_to_opus_leaves_no_flacs() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
-    use std::os::unix::fs::PermissionsExt;
     if coversync_core::opus::unavailable().is_some() {
         eprintln!("ffmpeg can't make Opus: skipped");
         return;
@@ -257,21 +256,21 @@ async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
     sync(&e).await;
     let before = tree(&root);
 
-    // The second can't be made for now, which looks like a long run.
-    std::fs::set_permissions(album.join("2.flac"), PermissionsExt::from_mode(0o000)).unwrap();
+    // Leave the second indexed but unavailable until a rescan.
+    d.state.rescan.store(true, Ordering::SeqCst);
+    std::fs::remove_file(album.join("2.flac")).unwrap();
     d.settings(id, takes_opus(256));
-    let state = d.state.clone();
-    let preparing = move || {
-        state.sync.take_made(id);
-        target(&state, id).unwrap().preparing
-    };
-    while tokio::task::block_in_place(&preparing) != 1 || d.state.sync.opus.running() {
+    tokio::task::block_in_place(|| target(&d.state, id).unwrap());
+    while d.state.sync.opus.running() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    d.state.sync.take_made(id);
+    let pending = tokio::task::block_in_place(|| target(&d.state, id).unwrap());
+    assert_eq!(pending.preparing, 1);
     d.state.hash_pending.store(true, Ordering::SeqCst);
     std::fs::write(root.join(".coversync-replica/dirty"), b"").unwrap();
     let r = sync(&e).await;
-    assert!(r.reconciled.is_some(), "{r:?}");
+    assert_eq!(r.reconciled.as_ref().unwrap().other.files, 0, "{r:?}");
     assert_eq!((r.files, r.deleted, r.preparing), (1, 0, 1), "{r:?}");
     let after = tree(&root);
     let songs = ["Artist C/Album Three/1.opus", "Artist C/Album Three/2.opus"];
@@ -281,5 +280,10 @@ async fn a_check_in_a_known_folder_doesnt_wait_for_opus_files() {
     std::fs::remove_file(root.join(".coversync-replica/device.json")).unwrap();
     let r = sync(&e).await;
     assert!(r.reconciled.is_none(), "{r:?}");
+    assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
+    assert!(
+        matches!(r.again, coversync_replica::Again::After(_)),
+        "{r:?}"
+    );
     assert_eq!(tree(&root), after);
 }

@@ -106,8 +106,8 @@ impl Target {
 
     /// Whether a file found on the device might be content still being
     /// hashed or made: one of a waiting track's size, or where a waiting
-    /// track or cover goes. A check waits for such content while it's on its
-    /// way.
+    /// track or cover goes. A check of a folder the server doesn't know waits
+    /// for such content while it's on its way.
     pub fn might_be_waiting(&self, path: &str, size: u64) -> bool {
         self.waiting_sizes.contains(&size)
             || self.waiting_paths.contains(path)
