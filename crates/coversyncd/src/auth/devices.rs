@@ -4,8 +4,7 @@
 //! watches it (`GET /api/pairings/{id}`) while the device trades it for its
 //! own token at `POST /api/pair`, which is open without a login. Sync setup
 //! lists the devices, renames, re-scopes and revokes them, and holds the
-//! pairing setup: the CA certificate for apps, served at `/api/hello/ca`,
-//! and whether plain http may carry a token.
+//! pairing setup: whether plain http may carry a token.
 //!
 //! Only a password login may change any of it: an app's token, or a cookie
 //! traded for one, can list the devices but not add, change or revoke them,
@@ -18,8 +17,8 @@
 use std::net::IpAddr;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
@@ -28,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pairing::{self, Cancelled, Refused};
 use super::store::{DeviceInfo, NewDevice, PairingSetup, Store};
-use super::{Access, ClientAddr, Scope, ca, error, limit, no_store, now};
+use super::{Access, ClientAddr, Scope, error, limit, no_store, now};
 use crate::Shared;
 use crate::events::{self, Notice};
 
@@ -58,13 +57,11 @@ pub fn router() -> Router<Shared> {
         .route("/api/pairings", post(create))
         .route("/api/pairings/{id}", get(status).delete(close))
         .route("/api/pairing/setup", get(setup).put(save_setup))
-        .route("/api/pairing/check-ca", get(check_ca))
         // Open to all, so no more is read than a real request could need.
         .route(
             "/api/pair",
             post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
         )
-        .route("/api/hello/ca", get(serve_ca))
 }
 
 /// A request turned away: the status, the API's `code` and what to tell
@@ -103,10 +100,6 @@ impl Refusal {
             "Device not found; it may have been removed.",
         )
     }
-
-    fn bad_ca(why: String) -> Self {
-        Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "bad_ca", why)
-    }
 }
 
 type Answer = Result<Response, Refusal>;
@@ -124,7 +117,7 @@ async fn db<T: Send + 'static>(
     }
 }
 
-/// Run `f` off the async runtime: file reads.
+/// Run `f` off the async runtime.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Refusal> {
     tokio::task::spawn_blocking(f)
         .await
@@ -442,24 +435,8 @@ struct Created {
     /// 8 characters, shown as two groups of four.
     code: String,
     expires_in: u64,
-    /// The CA certificate's SHA-256 in hex, for the QR code's `ca=`; null
-    /// without one.
-    ca: Option<String>,
-    /// Why the CA setting can't be used, if it can't.
-    ca_problem: Option<String>,
     /// Pairing over plain http is allowed.
     allow_http: bool,
-}
-
-/// What the CA setting gives, or what's wrong with it: read afresh each
-/// time, as the file can change under it.
-async fn ca_state(
-    setup: &PairingSetup,
-) -> Result<Option<Result<ca::Certificate, String>>, Refusal> {
-    let Some(path) = setup.ca_path.clone() else {
-        return Ok(None);
-    };
-    blocking(move || Some(ca::load(std::path::Path::new(&path)))).await
 }
 
 /// Add device: a code for a device to pair with.
@@ -482,9 +459,6 @@ async fn create(
     if !there {
         return Err(Refusal::no_device());
     }
-    // Before the code is made: one made for an answer that then fails
-    // would wait with nobody to show it.
-    let ca = ca_state(&setup).await?;
     let at = state.auth.instant();
     let made = state.auth.pairings().create(name, req.scope, replace, at);
     let Some((id, code)) = made.map_err(Refusal::failed)? else {
@@ -499,11 +473,6 @@ async fn create(
         id,
         code,
         expires_in: pairing::LIFETIME.as_secs(),
-        ca: ca
-            .as_ref()
-            .and_then(|c| c.as_ref().ok())
-            .map(|c| c.fingerprint()),
-        ca_problem: ca.and_then(Result::err),
         allow_http: setup.allow_http,
     }))
 }
@@ -569,70 +538,21 @@ async fn close(
 }
 
 #[derive(Serialize)]
-struct CaInfo {
-    /// SHA-256, lowercase hex, as in the QR code.
-    fingerprint: String,
-    /// The same as `openssl x509 -noout -fingerprint -sha256` prints it.
-    sha256: String,
-}
-
-impl From<&ca::Certificate> for CaInfo {
-    fn from(cert: &ca::Certificate) -> Self {
-        CaInfo {
-            fingerprint: cert.fingerprint(),
-            sha256: cert.fingerprint_colons(),
-        }
-    }
-}
-
-#[derive(Serialize)]
 struct SetupResponse {
     setup: PairingSetup,
-    /// The CA certificate the setting names, when it can be used.
-    ca: Option<CaInfo>,
-    /// Why it can't, when it can't.
-    ca_problem: Option<String>,
-}
-
-async fn setup_response(setup: PairingSetup) -> Answer {
-    let ca = ca_state(&setup).await?;
-    Ok(Json(SetupResponse {
-        setup,
-        ca: ca.as_ref().and_then(|c| c.as_ref().ok()).map(CaInfo::from),
-        ca_problem: ca.and_then(Result::err),
-    })
-    .into_response())
 }
 
 async fn setup(State(state): State<Shared>) -> Answer {
     let setup = db(&state, |s| s.pairing_setup()).await?;
-    setup_response(setup).await
+    Ok(Json(SetupResponse { setup }).into_response())
 }
 
-/// Save the pairing setup. A CA certificate is checked first: one that
-/// can't be read, or a file that holds a private key, is refused.
 async fn save_setup(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Json(setup): Json<PairingSetup>,
 ) -> Answer {
     password_only(&access)?;
-    let path = ca::setting(setup.ca_path.as_deref())
-        .map_err(Refusal::bad_ca)?
-        .map(|p| p.to_string_lossy().into_owned());
-    // Only a new path is checked here. The saved one is checked wherever
-    // it's used, and the answer's `ca_problem` says if it has gone bad, so
-    // a broken file doesn't stop the rest of the setup from being saved.
-    let saved = db(&state, |s| s.pairing_setup()).await?.ca_path;
-    if let Some(new) = path.clone().filter(|p| saved.as_ref() != Some(p)) {
-        blocking(move || ca::load(std::path::Path::new(&new)))
-            .await?
-            .map_err(Refusal::bad_ca)?;
-    }
-    let setup = PairingSetup {
-        ca_path: path,
-        allow_http: setup.allow_http,
-    };
     let (saved, s) = (setup.clone(), state.clone());
     // Announced as Sync setup's save, which shows these: other browsers
     // read it again.
@@ -645,61 +565,8 @@ async fn save_setup(
     })
     .await?
     .map_err(Refusal::failed)?;
-    tracing::info!(ca = ?setup.ca_path, allow_http = setup.allow_http, "saved the pairing setup");
-    setup_response(setup).await
-}
-
-#[derive(Deserialize)]
-struct CheckQuery {
-    #[serde(default)]
-    path: Option<String>,
-}
-
-/// Sync setup checks the CA certificate path as it's typed.
-async fn check_ca(Extension(access): Extension<Access>, Query(q): Query<CheckQuery>) -> Answer {
-    password_only(&access)?;
-    let typed = q
-        .path
-        .ok_or_else(|| Refusal::bad("bad_request", "Missing required 'path' query parameter."))?;
-    let Some(path) = ca::setting(Some(&typed)).map_err(Refusal::bad_ca)? else {
-        return Ok(Json(None::<CaInfo>).into_response());
-    };
-    let cert = blocking(move || ca::load(&path))
-        .await?
-        .map_err(Refusal::bad_ca)?;
-    Ok(Json(Some(CaInfo::from(&cert))).into_response())
-}
-
-/// Open to all: the CA certificate for apps, alone, in PEM. The app checks
-/// it against the fingerprint in the QR code before trusting it.
-async fn serve_ca(State(state): State<Shared>) -> Answer {
-    let setup = db(&state, |s| s.pairing_setup()).await?;
-    match ca_state(&setup).await? {
-        None => Err(Refusal::new(
-            StatusCode::NOT_FOUND,
-            "no_ca",
-            "No custom CA certificate is configured; this server uses a publicly trusted certificate.",
-        )),
-        Some(Ok(cert)) => Ok((
-            [
-                (
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/x-pem-file"),
-                ),
-                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
-            ],
-            cert.pem(),
-        )
-            .into_response()),
-        Some(Err(why)) => {
-            tracing::error!(path = ?setup.ca_path, "the CA certificate for apps can't be served: {why}");
-            Err(Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "ca_unusable",
-                "The configured CA certificate can't be used. Check Sync setup for details.",
-            ))
-        }
-    }
+    tracing::info!(allow_http = setup.allow_http, "saved the pairing setup");
+    Ok(Json(SetupResponse { setup }).into_response())
 }
 
 /// Whether a token handed over in answer to this request stays off the

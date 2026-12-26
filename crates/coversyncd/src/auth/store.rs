@@ -32,8 +32,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     created_at INTEGER NOT NULL,
     seen_at    INTEGER NOT NULL
 );
--- How devices pair: the CA certificate apps are told to trust (the path to
--- its public certificate), and whether pairing over plain http is allowed.
+-- How devices pair: whether pairing over plain http is allowed. ca_path is
+-- no longer used.
 CREATE TABLE IF NOT EXISTS pairing_setup (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     ca_path    TEXT,
@@ -283,9 +283,6 @@ pub struct NewDevice<'a> {
 /// How devices pair.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingSetup {
-    /// The public certificate of the CA that signed the server's
-    /// certificate, for Android apps to trust; none for a publicly trusted one.
-    pub ca_path: Option<String>,
     /// Pairing over plain http is allowed, for a network that is encrypted
     /// already (Tailscale, WireGuard).
     pub allow_http: bool,
@@ -668,12 +665,11 @@ impl Store {
         Ok(self
             .conn()
             .query_row(
-                "SELECT ca_path, allow_http FROM pairing_setup WHERE id = 1",
+                "SELECT allow_http FROM pairing_setup WHERE id = 1",
                 [],
                 |r| {
                     Ok(PairingSetup {
-                        ca_path: r.get(0)?,
-                        allow_http: r.get(1)?,
+                        allow_http: r.get(0)?,
                     })
                 },
             )
@@ -683,10 +679,9 @@ impl Store {
 
     pub fn set_pairing_setup(&self, setup: &PairingSetup) -> rusqlite::Result<()> {
         self.conn().execute(
-            "INSERT INTO pairing_setup (id, ca_path, allow_http) VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET ca_path = excluded.ca_path,
-                 allow_http = excluded.allow_http",
-            params![setup.ca_path, setup.allow_http],
+            "INSERT INTO pairing_setup (id, allow_http) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET allow_http = excluded.allow_http",
+            [setup.allow_http],
         )?;
         Ok(())
     }
@@ -1159,10 +1154,7 @@ mod tests {
     fn pairing_setup_round_trips() {
         let s = store("pairing-setup");
         assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
-        let setup = PairingSetup {
-            ca_path: Some("/home/me/.local/share/mkcert/rootCA.pem".into()),
-            allow_http: true,
-        };
+        let setup = PairingSetup { allow_http: true };
         s.set_pairing_setup(&setup).unwrap();
         assert_eq!(s.pairing_setup().unwrap(), setup);
         s.set_pairing_setup(&PairingSetup::default()).unwrap();

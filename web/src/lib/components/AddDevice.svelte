@@ -82,10 +82,7 @@
 			!(pairing?.allow_http ?? syncSetup.savedAllowHttp)
 	);
 	let link = $derived(
-		pairing
-			? `coversync://pair?server=${encodeURIComponent(server)}&code=${pairing.code}` +
-					(pairing.ca ? `&ca=${pairing.ca}` : '')
-			: ''
+		pairing ? `coversync://pair?server=${encodeURIComponent(server)}&code=${pairing.code}` : ''
 	);
 	let shown = $derived(pairing ? `${pairing.code.slice(0, 4)}-${pairing.code.slice(4)}` : '');
 	let left = $derived(Math.max(0, Math.ceil((deadline - now) / 1000)));
@@ -458,14 +455,6 @@
 						{status?.state === 'pairing' ? 'Pairing…' : `Waiting for ${name} to pair…`}
 					</p>
 				</div>
-				{#if pairing.ca_problem}
-					<div class="warn wide" role="note">
-						<TriangleAlert size={17} />
-						<p>
-							The CA certificate is invalid and was omitted from the QR code: {pairing.ca_problem}
-						</p>
-					</div>
-				{/if}
 				{#if insecure}
 					<div class="warn wide" role="note">
 						<TriangleAlert size={17} />

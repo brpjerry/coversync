@@ -87,8 +87,7 @@ pub struct Paired {
 ///
 /// It can come from anywhere (a web page can make the desktop open one), so
 /// it only ever leads to a question: the app names the server and asks
-/// before it pairs. Its `ca=`, for apps that bring their own certificate
-/// store, is ignored: the apps trust the system's.
+/// before it pairs. Parts it doesn't know are ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairLink {
     /// The server's address, as the link gives it: not checked yet.
@@ -383,7 +382,7 @@ mod tests {
         let read = PairLink::parse(link).unwrap();
         assert_eq!(read.server, "https://n5pro.internal/coversync/");
         assert_eq!(read.code, "K7QM4ZTD");
-        // With the certificate's hash for other apps, which this one ignores.
+        // As older servers made it, with a part that is ignored.
         let with_ca = PairLink::parse(&format!("{link}&ca=sha256%3Aabcd")).unwrap();
         assert_eq!(with_ca, read);
         assert_eq!(

@@ -789,7 +789,6 @@ fn only_the_open_routes_skip_the_guard() {
         "/api/",
         "/api/status",
         "/api/hello/",
-        "/api/hello/ca/",
         "/api/login/",
         "/api/pair/",
         "/api/pairings",

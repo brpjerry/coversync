@@ -108,7 +108,7 @@ async fn hello_says_the_app_is_there() {
         let res = window.get(hello).await;
         assert_eq!(res.headers()[APP_HEADER], "1", "{prefix}");
         // Only there: the UI asks it once, and other answers stay as they are.
-        for other in ["api/status", "api/hello/ca", ""] {
+        for other in ["api/status", "api/hello/x", ""] {
             let res = window.get(&format!("{prefix}{other}")).await;
             assert!(!res.headers().contains_key(APP_HEADER), "{prefix}{other}");
         }

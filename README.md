@@ -562,9 +562,9 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   password login.
 - **All endpoints under `/api` require authentication**, except `GET /api/hello`
   (server name, `coversyncd` version, and supported API versions for client
-  discovery), `GET /api/hello/ca` (the CA certificate for apps), login and
-  logout endpoints, and `POST /api/pair`. Static UI assets remain
-  unauthenticated since they contain only application code and no user data.
+  discovery), login and logout endpoints, and `POST /api/pair`. Static UI assets
+  remain unauthenticated since they contain only application code and no user
+  data.
 - **Failed logins are rate-limited.** Each client gets 5 attempts, then 1 per
   minute; any client with remaining attempts is always checked, so the correct
   password always succeeds. Globally, 20 failures are allowed, then 1 every 6
@@ -663,10 +663,9 @@ without affecting other devices, and only the browser ever handles the password.
 1. In Sync setup, click **Add device**, enter a name, and choose its permissions
    (**Manage and sync** for the desktop app or a phone, **Sync only** for a
    music player). The dialog displays a code such as `K7QM-4ZTD` and a QR code
-   encoding `coversync://pair?server=<url>&code=<code>[&ca=<sha256>]`, where the
-   server URL is the current page's address (including its path prefix). Codes
-   are single-use, expire after 10 minutes, and are canceled if you close the
-   dialog.
+   encoding `coversync://pair?server=<url>&code=<code>`, where the server URL is
+   the current page's address (including its path prefix). Codes are single-use,
+   expire after 10 minutes, and are canceled if you close the dialog.
 2. The device verifies the URL with `GET /api/hello`, then exchanges the code
    for a token via `POST /api/pair` with `{"code", "platform", "app_version",
    "hostname"}` (all fields except `code` are optional). The code can be entered
@@ -710,16 +709,6 @@ without affecting other devices, and only the browser ever handles the password.
   code rate limit. A request over 4 KiB, far longer than any app sends, gets 413
   unread; close the dialog to cancel a code sent in one. Sync setup includes an option to allow plain HTTP on networks
   that are already encrypted (such as Tailscale or WireGuard).
-- **CA certificate for apps.** If your server uses a certificate signed by a
-  private CA (such as mkcert), set Sync setup's CA certificate path to that CA's
-  public certificate (for example, `~/.local/share/mkcert/rootCA.pem`).
-  `coversyncd` serves it at `GET /api/hello/ca`, and new pairing QR codes
-  include its lowercase hex SHA-256 fingerprint (`ca=`, matching `openssl x509
-  -noout -fingerprint -sha256`), for an app that brings its own certificate
-  store. The desktop and Android apps don't use it: they trust the CAs installed
-  on the device. Files containing a private key (such as
-  `rootCA-key.pem`) or anything other than a single PEM certificate are
-  rejected. Leave this setting empty for publicly trusted certificates.
 
 ### MCP server
 
@@ -978,8 +967,7 @@ can later be removed in the server's Sync setup without changing the password.
 - **By link:** **Add device** also provides a
   `coversync://pair?server=…&code=…` link. Opening it launches or focuses the
   app, displays the server name, and asks for confirmation before pairing.
-  Because links can originate anywhere, nothing is sent before you confirm. The
-  `ca=` parameter is ignored since the app trusts the system certificate store.
+  Because links can originate anywhere, nothing is sent before you confirm.
   Pages inside the app window cannot trigger `coversync://` or other external
   app links.
 - **The token** is stored in the desktop keychain (Secret Service: GNOME
