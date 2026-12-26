@@ -702,7 +702,6 @@ dependencies = [
  "blake3",
  "serde",
  "serde_json",
- "ureq",
 ]
 
 [[package]]
@@ -746,7 +745,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
