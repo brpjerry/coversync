@@ -2,7 +2,7 @@
 // so a page hears about scans, imports, tag edits and saved setups made
 // anywhere, by any client, as they happen.
 
-import { BASE, type Collection, type ScanProgress } from './api';
+import { api, BASE, type Collection, type ScanProgress } from './api';
 
 /** Each notice, by event name, with the fields it carries. */
 export interface Notices {
@@ -121,7 +121,11 @@ export function listen(handlers: NoticeHandlers): Listening {
 		};
 		// The browser would retry by itself, but not after an error response
 		// (a proxy's 502 while the daemon restarts), and without backing off.
-		es.onerror = drop;
+		es.onerror = () => {
+			// Refused, perhaps as the session has ended: the API's answer to this says so.
+			if (es.readyState === EventSource.CLOSED) api.session().catch(() => {});
+			drop();
+		};
 		es.addEventListener('ping', alive);
 		for (const name in handlers) on(es, name as keyof Notices);
 	}

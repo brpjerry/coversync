@@ -558,6 +558,7 @@
 		// saved at once, so edits begun after Save stay. What came meanwhile is
 		// checked after it (see enqueue).
 		saves++;
+		dataGeneration++;
 		loadAlbums(result.album ? [result.album.collection] : undefined);
 		// Answered once the sheet that saved has closed (or shows another album):
 		// only the grids show it.
@@ -649,19 +650,13 @@
 		dataGeneration++;
 	}
 	/**
-	 * A scan ended: show what it found. One that stopped short may still have
-	 * indexed some files, but uploads done before it haven't all been scanned.
+	 * A scan ended. One that stopped short may still have indexed some files,
+	 * but uploads done before it haven't all been scanned.
 	 */
 	function scanEnded({ phase }: ScanProgress) {
 		if (phase === 'failed') toast('Scan failed. Check coversyncd logs for details.', 'error');
 		// Uploads finished before it have their albums in the Inbox now, if any.
 		else uploads.scanFinished();
-		dataGeneration++;
-		// The Inbox folder may have come or gone; the empty Inbox's message says which.
-		inboxSetup.refresh();
-		// The Library may have changed, and with it what devices have left to sync.
-		devices.readSyncAll();
-		return loadAlbums();
 	}
 
 	/** While a scan runs, the grids reload about this often, so albums appear as it reads them. */
@@ -1017,9 +1012,10 @@
 
 	/** An album was edited, here or elsewhere: show it as it is now. */
 	function albumChanged({ id, previous_id, collection, version }: Notices['album_changed']) {
-		dataGeneration++;
-		// Its files are what devices sync.
-		if (collection === 'library') devices.readSyncAll();
+		// The Inbox's tag coverage, which Library setup shows, may have changed;
+		// a Library album's files are what devices sync.
+		if (collection === 'inbox') dataGeneration++;
+		else devices.readSyncAll();
 		loadAlbums([collection]);
 		enqueue({ kind: 'notice', id, previous: previous_id, version });
 	}
@@ -1055,6 +1051,12 @@
 		scan_finished(now) {
 			scan = now;
 			scanEnded(now);
+			dataGeneration++;
+			// The Inbox folder may have come or gone; the empty Inbox's message says which.
+			inboxSetup.refresh();
+			// The Library may have changed, and with it what devices have left to sync.
+			devices.readSyncAll();
+			loadAlbums();
 			if (now.phase === 'failed') return;
 			// The scan's count is of the Inbox's albums.
 			const found = `${count(now.albums)} ${now.albums === 1 ? 'album' : 'albums'} in the Inbox`;
@@ -1391,7 +1393,7 @@
 		const id = item.album.id;
 		leavingHere.add(id);
 		importRequests++;
-		void b.import(item, edits, art, musicbrainzArt).then(async (r) => {
+		void b.import(item, edits, art, musicbrainzArt).then((r) => {
 			importRequests--;
 			if (r) tellNotMoved(item.album, r);
 			leavingHere.delete(id);
@@ -1559,10 +1561,12 @@
 
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	let customTagValues = $state.raw<Record<string, string[]>>({});
-	let customTagUiOpen = $derived(!!(sheetAlbum || importing || batchShown || tagDialog));
+	let suggestsCustomTags = $derived(
+		setup.saved.customTags.length > 0 && !!(sheetAlbum || importing || batchShown || tagDialog)
+	);
 	$effect(() => {
 		void dataGeneration;
-		if (!customTagUiOpen || !setup.saved.customTags.length) return;
+		if (!suggestsCustomTags) return;
 		let late = false;
 		api
 			.customTagValues()

@@ -24,6 +24,8 @@ vi.mock('$app/state', () => ({
 /** The daemon's event stream, which opens when a test says so. */
 class Stream extends EventTarget {
 	static latest: Stream;
+	static CLOSED = 2;
+	readyState = 1;
 	onopen?: () => void;
 	onerror?: () => void;
 	constructor() {
@@ -108,15 +110,17 @@ it('reads everything once the stream opens, and again each time it reopens', asy
 	const first = Stream.latest;
 	first.onopen!();
 	await vi.advanceTimersByTimeAsync(5000);
-	expect(reads()).toEqual({ inbox: 1, library: 1 });
+	const everything = asked.splice(0).sort();
+	expect(everything).toEqual([...new Set(everything)]);
+	expect(everything).toEqual(expect.arrayContaining(['albums inbox', 'albums library', 'status']));
 
 	first.onerror!();
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(Stream.latest).not.toBe(first);
-	expect(reads()).toEqual({ inbox: 0, library: 0 });
+	expect(asked).toEqual([]);
 	Stream.latest.onopen!();
 	await vi.advanceTimersByTimeAsync(5000);
-	expect(reads()).toEqual({ inbox: 1, library: 1 });
+	expect(asked.splice(0).sort()).toEqual(everything);
 });
 
 // Bugs caught: 0, False positives: 0
@@ -170,8 +174,22 @@ it('ends a scan that finished while the stream was down', async () => {
 	answers.status = { scan: { ...scan, running: false, phase: 'done' } };
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(progress('Reading tags · 4 / 10')).not.toBeNull();
+	reads();
 	Stream.latest.onopen!();
 	await vi.advanceTimersByTimeAsync(1000);
 	flushSync();
 	expect(progress('Rescan Inbox and Library')).not.toBeNull();
+	expect(reads()).toEqual({ inbox: 1, library: 1 });
+});
+
+// The daemon refuses the stream once the session has ended, but not why; the API's answer shows the login view.
+// Bugs caught: 0, False positives: 0
+it('asks whether it is still signed in when the stream is refused', async () => {
+	await shown();
+	Stream.latest.onopen!();
+	await vi.advanceTimersByTimeAsync(100);
+	asked.length = 0;
+	Stream.latest.readyState = Stream.CLOSED;
+	Stream.latest.onerror!();
+	expect(asked).toEqual(['session']);
 });
