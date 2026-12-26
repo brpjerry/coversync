@@ -3727,7 +3727,7 @@ mod tests {
     // Bugs caught: 1, False positives: 0
     #[test]
     #[cfg(feature = "server")]
-    fn mp3_comments_dates_and_numbers_as_their_formats_hold_them() {
+    fn mp3_comments_and_dates_as_their_formats_hold_them() {
         use lofty::TextEncoding;
         use lofty::id3::v2::{CommentFrame, Frame, Id3v2Tag, UniqueFileIdentifierFrame};
         let dir = std::env::temp_dir().join(format!("coversync-mp3fmt-{}", std::process::id()));
@@ -3855,6 +3855,8 @@ mod tests {
         .unwrap();
         let most = kinds(&[("advisory", "4"), ("track_number", "65535")]);
         write(&path("a.m4a"), &most, &[]).unwrap();
+        let values = file_tags(&path("a.m4a"), "; ", &[]).unwrap().values;
+        assert_eq!(values["track_number"], "65535");
         let before = fs::read(path("a.m4a")).unwrap();
         for (edits, dropped) in [
             (vec![("advisory", "3"), ("track_number", "3")], "'3'"),
