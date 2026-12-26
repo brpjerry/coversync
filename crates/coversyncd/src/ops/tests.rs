@@ -329,8 +329,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(recent_titles, vec!["Moonbeam", "Daybreak", "Starlight"]);
 }
 
-/// As in the web UI and the Android app: albums without a value come last in
-/// either order, and equal ones stay by artist.
 /// A structure an earlier version accepted may stop parsing: albums are then
 /// judged by the rules alone.
 // Bugs caught: 0, False positives: 0
@@ -366,6 +364,8 @@ async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
     assert_eq!(res.albums[0].attention.as_ref().unwrap().missing, ["genre"]);
 }
 
+/// As in the web UI and the Android app: albums without a value come last in
+/// either order, and equal ones stay by artist.
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn sorting_albums_puts_those_without_a_value_last() {

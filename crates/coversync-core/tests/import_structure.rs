@@ -180,6 +180,16 @@ fn optional_album_wide_values_have_to_agree() {
     }
 }
 
+// Bugs caught: 0, False positives: 0
+#[test]
+fn tracks_that_would_share_a_file_name_arent_imported() {
+    let s = setup("same-name", "{album}/{title}");
+    assert!(s.plan([&[], &[]]).ready());
+    let plan = s.plan([&[], &[("title", "One")]]);
+    assert_eq!(plan.problems.len(), 1, "{:?}", plan.problems);
+    assert!(!plan.ready());
+}
+
 #[test]
 fn values_only_in_parts_every_track_leaves_out_needn_t_agree() {
     let s = setup(
