@@ -11,6 +11,7 @@ class App : Application(), SingletonImageLoader.Factory {
     val syncer by lazy { Syncer(this, store) }
     val web by lazy { Web(store, syncer) }
     val library by lazy { Library(this, store, syncer) }
+    val queue by lazy { QueueStore(this) }
 
     override fun onCreate() {
         super.onCreate()

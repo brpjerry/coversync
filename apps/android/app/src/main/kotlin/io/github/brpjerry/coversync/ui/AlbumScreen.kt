@@ -3,6 +3,7 @@ package io.github.brpjerry.coversync.ui
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,10 +60,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import io.github.brpjerry.coversync.Album
 import io.github.brpjerry.coversync.Entry
 import io.github.brpjerry.coversync.Files
+import io.github.brpjerry.coversync.Now
+import io.github.brpjerry.coversync.PlayerModel
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.Track
 import io.github.brpjerry.coversync.cover
@@ -76,12 +80,12 @@ import io.github.brpjerry.coversync.unplacedWords
 import io.github.brpjerry.coversync.words
 
 /** Digits as wide as each other, for columns of them. */
-private val NUMBERS
+val NUMBERS
     @Composable get() = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
 
 /** An album and its tracks. [cover] is put on its cover, which grows out of the grid's. */
 @Composable
-fun AlbumScreen(album: Album, files: Files, cover: Modifier, onBack: () -> Unit) {
+fun AlbumScreen(album: Album, files: Files, player: PlayerModel, cover: Modifier, onBack: () -> Unit) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val direction = LocalLayoutDirection.current
     val width = LocalWindowInfo.current.containerDpSize.width
@@ -93,6 +97,7 @@ fun AlbumScreen(album: Album, files: Files, cover: Modifier, onBack: () -> Unit)
     )
     val discs = remember(album) { album.discs() }
     val here = album.tracks.count { it.id in files.tracks }
+    val now by player.now.collectAsStateWithLifecycle()
     val list = rememberLazyListState()
     var coverHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
     val scrolled by remember {
@@ -100,7 +105,7 @@ fun AlbumScreen(album: Album, files: Files, cover: Modifier, onBack: () -> Unit)
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        LazyColumn(state = list, contentPadding = PaddingValues(bottom = insets.calculateBottomPadding() + 32.dp)) {
+        LazyColumn(state = list, contentPadding = PaddingValues(bottom = maxOf(insets.calculateBottomPadding(), LocalPlayerRoom.current) + 32.dp)) {
             item {
                 Box {
                     Backdrop(album)
@@ -111,11 +116,15 @@ fun AlbumScreen(album: Album, files: Files, cover: Modifier, onBack: () -> Unit)
                     )
                 }
             }
+            item {
+                val current = album.tracks.any { it.id == now?.track?.track }
+                AlbumActions(player, album, current, playing = current && now?.playing == true, line.padding(bottom = 10.dp))
+            }
             for (disc in discs) {
                 if (discs.size > 1) item { DiscHeading(disc.label, line) }
                 items(disc.rows) { row ->
                     when (row) {
-                        is Entry.Song -> TrackRow(album, row, away = here > 0 && row.track.id !in files.tracks, line)
+                        is Entry.Song -> TrackRow(album, row, away = here > 0 && row.track.id !in files.tracks, player, now, line)
                         is Entry.Missing -> MissingRow(
                             span(row.from, row.to),
                             if (row.from == row.to) "Missing" else "${tracks(row.to - row.from + 1)} missing",
@@ -239,17 +248,28 @@ private fun DiscHeading(label: String, modifier: Modifier) = Text(
 )
 
 @Composable
-private fun TrackRow(album: Album, row: Entry.Song, away: Boolean, modifier: Modifier) = Line("${row.number}", modifier) {
+private fun TrackRow(album: Album, row: Entry.Song, away: Boolean, player: PlayerModel, now: Now?, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
     val track: Track = row.track
-    Column(Modifier.weight(1f)) {
-        Text(track.title, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (track.artist != album.artist) {
-            Text(track.artist, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val current = track.id == now?.track?.track
+    val accent = tones(album.color).accent
+    Line(
+        "${row.number}",
+        Modifier.clickable(onClickLabel = if (current && now.playing) "Pause" else "Play") {
+            if (current) player.toggle() else player.play(album, track)
+        }.then(modifier),
+        mark = accent.takeIf { current && now.playing },
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(track.title, color = if (current) accent else colors.onBackground, fontSize = 16.sp, lineHeight = 21.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (track.artist != album.artist) {
+                Text(track.artist, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
+        if (away) Icon(painterResource(R.drawable.ic_cloud), "Not on this phone", Modifier.size(18.withText), colors.outline)
+        Text(duration(track.duration), color = colors.outline, fontSize = 14.sp, style = NUMBERS)
+        TrackMenu(player, album, track)
     }
-    if (away) Icon(painterResource(R.drawable.ic_cloud), "Not on this phone", Modifier.size(18.withText), colors.outline)
-    Text(duration(track.duration), color = colors.outline, fontSize = 14.sp, style = NUMBERS)
 }
 
 @Composable
@@ -258,15 +278,19 @@ private fun MissingRow(number: String, text: String, modifier: Modifier) = Line(
 }
 
 @Composable
-private fun Line(number: String, modifier: Modifier, content: @Composable RowScope.() -> Unit) = Row(
+private fun Line(number: String, modifier: Modifier, mark: Color? = null, content: @Composable RowScope.() -> Unit) = Row(
     modifier.fillMaxWidth().defaultMinSize(minHeight = 52.dp).padding(vertical = 8.dp),
     Arrangement.spacedBy(12.dp),
     Alignment.CenterVertically,
 ) {
-    Text(
-        number,
-        Modifier.widthIn(min = 28.dp),
-        color = MaterialTheme.colorScheme.outline, fontSize = 14.sp, textAlign = TextAlign.Center, style = NUMBERS,
-    )
+    if (mark != null) {
+        Box(Modifier.widthIn(min = 28.dp), Alignment.Center) { PlayingMark(mark) }
+    } else {
+        Text(
+            number,
+            Modifier.widthIn(min = 28.dp),
+            color = MaterialTheme.colorScheme.outline, fontSize = 14.sp, textAlign = TextAlign.Center, style = NUMBERS,
+        )
+    }
     content()
 }

@@ -77,6 +77,7 @@ import io.github.brpjerry.coversync.Album
 import io.github.brpjerry.coversync.Check
 import io.github.brpjerry.coversync.LibraryModel
 import io.github.brpjerry.coversync.MainModel
+import io.github.brpjerry.coversync.PlayerModel
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.Shown
 import io.github.brpjerry.coversync.Trouble
@@ -99,12 +100,15 @@ fun LibraryScreen(
     model: MainModel,
     library: LibraryModel,
     grid: LazyGridState,
+    player: PlayerModel,
     cover: @Composable (String) -> Modifier,
     onOpen: (Album) -> Unit,
     onMenu: () -> Unit,
     onSync: () -> Unit,
 ) {
     val shown by library.shown.collectAsStateWithLifecycle()
+    val playing = player.now.collectAsStateWithLifecycle().value?.playing == true
+    val current by player.album.collectAsStateWithLifecycle()
     val loaded by library.loaded.collectAsStateWithLifecycle()
     val here by library.here.collectAsStateWithLifecycle()
     val filters by library.filters.collectAsStateWithLifecycle()
@@ -155,7 +159,7 @@ fun LibraryScreen(
                 start = sides.calculateStartPadding(direction),
                 end = sides.calculateEndPadding(direction),
                 top = top,
-                bottom = insets.calculateBottomPadding() + 24.dp,
+                bottom = maxOf(insets.calculateBottomPadding(), LocalPlayerRoom.current) + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(gap + 8.dp),
             horizontalArrangement = Arrangement.spacedBy(gap),
@@ -174,7 +178,8 @@ fun LibraryScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) { Nothing(library, now) }
             }
             items(now?.albums.orEmpty(), key = { it.id }, contentType = { ALBUM }) { album ->
-                AlbumCard(album, here[album.id] ?: 0, needs, dense, gap, cover(album.id)) { onOpen(album) }
+                val plays = playing && album.id == current?.id
+                AlbumCard(album, here[album.id] ?: 0, needs, plays, dense, gap, cover(album.id)) { onOpen(album) }
             }
         }
 
@@ -370,7 +375,7 @@ private fun Message(title: String, text: String, action: @Composable () -> Unit 
 
 @Composable
 private fun AlbumCard(
-    album: Album, here: Int, needs: Boolean, dense: Float, gap: Dp, cover: Modifier, onClick: () -> Unit,
+    album: Album, here: Int, needs: Boolean, playing: Boolean, dense: Float, gap: Dp, cover: Modifier, onClick: () -> Unit,
 ) = Column(
     Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick),
 ) {
@@ -378,9 +383,11 @@ private fun AlbumCard(
     Box {
         CoverImage(album, cover, corner = gap)
         val inset = gap - 6.dp
+        val badge = (34 - 3 * dense).dp
         if (needs) album.needs()?.let { NeedsBadge(it, dense * scale < 3.5f, Modifier.align(Alignment.TopStart).padding(inset)) }
+        if (playing) PlayingBadge(badge, Modifier.align(Alignment.BottomStart).padding(inset))
         if (here < album.tracks.size) {
-            HereBadge(here, album.tracks.size, Modifier.align(Alignment.BottomEnd).padding(inset), (34 - 3 * dense).dp)
+            HereBadge(here, album.tracks.size, Modifier.align(Alignment.BottomEnd).padding(inset), badge)
         }
     }
     // Large text gets a second line, or little of it would be left.
