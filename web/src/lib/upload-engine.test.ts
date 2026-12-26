@@ -51,6 +51,8 @@ class FakeServer implements Transport {
 	uploads = new Map<string, Held>();
 	finished: { folder: string; files: Map<string, Uint8Array> }[] = [];
 	cancelled: string[] = [];
+	/** Uploads started, over all restarts. */
+	started = 0;
 	puts: { index: number; offset: number; length: number }[] = [];
 	inflight = 0;
 	maxInflight = 0;
@@ -66,11 +68,15 @@ class FakeServer implements Transport {
 	holdStarts: Promise<void> | null = null;
 	/** While set, chunks wait for it. */
 	holdChunks: Promise<void> | null = null;
-	#next = 0;
+
+	/** Restart: it knows no uploads from before. */
+	restart() {
+		this.uploads.clear();
+	}
 
 	async start(folder: string, files: { path: string; size: number }[]): Promise<ServerUpload> {
 		await this.holdStarts;
-		const id = `u${this.#next++}`;
+		const id = `u${this.started++}`;
 		this.uploads.set(id, {
 			id,
 			folder,
@@ -249,6 +255,49 @@ describe('Uploader', () => {
 		});
 		// Shown progress held while it reconnected.
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('starts over by itself when coversyncd restarted while it was away', async () => {
+		const server = new FakeServer();
+		const { engine, until } = uploader(server, 4, undefined, 30);
+		const picked = album(['01.flac', 5 * CHUNK], ['02.flac', 2 * CHUNK]);
+		server.cut = { index: 0, offset: 2 * CHUNK, after: CHUNK / 4 };
+		const upload = engine.add(picked);
+		await until(upload, 'retrying');
+		server.restart();
+		await until(upload, 'done');
+		await sameBytes(server, picked);
+		expect(server.started).toBe(2);
+		expect(server.finished).toHaveLength(1);
+	});
+
+	// Sent again, an album that arrived would be in the Inbox twice, and one
+	// canceled in another tab would come back.
+	// Bugs caught: 0, False positives: 0
+	it("doesn't start over an upload that may have arrived or was canceled elsewhere", async () => {
+		const server = new FakeServer();
+		const { engine, until } = uploader(server);
+		// The album arrived, but coversyncd restarted before its answer did.
+		const finish = server.finish.bind(server);
+		server.finish = async (id) => {
+			server.finish = finish;
+			await finish(id);
+			throw new HttpError(0);
+		};
+		const arrived = engine.add(album(['01.flac', 2 * CHUNK]));
+		await until(arrived, 'failed');
+		expect(arrived.error).toContain('Check the Inbox');
+
+		let send = () => {};
+		server.holdChunks = new Promise((r) => (send = r));
+		const canceled = engine.add(album(['01.flac', 2 * CHUNK]));
+		await until(canceled, 'sending');
+		await server.cancel(canceled.id!);
+		send();
+		await until(canceled, 'failed');
+		expect(server.started).toBe(2);
+		expect(server.finished).toHaveLength(1);
 	});
 
 	it('uploads queued behind one that retries go on once it is done', async () => {

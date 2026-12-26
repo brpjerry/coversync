@@ -6,8 +6,9 @@
 //!   into file `index` from byte `N`. Chunks of any size, in any order,
 //!   several at once.
 //! - `GET /api/uploads/{id}` tells how far each file got, as the byte ranges
-//!   written so far, to send the rest after a dropped connection or a
-//!   restart. A chunk cut short keeps the bytes that arrived.
+//!   written so far, to send the rest after a dropped connection. A chunk
+//!   cut short keeps the bytes that arrived. An upload doesn't outlive a
+//!   restart of coversyncd: it answers 404 then.
 //! - `POST /api/uploads/{id}/finish` moves the files into the uploads folder
 //!   and starts a scan, so the album shows up in the Inbox.
 //!   `DELETE /api/uploads/{id}` cancels.
@@ -41,10 +42,8 @@ use crate::{Shared, spawn_scan};
 const BUFFER: usize = 1 << 20;
 /// Buffers waiting for the disk, per chunk, while the next one fills.
 const QUEUED: usize = 2;
-/// How often progress is saved, so a restart loses at most this much.
-const SAVE_EVERY: Duration = Duration::from_secs(2);
-/// How often abandoned uploads are looked for, in saves.
-const EXPIRE_EVERY: u32 = 30;
+/// How often abandoned uploads are looked for.
+const EXPIRE_EVERY: Duration = Duration::from_secs(60);
 
 pub fn router() -> Router<Shared> {
     Router::new()
@@ -281,22 +280,13 @@ async fn cancel(State(state): State<Shared>, Path(id): Path<String>) -> ApiResul
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Save upload progress every few seconds, and remove abandoned uploads.
+/// Remove abandoned uploads.
 pub async fn housekeeping(state: Shared) {
-    let mut tick = tokio::time::interval(SAVE_EVERY);
-    let mut n = 0u32;
+    let mut tick = tokio::time::interval(EXPIRE_EVERY);
     loop {
         tick.tick().await;
         let s = state.clone();
-        let expire = n.is_multiple_of(EXPIRE_EVERY);
-        n = n.wrapping_add(1);
-        let _ = tokio::task::spawn_blocking(move || {
-            s.uploads.save();
-            if expire {
-                s.uploads.expire(upload::now());
-            }
-        })
-        .await;
+        let _ = tokio::task::spawn_blocking(move || s.uploads.expire(upload::now())).await;
     }
 }
 

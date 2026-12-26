@@ -1,9 +1,8 @@
 // Uploads sent from this page: picked files go to the server in chunks,
 // through the upload API (`POST /api/uploads`, then `PUT` each chunk at its
-// offset, then finish), and an upload carries on from what the server has
-// after a dropped connection or a restart of coversyncd, for as long as the
-// page is open. Resuming after a reload is the desktop app's job: a page
-// can't read the files again then.
+// offset, then finish). After a dropped connection an upload carries on from
+// what the server has, and after a restart of coversyncd it starts over, for
+// as long as the page is open: it can't read the files again after a reload.
 //
 // Speed (the speed rule: only the network, the disks or the CPUs may hold
 // an upload back): one pool of chunks in flight across all uploads, so the
@@ -89,8 +88,9 @@ function transient(status: number) {
 	return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
 }
 /** Failures a connection or a restart explains, tried again for as long as the page is open. */
-const unlimited = (status: number) =>
-	status === 0 || status === 401 || status === 502 || status === 503 || status === 504;
+const unlimited = (status: number) => status === 401 || lost(status);
+/** No answer from coversyncd: the connection dropped, or it's restarting. */
+const lost = (status: number) => status === 0 || status === 502 || status === 503 || status === 504;
 
 export class Upload {
 	phase: Phase = 'queued';
@@ -117,8 +117,8 @@ export class Upload {
 	held = 0;
 	/** Asking the server how far it got, to carry on. */
 	asking = false;
-	/** The server lost bytes it had (a 409 at finishing): show what it has once it says. */
-	recount = false;
+	/** The connection was lost since the server last said how far it got. */
+	lost = false;
 	timer: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(readonly picked: Picked) {
@@ -196,15 +196,7 @@ export class Uploader {
 	/** Try a failed or cancelled upload again, from the start; or one waiting to retry, now. */
 	retry(u: Upload) {
 		if (u.phase === 'retrying') return void this.#again(u);
-		if (u.phase !== 'failed' && u.phase !== 'cancelled') return;
-		u.phase = 'queued';
-		u.id = null;
-		u.error = null;
-		u.confirmed = 0;
-		u.failures = 0;
-		u.step = 'start';
-		this.#changed(u);
-		this.#pump();
+		if (u.phase === 'failed' || u.phase === 'cancelled') this.#startOver(u);
 	}
 
 	/** The connection is back: every upload waiting to retry tries now. */
@@ -235,6 +227,18 @@ export class Uploader {
 
 	#changed(u: Upload, progress = false) {
 		this.options.changed(u, progress);
+	}
+
+	/** Queue it again, from the start. */
+	#startOver(u: Upload) {
+		this.#halt(u, 'queued');
+		u.id = null;
+		u.error = null;
+		u.confirmed = 0;
+		u.failures = 0;
+		u.lost = false;
+		this.#changed(u);
+		this.#pump();
 	}
 
 	/**
@@ -359,18 +363,26 @@ export class Uploader {
 			this.#fail(u, `Couldn't read “${file.path}” anymore. It may have been moved or modified.`);
 	}
 
-	/**
-	 * Something failed while doing `step`: try again later if that may help,
-	 * else fail. `again`: whether it may, when the status alone doesn't say.
-	 */
-	#trouble(u: Upload, step: Upload['step'], e: unknown, again = transient(statusOf(e))) {
+	/** Something failed while doing `step`: try again later if that may help, else fail. */
+	#trouble(u: Upload, step: Upload['step'], e: unknown) {
 		const status = statusOf(e);
-		if (status === 404 && u.id)
+		if (status === 404 && u.id) {
+			// It may have finished before coversyncd restarted: sent again, it
+			// would be in the Inbox twice.
+			if (step === 'finish')
+				return this.#fail(
+					u,
+					'coversyncd restarted while finishing this upload. Check the Inbox for the album before trying again.'
+				);
+			// coversyncd restarted while it was away, and knows no uploads from before.
+			if (u.lost) return this.#startOver(u);
 			return this.#fail(
 				u,
 				'Upload no longer exists on coversyncd (canceled elsewhere, uploads folder changed, or expired).'
 			);
-		if (!again) return this.#fail(u, (e as Error).message);
+		}
+		if (!transient(status)) return this.#fail(u, (e as Error).message);
+		if (lost(status)) u.lost = true;
 		if (u.phase !== 'retrying') u.held = u.received;
 		u.failures++;
 		if (!unlimited(status) && u.failures > SERVER_FAILURES)
@@ -404,11 +416,8 @@ export class Uploader {
 		}
 		u.asking = false;
 		if (u.phase !== 'retrying') return;
+		u.lost = false;
 		this.#plan(u, server);
-		if (u.recount) {
-			u.recount = false;
-			u.held = 0;
-		}
 		u.phase = 'sending';
 		u.error = null;
 		this.#changed(u);
@@ -432,12 +441,7 @@ export class Uploader {
 			u.failures = 0;
 		} catch (e) {
 			if (u.phase !== 'finishing') return;
-			// Bytes missing after all (lost in a reboot of the server, say): send
-			// them, holding the progress shown until the server says what it has.
-			if (statusOf(e) === 409) {
-				u.recount = true;
-				this.#trouble(u, 'resume', e, true);
-			} else this.#trouble(u, 'finish', e);
+			this.#trouble(u, 'finish', e);
 		}
 		this.#changed(u);
 		// Uploads queued while it retried go on.

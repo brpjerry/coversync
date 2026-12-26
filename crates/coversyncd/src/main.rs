@@ -430,8 +430,6 @@ async fn serve(
             tokio::time::sleep(STOP_WAIT).await;
         } => {}
     }
-    // Where uploads got to, so they carry on from there.
-    tokio::task::spawn_blocking(move || state.uploads.save()).await?;
     Ok(())
 }
 

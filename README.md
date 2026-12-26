@@ -581,16 +581,15 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
 
 ### Uploading albums
 
-Albums can be uploaded into the Inbox through the API in resumable chunks that
-survive dropped connections or restarts on either side. Each upload creates a
-new folder in the **uploads folder** (`Uploads` inside the Inbox folder by
-default, unless another path is configured in Inbox setup). Choose a folder
-outside the Inbox when `coversyncd` doesn't have write access to the Inbox (for
-example, a read-only synced folder): it is still scanned as part of the Inbox,
-and its albums appear there like any other. The first upload creates the uploads
-folder automatically if its parent directory exists. Uploads only add new files
-and never overwrite existing ones; they require authentication like the rest of
-the API.
+Albums can be uploaded into the Inbox through the API in chunks, so an upload
+carries on after a dropped connection. Each upload creates a new folder in the
+**uploads folder** (`Uploads` inside the Inbox folder by default, unless another
+path is configured in Inbox setup). Choose a folder outside the Inbox when
+`coversyncd` doesn't have write access to the Inbox (for example, a read-only
+synced folder): it is still scanned as part of the Inbox, and its albums appear
+there like any other. The first upload creates the uploads folder automatically
+if its parent directory exists. Uploads only add new files and never overwrite
+existing ones; they require authentication like the rest of the API.
 
 If you change the uploads folder in Inbox setup, albums in the previous uploads
 folder stay on disk but disappear from the Inbox on the next scan. Move them
@@ -612,7 +611,9 @@ into the new uploads folder or import them before changing the setting.
    parallel, and retried safely.
 3. `GET /api/uploads/{id}` returns each file's `ranges`—the received byte ranges
    as `[start, end)` pairs—so a client can resume by uploading only the missing
-   bytes. Interrupted chunks keep whatever bytes were received.
+   bytes. Interrupted chunks keep whatever bytes were received. After a restart
+   of `coversyncd` every upload has to start over: requests for one from before
+   return `404`.
 4. `POST /api/uploads/{id}/finish` moves the folder into the uploads folder and
    triggers a scan so the album appears in the Inbox. If the folder name is
    already taken, a numeric suffix is added (`Album (2)`); nothing is ever
@@ -631,11 +632,8 @@ folder, which scans ignore. Chunks are written directly to their target offsets
 and finishing is a directory rename, so data is never copied twice. Each
 filename is flushed to disk when the upload starts, its contents are flushed
 when complete, and finishing flushes any remaining data before the rename.
-Progress is saved every few seconds. After a reboot, files that weren't flushed
-yet restart from scratch since buffered writes may have been lost, as do files
-that are missing or shorter than their recorded progress. Uploads that receive
-no chunks for 24 hours are removed, as are in-progress uploads if the uploads
-folder setting changes.
+Uploads that receive no chunks for 24 hours are removed, as are in-progress
+uploads if the uploads folder setting changes or `coversyncd` restarts.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
 click the top bar's Upload button (**Folder…** or **Files…**). Each folder
@@ -644,12 +642,14 @@ grouped into a single upload named `Upload`. Hidden files and unsupported file
 types are skipped, with the skipped count shown in the panel. The UI uploads
 multiple chunks in parallel (up to 32 requests and 128 MiB over HTTP/2, or 4
 requests over HTTP/1.1 to leave room for normal page requests), running queued
-uploads back-to-back without pauses. If the connection drops or `coversyncd`
-restarts, the UI checks server progress and resumes uploading the remaining
-bytes for as long as the page stays open. Once an upload is indexed in the
-Inbox, clicking **Show** in the panel opens its album. Because browsers can't
-re-read local files after a reload, leaving the page prompts for confirmation
-and cancels active uploads on the server if you proceed.
+uploads back-to-back without pauses. For as long as the page stays open, an
+upload carries on where it was after a dropped connection, and starts over by
+itself after a restart of `coversyncd`. If the restart came while an upload was
+finishing, the panel asks you to check the Inbox before trying again, as the
+album may have arrived. Once an upload is indexed in the Inbox, clicking
+**Show** in the panel opens its album. Because browsers can't re-read local
+files after a reload, leaving the page prompts for confirmation and cancels
+active uploads on the server if you proceed.
 
 Any reverse proxy in front of `coversyncd` must permit and stream chunk-sized
 request bodies. Caddy imposes no body limit and streams by default; nginx
