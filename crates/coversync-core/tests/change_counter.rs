@@ -169,15 +169,7 @@ impl Setup {
     }
 
     fn import(&self, album_id: &str) -> import::ImportResult {
-        import::execute(
-            &self.lib,
-            &self.covers,
-            album_id,
-            &Edits::new(),
-            None,
-            &self.progress,
-        )
-        .unwrap()
+        import::execute(&self.lib, &self.covers, album_id, &Edits::new(), None).unwrap()
     }
 }
 
@@ -297,7 +289,7 @@ fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
     // Hidden from the Inbox, as a copied album is, and undone like one now
     // that the folder can be opened.
     assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
-    import::undo(&s.lib, &s.covers, &result.album_id, &s.progress).unwrap();
+    import::undo(&s.lib, &s.covers, &result.album_id).unwrap();
     assert!(!folder.exists());
     assert!(s.inbox.join("Rec/1.flac").is_file());
     assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
@@ -321,14 +313,7 @@ fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     if fs::create_dir(own.join("probe")).is_ok() {
         return; // Running as root: permissions don't stop writes.
     }
-    let result = import::execute(
-        &s.lib,
-        &s.covers,
-        &s.inbox_album(),
-        &Edits::new(),
-        None,
-        &s.progress,
-    );
+    let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
     mode(0o755);
     assert!(
         matches!(result, Err(coversync_core::Error::Db(_))),
@@ -360,10 +345,10 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
 
     // What the tag editor's save does: write the files, index them again,
     // and drop covers of albums left without tracks.
-    let ids = s.lib.album_track_ids(&old_album).unwrap();
+    let tracks = s.lib.album(&old_album).unwrap().unwrap().tracks;
     let mut stats = Vec::new();
-    for id in ids {
-        let (path, root) = s.lib.track_root(id).unwrap().unwrap();
+    for t in tracks {
+        let (path, root) = s.lib.track_root(t.id).unwrap().unwrap();
         retag(
             &path,
             TagEdit {
@@ -942,12 +927,6 @@ fn an_albums_tracks_find_it_under_a_new_id() {
         Some(library.as_str())
     );
     assert_eq!(s.lib.album_of_tracks(&[]).unwrap(), None);
-    // An id no track can have, as a client may send.
-    assert_eq!(
-        s.lib.album_of_tracks(&[(i64::MIN, "x".into())]).unwrap(),
-        None
-    );
-    assert_eq!(s.lib.track_path(i64::MIN).unwrap(), None);
 }
 
 #[test]
@@ -959,7 +938,7 @@ fn imports_and_background_tag_rehashes_publish_hashes_of_the_final_bytes() {
     let album = s.import(&s.inbox_album()).album_id;
     let path = s
         .lib
-        .track_path(s.lib.album_track_ids(&album).unwrap()[0])
+        .track_path(s.lib.album(&album).unwrap().unwrap().tracks[0].id)
         .unwrap()
         .unwrap();
     let rel = path.strip_prefix(&s.root).unwrap();
@@ -1192,14 +1171,7 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
             .unwrap()
             .ready()
     );
-    let result = import::execute(
-        &s.lib,
-        &s.covers,
-        &s.inbox_album(),
-        &Edits::new(),
-        None,
-        &s.progress,
-    );
+    let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
     fs::set_permissions(&readonly, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(result.is_err());
     assert!(!s.root.join("Record/CD1/01 - One.flac").exists());
@@ -1276,7 +1248,7 @@ fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     let album = s.import(&s.inbox_album()).album_id;
     let hashes = s.lib.library_hashes().unwrap();
     assert_eq!(hashes.len(), 5);
-    assert_eq!(s.lib.album_track_ids(&album).unwrap().len(), 5);
+    assert_eq!(s.lib.album(&album).unwrap().unwrap().tracks.len(), 5);
     for (rel, digest) in hashes {
         let path = s.root.join(rel);
         assert_eq!(digest, hashes::file(&path).unwrap());

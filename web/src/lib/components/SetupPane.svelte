@@ -13,19 +13,17 @@
 	interface Props {
 		title: string;
 		description?: string;
-		back?: Back;
+		back: Back;
 		children: Snippet;
 	}
 	let { title, description, back, children }: Props = $props();
 </script>
 
 <div class="setup">
-	<header class={['head', { 'has-back': !!back }]}>
-		{#if back}
-			<button class="back" onclick={back.run} aria-label={back.label} title={back.label}>
-				<ArrowLeft size={20} />
-			</button>
-		{/if}
+	<header class="head">
+		<button class="back" onclick={back.run} aria-label={back.label} title={back.label}>
+			<ArrowLeft size={20} />
+		</button>
 		<h1>{title}</h1>
 		{#if description}<p>{description}</p>{/if}
 	</header>
@@ -48,10 +46,6 @@
 	.head h1,
 	.head p {
 		grid-column: 2;
-	}
-	.head:not(.has-back) h1,
-	.head:not(.has-back) p {
-		grid-column: 1 / -1;
 	}
 	.back {
 		grid-row: 1;

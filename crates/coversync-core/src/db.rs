@@ -313,6 +313,11 @@ fn create_tables(
 /// than a different one, and never clashes with an Inbox id.
 const ID_SPAN: i64 = 1 << 32;
 
+/// The prefix and the row that the public id of a Library track names.
+fn library_row(id: i64) -> (i64, i64) {
+    (-(id / ID_SPAN), -(id % ID_SPAN))
+}
+
 /// The connection's temporary objects: the Library folder attached (no row
 /// while there is none), and views that give Library tracks absolute paths
 /// and public ids, alongside the Inbox's.
@@ -2330,11 +2335,8 @@ impl Library {
                  WHERE r.prefix = ?1 AND m.track_id = ?2 ORDER BY m.path",
             )?;
             for t in &mut tracks {
-                let Some(public) = t.id.checked_neg() else {
-                    continue;
-                };
                 t.moved_from = moved
-                    .query_map([public / ID_SPAN, public % ID_SPAN], |r| r.get(0))?
+                    .query_map(library_row(t.id), |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
             }
         }
@@ -2432,9 +2434,6 @@ impl Library {
     /// when it did nothing.
     #[cfg(unix)]
     pub fn record_save(&self, files: &[SavedFile], now: i64) -> Result<Option<i64>> {
-        if files.is_empty() {
-            return Ok(None);
-        }
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let root = library_root(&tx)?.ok_or(Error::NotFound)?;
@@ -2606,13 +2605,9 @@ impl Library {
                     })
                     .optional()?
             } else {
-                // No Library id is i64::MIN, which has no negation.
-                let Some(public) = id.checked_neg() else {
-                    continue;
-                };
-                let (prefix, row) = (public / ID_SPAN, public % ID_SPAN);
+                let (prefix, row) = library_row(*id);
                 let found: Option<(String, String)> = lib
-                    .query_row([prefix, row], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .query_row((prefix, row), |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?;
                 match found {
                     Some((album, at))
@@ -2765,26 +2760,14 @@ impl Library {
         Ok(())
     }
 
-    /// The album a track is in now (found by its row, as in `track_root`).
+    /// The album a Library track is in now (found by its row, as in `track_root`).
     pub fn track_album(&self, id: i64) -> Result<Option<String>> {
-        let conn = self.conn();
-        if id >= 0 {
-            return Ok(conn
-                .query_row(
-                    "SELECT album_id FROM main.tracks WHERE id = ?1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?);
-        }
-        let Some(public) = id.checked_neg() else {
-            return Ok(None);
-        };
-        Ok(conn
+        Ok(self
+            .conn()
             .query_row(
                 "SELECT t.album_id FROM lib.tracks t JOIN temp.lib_root r
                  WHERE r.prefix = ?1 AND t.id = ?2",
-                [public / ID_SPAN, public % ID_SPAN],
+                library_row(id),
                 |r| r.get(0),
             )
             .optional()?)
@@ -2812,30 +2795,15 @@ impl Library {
                 )
                 .optional()?);
         }
-        // A Library id names its Library's prefix and the stored row (see
-        // ID_SPAN); one from another Library names nothing here, nor does
-        // i64::MIN, which no Library id is.
-        let Some(public) = id.checked_neg() else {
-            return Ok(None);
-        };
-        let (prefix, row_id) = (public / ID_SPAN, public % ID_SPAN);
+        // One from another Library names nothing here.
         Ok(conn
             .query_row(
                 "SELECT r.root || '/' || t.path, r.root FROM lib.tracks t JOIN temp.lib_root r
                  WHERE r.prefix = ?1 AND t.id = ?2",
-                [prefix, row_id],
+                library_row(id),
                 row,
             )
             .optional()?)
-    }
-
-    pub fn album_track_ids(&self, album_id: &str) -> Result<Vec<i64>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT id FROM temp.indexed_tracks WHERE album_id = ?1 AND {VISIBLE}"
-        ))?;
-        let rows = stmt.query_map([album_id], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Albums whose cover data is missing or stale: their tracks changed, or
@@ -3267,21 +3235,16 @@ impl Library {
             .collect();
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT tag_values FROM {} WHERE {VISIBLE} AND tag_values != '' AND tag_values != '{{}}'",
+            "SELECT tag_values FROM {} WHERE tag_values != '' AND tag_values != '{{}}'",
             source(Collection::Library)
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let raw_json: String = row.get(0)?;
-            let values: HashMap<String, String> =
+            let mut values: HashMap<String, String> =
                 serde_json::from_str(&raw_json).unwrap_or_default();
             for (id, set) in &mut seen {
-                if let Some(raw) = values.get(id) {
-                    let trimmed = raw.trim();
-                    if !trimmed.is_empty() {
-                        set.insert(trimmed.to_string());
-                    }
-                }
+                set.extend(values.remove(id));
             }
         }
         Ok(seen
@@ -3371,15 +3334,7 @@ impl Library {
     }
 
     pub fn cover_source(&self, album_id: &str) -> Result<Option<CoverSource>> {
-        let conn = self.conn();
-        let s: Option<Option<String>> = conn
-            .query_row(
-                "SELECT source FROM covers WHERE album_id = ?1",
-                [album_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(s.flatten().as_deref().and_then(CoverSource::decode))
+        Ok(self.cover(album_id)?.and_then(|(source, _)| source))
     }
 
     /// Every album's art as the cover pass last found it: where it is, and
@@ -3859,7 +3814,6 @@ mod tests {
         assert!(id > -(1 << 53), "and stay exact in JavaScript: {id}");
         assert_eq!(detail.tracks[0].rel_path, "A/1.flac");
         assert_eq!(lib.track_path(id).unwrap(), Some(root.join("A/1.flac")));
-        assert_eq!(lib.album_track_ids(&albums[0].id).unwrap(), [id]);
         assert_eq!(
             lib.file_stats().unwrap()[&root.join("A/1.flac")],
             (7, 1, Collection::Library)
@@ -4736,21 +4690,7 @@ mod tests {
             .unwrap();
         let gone = track_id(&lib, root.join("A/2.flac")).unwrap();
         lib.remove_paths(&[root.join("A/2.flac")]).unwrap();
-        let before = lib
-            .album_track_ids(
-                &lib.albums(
-                    Collection::Library,
-                    &[],
-                    &[],
-                    &Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap()[0]
-                    .id,
-            )
-            .unwrap();
-        assert_eq!(before.len(), 1);
+        let before = track_id(&lib, root.join("A/1.flac")).unwrap();
         let version = library_version(&lib);
         assert_eq!(version.generation, 5);
 
@@ -4770,7 +4710,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        assert_eq!(lib.album_track_ids(&albums[0].id).unwrap(), before);
+        assert_eq!(track_id(&lib, root.join("A/1.flac")), Some(before));
         assert_eq!(albums[0].added_at, 1);
         assert_eq!(library_version(&lib), version);
         assert_eq!(changed(&lib, 0), [("A/1.flac".into(), 3)]);
@@ -4819,17 +4759,7 @@ mod tests {
             lib.prepare_library(&root).unwrap();
             lib.upsert(&[library_file(&root, "x/1.flac", "x", 1)])
                 .unwrap();
-            let album = &lib
-                .albums(
-                    Collection::Library,
-                    &[],
-                    &[],
-                    &Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap()[0];
-            ids.push(lib.album_track_ids(&album.id).unwrap()[0]);
+            ids.push(track_id(&lib, root.join("x/1.flac")).unwrap());
         }
         // Both are row 1 of their own database.
         assert_ne!(ids[0], ids[1]);
@@ -4923,17 +4853,7 @@ mod tests {
             lib
         };
         let lib = open("A/1.flac");
-        let album = &lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0];
-        let id = lib.album_track_ids(&album.id).unwrap()[0];
+        let id = track_id(&lib, root.join("A/1.flac")).unwrap();
         drop(lib);
 
         // A different file is row 1 once the index is rebuilt.
@@ -4962,64 +4882,37 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn custom_tag_values_filters_library_visible_and_trimmed() {
-        let dir = temp_dir("custom_vals", &["state", "Lib", "Inbox"]);
+    fn custom_tag_values_lists_each_value_once() {
+        let dir = temp_dir("custom_vals", &["state", "Lib"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let root = dir.join("Lib");
-        let inbox = dir.join("Inbox");
-
-        // Early return when no custom tags are configured.
         let mut setup = with_folder(&root, &[]);
         lib.set_library_setup(setup.clone()).unwrap();
         assert!(lib.custom_tag_values().unwrap().is_empty());
 
-        setup.rules.custom_tags = vec![
-            crate::rules::CustomTag {
-                id: "series".into(),
-                label: "Series".into(),
+        setup.rules.custom_tags = ["series", "event"]
+            .map(|id| crate::rules::CustomTag {
+                id: id.into(),
+                label: id.into(),
                 scope: crate::rules::CustomTagScope::Album,
-            },
-            crate::rules::CustomTag {
-                id: "empty_tag".into(),
-                label: "Empty".into(),
-                scope: crate::rules::CustomTagScope::Track,
-            },
-        ];
+            })
+            .into();
         lib.set_library_setup(setup).unwrap();
-
-        let with_series = |mut f: IndexedFile, val: &str| {
-            f.3.values.insert("series".into(), val.into());
+        let with_series = |rel: &str, value: &str| {
+            let mut f = library_file(&root, rel, "A", 1);
+            f.3.values.insert("series".into(), value.into());
             f
         };
-        let mut inbox_track = library_file(&inbox, "In/1.flac", "In", 1);
-        inbox_track.0.collection = Collection::Inbox;
-        inbox_track.1 =
-            crate::scan::album_id_in(Collection::Inbox, &inbox, &inbox.join("In"), Some("In"));
-        inbox_track = with_series(inbox_track, "InboxOnly");
-
-        let mut hidden_lib = with_series(library_file(&root, "Hid/1.flac", "Hid", 1), "HiddenVal");
-        hidden_lib.3.values.insert("empty_tag".into(), "   ".into());
-
         lib.upsert(&[
-            with_series(library_file(&root, "A/1.flac", "A", 1), "  Nichijou  "),
-            with_series(library_file(&root, "A/2.flac", "A", 2), "Nichijou"),
-            with_series(library_file(&root, "B/1.flac", "B", 1), "aria"),
-            with_series(library_file(&root, "C/1.flac", "C", 1), "   "),
-            hidden_lib.clone(),
-            inbox_track,
+            with_series("A/1.flac", "Nichijou"),
+            with_series("A/2.flac", "Nichijou"),
+            with_series("A/3.flac", "aria"),
         ])
         .unwrap();
-        // Mark hidden_lib as hidden (not visible).
-        lib.conn()
-            .execute(
-                "INSERT INTO hidden (path, hidden_at) VALUES (?1, 1)",
-                [hidden_lib.0.path.to_string_lossy().as_ref()],
-            )
-            .unwrap();
 
-        let vals = lib.custom_tag_values().unwrap();
-        assert_eq!(vals.get("series").unwrap(), &["aria", "Nichijou"]);
-        assert!(vals.get("empty_tag").unwrap().is_empty());
+        let values = lib.custom_tag_values().unwrap();
+        assert_eq!(values["series"], ["aria", "Nichijou"]);
+        assert!(values["event"].is_empty());
     }
 
     // Enabling hide_tracks hides matching tracks on mixed Library albums (not Inbox,

@@ -38,7 +38,7 @@
 		/** Bumped when an Inbox scan finishes, to refresh coverage. */
 		generation: number;
 		back: Back;
-		oncustomtags?: () => void;
+		oncustomtags: () => void;
 	}
 	let { scanning, generation, back, oncustomtags }: Props = $props();
 
@@ -719,15 +719,13 @@
 				{#if customGroup}
 					{@render tagGroup(customGroup)}
 				{:else}
-					<div class="group custom-empty">
+					<div class="group">
 						<div class="group-head">
 							<div class="group-toggle static">
 								<span class="group-label">Custom</span>
 								<span class="group-count tabular">0</span>
 							</div>
-							{#if oncustomtags}
-								<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
-							{/if}
+							<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
 						</div>
 					</div>
 				{/if}
@@ -823,7 +821,6 @@
 		<SaveBar
 			changes={setup.changes}
 			saving={setup.saving}
-			saveLabel="Save"
 			onrevert={() => setup.revert()}
 			onsave={() => setup.save()}
 		/>

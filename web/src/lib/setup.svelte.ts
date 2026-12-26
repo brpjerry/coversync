@@ -7,7 +7,6 @@ import {
 	ART,
 	type ArtRules,
 	type CustomTag,
-	type FolderStatus,
 	type HideTracks,
 	type Restructured,
 	type SetupResponse,
@@ -79,8 +78,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	customTags = $state<CustomTag[]>([]);
 	/** Rules for automatically hiding matching tracks in the Library. */
 	hideTracks = $state<HideTracks>({ enabled: false, patterns: [] });
-	/** The saved folder as the daemon sees it. */
-	folderStatus = $state<FolderStatus | null>(null);
 	/** Why the saved folder can't hold the library's database, if it can't. */
 	libraryProblem = $state<string | null>(null);
 	/** Bumped on every save, so album flags can be refreshed. */
@@ -187,7 +184,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		if (sameList(this.collections, was.collections)) this.collections = [...s.rules.collections];
 		if (sameCustom(this.customTags, was.customTags)) this.customTags = copyCustom(customTags);
 		if (sameHide(this.hideTracks, was.hideTracks)) this.hideTracks = copyHide(hideTracks);
-		this.folderStatus = r.folder;
 		this.libraryProblem = r.library_problem;
 	}
 

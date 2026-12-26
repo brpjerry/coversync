@@ -51,7 +51,6 @@ pub struct ImportTrack {
 /// What happens to the album art on import.
 #[derive(Debug, Clone, Serialize)]
 pub struct ArtPlan {
-    pub required: bool,
     pub placement: Placement,
     /// Where the album's art comes from, e.g. "folder.jpg"; None if it has none.
     pub source: Option<String>,
@@ -71,7 +70,6 @@ pub struct ArtPlan {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ImportPlan {
-    pub album_id: String,
     pub mode: IngestMode,
     pub library_folder: Option<String>,
     /// Kinds every file needs: required by the rules or used by the folder structure.
@@ -670,7 +668,6 @@ pub fn plan(
         .map(|a| (a, "selected image".to_string()))
         .or_else(|| found.as_ref().map(|(a, from)| (a, from.clone())));
     let art = ArtPlan {
-        required: art_rules.required,
         placement: art_rules.placement,
         file_name: art_rules.file_name.clone(),
         file: art
@@ -694,7 +691,6 @@ pub fn plan(
         substituted,
         added: (inbox.keep_added && detail.album.added_at > 0).then_some(detail.album.added_at),
         suggest: inbox.suggestions.enabled && !has_ape,
-        album_id: album_id.to_string(),
         mode: inbox.ingest,
         library_folder: folder,
         kinds,
@@ -715,8 +711,9 @@ pub fn execute(
     album_id: &str,
     edits: &Edits,
     upload: Option<Art>,
-    progress: &Progress,
 ) -> Result<ImportResult> {
+    // Not the scan progress the UI shows.
+    let progress = &Progress::default();
     // The Library folder may hold its own database (with its own rules) that
     // isn't open yet.
     lib.refresh_library()?;
@@ -1076,12 +1073,8 @@ pub struct Undone {
 /// Inbox or trash folder. Edits made to the album in the Library go with it,
 /// and so does its cover file (the art rule's) from a folder left with
 /// nothing else.
-pub fn undo(
-    lib: &Library,
-    covers: &CoverCache,
-    album_id: &str,
-    progress: &Progress,
-) -> Result<Undone> {
+pub fn undo(lib: &Library, covers: &CoverCache, album_id: &str) -> Result<Undone> {
+    let progress = &Progress::default();
     let links = lib.import_links(album_id)?.ok_or_else(|| {
         Error::Invalid(
             "This album has no originals in the Inbox or the trash folder (or its Inbox files are already visible again), so the import can't be undone."

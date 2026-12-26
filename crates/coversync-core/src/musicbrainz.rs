@@ -181,7 +181,6 @@ pub struct AcoustRelease {
     pub country: Option<String>,
     pub date: Option<PartialDate>,
     pub track_count: Option<u32>,
-    pub medium_count: Option<u32>,
     #[serde(default)]
     pub mediums: Vec<AcoustMedium>,
 }

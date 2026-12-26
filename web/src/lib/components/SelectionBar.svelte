@@ -66,7 +66,7 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
-		padding: 8px 8px 8px 8px;
+		padding: 8px;
 		border-radius: 999px;
 		background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
 		backdrop-filter: blur(18px);

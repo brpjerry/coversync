@@ -582,7 +582,6 @@
 		<SaveBar
 			changes={syncSetup.changes}
 			saving={syncSetup.saving}
-			saveLabel="Save"
 			onrevert={() => syncSetup.revert()}
 			onsave={() => syncSetup.save()}
 		/>

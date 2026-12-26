@@ -16,8 +16,6 @@ internal val pending = Status(
     quietSeconds = 60u,
     unmeteredOnly = true,
     chargingOnly = false,
-    lastAt = null,
-    lastOutcome = null,
 )
 
 class SyncerTest {

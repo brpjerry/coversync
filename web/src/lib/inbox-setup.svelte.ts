@@ -68,8 +68,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.trashDays === this.saved.trashDays ? 0 : 1) +
 			(this.keyDraft === null ? 0 : 1)
 	);
-	/** Move deletes originals, so the Inbox folder must be writable. */
-	canMove = $derived(this.folderStatus?.writable ?? false);
 
 	/** The setup as saved, and what the daemon owns, leaving edits be. */
 	#rebase(r: InboxSetupResponse) {
