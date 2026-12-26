@@ -37,7 +37,6 @@
 	import ListX from '@lucide/svelte/icons/list-x';
 	import {
 		api,
-		ApiError,
 		musicbrainzArtUrl,
 		type IdentifyState,
 		type Identification,
@@ -137,10 +136,6 @@
 	/** `fresh`: ask AcoustID and MusicBrainz again rather than use saved lookups. */
 	async function identify(refresh = false, fresh = false) {
 		const mine = ++seq;
-		const failed = (e: unknown): IdentifyState => ({
-			state: 'failed',
-			error: e instanceof ApiError ? e.message : "Couldn't reach coversyncd."
-		});
 		let s: IdentifyState;
 		try {
 			s = await api.identify(albumId, picked, refresh, romanize, fresh);
@@ -151,7 +146,7 @@
 				s = await api.identifyStatus(albumId);
 			}
 		} catch (e) {
-			s = failed(e);
+			s = { state: 'failed', error: (e as Error).message };
 		}
 		if (mine !== seq) return;
 		lookup = s;
@@ -184,7 +179,7 @@
 			if (mine !== seq) return;
 			cover = {
 				release: release.id,
-				error: e instanceof ApiError ? e.message : "Couldn't reach coversyncd."
+				error: (e as Error).message
 			};
 		}
 	}

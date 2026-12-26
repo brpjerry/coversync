@@ -79,8 +79,6 @@ const DELAYS = [1000, 2000, 4000, 8000, 15000];
 
 const statusOf = (e: unknown) =>
 	typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 0;
-const messageOf = (e: unknown) =>
-	e instanceof Error && e.message ? e.message : 'Connection error while uploading to coversyncd.';
 
 /**
  * Whether trying again may help: no answer at all, a proxy that couldn't
@@ -372,13 +370,14 @@ export class Uploader {
 				u,
 				'Upload no longer exists on coversyncd (canceled elsewhere, uploads folder changed, or expired).'
 			);
-		if (!again) return this.#fail(u, messageOf(e));
+		if (!again) return this.#fail(u, (e as Error).message);
 		if (u.phase !== 'retrying') u.held = u.received;
 		u.failures++;
-		if (!unlimited(status) && u.failures > SERVER_FAILURES) return this.#fail(u, messageOf(e));
+		if (!unlimited(status) && u.failures > SERVER_FAILURES)
+			return this.#fail(u, (e as Error).message);
 		this.#halt(u, 'retrying');
 		u.step = step;
-		u.error = messageOf(e);
+		u.error = (e as Error).message;
 		const delays = this.options.delays ?? DELAYS;
 		const wait = delays[Math.min(u.failures, delays.length) - 1];
 		u.retryAt = Date.now() + wait;

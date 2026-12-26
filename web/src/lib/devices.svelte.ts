@@ -16,14 +16,6 @@ import {
 } from './api';
 import { toast } from './toast.svelte';
 
-const ACTION_FAILED: Record<SyncAction, string> = {
-	sync: 'Failed to request sync',
-	check: 'Failed to request file check',
-	retry: 'Failed to retry failed files',
-	remove_other: 'Failed to request file removal',
-	keep_other: 'Failed to cancel file removal'
-};
-
 class DevicesStore {
 	loaded = $state(false);
 	failed = $state(false);
@@ -150,7 +142,7 @@ class DevicesStore {
 			await this.readSync(id);
 			return true;
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : ACTION_FAILED[action], 'error', 6000);
+			toast((e as Error).message, 'error', 6000);
 			return false;
 		} finally {
 			delete this.syncBusy[id];
@@ -165,7 +157,7 @@ class DevicesStore {
 	}
 
 	/** Run a change to one device; says what went wrong, and returns whether it worked. */
-	async #change(id: number, run: () => Promise<Device | void>, failed: string) {
+	async #change(id: number, run: () => Promise<Device | void>) {
 		this.busy[id] = true;
 		this.#version++;
 		try {
@@ -174,7 +166,7 @@ class DevicesStore {
 			if (device) this.#put(device);
 			return true;
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : failed, 'error', 6000);
+			toast((e as Error).message, 'error', 6000);
 			return false;
 		} finally {
 			delete this.busy[id];
@@ -185,35 +177,27 @@ class DevicesStore {
 	}
 
 	update(id: number, change: { name?: string; scope?: Scope }) {
-		return this.#change(id, () => api.updateDevice(id, change), 'Failed to save device');
+		return this.#change(id, () => api.updateDevice(id, change));
 	}
 
 	revoke(id: number) {
-		return this.#change(id, () => api.revokeDevice(id), 'Failed to revoke device');
+		return this.#change(id, () => api.revokeDevice(id));
 	}
 
 	saveSync(id: number, settings: DeviceSettings) {
-		return this.#change(
-			id,
-			async () => {
-				const sync = await api.saveDeviceSync(id, settings);
-				const device = this.list.find((d) => d.id === id);
-				// Not over newer settings a reload already brought.
-				if (device && (!device.sync || device.sync.version <= sync.version)) device.sync = sync;
-			},
-			'Failed to save sync settings'
-		);
+		return this.#change(id, async () => {
+			const sync = await api.saveDeviceSync(id, settings);
+			const device = this.list.find((d) => d.id === id);
+			// Not over newer settings a reload already brought.
+			if (device && (!device.sync || device.sync.version <= sync.version)) device.sync = sync;
+		});
 	}
 
 	remove(id: number) {
-		return this.#change(
-			id,
-			async () => {
-				await api.removeDevice(id);
-				this.list = this.list.filter((d) => d.id !== id);
-			},
-			'Failed to remove device'
-		);
+		return this.#change(id, async () => {
+			await api.removeDevice(id);
+			this.list = this.list.filter((d) => d.id !== id);
+		});
 	}
 }
 

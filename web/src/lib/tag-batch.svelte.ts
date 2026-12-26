@@ -158,11 +158,17 @@ async function save(item: SaveItem) {
 			item.status = 'unchanged';
 			return;
 		}
-		const result = await api.writeTags(item.album.id, {
-			kinds,
-			version: tags.version,
-			base_tracks: tags.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
-		});
+		const result = await api
+			.writeTags(item.album.id, {
+				kinds,
+				version: tags.version,
+				base_tracks: tags.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
+			})
+			.catch((e: ApiError) => {
+				if (e.answered) throw e;
+				// A save the daemon had begun goes on all the same.
+				throw new Error("Couldn't confirm save. Check the album before trying again.");
+			});
 		item.status = 'saved';
 		item.moved = result.files_moved;
 		item.save = result.save_id ?? null;
@@ -173,9 +179,6 @@ async function save(item: SaveItem) {
 			// The album as it is now, under its new id if it has one, to select again.
 			if (e.album) item.album = e.album;
 			item.problem = e.album ? 'Album changed elsewhere after tags were read; not saved.' : GONE;
-		} else if (e instanceof ApiError)
-			item.problem = e.status === 404 ? GONE : e.message || `Server returned HTTP ${e.status}.`;
-		// No answer: a save the daemon had begun goes on all the same.
-		else item.problem = "Couldn't confirm save. Check the album before trying again.";
+		} else item.problem = e instanceof ApiError && e.status === 404 ? GONE : (e as Error).message;
 	}
 }

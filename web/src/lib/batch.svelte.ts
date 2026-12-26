@@ -2,14 +2,7 @@
 // dialog, one after another, and each import runs in the background while
 // the next album is reviewed.
 
-import {
-	api,
-	ApiError,
-	type Album,
-	type ImportEdits,
-	type ImportPlan,
-	type ImportResult
-} from './api';
+import { api, type Album, type ImportEdits, type ImportPlan, type ImportResult } from './api';
 
 export type BatchStatus = 'waiting' | 'importing' | 'imported' | 'skipped' | 'failed';
 
@@ -25,8 +18,6 @@ export const presetPick: Record<
 	fill: (row) => row.fill && !row.followsArtist,
 	none: () => false
 };
-
-const message = (e: unknown, fallback: string) => (e instanceof ApiError ? e.message : fallback);
 
 /** What an album's import dialog needs from the batch it's in. */
 export interface BatchControls {
@@ -140,10 +131,10 @@ export class ImportBatch {
 				}
 				return item.plan;
 			},
-			(e) => {
+			(e: Error) => {
 				// One made since, with edits, stands.
 				if (item.plan) return item.plan;
-				item.error = message(e, 'Could not check album');
+				item.error = e.message;
 				return null;
 			}
 		);
@@ -237,7 +228,7 @@ export class ImportBatch {
 			item.status = 'imported';
 			return r;
 		} catch (e) {
-			item.error = message(e, 'Import failed');
+			item.error = (e as Error).message;
 			item.status = 'failed';
 			return null;
 		}

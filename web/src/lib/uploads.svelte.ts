@@ -13,7 +13,7 @@
 // names the Inbox albums with files in the upload's folder, for the panel to
 // show.
 
-import { api, ApiError, sendChunk, type Album, type UploadsInfo } from './api';
+import { api, sendChunk, type Album, type UploadsInfo } from './api';
 import { notify } from './notify';
 import { Uploader, type Phase, type Transport, type Upload } from './upload-engine';
 import { fromEntries, fromFiles, type Entry, type Picked } from './upload-files';
@@ -319,12 +319,7 @@ class Uploads {
 
 	/** What uploads take, checking that they have somewhere to go. */
 	async #ready(): Promise<UploadsInfo> {
-		let info: UploadsInfo;
-		try {
-			info = await api.uploads();
-		} catch (e) {
-			throw new Error(e instanceof ApiError ? e.message : 'Could not reach coversyncd.');
-		}
+		const info = await api.uploads();
 		const folder = info.folder;
 		if (!folder)
 			throw new UploadsUnavailable('Choose an Inbox folder in Inbox setup before uploading.');

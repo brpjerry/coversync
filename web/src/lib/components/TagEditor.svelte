@@ -281,7 +281,7 @@
 			showing = shown;
 		} catch (e) {
 			if (!latest()) return;
-			failed = e instanceof ApiError ? e.message : 'Could not load tags.';
+			failed = (e as Error).message;
 			// Gone under this id: renamed (or removed) since; the sheet may
 			// know it by its new one.
 			if (e instanceof ApiError && e.status === 404) {
@@ -504,7 +504,7 @@
 				// Read when the refusal is shown, so edits typed till then are kept;
 				// nothing once this editor has closed.
 				onrefused?.(e.album, () => (open ? keep(sent.tracks) : null), id);
-			} else toast(e instanceof ApiError ? e.message : 'Saving failed', 'error', 6000);
+			} else toast((e as Error).message, 'error', 6000);
 		} finally {
 			saving = false;
 		}
