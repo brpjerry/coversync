@@ -160,16 +160,17 @@ fn registered_paths() -> Vec<String> {
         include_str!("../api.rs"),
         include_str!("mod.rs"),
         include_str!("devices.rs"),
+        include_str!("../mcp/mod.rs"),
         include_str!("../uploads.rs"),
         include_str!("../sync/api.rs"),
         include_str!("../sync/catalog.rs"),
         include_str!("../sync/setup.rs"),
     ] {
-        for (at, _) in source.match_indices(".route(") {
-            let Some(rest) = source[at + ".route(".len()..]
-                .trim_start()
-                .strip_prefix('"')
-            else {
+        let calls = source
+            .match_indices(".route(")
+            .chain(source.match_indices(".route_service("));
+        for (at, call) in calls {
+            let Some(rest) = source[at + call.len()..].trim_start().strip_prefix('"') else {
                 continue;
             };
             let path = &rest[..rest.find('"').unwrap()];
@@ -198,6 +199,7 @@ async fn every_api_route_needs_a_login() {
     let registered = registered_paths();
     assert!(registered.len() >= 25, "{registered:?}");
     assert!(registered.contains(&"/api/tracks/x1/stream".to_owned()));
+    assert!(registered.contains(&"/api/mcp".to_owned()));
     let guarded: Vec<&str> = registered
         .iter()
         .map(String::as_str)
