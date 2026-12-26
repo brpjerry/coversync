@@ -238,9 +238,16 @@ impl CoverCache {
             return Err(Error::NotFound);
         };
         let path = self.path(album_id, &version, bucket);
+        if path.exists() {
+            return Ok((path, wanted == Some(version.as_str())));
+        }
+        // Filed under the art there is now, which may have been replaced
+        // since the last scan.
+        let art = read(&source)?;
+        let version = version_of(&art);
+        let path = self.path(album_id, &version, bucket);
         if !path.exists() {
-            let art = image::load_from_memory(&read(&source)?)?;
-            self.write(&path, &fit(&art, bucket))?;
+            self.write(&path, &fit(&image::load_from_memory(&art)?, bucket))?;
         }
         Ok((path, wanted == Some(version.as_str())))
     }
@@ -337,9 +344,15 @@ mod tests {
         lib.set_cover("a", Some(&red), "5:1").unwrap();
         let (path, current) = cache.thumbnail(&lib, "a", 256, Some(&red.version)).unwrap();
         assert!(current && path.exists());
-        for wanted in [None, Some("another")] {
-            assert!(!cache.thumbnail(&lib, "a", 256, wanted).unwrap().1);
-        }
+        assert!(!cache.thumbnail(&lib, "a", 256, None).unwrap().1);
+        // The art is replaced before a scan sees it: the URL of the old art
+        // gets the new, but not to keep.
+        paint(&dir, [20, 200, 40]);
+        let (path, current) = cache
+            .thumbnail(&lib, "a", 1024, Some(&red.version))
+            .unwrap();
+        assert!(!current);
+        assert_ne!(path, cache.path("a", &red.version, 1024));
     }
 
     #[test]

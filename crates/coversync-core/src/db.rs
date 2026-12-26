@@ -3073,7 +3073,8 @@ impl Library {
             let beside = match images {
                 Some(images) => [Some(job.album_dir.as_path()), job.first_track.parent()]
                     .into_iter()
-                    .filter_map(|dir| Some(format!("{:x} ", images.get(dir?)?)))
+                    .enumerate()
+                    .filter_map(|(i, dir)| Some(format!("{i}:{:x} ", images.get(dir?)?)))
                     .collect(),
                 None => seen.to_string(),
             };
