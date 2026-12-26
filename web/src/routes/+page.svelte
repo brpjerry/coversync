@@ -714,7 +714,7 @@
 		else {
 			// The server answers: the app can be found now, if it couldn't before.
 			findApp();
-			uploads.reconnected();
+			uploads.retryAll();
 		}
 	}
 
@@ -2035,7 +2035,7 @@
 		if (session.generation > 0)
 			untrack(() => {
 				loadAll();
-				uploads.reconnected();
+				uploads.retryAll();
 			});
 	});
 

@@ -1,71 +1,11 @@
-// The uploads panel's list: uploads under way and just done, whoever sends
-// them, with their progress, and the albums they became.
-//
-// This page sends its own, from drops and file pickers (upload-engine.ts).
-// The desktop app (DSK-06) sends from its Rust side instead, and reports
-// each of its uploads here with `uploads.add`, giving controls that call it
-// back, then `update` with its progress a few times a second: the panel,
-// the rates and the albums found work the same for both.
-//
-// Once an upload is done, the server scans it in, and its albums show up in
-// the Inbox: the page tells this list when the Inbox reloads
-// (`albumsLoaded`) and when a scan ends (`scanFinished`), and the server
-// names the Inbox albums with files in the upload's folder, for the panel to
-// show.
+// The page's uploads: what's dropped or picked goes to the uploads folder
+// (upload-engine.svelte.ts), and the panel shows how far it is and the Inbox
+// albums it became.
 
 import { api, sendChunk, type Album, type UploadsInfo } from './api';
 import { notify } from './notify';
-import { Uploader, type Phase, type Transport, type Upload } from './upload-engine';
+import { Uploader, type Options, type Transport } from './upload-engine.svelte.ts';
 import { fromEntries, fromFiles, type Picked } from './upload-files';
-
-export interface UploadItem {
-	/** This page's key for it. */
-	key: number;
-	/** The folder it goes into, '' for loose files; once done, the one it went into. */
-	folder: string;
-	files: number;
-	size: number;
-	/** Bytes sent so far. */
-	received: number;
-	/** Bytes a second, over the last few seconds. */
-	rate: number;
-	phase: Phase;
-	/** Why it failed, or the last failure while it retries. */
-	error: string | null;
-	/** When it tries again (ms since the epoch), while retrying. */
-	retryAt: number | null;
-	/** Files left out, as hidden or not a kind uploads take. */
-	skipped: string[];
-	/** Where it went on the server, once done. */
-	path: string | null;
-	/** Cancel can stop it now (not while it's finishing). */
-	cancellable: boolean;
-	/** The Inbox albums found in it, once scanned. */
-	albums: string[];
-	/** The Inbox has been scanned since it was done. */
-	scanned: boolean;
-}
-
-/** What the panel's buttons do to an upload. */
-export interface UploadControls {
-	cancel(): void;
-	/** A failed or cancelled upload again; one waiting to retry, now. */
-	retry(): void;
-	/** It was dismissed from the panel. */
-	forget?(): void;
-}
-
-/** An upload as its sender first reports it. */
-export type NewItem = Pick<UploadItem, 'folder' | 'files' | 'size'> & Partial<UploadItem>;
-
-const ACTIVE: ReadonlySet<Phase> = new Set([
-	'queued',
-	'starting',
-	'sending',
-	'retrying',
-	'finishing'
-]);
-export const isActive = (phase: Phase) => ACTIVE.has(phase);
 
 /** How often progress and rates are brought up to date while uploads go. */
 const TICK_MS = 250;
@@ -87,96 +27,34 @@ const transport: Transport = {
 /**
  * How much is in flight at once. Over HTTP/2 or 3, requests share one
  * connection: many small files go fastest with many requests at once (twice
- * as fast with 32 as with 8, measured in Chromium), and large chunks with
- * about 8 (more is slower). Over HTTP/1.1, browsers open six connections to
- * a server, across its tabs: the page's event stream holds one, and its own
- * requests need another.
+ * as fast with 32 as with 8, measured in Chromium), and the server's 16 MiB
+ * chunks with about 8 (more is slower). Over HTTP/1.1, browsers open six
+ * connections to a server, across its tabs: the page's event stream holds
+ * one, and its own requests need another.
  */
-function limits(chunk: number) {
+function limits(): Options {
 	const [nav] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
 	const protocol = nav?.nextHopProtocol ?? '';
 	return protocol === 'h2' || protocol === 'h3'
-		? { parallel: 32, budget: 8 * chunk }
+		? { parallel: 32, budget: 128 * 2 ** 20 }
 		: { parallel: 4 };
 }
 
-class Uploads {
-	items = $state<UploadItem[]>([]);
-	/** Something is still under way. */
-	busy = $derived(this.items.some((i) => isActive(i.phase)));
-
-	#next = 0;
-	#controls = new Map<number, UploadControls>();
-	/** This page's own uploads, by item key, and the other way round. */
-	#own = new Map<number, Upload>();
-	#keys = new WeakMap<Upload, number>();
-	/** The key of the upload the engine is adding: it reports the upload before it returns it. */
-	#adding: number | null = null;
-	#engine: Uploader | null = null;
-	/** Items whose progress changed since the last tick. */
-	#dirty = new Set<number>();
+class Uploads extends Uploader {
 	#ticker: ReturnType<typeof setInterval> | undefined;
-	/** For rates: each item's bytes and time at the last tick. */
-	#last = new Map<number, { at: number; received: number }>();
 
 	constructor() {
+		super(transport, limits());
+		this.changed = (u) => {
+			if (u.active) this.#tick();
+			else if (u.phase === 'done')
+				notify('Uploaded to Inbox', u.folder || 'Upload', `upload-${u.id}`);
+		};
 		// Leaving the page stops its uploads: ask first.
 		addEventListener('beforeunload', (e) => {
 			if (this.busy) e.preventDefault();
 		});
-		addEventListener('online', () => this.reconnected());
-	}
-
-	/** coversyncd can be reached again (or signed in to): uploads waiting to retry go now. */
-	reconnected() {
-		this.#engine?.retryAll();
-	}
-
-	/**
-	 * Report an upload sent from elsewhere (the desktop app). Returns its key,
-	 * and `update`, to report how it's going; the rate is worked out here.
-	 */
-	add(item: NewItem, controls: UploadControls) {
-		const key = this.#next++;
-		this.items.push({
-			key,
-			received: 0,
-			rate: 0,
-			phase: 'queued',
-			error: null,
-			retryAt: null,
-			skipped: [],
-			path: null,
-			cancellable: true,
-			albums: [],
-			scanned: false,
-			...item
-		});
-		this.#controls.set(key, controls);
-		this.#tick();
-		return { key, update: (patch: Partial<UploadItem>) => this.#update(key, patch) };
-	}
-
-	cancel(key: number) {
-		this.#controls.get(key)?.cancel();
-	}
-
-	retry(key: number) {
-		this.#controls.get(key)?.retry();
-	}
-
-	/** Take an upload that's over off the panel. */
-	dismiss(key: number) {
-		const item = this.#item(key);
-		if (!item || isActive(item.phase)) return;
-		this.#controls.get(key)?.forget?.();
-		for (const map of [this.#controls, this.#own, this.#last]) map.delete(key);
-		this.items = this.items.filter((i) => i.key !== key);
-	}
-
-	/** Take every upload that's over off the panel. */
-	clear() {
-		for (const item of this.items.filter((i) => !isActive(i.phase))) this.dismiss(item.key);
+		addEventListener('online', () => this.retryAll());
 	}
 
 	/**
@@ -187,85 +65,56 @@ class Uploads {
 	 */
 	async drop(entries: FileSystemEntry[]): Promise<Picked[]> {
 		const info = await this.#ready();
-		return this.#send(await fromEntries(entries, new Set(info.extensions)));
+		return this.#send(await fromEntries(entries, new Set(info.extensions)), info);
 	}
 
 	/** Upload files from a file picker (one with `webkitdirectory` gives a folder); as `drop`. */
 	async pick(files: Iterable<File>): Promise<Picked[]> {
 		const info = await this.#ready();
-		return this.#send(fromFiles(files, new Set(info.extensions)));
+		return this.#send(fromFiles(files, new Set(info.extensions)), info);
 	}
 
 	/** The Inbox's albums were loaded: find those that finished uploads became among them. */
 	async albumsLoaded(inbox: Album[]) {
 		const shown = new Set(inbox.map((a) => a.id));
 		await Promise.all(
-			this.items.map(async (item) => {
-				if (!item.path) return;
-				const found = await api.uploadAlbums(item.path).then(
+			this.items.map(async (u) => {
+				if (!u.result) return;
+				const found = await api.uploadAlbums(u.result.path).then(
 					(r) => r.albums,
 					// What was found before, then.
-					() => item.albums
+					() => u.albums
 				);
-				item.albums = found.filter((id) => shown.has(id));
+				u.albums = found.filter((id) => shown.has(id));
 			})
 		);
 	}
 
 	/** A scan ended: uploads done before it have been scanned. */
 	scanFinished() {
-		for (const item of this.items) if (item.phase === 'done') item.scanned = true;
-	}
-
-	#item(key: number) {
-		return this.items.find((i) => i.key === key);
-	}
-
-	#update(key: number, patch: Partial<UploadItem>) {
-		const item = this.#item(key);
-		if (!item) return;
-		const was = item.phase;
-		Object.assign(item, patch);
-		if (item.phase === 'done' && was !== 'done') this.#done(item);
-		if (isActive(item.phase)) this.#tick();
-	}
-
-	#done(item: UploadItem) {
-		item.received = item.size;
-		item.rate = 0;
-		notify('Uploaded to Inbox', item.folder || 'Upload', `upload-${item.key}`);
+		for (const u of this.items) if (u.phase === 'done') u.scanned = true;
 	}
 
 	/** Bring progress and rates up to date every tick while something is under way. */
 	#tick() {
 		if (this.#ticker) return;
+		let last = performance.now();
 		this.#ticker = setInterval(() => {
 			const now = performance.now();
-			for (const key of this.#dirty) {
-				const u = this.#own.get(key);
-				const item = this.#item(key);
-				if (u && item) item.received = u.received;
-			}
-			this.#dirty.clear();
-			for (const item of this.items) {
-				const last = this.#last.get(item.key);
-				this.#last.set(item.key, { at: now, received: item.received });
-				if (item.phase !== 'sending' && item.phase !== 'retrying') {
-					if (item.rate) item.rate = 0;
-					continue;
-				}
-				if (!last) continue;
-				const dt = now - last.at;
-				const instant = (Math.max(0, item.received - last.received) * 1000) / dt;
+			const dt = now - last;
+			last = now;
+			for (const u of this.items) {
+				const received = u.received;
+				const instant = (Math.max(0, received - u.sent) * 1000) / dt;
+				u.sent = received;
+				if (u.phase !== 'sending' && u.phase !== 'retrying') u.rate = 0;
 				// An average that forgets over about RATE_MS, from the first measure.
-				item.rate = item.rate
-					? item.rate + (instant - item.rate) * (1 - Math.exp(-dt / RATE_MS))
-					: instant;
+				else if (u.rate) u.rate += (instant - u.rate) * (1 - Math.exp(-dt / RATE_MS));
+				else u.rate = instant;
 			}
 			if (!this.busy) {
 				clearInterval(this.#ticker);
 				this.#ticker = undefined;
-				this.#last.clear();
 			}
 		}, TICK_MS);
 	}
@@ -280,57 +129,13 @@ class Uploads {
 			throw new UploadsUnavailable(
 				`coversyncd can't write to the uploads folder (${folder.path}). Choose a writable folder in Inbox setup.`
 			);
-		this.#engine ??= new Uploader(transport, {
-			...limits(info.chunk_size),
-			chunk: info.chunk_size,
-			changed: (u, progress) => this.#changed(u, progress)
-		});
 		return info;
 	}
 
 	/** Start uploading each of `picked` that has files; returns those that have none. */
-	#send(picked: Picked[]): Picked[] {
-		const engine = this.#engine!;
-		for (const p of picked.filter((p) => p.files.length)) {
-			const key = this.#next;
-			// The engine reports the upload as it's added: the item is there first.
-			this.add(
-				{
-					folder: p.folder,
-					files: p.files.length,
-					size: p.files.reduce((n, f) => n + f.file.size, 0),
-					skipped: p.skipped
-				},
-				{
-					cancel: () => engine.cancel(this.#own.get(key)!),
-					retry: () => engine.retry(this.#own.get(key)!),
-					forget: () => engine.forget(this.#own.get(key)!)
-				}
-			);
-			this.#adding = key;
-			this.#own.set(key, engine.add(p));
-			this.#adding = null;
-		}
+	#send(picked: Picked[], info: UploadsInfo): Picked[] {
+		for (const p of picked) if (p.files.length) this.add(p, info.chunk_size);
 		return picked.filter((p) => !p.files.length);
-	}
-
-	#changed(u: Upload, progress: boolean) {
-		let key = this.#keys.get(u);
-		if (key === undefined && this.#adding !== null) this.#keys.set(u, (key = this.#adding));
-		if (key === undefined) return;
-		if (progress) {
-			this.#dirty.add(key);
-			return;
-		}
-		this.#update(key, {
-			phase: u.phase,
-			cancellable: u.cancellable,
-			received: u.received,
-			error: u.error,
-			retryAt: u.retryAt,
-			path: u.result?.path ?? null,
-			folder: u.result?.folder ?? u.picked.folder
-		});
 	}
 }
 
