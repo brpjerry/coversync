@@ -627,7 +627,7 @@ pub(crate) struct PreviewExample {
     pub missing: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Preview {
     pub error: Option<String>,
     /// 1-based line and column of `error`, if any.
@@ -664,9 +664,7 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     error: Some(e.message),
                     error_line: Some(e.line),
                     error_column: Some(e.column),
-                    warning: None,
-                    requires: vec![],
-                    examples: vec![],
+                    ..Default::default()
                 });
             }
         };
@@ -712,14 +710,14 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     }
                 })
         };
-        let mut fallback = None;
+        let mut examples = Vec::new();
         for album_id in &albums {
             let Some(mut detail) = s.lib.album(album_id)? else {
                 continue;
             };
             // Shortened tracks first; otherwise in album order.
             detail.tracks.sort_by_key(|t| !cut.contains(&t.id));
-            let mut examples = Vec::new();
+            let mut found = Vec::new();
             for track in detail.tracks.iter().take(3) {
                 let Some(path) = s.lib.track_path(track.id)? else {
                     continue;
@@ -745,34 +743,28 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     Ok(p) => (Some(p.display().to_string()), vec![]),
                     Err(m) => (None, m),
                 };
-                examples.push(PreviewExample {
+                found.push(PreviewExample {
                     from: track.rel_path.clone(),
                     to,
                     missing,
                 });
             }
-            if examples.is_empty() {
+            if found.is_empty() {
                 continue;
             }
-            if examples.iter().all(|e| e.to.is_some()) {
-                return Ok(Preview {
-                    error: None,
-                    error_line: None,
-                    error_column: None,
-                    warning,
-                    requires: t.required_kinds(),
-                    examples,
-                });
+            let complete = found.iter().all(|e| e.to.is_some());
+            if complete || examples.is_empty() {
+                examples = found;
             }
-            fallback.get_or_insert(examples);
+            if complete {
+                break;
+            }
         }
         Ok(Preview {
-            error: None,
-            error_line: None,
-            error_column: None,
             warning,
             requires: t.required_kinds(),
-            examples: fallback.unwrap_or_default(),
+            examples,
+            ..Default::default()
         })
     })
     .await

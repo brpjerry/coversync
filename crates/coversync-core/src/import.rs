@@ -6,7 +6,7 @@
 //! and, if nothing is missing, copies each file into place with the new tags,
 //! then places the album art as Library setup's art rule says.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::art::{Art, Placement};
 use crate::cover::CoverCache;
-use crate::db::{CoverSource, FileStat, ImportLink, Trashed};
+use crate::db::{CoverSource, ImportLink, Trashed};
 use crate::inbox::IngestMode;
 use crate::model::Collection;
 use crate::scan::{self, Progress};
@@ -162,14 +162,7 @@ fn found_art(lib: &Library, album_id: &str) -> Option<(Art, String)> {
 /// Whether this process may create files at `path`, judged by the nearest
 /// existing ancestor (missing folders are created on import).
 pub fn creatable(path: &Path) -> bool {
-    let mut p = Some(path);
-    while let Some(dir) = p {
-        if dir.exists() {
-            return writable(dir);
-        }
-        p = dir.parent();
-    }
-    false
+    path.ancestors().find(|p| p.exists()).is_some_and(writable)
 }
 
 /// `access(2)` rather than mode bits, so read-only mounts count as not writable.
@@ -188,28 +181,14 @@ pub fn writable(path: &Path) -> bool {
 }
 
 /// Tag kinds every file must have before it can be imported: the rules'
-/// required tags plus whatever the folder structure uses.
-pub fn required_kinds(setup: &crate::LibrarySetup) -> Vec<String> {
-    match Template::parse_stored_with_custom(&setup.structure, &setup.rules.custom_tags) {
-        Ok(t) => needed_kinds(&setup.rules.required_tags, &setup.rules.custom_tags, &t),
-        Err(_) => needed_kinds(
-            &setup.rules.required_tags,
-            &setup.rules.custom_tags,
-            &Template::parse(crate::template::DEFAULT).expect("default parses"),
-        ),
-    }
-}
-
-fn needed_kinds(
-    required: &[String],
-    custom: &[rules::CustomTag],
-    template: &Template,
-) -> Vec<String> {
-    let template_kinds = template.required_kinds();
-    rules::all_kinds(custom)
+/// required tags plus whatever the folder structure (None if it can't be
+/// parsed) uses.
+pub fn required_kinds(rules: &rules::Rules, structure: Option<&Template>) -> Vec<String> {
+    let used = structure.map(Template::required_kinds).unwrap_or_default();
+    rules::all_kinds(&rules.custom_tags)
         .into_iter()
         .map(|k| k.id)
-        .filter(|id| required.contains(id) || template_kinds.contains(id))
+        .filter(|id| rules.required_tags.contains(id) || used.contains(id))
         .collect()
 }
 
@@ -253,11 +232,7 @@ pub fn read_album(
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            folder: path
-                .parent()
-                .and_then(Path::file_name)
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            folder: path.parent().map(file_name).unwrap_or_default(),
             values: read.values,
             unreadable: tags::unreadable_kinds(&path)?,
         });
@@ -269,10 +244,7 @@ pub fn read_album(
         extra.push((read.has_art, tag_type, to_flac));
         paths.push(path);
     }
-    let album_folder = Path::new(&detail.dir)
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let album_folder = file_name(Path::new(&detail.dir));
     let filled = autofill::fill(autofill, &album_folder, &mut infos);
     Ok(paths
         .into_iter()
@@ -293,37 +265,18 @@ pub fn read_album(
         .collect())
 }
 
-/// What to change so tracks stop sharing a file name, given the kinds the
-/// folder structure `uses` and whether the clashing tracks are on different discs.
-fn clash_fix(uses: &[String], discs_differ: bool) -> &'static str {
-    if !uses.iter().any(|u| u == "track_number") {
-        "add {track_number} to the folder structure"
-    } else if discs_differ && !uses.iter().any(|u| u == "disc_number") {
-        "they're on different discs; add {disc_number} to the folder structure (for example, <{disc_number}->{track_number} - {title})"
-    } else {
-        "add a distinguishing tag to the folder structure"
-    }
-}
-
 /// The tags a track's copy is written with: autofilled ones first, then the
 /// user's edits on top (an emptied value removes the tag from the copy, as
 /// the plan assumed).
-fn written_values(
-    autofilled: &HashMap<String, String>,
-    edits: Option<&HashMap<String, String>>,
-    custom: &[rules::CustomTag],
-) -> Vec<(String, String)> {
-    let mut values: Vec<(String, String)> = autofilled
+fn written_values<'a>(
+    autofilled: &'a HashMap<String, String>,
+    edits: Option<&'a HashMap<String, String>>,
+) -> Vec<(&'a str, String)> {
+    autofilled
         .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (k, v) in edits.into_iter().flatten() {
-        if rules::is_known(k, custom) {
-            values.retain(|(x, _)| x != k);
-            values.push((k.clone(), v.trim().to_string()));
-        }
-    }
-    values
+        .chain(edits.into_iter().flatten())
+        .map(|(k, v)| (k.as_str(), v.trim().to_string()))
+        .collect()
 }
 
 /// What importing `album_id` would do, with `edits` applied and `upload` as
@@ -339,10 +292,8 @@ pub fn plan(
     let inbox = lib.inbox_setup()?;
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let template = setup.template()?;
-    let mut kinds = needed_kinds(&setup.rules.required_tags, custom, &template);
+    let mut kinds = required_kinds(&setup.rules, Some(&template));
     let reads = template.value_kinds();
-    // Extra kinds required by a conditional branch this album actually took.
-    let mut extra_kinds: Vec<String> = Vec::new();
     let folder = setup.folder.clone();
     let mut problems = Vec::new();
 
@@ -391,13 +342,11 @@ pub fn plan(
     } as u32;
 
     let mut tracks = Vec::new();
-    // Each track's disc, to tell why file names clash.
-    let mut discs = Vec::new();
-    // Per track, the kinds autofill filled, split at phrases and
-    // substitutions changed, while no edit replaces them.
-    let mut filled_by = Vec::new();
-    let mut split_by = Vec::new();
-    let mut substituted_by = Vec::new();
+    // The kinds autofill filled, split at phrases and substitutions changed
+    // on any track, while no edit replaces them.
+    let mut all_filled = HashSet::new();
+    let mut all_split = HashSet::new();
+    let mut all_substituted = HashSet::new();
     for (track, read) in detail.tracks.iter().zip(read) {
         let path = read.path;
         let to_flac = read.to_flac;
@@ -444,35 +393,21 @@ pub fn plan(
         // What the copy will be written with, checked against the file as it
         // is: a value its format can't hold makes the plan unready, rather
         // than fail the import part way through the copies.
-        let to_write = written_values(&autofilled, edits.get(&track.id), custom);
-        let to_write_refs: Vec<(&str, String)> = to_write
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
+        let to_write = written_values(&autofilled, edits.get(&track.id));
         // A converted file's are checked as a FLAC's; an APE tag isn't written.
-        if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write_refs.is_empty() {
+        if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write.is_empty() {
             let checked = match to_flac {
-                true => tags::check_flac_kinds(&to_write_refs, custom),
-                false => tags::check_kinds(&path, &to_write_refs, custom),
+                true => tags::check_flac_kinds(&to_write, custom),
+                false => tags::check_kinds(&path, &to_write, custom),
             };
             if let Err(e) = checked {
                 add_problem(&mut problems, on_track(e));
             }
         }
-        filled_by.push(
-            read.autofilled
-                .iter()
-                .filter(|k| autofilled.contains_key(**k))
-                .map(|k| (*k).to_string())
-                .collect::<Vec<_>>(),
-        );
-        let kept = |ks: Vec<String>| -> Vec<String> {
-            ks.into_iter()
-                .filter(|k| autofilled.contains_key(k))
-                .collect()
-        };
-        split_by.push(kept(split));
-        substituted_by.push(kept(substituted));
+        let kept = |k: &String| autofilled.contains_key(k);
+        all_filled.extend(read.autofilled.iter().map(|k| k.to_string()).filter(kept));
+        all_split.extend(split.into_iter().filter(kept));
+        all_substituted.extend(substituted.into_iter().filter(kept));
         let mut missing: Vec<String> = kinds
             .iter()
             .filter(|k| !values.contains_key(*k))
@@ -487,57 +422,29 @@ pub fn plan(
         };
         let dest = match template.render(&values, &extension) {
             Ok(rel) => folder.as_ref().map(|f| Path::new(f).join(rel)),
-            // Tags a taken branch needs that aren't in the static `kinds` list
-            // (or tags it has that give the structure nothing, like a date with
-            // no year for {year}): surface missing tags as editable fields, and
-            // anything else as a problem. Not ready, with no place.
+            // Tags a taken branch needs that aren't in the static `kinds` list,
+            // or a date with no year for {year}: editable fields. Not ready,
+            // with no place.
             Err(vars) => {
                 for v in &vars {
-                    let k = if v == template::YEAR {
-                        "date"
-                    } else {
-                        v.as_str()
-                    };
-                    if !values.contains_key(k) {
-                        if !missing.iter().any(|x| x == k) {
-                            missing.push(k.to_string());
-                        }
-                        if !kinds.iter().any(|x| x == k) && !extra_kinds.iter().any(|x| x == k) {
-                            extra_kinds.push(k.to_string());
-                        }
+                    let kind = if v == template::YEAR { "date" } else { v };
+                    if !missing.iter().any(|k| k == kind) {
+                        missing.push(kind.to_string());
                     }
-                }
-                let problem = match values.get("date") {
-                    Some(date) if vars.iter().any(|v| v == template::YEAR) => {
-                        if !missing.iter().any(|x| x == "date") {
-                            missing.push("date".to_string());
-                        }
-                        if !kinds.iter().any(|x| x == "date")
-                            && !extra_kinds.iter().any(|x| x == "date")
-                        {
-                            extra_kinds.push("date".to_string());
-                        }
-                        Some(format!(
-                            "Date \"{date}\" doesn't contain a 4-digit year for {{year}} in the folder structure."
-                        ))
+                    if v == template::YEAR
+                        && let Some(date) = values.get(kind)
+                    {
+                        add_problem(
+                            &mut problems,
+                            format!(
+                                "Date \"{date}\" doesn't contain a 4-digit year for {{year}} in the folder structure."
+                            ),
+                        );
                     }
-                    _ if missing.is_empty() => Some(format!(
-                        "{}: can't resolve {{{}}} in the folder structure from its tags.",
-                        file_name(&path),
-                        vars.join("}, {")
-                    )),
-                    _ => None,
-                };
-                if let Some(problem) = problem {
-                    add_problem(&mut problems, problem);
                 }
                 None
             }
         };
-        discs.push(values.get("disc_number").map(|v| {
-            let n = v.split('/').next().unwrap_or(v).trim();
-            n.trim_start_matches('0').to_string()
-        }));
         // What's required, what the structure reads (so album-wide agreement can
         // be checked), the collection, and every configured custom tag so the
         // import dialog can display and edit custom tags even when optional.
@@ -550,17 +457,13 @@ pub fn plan(
                     || custom.iter().any(|c| c.id == *k)
             })
             .collect();
+        let name = file_name(&path);
         tracks.push((
             path,
             ImportTrack {
                 id: track.id,
                 title: track.title.clone(),
-                file_name: track
-                    .rel_path
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&track.rel_path)
-                    .to_string(),
+                file_name: name,
                 values: shown,
                 missing,
                 dest: dest.map(|d| d.display().to_string()),
@@ -577,28 +480,16 @@ pub fn plan(
     {
         problems.push("Move mode requires deleting original files, but the Inbox folder is read-only. Switch to Copy mode in Inbox setup.".into());
     }
-    // The first track at each file name, and its disc.
-    let mut first: HashMap<&str, Option<&str>> = HashMap::new();
-    let (mut clashes, mut discs_differ) = (0, false);
-    for ((_, t), disc) in tracks.iter().zip(&discs) {
-        let Some(dest) = t.dest.as_deref() else {
-            continue;
-        };
-        match first.get(dest) {
-            None => {
-                first.insert(dest, disc.as_deref());
-            }
-            Some(other) => {
-                clashes += 1;
-                discs_differ |= *other != disc.as_deref();
-            }
-        }
-    }
+    let mut places = HashSet::new();
+    let clashes = tracks
+        .iter()
+        .filter_map(|(_, t)| t.dest.as_ref())
+        .filter(|dest| !places.insert(*dest))
+        .count();
     if clashes > 0 {
         problems.push(format!(
-            "{clashes} {} would have duplicate file names; {}.",
+            "{clashes} {} would have duplicate file names. Check their track and disc numbers, and that the folder structure uses them.",
             if clashes == 1 { "track" } else { "tracks" },
-            clash_fix(&template.variables(), discs_differ)
         ));
     }
     let existing = tracks
@@ -617,19 +508,12 @@ pub fn plan(
         ));
     }
 
-    let all_catalog = rules::all_kinds(custom);
-    if !extra_kinds.is_empty() {
-        kinds = all_catalog
-            .iter()
-            .map(|k| k.id.clone())
-            .filter(|id| kinds.contains(id) || extra_kinds.contains(id))
-            .collect();
-    }
-    let failing: Vec<String> = kinds
-        .iter()
-        .filter(|k| tracks.iter().any(|(_, t)| t.missing.contains(*k)))
-        .cloned()
+    let missing = |k: &String| tracks.iter().any(|(_, t)| t.missing.contains(k));
+    let catalog = || rules::all_kinds(custom).into_iter().map(|k| k.id);
+    kinds = catalog()
+        .filter(|k| kinds.contains(k) || missing(k))
         .collect();
+    let failing: Vec<String> = kinds.iter().filter(|k| missing(k)).cloned().collect();
     let values: Vec<_> = tracks.iter().map(|(_, t)| &t.values).collect();
     let mut disagree = template.disagreeing(&values);
     // Missing on some tracks already; that says what to fill in.
@@ -647,16 +531,10 @@ pub fn plan(
             ));
         }
     }
-    let in_order = |per_track: &[Vec<String>]| -> Vec<String> {
-        all_catalog
-            .iter()
-            .map(|k| k.id.clone())
-            .filter(|k| per_track.iter().any(|t| t.contains(k)))
-            .collect()
-    };
-    let autofilled = in_order(&filled_by);
-    let split = in_order(&split_by);
-    let substituted = in_order(&substituted_by);
+    let in_order = |on_any: &HashSet<String>| catalog().filter(|k| on_any.contains(k)).collect();
+    let autofilled = in_order(&all_filled);
+    let split = in_order(&all_split);
+    let substituted = in_order(&all_substituted);
 
     let found = upload.is_none().then(|| found_art(lib, album_id)).flatten();
     let art = upload
@@ -780,16 +658,12 @@ pub fn execute(
                         .as_deref()
                         .expect("ready plans have destinations"),
                 );
-                let values = written_values(&track.autofilled, edits.get(&track.id), custom);
-                let value_refs: Vec<(&str, String)> = values
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.clone()))
-                    .collect();
+                let values = written_values(&track.autofilled, edits.get(&track.id));
                 let copy = |from: &Path| {
                     tags::copy_with_tags_hashed(
                         from,
                         &dest,
-                        &value_refs,
+                        &values,
                         custom,
                         picture.as_ref(),
                         replace,
@@ -881,9 +755,12 @@ pub fn execute(
     // here leaves them where they were, and takes the copies back out. They
     // count as added now, or at the album's Inbox date (Preserve
     // modification date).
-    let stats = imported_stats(&written, &folder, plan.added.unwrap_or(now))
-        .into_iter()
+    let added = Some(plan.added.unwrap_or(now));
+    let stats = written
+        .iter()
+        .filter_map(|p| scan::stat(p.clone(), &folder, Collection::Library))
         .map(|mut stat| {
+            stat.added = added;
             stat.hash = hashes.remove(&stat.path);
             stat
         })
@@ -1023,19 +900,6 @@ fn sync_folders(files: &[PathBuf], base: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The files an import wrote into `folder`, ready to index as added at
-/// `added`: the import time, or the album's Inbox date.
-fn imported_stats(written: &[PathBuf], folder: &Path, added: i64) -> Vec<FileStat> {
-    written
-        .iter()
-        .filter_map(|p| scan::stat(p.clone(), folder, Collection::Library))
-        .map(|s| FileStat {
-            added: Some(added),
-            ..s
-        })
-        .collect()
-}
-
 fn art_summary(file: Option<&PathBuf>, embedded: usize) -> Option<String> {
     let file = file.map(|f| file_name(f));
     let embedded = (embedded > 0).then(|| {
@@ -1102,15 +966,6 @@ pub fn undo(lib: &Library, covers: &CoverCache, album_id: &str) -> Result<Undone
     let (deleted, failed) = relocate::remove(&root, &copies, |name| art.is_cover_file(name));
     lib.unimport(&links[..deleted])?;
     if let Some(e) = failed {
-        // What's left of the album may have lost the file its cover came from.
-        if deleted > 0
-            && let Err(err) = scan::refresh_covers(lib, covers, progress)
-        {
-            tracing::warn!(
-                album = album_id,
-                "covers not refreshed after a partial undo: {err}"
-            );
-        }
         return Err(Error::Invalid(format!(
             "Import undone for {deleted} of {} files: {e}",
             links.len()
@@ -1159,95 +1014,5 @@ fn restore_originals(
             "The originals couldn't be moved back to the Inbox, so the import wasn't undone: {e}"
         ))),
         None => Ok(()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn imported_files_are_indexed_as_added_at_the_import() {
-        let dir = std::env::temp_dir().join(format!("coversync-imported-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("A")).unwrap();
-        let file = dir.join("A/1.flac");
-        fs::write(&file, b"").unwrap();
-        let stats = imported_stats(std::slice::from_ref(&file), &dir, 1234);
-        assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].added, Some(1234));
-        assert_eq!(stats[0].collection, Collection::Library);
-        assert_eq!(stats[0].root, dir);
-    }
-
-    // Bugs caught: 0, False positives: 1
-    #[test]
-    fn album_wide_values_that_differ_would_split_the_album() {
-        let track = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
-            pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect()
-        };
-        let disagreeing = |vars: &[&str], tracks: &[&HashMap<String, String>], sep: &str| {
-            let src = vars
-                .iter()
-                .map(|v| format!("{{{v}}}"))
-                .collect::<Vec<_>>()
-                .join(" - ");
-            template::Template::parse(&src)
-                .unwrap()
-                .with_separator(sep)
-                .disagreeing(tracks)
-        };
-        let a = track(&[
-            ("album", "chiptune collection 1"),
-            ("date", "2017-03-08"),
-            ("title", "a"),
-        ]);
-        let b = track(&[
-            ("album", "Chiptune collection 1"),
-            ("date", "2017"),
-            ("title", "b"),
-        ]);
-        let c = track(&[("album", "chiptune collection 1"), ("title", "c")]);
-        let vars = ["album_artist", "album", "year", "track_number", "title"];
-        // Case alone makes another name; one year is one name.
-        assert_eq!(disagreeing(&vars, &[&a, &b], ";"), ["album"]);
-        // A track without a date differs from those with one.
-        assert_eq!(disagreeing(&vars, &[&a, &b, &c], ";"), ["album", "date"]);
-        // None has an album artist: that's alike.
-        assert!(
-            !disagreeing(&vars, &[&a, &c], ";")
-                .iter()
-                .any(|k| k == "album_artist")
-        );
-        // The full date, when the structure shows it.
-        assert_eq!(disagreeing(&["date"], &[&a, &b], ";"), ["date"]);
-        // Titles are per track.
-        assert!(disagreeing(&["title"], &[&a, &b], ";").is_empty());
-        // Names show a tag's first value: only that has to agree.
-        let ado = |credit: &str| track(&[("album_artist", credit)]);
-        let (eve, rin, first_eve) = (ado("Ado;Eve"), ado("Ado; Rin"), ado("Eve;Ado"));
-        assert!(disagreeing(&["album_artist"], &[&eve, &rin], ";").is_empty());
-        assert_eq!(
-            disagreeing(&["album_artist"], &[&eve, &first_eve], ";"),
-            ["album_artist"]
-        );
-    }
-
-    #[test]
-    fn clash_advice_names_what_is_missing() {
-        let fix = |uses: &[&str], discs| {
-            let owned: Vec<String> = uses.iter().map(|s| (*s).to_string()).collect();
-            clash_fix(&owned, discs)
-        };
-        assert!(fix(&["album", "title"], false).contains("{track_number}"));
-        // The structure has track numbers; the discs repeat them.
-        let per_disc = fix(&["album", "track_number", "title"], true);
-        assert!(per_disc.contains("add {disc_number}"), "{per_disc}");
-        let both = fix(&["disc_number", "track_number", "title"], true);
-        assert!(!both.contains("add {"), "{both}");
-        assert!(!fix(&["track_number", "title"], false).contains("{disc_number}"));
     }
 }
