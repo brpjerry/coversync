@@ -49,8 +49,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	keyRemoved = $state(false);
 	/** The installed fpcalc's version, null if it's missing. */
 	fpcalc = $state<string | null>(null);
-	/** Bumped on every save, so album flags can be refreshed. */
-	version = $state(0);
 	/** The saved folder as the daemon sees it. */
 	folderStatus = $state<FolderStatus | null>(null);
 	hidden = $state<HiddenStats>({ files: 0, albums: 0 });
@@ -164,9 +162,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			: 0;
 	}
 
-	/** Returns whether the Inbox or uploads folder changed (the daemon rescans then). */
-	save(): Promise<boolean> {
-		const before = [this.saved.folder, this.saved.uploads];
+	save(): Promise<void> {
 		return this.write(async () => {
 			try {
 				this.#apply(
@@ -188,12 +184,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 						this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
 					)
 				);
-				this.version++;
 				toast('Inbox setup saved', 'success');
-				return this.saved.folder !== before[0] || this.saved.uploads !== before[1];
 			} catch (e) {
 				toast((e as Error).message, 'error', 6000);
-				return false;
 			}
 		});
 	}

@@ -40,12 +40,12 @@ export interface Notices {
 	resync: Record<string, never>;
 }
 
-export type NoticeHandlers = { [K in keyof Notices]?: (notice: Notices[K]) => void };
+export type NoticeHandlers = { [K in keyof Notices]: (notice: Notices[K]) => void };
 
 export interface Listening {
 	/** Close the stream for good. */
 	stop(): void;
-	/** Close it until `resume` (while signed out, say), without telling `onlive`. */
+	/** Close it until `resume` (while signed out, say). */
 	pause(): void;
 	/** Open it again, catching up on what was missed. */
 	resume(): void;
@@ -56,19 +56,6 @@ export interface Listening {
 	 */
 	stayOpen(): void;
 }
-
-const NAMES = [
-	'scan',
-	'scan_finished',
-	'imported',
-	'unimported',
-	'album_changed',
-	'setup_saved',
-	'lookup_finished',
-	'device_sync',
-	'deleted',
-	'resync'
-] as const satisfies readonly (keyof Notices)[];
 
 /** The daemon pings a quiet stream every 20 s; one silent this long has died unnoticed. */
 const SILENT_MS = 50_000;
@@ -87,26 +74,16 @@ const HIDDEN_MS = 10_000;
 
 /**
  * Listen for notices until told to stop. When the stream drops (the daemon
- * restarted, the network went), it's opened again after a growing delay.
- * `onlive` hears each time the stream comes up or goes down, and `resync` is
- * called whenever it comes back up, as notices sent while it was down are
- * lost. A hidden page closes the stream without telling `onlive`, and opens
- * it again (and resyncs) when it's shown. `onfirst` is called instead of
- * `resync` when the stream first opens, if it hasn't been down before: the
- * page can start its first reads then.
+ * restarted, the network went), it's opened again after a growing delay. A
+ * hidden page closes it, and opens it again when it's shown. `resync` is
+ * called each time it opens, as notices sent before that are lost.
  */
-export function listen(
-	handlers: NoticeHandlers,
-	onlive: (live: boolean) => void,
-	onfirst?: () => void
-): Listening {
+export function listen(handlers: NoticeHandlers): Listening {
 	let source: EventSource | null = null;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let watchdog: ReturnType<typeof setTimeout> | undefined;
 	let delay = RETRY_MIN_MS;
 	let away: ReturnType<typeof setTimeout> | undefined;
-	/** It has been down since the page loaded, so notices may have been missed. */
-	let dropped = false;
 	/** The page has been hidden a while. */
 	let hidden = false;
 	/** A hidden page keeps listening. */
@@ -115,8 +92,6 @@ export function listen(
 	let held = false;
 	/** Closed for one of those, rather than down. */
 	let paused = false;
-	let opened = false;
-	let stopped = false;
 
 	function watch() {
 		clearTimeout(watchdog);
@@ -132,7 +107,7 @@ export function listen(
 	function on<K extends keyof Notices>(es: EventSource, name: K) {
 		es.addEventListener(name, (e) => {
 			alive();
-			handlers[name]?.(JSON.parse(e.data) as Notices[K]);
+			handlers[name](JSON.parse(e.data) as Notices[K]);
 		});
 	}
 
@@ -142,16 +117,13 @@ export function listen(
 		watch();
 		es.onopen = () => {
 			watch();
-			onlive(true);
-			if (dropped) handlers.resync?.({});
-			else if (!opened) onfirst?.();
-			opened = true;
+			handlers.resync({});
 		};
 		// The browser would retry by itself, but not after an error response
 		// (a proxy's 502 while the daemon restarts), and without backing off.
 		es.onerror = drop;
 		es.addEventListener('ping', alive);
-		for (const name of NAMES) on(es, name);
+		for (const name in handlers) on(es, name as keyof Notices);
 	}
 
 	function close() {
@@ -163,9 +135,6 @@ export function listen(
 
 	function drop() {
 		close();
-		if (stopped) return;
-		dropped = true;
-		onlive(false);
 		retry = setTimeout(connect, delay * (0.75 + Math.random() / 2));
 		delay = Math.min(delay * 2, RETRY_MAX_MS);
 	}
@@ -175,7 +144,7 @@ export function listen(
 		if (hidden || held) {
 			if (paused) return;
 			close();
-			paused = dropped = true;
+			paused = true;
 		} else if (paused) {
 			paused = false;
 			delay = RETRY_MIN_MS;
@@ -197,11 +166,10 @@ export function listen(
 
 	document.addEventListener('visibilitychange', onvisibility);
 	hidden = document.hidden;
-	if (hidden) paused = dropped = true;
+	if (hidden) paused = true;
 	else connect();
 	return {
 		stop() {
-			stopped = true;
 			clearTimeout(away);
 			document.removeEventListener('visibilitychange', onvisibility);
 			close();

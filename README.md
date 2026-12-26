@@ -405,9 +405,9 @@ This is an early-stage project designed for a single user with a password (see
   place only once complete.
 - **Live updates**: tag edits, imports, saved settings, and scans appear in all
   other open browser tabs immediately without reloading. Updates arrive over the
-  daemon's event stream at `/api/events`; when the stream is unavailable (for
-  example, while the daemon restarts), the page falls back to polling and
-  catches up once the stream reconnects. The stream requires authentication like
+  daemon's event stream at `/api/events`; when the stream drops (for
+  example, while the daemon restarts), the page keeps reconnecting, and reloads
+  everything once it's back. The stream requires authentication like
   the rest of the API and closes within 20 seconds after its session ends (on
   sign-out or password reset); while signed out, the page waits and reconnects
   after sign-in. In-progress tag edits are preserved: if the album changes
