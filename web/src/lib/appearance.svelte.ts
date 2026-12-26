@@ -2,11 +2,11 @@
 // grid's cover size. Loaded at start-up because the top bar, sidebar and grid
 // need them; the Appearance screen edits `sorts`, `filters` and `coverSize`.
 
-import { api, type AppearanceResponse, type CoverSizes, type Sortable } from './api';
+import { api, type AppearanceResponse, type TagGroup, type TagKind } from './api';
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 
-/** Match the daemon's defaults, so the top bar and sidebar are right before it answers. */
+/** As the daemon has them, so the top bar, sidebar and grid are right before it answers. */
 const DEFAULT_SORTS = ['album_artist', 'album', 'date', 'added'];
 const DEFAULT_FILTERS = ['genre', 'album_artist', 'date', 'attention'];
 const DEFAULT_LABELS: Record<string, string> = {
@@ -17,21 +17,22 @@ const DEFAULT_LABELS: Record<string, string> = {
 	added: 'Recently added',
 	attention: 'Needs attention'
 };
-const COVER_SIZES: CoverSizes = { min: 120, max: 320, default: 176 };
+export const COVER_SIZES = { min: 120, max: 320, default: 176 };
 
 /** An ordered list of tags, edited apart from what was last saved. */
 export class TagList {
 	/** How many the list must keep. */
 	min: number;
-	defaults = $state<string[]>([]);
+	defaults: string[] = [];
 	/** As last saved on the daemon. */
 	saved = $state<string[]>([]);
 	/** Being edited. */
 	items = $state<string[]>([]);
 
 	constructor(defaults: string[], min: number) {
+		this.defaults = defaults;
 		this.min = min;
-		this.set(defaults, defaults);
+		this.set(defaults);
 	}
 
 	changes = $derived.by(() => {
@@ -43,15 +44,9 @@ export class TagList {
 	});
 	isDefault = $derived(this.items.join() === this.defaults.join());
 
-	set(saved: string[], defaults: string[]) {
-		this.rebase(saved, defaults);
-		this.items = [...saved];
-	}
-
-	/** What's saved, leaving the list being edited be. */
-	rebase(saved: string[], defaults: string[]) {
-		this.defaults = defaults;
+	set(saved: string[]) {
 		this.saved = saved;
+		this.items = [...saved];
 	}
 
 	/** Whether `id` can come off the list. */
@@ -87,14 +82,13 @@ export class TagList {
 }
 
 class AppearanceStore extends SetupStore<AppearanceResponse> {
-	sortable = $state<Sortable[]>([]);
-	filterable = $state<Sortable[]>([]);
-	groups = $state<{ id: string; label: string }[]>([]);
+	sortable = $state<TagKind[]>([]);
+	filterable = $state<TagKind[]>([]);
+	groups = $state<TagGroup[]>([]);
 	/** The top bar's sort menu; it keeps at least one. */
 	sorts = new TagList(DEFAULT_SORTS, 1);
 	/** Tags the sidebar filters by. */
 	filters = new TagList(DEFAULT_FILTERS, 0);
-	coverSizes = $state<CoverSizes>(COVER_SIZES);
 	/** Album grid cover size as last saved, in px. */
 	savedCoverSize = $state(COVER_SIZES.default);
 	/** Cover size being edited. */
@@ -110,9 +104,8 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 		this.sortable = r.sortable;
 		this.filterable = r.filterable;
 		this.groups = r.groups;
-		this.sorts.set(r.setup.sort_tabs, r.defaults);
-		this.filters.set(r.setup.filter_tags, r.filter_defaults);
-		this.coverSizes = r.cover_sizes;
+		this.sorts.set(r.setup.sort_tabs);
+		this.filters.set(r.setup.filter_tags);
 		this.savedCoverSize = this.coverSize = r.setup.cover_size;
 	}
 
@@ -128,11 +121,10 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 		this.filterable = r.filterable;
 		this.groups = r.groups;
 		// A list or size not edited here follows what's saved.
-		if (this.sorts.changes) this.sorts.rebase(r.setup.sort_tabs, r.defaults);
-		else this.sorts.set(r.setup.sort_tabs, r.defaults);
-		if (this.filters.changes) this.filters.rebase(r.setup.filter_tags, r.filter_defaults);
-		else this.filters.set(r.setup.filter_tags, r.filter_defaults);
-		this.coverSizes = r.cover_sizes;
+		if (this.sorts.changes) this.sorts.saved = r.setup.sort_tabs;
+		else this.sorts.set(r.setup.sort_tabs);
+		if (this.filters.changes) this.filters.saved = r.setup.filter_tags;
+		else this.filters.set(r.setup.filter_tags);
 		if (this.coverSize === this.savedCoverSize) this.coverSize = r.setup.cover_size;
 		this.savedCoverSize = r.setup.cover_size;
 	}

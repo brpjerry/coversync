@@ -8,7 +8,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Check from '@lucide/svelte/icons/check';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-	import type { Sortable } from '#lib/api.ts';
+	import type { TagKind } from '#lib/api.ts';
 	import { appearance, type TagList } from '#lib/appearance.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
 	import ShowAll from './ShowAll.svelte';
@@ -17,7 +17,7 @@
 		/** The list being edited. */
 		list: TagList;
 		/** Tags that can go on it. */
-		choices: Sortable[];
+		choices: TagKind[];
 		/** Where the list shows, e.g. "the top bar". */
 		place: string;
 		/** Shown while the list is empty. */

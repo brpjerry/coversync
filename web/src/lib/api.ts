@@ -550,27 +550,12 @@ export interface AppearanceSetup {
 	cover_size: number;
 }
 
-export interface CoverSizes {
-	min: number;
-	max: number;
-	default: number;
-}
-
-export interface Sortable {
-	id: string;
-	label: string;
-	group: string;
-}
-
 export interface AppearanceResponse {
 	setup: AppearanceSetup;
-	defaults: string[];
-	filter_defaults: string[];
-	sortable: Sortable[];
+	sortable: TagKind[];
 	/** What the sidebar can filter by: Needs attention, Collection, and tags of `sortable`. */
-	filterable: Sortable[];
-	groups: { id: string; label: string }[];
-	cover_sizes: CoverSizes;
+	filterable: TagKind[];
+	groups: TagGroup[];
 }
 
 export interface SyncSetup {

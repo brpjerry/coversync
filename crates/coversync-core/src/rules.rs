@@ -12,9 +12,6 @@ use crate::{Error, Result};
 
 /// Group id for user-defined custom tags (shown right below `core` in Rules).
 pub const CUSTOM_GROUP: &str = "custom";
-pub const MAX_CUSTOM_TAGS: usize = 64;
-const MAX_CUSTOM_LABEL: usize = 64;
-const MAX_CUSTOM_ID: usize = 64;
 
 /// Whether a custom tag is normally edited once per album or per track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -64,59 +61,26 @@ pub struct KindInfo {
     pub group: String,
 }
 
-#[derive(Debug, Serialize)]
-pub struct TagGroup {
-    pub id: &'static str,
-    pub label: &'static str,
-}
-
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct TagKind {
     pub id: &'static str,
     pub label: &'static str,
     pub group: &'static str,
     /// Present when the file has any of these keys with a non-empty value.
-    #[serde(skip)]
     pub keys: &'static [ItemKey],
 }
 
-pub const GROUPS: &[TagGroup] = &[
-    TagGroup {
-        id: "core",
-        label: "Core",
-    },
-    TagGroup {
-        id: "release",
-        label: "Release",
-    },
-    TagGroup {
-        id: "credits",
-        label: "Credits",
-    },
-    TagGroup {
-        id: "work",
-        label: "Work & style",
-    },
-    TagGroup {
-        id: "sorting",
-        label: "Sorting",
-    },
-    TagGroup {
-        id: "ids",
-        label: "Identifiers",
-    },
-    TagGroup {
-        id: "loudness",
-        label: "Loudness",
-    },
-    TagGroup {
-        id: "technical",
-        label: "Technical",
-    },
-    TagGroup {
-        id: "links",
-        label: "Links",
-    },
+/// The built-in groups' ids and labels, in display order.
+const GROUPS: &[(&str, &str)] = &[
+    ("core", "Core"),
+    ("release", "Release"),
+    ("credits", "Credits"),
+    ("work", "Work & style"),
+    ("sorting", "Sorting"),
+    ("ids", "Identifiers"),
+    ("loudness", "Loudness"),
+    ("technical", "Technical"),
+    ("links", "Links"),
 ];
 
 macro_rules! kinds {
@@ -303,11 +267,6 @@ fn validate_custom_id(id: &str, label: &str) -> Result<()> {
             "Custom tag '{label}' needs an ASCII name (letters and digits) so it can be used as a variable and file tag."
         )));
     }
-    if id.len() > MAX_CUSTOM_ID {
-        return Err(Error::Invalid(format!(
-            "Custom tag '{label}' produces a variable name longer than {MAX_CUSTOM_ID} characters."
-        )));
-    }
     let bytes = id.as_bytes();
     if !bytes[0].is_ascii_lowercase()
         || !bytes
@@ -352,9 +311,9 @@ pub fn normalize_custom_tags(tags: Vec<CustomTag>) -> Result<Vec<CustomTag>> {
                 "Custom tag '{raw_id}' needs a name."
             )));
         }
-        if label.chars().count() > MAX_CUSTOM_LABEL || label.chars().any(char::is_control) {
+        if label.chars().any(char::is_control) {
             return Err(Error::Invalid(format!(
-                "Custom tag '{label}' can have at most {MAX_CUSTOM_LABEL} characters and no control characters."
+                "Custom tag '{label}' can't contain control characters."
             )));
         }
         let id = if raw_id.is_empty() {
@@ -388,11 +347,6 @@ pub fn normalize_custom_tags(tags: Vec<CustomTag>) -> Result<Vec<CustomTag>> {
             scope: tag.scope,
         });
     }
-    if out.len() > MAX_CUSTOM_TAGS {
-        return Err(Error::Invalid(format!(
-            "Library setup can have up to {MAX_CUSTOM_TAGS} custom tags."
-        )));
-    }
     Ok(out)
 }
 
@@ -411,47 +365,40 @@ pub fn is_album_kind(id: &str, custom: &[CustomTag]) -> bool {
 
 /// Tag groups in display order, with `Custom` right below `Core` when custom tags exist.
 pub fn all_groups(custom: &[CustomTag]) -> Vec<GroupInfo> {
-    let mut out = Vec::with_capacity(GROUPS.len() + usize::from(!custom.is_empty()));
-    for g in GROUPS {
-        out.push(GroupInfo {
-            id: g.id.to_string(),
-            label: g.label.to_string(),
-        });
-        if g.id == "core" && !custom.is_empty() {
-            out.push(GroupInfo {
-                id: CUSTOM_GROUP.to_string(),
-                label: "Custom".to_string(),
-            });
-        }
+    let mut groups = GROUPS.to_vec();
+    if !custom.is_empty() {
+        groups.insert(1, (CUSTOM_GROUP, "Custom"));
     }
-    out
+    groups
+        .into_iter()
+        .map(|(id, label)| GroupInfo {
+            id: id.to_string(),
+            label: label.to_string(),
+        })
+        .collect()
 }
 
 /// All tag kinds in display order: `Core`, then `Custom`, then the remaining built-in groups.
 pub fn all_kinds(custom: &[CustomTag]) -> Vec<KindInfo> {
-    let mut out = Vec::with_capacity(CATALOG.len() + custom.len());
-    for k in CATALOG.iter().filter(|k| k.group == "core") {
-        out.push(KindInfo {
-            id: k.id.to_string(),
-            label: k.label.to_string(),
-            group: k.group.to_string(),
-        });
-    }
-    for c in custom {
-        out.push(KindInfo {
-            id: c.id.clone(),
-            label: c.label.clone(),
-            group: CUSTOM_GROUP.to_string(),
-        });
-    }
-    for k in CATALOG.iter().filter(|k| k.group != "core") {
-        out.push(KindInfo {
-            id: k.id.to_string(),
-            label: k.label.to_string(),
-            group: k.group.to_string(),
-        });
-    }
-    out
+    let built_in = |core: bool| {
+        CATALOG
+            .iter()
+            .filter(move |k| (k.group == "core") == core)
+            .map(|k| KindInfo {
+                id: k.id.to_string(),
+                label: k.label.to_string(),
+                group: k.group.to_string(),
+            })
+    };
+    let custom = custom.iter().map(|c| KindInfo {
+        id: c.id.clone(),
+        label: c.label.clone(),
+        group: CUSTOM_GROUP.to_string(),
+    });
+    built_in(true)
+        .chain(custom)
+        .chain(built_in(false))
+        .collect()
 }
 
 /// Album-wide tag kind ids: built-in [`ALBUM_KINDS`] plus album-scoped custom tags.
@@ -684,7 +631,7 @@ mod tests {
         assert!(
             CATALOG
                 .iter()
-                .all(|k| GROUPS.iter().any(|g| g.id == k.group))
+                .all(|k| GROUPS.iter().any(|(id, _)| *id == k.group))
         );
         assert!(ESSENTIALS.iter().all(|id| kind(id).is_some()));
     }
@@ -863,5 +810,51 @@ mod tests {
         broken.rules.required_tags.retain(|t| t != "anime_series");
         broken.rules.substitutions.clear();
         assert!(broken.normalize().is_err());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn setup_lists_can_be_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::Library::open_in(dir.path()).unwrap();
+        let long = "x".repeat(600);
+        let many = |prefix: &str| (0..80).map(|n| format!("{prefix}{n} {long}")).collect();
+        let labels: Vec<String> = many("Tag ");
+        let mut setup = LibrarySetup::default();
+        setup.rules.custom_tags = labels
+            .into_iter()
+            .map(|label| CustomTag {
+                id: String::new(),
+                label,
+                scope: CustomTagScope::Album,
+            })
+            .collect();
+        setup.rules.split_at = many("phrase ");
+        setup.rules.hide_tracks.patterns = many("pattern ");
+        let expressions: Vec<String> = many("s/a");
+        setup.rules.substitutions = expressions
+            .into_iter()
+            .map(|e| crate::substitute::Substitution {
+                expression: format!("{e}/b/"),
+                tags: vec!["title".into()],
+            })
+            .collect();
+
+        let saved = lib.set_library_setup(setup.clone()).unwrap().rules;
+        assert_eq!(saved, lib.library_setup().unwrap().rules);
+        assert_eq!(saved.split_at, setup.rules.split_at);
+        assert_eq!(saved.hide_tracks, setup.rules.hide_tracks);
+        assert_eq!(saved.substitutions, setup.rules.substitutions);
+        assert_eq!(saved.custom_tags.len(), 80);
+
+        // Every one of them can be a sort and a filter.
+        let ids: Vec<String> = saved.custom_tags.into_iter().map(|t| t.id).collect();
+        let appearance = crate::appearance::AppearanceSetup {
+            sort_tabs: ids.clone(),
+            filter_tags: ids,
+            ..Default::default()
+        };
+        lib.set_appearance(appearance.clone()).unwrap();
+        assert_eq!(lib.appearance().unwrap(), appearance);
     }
 }

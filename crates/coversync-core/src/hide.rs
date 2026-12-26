@@ -17,12 +17,6 @@ use crate::{Error, Result};
 /// instrumental tracks.
 pub const DEFAULT_PATTERNS: &[&str] = &[r"\boff[\s-]*vocal\b", r"\binstrumental\b"];
 
-/// At most this many patterns, of at most `PATTERN_CHARS` characters each.
-pub const MAX_PATTERNS: usize = 32;
-const PATTERN_CHARS: usize = 500;
-/// Bytes a compiled pattern may take.
-const SIZE_LIMIT: usize = 1 << 20;
-
 /// Library setup's hide-tracks configuration, as saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,7 +39,7 @@ impl Default for HideTracks {
 
 fn compile(pattern: &str) -> Result<Regex> {
     let mut builder = RegexBuilder::new(pattern);
-    builder.case_insensitive(true).size_limit(SIZE_LIMIT);
+    builder.case_insensitive(true);
     builder.build().map_err(|e| {
         let msg = e.to_string();
         let detail = msg
@@ -62,16 +56,6 @@ impl HideTracks {
     /// exact duplicates removed in order, and every pattern checked to compile
     /// (even while disabled, so turning it on later cannot fail).
     pub fn normalize(self) -> Result<Self> {
-        let non_empty = self
-            .patterns
-            .iter()
-            .filter(|p| !p.trim().is_empty())
-            .count();
-        if non_empty > MAX_PATTERNS {
-            return Err(Error::Invalid(format!(
-                "Library setup can have up to {MAX_PATTERNS} hide-track patterns."
-            )));
-        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for raw in self.patterns {
@@ -79,10 +63,10 @@ impl HideTracks {
             if pattern.is_empty() {
                 continue;
             }
-            if pattern.chars().count() > PATTERN_CHARS || pattern.chars().any(char::is_control) {
-                return Err(Error::Invalid(format!(
-                    "Hide-track patterns can be at most {PATTERN_CHARS} characters and can't contain control characters."
-                )));
+            if pattern.chars().any(char::is_control) {
+                return Err(Error::Invalid(
+                    "Hide-track patterns can't contain control characters.".into(),
+                ));
             }
             compile(&pattern)?;
             if seen.insert(pattern.clone()) {
@@ -232,7 +216,7 @@ mod tests {
     }
 
     // Normalization trims, deduplicates, supports custom regexes, preserves
-    // explicitly cleared lists, and rejects invalid/oversized/too-many patterns.
+    // explicitly cleared lists, and rejects invalid patterns.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn normalize_validates_and_cleans_patterns() {
@@ -261,15 +245,7 @@ mod tests {
         let err = bad.normalize().unwrap_err().to_string();
         assert!(err.contains("unclosed"), "{err}");
 
-        // Overlong, control-char, size-limit, and > MAX_PATTERNS are rejected.
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["a".repeat(PATTERN_CHARS + 1)],
-            }
-            .normalize()
-            .is_err()
-        );
+        // Control characters are rejected.
         assert!(
             HideTracks {
                 enabled: true,
@@ -277,24 +253,6 @@ mod tests {
             }
             .normalize()
             .is_err()
-        );
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec![r"\w{1000}{1000}".into()],
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["x".into(); MAX_PATTERNS + 1],
-            }
-            .normalize()
-            .unwrap_err()
-            .to_string()
-            .contains("up to 32")
         );
 
         // Missing field deserializes to defaults; explicit empty list stays empty.
