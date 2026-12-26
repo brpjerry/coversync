@@ -105,6 +105,7 @@ fun PlayerBar(player: PlayerModel, now: Now, modifier: Modifier = Modifier) = Su
             )
         }
         Row {
+            IconButton(player::previous) { Icon(painterResource(R.drawable.ic_previous), "Previous", Modifier.size(22.dp)) }
             IconButton(player::toggle) { PlayIcon(now.playing, 24.dp) }
             IconButton(player::next) { Icon(painterResource(R.drawable.ic_next), "Next", Modifier.size(22.dp)) }
         }
