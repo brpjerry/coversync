@@ -24,7 +24,8 @@
 //! (`collection == "Soundtracks"`, `collection != "Soundtracks"`), membership
 //! (`collection in ("Anime", "Games")`, `collection not in (...)`), boolean
 //! `and` / `or` / `not` / `( ... )`, and the album flags `multi_disc` and
-//! `single`. For tags that hold several values (artists, genres), `==` / `in`
+//! `single`. A quoted value ends at the next quote of its kind and can't hold
+//! `%}`. For tags that hold several values (artists, genres), `==` / `in`
 //! match if any split value matches, and an absent tag satisfies `!=` / `not in`.
 //! Newlines and indentation around line breaks are ignored so templates can be
 //! formatted across lines; inline spaces on a single line are kept.
@@ -128,14 +129,9 @@ enum Expr {
     MultiDisc,
     /// Album is a single (`one_disc && track_total == 1`).
     Single,
-    /// Exact match against a tag's value (or any split value for multi-value tags).
-    Eq(String, String),
-    /// True when the tag is absent or none of its split values matches.
-    Ne(String, String),
-    /// Exact match against any listed string (or any split value for multi-value tags).
+    /// A tag's value (or any split value for multi-value tags) is one of
+    /// these. `==` is this with one value; `!=` and `not in` are its `Not`.
     In(String, Vec<String>),
-    /// True when the tag is absent or none of its split values is in the list.
-    NotIn(String, Vec<String>),
     Not(Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -425,137 +421,10 @@ fn parse_optional(
     Ok((Node::Optional(parts), inner_end + 1))
 }
 
-/// True when the directive starting with `{%` at `at` begins with keyword `set`.
-fn is_set_directive(source: &str, at: usize, end_limit: usize) -> bool {
-    let rest = &source[at + 2..end_limit];
-    let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
-    let Some(after) = trimmed.strip_prefix("set") else {
-        return false;
-    };
-    after
-        .as_bytes()
-        .first()
-        .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
-}
-
-/// Find the closing `%}` for a `{%` starting at `at`. Condition directives ignore
-/// `%}` inside quoted strings; `{% set ... %}` holds a raw template fragment
-/// (where `'` is a valid filename character), so it scans directly for `%}`.
-fn find_directive_end(
-    source: &str,
-    at: usize,
-    end_limit: usize,
-) -> std::result::Result<usize, ParseError> {
-    let bytes = source.as_bytes();
-    if is_set_directive(source, at, end_limit) {
-        let mut i = at + 2;
-        while i + 1 < end_limit {
-            if bytes[i] == b'%' && bytes[i + 1] == b'}' {
-                return Ok(i);
-            }
-            i += 1;
-        }
-        return Err(err_at(source, at, "Unclosed {%."));
-    }
-    let mut i = at + 2;
-    let mut quote: Option<u8> = None;
-    while i < end_limit {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && i + 1 < end_limit {
-                i += 2;
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'"' | b'\'' => {
-                quote = Some(b);
-                i += 1;
-            }
-            b'%' if i + 1 < end_limit && bytes[i + 1] == b'}' => return Ok(i),
-            _ => i += 1,
-        }
-    }
-    Err(err_at(source, at, "Unclosed {%."))
-}
-
-enum SetHeader {
-    Inline {
-        name: String,
-        rhs_start: usize,
-        rhs_end: usize,
-    },
-    Block {
-        name: String,
-    },
-}
-
-fn parse_set_header(
-    source: &str,
-    at: usize,
-    close: usize,
-) -> std::result::Result<SetHeader, ParseError> {
-    let bytes = source.as_bytes();
-    let mut i = at + 2;
-    while i < close && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    // Caller checked `is_set_directive`, so `set` sits right here.
-    debug_assert!(source[i..close].starts_with("set"));
-    i += 3;
-    while i < close && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    let name_start = i;
-    if i < close && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
-        i += 1;
-        while i < close && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-            i += 1;
-        }
-    }
-    if i == name_start {
-        return Err(err_at(
-            source,
-            name_start,
-            "Expected a variable name after 'set' (e.g., {% set album_slug = ... %}).",
-        ));
-    }
-    let name = &source[name_start..i];
-    while i < close && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i == close {
-        return Ok(SetHeader::Block {
-            name: name.to_string(),
-        });
-    }
-    if bytes[i] == b'=' {
-        let after_eq = i + 1;
-        let rhs_raw = &source[after_eq..close];
-        let Some(first_non_ws) = rhs_raw.find(|c: char| !c.is_whitespace()) else {
-            return Err(err_at(
-                source,
-                after_eq,
-                format!("Expected a value after '=' in {{% set {name} = ... %}}."),
-            ));
-        };
-        return Ok(SetHeader::Inline {
-            name: name.to_string(),
-            rhs_start: after_eq + first_non_ws,
-            rhs_end: after_eq + rhs_raw.trim_end().len(),
-        });
-    }
-    Err(err_at(
-        source,
-        i,
-        "Expected '=' or '%}' after variable name in {% set %}.",
-    ))
-}
+/// The inside of `{% set name %}` or `{% set name = … %}`. No name: neither.
+static SET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)^\s*set\b(?:\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:=\s*(\S.*?)\s*)?$)?").unwrap()
+});
 
 enum Directive {
     If(Expr),
@@ -565,132 +434,54 @@ enum Directive {
     Endset,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ExprTok {
-    Ident(String),
-    Str(String),
-    Eq,
-    Ne,
-    LParen,
-    RParen,
-    Comma,
+#[derive(Clone, Copy, PartialEq)]
+enum ExprTok<'a> {
+    Word(&'a str),
+    Str(&'a str),
+    /// `==`, `!=`, `(`, `)` or `,`.
+    Sign(&'a str),
 }
+use ExprTok::{Sign, Str, Word};
 
 /// Tokenize the inside of a `{% ... %}` directive. `base` is the byte offset of `raw` in `source`.
-fn lex_expr(
-    raw: &str,
+fn lex_expr<'a>(
+    raw: &'a str,
     source: &str,
     base: usize,
-) -> std::result::Result<Vec<(ExprTok, usize)>, ParseError> {
-    let bytes = raw.as_bytes();
+) -> std::result::Result<Vec<(ExprTok<'a>, usize)>, ParseError> {
+    static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"([A-Za-z_][A-Za-z0-9_]*)|"([^"]*)"|'([^']*)'|(==|!=|[(),])|\S"#).unwrap()
+    });
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        let pos = base + i;
-        match b {
-            b'(' => {
-                out.push((ExprTok::LParen, pos));
-                i += 1;
-            }
-            b')' => {
-                out.push((ExprTok::RParen, pos));
-                i += 1;
-            }
-            b',' => {
-                out.push((ExprTok::Comma, pos));
-                i += 1;
-            }
-            b'=' if bytes.get(i + 1) == Some(&b'=') => {
-                out.push((ExprTok::Eq, pos));
-                i += 2;
-            }
-            b'=' => {
-                return Err(err_at(
-                    source,
-                    pos,
-                    "Use '==' to compare values inside {% ... %}.",
-                ));
-            }
-            b'!' if bytes.get(i + 1) == Some(&b'=') => {
-                out.push((ExprTok::Ne, pos));
-                i += 2;
-            }
-            b'!' => {
-                return Err(err_at(source, pos, "Use 'not' (or '!=') inside {% ... %}."));
-            }
-            b'"' | b'\'' => {
-                let q = b;
-                i += 1;
-                let mut s = String::new();
-                let mut closed = false;
-                while i < bytes.len() {
-                    let ch = raw[i..].chars().next().unwrap();
-                    if ch as u32 == u32::from(q) {
-                        i += 1;
-                        closed = true;
-                        break;
-                    }
-                    if ch == '\\' {
-                        i += 1;
-                        let Some(esc) = raw[i..].chars().next() else {
-                            break;
-                        };
-                        match esc {
-                            '"' | '\'' | '\\' => s.push(esc),
-                            _ => {
-                                return Err(err_at(
-                                    source,
-                                    base + i - 1,
-                                    format!("Unknown escape '\\{esc}' in string."),
-                                ));
-                            }
-                        }
-                        i += esc.len_utf8();
-                    } else {
-                        s.push(ch);
-                        i += ch.len_utf8();
-                    }
+    for found in TOKEN.captures_iter(raw) {
+        let group = |i| found.get(i).map(|m| m.as_str());
+        let pos = base + found.get_match().start();
+        let tok = if let Some(word) = group(1) {
+            Word(word)
+        } else if let Some(text) = group(2).or(group(3)) {
+            Str(text)
+        } else if let Some(sign) = group(4) {
+            Sign(sign)
+        } else {
+            let message = match &found[0] {
+                "=" => "Use '==' to compare values inside {% ... %}.",
+                "!" => "Use 'not' (or '!=') inside {% ... %}.",
+                "\"" | "'" => "Unclosed string in {% ... %}.",
+                "{" => {
+                    "Inside {% ... %}, write variable names without braces (e.g., 'collection', not '{collection}')."
                 }
-                if !closed {
-                    return Err(err_at(source, pos, "Unclosed string in {% ... %}."));
-                }
-                out.push((ExprTok::Str(s), pos));
-            }
-            b'{' => {
-                return Err(err_at(
-                    source,
-                    pos,
-                    "Inside {% ... %}, write variable names without braces (e.g., 'collection', not '{collection}').",
-                ));
-            }
-            b if b.is_ascii_alphabetic() || b == b'_' => {
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                out.push((ExprTok::Ident(raw[start..i].to_string()), pos));
-            }
-            _ => {
-                let ch = raw[i..].chars().next().unwrap();
-                return Err(err_at(
-                    source,
-                    pos,
-                    format!("Unexpected '{ch}' in {{% ... %}}."),
-                ));
-            }
-        }
+                other => &format!("Unexpected '{other}' in {{% ... %}}."),
+            };
+            return Err(err_at(source, pos, message));
+        };
+        out.push((tok, pos));
     }
     Ok(out)
 }
 
 struct ExprParser<'a> {
     source: &'a str,
-    tokens: Vec<(ExprTok, usize)>,
+    tokens: Vec<(ExprTok<'a>, usize)>,
     pos: usize,
     end_pos: usize,
     custom: &'a [rules::CustomTag],
@@ -698,30 +489,24 @@ struct ExprParser<'a> {
 }
 
 impl<'a> ExprParser<'a> {
-    fn peek(&self) -> Option<&(ExprTok, usize)> {
-        self.tokens.get(self.pos)
+    fn peek(&self) -> Option<ExprTok<'a>> {
+        self.tokens.get(self.pos).map(|(tok, _)| *tok)
     }
 
-    fn next(&mut self) -> Option<(ExprTok, usize)> {
-        let tok = self.tokens.get(self.pos).cloned();
-        if tok.is_some() {
-            self.pos += 1;
-        }
-        tok
-    }
-
-    fn is_kw(&self, kw: &str) -> bool {
-        matches!(self.peek(), Some((ExprTok::Ident(s), _)) if s == kw)
+    /// Steps over `tok` if it comes next.
+    fn take(&mut self, tok: ExprTok) -> bool {
+        let next = self.peek() == Some(tok);
+        self.pos += usize::from(next);
+        next
     }
 
     fn cur_pos(&self) -> usize {
-        self.peek().map_or(self.end_pos, |(_, p)| *p)
+        self.tokens.get(self.pos).map_or(self.end_pos, |(_, p)| *p)
     }
 
     fn parse_or(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
         let mut lhs = self.parse_and(depth)?;
-        while self.is_kw("or") {
-            self.next();
+        while self.take(Word("or")) {
             let rhs = self.parse_and(depth)?;
             lhs = Expr::Or(Box::new(lhs), Box::new(rhs));
         }
@@ -730,8 +515,7 @@ impl<'a> ExprParser<'a> {
 
     fn parse_and(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
         let mut lhs = self.parse_not(depth)?;
-        while self.is_kw("and") {
-            self.next();
+        while self.take(Word("and")) {
             let rhs = self.parse_not(depth)?;
             lhs = Expr::And(Box::new(lhs), Box::new(rhs));
         }
@@ -739,195 +523,111 @@ impl<'a> ExprParser<'a> {
     }
 
     fn parse_not(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
-        if self.is_kw("not") {
-            let pos = self.cur_pos();
+        let pos = self.cur_pos();
+        if self.take(Word("not")) {
             if depth >= MAX_DEPTH {
                 return Err(err_at(self.source, pos, "Condition is nested too deeply."));
             }
-            self.next();
             return Ok(Expr::Not(Box::new(self.parse_not(depth + 1)?)));
         }
         self.parse_atom(depth)
     }
 
     fn parse_atom(&mut self, depth: usize) -> std::result::Result<Expr, ParseError> {
-        let Some((tok, pos)) = self.next() else {
-            return Err(err_at(
-                self.source,
-                self.end_pos,
-                "Expected a condition in {% ... %}.",
-            ));
+        let pos = self.cur_pos();
+        let source = self.source;
+        let fail = |message: &str| Err(err_at(source, pos, message));
+        let Some(tok) = self.peek() else {
+            return fail("Expected a condition in {% ... %}.");
         };
-        match tok {
-            ExprTok::LParen => {
+        self.pos += 1;
+        let name = match tok {
+            Sign("(") => {
                 if depth >= MAX_DEPTH {
-                    return Err(err_at(self.source, pos, "Condition is nested too deeply."));
+                    return fail("Condition is nested too deeply.");
                 }
                 let inner = self.parse_or(depth + 1)?;
-                match self.next() {
-                    Some((ExprTok::RParen, _)) => Ok(inner),
-                    _ => Err(err_at(
-                        self.source,
-                        pos,
-                        "Unclosed '(' in {% ... %} condition.",
-                    )),
-                }
-            }
-            ExprTok::Ident(name) => {
-                if name == "multi_disc" || name == "single" {
-                    if matches!(self.peek(), Some((ExprTok::Eq | ExprTok::Ne, _)))
-                        || self.is_kw("in")
-                        || (self.is_kw("not")
-                            && matches!(
-                                self.tokens.get(self.pos + 1),
-                                Some((ExprTok::Ident(s), _)) if s == "in"
-                            ))
-                    {
-                        return Err(err_at(
-                            self.source,
-                            self.cur_pos(),
-                            format!(
-                                "'{name}' is a flag, not a text tag; use it on its own (e.g., '{{% if {name} %}}')."
-                            ),
-                        ));
-                    }
-                    return Ok(if name == "multi_disc" {
-                        Expr::MultiDisc
-                    } else {
-                        Expr::Single
-                    });
-                }
-                if matches!(
-                    name.as_str(),
-                    "if" | "elif" | "else" | "endif" | "and" | "or" | "not" | "in"
-                ) {
-                    return Err(err_at(
-                        self.source,
-                        pos,
-                        format!("Unexpected keyword '{name}' in condition."),
-                    ));
-                }
-                let Some(id) = known(&name, self.custom) else {
-                    if self.vars.contains_key(&name) {
-                        return Err(err_at(
-                            self.source,
-                            pos,
-                            format!(
-                                "'{name}' is a declared variable and can't be used in a condition; test the tags inside it instead."
-                            ),
-                        ));
-                    }
-                    return Err(err_at(
-                        self.source,
-                        pos,
-                        format!("Unknown variable '{name}' in condition."),
-                    ));
+                return match self.take(Sign(")")) {
+                    true => Ok(inner),
+                    false => fail("Unclosed '(' in {% ... %} condition."),
                 };
-                match self.peek() {
-                    Some((ExprTok::Eq, _)) => {
-                        self.next();
-                        let s = self.expect_string("==")?;
-                        Ok(Expr::Eq(id, s))
-                    }
-                    Some((ExprTok::Ne, _)) => {
-                        self.next();
-                        let s = self.expect_string("!=")?;
-                        Ok(Expr::Ne(id, s))
-                    }
-                    Some((ExprTok::Ident(kw), _)) if kw == "in" => {
-                        self.next();
-                        let list = self.parse_string_list()?;
-                        Ok(Expr::In(id, list))
-                    }
-                    Some((ExprTok::Ident(kw), _))
-                        if kw == "not"
-                            && matches!(
-                                self.tokens.get(self.pos + 1),
-                                Some((ExprTok::Ident(s), _)) if s == "in"
-                            ) =>
-                    {
-                        self.next();
-                        self.next();
-                        let list = self.parse_string_list()?;
-                        Ok(Expr::NotIn(id, list))
-                    }
-                    _ => Ok(Expr::Var(id)),
-                }
             }
-            ExprTok::Str(_) => Err(err_at(
-                self.source,
-                pos,
-                "Put the variable name on the left of '==' (e.g., collection == \"Soundtracks\").",
-            )),
-            _ => Err(err_at(
-                self.source,
-                pos,
-                "Expected a variable name or '(' in condition.",
-            )),
-        }
+            Word("multi_disc") => return Ok(Expr::MultiDisc),
+            Word("single") => return Ok(Expr::Single),
+            Word(name) => name,
+            Str(_) => {
+                return fail(
+                    "Put the variable name on the left of '==' (e.g., collection == \"Soundtracks\").",
+                );
+            }
+            Sign(_) => return fail("Expected a variable name or '(' in condition."),
+        };
+        let Some(id) = known(name, self.custom) else {
+            return fail(&match self.vars.contains_key(name) {
+                true => format!(
+                    "'{name}' is a declared variable and can't be used in a condition; test the tags inside it instead."
+                ),
+                false => format!("Unknown variable '{name}' in condition."),
+            });
+        };
+        let after = self.tokens.get(self.pos + 1).map(|(tok, _)| *tok);
+        let (values, negated) = match self.peek() {
+            Some(Sign(sign @ ("==" | "!="))) => {
+                self.pos += 1;
+                (vec![self.expect_string()?], sign == "!=")
+            }
+            Some(Word("in")) => {
+                self.pos += 1;
+                (self.parse_string_list()?, false)
+            }
+            Some(Word("not")) if after == Some(Word("in")) => {
+                self.pos += 2;
+                (self.parse_string_list()?, true)
+            }
+            _ => return Ok(Expr::Var(id)),
+        };
+        let any = Expr::In(id, values);
+        Ok(match negated {
+            true => Expr::Not(Box::new(any)),
+            false => any,
+        })
     }
 
-    fn expect_string(&mut self, op: &str) -> std::result::Result<String, ParseError> {
-        let pos = self.cur_pos();
-        match self.next() {
-            Some((ExprTok::Str(s), _)) => Ok(s),
-            _ => Err(err_at(
+    fn expect_string(&mut self) -> std::result::Result<String, ParseError> {
+        let Some(Str(text)) = self.peek() else {
+            return Err(err_at(
                 self.source,
-                pos,
-                format!("Expected a quoted value after '{op}', like {op} \"Soundtracks\"."),
-            )),
-        }
+                self.cur_pos(),
+                "Expected a quoted value, like \"Soundtracks\".",
+            ));
+        };
+        self.pos += 1;
+        Ok(text.to_string())
     }
 
+    /// The values after `in`; a comma may follow the last.
     fn parse_string_list(&mut self) -> std::result::Result<Vec<String>, ParseError> {
-        let open_pos = self.cur_pos();
-        match self.next() {
-            Some((ExprTok::LParen, _)) => {}
-            _ => {
+        if !self.take(Sign("(")) {
+            return Err(err_at(
+                self.source,
+                self.cur_pos(),
+                "Expected a parenthesized list after 'in', like in (\"Anime\", \"Games\").",
+            ));
+        }
+        let mut items = vec![self.expect_string()?];
+        while !self.take(Sign(")")) {
+            if !self.take(Sign(",")) {
                 return Err(err_at(
                     self.source,
-                    open_pos,
-                    "Expected a parenthesized list after 'in', like in (\"Anime\", \"Games\").",
+                    self.cur_pos(),
+                    "Expected ',' or ')' in value list.",
                 ));
             }
-        }
-        let mut items = Vec::new();
-        loop {
-            match self.peek() {
-                Some((ExprTok::RParen, _)) if !items.is_empty() => {
-                    self.next();
-                    return Ok(items);
-                }
-                Some((ExprTok::Str(_), _)) => {
-                    if let Some((ExprTok::Str(s), _)) = self.next() {
-                        items.push(s);
-                    }
-                    match self.peek() {
-                        Some((ExprTok::Comma, _)) => {
-                            self.next();
-                        }
-                        Some((ExprTok::RParen, _)) => {
-                            self.next();
-                            return Ok(items);
-                        }
-                        _ => {
-                            return Err(err_at(
-                                self.source,
-                                self.cur_pos(),
-                                "Expected ',' or ')' in value list.",
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(err_at(
-                        self.source,
-                        self.cur_pos(),
-                        "Expected a quoted value in list, like (\"Anime\", \"Games\").",
-                    ));
-                }
+            if self.peek() != Some(Sign(")")) {
+                items.push(self.expect_string()?);
             }
         }
+        Ok(items)
     }
 }
 
@@ -943,7 +643,7 @@ fn parse_directive(
     let tokens = lex_expr(raw, source, inner_start)?;
     if let Some((_, pos)) = tokens
         .iter()
-        .filter(|(tok, _)| matches!(tok, ExprTok::Ident(k) if k == "and" || k == "or"))
+        .filter(|(tok, _)| matches!(tok, Word("and" | "or")))
         .nth(MAX_DEPTH)
     {
         return Err(err_at(
@@ -952,10 +652,10 @@ fn parse_directive(
             "Too many boolean operators in condition.",
         ));
     }
-    let Some((first, first_pos)) = tokens.first().cloned() else {
+    let Some(&(first, first_pos)) = tokens.first() else {
         return Err(err_at(source, at, "Empty {% %} block."));
     };
-    let ExprTok::Ident(kw) = first else {
+    let Word(kw) = first else {
         return Err(err_at(
             source,
             first_pos,
@@ -964,19 +664,19 @@ fn parse_directive(
     };
     let mut parser = ExprParser {
         source,
-        tokens: tokens.into_iter().skip(1).collect(),
-        pos: 0,
+        tokens,
+        pos: 1,
         end_pos: close,
         custom,
         vars,
     };
-    match kw.as_str() {
+    match kw {
         "if" => {
             let expr = parser.parse_or(0)?;
-            if let Some((_, extra)) = parser.peek() {
+            if parser.peek().is_some() {
                 return Err(err_at(
                     source,
-                    *extra,
+                    parser.cur_pos(),
                     "Unexpected text after condition in {% if %}.",
                 ));
             }
@@ -984,34 +684,42 @@ fn parse_directive(
         }
         "elif" => {
             let expr = parser.parse_or(0)?;
-            if let Some((_, extra)) = parser.peek() {
+            if parser.peek().is_some() {
                 return Err(err_at(
                     source,
-                    *extra,
+                    parser.cur_pos(),
                     "Unexpected text after condition in {% elif %}.",
                 ));
             }
             Ok(Directive::Elif(expr))
         }
         "else" => {
-            if let Some((_, extra)) = parser.peek() {
+            if parser.peek().is_some() {
                 return Err(err_at(
                     source,
-                    *extra,
+                    parser.cur_pos(),
                     "{% else %} doesn't take a condition; use {% elif ... %}.",
                 ));
             }
             Ok(Directive::Else)
         }
         "endif" => {
-            if let Some((_, extra)) = parser.peek() {
-                return Err(err_at(source, *extra, "Unexpected text in {% endif %}."));
+            if parser.peek().is_some() {
+                return Err(err_at(
+                    source,
+                    parser.cur_pos(),
+                    "Unexpected text in {% endif %}.",
+                ));
             }
             Ok(Directive::Endif)
         }
         "endset" => {
-            if let Some((_, extra)) = parser.peek() {
-                return Err(err_at(source, *extra, "Unexpected text in {% endset %}."));
+            if parser.peek().is_some() {
+                return Err(err_at(
+                    source,
+                    parser.cur_pos(),
+                    "Unexpected text in {% endset %}.",
+                ));
             }
             Ok(Directive::Endset)
         }
@@ -1116,8 +824,12 @@ impl<'a> Parser<'a> {
                             "Inline {% set name = ... %} can't contain {% ... %}; use {% set name %}...{% endset %} instead.",
                         ));
                     }
-                    let close = find_directive_end(self.source, dir_pos, self.end)?;
-                    if is_set_directive(self.source, dir_pos, close) {
+                    let inside = dir_pos + 2;
+                    let Some(close) = self.source[inside..self.end].find("%}") else {
+                        return Err(err_at(self.source, dir_pos, "Unclosed {%."));
+                    };
+                    let close = inside + close;
+                    if let Some(set) = SET.captures(&self.source[inside..close]) {
                         match ctx {
                             ParseCtx::IfBranch { .. } => {
                                 return Err(err_at(
@@ -1136,46 +848,38 @@ impl<'a> Parser<'a> {
                             ParseCtx::InlineSet => unreachable!(),
                             ParseCtx::TopLevel => {}
                         }
-                        let header = parse_set_header(self.source, dir_pos, close)?;
+                        let Some(name) = set.get(1) else {
+                            return Err(err_at(
+                                self.source,
+                                dir_pos,
+                                "Expected {% set name = ... %} or {% set name %}...{% endset %}.",
+                            ));
+                        };
                         self.pos = close + 2;
-                        let (name, body) = match header {
-                            SetHeader::Inline {
-                                name,
-                                rhs_start,
-                                rhs_end,
-                            } => {
-                                let saved_pos = self.pos;
-                                let saved_end = self.end;
-                                self.pos = rhs_start;
-                                self.end = rhs_end;
-                                let parsed = self.parse_nodes(ParseCtx::InlineSet, 0);
-                                self.pos = saved_pos;
-                                self.end = saved_end;
-                                let (body, stop) = parsed?;
-                                debug_assert!(matches!(stop, Stop::End));
-                                (name, body)
-                            }
-                            SetHeader::Block { name } => {
-                                let (body, stop) = self.parse_nodes(ParseCtx::SetBlock, 0)?;
-                                match stop {
-                                    Stop::Endset => (name, body),
-                                    Stop::End => {
-                                        return Err(err_at(
-                                            self.source,
-                                            dir_pos,
-                                            "Unclosed {% set %}: missing {% endset %}.",
-                                        ));
-                                    }
-                                    Stop::Elif(_, _) | Stop::Else(_) | Stop::Endif => {
-                                        unreachable!()
-                                    }
+                        let body = if let Some(value) = set.get(2) {
+                            let saved = (self.pos, self.end);
+                            (self.pos, self.end) = (inside + value.start(), inside + value.end());
+                            let parsed = self.parse_nodes(ParseCtx::InlineSet, 0);
+                            (self.pos, self.end) = saved;
+                            parsed?.0
+                        } else {
+                            let (body, stop) = self.parse_nodes(ParseCtx::SetBlock, 0)?;
+                            match stop {
+                                Stop::Endset => body,
+                                Stop::End => {
+                                    return Err(err_at(
+                                        self.source,
+                                        dir_pos,
+                                        "Unclosed {% set %}: missing {% endset %}.",
+                                    ));
                                 }
+                                Stop::Elif(_, _) | Stop::Else(_) | Stop::Endif => unreachable!(),
                             }
                         };
                         if self.check_folder_vars {
                             validate_folder_vars(&body, false, self.source, self.custom)?;
                         }
-                        self.vars.insert(name, body);
+                        self.vars.insert(name.as_str().to_string(), body);
                         continue;
                     }
                     let dir =
@@ -1585,9 +1289,7 @@ fn push_unique(out: &mut Vec<String>, v: &str) {
 /// Collect every variable referenced in `expr`, in order of first appearance.
 fn expr_vars(expr: &Expr, out: &mut Vec<String>) {
     match expr {
-        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
-            push_unique(out, v);
-        }
+        Expr::Var(v) | Expr::In(v, _) => push_unique(out, v),
         Expr::MultiDisc | Expr::Single => {}
         Expr::Not(e) => expr_vars(e, out),
         Expr::And(a, b) | Expr::Or(a, b) => {
@@ -1812,12 +1514,7 @@ fn eval_expr(expr: &Expr, values: &HashMap<String, String>, separator: &str) -> 
         Expr::Var(v) => !condition_values(values, v, separator).is_empty(),
         Expr::MultiDisc => !one_disc(values),
         Expr::Single => one_disc(values) && one_track(values),
-        Expr::Eq(v, want) => condition_values(values, v, separator).contains(want),
-        Expr::Ne(v, want) => !condition_values(values, v, separator).contains(want),
         Expr::In(v, list) => condition_values(values, v, separator)
-            .iter()
-            .any(|val| list.contains(val)),
-        Expr::NotIn(v, list) => !condition_values(values, v, separator)
             .iter()
             .any(|val| list.contains(val)),
         Expr::Not(e) => !eval_expr(e, values, separator),
@@ -1913,7 +1610,7 @@ fn blame_expr(
                 .collect();
             blame_expr(b, &reaching_b, next_depth, separator, album_custom, out);
         }
-        Expr::Var(v) | Expr::Eq(v, _) | Expr::Ne(v, _) | Expr::In(v, _) | Expr::NotIn(v, _) => {
+        Expr::Var(v) | Expr::In(v, _) => {
             let k = kind_of(v);
             if is_album_kind(k, album_custom) {
                 push_unique(out, k);
@@ -3244,6 +2941,31 @@ mod tests {
         );
     }
 
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_quoted_value_can_hold_the_other_kind_of_quote() {
+        for (structure, collection) in [
+            (
+                r#"{% if collection == "Rock 'n' Roll" %}Hit/{% endif %}{title}"#,
+                "Rock 'n' Roll",
+            ),
+            (
+                r#"{% if collection in ("Live", '12" Mixes',) %}Hit/{% endif %}{title}"#,
+                "12\" Mixes",
+            ),
+        ] {
+            let v = vals(&[("collection", collection), ("title", "T")]);
+            assert_eq!(
+                Template::parse(structure)
+                    .unwrap()
+                    .render(&v, "flac")
+                    .unwrap(),
+                PathBuf::from("Hit/T.flac"),
+                "{structure}"
+            );
+        }
+    }
+
     // Both slash-outside (`{% if c %}{a}{% endif %}/{b}`) and slash-inside
     // (`{% if c %}{a}/{% endif %}{b}`) omit empty folders cleanly.
     // Bugs caught: 0, False positives: 0
@@ -3829,11 +3551,9 @@ mod tests {
                 "{% set a %}{% if collection %}{album}{% endset %}{% endif %}\n{a}/{title}",
                 "close {% if %} with {% endif %} first",
             ),
-            // Empty declarations and declaration-only templates
-            (
-                "{% set a =   %}\n{album}/{title}",
-                "Expected a value after '='",
-            ),
+            // Malformed declarations and declaration-only templates
+            ("{% set = x %}\n{album}/{title}", "Expected {% set name"),
+            ("{% set a =   %}\n{album}/{title}", "Expected {% set name"),
             ("{% set a = {album}/{title} %}", "no path after {% set %}"),
             // Adjacent `/` caught after expansion
             ("{% set dir = {album}/ %}\n{dir}/{title}", "consecutive /"),
