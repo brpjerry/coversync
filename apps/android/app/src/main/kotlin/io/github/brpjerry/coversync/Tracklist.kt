@@ -20,14 +20,7 @@ fun Incomplete.words(): String {
         (disc ?: 0) to if (disc == null) numbers else "disc $disc $numbers"
     }
     val parts = (gaps + discs.map { it to "disc $it" }).sortedBy { it.first }.map { it.second }
-    return "Missing ${listed(parts + listOfNotNull(unplacedWords()))}"
-}
-
-/** Tracks that an album-wide total asks for beyond the gaps. */
-fun Incomplete.unplacedWords(): String? {
-    if (unplaced == 0) return null
-    val more = if (tracks.isEmpty() && discs.isEmpty()) "" else " more"
-    return "at least $unplaced$more ${trackWord(unplaced)} (disc not specified)"
+    return "Missing ${listed(parts)}"
 }
 
 /** A row of a tracklist: one of its tracks, or a run of missing ones. */

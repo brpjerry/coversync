@@ -33,17 +33,7 @@ export function describeIncomplete(inc: Incomplete): string {
 	for (const d of inc.discs) parts.push({ disc: d, text: `disc ${d}` });
 	// In disc order (gaps on no disc first, as 0).
 	parts.sort((a, b) => a.disc - b.disc);
-	const texts = parts.map((p) => p.text);
-	if (inc.unplaced) texts.push(unplacedText(inc.unplaced, texts.length > 0));
-	return `Missing ${listed(texts)}`;
-}
-
-/**
- * Tracks an album-wide total asks for beyond the gaps, a minimum (the total
- * might be each disc's): "at least 2 more tracks whose disc the tags don't say".
- */
-export function unplacedText(n: number, more: boolean) {
-	return `at least ${n}${more ? ' more' : ''} ${n === 1 ? 'track' : 'tracks'} (disc not specified)`;
+	return `Missing ${listed(parts.map((p) => p.text))}`;
 }
 
 /** A row of an album's tracklist: one of its tracks, or a run of missing ones. */

@@ -3,9 +3,7 @@
 //! up to the track total) that no track has are missing, and so are discs
 //! numbered below the last one it has that no track is on. Discs past the
 //! last one aren't: a disc total often counts a DVD or Blu-ray that holds no
-//! audio. A total for the whole album on every disc says how many tracks
-//! there should be but not where the missing ones go: those are counted,
-//! unplaced.
+//! audio. The album's total on every disc isn't taken for each disc's.
 //!
 //! It says nothing when it can't tell: an album with a track that has no
 //! number (it could be any of the missing ones), or with some tracks on a
@@ -18,21 +16,6 @@ use crate::model::{Gap, Incomplete, Track};
 /// Track and disc numbers above this aren't an album's (and totals above it
 /// aren't totals).
 const MAX_NUMBER: u32 = 999;
-
-/// The value most of them have, zero and none aside; the smaller on a tie,
-/// so a disagreement asks for fewer tracks.
-fn usual(values: impl Iterator<Item = Option<u32>>) -> Option<u32> {
-    let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
-    for v in values.flatten().filter(|v| *v > 0) {
-        *counts.entry(v).or_default() += 1;
-    }
-    // Ascending, so on a tie `max_by_key` would keep the larger: reverse.
-    counts
-        .into_iter()
-        .rev()
-        .max_by_key(|(_, n)| *n)
-        .map(|(v, _)| v)
-}
 
 /// Runs of the numbers from 1 to `last` that aren't in `present`.
 fn gaps(present: &BTreeSet<u32>, last: u32, disc: Option<u32>, out: &mut Vec<Gap>) {
@@ -113,16 +96,15 @@ pub fn incomplete(tracks: &[&Track]) -> Option<Incomplete> {
             .map(|(d, ts)| (several.then_some(d), ts))
             .collect()
     };
-    // A total below the numbers there are (or past any album's) is wrong, not
-    // a limit: left out before the vote, so it can't outvote a usable one.
+    // The lowest total there can be, so a disagreement asks for fewer tracks:
+    // one below the numbers there are (or past any album's) is wrong.
     let totals: Vec<Option<u32>> = runs
         .iter()
         .map(|(_, ts)| {
             let possible = span(ts).1..=MAX_NUMBER;
-            usual(
-                ts.iter()
-                    .map(|t| t.track_total.filter(|n| possible.contains(n))),
-            )
+            ts.iter()
+                .filter_map(|t| t.track_total.filter(|n| possible.contains(n)))
+                .min()
         })
         .collect();
     // Every disc tagged with the album's total rather than its own: the same
@@ -131,32 +113,15 @@ pub fn incomplete(tracks: &[&Track]) -> Option<Incomplete> {
     let album_wide = runs.len() > 1
         && totals.iter().all(|t| *t == totals[0])
         && totals[0].is_some_and(|t| t >= tops);
-    // Beyond the gaps, at least what the album's total asks for: unless a
-    // disc it may count isn't there (one in between, or one any file says
-    // comes after the last, a DVD maybe).
-    let last_declared = tracks
-        .iter()
-        .filter_map(|t| t.disc_total.filter(|n| *n <= MAX_NUMBER))
-        .max()
-        .unwrap_or(0);
-    let unplaced = match totals[0] {
-        Some(total)
-            if album_wide && missing_discs.is_empty() && last_declared as usize <= runs.len() =>
-        {
-            total - tops
-        }
-        _ => 0,
-    };
     let mut missing = Vec::new();
     for ((disc, ts), total) in runs.iter().zip(totals) {
         let present: BTreeSet<u32> = ts.iter().filter_map(|t| number(t)).collect();
         let total = total.filter(|_| !album_wide);
         gaps(&present, total.unwrap_or(span(ts).1), *disc, &mut missing);
     }
-    (!missing.is_empty() || !missing_discs.is_empty() || unplaced > 0).then_some(Incomplete {
+    (!missing.is_empty() || !missing_discs.is_empty()).then_some(Incomplete {
         tracks: missing,
         discs: missing_discs,
-        unplaced,
     })
 }
 
@@ -242,26 +207,16 @@ mod tests {
         assert_eq!(check(&one_disc(&[1, 2, 3, 4], Some(2))), None);
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn impossible_totals_dont_outvote_a_possible_one() {
-        // 2 is below track 3, 1000 past any album's: 5 is the total.
-        let mut tracks = one_disc(&[1, 2, 3], Some(2));
-        tracks[2].track_total = Some(5);
-        assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 4, 5)]);
-        let mut tracks = one_disc(&[1, 2, 3], Some(1000));
-        tracks[2].track_total = Some(5);
-        assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 4, 5)]);
-    }
-
-    #[test]
-    fn the_usual_total_wins_and_a_tie_asks_for_fewer() {
-        let mut tracks = one_disc(&[1, 2, 3], Some(4));
-        tracks[0].track_total = Some(9);
+    fn the_lowest_possible_total_counts() {
+        let mut tracks = one_disc(&[1, 2, 3], Some(9));
+        tracks[0].track_total = Some(4);
         assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 4, 4)]);
-        let mut tracks = one_disc(&[1, 2], Some(5));
-        tracks[0].track_total = Some(3);
-        assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 3, 3)]);
-        // Totals of zero aren't totals.
+        // 2 is below track 3, and 0 is no total.
+        tracks[1].track_total = Some(2);
+        tracks[2].track_total = Some(0);
+        assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 4, 4)]);
         assert_eq!(check(&one_disc(&[1, 2], Some(0))), None);
     }
 
@@ -371,6 +326,8 @@ mod tests {
             t(Some(2), Some(2), Some(5), Some(2)),
         ];
         assert_eq!(check(&tracks), None);
+        // Nor when it asks for more: the tags don't say on which disc.
+        assert_eq!(check(&tracks[..4]), None);
         // Gaps still show.
         let tracks = [
             t(Some(1), Some(1), Some(5), Some(2)),
@@ -388,46 +345,6 @@ mod tests {
             t(Some(2), Some(2), Some(4), Some(2)),
         ];
         assert_eq!(check(&tracks).unwrap().tracks, [gap(Some(2), 3, 4)]);
-    }
-
-    #[test]
-    fn an_album_wide_total_counts_what_it_cant_place() {
-        // Tracks 1-2 on each of 2 discs, each "of 5": one more, on either.
-        let tracks = [
-            t(Some(1), Some(1), Some(5), Some(2)),
-            t(Some(1), Some(2), Some(5), Some(2)),
-            t(Some(2), Some(1), Some(5), Some(2)),
-            t(Some(2), Some(2), Some(5), Some(2)),
-        ];
-        let found = check(&tracks).unwrap();
-        assert!(found.tracks.is_empty() && found.discs.is_empty());
-        assert_eq!(found.unplaced, 1);
-        // A gap too: 1, 3 and 1 of 6 lack disc 1's track 2, and 2 more on either.
-        let tracks = [
-            t(Some(1), Some(1), Some(6), None),
-            t(Some(1), Some(3), Some(6), None),
-            t(Some(2), Some(1), Some(6), None),
-        ];
-        let found = check(&tracks).unwrap();
-        assert_eq!(found.tracks, [gap(Some(1), 2, 2)]);
-        assert_eq!(found.unplaced, 2);
-        // A third disc the tags count (a DVD, maybe) could hold the rest,
-        // even if only some files say so.
-        let tracks = [
-            t(Some(1), Some(1), Some(5), Some(3)),
-            t(Some(1), Some(2), Some(5), Some(3)),
-            t(Some(2), Some(1), Some(5), Some(2)),
-            t(Some(2), Some(2), Some(5), Some(2)),
-        ];
-        assert_eq!(check(&tracks), None);
-        // A stale disc total below the discs there says nothing.
-        let tracks = [
-            t(Some(1), Some(1), Some(5), Some(1)),
-            t(Some(1), Some(2), Some(5), Some(1)),
-            t(Some(2), Some(1), Some(5), Some(2)),
-            t(Some(2), Some(2), Some(5), Some(2)),
-        ];
-        assert_eq!(check(&tracks).unwrap().unplaced, 1);
     }
 
     #[test]
