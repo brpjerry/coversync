@@ -206,7 +206,7 @@ impl Store {
 /// `cookies.json` are each written whole by one process. The app's
 /// single-instance handover usually keeps a second process out, but not
 /// where it can't work (no socket to hand a launch over).
-pub struct ConfigLock(#[allow(dead_code)] Option<File>);
+pub struct ConfigLock(Option<File>);
 
 impl ConfigLock {
     /// Whether the lock is really held: false where locking itself didn't

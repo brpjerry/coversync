@@ -6,7 +6,6 @@ import { api, ApiError, TagConflict, type Album, type AlbumTags } from './api';
 
 /** The built-in tags the batch sets: Collection, Album artist and Genre. */
 export const BATCH_KINDS = ['collection', 'album_artist', 'genre'] as const;
-export type BatchKind = (typeof BATCH_KINDS)[number];
 /** The value to give each kind set; a kind left out keeps each album's own. '' clears (None). */
 export type BatchSet = Partial<Record<string, string>>;
 

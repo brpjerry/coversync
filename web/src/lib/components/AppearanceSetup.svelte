@@ -144,7 +144,6 @@
 		<SaveBar
 			changes={appearance.changes}
 			saving={appearance.saving}
-			saveLabel="Save"
 			onrevert={() => appearance.revert()}
 			onsave={async () => {
 				if (await appearance.save()) onsaved();

@@ -467,7 +467,6 @@
 		<SaveBar
 			changes={inboxSetup.changes}
 			saving={inboxSetup.saving}
-			saveLabel="Save"
 			onrevert={() => inboxSetup.revert()}
 			onsave={async () => {
 				if (await inboxSetup.save()) onrescan();
@@ -810,14 +809,6 @@
 	}
 	.fpcalc.missing {
 		color: var(--warn);
-	}
-	.sr-only {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip-path: inset(50%);
-		white-space: nowrap;
 	}
 
 	.hidden-row {

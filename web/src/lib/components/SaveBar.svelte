@@ -8,11 +8,10 @@
 	interface Props {
 		changes: number;
 		saving: boolean;
-		saveLabel: string;
 		onrevert: () => void;
 		onsave: () => void;
 	}
-	let { changes, saving, saveLabel, onrevert, onsave }: Props = $props();
+	let { changes, saving, onrevert, onsave }: Props = $props();
 </script>
 
 <!-- Only there while something is unsaved; a toast confirms the save. -->
@@ -30,7 +29,7 @@
 				{#if saving}<span class="spin"><LoaderCircle size={15} /></span>{:else}<Check
 						size={15}
 					/>{/if}
-				{saveLabel}
+				Save
 			</button>
 		</div>
 	</div>

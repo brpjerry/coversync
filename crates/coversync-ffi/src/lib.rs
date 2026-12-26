@@ -233,9 +233,6 @@ pub struct Status {
     pub quiet_seconds: u32,
     pub unmetered_only: bool,
     pub charging_only: bool,
-    /// When the last sync ended, in seconds since 1970, and how.
-    pub last_at: Option<i64>,
-    pub last_outcome: Option<Outcome>,
 }
 
 /// Where a sync has got to.
@@ -445,8 +442,6 @@ impl Replica {
             quiet_seconds: status.auto.quiet_seconds,
             unmetered_only: status.auto.wifi_only,
             charging_only: status.auto.charging_only,
-            last_at: status.last.as_ref().map(|last| last.at),
-            last_outcome: status.last.map(|last| last.result.into()),
         })
     }
 

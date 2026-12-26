@@ -51,9 +51,7 @@ export interface Track {
 	title: string;
 	artist: string;
 	album: string;
-	album_artist: string | null;
 	track_no: number | null;
-	track_total: number | null;
 	disc_no: number | null;
 	disc_total: number | null;
 	year: number | null;
@@ -61,7 +59,6 @@ export interface Track {
 	duration_ms: number;
 	sample_rate: number | null;
 	bit_depth: number | null;
-	channels: number | null;
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
@@ -91,7 +88,6 @@ export interface ScanProgress {
 	covers_done: number;
 	covers_total: number;
 	errors: number;
-	finished_at: number | null;
 }
 
 export interface Status {
@@ -234,7 +230,6 @@ export interface FolderStatus {
 
 export interface SetupResponse {
 	setup: LibrarySetup;
-	folder: FolderStatus | null;
 	/** Saving opened a library that has its own rules, which replaced the ones sent. */
 	adopted: boolean;
 	/** Why the library folder can't hold its database, if it can't. */
@@ -285,9 +280,7 @@ export interface ImportTrack {
 }
 
 export interface ImportPlan {
-	album_id: string;
 	mode: IngestMode;
-	library_folder: string | null;
 	kinds: string[];
 	failing: string[];
 	/** Album-wide kinds the folder structure uses that differ between tracks. */
@@ -310,7 +303,6 @@ export interface ImportPlan {
 
 /** What happens to the album art on import. */
 export interface ArtPlan {
-	required: boolean;
 	placement: ArtPlacement;
 	/** Where the album's art comes from, e.g. "folder.jpg"; null if it has none. */
 	source: string | null;
@@ -492,7 +484,6 @@ export interface Identification {
 		release_group: string | null;
 	} | null;
 	candidates: Candidate[];
-	fingerprinted: number;
 	recognized: number;
 	tracks: {
 		id: number;
@@ -610,7 +601,6 @@ export interface Device {
 	platform: string | null;
 	hostname: string | null;
 	app_version: string | null;
-	created_at: number;
 	/** When its current token was issued. */
 	paired_at: number;
 	last_seen_at: number | null;
@@ -676,17 +666,14 @@ export type SyncResult = 'complete' | 'partial' | 'cancelled' | 'failed';
 export interface SyncFailure {
 	path: string;
 	hash: string;
-	op: string;
 	error: string;
 	detail: string | null;
-	at: number;
 }
 
 /** A device's sync as Sync setup shows it (`GET /api/devices/{id}/sync/state`). Times are Unix seconds. */
 export interface DeviceSyncState {
 	/** A sync under way. */
 	running: {
-		started_at: number;
 		reason: SyncReason;
 		/** What it has done so far; `rate` in bytes a second, lately. */
 		progress: { files: number; bytes: number; rate: number | null };
@@ -694,18 +681,13 @@ export interface DeviceSyncState {
 		totals: {
 			delete: number;
 			move: number;
-			rmdir: number;
-			mkdir: number;
 			put: number;
 			put_bytes: number;
-			preparing: number;
-			short_bytes: number;
 		} | null;
 		/** Looking through the device's folder before planning. */
 		reconciling: boolean;
 	} | null;
 	last: {
-		started_at: number;
 		ended_at: number;
 		reason: SyncReason;
 		report: {
@@ -713,14 +695,10 @@ export interface DeviceSyncState {
 			message?: string | null;
 			files: number;
 			bytes: number;
-			seconds: number;
-			free_bytes: number | null;
 		};
 	} | null;
 	/** Its folder has been looked through once at least. */
 	reconciled: boolean;
-	/** What the device holds, as far as coversync knows. */
-	held: FileCount;
 	/** What it still needs: files to copy, move or delete, and the bytes to copy. */
 	pending: FileCount;
 	/** Files the server is still hashing or making, other than `opus` ones. */
@@ -799,7 +777,6 @@ export interface Access {
 	/** A password login or an app's token. */
 	via: 'password' | 'token';
 	scope: 'manage' | 'sync';
-	device: number | null;
 }
 
 /** What uploads take, and where they go (`GET /api/uploads`). */
@@ -810,7 +787,6 @@ export interface UploadsInfo {
 	chunk_size: number;
 	/** The file extensions uploads take, lowercase. */
 	extensions: string[];
-	max_files: number;
 }
 
 /** An upload under way on the server, with each file's progress. */

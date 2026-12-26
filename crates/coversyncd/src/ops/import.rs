@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use base64::Engine;
 use coversync_core::art::Art;
 use coversync_core::import::{self, ImportPlan, ImportResult, Undone};
-use coversync_core::scan::Progress;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -98,14 +97,12 @@ pub async fn execute_import(
             let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "imported")?;
         }
-        // Keep import bookkeeping out of the scan progress the UI shows.
-        let progress = Progress::default();
         let art = decode_art(art_base64)?;
         let art = match (art, musicbrainz_art.as_deref()) {
             (None, Some(release)) => Some(crate::suggest::chosen_art(s, release)?),
             (art, _) => art,
         };
-        let imported = import::execute(&s.lib, &s.covers, &album_id, &edits, art, &progress)?;
+        let imported = import::execute(&s.lib, &s.covers, &album_id, &edits, art)?;
         s.identify.forget(&album_id);
         s.events.publish(Notice::Imported {
             album_id: imported.album_id.clone(),
@@ -154,7 +151,7 @@ pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResu
             let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "undone")?;
         }
-        let undone = import::undo(&s.lib, &s.covers, &id, &Progress::default())?;
+        let undone = import::undo(&s.lib, &s.covers, &id)?;
         s.events.publish(Notice::Unimported {
             album_id: id,
             inbox_id: undone.inbox_id.clone(),

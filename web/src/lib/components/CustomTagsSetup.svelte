@@ -10,7 +10,7 @@
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import SaveBar from './SaveBar.svelte';
 
-	let { back }: { back?: Back } = $props();
+	let { back }: { back: Back } = $props();
 
 	setup.load();
 
@@ -211,7 +211,6 @@
 		<SaveBar
 			changes={setup.changes}
 			saving={setup.saving}
-			saveLabel="Save"
 			onrevert={() => setup.revert()}
 			onsave={() => setup.save()}
 		/>
@@ -257,7 +256,7 @@
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	input.bad {
-		border-color: color-mix(in oklab, var(--danger, #e05252) 70%, transparent);
+		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 	}
 	.scope {
 		display: inline-grid;
@@ -298,7 +297,7 @@
 		color: var(--text-2);
 	}
 	.row-err {
-		color: var(--danger, #e05252);
+		color: var(--danger);
 	}
 	.remove {
 		display: grid;

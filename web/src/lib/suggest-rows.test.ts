@@ -37,7 +37,6 @@ const makeResult = (tracks: Identification['tracks']): Identification => ({
 		release_group: null
 	},
 	candidates: [],
-	fingerprinted: tracks.length,
 	recognized: tracks.length,
 	tracks,
 	missing: [],

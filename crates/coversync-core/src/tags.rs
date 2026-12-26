@@ -4998,6 +4998,13 @@ mod tests {
             );
         }
 
+        // Values are trimmed, and blank ones skipped.
+        let p_padded = dir.join("padded.flac");
+        flac_with_comments(&p_padded, &["SERIES= Macross ", "MOOD_NOTE= "]);
+        let padded = read_with_custom(&p_padded, &custom).unwrap().values;
+        assert_eq!(padded["series"], "Macross");
+        assert!(!padded.contains_key("mood_note"));
+
         // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags_with_custom.
         let p_ci = dir.join("ci.mp3");
         fs::write(&p_ci, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();

@@ -11,7 +11,6 @@
 		readonly?: boolean;
 		title?: string;
 		ariaLabel?: string;
-		inputmode?: 'text' | 'numeric' | 'decimal' | 'search' | 'email' | 'tel' | 'url' | 'none';
 		class?: string;
 		onchangeValue?: (value: string) => void;
 	}
@@ -24,7 +23,6 @@
 		readonly = false,
 		title,
 		ariaLabel,
-		inputmode,
 		class: className = '',
 		onchangeValue
 	}: Props = $props();
@@ -193,7 +191,6 @@
 		{readonly}
 		{title}
 		aria-label={ariaLabel}
-		{inputmode}
 		role="combobox"
 		aria-autocomplete="list"
 		aria-expanded={shown}
