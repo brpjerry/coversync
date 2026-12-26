@@ -19,7 +19,7 @@ pub fn list_resources() -> Vec<Resource> {
         Resource::new(URI_STATUS, "coversync-status")
             .with_title("Server Status")
             .with_description(
-                "Current daemon version, scan/hash progress, index generations, and Inbox/Library album counts.",
+                "Current daemon version, scan/hash progress, the Library's change counter, and Inbox/Library album counts.",
             )
             .with_mime_type("application/json"),
         Resource::new(URI_SETUP_LIBRARY, "coversync-library-setup")
@@ -62,7 +62,7 @@ pub async fn status_json(state: &Shared) -> Result<serde_json::Value, McpError> 
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let index = blocking(state, |s| s.lib.index_versions())
+    let library = blocking(state, |s| s.lib.library_version())
         .await
         .map_err(|e| McpError::internal_error(e.1, None))?;
     let counts = status_counts(state)
@@ -72,7 +72,7 @@ pub async fn status_json(state: &Shared) -> Result<serde_json::Value, McpError> 
         "version": env!("CARGO_PKG_VERSION"),
         "scan": scan,
         "hashes": hashes,
-        "index": index,
+        "index": { "library": library },
         "counts": counts,
     }))
 }

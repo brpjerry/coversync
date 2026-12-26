@@ -17,7 +17,7 @@ use coversync_core::scan;
 use coversync_core::sync::SyncSetup;
 use coversync_core::template::{self, Template};
 use coversync_core::{
-    AlbumDetail, Collection, HiddenStats, InboxSetup, IndexVersions, LibrarySetup, TagCoverage,
+    AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
     TagEdit, relocate, rules, tags, upload,
 };
 use serde::{Deserialize, Serialize};
@@ -136,10 +136,8 @@ struct Status {
     version: &'static str,
     scan: coversync_core::ScanProgress,
     hashes: coversync_core::hashes::HashProgress,
-    /// `library`: the Library's id and change counter (null without a
-    /// Library folder); `inbox`: the Inbox's counter.
-    #[serde(flatten)]
-    index: IndexVersions,
+    /// Null without a Library folder.
+    library: Option<LibraryVersion>,
 }
 
 async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
@@ -148,7 +146,7 @@ async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let index = blocking(&state, |s| s.lib.index_versions()).await?;
+    let library = blocking(&state, |s| s.lib.library_version()).await?;
     Ok(Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         scan,
@@ -157,7 +155,7 @@ async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone(),
-        index,
+        library,
     }))
 }
 
@@ -2465,13 +2463,6 @@ mod tests {
             .execute("UPDATE tracks SET added_at = 1000 + id", [])
             .unwrap();
         let base = state.lib.album(&base.album.id).unwrap().unwrap();
-        let since = state
-            .lib
-            .library_changes(0)
-            .unwrap()
-            .unwrap()
-            .library
-            .generation;
 
         // Tracks 1 and 2 trade numbers and titles: each file takes the other's path.
         let (one, two) = (&base.tracks[0], &base.tracks[1]);
@@ -2502,9 +2493,7 @@ mod tests {
         );
         let file = tags::read(&root.join(&two.rel_path)).unwrap();
         assert_eq!(file.title.as_deref(), Some("Song 2"));
-        // No track left: nothing removed for clients, and the dates stayed.
-        let changes = state.lib.library_changes(since).unwrap().unwrap();
-        assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+        // The dates stayed.
         assert!(added_less_id(&root).iter().all(|(_, d)| *d == 1000));
         assert!(state.lib.recorded_moves().unwrap().is_empty());
 
@@ -2535,15 +2524,6 @@ mod tests {
             b"art"
         );
         assert!(!root.join("Artist/Record").exists());
-        assert!(
-            state
-                .lib
-                .library_changes(since)
-                .unwrap()
-                .unwrap()
-                .removed
-                .is_empty()
-        );
         assert!(added_less_id(&root).iter().all(|(_, d)| *d == 1000));
 
         // Another editor, still on the album as it was before: its tracks are
@@ -2571,15 +2551,6 @@ mod tests {
         rescan_now(&state);
         let scanned = state.lib.album(&now.album.id).unwrap().unwrap();
         assert_eq!(scanned.version, now.version);
-        assert!(
-            state
-                .lib
-                .library_changes(since)
-                .unwrap()
-                .unwrap()
-                .removed
-                .is_empty()
-        );
     }
 
     #[tokio::test]
@@ -3588,7 +3559,7 @@ mod tests {
         let saved = first.album.unwrap();
         assert_ne!(saved.version, base.version);
         wait_idle(&state).await;
-        let counted = state.lib.index_versions().unwrap();
+        let counted = state.lib.library_version().unwrap();
 
         // The second, from the same base, writes nothing and answers with
         // the album as the first left it.
@@ -3613,7 +3584,7 @@ mod tests {
         assert_eq!(body["album"]["genre"], "Rock");
         assert_eq!(body["album"]["tracks"].as_array().unwrap().len(), 3);
         assert_eq!(genres(&state, &saved), vec![Some("Rock".to_string()); 3]);
-        assert_eq!(state.lib.index_versions().unwrap(), counted);
+        assert_eq!(state.lib.library_version().unwrap(), counted);
 
         // Made again on the album as it is now, it goes through.
         let current = detail(&state, "Record");
@@ -3872,7 +3843,7 @@ mod tests {
         let before = state.lib.library_hashes().unwrap();
         assert_eq!(before.len(), 3, "scan automatically queues hashing");
         let report = status(State(state.clone())).await.unwrap().0;
-        let library = state.lib.index_versions().unwrap().library.unwrap();
+        let library = state.lib.library_version().unwrap().unwrap();
         assert_eq!(
             serde_json::to_value(&report).unwrap()["library"],
             serde_json::json!({"id": library.id, "generation": library.generation})
@@ -4194,7 +4165,7 @@ mod tests {
         let _scratch = Scratch(dir.clone());
         let trash = dir.join("trash");
         with_trash(&state, &trash);
-        let before = state.lib.index_versions().unwrap();
+        let before = state.lib.library_version().unwrap();
         let r = delete_ids(&state, &[detail(&state, "Record").album.id])
             .await
             .unwrap();
@@ -4215,11 +4186,8 @@ mod tests {
         assert!(!root.join("Record").exists());
         assert_eq!(titles(&state, Collection::Library), ["Other"]);
         // Devices hear of it as a change to the Library.
-        let after = state.lib.index_versions().unwrap();
-        assert_ne!(
-            serde_json::to_value(&before.library).unwrap(),
-            serde_json::to_value(&after.library).unwrap()
-        );
+        let after = state.lib.library_version().unwrap();
+        assert_ne!(before, after);
 
         track(&root, "Record", 1);
         rescan_now(&state);

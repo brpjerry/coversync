@@ -96,26 +96,21 @@ impl Setup {
     }
 
     fn library(&self) -> LibraryVersion {
-        self.lib.index_versions().unwrap().library.unwrap()
-    }
-
-    fn inbox_generation(&self) -> i64 {
-        self.lib.index_versions().unwrap().inbox.generation
+        self.lib.library_version().unwrap().unwrap()
     }
 
     /// Library tracks changed since `since`: path, album id, generation.
     fn changed(&self, since: i64) -> Vec<(String, String, i64)> {
-        let mut out: Vec<_> = self
-            .lib
-            .library_changes(since)
+        rusqlite::Connection::open(self.root.join(coversync_core::db::LIBRARY_DB))
             .unwrap()
+            .prepare(
+                "SELECT path, album_id, generation FROM tracks WHERE generation > ?1 ORDER BY path",
+            )
             .unwrap()
-            .tracks
-            .into_iter()
-            .map(|t| (t.path, t.album_id, t.generation))
-            .collect();
-        out.sort();
-        out
+            .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
     }
 
     fn changed_paths(&self, since: i64) -> Vec<(String, i64)> {
@@ -123,20 +118,6 @@ impl Setup {
             .into_iter()
             .map(|(p, _, g)| (p, g))
             .collect()
-    }
-
-    fn removed(&self, since: i64) -> Vec<(String, i64)> {
-        let mut out: Vec<_> = self
-            .lib
-            .library_changes(since)
-            .unwrap()
-            .unwrap()
-            .removed
-            .into_iter()
-            .map(|t| (t.path, t.generation))
-            .collect();
-        out.sort();
-        out
     }
 
     /// The id of the album of `collection` titled `title`.
@@ -201,12 +182,11 @@ impl Setup {
 }
 
 #[test]
-fn an_import_counts_one_change_to_each_collection() {
+fn an_import_counts_one_change() {
     let s = setup("import");
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
-    assert_eq!(s.inbox_generation(), 1);
     // The Library folder is indexed in memory until the first import.
     let before = s.library();
     assert_eq!(before.generation, 0);
@@ -222,13 +202,10 @@ fn an_import_counts_one_change_to_each_collection() {
             ("Record/02 - Two.flac".into(), result.album_id.clone(), 1),
         ]
     );
-    // Copy mode hides the originals, which changes the Inbox.
-    assert_eq!(s.inbox_generation(), 2);
 
     // A scan that finds nothing new counts nothing.
     s.scan();
     assert_eq!(s.library().generation, 1);
-    assert_eq!(s.inbox_generation(), 2);
 }
 
 // A scan skips files whose name starts with a dot, as a single's would when
@@ -248,7 +225,7 @@ fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
 }
 
 #[test]
-fn a_scan_and_an_import_count_each_batch_they_commit() {
+fn an_import_counts_each_batch_it_commits() {
     let s = setup("batches");
     // More files than one batch (256) holds.
     for i in 1..=300 {
@@ -260,7 +237,6 @@ fn a_scan_and_an_import_count_each_batch_they_commit() {
         );
     }
     s.scan();
-    assert_eq!(s.inbox_generation(), 2, "two batches");
     s.import(&s.inbox_album());
     let mut per_generation = std::collections::BTreeMap::new();
     for (_, _, g) in s.changed(0) {
@@ -271,28 +247,24 @@ fn a_scan_and_an_import_count_each_batch_they_commit() {
         [(1, 256), (2, 44)]
     );
     assert_eq!(s.library().generation, 2);
-    // Hiding the 300 originals is one more change to the Inbox.
-    assert_eq!(s.inbox_generation(), 3);
     s.scan();
-    assert_eq!((s.inbox_generation(), s.library().generation), (3, 2));
+    assert_eq!(s.library().generation, 2);
 }
 
 #[test]
-fn a_move_import_counts_the_inbox_files_it_takes() {
+fn a_move_import_takes_the_inbox_files() {
     let s = setup("importmove");
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     s.scan();
-    assert_eq!(s.inbox_generation(), 1);
     let result = s.import(&s.inbox_album());
     assert_eq!((result.mode, result.not_moved), (IngestMode::Move, None));
     assert!(!s.inbox.join("Rec/1.flac").exists());
-    assert_eq!(s.inbox_generation(), 2);
     assert_eq!(s.library().generation, 1);
     s.scan();
-    assert_eq!((s.inbox_generation(), s.library().generation), (2, 1));
+    assert_eq!(s.library().generation, 1);
 }
 
 // Bugs caught: 0, False positives: 0
@@ -340,7 +312,7 @@ fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
-    let before = s.lib.index_versions().unwrap();
+    let before = s.library();
     // The files can be copied, but the Library database can't take them:
     // its folder, which holds the journal, is read-only.
     let own = s.root.join(".coversync");
@@ -365,13 +337,12 @@ fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     );
     // The copies were made (their folder is left), then taken back out; the
     // originals stay in the Inbox, shown. Nothing was committed, so nothing
-    // is counted or removed.
+    // is counted.
     assert!(s.root.join("Record").is_dir());
     assert!(!s.root.join("Record/01 - One.flac").exists());
     assert!(!s.root.join("Record/02 - Two.flac").exists());
-    assert_eq!(s.lib.index_versions().unwrap(), before);
+    assert_eq!(s.library(), before);
     assert!(s.changed(-1).is_empty());
-    assert!(s.removed(-1).is_empty());
     assert_eq!(
         s.lib.album(&s.inbox_album()).unwrap().unwrap().tracks.len(),
         2
@@ -424,7 +395,6 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
             ("Record/02 - Two.flac".into(), 2)
         ]
     );
-    assert!(s.removed(0).is_empty());
     s.scan();
     assert_eq!(s.library().generation, 2);
 }
@@ -460,8 +430,7 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
     fs::remove_file(s.root.join("A/2.flac")).unwrap();
     s.scan();
     assert_eq!(s.library().generation, 3);
-    assert!(s.changed_paths(2).is_empty());
-    assert_eq!(s.removed(2), [("A/2.flac".into(), 3)]);
+    assert_eq!(s.changed_paths(0), [("A/1.flac".into(), 2)]);
 
     // Moved, as a change of folder structure would: the new paths are new
     // tracks, the old ones removed.
@@ -469,8 +438,7 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
     s.scan();
     let now = s.library().generation;
     assert!(now > 3);
-    assert_eq!(s.changed_paths(3), [("B/1.flac".into(), 4)]);
-    assert_eq!(s.removed(3), [("A/1.flac".into(), now)]);
+    assert_eq!(s.changed_paths(0), [("B/1.flac".into(), 4)]);
     s.scan();
     assert_eq!(s.library().generation, now);
 }
@@ -1227,7 +1195,6 @@ fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
         assert_eq!(s.lib.file_mtimes_ns().unwrap()[path], -1);
     }
     assert!(s.lib.hash_jobs().unwrap().is_empty());
-    assert!(s.removed(0).is_empty());
     let generation = s.library().generation;
     s.scan();
     assert_eq!(s.library().generation, generation);

@@ -982,11 +982,11 @@ async fn pair(
     };
     state.auth.pair_give_back(limited);
     let s = state.clone();
-    let library_id = blocking(move || s.lib.index_versions())
+    let library_id = blocking(move || s.lib.library_version())
         .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|v| v.library)
+        .flatten()
         .map(|l| l.id);
     tracing::info!(client = ?client, device, replaced = replace.is_some(), "paired a device");
     Ok(secret(Paired {

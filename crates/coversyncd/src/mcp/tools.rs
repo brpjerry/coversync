@@ -660,7 +660,7 @@ pub(super) fn compact_identification(id: identify::Identification) -> CompactIde
 
 #[tool_router(vis = "pub(crate)")]
 impl CoversyncMcp {
-    /// Get coversync daemon status, scan and hash progress, index generations,
+    /// Get coversync daemon status, scan and hash progress, the Library's change counter,
     /// and Inbox/Library album counts (including how many need attention).
     #[tool(annotations(
         title = "Get server status",
