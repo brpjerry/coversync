@@ -1186,7 +1186,6 @@ later), and Rust's Android targets:
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 cd apps/android
-./bootstrap-wrapper.sh           # downloads Gradle's wrapper and checks it
 ./gradlew :app:installDebug :app:testDebugUnitTest
 ```
 

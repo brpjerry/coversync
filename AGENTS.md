@@ -34,7 +34,6 @@
   - `cargo test --locked`
   - `cargo build --locked --release`
 - Android app (run in `apps/android/` when changing it, `coversync-ffi` or the crates that uses; requires a JDK, the Android SDK and NDK r28+, and Rust's Android targets):
-  - `./bootstrap-wrapper.sh` (on a fresh checkout)
   - `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`
   - `./gradlew :app:assembleRelease` (R8 can break what only native code calls)
 - On pull requests CI leaves out the release builds of the desktop and Android apps and the Arch packages, and runs them on `main` after the merge. Run the ones a change can break before merging it: the release build of the app it touches, the packages for changes to `packaging/` or to what they install.
