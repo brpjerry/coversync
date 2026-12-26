@@ -1906,6 +1906,7 @@ pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan_now as rescan_now;
 
     /// A FLAC file with these Vorbis comments and a few bytes standing for its audio.
     fn flac(path: &FsPath, comments: &[&str]) {
@@ -1997,7 +1998,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+        rescan_now(&state);
         let albums = state
             .lib
             .albums(
@@ -2115,7 +2116,7 @@ mod tests {
             ..Default::default()
         };
         tags::write(&m4a, &tags_of).unwrap();
-        scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+        rescan_now(&state);
         // The index was filled by this tag reader.
         assert_eq!(
             state.lib.tag_reader(Collection::Inbox).unwrap(),
@@ -2403,7 +2404,7 @@ mod tests {
         )
         .unwrap();
         state.lib.refresh_library().unwrap();
-        scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
+        rescan_now(&state);
         assert!(!state.lib.library_stored().unwrap());
         let albums = state
             .lib
@@ -3545,10 +3546,6 @@ mod tests {
         state.lib.prepare_library(&root).unwrap();
         rescan_now(&state);
         (state, root)
-    }
-
-    fn rescan_now(state: &Shared) {
-        scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
     }
 
     /// The details of the album titled `title`: in the Library, or else the Inbox.

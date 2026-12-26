@@ -137,7 +137,7 @@ impl Daemon {
     pub(super) fn scan(&self) {
         let s = &self.state;
         s.lib.refresh_library().unwrap();
-        coversync_core::scan::scan(&s.lib, &s.covers, &s.roots(), &s.progress).unwrap();
+        crate::scan_now(s);
     }
 
     pub(super) fn device(&self, scope: Scope) -> (i64, String) {

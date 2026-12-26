@@ -3541,10 +3541,7 @@ impl Library {
     }
 
     pub fn appearance(&self) -> Result<AppearanceSetup> {
-        let custom = self
-            .library_setup()
-            .map(|s| s.rules.custom_tags)
-            .unwrap_or_default();
+        let custom = self.library_setup()?.rules.custom_tags;
         // Tabs saved by another build (or for a custom tag since removed) are dropped.
         let saved: Option<AppearanceSetup> = self.setting("appearance")?;
         Ok(saved

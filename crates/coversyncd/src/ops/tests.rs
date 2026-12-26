@@ -20,6 +20,7 @@ use super::tags::{BatchItemStatus, batch_update_albums, dry_run_album_tags, upda
 use crate::Shared;
 use crate::api::TagWriteError;
 use crate::events::Notice;
+use crate::scan_now;
 use crate::suggest::{IdentifyRequest, Snapshot};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -83,10 +84,6 @@ fn setup_state(dir: &Path) -> Shared {
     lib_setup.folder = Some(library.display().to_string());
     state.lib.set_library_setup(lib_setup).unwrap();
     state
-}
-
-fn scan_now(state: &Shared) {
-    coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress).unwrap();
 }
 
 // Bugs caught: 0, False positives: 0

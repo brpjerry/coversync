@@ -61,11 +61,6 @@ pub fn router() -> Router<Shared> {
         .route("/api/uploads/{id}/finish", post(finish))
 }
 
-/// The uploads folder: where uploads go, given Inbox setup.
-pub fn folder(state: &crate::AppState) -> Option<PathBuf> {
-    state.lib.inbox_setup().ok()?.uploads_folder()
-}
-
 #[derive(Serialize)]
 struct UploadsResponse {
     /// Where uploads go, as coversyncd sees it; null without an Inbox folder.
@@ -308,7 +303,13 @@ pub async fn housekeeping(state: Shared) {
 /// Follow Inbox setup to the uploads folder. Uploads into the one it was
 /// are cancelled.
 pub fn follow_folder(state: &crate::AppState) {
-    let folder = folder(state);
+    let folder = match state.lib.inbox_setup() {
+        Ok(setup) => setup.uploads_folder(),
+        Err(e) => {
+            tracing::error!("couldn't read the uploads folder's setting: {e}");
+            return;
+        }
+    };
     let cancelled = state.uploads.set_folder(folder.clone());
     if cancelled > 0 {
         tracing::info!(

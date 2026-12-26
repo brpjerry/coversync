@@ -147,11 +147,9 @@ impl App {
     async fn scan(&self) {
         let _guard = self.state.jobs.lock().await;
         let s = self.state.clone();
-        tokio::task::spawn_blocking(move || {
-            coversync_core::scan::scan(&s.lib, &s.covers, &s.roots(), &s.progress).unwrap()
-        })
-        .await
-        .unwrap();
+        tokio::task::spawn_blocking(move || crate::scan_now(&s))
+            .await
+            .unwrap();
     }
 
     /// Serve the app on a port of its own, for requests a client cuts short.
