@@ -8,7 +8,10 @@ const calls: string[] = [];
 /** Saves' bodies, by album id. */
 const sent = new Map<string, TagWrite>();
 /** How a save of an album answers instead of saving it. */
-const refuse = new Map<string, 'conflict' | 'gone' | 'error' | 'warning' | 'gateway' | 'lost'>();
+const refuse = new Map<
+	string,
+	'conflict' | 'gone' | 'error' | 'warning' | 'gateway' | 'lost' | 'unread'
+>();
 /** Saves running at once, and the most there were. */
 let running = 0;
 let most = 0;
@@ -28,6 +31,8 @@ vi.mock('./api', async (original) => {
 			},
 			albumTags: (id: string) => {
 				calls.push(`read:${id}`);
+				if (refuse.get(id) === 'unread')
+					return Promise.reject(new ApiError(0, 'Lost connection to coversyncd.'));
 				const tags = stored.get(id);
 				return tags ? Promise.resolve(tags) : Promise.reject(new ApiError(404, 'Not found'));
 			},
@@ -244,16 +249,17 @@ describe('saving', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('goes on past an album that fails, and says why for each; one saved but not moved is a problem too', async () => {
-		for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) stored.set(id, tagsOf(id, {}));
+		for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) stored.set(id, tagsOf(id, {}));
 		refuse.set('a', 'error');
 		refuse.set('b', 'gone');
 		refuse.set('c', 'warning');
 		refuse.set('e', 'gateway');
 		refuse.set('f', 'lost');
+		refuse.set('g', 'unread');
 		const finished = vi.fn();
 		const saves = new TagSaves({ finished });
 		await saves.add(
-			['a', 'b', 'c', 'd', 'missing', 'e', 'f'].map((id) => ({
+			['a', 'b', 'c', 'd', 'missing', 'e', 'f', 'g'].map((id) => ({
 				album: album(id),
 				set: { genre: 'Pop' }
 			}))
@@ -266,6 +272,7 @@ describe('saving', () => {
 			'saved',
 			'failed',
 			'failed',
+			'failed',
 			'failed'
 		]);
 		expect(items[0].problem).toBe('The folder is already there: Anime/A');
@@ -276,6 +283,8 @@ describe('saving', () => {
 		// No answer, to a proxy or to the page: the daemon may have saved it all the same.
 		expect(items[5].problem).toMatch(/couldn't confirm/i);
 		expect(items[6].problem).toMatch(/couldn't confirm/i);
+		// Lost before anything was to be saved.
+		expect(items[7].problem).toBe('Lost connection to coversyncd.');
 	});
 
 	// Bugs caught: 0, False positives: 0

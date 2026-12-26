@@ -49,7 +49,7 @@
 	const keyHintId = $props.id();
 	let textarea = $state<HTMLTextAreaElement>();
 	let preview = $state<StructurePreview | null>(null);
-	let previewFailed = $state(false);
+	let previewError = $state<string | null>(null);
 	let varFilter = $state('');
 	/**
 	 * Collection scenario for `/api/library/preview`:
@@ -89,18 +89,15 @@
 		const col = effectivePreviewCollection;
 		const mine = ++seq;
 		preview = null;
-		previewFailed = false;
+		previewError = null;
 		const timer = setTimeout(async () => {
 			try {
 				// A device's goes by the daemon's saved separator, which this page may not have yet.
 				const p = await api.preview(structure, device ? undefined : sep, col, device);
-				if (mine === seq) {
-					preview = p;
-					previewFailed = false;
-				}
-			} catch {
+				if (mine === seq) preview = p;
+			} catch (e) {
 				// The preview is a convenience; saving still validates.
-				if (mine === seq) previewFailed = true;
+				if (mine === seq) previewError = (e as Error).message;
 			}
 		}, 250);
 		return () => clearTimeout(timer);
@@ -307,8 +304,8 @@
 			</div>
 		{/if}
 
-		{#if previewFailed}
-			<p class="muted">Could not load preview right now.</p>
+		{#if previewError}
+			<p class="muted">{previewError}</p>
 		{:else if preview?.error}
 			<p class="error">
 				<CircleX size={14} />

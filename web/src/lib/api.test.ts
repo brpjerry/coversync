@@ -33,6 +33,12 @@ describe('a request that fails', () => {
 			status: 409,
 			answered: true
 		});
+		// The desktop app's proxy says why it can't reach the server.
+		answer(() => json(502, '{"error":"The connection was refused."}'));
+		await expect(api.status()).rejects.toMatchObject({
+			message: 'The connection was refused.',
+			answered: false
+		});
 		answer(() => json(503, ''));
 		await expect(api.status()).rejects.toMatchObject({ message: /503/, answered: true });
 	});

@@ -1941,7 +1941,7 @@
 	}
 
 	async function rescan() {
-		await api.rescan().catch(() => toast('Rescan failed to start', 'error'));
+		await api.rescan().catch((e: Error) => toast(e.message, 'error'));
 		// The folder may have been mounted (or unmounted) since the page loaded.
 		inboxSetup.refresh();
 		setTimeout(poll, 300);
