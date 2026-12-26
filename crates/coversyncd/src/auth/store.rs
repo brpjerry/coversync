@@ -1,6 +1,6 @@
 //! Login state in the local database: the password's hash, browser sessions,
-//! paired devices and their tokens, and how devices may pair. It has a
-//! connection of its own, so checking a request never waits for a scan's or
+//! paired devices and their tokens, and how devices may pair. It has
+//! connections of its own, so checking a request never waits for a scan's or
 //! an import's work on the index.
 
 use std::collections::HashMap;
@@ -293,6 +293,9 @@ pub struct PairingSetup {
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// For noting when a session or device was last used: that can wait for
+    /// a scan's write, and no check waits for it.
+    uses: Mutex<Connection>,
 }
 
 impl Store {
@@ -304,13 +307,21 @@ impl Store {
         conn.execute_batch(&devices_table("devices"))?;
         migrate(&mut conn)?;
         conn.execute_batch(SYNC_SCHEMA)?;
+        let uses = Connection::open(path)?;
+        // Losing the last of these to a power cut costs nothing.
+        uses.execute_batch("PRAGMA synchronous = NORMAL")?;
         Ok(Self {
             conn: Mutex::new(conn),
+            uses: Mutex::new(uses),
         })
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn uses(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.uses.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The stored password hash, read afresh each time, so a password set
@@ -434,7 +445,7 @@ impl Store {
 
     /// Note that a session was used, which keeps it from expiring.
     pub fn touch_session(&self, id_hash: &[u8; 32], now: i64) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.uses().execute(
             "UPDATE sessions SET seen_at = ?2 WHERE id_hash = ?1 AND seen_at < ?2",
             params![&id_hash[..], now],
         )?;
@@ -476,7 +487,7 @@ impl Store {
         ip: Option<&str>,
         app_version: Option<&str>,
     ) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.uses().execute(
             "UPDATE devices SET last_seen_at = ?2, last_ip = COALESCE(?3, last_ip),
                  app_version = COALESCE(?4, app_version)
              WHERE id = ?1 AND (last_seen_at IS NULL OR last_seen_at < ?2)",
@@ -878,6 +889,35 @@ mod tests {
             .unwrap()
             .expect("the reset waits, then succeeds");
         assert_eq!(s.password_hash().unwrap().as_deref(), Some("$new"));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn noting_a_use_doesnt_hold_up_a_check() {
+        let dir =
+            std::env::temp_dir().join(format!("coversyncd-store-touch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("inbox.sqlite3");
+        let s = Store::open(&path).unwrap();
+        s.conn().execute_batch("PRAGMA journal_mode = WAL").unwrap();
+        s.set_password_hash("$pw", 0).unwrap();
+        let id = s.create_password_session("$pw", 1000).unwrap().unwrap();
+        let later = 1000 + SESSION_REFRESH + 1;
+        // A scan, in the middle of a write.
+        let scan = Connection::open(&path).unwrap();
+        scan.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let noted = scope.spawn(|| s.touch_session(&digest(&id), later));
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let asked = std::time::Instant::now();
+            assert!(s.session(&id, later).unwrap().unwrap().stale);
+            assert!(asked.elapsed() < std::time::Duration::from_secs(1));
+            assert!(!noted.is_finished(), "the write waits for the scan's");
+            scan.execute_batch("COMMIT").unwrap();
+            noted.join().unwrap().expect("and then goes through");
+        });
+        assert!(!s.session(&id, later).unwrap().unwrap().stale);
     }
 
     #[test]
