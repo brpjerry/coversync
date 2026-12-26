@@ -837,10 +837,7 @@ pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> 
                 free_bytes,
                 // A file the target lacks may be one the index doesn't have
                 // yet.
-                keep: &|path, held| {
-                    target.waits(path, held)
-                        || partly_indexed && target.source(&held.hash).is_none()
-                },
+                keep: &|path, held| partly_indexed || target.waits(path, held),
                 fold_case: st.capabilities.case_insensitive,
             },
         )
