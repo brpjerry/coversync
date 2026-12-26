@@ -497,7 +497,7 @@ mod tests {
         let (dir, state) = with_track("unreadable", 0);
         uploads::follow_folder(&state);
         let new = serde_json::json!({ "files": [{ "path": "02.flac", "size": 9 }] });
-        state
+        let upload = state
             .uploads
             .start(serde_json::from_value(new).unwrap())
             .unwrap();
@@ -524,7 +524,7 @@ mod tests {
         assert_eq!(ended.phase, "failed");
         assert_eq!(state.lib.file_stats().unwrap().len(), 1);
         uploads::follow_folder(&state);
-        assert_eq!(state.uploads.list().len(), 1);
+        assert!(state.uploads.get(upload.id()).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

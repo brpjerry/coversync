@@ -111,22 +111,17 @@ impl DeviceSettings {
         let Some(structure) = &self.structure else {
             return Ok(None);
         };
-        let template = Template::parse_stored_with_custom(structure, &rules.custom_tags)?;
+        let template = Template::parse_stored(structure, &rules.custom_tags)?;
         Ok(Some(template.with_separator(&rules.separator)))
     }
 
     /// Check settings as typed, and tidy them. A folder structure of its
-    /// own must be one: a blank one is refused, not taken for the Library's.
-    pub fn normalize(self) -> Result<Self> {
-        self.normalize_with_custom(&[])
-    }
-
-    /// Check settings as typed, and tidy them, accepting user-defined custom tags
-    /// in the folder structure.
-    pub fn normalize_with_custom(mut self, custom: &[crate::rules::CustomTag]) -> Result<Self> {
+    /// own must be one, which may use the Library's `custom` tags: a blank
+    /// one is refused, not taken for the Library's.
+    pub fn normalize(mut self, custom: &[crate::rules::CustomTag]) -> Result<Self> {
         self.structure = self.structure.map(|s| s.trim().to_string());
         if let Some(structure) = &self.structure {
-            Template::parse_with_custom(structure, custom)?;
+            Template::parse(structure, custom)?;
         }
         self.art.cover_name = art::cover_file_name(&self.art.cover_name, self.art.cover_file)?;
         if !OPUS_BITRATES.contains(&self.audio.bitrate) {
@@ -376,7 +371,7 @@ mod tests {
         };
         let sync = DeviceSync {
             version: 1,
-            settings: settings.normalize().unwrap(),
+            settings: settings.normalize(&[]).unwrap(),
         };
         let template = sync.settings.template(&Rules::default()).unwrap();
         let p = device_paths(catalog, &sync, template);
@@ -447,7 +442,7 @@ mod tests {
         let (got, _, _) = paths(&tracks, opus.clone());
         assert_eq!(got, ["T.opus", "T (2).opus", "T.mp3"]);
         opus.audio.bitrate = 100;
-        assert!(opus.normalize().is_err());
+        assert!(opus.normalize(&[]).is_err());
     }
 
     #[test]

@@ -636,11 +636,10 @@ pub fn folder_setting(value: Option<String>, what: &str) -> Result<Option<String
 impl LibrarySetup {
     /// The folder structure, naming folders by the first of a tag's values.
     pub fn template(&self) -> Result<crate::template::Template> {
-        Ok(crate::template::Template::parse_stored_with_custom(
-            &self.structure,
-            &self.rules.custom_tags,
-        )?
-        .with_separator(&self.rules.separator))
+        Ok(
+            crate::template::Template::parse_stored(&self.structure, &self.rules.custom_tags)?
+                .with_separator(&self.rules.separator),
+        )
     }
 
     /// Validate, and store tag ids once, in catalog order.
@@ -649,7 +648,7 @@ impl LibrarySetup {
         self.rules.custom_tags =
             normalize_custom_tags(std::mem::take(&mut self.rules.custom_tags))?;
         self.structure = self.structure.trim().to_string();
-        crate::template::Template::parse_with_custom(&self.structure, &self.rules.custom_tags)?;
+        crate::template::Template::parse(&self.structure, &self.rules.custom_tags)?;
         self.rules.art = self.rules.art.normalize()?;
         // Kept as typed: "; " and ";" are different separators.
         let separator = &self.rules.separator;

@@ -50,7 +50,7 @@ pub fn router() -> Router<Shared> {
         .route(
             "/api/uploads",
             // Room for the paths of many files.
-            get(list).post(start).layer(DefaultBodyLimit::max(8 << 20)),
+            get(info).post(start).layer(DefaultBodyLimit::max(8 << 20)),
         )
         .route("/api/uploads/albums", get(albums))
         .route("/api/uploads/{id}", get(status).delete(cancel))
@@ -61,27 +61,23 @@ pub fn router() -> Router<Shared> {
 }
 
 #[derive(Serialize)]
-struct UploadsResponse {
+struct UploadsInfo {
     /// Where uploads go, as coversyncd sees it; null without an Inbox folder.
     folder: Option<FolderStatus>,
     chunk_size: u64,
     /// The file extensions uploads take.
     extensions: Vec<&'static str>,
-    max_files: usize,
-    uploads: Vec<UploadStatus>,
 }
 
-async fn list(State(state): State<Shared>) -> ApiResult<Json<UploadsResponse>> {
+async fn info(State(state): State<Shared>) -> ApiResult<Json<UploadsInfo>> {
     blocking(&state, |s| {
-        Ok(UploadsResponse {
+        Ok(UploadsInfo {
             folder: s
                 .uploads
                 .folder()
                 .map(|f| uploads_folder_status(&f.display().to_string())),
             chunk_size: upload::CHUNK_SIZE,
             extensions: upload::extensions(),
-            max_files: upload::MAX_FILES,
-            uploads: s.uploads.list().iter().map(|u| u.status(false)).collect(),
         })
     })
     .await
@@ -94,14 +90,14 @@ async fn start(
 ) -> ApiResult<(StatusCode, Json<UploadStatus>)> {
     let upload = blocking(&state, move |s| s.uploads.start(new)).await?;
     tracing::info!(upload = upload.id(), "upload started");
-    Ok((StatusCode::CREATED, Json(upload.status(true))))
+    Ok((StatusCode::CREATED, Json(upload.status())))
 }
 
 async fn status(
     State(state): State<Shared>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<UploadStatus>> {
-    Ok(Json(state.uploads.get(&id)?.status(true)))
+    Ok(Json(state.uploads.get(&id)?.status()))
 }
 
 #[derive(Deserialize)]

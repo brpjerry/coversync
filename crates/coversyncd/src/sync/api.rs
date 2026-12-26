@@ -232,7 +232,6 @@ struct Wanted {
 /// What Sync setup shows of a session under way.
 #[derive(Debug, Clone, Serialize)]
 pub struct Running {
-    pub started_at: i64,
     pub reason: Reason,
     pub progress: Progress,
     pub totals: Option<coversync_protocol::Totals>,
@@ -261,7 +260,6 @@ impl Sessions {
             .values()
             .find(|s| s.device == device && s.touched.elapsed() < SESSION_QUIET)
             .map(|s| Running {
-                started_at: s.started_at,
                 reason: s.reason,
                 progress: s.progress.clone(),
                 totals: s.plan.as_ref().map(|p| p.header.totals.clone()),

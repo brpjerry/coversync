@@ -306,7 +306,7 @@ pub(crate) fn setup_response(
     }));
     let parsed = setup
         .template()
-        .unwrap_or_else(|_| Template::parse(template::DEFAULT).expect("default parses"));
+        .unwrap_or_else(|_| Template::parse(template::DEFAULT, &[]).expect("default parses"));
     let structure_uses = parsed.used_kinds();
     let structure_requires = parsed.required_kinds();
     SetupResponse {

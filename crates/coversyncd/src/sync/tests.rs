@@ -159,7 +159,7 @@ impl Daemon {
         self.state
             .auth
             .store()
-            .set_device_sync(device, &settings.normalize().unwrap())
+            .set_device_sync(device, &settings.normalize(&[]).unwrap())
             .unwrap();
         self.state.sync.changed();
     }
