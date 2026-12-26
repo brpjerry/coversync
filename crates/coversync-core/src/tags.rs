@@ -1782,6 +1782,20 @@ fn apply_kinds(
             "WavPack, Monkey's Audio, and Musepack files use APE tags, which coversync doesn't support writing".into(),
         ));
     }
+    // Of two kinds that share a field, a new one replaces the file's other
+    // one. Two new ones are left for `lost` to compare.
+    for (a, b) in one_frame(tag.tag_type()) {
+        let given = |key: &ItemKey| {
+            values.iter().any(|(id, v)| {
+                !v.trim().is_empty() && rules::kind(id).is_some_and(|k| k.keys.contains(key))
+            })
+        };
+        match (given(a), given(b)) {
+            (true, false) => tag.remove_key(*b),
+            (false, true) => tag.remove_key(*a),
+            _ => {}
+        }
+    }
     // The kinds given values, to check they're all still there as written.
     let mut set: Vec<(&'static rules::TagKind, String)> = Vec::new();
     for (id, value) in values {
@@ -2085,8 +2099,8 @@ fn lost(
         }
         alone.push((*kind, value, if own.is_empty() { items } else { own }));
     }
-    // The file's other tags that land in the same field (ID3v2's TSSE holds
-    // Encoder and Encoder settings): together, one may push out another.
+    // The file's other tags that land in the same field (ID3v2's TIPL holds
+    // Producer and Arranger): together, one may push out another.
     let field = |key: ItemKey| key.map_key(tag.tag_type());
     let fields: Vec<&str> = set
         .iter()
@@ -2125,9 +2139,8 @@ fn lost(
     {
         return Some((kind, value.clone()));
     }
-    // The file's own values in a field an edit shares are kept too (adding
-    // Label to an MP3 mustn't overwrite its Publisher: both are TPUB).
-    // Each as it comes back under its own name, a total with its number.
+    // The file's own values in a field an edit shares are kept too, each as
+    // it comes back under its own name, a total with its number.
     let lost_key = sharing.iter().find(|key| {
         let number = match key {
             ItemKey::TrackTotal => Some(ItemKey::TrackNumber),
@@ -2143,7 +2156,7 @@ fn lost(
             } else {
                 own
             };
-            // As many times as the file has it (two Publishers of one name):
+            // As many times as the file has it (two Producers of one name):
             // each needed occurrence consumed from the combined conversion.
             let mut needed: HashMap<&(ItemKey, String), usize> = HashMap::new();
             for item in expected {
@@ -4840,55 +4853,43 @@ mod tests {
             ),
             ("2", "5")
         );
-        // Encoder beside the file's Encoder settings: one field (TSSE) for two.
+        // Encoder and Encoder settings are one field (TSSE), read as Encoder
+        // settings: a new one of either replaces what the file has there.
         write_with_kinds(
             &path("a.mp3"),
             &none,
             &kinds(&[("encoder_settings", "-V0")]),
         )
         .unwrap();
-        let refused = write_with_kinds(&path("a.mp3"), &none, &kinds(&[("encoder", "LAME")]));
-        assert!(refused.is_err());
-        // Label beside the file's Publisher: TPUB holds one, so it's refused,
-        // not the Publisher overwritten.
+        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("encoder", "LAME")])).unwrap();
+        let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
+        assert_eq!(values["encoder_settings"], "LAME");
+        assert!(!values.contains_key("encoder"));
+        // So are Label and Publisher (TPUB), read as Publisher.
         write_with_kinds(&path("a.mp3"), &none, &kinds(&[("publisher", "Bandai")])).unwrap();
-        let refused = write_with_kinds(&path("a.mp3"), &none, &kinds(&[("label", "Lantis")]));
-        assert!(refused.is_err());
+        let label = kinds(&[("album", "Record"), ("label", "Lantis")]);
+        check_kinds(&path("a.mp3"), &none, &label).unwrap();
+        write_with_kinds(&path("a.mp3"), &none, &label).unwrap();
+        let publisher = || file_tags(&path("a.mp3"), "; ").unwrap().values["publisher"].clone();
+        assert_eq!(publisher(), "Lantis");
+        // Both at once can't be stored, whichever comes first, and the file
+        // stays as it was. Taking the Label away takes nothing else.
+        for both in [
+            [("label", "Sony"), ("publisher", "Bandai")],
+            [("publisher", "Bandai"), ("label", "Sony")],
+        ] {
+            assert!(write_with_kinds(&path("a.mp3"), &none, &kinds(&both)).is_err());
+        }
+        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("label", "")])).unwrap();
+        assert_eq!(publisher(), "Lantis");
+        // A FLAC has a field for each.
+        flac_with_comments(&path("a.flac"), &["PUBLISHER=Bandai"]);
+        write_with_kinds(&path("a.flac"), &none, &kinds(&[("label", "Lantis")])).unwrap();
+        let values = file_tags(&path("a.flac"), "; ").unwrap().values;
         assert_eq!(
-            file_tags(&path("a.mp3"), "; ").unwrap().values["publisher"],
-            "Bandai"
+            [&values["label"], &values["publisher"]],
+            ["Lantis", "Bandai"]
         );
-        // The file's Publisher given twice, with spaces after it: a Label of
-        // that name adds nothing, and takes neither away.
-        fs::write(
-            path("twice.mp3"),
-            include_bytes!("../tests/fixtures/silence.mp3"),
-        )
-        .unwrap();
-        let mut id3 = lofty::id3::v2::Id3v2Tag::new();
-        id3.insert(lofty::id3::v2::Frame::Text(
-            lofty::id3::v2::TextInformationFrame::new(
-                lofty::id3::v2::FrameId::new("TPUB").unwrap(),
-                lofty::TextEncoding::UTF8,
-                "Bandai \0Bandai ",
-            ),
-        ));
-        id3.save_to_path(path("twice.mp3"), WriteOptions::default())
-            .unwrap();
-        write_with_kinds(&path("twice.mp3"), &none, &kinds(&[("label", "Bandai")])).unwrap();
-        assert_eq!(
-            file_tags(&path("twice.mp3"), "; ").unwrap().values["publisher"],
-            "Bandai; Bandai"
-        );
-        // Beside another edit, the error names the one that pushes it out.
-        let refused = write_with_kinds(
-            &path("a.mp3"),
-            &none,
-            &kinds(&[("album", "Record"), ("label", "Lantis")]),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(refused.starts_with("tags: Label"), "{refused}");
         // A time with words after it isn't read whole.
         assert!(validate_kind("date", "2010-08-25T01:30 PM").is_err());
         // Parts out of range: not a date (the form leaves these to the server).
