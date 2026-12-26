@@ -49,8 +49,6 @@ data class Attention(val missing: List<String>)
 data class Incomplete(
     val tracks: List<Gap> = emptyList(),
     val discs: List<Int> = emptyList(),
-    /** At least this many more tracks, on no disc in particular. */
-    val unplaced: Int = 0,
 )
 
 /** A run of missing track numbers, on a disc if the album has several that each start at 1. */

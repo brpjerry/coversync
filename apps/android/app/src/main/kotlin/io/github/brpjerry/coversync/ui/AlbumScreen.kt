@@ -76,7 +76,6 @@ import io.github.brpjerry.coversync.longDuration
 import io.github.brpjerry.coversync.quality
 import io.github.brpjerry.coversync.span
 import io.github.brpjerry.coversync.tracks
-import io.github.brpjerry.coversync.unplacedWords
 import io.github.brpjerry.coversync.words
 
 /** Digits as wide as each other, for columns of them. */
@@ -134,7 +133,6 @@ fun AlbumScreen(album: Album, files: Files, player: PlayerModel, cover: Modifier
                 }
                 if (disc.rows.isEmpty()) item { MissingRow("–", "Missing disc", line) }
             }
-            album.incomplete?.unplacedWords()?.let { item { MissingRow("–", "Missing $it", line) } }
         }
         TopBar(album.title, scrolled, insets, onBack)
     }

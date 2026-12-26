@@ -28,8 +28,7 @@ class TracklistTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun whatsMissingIsNamedInDiscOrder() {
-        fun words(vararg gaps: Gap, discs: List<Int> = emptyList(), unplaced: Int = 0) =
-            Incomplete(gaps.toList(), discs, unplaced).words()
+        fun words(vararg gaps: Gap, discs: List<Int> = emptyList()) = Incomplete(gaps.toList(), discs).words()
         assertEquals("Missing track 7", words(gap(7, 7)))
         assertEquals("Missing tracks 1, 3 and 5–6", words(gap(1, 1), gap(3, 3), gap(5, 6)))
         assertEquals(
@@ -37,11 +36,6 @@ class TracklistTest {
             words(gap(4, 4, 1), gap(7, 9, 4), discs = listOf(3)),
         )
         assertEquals("Missing tracks 11–20 and disc 2", words(gap(11, 20), discs = listOf(2)))
-        assertEquals("Missing at least 1 track (disc not specified)", words(unplaced = 1))
-        assertEquals(
-            "Missing disc 1 track 2 and at least 2 more tracks (disc not specified)",
-            words(gap(2, 2, 1), unplaced = 2),
-        )
     }
 
     // Bugs caught: 0, False positives: 0

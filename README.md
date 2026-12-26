@@ -38,14 +38,13 @@ This is an early-stage project designed for a single user with a password (see
   Discs beyond the highest present disc aren't flagged as missing because disc
   totals often include a bonus DVD or Blu-ray, and albums containing any
   unnumbered track aren't flagged as incomplete (since an unnumbered track could
-  belong to any gap). When every disc stores the album-wide track total instead
-  of a per-disc total, coversync still counts at least the total number of
-  missing tracks even when tags don't indicate which disc they belong to. The
-  album page shows missing track numbers inline in the tracklist (placed between
-  discs when numbering runs continuously across discs and tags don't identify
-  which disc a gap belongs to). This check runs locally without MusicBrainz;
-  Smart suggestions (below) separately list tracks on a MusicBrainz release that
-  are missing from the album.
+  belong to any gap). A track total for the whole album, stored on every disc,
+  isn't taken for the total of each disc. If tracks disagree on the total, the
+  lowest possible one counts. The album page shows missing track numbers inline
+  in the tracklist (placed between discs when numbering runs continuously across
+  discs and tags don't identify which disc a gap belongs to). This check runs
+  locally without MusicBrainz; Smart suggestions (below) separately list tracks
+  on a MusicBrainz release that are missing from the album.
 - **Tag editor** (open via **Edit tags** on a Library album, or **Import** on an
   Inbox album when Smart suggestions are off; see Import): displays album-wide
   fields (album, album artist, date, genre) and per-track fields (track number,
