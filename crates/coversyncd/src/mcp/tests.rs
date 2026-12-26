@@ -142,12 +142,13 @@ impl Client {
         let (status, body) = post_mcp(&self.router, Some(&self.token), None, req).await;
         assert_eq!(status, StatusCode::OK, "{method} {params}: {body}");
         // A reply is JSON, or a stream of events with the result in the last.
-        let mut messages: Vec<Value> = body
-            .lines()
-            .filter_map(|line| {
-                serde_json::from_str(line.strip_prefix("data:").unwrap_or(line)).ok()
-            })
-            .collect();
+        let mut messages: Vec<Value> = match serde_json::from_str(&body) {
+            Ok(reply) => vec![reply],
+            Err(_) => body
+                .lines()
+                .filter_map(|line| serde_json::from_str(line.strip_prefix("data:")?).ok())
+                .collect(),
+        };
         let mut reply = messages.pop().unwrap_or_default();
         assert!(reply["result"].is_object(), "{method} {params}: {body}");
         let progress = messages
