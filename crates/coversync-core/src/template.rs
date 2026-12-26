@@ -1310,18 +1310,16 @@ fn eval_nodes(
 }
 
 impl Template {
-    pub fn parse(source: &str) -> Result<Self> {
-        Self::parse_with_custom(source, &[])
-    }
-
-    pub fn parse_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
+    /// Parse a folder structure as typed, which may use the Library's
+    /// `custom` tags.
+    pub fn parse(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
         Self::parse_with_pos(source, custom).map_err(|e| Error::Invalid(e.message))
     }
 
     /// Parse a structure template already stored in the database, allowing
     /// legacy folder-segment layouts saved before stricter validation so
     /// upgrades don't break existing installations or silently reset devices.
-    pub fn parse_stored_with_custom(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
+    pub fn parse_stored(source: &str, custom: &[rules::CustomTag]) -> Result<Self> {
         Self::parse_inner(source, custom, false).map_err(|e| Error::Invalid(e.message))
     }
 
@@ -1842,7 +1840,7 @@ mod tests {
 
     #[test]
     fn renders_default_with_padding_and_extension() {
-        let t = Template::parse(DEFAULT).unwrap();
+        let t = Template::parse(DEFAULT, &[]).unwrap();
         let v = vals(&[
             ("album_artist", "4ikai"),
             ("album", "Thaw"),
@@ -1858,7 +1856,9 @@ mod tests {
     #[test]
     fn names_take_the_first_of_several_values() {
         let structure = "{album_artist}/{collection}/{album}/<{genre} - >{title}";
-        let t = Template::parse(structure).unwrap().with_separator("; ");
+        let t = Template::parse(structure, &[])
+            .unwrap()
+            .with_separator("; ");
         let v = vals(&[
             ("album_artist", "Minase Inori; Hanazawa Kana"),
             // One name, and tags that don't hold several, stay whole.
@@ -1888,7 +1888,7 @@ mod tests {
         );
         // Without a separator, nothing is split.
         assert_eq!(
-            Template::parse(structure)
+            Template::parse(structure, &[])
                 .unwrap()
                 .render(&v, "flac")
                 .unwrap(),
@@ -1903,7 +1903,7 @@ mod tests {
     fn a_first_value_keeps_its_brackets_whole() {
         // A group credited with its members, split at "," inside the
         // brackets (live 2026-11-24): the folder was "Jouhoushori-bu (Ookubo Rumi".
-        let t = Template::parse("{album_artist}/{title}")
+        let t = Template::parse("{album_artist}/{title}", &[])
             .unwrap()
             .with_separator("; ");
         let name = |artist: &str| {
@@ -1932,7 +1932,7 @@ mod tests {
 
     #[test]
     fn optional_parts_leave_out_an_only_disc_and_a_single_track_number() {
-        let t = Template::parse(DEFAULT).unwrap();
+        let t = Template::parse(DEFAULT, &[]).unwrap();
         let path = |pairs: &[(&'static str, &str)]| {
             let mut v = vals(&[("album_artist", "A"), ("album", "B"), ("title", "T")]);
             v.extend(vals(pairs));
@@ -2036,7 +2036,7 @@ mod tests {
 
     #[test]
     fn optional_parts_go_without_their_values_and_take_their_folder() {
-        let t = Template::parse("{album}< ({year:4})>/<Disc {disc_number}>/{title}").unwrap();
+        let t = Template::parse("{album}< ({year:4})>/<Disc {disc_number}>/{title}", &[]).unwrap();
         assert_eq!(t.required_kinds(), ["album", "title"]);
         assert_eq!(t.limits(), [("year".to_string(), 4)]);
         let v = vals(&[
@@ -2058,7 +2058,7 @@ mod tests {
         assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from("B/T.flac"));
         assert_eq!(t.shown_variables(&v), ["album", "title"]);
         // A folder with more than optional parts stays, as `_` if empty.
-        let t = Template::parse("{album}/{genre}<{disc_number}>/{title}").unwrap();
+        let t = Template::parse("{album}/{genre}<{disc_number}>/{title}", &[]).unwrap();
         let (path, missing) = t.render_partial(&v, "flac");
         assert_eq!(
             (path, missing),
@@ -2068,7 +2068,7 @@ mod tests {
         // makes no name, is `_` as before.
         let v = vals(&[("album", "B"), ("genre", "..."), ("title", "T")]);
         for structure in ["{album}/.../{title}", "{album}/<{genre}>/{title}"] {
-            let t = Template::parse(structure).unwrap();
+            let t = Template::parse(structure, &[]).unwrap();
             assert_eq!(
                 t.render(&v, "flac").unwrap(),
                 PathBuf::from("B/_/T.flac"),
@@ -2076,7 +2076,7 @@ mod tests {
             );
         }
         // Structures without < > render as they did.
-        let t = Template::parse("{album}/{disc_number}-{track_number} - {title}").unwrap();
+        let t = Template::parse("{album}/{disc_number}-{track_number} - {title}", &[]).unwrap();
         let v = vals(&[
             ("album", "B"),
             ("disc_number", "1/1"),
@@ -2091,7 +2091,7 @@ mod tests {
 
     #[test]
     fn year_comes_from_date_and_counts_as_date() {
-        let t = Template::parse("{album_artist}/{year} - {album}/{title}").unwrap();
+        let t = Template::parse("{album_artist}/{year} - {album}/{title}", &[]).unwrap();
         assert_eq!(
             t.required_kinds(),
             ["album_artist", "date", "album", "title"]
@@ -2125,7 +2125,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn hidden_files_and_coversyncs_own_folders_get_an_underscore() {
-        let t = Template::parse("{album}/{title}").unwrap();
+        let t = Template::parse("{album}/{title}", &[]).unwrap();
         for (album, title, path) in [
             ("A", "...Ready?", "A/_...Ready_.flac"),
             (".CoverSync-Uploads", "T", "_.CoverSync-Uploads/T.flac"),
@@ -2138,7 +2138,7 @@ mod tests {
 
     #[test]
     fn values_cannot_add_folders_or_reserved_characters() {
-        let t = Template::parse("{artist}/{title}").unwrap();
+        let t = Template::parse("{artist}/{title}", &[]).unwrap();
         let v = vals(&[("artist", "AC/DC"), ("title", "What? Why: \"Now\"..")]);
         assert_eq!(
             t.render(&v, "flac").unwrap(),
@@ -2149,13 +2149,13 @@ mod tests {
     #[test]
     fn a_name_is_never_dots_alone() {
         // With the value missing, or there, the folder isn't `..`.
-        let t = Template::parse(".. .{composer}/{title}").unwrap();
+        let t = Template::parse(".. .{composer}/{title}", &[]).unwrap();
         let (path, missing) = t.render_partial(&vals(&[("title", "T")]), "flac");
         assert_eq!(
             (path, missing),
             (PathBuf::from("_/T.flac"), vec!["composer".to_string()])
         );
-        let t = Template::parse("{album}/{title}").unwrap();
+        let t = Template::parse("{album}/{title}", &[]).unwrap();
         let v = vals(&[("album", ".. ."), ("title", "T")]);
         assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from("_/T.flac"));
     }
@@ -2177,9 +2177,11 @@ mod tests {
         assert_eq!(shorten("Kevin Penkin - Made in Abyss", 15), "Kevin Penkin");
         assert_eq!(shorten("Who (Live)", 5), "Who");
 
-        let t =
-            Template::parse("{album_artist:12}/{year} - {album:20}/{track_number} - {title : 8}")
-                .unwrap();
+        let t = Template::parse(
+            "{album_artist:12}/{year} - {album:20}/{track_number} - {title : 8}",
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             t.required_kinds(),
             ["album_artist", "date", "album", "track_number", "title"]
@@ -2207,7 +2209,7 @@ mod tests {
 
     #[test]
     fn names_windows_keeps_for_itself_get_a_mark() {
-        let t = Template::parse("{album}/{title}").unwrap();
+        let t = Template::parse("{album}/{title}", &[]).unwrap();
         for (album, title, path) in [
             ("CON", "nul", "_CON/_nul.flac"),
             ("Aux. Live", "LPT¹", "_Aux. Live/_LPT¹.flac"),
@@ -2229,7 +2231,7 @@ mod tests {
 
     #[test]
     fn reports_missing_variables() {
-        let t = Template::parse("{album_artist}/{album}/{track_number} - {title}").unwrap();
+        let t = Template::parse("{album_artist}/{album}/{track_number} - {title}", &[]).unwrap();
         let v = vals(&[("album_artist", "A"), ("album", " "), ("title", "T")]);
         assert_eq!(t.render(&v, "flac").unwrap_err(), ["album", "track_number"]);
     }
@@ -2263,16 +2265,16 @@ mod tests {
             "{album}/<{track_number} - ><{title}>",
             "{album}/<{disc_number}-{track_number> {title}",
         ] {
-            assert!(Template::parse(bad).is_err(), "{bad}");
+            assert!(Template::parse(bad, &[]).is_err(), "{bad}");
         }
         for good in SUGGESTIONS {
-            assert!(Template::parse(good).is_ok(), "{good}");
+            assert!(Template::parse(good, &[]).is_ok(), "{good}");
         }
     }
 
     #[test]
     fn an_album_in_no_collection_has_no_folder_for_it() {
-        let t = Template::parse("{collection}/{album}/{collection} {title}").unwrap();
+        let t = Template::parse("{collection}/{album}/{collection} {title}", &[]).unwrap();
         assert!(t.required_kinds().iter().all(|k| *k != "collection"));
         let mut v = vals(&[("album", "B"), ("title", "T")]);
         assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from("B/T.flac"));
@@ -2298,7 +2300,7 @@ mod tests {
 {% endif %}
 /{% if multi_disc %}{disc_number}-{% endif %}{% if not single %}{track_number} - {% endif %}{title}
 "#;
-        let t = Template::parse(src).unwrap();
+        let t = Template::parse(src, &[]).unwrap();
         // Required on EVERY branch: album and title (not album_artist, not collection).
         assert_eq!(t.required_kinds(), ["album", "title"]);
         assert!(t.counts_discs());
@@ -2377,7 +2379,7 @@ mod tests {
 {% endif %}
 /{title}
 "#;
-        let t = Template::parse(src).unwrap().with_separator("; ");
+        let t = Template::parse(src, &[]).unwrap().with_separator("; ");
 
         // Any split value matches "Rock"; absent collection satisfies `!= "Live"`.
         let rock = vals(&[
@@ -2446,7 +2448,7 @@ mod tests {
         ] {
             let v = vals(&[("collection", collection), ("title", "T")]);
             assert_eq!(
-                Template::parse(structure)
+                Template::parse(structure, &[])
                     .unwrap()
                     .render(&v, "flac")
                     .unwrap(),
@@ -2479,7 +2481,7 @@ mod tests {
                 ("title", "T"),
                 ("track_number", "3"),
             ]);
-            Template::parse(structure)
+            Template::parse(structure, &[])
                 .unwrap()
                 .render(&v, "flac")
                 .unwrap()
@@ -2503,7 +2505,7 @@ mod tests {
             "{% if collection %}{album_artist}{% endif %}/{album}/{title}",
             "{% if collection %}{album_artist}/{% endif %}{album}/{title}",
         ] {
-            let t = Template::parse(src).unwrap();
+            let t = Template::parse(src, &[]).unwrap();
             let without = vals(&[("album", "B"), ("title", "T")]);
             assert_eq!(
                 t.render(&without, "flac").unwrap(),
@@ -2549,7 +2551,7 @@ mod tests {
             "{% set a %}{album}{% endif %}{a}/{title}",
             "{% if collection == \"unclosed %}{title}",
         ] {
-            assert!(Template::parse(bad).is_err(), "{bad}");
+            assert!(Template::parse(bad, &[]).is_err(), "{bad}");
         }
 
         // Line and column point at the error on line 2.
@@ -2581,7 +2583,7 @@ mod tests {
             "{{% if {} %}}{{album}}{{% endif %}}/{{title}}",
             vec!["collection"; MAX_DEPTH + 2].join(" and ")
         );
-        assert!(Template::parse(&long_cond).is_err());
+        assert!(Template::parse(&long_cond, &[]).is_err());
     }
 
     // Component fragments across branches, nested conditionals, branch-boundary
@@ -2591,7 +2593,7 @@ mod tests {
     fn branch_boundary_validation_nesting_empty_operands_and_legacy_whitespace() {
         // A dot inside a conditional fragment of a filename is valid.
         let dot_frag =
-            Template::parse("{album}/{artist}{% if genre %}.{% endif %}{title}").unwrap();
+            Template::parse("{album}/{artist}{% if genre %}.{% endif %}{title}", &[]).unwrap();
         assert_eq!(
             dot_frag
                 .render(
@@ -2623,12 +2625,13 @@ mod tests {
             "{% if collection %}{album}/{% else %}{artist}{% endif %}/{title}",
             "{album}/.{title}{% if collection %}/{% endif %}",
         ] {
-            assert!(Template::parse(bad).is_err(), "{bad}");
+            assert!(Template::parse(bad, &[]).is_err(), "{bad}");
         }
 
         // Nested conditionals work.
         let nested = Template::parse(
             "{% if collection %}{collection}/{% if genre == \"Live\" %}Live/{% endif %}{% endif %}{album}/{title}",
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -2650,22 +2653,25 @@ mod tests {
         // satisfies `!=` and `not in`, and fails `==` and `in`.
         let ne_empty = Template::parse(
             "{% if collection != \"\" and collection not in (\"\", \"Live\") %}Hit{% else %}Miss{% endif %}/{title}",
+            &[],
         )
         .unwrap();
         assert_eq!(
             ne_empty.render(&vals(&[("title", "T")]), "flac").unwrap(),
             PathBuf::from("Hit/T.flac")
         );
-        let eq_empty =
-            Template::parse("{% if collection == \"\" %}Hit{% else %}Miss{% endif %}/{title}")
-                .unwrap();
+        let eq_empty = Template::parse(
+            "{% if collection == \"\" %}Hit{% else %}Miss{% endif %}/{title}",
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             eq_empty.render(&vals(&[("title", "T")]), "flac").unwrap(),
             PathBuf::from("Miss/T.flac")
         );
 
         // Legacy saved templates with a newline inside `{...}` still parse.
-        let legacy = Template::parse("{album}/{\n title }").unwrap();
+        let legacy = Template::parse("{album}/{\n title }", &[]).unwrap();
         assert_eq!(
             legacy
                 .render(&vals(&[("album", "B"), ("title", "T")]), "flac")
@@ -2688,7 +2694,7 @@ mod tests {
             (". {% if genre %}.{% endif %}/{title}", "_/T.flac"),
             ("{% set dot = . %}{dot}{dot}/{title}", "_/T.flac"),
         ] {
-            let t = Template::parse(structure).unwrap();
+            let t = Template::parse(structure, &[]).unwrap();
             assert_eq!(
                 t.render(&v, "flac").unwrap(),
                 PathBuf::from(path),
@@ -2702,7 +2708,7 @@ mod tests {
     fn space_only_branches_and_optional_parts_beside_a_slash() {
         // A whitespace-only branch leaves a segment omittable just like an empty branch.
         let space_branch =
-            Template::parse("{% if genre %} {% else %}Rock{% endif %}/{title}").unwrap();
+            Template::parse("{% if genre %} {% else %}Rock{% endif %}/{title}", &[]).unwrap();
         assert_eq!(
             space_branch
                 .render(&vals(&[("genre", "Pop"), ("title", "T")]), "flac")
@@ -2711,7 +2717,7 @@ mod tests {
         );
 
         // Pure legacy structures preserve original acceptance of `<{genre}>./{title}`.
-        let legacy = Template::parse("<{genre}>./{title}").unwrap();
+        let legacy = Template::parse("<{genre}>./{title}", &[]).unwrap();
         assert_eq!(
             legacy
                 .render(&vals(&[("genre", "Rock"), ("title", "T")]), "flac")
@@ -2761,9 +2767,9 @@ mod tests {
         ];
         let tmpl = r#"{% if series == "Macross" %}{series:4}/{% elif series %}{series}/{% endif %}{album}/{title}< [{mood_note}]>"#;
         // Unknown without custom tags.
-        assert!(Template::parse(tmpl).is_err());
+        assert!(Template::parse(tmpl, &[]).is_err());
 
-        let parsed = Template::parse_with_custom(tmpl, &custom).unwrap();
+        let parsed = Template::parse(tmpl, &custom).unwrap();
         assert_eq!(
             parsed
                 .render(
@@ -2821,7 +2827,7 @@ mod tests {
     #[test]
     fn album_wide_values_that_differ_would_split_the_album() {
         let disagreeing = |structure: &str, tracks: &[&HashMap<String, String>]| {
-            let structure = Template::parse(structure).unwrap();
+            let structure = Template::parse(structure, &[]).unwrap();
             structure.with_separator(";").disagreeing(tracks)
         };
         let a = vals(&[
@@ -2860,9 +2866,11 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn discs_are_counted_alike_however_the_tags_give_the_total() {
-        let parsed =
-            Template::parse("{album}/{% if multi_disc %}Disc {disc_number} - {% endif %}{title}")
-                .unwrap();
+        let parsed = Template::parse(
+            "{album}/{% if multi_disc %}Disc {disc_number} - {% endif %}{title}",
+            &[],
+        )
+        .unwrap();
         let named = |a: &[(&str, &str)], b: &[(&str, &str)]| {
             let tracks =
                 [a, b].map(|disc| vals(&[&[("album", "A"), ("title", "T")], disc].concat()));
@@ -2878,7 +2886,7 @@ mod tests {
         // A track without a disc number has none to show, whatever the total.
         let tracks = [&[("disc_number", "1/2")][..], &[]]
             .map(|disc| vals(&[&[("album", "A"), ("title", "T")], disc].concat()));
-        let default = Template::parse(DEFAULT).unwrap();
+        let default = Template::parse(DEFAULT, &[]).unwrap();
         assert!(default.disagreeing(&[&tracks[0], &tracks[1]]).is_empty());
     }
 
@@ -2939,12 +2947,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{good} failed unexpectedly: {e:?}"));
         }
 
-        // Stored templates saved before this check still parse through `parse_stored_with_custom`.
-        assert!(Template::parse_stored_with_custom("{title}/{album}", &custom).is_ok());
+        // Stored templates saved before this check still parse through `parse_stored`.
+        assert!(Template::parse_stored("{title}/{album}", &custom).is_ok());
 
         // Fast-path check for whether folder segments can vary within an agreeing album.
         assert!(
-            !Template::parse_with_custom(
+            !Template::parse(
                 "{% if not collection %}{album_artist}/{album}/{title}{% elif series %}{collection}/{series}/{album}/{title}{% else %}{collection}/{album}/{title}{% endif %}",
                 &custom
             )
@@ -2952,12 +2960,12 @@ mod tests {
             .folders_can_vary_within_album()
         );
         assert!(
-            Template::parse_with_custom("{artist}/{album}/{title}", &custom)
+            Template::parse("{artist}/{album}/{title}", &custom)
                 .unwrap()
                 .folders_can_vary_within_album()
         );
         assert!(
-            Template::parse_with_custom(
+            Template::parse(
                 "{% if track_number == \"01\" %}Leads/{% endif %}{album}/{title}",
                 &custom
             )

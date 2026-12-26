@@ -281,9 +281,7 @@ async fn save_sync_settings(
     let custom = blocking(move || s.lib.library_setup().map(|l| l.rules.custom_tags))
         .await?
         .map_err(Refusal::failed)?;
-    let settings = settings
-        .normalize_with_custom(&custom)
-        .map_err(bad_settings)?;
+    let settings = settings.normalize(&custom).map_err(bad_settings)?;
     let s = state.clone();
     let sync = blocking(move || {
         let saved = s.auth.store.set_device_sync(id, &settings)?;

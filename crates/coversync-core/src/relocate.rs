@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     fn structure() -> Template {
-        Template::parse("{album_artist}/{album}/{track_number} - {title}").unwrap()
+        Template::parse("{album_artist}/{album}/{track_number} - {title}", &[]).unwrap()
     }
 
     /// A scratch folder holding a state database and a Library folder with
@@ -1443,7 +1443,7 @@ mod tests {
         assert!(err.contains("already exists"), "{err}");
         // And where a folder would have to be.
         fs::hard_link(&from, s.root.join("A/Deep")).unwrap();
-        let t = Template::parse("{album_artist}/Deep/{title}").unwrap();
+        let t = Template::parse("{album_artist}/Deep/{title}", &[]).unwrap();
         let err = refused(&t, &s.root, &[(from.clone(), track("A", "x", "1", "X"))]);
         assert!(err.contains("is a file, not a folder"), "{err}");
         // Nor one beside it, in its own folder.
@@ -1539,7 +1539,7 @@ mod tests {
         let s = scratch("file-to-folder");
         let from = s.root.join("A/Old.flac");
         touch(&from, "x");
-        let t = Template::parse("{album_artist}/{album}/{title}").unwrap();
+        let t = Template::parse("{album_artist}/{album}/{title}", &[]).unwrap();
         let err = refused(
             &t,
             &s.root,
@@ -1614,7 +1614,8 @@ mod tests {
 
         // One it made inside one that was there, empty: that one stays.
         fs::create_dir_all(s.root.join("A/Pre")).unwrap();
-        let t = Template::parse("{album_artist}/Pre/{album}/{track_number} - {title}").unwrap();
+        let t =
+            Template::parse("{album_artist}/Pre/{album}/{track_number} - {title}", &[]).unwrap();
         let files = vec![
             (from.clone(), track("A", "New", "1", "X")),
             (
@@ -1715,7 +1716,7 @@ mod tests {
         );
         assert!(err.contains("same path"), "{err}");
         // One file where another needs a folder (an optional folder there).
-        let t = Template::parse("{album_artist}/<{genre}>/{title}").unwrap();
+        let t = Template::parse("{album_artist}/<{genre}>/{title}", &[]).unwrap();
         let err = refused(
             &t,
             &s.root,
@@ -1745,7 +1746,11 @@ mod tests {
         let rec = s.root.join("A/Record");
         touch(&rec.join("01 - X.flac"), "x");
         touch(&rec.join("cover.jpg"), "art");
-        let t = Template::parse("{album_artist}/Record/{album}/{track_number} - {title}").unwrap();
+        let t = Template::parse(
+            "{album_artist}/Record/{album}/{track_number} - {title}",
+            &[],
+        )
+        .unwrap();
         let p = plan(
             &t,
             &s.root,
@@ -1776,9 +1781,11 @@ mod tests {
         touch(&old.join("Disc 1/disc.jpg"), "d1");
         touch(&old.join("Disc 2/01 - Y.flac"), "y");
         touch(&old.join("cover.jpg"), "art");
-        let t =
-            Template::parse("{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}")
-                .unwrap();
+        let t = Template::parse(
+            "{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}",
+            &[],
+        )
+        .unwrap();
         let disc = |n: &str, title: &str| {
             values(&[
                 ("album_artist", "C"),
@@ -1801,8 +1808,11 @@ mod tests {
         assert!(!old.exists());
 
         // Flattened: the disc folders' pictures come up, one per name.
-        let flat = Template::parse("{album_artist}/{album}/{disc_number}-{track_number} - {title}")
-            .unwrap();
+        let flat = Template::parse(
+            "{album_artist}/{album}/{disc_number}-{track_number} - {title}",
+            &[],
+        )
+        .unwrap();
         let files = vec![
             (new.join("Disc 1/01 - X.flac"), disc("1", "X")),
             (new.join("Disc 2/01 - Y.flac"), disc("2", "Y")),
@@ -1842,9 +1852,11 @@ mod tests {
         touch(&old.join("01 - X.flac"), "x");
         touch(&old.join("02 - Y.flac"), "y");
         touch(&old.join("cover.jpg"), "art");
-        let t =
-            Template::parse("{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}")
-                .unwrap();
+        let t = Template::parse(
+            "{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}",
+            &[],
+        )
+        .unwrap();
         let disc = |n: &str, title: &str| {
             values(&[
                 ("album_artist", "A"),
@@ -1914,7 +1926,7 @@ mod tests {
         touch(&old.join("02.flac"), "b");
         touch(&old.join("cover.jpg"), "art");
 
-        let by_artist = Template::parse("{artist}/{album}/{title}").unwrap();
+        let by_artist = Template::parse("{artist}/{album}/{title}", &[]).unwrap();
         let files = vec![
             (
                 old.join("01.flac"),
@@ -1936,9 +1948,11 @@ mod tests {
         assert!(plan(&by_artist, &s.root, &files, &[], false).is_ok());
 
         // Multi-disc subfolders still share one album_dir and are allowed.
-        let by_disc =
-            Template::parse("{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}")
-                .unwrap();
+        let by_disc = Template::parse(
+            "{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}",
+            &[],
+        )
+        .unwrap();
         let disc_files = vec![
             (
                 old.join("01.flac"),

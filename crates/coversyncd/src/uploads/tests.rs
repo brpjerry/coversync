@@ -312,7 +312,8 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
     assert_eq!(status, StatusCode::CREATED, "{up}");
     let id = up["id"].as_str().unwrap().to_owned();
     assert_eq!(up["files"][3]["complete"], true);
-    assert_eq!(up["chunk_size"], coversync_core::upload::CHUNK_SIZE);
+    let (_, info) = app.call(Method::GET, "/api/uploads", None).await;
+    assert_eq!(info["chunk_size"], coversync_core::upload::CHUNK_SIZE);
 
     // File 0 in two chunks, the second first; file 1 in one.
     let half = one.len() / 2;

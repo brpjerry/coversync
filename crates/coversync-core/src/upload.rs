@@ -286,8 +286,8 @@ pub struct Upload {
     /// `<uploads folder>/.coversync-uploads/<id>`.
     dir: PathBuf,
     folder: String,
-    created_at: i64,
     files: Vec<Staged>,
+    /// When a chunk last arrived.
     updated_at: AtomicI64,
     /// Held shared by each write while it runs, so closing waits for writes
     /// under way, and only for those.
@@ -320,16 +320,7 @@ pub struct UploadStatus {
     /// Bytes in all, and bytes written so far.
     pub size: u64,
     pub received: u64,
-    pub file_count: usize,
-    pub created_at: i64,
-    /// When a chunk last arrived.
-    pub updated_at: i64,
-    /// When it is removed, unless another chunk arrives first.
-    pub expires_at: i64,
-    pub chunk_size: u64,
-    /// Each file's progress, when asked for.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<FileStatus>>,
+    pub files: Vec<FileStatus>,
 }
 
 /// A file's progress: the byte ranges written so far, as `[start, end)`
@@ -353,14 +344,13 @@ pub struct Finished {
 }
 
 impl Upload {
-    fn new(id: String, dir: PathBuf, folder: String, created_at: i64, files: Vec<Staged>) -> Self {
+    fn new(id: String, dir: PathBuf, folder: String, files: Vec<Staged>) -> Self {
         Upload {
             id,
             dir,
             folder,
-            created_at,
             files,
-            updated_at: AtomicI64::new(created_at),
+            updated_at: AtomicI64::new(now()),
             phase: RwLock::new(Phase::Open),
             finishing: Mutex::new(()),
             #[cfg(test)]
@@ -383,10 +373,6 @@ impl Upload {
         self.files.iter().fold(0u64, |total, f| {
             total.saturating_add(f.size - covered(&f.state().ranges))
         })
-    }
-
-    fn updated_at(&self) -> i64 {
-        self.updated_at.load(Ordering::Relaxed)
     }
 
     /// Move from `from` to `to`, once writes under way are done.
@@ -433,25 +419,16 @@ impl Upload {
         })
     }
 
-    /// The upload's progress; with `files`, each file's too.
-    pub fn status(&self, files: bool) -> UploadStatus {
-        let updated_at = self.updated_at();
+    pub fn status(&self) -> UploadStatus {
         let size = self.size();
         UploadStatus {
             id: self.id.clone(),
             folder: self.folder.clone(),
             size,
             received: size.saturating_sub(self.remaining()),
-            file_count: self.files.len(),
-            created_at: self.created_at,
-            updated_at,
-            expires_at: updated_at + IDLE_LIMIT,
-            chunk_size: CHUNK_SIZE,
-            files: files.then(|| {
-                (0..self.files.len())
-                    .filter_map(|i| self.file_status(i).ok())
-                    .collect()
-            }),
+            files: (0..self.files.len())
+                .filter_map(|i| self.file_status(i).ok())
+                .collect(),
         }
     }
 
@@ -776,7 +753,6 @@ impl Uploads {
         fs::create_dir_all(&staging).map_err(|e| folder_error(e, &uploads, "uploads"))?;
         let id = new_id();
         let dir = staging.join(&id);
-        let created_at = now();
         let staged = stage(&dir, &new.files).and_then(|()| {
             // The folders it's in are on disk before anything counts as
             // received in them: flushed by every start, as another one (or
@@ -792,7 +768,6 @@ impl Uploads {
                 id.clone(),
                 dir.clone(),
                 folder,
-                created_at,
                 new.files
                     .into_iter()
                     .map(|f| Staged {
@@ -844,13 +819,6 @@ impl Uploads {
 
     pub fn get(&self, id: &str) -> Result<Arc<Upload>> {
         self.lock().uploads.get(id).cloned().ok_or(Error::NotFound)
-    }
-
-    /// The uploads under way, oldest first.
-    pub fn list(&self) -> Vec<Arc<Upload>> {
-        let mut all: Vec<_> = self.lock().uploads.values().cloned().collect();
-        all.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        all
     }
 
     /// Whether upload `id` was moved into the uploads folder lately, even
@@ -960,7 +928,7 @@ impl Uploads {
             let ids: Vec<String> = inner
                 .uploads
                 .values()
-                .filter(|u| u.updated_at() + IDLE_LIMIT <= now)
+                .filter(|u| u.updated_at.load(Ordering::Relaxed) + IDLE_LIMIT <= now)
                 .filter(|u| u.turn(Phase::Open, Phase::Closed).is_ok())
                 .map(|u| u.id.clone())
                 .collect();
@@ -1298,12 +1266,9 @@ mod tests {
             "a complete file is flushed in the background"
         );
         chunk(&up, 1, 0, &two).unwrap();
-        let status = up.status(true);
-        assert_eq!(
-            (status.size, status.received, status.file_count),
-            (130, 130, 3)
-        );
-        assert!(status.files.unwrap().iter().all(|f| f.complete));
+        let status = up.status();
+        assert_eq!((status.size, status.received), (130, 130));
+        assert!(status.files.iter().all(|f| f.complete));
 
         let done = u.finish(up.id()).unwrap();
         assert_eq!(done.folder, "Album");
@@ -1491,7 +1456,7 @@ mod tests {
         let other = folder.with_file_name("Elsewhere");
         assert_eq!(u.set_folder(Some(other.clone())), 1);
         assert!(!folder.join(STAGING).join(up.id()).exists());
-        assert!(u.list().is_empty());
+        assert!(matches!(u.get(up.id()), Err(Error::NotFound)));
         assert_eq!(u.folder(), Some(other));
         assert_eq!(u.set_folder(None), 0);
         // The uploads folder is made by the first upload, but not the
