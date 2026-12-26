@@ -475,14 +475,3 @@ async fn update_batch_album(
         ..Default::default()
     })
 }
-
-#[cfg(test)]
-pub async fn batch_update_albums(
-    state: &Shared,
-    album_ids: Vec<String>,
-    album_tags: HashMap<String, String>,
-    dry_run: bool,
-) -> ApiResult<BatchUpdateResult> {
-    batch_update_albums_with_progress(state, album_ids, album_tags, dry_run, |_, _, _| async {})
-        .await
-}

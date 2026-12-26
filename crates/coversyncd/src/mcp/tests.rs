@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::auth::Scope;
+use crate::events::Notice;
 use crate::{Shared, app, test_state};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -70,47 +71,49 @@ fn tiny_png() -> Vec<u8> {
     img.file_bytes().unwrap()
 }
 
-fn setup_mcp_state(dir: &Path) -> (Shared, String, String, i64) {
+/// Keep a MusicBrainz cover for `release`, so that no test downloads one.
+fn cache_mb_cover(state: &Shared, release: &str) {
+    let about = json!({ "width": 1, "height": 1, "extension": "png", "from": "release" });
+    std::fs::create_dir_all(&state.mb_art).unwrap();
+    std::fs::write(state.mb_art.join(format!("{release}.png")), tiny_png()).unwrap();
+    std::fs::write(
+        state.mb_art.join(format!("{release}.json")),
+        about.to_string(),
+    )
+    .unwrap();
+}
+
+fn setup_mcp_state(dir: &Path) -> (Shared, Client) {
     let inbox = dir.join("inbox");
     let library = dir.join("library");
     std::fs::create_dir_all(&inbox).unwrap();
     std::fs::create_dir_all(&library).unwrap();
     let state = test_state(dir);
-    state
-        .auth
-        .store()
+    let store = state.auth.store();
+    store
         .set_password_hash("$argon2id$v=19$m=19456,t=2,p=1$fake$hash", 1)
         .unwrap();
-    let (manage_id, manage_token) = state
-        .auth
-        .store()
-        .add_device("llm-client", Scope::Manage, 1)
-        .unwrap();
-    let (_, sync_token) = state
-        .auth
-        .store()
-        .add_device("sync-only", Scope::Sync, 1)
-        .unwrap();
+    let (_, token) = store.add_device("llm-client", Scope::Manage, 1).unwrap();
     let mut inbox_setup = state.lib.inbox_setup().unwrap();
     inbox_setup.folder = Some(inbox.display().to_string());
     state.lib.set_inbox_setup(inbox_setup).unwrap();
     let mut lib_setup = state.lib.library_setup().unwrap();
     lib_setup.folder = Some(library.display().to_string());
     state.lib.set_library_setup(lib_setup).unwrap();
-    (state, manage_token, sync_token, manage_id)
+    let router = app(state.clone());
+    (state, Client { router, token })
 }
 
 async fn post_mcp(
     router: &axum::Router,
     token: Option<&str>,
-    host: &str,
     origin: Option<&str>,
     body: Value,
-) -> (StatusCode, axum::http::HeaderMap, String) {
+) -> (StatusCode, String) {
     let mut builder = Request::builder()
         .method("POST")
         .uri("/api/mcp")
-        .header(header::HOST, host)
+        .header(header::HOST, "n5pro.internal")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
     if let Some(t) = token {
@@ -119,70 +122,86 @@ async fn post_mcp(
     if let Some(o) = origin {
         builder = builder.header(header::ORIGIN, o);
     }
-    let req = builder
-        .body(Body::from(serde_json::to_vec(&body).unwrap()))
-        .unwrap();
+    let req = builder.body(Body::from(body.to_string())).unwrap();
     let res = router.clone().oneshot(req).await.unwrap();
     let status = res.status();
-    let headers = res.headers().clone();
     let bytes = to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    (status, headers, text)
+    (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Extract the final JSON-RPC response object from either `application/json`
-/// or `text/event-stream` (`data: {...}`) responses.
-fn parse_mcp_response(headers: &axum::http::HeaderMap, body: &str) -> Value {
-    let ct = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if ct.contains("text/event-stream") {
-        let mut last = None;
-        for line in body.lines() {
-            if let Some(data) = line.strip_prefix("data:") {
-                let data = data.trim();
-                if !data.is_empty()
-                    && let Ok(v) = serde_json::from_str::<Value>(data)
-                    && (v.get("result").is_some() || v.get("error").is_some())
-                {
-                    last = Some(v);
-                }
-            }
-        }
-        last.unwrap_or_else(|| panic!("no JSON-RPC result in SSE stream: {body}"))
-    } else {
-        serde_json::from_str(body).unwrap_or_else(|e| panic!("invalid JSON response ({e}): {body}"))
+/// An MCP client that may manage the server.
+struct Client {
+    router: axum::Router,
+    token: String,
+}
+
+impl Client {
+    /// The result of a request, and whether progress came before it.
+    async fn send(&self, method: &str, params: Value) -> (Value, bool) {
+        let req = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        let (status, body) = post_mcp(&self.router, Some(&self.token), None, req).await;
+        assert_eq!(status, StatusCode::OK, "{method} {params}: {body}");
+        // A reply is JSON, or a stream of events with the result in the last.
+        let mut messages: Vec<Value> = body
+            .lines()
+            .filter_map(|line| {
+                serde_json::from_str(line.strip_prefix("data:").unwrap_or(line)).ok()
+            })
+            .collect();
+        let mut reply = messages.pop().unwrap_or_default();
+        assert!(reply["result"].is_object(), "{method} {params}: {body}");
+        let progress = messages
+            .iter()
+            .any(|m| m["method"] == "notifications/progress");
+        (reply["result"].take(), progress)
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Value {
+        self.send(method, params).await.0
+    }
+
+    /// Call a tool that may refuse.
+    async fn call_tool(&self, name: &str, arguments: Value) -> Value {
+        let params = json!({ "name": name, "arguments": arguments });
+        self.request("tools/call", params).await
+    }
+
+    /// The JSON a tool answers with.
+    async fn tool(&self, name: &str, arguments: Value) -> Value {
+        parsed(name, self.call_tool(name, arguments).await)
+    }
+
+    /// The same for a call that asks for progress and has to get some.
+    async fn tool_with_progress(&self, name: &str, arguments: Value) -> Value {
+        let params = json!({
+            "name": name,
+            "arguments": arguments,
+            "_meta": { "progressToken": "token" }
+        });
+        let (result, progress) = self.send("tools/call", params).await;
+        assert!(progress, "no progress from {name}");
+        parsed(name, result)
     }
 }
 
-async fn call_tool(router: &axum::Router, token: &str, name: &str, arguments: Value) -> Value {
-    let req = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {
-            "name": name,
-            "arguments": arguments,
-        }
-    });
-    let (status, headers, body) = post_mcp(router, Some(token), "n5pro.internal", None, req).await;
-    assert_eq!(status, StatusCode::OK, "tool {name} HTTP failure: {body}");
-    let rpc = parse_mcp_response(&headers, &body);
-    assert!(
-        rpc.get("error").is_none(),
-        "tool {name} JSON-RPC error: {rpc}"
-    );
-    rpc["result"].clone()
+fn parsed(name: &str, result: Value) -> Value {
+    assert_eq!(result["isError"], false, "{name}: {result}");
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// The ID of an album in a reply of `list_albums`.
+fn album_id(list: &Value, index: usize) -> String {
+    list["albums"][index]["id"].as_str().unwrap().to_string()
 }
 
 // Bugs caught: 1, False positives: 0
 #[tokio::test]
 async fn mcp_requires_manage_auth_and_enforces_origin() {
     let tmp = Scratch::new("auth-origin");
-    let (state, manage_token, sync_token, manage_id) = setup_mcp_state(tmp.path());
-    let router = app(state.clone());
-
+    let (state, client) = setup_mcp_state(tmp.path());
+    let store = state.auth.store();
+    let (id, manage) = store.add_device("other", Scope::Manage, 1).unwrap();
+    let (_, sync) = store.add_device("sync-only", Scope::Sync, 1).unwrap();
     let init = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -193,59 +212,23 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
             "clientInfo": { "name": "test", "version": "1.0" }
         }
     });
+    let send = |token, origin| post_mcp(&client.router, token, origin, init.clone());
 
-    // Unauthenticated -> 401.
-    let (status, _, _) = post_mcp(&router, None, "127.0.0.1:8770", None, init.clone()).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-    // Sync-only token -> 403 sync_only.
-    let (status, _, body) = post_mcp(
-        &router,
-        Some(&sync_token),
-        "127.0.0.1:8770",
-        None,
-        init.clone(),
-    )
-    .await;
+    assert_eq!(send(None, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(Some(&sync), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("sync_only"), "body: {body}");
 
-    // Cross-origin browser request -> 403.
-    let (status, _, _) = post_mcp(
-        &router,
-        Some(&manage_token),
-        "n5pro.internal",
-        Some("https://evil.example"),
-        init.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Requests of web pages are refused; other programs send no Origin.
+    for origin in ["https://evil.example", "null"] {
+        let (status, _) = send(Some(&manage), Some(origin)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{origin}");
+    }
+    assert_eq!(send(Some(&manage), None).await.0, StatusCode::OK);
 
-    // Origin: null -> 403.
-    let (status, _, _) = post_mcp(
-        &router,
-        Some(&manage_token),
-        "n5pro.internal",
-        Some("null"),
-        init.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Non-browser client (no Origin) with reverse-proxied Host -> 200.
-    let (status, _, _) = post_mcp(
-        &router,
-        Some(&manage_token),
-        "n5pro.internal",
-        None,
-        init.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-
-    // Revoking the device immediately rejects the token with 401.
-    state.auth.store().revoke_device(manage_id, 2).unwrap();
-    let (status, _, _) = post_mcp(&router, Some(&manage_token), "n5pro.internal", None, init).await;
+    // A revoked token stops working at once.
+    store.revoke_device(id, 2).unwrap();
+    let (status, _) = send(Some(&manage), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -253,62 +236,30 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
 #[tokio::test]
 async fn mcp_handshake_lists_tools_resources_and_prompts() {
     let tmp = Scratch::new("handshake");
-    let (state, token, _, _) = setup_mcp_state(tmp.path());
+    let (state, client) = setup_mcp_state(tmp.path());
     state.lib.set_acoustid_key(Some("top-secret-9876")).unwrap();
-    let router = app(state.clone());
 
-    // 1. initialize
-    let (status, headers, body) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
+    let init = client
+        .request(
+            "initialize",
+            json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {},
                 "clientInfo": { "name": "test-client", "version": "1.0" }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let init = parse_mcp_response(&headers, &body);
-    assert_eq!(init["result"]["serverInfo"]["name"], "coversync");
-    assert!(init["result"]["capabilities"]["tools"].is_object());
-    assert!(init["result"]["capabilities"]["resources"].is_object());
-    assert!(init["result"]["capabilities"]["prompts"].is_object());
-
-    // 2. notifications/initialized -> 202
-    let (status, _, _) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }),
-    )
-    .await;
+            }),
+        )
+        .await;
+    assert_eq!(init["serverInfo"]["name"], "coversync");
+    for capability in ["tools", "resources", "prompts"] {
+        assert!(init["capabilities"][capability].is_object(), "{capability}");
+    }
+    let initialized = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    let (status, _) = post_mcp(&client.router, Some(&client.token), None, initialized).await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
-    // 3. tools/list -> all tools present with expected readOnly/destructive annotations
-    let (status, headers, body) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let list = parse_mcp_response(&headers, &body);
-    let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 21);
+    // Clients ask before a tool that destroys, and may not before one that reads.
+    let list = client.request("tools/list", json!({})).await;
+    let tools = list["tools"].as_array().unwrap();
     let read_only = [
         "get_status",
         "get_setup",
@@ -322,18 +273,6 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
         "preview_folder_structure",
         "plan_import",
     ];
-    let mutating = [
-        "import_album",
-        "undo_import",
-        "undo_saves",
-        "update_album_tags",
-        "batch_update_albums",
-        "delete_albums",
-        "update_library_setup",
-        "update_inbox_setup",
-        "restructure_library",
-        "trigger_rescan",
-    ];
     let destructive = [
         "undo_import",
         "undo_saves",
@@ -343,298 +282,165 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
         "update_library_setup",
         "update_inbox_setup",
     ];
-    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for expected in read_only.iter().chain(mutating.iter()) {
-        assert!(
-            names.contains(expected),
-            "missing tool {expected}: {names:?}"
-        );
+    for expected in read_only.iter().chain(&destructive) {
+        assert!(tools.iter().any(|t| t["name"] == *expected), "{expected}");
     }
     for t in tools {
         let name = t["name"].as_str().unwrap();
-        let want_ro = read_only.contains(&name);
-        let want_dest = destructive.contains(&name);
+        let marks = &t["annotations"];
+        assert_eq!(marks["readOnlyHint"], read_only.contains(&name), "{name}");
         assert_eq!(
-            t["annotations"]["readOnlyHint"],
-            json!(want_ro),
-            "unexpected readOnlyHint on {name}"
-        );
-        assert_eq!(
-            t["annotations"]["destructiveHint"],
-            json!(want_dest),
-            "unexpected destructiveHint on {name}"
+            marks["destructiveHint"],
+            destructive.contains(&name),
+            "{name}"
         );
     }
 
-    // 4. resources/list and resources/read (including secret redaction)
-    let (status, headers, body) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {} }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let res_list = parse_mcp_response(&headers, &body);
-    let uris: Vec<&str> = res_list["result"]["resources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["uri"].as_str().unwrap())
-        .collect();
-    assert_eq!(uris.len(), 3);
-    for uri in uris {
-        let (status, headers, body) = post_mcp(
-            &router,
-            Some(&token),
-            "n5pro.internal",
-            None,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "resources/read",
-                "params": { "uri": uri }
-            }),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "read {uri}: {body}");
-        let read = parse_mcp_response(&headers, &body);
-        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    // The AcoustID key is never sent, only its end.
+    let list = client.request("resources/list", json!({})).await;
+    let resources = list["resources"].as_array().unwrap();
+    assert_eq!(resources.len(), 3);
+    for resource in resources {
+        let uri = resource["uri"].as_str().unwrap();
+        let read = client
+            .request("resources/read", json!({ "uri": uri }))
+            .await;
+        let text = read["contents"][0]["text"].as_str().unwrap();
         assert!(!text.contains("top-secret"), "AcoustID key leaked in {uri}");
         if uri == "coversync://setup/inbox" {
             assert!(text.contains("9876"), "expected key_hint in inbox setup");
         }
     }
 
-    // 5. prompts/list and prompts/get
-    let (status, headers, body) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({ "jsonrpc": "2.0", "id": 5, "method": "prompts/list", "params": {} }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let prompts = parse_mcp_response(&headers, &body);
-    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 3);
-
-    let (status, headers, body) = post_mcp(
-        &router,
-        Some(&token),
-        "n5pro.internal",
-        None,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "prompts/get",
-            "params": {
+    let list = client.request("prompts/list", json!({})).await;
+    assert_eq!(list["prompts"].as_array().unwrap().len(), 3);
+    let prompt = client
+        .request(
+            "prompts/get",
+            json!({
                 "name": "organize_collection",
                 "arguments": { "goal": "Group Studio Ghibli OSTs" }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let prompt = parse_mcp_response(&headers, &body);
-    let msg = prompt["result"]["messages"][0]["content"]["text"]
-        .as_str()
-        .unwrap();
-    assert!(msg.contains("Studio Ghibli OSTs"));
+            }),
+        )
+        .await;
+    let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("Studio Ghibli OSTs"));
 }
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_read_tools_end_to_end_including_cover_images() {
     let tmp = Scratch::new("read-tools");
-    let (state, token, _, _) = setup_mcp_state(tmp.path());
+    let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
-    let png = tiny_png();
-
-    flac(
-        &inbox.join("Album1/01.flac"),
-        &[
-            "ALBUM=Neon Skyline",
-            "ALBUMARTIST=Synthwave",
-            "ARTIST=Synthwave",
-            "TITLE=Midnight Drive",
-            "TRACKNUMBER=1",
-            "DATE=2024",
-            "GENRE=Synthwave;Electronic",
-        ],
+    let track = |file: &str, artist: &str, title: &str, number: &str| {
+        flac(
+            &inbox.join("Album1").join(file),
+            &[
+                "ALBUM=Neon Skyline",
+                "ALBUMARTIST=Synthwave",
+                artist,
+                title,
+                number,
+                "DATE=2024",
+                "GENRE=Synthwave;Electronic",
+            ],
+        );
+    };
+    track(
+        "01.flac",
+        "ARTIST=Synthwave",
+        "TITLE=Midnight Drive",
+        "TRACKNUMBER=1",
     );
-    flac(
-        &inbox.join("Album1/02.flac"),
-        &[
-            "ALBUM=Neon Skyline",
-            "ALBUMARTIST=Synthwave",
-            "ARTIST=Guest Vocal",
-            "TITLE=Afterglow",
-            "TRACKNUMBER=2",
-            "DATE=2024",
-            "GENRE=Synthwave;Electronic",
-        ],
+    track(
+        "02.flac",
+        "ARTIST=Guest Vocal",
+        "TITLE=Afterglow",
+        "TRACKNUMBER=2",
     );
-    std::fs::write(inbox.join("Album1/cover.png"), &png).unwrap();
+    std::fs::write(inbox.join("Album1/cover.png"), tiny_png()).unwrap();
     crate::scan_now(&state);
 
-    let router = app(state.clone());
+    let status = client.tool("get_status", json!({})).await;
+    assert_eq!(status["counts"]["inbox_albums"], 1);
+    let refused = client
+        .call_tool("get_setup", json!({ "section": "bogus" }))
+        .await;
+    assert_eq!(refused["isError"], true);
 
-    // get_status
-    let status_res = call_tool(&router, &token, "get_status", json!({})).await;
-    let status_json: Value =
-        serde_json::from_str(status_res["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(status_json["counts"]["inbox_albums"], 1);
+    let list = client
+        .tool(
+            "list_albums",
+            json!({ "collection": "inbox", "query": "Midnight" }),
+        )
+        .await;
+    assert_eq!(list["total"], 1);
+    let neon = album_id(&list, 0);
 
-    // get_setup (invalid section returns isError: true)
-    let bad_setup = call_tool(&router, &token, "get_setup", json!({ "section": "bogus" })).await;
-    assert_eq!(bad_setup["isError"], json!(true));
+    let genres = client
+        .tool(
+            "list_tag_values",
+            json!({ "collection": "inbox", "kind": "genre" }),
+        )
+        .await;
+    assert_eq!(genres["total_distinct"], 2);
 
-    // list_albums
-    let listed = call_tool(
-        &router,
-        &token,
-        "list_albums",
-        json!({ "collection": "inbox", "query": "Midnight" }),
-    )
-    .await;
-    let list_json: Value =
-        serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(list_json["total"], 1);
-    let album_id = list_json["albums"][0]["id"].as_str().unwrap().to_string();
+    let detail = client.tool("get_album", json!({ "album_id": neon })).await;
+    assert_eq!(detail["tags"]["shared_tags"]["album"], "Neon Skyline");
+    let mixed = detail["tags"]["mixed_tags"].as_array().unwrap();
+    assert!(mixed.contains(&json!("artist")));
 
-    // list_tag_values
-    let facets = call_tool(
-        &router,
-        &token,
-        "list_tag_values",
-        json!({ "collection": "inbox", "kind": "genre" }),
-    )
-    .await;
-    let facets_json: Value =
-        serde_json::from_str(facets["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(facets_json["total_distinct"], 2);
-
-    // get_album (compacted tags)
-    let detail = call_tool(
-        &router,
-        &token,
-        "get_album",
-        json!({ "album_id": album_id }),
-    )
-    .await;
-    let detail_json: Value =
-        serde_json::from_str(detail["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(detail_json["tags"]["shared_tags"]["album"], "Neon Skyline");
-    assert!(
-        detail_json["tags"]["mixed_tags"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("artist"))
-    );
-
-    // get_album_cover returns text metadata + base64 ImageContent
-    let cover = call_tool(
-        &router,
-        &token,
-        "get_album_cover",
-        json!({ "album_id": album_id, "size": 256 }),
-    )
-    .await;
+    // A cover comes as text about it and the picture.
+    let cover = client
+        .call_tool("get_album_cover", json!({ "album_id": neon, "size": 256 }))
+        .await;
     let blocks = cover["content"].as_array().unwrap();
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0]["type"], "text");
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/jpeg");
-    let decoded = base64::engine::general_purpose::STANDARD
+    let picture = base64::engine::general_purpose::STANDARD
         .decode(blocks[1]["data"].as_str().unwrap())
         .unwrap();
-    assert!(decoded.starts_with(&[0xFF, 0xD8]), "expected JPEG bytes");
+    assert!(picture.starts_with(&[0xFF, 0xD8]), "expected JPEG bytes");
 
-    // get_inbox_coverage
-    let cov = call_tool(&router, &token, "get_inbox_coverage", json!({})).await;
-    let cov_json: Value =
-        serde_json::from_str(cov["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(cov_json["albums"], 1);
-    assert_eq!(cov_json["without_art"], 0);
+    let coverage = client.tool("get_inbox_coverage", json!({})).await;
+    assert_eq!(coverage["albums"], 1);
+    assert_eq!(coverage["without_art"], 0);
 
-    // preview_folder_structure
-    let preview = call_tool(
-        &router,
-        &token,
-        "preview_folder_structure",
-        json!({ "structure": "{album_artist}/{year} - {album}/{track_number} - {title}" }),
-    )
-    .await;
-    let prev_json: Value =
-        serde_json::from_str(preview["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(prev_json["error"].is_null());
-    assert!(!prev_json["examples"].as_array().unwrap().is_empty());
+    let preview = client
+        .tool(
+            "preview_folder_structure",
+            json!({ "structure": "{album_artist}/{year} - {album}/{track_number} - {title}" }),
+        )
+        .await;
+    assert!(preview["error"].is_null());
+    assert!(!preview["examples"].as_array().unwrap().is_empty());
 
-    // get_musicbrainz_cover served from cached mb_art without network calls
-    let release_id = "11111111-2222-3333-4444-555555555555";
-    std::fs::create_dir_all(&state.mb_art).unwrap();
-    std::fs::write(state.mb_art.join(format!("{release_id}.png")), &png).unwrap();
-    std::fs::write(
-        state.mb_art.join(format!("{release_id}.json")),
-        serde_json::to_vec(&json!({
-            "width": 1,
-            "height": 1,
-            "extension": "png",
-            "from": "release"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    let mb_cover = call_tool(
-        &router,
-        &token,
-        "get_musicbrainz_cover",
-        json!({ "release_id": release_id }),
-    )
-    .await;
-    let mb_blocks = mb_cover["content"].as_array().unwrap();
-    assert_eq!(mb_blocks.len(), 2);
-    assert_eq!(mb_blocks[1]["type"], "image");
-    assert_eq!(mb_blocks[1]["mimeType"], "image/png");
+    let release = "11111111-2222-3333-4444-555555555555";
+    cache_mb_cover(&state, release);
+    let cover = client
+        .call_tool("get_musicbrainz_cover", json!({ "release_id": release }))
+        .await;
+    let blocks = cover["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["mimeType"], "image/png");
 
-    // identify_album (untagged album finishes locally without network calls)
+    // An album without tags is looked up without asking MusicBrainz.
     flac(&inbox.join("Bare/01.flac"), &[]);
     crate::scan_now(&state);
-    let bare_list = call_tool(
-        &router,
-        &token,
-        "list_albums",
-        json!({ "collection": "inbox", "query": "Bare" }),
-    )
-    .await;
-    let bare_json: Value =
-        serde_json::from_str(bare_list["content"][0]["text"].as_str().unwrap()).unwrap();
-    let bare_id = bare_json["albums"][0]["id"].as_str().unwrap().to_string();
-
-    let id_req = json!({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "tools/call",
-        "params": {
-            "name": "identify_album",
-            "arguments": { "album_id": bare_id },
-            "_meta": { "progressToken": "tok-1" }
-        }
-    });
-    let (status, headers, body) =
-        post_mcp(&router, Some(&token), "n5pro.internal", None, id_req).await;
-    assert_eq!(status, StatusCode::OK, "identify_album: {body}");
-    assert!(
-        body.contains("notifications/progress"),
-        "expected SSE progress notifications on identify_album with progressToken: {body}"
-    );
-    let rpc = parse_mcp_response(&headers, &body);
-    assert_eq!(rpc["result"]["isError"], json!(false));
-    let id_out: Value =
-        serde_json::from_str(rpc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(id_out["candidates"].is_array());
+    let list = client
+        .tool(
+            "list_albums",
+            json!({ "collection": "inbox", "query": "Bare" }),
+        )
+        .await;
+    let found = client
+        .tool_with_progress("identify_album", json!({ "album_id": album_id(&list, 0) }))
+        .await;
+    assert!(found["candidates"].is_array());
 }
 
 // Bugs caught: 0, False positives: 0
@@ -713,11 +519,9 @@ fn identify_reply_moves_shared_suggestions_to_the_album() {
 #[tokio::test]
 async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
     let tmp = Scratch::new("mcp-mutations");
-    let (state, token, _, _) = setup_mcp_state(tmp.path());
+    let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
-    let png = tiny_png();
 
-    // Require genre + art so plan_import exercises both missing tags and art.
     let mut lib_setup = state.lib.library_setup().unwrap();
     lib_setup.rules.required_tags = vec!["genre".into()];
     lib_setup.rules.art.required = true;
@@ -746,256 +550,162 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
             "GENRE=Pop",
         ],
     );
-    std::fs::write(inbox.join("Second/cover.png"), &png).unwrap();
+    std::fs::write(inbox.join("Second/cover.png"), tiny_png()).unwrap();
     crate::scan_now(&state);
+    let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    cache_mb_cover(&state, release);
 
-    // Cache a MusicBrainz release cover for First (no network call needed).
-    let release_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    std::fs::create_dir_all(&state.mb_art).unwrap();
-    std::fs::write(state.mb_art.join(format!("{release_id}.png")), &png).unwrap();
-    std::fs::write(
-        state.mb_art.join(format!("{release_id}.json")),
-        serde_json::to_vec(&json!({
-            "width": 1,
-            "height": 1,
-            "extension": "png",
-            "from": "release"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let list = client
+        .tool(
+            "list_albums",
+            json!({ "collection": "inbox", "sort": "title" }),
+        )
+        .await;
+    let (first, second) = (album_id(&list, 0), album_id(&list, 1));
 
-    let router = app(state.clone());
+    // The first album lacks a genre and a cover, and is imported with both.
+    let plan = client
+        .tool("plan_import", json!({ "album_id": first }))
+        .await;
+    assert_eq!(plan["ready"], false);
+    let failing = plan["failing"].as_array().unwrap();
+    assert!(failing.contains(&json!("genre")), "{failing:?}");
+    let import = json!({
+        "album_id": first,
+        "album_tags": { "genre": "Electronic" },
+        "musicbrainz_art": release,
+    });
+    let plan = client.tool("plan_import", import.clone()).await;
+    assert_eq!(plan["ready"], true);
+    let imported = client.tool("import_album", import).await;
+    let first = imported["album_id"].as_str().unwrap();
+    let imported = client
+        .tool("import_album", json!({ "album_id": second }))
+        .await;
+    let second_in_library = imported["album_id"].as_str().unwrap();
 
-    let listed = call_tool(
-        &router,
-        &token,
-        "list_albums",
-        json!({ "collection": "inbox", "sort": "title" }),
-    )
-    .await;
-    let list_json: Value =
-        serde_json::from_str(listed["content"][0]["text"].as_str().unwrap()).unwrap();
-    let first_id = list_json["albums"][0]["id"].as_str().unwrap().to_string();
-    let second_id = list_json["albums"][1]["id"].as_str().unwrap().to_string();
+    let detail = client.tool("get_album", json!({ "album_id": first })).await;
+    let version = &detail["version"];
+    let track = detail["tracks"][0]["id"].as_i64().unwrap();
+    let path = state.lib.track_path(track).unwrap().unwrap();
 
-    // plan_import without edits is not ready.
-    let plan_bad = call_tool(
-        &router,
-        &token,
-        "plan_import",
-        json!({ "album_id": first_id }),
-    )
-    .await;
-    let plan_bad_json: Value =
-        serde_json::from_str(plan_bad["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(plan_bad_json["ready"], json!(false));
+    let refused = client
+        .call_tool(
+            "update_album_tags",
+            json!({
+                "album_id": first,
+                "version": version,
+                "track_tags": { "not-a-number": { "title": "X" } }
+            }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true);
 
-    // plan_import with genre + cached musicbrainz_art is ready.
-    let plan_ok = call_tool(
-        &router,
-        &token,
-        "plan_import",
-        json!({
-            "album_id": first_id,
-            "album_tags": { "genre": "Electronic" },
-            "musicbrainz_art": release_id,
-        }),
-    )
-    .await;
-    let plan_ok_json: Value =
-        serde_json::from_str(plan_ok["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(plan_ok_json["ready"], json!(true));
+    // A dry run says what a save would do, and touches nothing.
+    let mut edit = json!({
+        "album_id": first,
+        "version": version,
+        "album_tags": { "album": "Renamed Light" },
+        "track_tags": { track.to_string(): { "title": "Intro" } },
+        "dry_run": true
+    });
+    let dry = client.tool("update_album_tags", edit.clone()).await;
+    assert_eq!(dry["files_to_write"], 1);
+    let moves = dry["planned_moves"].as_array().unwrap();
+    assert_eq!(moves.len(), 2, "the track and its cover");
+    assert!(moves[0]["to"].as_str().unwrap().contains("Renamed Light"));
+    assert!(path.exists());
 
-    // import_album executes both imports.
-    let imp1 = call_tool(
-        &router,
-        &token,
-        "import_album",
-        json!({
-            "album_id": first_id,
-            "album_tags": { "genre": "Electronic" },
-            "musicbrainz_art": release_id,
-        }),
-    )
-    .await;
-    assert_eq!(imp1["isError"], json!(false));
-    let imp1_json: Value =
-        serde_json::from_str(imp1["content"][0]["text"].as_str().unwrap()).unwrap();
-    let lib1_id = imp1_json["album_id"].as_str().unwrap().to_string();
-
-    let imp2 = call_tool(
-        &router,
-        &token,
-        "import_album",
-        json!({ "album_id": second_id }),
-    )
-    .await;
-    assert_eq!(imp2["isError"], json!(false));
-    let imp2_json: Value =
-        serde_json::from_str(imp2["content"][0]["text"].as_str().unwrap()).unwrap();
-    let lib2_id = imp2_json["album_id"].as_str().unwrap().to_string();
-
-    // Fetch current version and track id for lib1.
-    let detail = call_tool(&router, &token, "get_album", json!({ "album_id": lib1_id })).await;
-    let detail_json: Value =
-        serde_json::from_str(detail["content"][0]["text"].as_str().unwrap()).unwrap();
-    let ver1 = detail_json["version"].as_str().unwrap().to_string();
-    let track1_id = detail_json["tracks"][0]["id"].as_i64().unwrap();
-    let orig_path = state.lib.track_path(track1_id).unwrap().unwrap();
-
-    // Invalid track_tags key returns tool error.
-    let bad_track = call_tool(
-        &router,
-        &token,
-        "update_album_tags",
-        json!({
-            "album_id": lib1_id,
-            "version": ver1,
-            "track_tags": { "not-a-number": { "title": "X" } }
-        }),
-    )
-    .await;
-    assert_eq!(bad_track["isError"], json!(true));
-
-    // Dry-run rename previews moves without touching disk.
-    let dry = call_tool(
-        &router,
-        &token,
-        "update_album_tags",
-        json!({
-            "album_id": lib1_id,
-            "version": ver1,
-            "album_tags": { "album": "Renamed Light" },
-            "track_tags": { track1_id.to_string(): { "title": "Intro" } },
-            "dry_run": true
-        }),
-    )
-    .await;
-    assert_eq!(dry["isError"], json!(false));
-    let dry_json: Value =
-        serde_json::from_str(dry["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(!dry_json["planned_moves"].as_array().unwrap().is_empty());
-    assert!(orig_path.exists());
-
-    // Real write updates tags, moves files, and broadcasts Notice::AlbumChanged.
     let mut events = state.events.subscribe();
-    let saved = call_tool(
-        &router,
-        &token,
-        "update_album_tags",
-        json!({
-            "album_id": lib1_id,
-            "version": ver1,
-            "album_tags": { "album": "Renamed Light" },
-            "track_tags": { track1_id.to_string(): { "title": "Intro" } }
-        }),
-    )
-    .await;
-    assert_eq!(saved["isError"], json!(false));
-    let saved_json: Value =
-        serde_json::from_str(saved["content"][0]["text"].as_str().unwrap()).unwrap();
-    let renamed_id = saved_json["album_id"].as_str().unwrap().to_string();
-    assert!(!orig_path.exists());
-    let mut saw_change = false;
-    while let Ok(notice) = events.try_recv() {
-        if matches!(notice, crate::events::Notice::AlbumChanged { .. }) {
-            saw_change = true;
-        }
-    }
-    assert!(saw_change);
+    edit["dry_run"] = json!(false);
+    let saved = client.tool("update_album_tags", edit).await;
+    assert_eq!(saved["files_written"], 1);
+    assert_eq!(saved["files_moved"], 2, "the track and its cover");
+    let renamed = &saved["album_id"];
+    assert!(!path.exists());
+    let mut notices = std::iter::from_fn(|| events.try_recv().ok());
+    assert!(notices.any(|n| matches!(n, Notice::AlbumChanged { .. })));
 
-    // Stale version returns structured conflict with current album.
-    let conflict = call_tool(
-        &router,
-        &token,
-        "update_album_tags",
-        json!({
-            "album_id": renamed_id,
-            "version": ver1,
-            "album_tags": { "genre": "Jazz" }
-        }),
-    )
-    .await;
-    assert_eq!(conflict["isError"], json!(true));
-    let conflict_json: Value =
+    // An edit of what the album was before gets the album as it is now, also
+    // when it names a track that has gone since.
+    let conflict = client
+        .call_tool(
+            "update_album_tags",
+            json!({
+                "album_id": renamed,
+                "version": version,
+                "album_tags": { "genre": "Jazz" },
+                "track_tags": { "999999": { "title": "Gone" } }
+            }),
+        )
+        .await;
+    assert_eq!(conflict["isError"], true);
+    let conflict: Value =
         serde_json::from_str(conflict["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(conflict_json["conflict"], json!(true));
-    assert!(conflict_json["album"].is_object());
+    assert_eq!(conflict["conflict"], true);
+    assert!(conflict["album"].is_object());
 
-    // batch_update_albums applies across both Library albums (and emits progress when requested).
-    let batch_req = json!({
-        "jsonrpc": "2.0",
-        "id": 12,
-        "method": "tools/call",
-        "params": {
-            "name": "batch_update_albums",
-            "arguments": {
-                "album_ids": [renamed_id, lib2_id],
+    // The second album has the genre already.
+    let batch = client
+        .tool(
+            "batch_update_albums",
+            json!({
+                "album_ids": [renamed, second_in_library, "nonexistent"],
+                "album_tags": { "genre": "Pop" },
+                "dry_run": true
+            }),
+        )
+        .await;
+    assert_eq!(batch["dry_run"], true);
+    let statuses: Vec<_> = (0..3).map(|i| &batch["results"][i]["status"]).collect();
+    assert_eq!(statuses, ["would_update", "unchanged", "failed"]);
+    let counts = |b: &Value| ["updated", "unchanged", "failed"].map(|k| b[k].as_i64().unwrap());
+    assert_eq!(counts(&batch), [1, 1, 1]);
+    let batch = client
+        .tool_with_progress(
+            "batch_update_albums",
+            json!({
+                "album_ids": [renamed, second_in_library],
                 "album_tags": { "genre": "Pop" },
                 "dry_run": false
-            },
-            "_meta": { "progressToken": "batch-tok-1" }
-        }
-    });
-    let (status, headers, raw_batch_body) =
-        post_mcp(&router, Some(&token), "n5pro.internal", None, batch_req).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "batch_update_albums: {raw_batch_body}"
-    );
-    assert!(
-        raw_batch_body.contains("notifications/progress"),
-        "expected SSE progress notifications on batch_update_albums: {raw_batch_body}"
-    );
-    let batch = parse_mcp_response(&headers, &raw_batch_body)["result"].clone();
-    assert_eq!(batch["isError"], json!(false));
-    let batch_json: Value =
-        serde_json::from_str(batch["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(batch_json["updated"], 1);
-    assert_eq!(batch_json["unchanged"], 1);
-    assert_eq!(batch_json["failed"], 0);
+            }),
+        )
+        .await;
+    assert_eq!(counts(&batch), [1, 1, 0]);
 
-    // undo_import fails on stale version, succeeds with current version.
-    let after = call_tool(&router, &token, "get_album", json!({ "album_id": lib2_id })).await;
-    let after_json: Value =
-        serde_json::from_str(after["content"][0]["text"].as_str().unwrap()).unwrap();
-    let ver2 = after_json["version"].as_str().unwrap().to_string();
-
-    let bad_undo = call_tool(
-        &router,
-        &token,
-        "undo_import",
-        json!({ "album_id": lib2_id, "version": "stale" }),
-    )
-    .await;
-    assert_eq!(bad_undo["isError"], json!(true));
-
-    let undone = call_tool(
-        &router,
-        &token,
-        "undo_import",
-        json!({ "album_id": lib2_id, "version": ver2 }),
-    )
-    .await;
-    assert_eq!(undone["isError"], json!(false));
-    assert!(state.lib.album(&lib2_id).unwrap().is_none());
+    // An import is undone only as the album was last seen.
+    let detail = client
+        .tool("get_album", json!({ "album_id": second_in_library }))
+        .await;
+    let refused = client
+        .call_tool(
+            "undo_import",
+            json!({ "album_id": second_in_library, "version": "stale" }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true);
+    let undone = client
+        .tool(
+            "undo_import",
+            json!({ "album_id": second_in_library, "version": detail["version"] }),
+        )
+        .await;
+    assert_eq!(undone["inbox_id"], second);
+    assert!(state.lib.album(second_in_library).unwrap().is_none());
 }
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_setup_patch_restructure_rescan_and_delete() {
     let tmp = Scratch::new("mcp-maintenance");
-    let (state, token, _, _) = setup_mcp_state(tmp.path());
+    let (state, client) = setup_mcp_state(tmp.path());
     state
         .lib
         .set_acoustid_key(Some("keep-secret-4321"))
         .unwrap();
     let inbox = tmp.path().join("inbox");
-    let trash_dir = tmp.path().join("trash");
-    std::fs::create_dir_all(&trash_dir).unwrap();
-
+    let trash = tmp.path().join("trash");
+    std::fs::create_dir_all(&trash).unwrap();
     flac(
         &inbox.join("MoveMe/01.flac"),
         &[
@@ -1007,206 +717,115 @@ async fn mcp_setup_patch_restructure_rescan_and_delete() {
             "DATE=2023",
         ],
     );
-    let router = app(state.clone());
 
-    // trigger_rescan(wait: false) returns an explicit queued acknowledgement.
-    let queued = call_tool(&router, &token, "trigger_rescan", json!({})).await;
-    assert_eq!(queued["isError"], json!(false));
-    let queued_json: Value =
-        serde_json::from_str(queued["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(queued_json["queued"], json!(true));
+    let queued = client.tool("trigger_rescan", json!({})).await;
+    assert_eq!(queued["queued"], true);
+    let scan = client
+        .tool_with_progress("trigger_rescan", json!({ "wait": true }))
+        .await;
+    assert_eq!(scan["running"], false);
+    assert_eq!(scan["albums"], 1);
 
-    // trigger_rescan(wait: true) with a progressToken emits SSE progress frames and indexes the file.
-    let scan_req = json!({
-        "jsonrpc": "2.0",
-        "id": 10,
-        "method": "tools/call",
-        "params": {
-            "name": "trigger_rescan",
-            "arguments": { "wait": true },
-            "_meta": { "progressToken": "scan-tok-1" }
-        }
-    });
-    let (status, headers, raw_scan_body) =
-        post_mcp(&router, Some(&token), "n5pro.internal", None, scan_req).await;
-    assert_eq!(status, StatusCode::OK, "trigger_rescan: {raw_scan_body}");
-    assert!(
-        raw_scan_body.contains("notifications/progress"),
-        "expected SSE progress notifications on trigger_rescan: {raw_scan_body}"
-    );
-    let scan_rpc = parse_mcp_response(&headers, &raw_scan_body);
-    let scan_res = &scan_rpc["result"];
-    assert_eq!(scan_res["isError"], json!(false));
-    let scan_json: Value =
-        serde_json::from_str(scan_res["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(scan_json["running"], json!(false));
-    assert_eq!(scan_json["albums"], 1);
+    let list = client
+        .tool("list_albums", json!({ "collection": "inbox" }))
+        .await;
+    client
+        .tool("import_album", json!({ "album_id": album_id(&list, 0) }))
+        .await;
 
-    let list_json: Value = serde_json::from_str(
-        call_tool(
-            &router,
-            &token,
-            "list_albums",
-            json!({ "collection": "inbox" }),
+    let saved = client
+        .tool(
+            "update_library_setup",
+            json!({
+                "add_collections": ["Soundtracks"],
+                "art": { "required": true },
+                "structure": "{album_artist}/{year} - {album}/{track_number} - {title}"
+            }),
         )
-        .await["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    let inbox_id = list_json["albums"][0]["id"].as_str().unwrap().to_string();
+        .await;
+    let rules = &saved["setup"]["rules"];
+    assert_eq!(rules["collections"], json!(["Soundtracks"]));
+    assert_eq!(rules["art"]["required"], true);
+    assert_eq!(rules["art"]["file_name"], "cover", "not in the patch");
 
-    // Import into Library so we can test restructure_library.
-    let imp = call_tool(
-        &router,
-        &token,
-        "import_album",
-        json!({ "album_id": inbox_id }),
-    )
-    .await;
-    assert_eq!(imp["isError"], json!(false));
+    // The new structure misplaces the album, until its files are moved.
+    let preview = client.tool("restructure_library", json!({})).await;
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["preview"]["misplaced_count"], 1);
+    let album = &preview["preview"]["albums"][0];
+    assert_eq!(album["title"], "Drift");
+    let to = album["sample_moves"][0]["to"].as_str().unwrap();
+    assert!(to.contains("2023 - Drift"), "{to}");
+    let applied = client
+        .tool("restructure_library", json!({ "dry_run": false }))
+        .await;
+    let done = &applied["restructured"];
+    assert_eq!(done["albums"], 1);
+    assert_eq!(done["files"], 1);
+    assert_eq!(done["failed"], json!([]));
+    let preview = client.tool("restructure_library", json!({})).await;
+    assert_eq!(preview["preview"]["misplaced_count"], 0);
 
-    // Patch Library setup: add collection, partial art patch, and new structure.
-    let setup_res = call_tool(
-        &router,
-        &token,
-        "update_library_setup",
-        json!({
-            "add_collections": ["Soundtracks"],
-            "art": { "required": true },
-            "structure": "{album_artist}/{year} - {album}/{track_number} - {title}"
-        }),
-    )
-    .await;
-    assert_eq!(setup_res["isError"], json!(false));
-    let setup_json: Value =
-        serde_json::from_str(setup_res["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        setup_json["setup"]["rules"]["collections"],
-        json!(["Soundtracks"])
-    );
-    assert_eq!(setup_json["setup"]["rules"]["art"]["required"], json!(true));
-    // Untouched nested art field stays at its existing value ("cover").
-    assert_eq!(
-        setup_json["setup"]["rules"]["art"]["file_name"],
-        json!("cover")
-    );
-
-    // restructure_library defaults to dry_run: true.
-    let preview = call_tool(&router, &token, "restructure_library", json!({})).await;
-    let preview_json: Value =
-        serde_json::from_str(preview["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(preview_json["dry_run"], json!(true));
-    assert_eq!(preview_json["preview"]["misplaced_count"], 1);
-
-    // Apply restructure_library with dry_run: false.
-    let applied = call_tool(
-        &router,
-        &token,
-        "restructure_library",
-        json!({ "dry_run": false }),
-    )
-    .await;
-    let applied_json: Value =
-        serde_json::from_str(applied["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(applied_json["restructured"]["albums"], 1);
-
-    // Add two fresh Inbox albums to test delete_albums guard + trash mode.
-    flac(
-        &inbox.join("DelA/01.flac"),
-        &["ALBUM=DelA", "ARTIST=X", "TITLE=T"],
-    );
-    flac(
-        &inbox.join("DelB/01.flac"),
-        &["ALBUM=DelB", "ARTIST=Y", "TITLE=T"],
-    );
-    call_tool(&router, &token, "trigger_rescan", json!({ "wait": true })).await;
-    let inbox_after: Value = serde_json::from_str(
-        call_tool(
-            &router,
-            &token,
+    let (a, b) = (inbox.join("DelA/01.flac"), inbox.join("DelB/01.flac"));
+    flac(&a, &["ALBUM=DelA", "ARTIST=X", "TITLE=T"]);
+    flac(&b, &["ALBUM=DelB", "ARTIST=Y", "TITLE=T"]);
+    client.tool("trigger_rescan", json!({ "wait": true })).await;
+    let list = client
+        .tool(
             "list_albums",
             json!({ "collection": "inbox", "sort": "title" }),
         )
-        .await["content"][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    let del_a = inbox_after["albums"][0]["id"].as_str().unwrap().to_string();
-    let del_b = inbox_after["albums"][1]["id"].as_str().unwrap().to_string();
+        .await;
+    let (del_a, del_b) = (album_id(&list, 0), album_id(&list, 1));
 
-    // Refuses unknown fields on mutating tools (e.g. accidental dry_run on delete_albums).
-    let bad_field = call_tool(
-        &router,
-        &token,
-        "delete_albums",
-        json!({ "album_ids": [del_a], "dry_run": true }),
-    )
-    .await;
-    assert_eq!(bad_field["isError"], json!(true));
-    assert!(
-        bad_field["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("unknown field"),
-        "expected unknown field error, got: {bad_field}"
-    );
-    assert!(inbox.join("DelA/01.flac").exists());
+    // A field the tool doesn't have is refused: this one's sender expects a
+    // preview.
+    let refused = client
+        .call_tool(
+            "delete_albums",
+            json!({ "album_ids": [del_a], "dry_run": true }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true);
+    let text = refused["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unknown field"), "{text}");
+    assert!(a.exists());
 
-    // Refuses permanent delete without confirm_permanent: true.
-    let refused = call_tool(
-        &router,
-        &token,
-        "delete_albums",
-        json!({ "album_ids": [del_a] }),
-    )
-    .await;
-    assert_eq!(refused["isError"], json!(true));
-    assert!(inbox.join("DelA/01.flac").exists());
+    // Without a trash folder, deleting for good has to be confirmed.
+    let refused = client
+        .call_tool("delete_albums", json!({ "album_ids": [del_a] }))
+        .await;
+    assert_eq!(refused["isError"], true);
+    assert!(a.exists());
+    let deleted = client
+        .tool(
+            "delete_albums",
+            json!({ "album_ids": [del_a], "confirm_permanent": true }),
+        )
+        .await;
+    assert_eq!(deleted["trashed"], false);
+    assert_eq!(deleted["deleted"].as_array().unwrap().len(), 1);
+    assert!(!a.exists());
 
-    // Permanent delete succeeds with confirm_permanent: true.
-    let perm = call_tool(
-        &router,
-        &token,
-        "delete_albums",
-        json!({ "album_ids": [del_a], "confirm_permanent": true }),
-    )
-    .await;
-    assert_eq!(perm["isError"], json!(false));
-    assert!(!inbox.join("DelA/01.flac").exists());
+    // A patch of the suggestions keeps the AcoustID key.
+    let saved = client
+        .tool(
+            "update_inbox_setup",
+            json!({
+                "trash": trash.display().to_string(),
+                "suggestions": { "prefer_english": true }
+            }),
+        )
+        .await;
+    assert_eq!(saved["suggest"]["key_hint"], "4321");
+    let key = state.lib.acoustid_key().unwrap();
+    assert_eq!(key.as_deref(), Some("keep-secret-4321"));
 
-    // Patch Inbox setup: configure trash + toggle prefer_english without losing AcoustID key.
-    let inbox_patch = call_tool(
-        &router,
-        &token,
-        "update_inbox_setup",
-        json!({
-            "trash": trash_dir.display().to_string(),
-            "suggestions": { "prefer_english": true }
-        }),
-    )
-    .await;
-    assert_eq!(inbox_patch["isError"], json!(false));
-    let inbox_patch_json: Value =
-        serde_json::from_str(inbox_patch["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(inbox_patch_json["suggest"]["key_hint"], json!("4321"));
-    assert_eq!(
-        state.lib.acoustid_key().unwrap().as_deref(),
-        Some("keep-secret-4321")
-    );
-
-    // With trash configured, delete_albums moves DelB to trash without confirm_permanent.
-    let trashed = call_tool(
-        &router,
-        &token,
-        "delete_albums",
-        json!({ "album_ids": [del_b] }),
-    )
-    .await;
-    assert_eq!(trashed["isError"], json!(false));
-    let trashed_json: Value =
-        serde_json::from_str(trashed["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(trashed_json["trashed"], json!(true));
-    assert!(trash_dir.join("DelB/01.flac").exists());
+    let deleted = client
+        .tool("delete_albums", json!({ "album_ids": [del_b] }))
+        .await;
+    assert_eq!(deleted["trashed"], true);
+    assert_eq!(deleted["deleted"].as_array().unwrap().len(), 1);
+    assert!(!b.exists());
+    assert!(trash.join("DelB/01.flac").exists());
 }
