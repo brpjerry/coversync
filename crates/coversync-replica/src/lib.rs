@@ -248,7 +248,11 @@ impl Engine {
         options: Options,
     ) -> Result<Self, Error> {
         Ok(Self {
-            api: Arc::new(http::Api::new(server, options.downloads)?),
+            api: Arc::new(http::Api::new(
+                server,
+                &options.client.version,
+                options.downloads,
+            )?),
             storage,
             options: Arc::new(options),
         })

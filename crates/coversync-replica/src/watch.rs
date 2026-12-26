@@ -505,7 +505,7 @@ mod tests {
             tls: Tls::System,
         };
         Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
+            Arc::new(Api::new(&server, "0.0.0", 1).unwrap()),
             WatchOptions::default(),
         )
     }
@@ -548,7 +548,7 @@ mod tests {
             tls: Tls::System,
         };
         let mut w = Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
+            Arc::new(Api::new(&server, "0.0.0", 1).unwrap()),
             WatchOptions::default(),
         );
         let cut = tokio::time::timeout(Duration::from_millis(200), w.next()).await;
@@ -596,7 +596,7 @@ mod tests {
             tls: Tls::System,
         };
         let mut w = Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
+            Arc::new(Api::new(&server, "0.0.0", 1).unwrap()),
             WatchOptions::default(),
         );
         let mut looks = 0;

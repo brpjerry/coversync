@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coversync_core::sync::DeviceSettings;
-use coversync_protocol::{AutoSync, Capabilities, Fact, Listed};
+use coversync_protocol::{AutoSync, Capabilities, Client, Fact, Listed};
 use coversync_replica::{
     CancellationToken, Engine, Entry, Error, FsStorage, Options, Outcome, Partial, Reason,
     ReconcileBy, Report, Server, Source, Storage, Tls, Token, Trigger, WatchOptions,
@@ -1117,6 +1117,41 @@ async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
     assert_eq!(run().await[..2], [("marked", true), ("planned", true)]);
     // The folder has it already: nothing to tell.
     assert_eq!(run().await, [("planned", true)]);
+}
+
+// A sync tells which version of the app runs it, so that Sync setup shows
+// the current one after an update, not the one the device paired with.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_sync_notes_the_apps_version() {
+    let d = Daemon::new("engine-version");
+    let (id, token) = d.device(Scope::Sync);
+    let addr = serve(&d).await;
+    let (_, storage) = folder(&d, "laptop");
+    let client = Client {
+        platform: "linux".into(),
+        version: "9.8.7".into(),
+    };
+    let e = engine(
+        addr,
+        &token,
+        storage,
+        Options {
+            client,
+            ..options()
+        },
+    );
+    sync(&e).await;
+    // Written in the background.
+    for _ in 0..250 {
+        let device = d.state.auth.store().device_info(id).unwrap().unwrap();
+        if device.last_seen_at.is_some() {
+            assert_eq!(device.app_version.as_deref(), Some("9.8.7"));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the token's use wasn't noted");
 }
 
 #[tokio::test]

@@ -86,6 +86,8 @@ pub(crate) struct Api {
     client: Client<Https, Full<Bytes>>,
     base: String,
     auth: HeaderValue,
+    /// The client's version, which Sync setup shows.
+    version: HeaderValue,
 }
 
 /// The server's refusal, as its JSON body gives it.
@@ -98,7 +100,7 @@ struct Problem {
 }
 
 impl Api {
-    pub(crate) fn new(server: &Server, connections: usize) -> Result<Self, Error> {
+    pub(crate) fn new(server: &Server, version: &str, connections: usize) -> Result<Self, Error> {
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         http.set_nodelay(true);
@@ -134,6 +136,8 @@ impl Api {
             base,
             auth: HeaderValue::from_str(&format!("Bearer {}", server.token.0))
                 .expect("checked when the token was made"),
+            version: HeaderValue::from_str(version)
+                .map_err(|_| Error::Protocol(format!("{version:?} isn't a version")))?,
         })
     }
 
@@ -161,7 +165,8 @@ impl Api {
         let mut req = Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base))
-            .header(header::AUTHORIZATION, self.auth.clone());
+            .header(header::AUTHORIZATION, self.auth.clone())
+            .header("coversync-app-version", self.version.clone());
         for (name, value) in headers {
             req = req.header(name, value);
         }
@@ -331,6 +336,6 @@ mod tests {
             token: Token::new("cst_test").unwrap(),
             tls: Tls::Config(Arc::new(config)),
         };
-        assert!(Api::new(&server, 1).is_ok());
+        assert!(Api::new(&server, "0.0.0", 1).is_ok());
     }
 }
