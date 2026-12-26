@@ -149,20 +149,12 @@ async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
 }
 
 pub(crate) async fn current_status(state: &Shared) -> ApiResult<Status> {
-    let scan = state
-        .progress
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let scan = state.scan_progress();
     let library = blocking(state, |s| s.lib.library_version()).await?;
     Ok(Status {
         version: env!("CARGO_PKG_VERSION"),
         scan,
-        hashes: state
-            .hashes
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
+        hashes: state.hash_progress(),
         library,
     })
 }
@@ -181,17 +173,12 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
     let collection = Collection::parse(q.collection.as_deref().unwrap_or("inbox"));
     let albums = blocking(&state, move |s| {
         let appearance = s.lib.appearance()?;
-        let sort_keys: Vec<String> = appearance
-            .extra_sort_keys()
-            .into_iter()
-            .map(String::from)
-            .collect();
-        let filter_keys: Vec<String> = appearance
-            .filter_keys()
-            .into_iter()
-            .map(String::from)
-            .collect();
-        crate::ops::albums::load_albums(s, collection, &sort_keys, &filter_keys)
+        crate::ops::albums::load_albums(
+            s,
+            collection,
+            &appearance.extra_sort_keys(),
+            &appearance.filter_keys(),
+        )
     })
     .await?;
     let mut res = Json(albums).into_response();
@@ -711,11 +698,8 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                         values.insert(rules::COLLECTION.to_string(), col.to_string());
                     }
                 }
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let (to, missing) = t.render_partial(&values, &ext);
+                let ext = template::extension(&path);
+                let (to, missing) = t.render_partial(&values, ext);
                 // A sync leaves missing values out; an import needs them.
                 let goes = q.device || missing.is_empty();
                 found.push(PreviewExample {
@@ -839,19 +823,13 @@ fn cover_caching(current: bool) -> &'static str {
 }
 
 pub(crate) async fn serve_file(path: PathBuf, req: Request, cache: &'static str) -> Response {
-    match ServeFile::new(path).oneshot(req).await {
-        Ok(mut res) => {
-            // Never keep an error, least of all under a URL kept for good.
-            let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
-            let cache = if served { cache } else { "no-store" };
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-            res.into_response()
-        }
-        // ServeFile reports file errors as HTTP responses; its service error
-        // type is Infallible. Newer Rust rejects trying to format that value.
-        Err(never) => match never {},
-    }
+    let Ok(mut res) = ServeFile::new(path).oneshot(req).await;
+    // Never keep an error, least of all under a URL kept for good.
+    let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
+    let cache = if served { cache } else { "no-store" };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    res.into_response()
 }
 
 async fn cover(
@@ -913,10 +891,7 @@ async fn stream(
 ) -> ApiResult<Response> {
     // Found and opened while no save moves files (see `moving`).
     let _moving = state.moving.read().await;
-    let path = blocking(&state, move |s| {
-        s.lib.track_path(id)?.ok_or(coversync_core::Error::NotFound)
-    })
-    .await?;
+    let path = blocking(&state, move |s| s.lib.track_file(id)).await?;
     Ok(serve_file(path, req, "private, max-age=3600").await)
 }
 
@@ -954,10 +929,7 @@ async fn album_tags(
                 .tracks
                 .iter()
                 .map(|t| {
-                    let (path, _) = s
-                        .lib
-                        .track_root(t.id)?
-                        .ok_or(coversync_core::Error::NotFound)?;
+                    let path = s.lib.track_file(t.id)?;
                     Ok(TrackTags {
                         id: t.id,
                         rel_path: t.rel_path.clone(),
@@ -1111,11 +1083,9 @@ pub(crate) async fn write_tags_inner(
             .as_ref()
             .is_some_and(|d| d.album.collection == Collection::Inbox)
         {
-            return Ok(Err(ApiError(
-                StatusCode::FORBIDDEN,
+            return Err(coversync_core::Error::ReadOnly(
                 "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-            )
-            .into()));
+            ));
         }
         if let Some(version) = &body.version
             && current.as_ref().map(|d| &d.version) != Some(version)
@@ -1162,14 +1132,8 @@ pub(crate) async fn write_tags_inner(
         // Every file can take its edits, as it is, before any is written: an
         // album of mixed formats or files isn't left half edited.
         for (track, kinds) in &edits {
-            let (path, _) = s
-                .lib
-                .track_root(*track)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            tags::check_kinds(&path, kinds, custom).map_err(|e| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                coversync_core::Error::Invalid(format!("{name}: {e}"))
-            })?;
+            let path = s.lib.track_file(*track)?;
+            tags::check_kinds(&path, kinds, custom).map_err(|e| named(&path, e))?;
         }
         // The album keeps to the folder structure (see `relocate`).
         let template = lib_setup.template()?;
@@ -1217,18 +1181,12 @@ pub(crate) async fn write_tags_inner(
                 let mut placed = Vec::new();
                 let mut pre_edit_dirs = std::collections::BTreeSet::new();
                 for t in &ids {
-                    let (path, _) = s
-                        .lib
-                        .track_root(*t)?
-                        .ok_or(coversync_core::Error::NotFound)?;
-                    let ext = path
-                        .extension()
-                        .map(|e| e.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let path = s.lib.track_file(*t)?;
+                    let ext = template::extension(&path);
                     let values = match copies.get(t).copied() {
                         Some(saved) => {
                             if let Ok(before) = tags::read_kinds(&path, false, custom)
-                                && let Ok(dest) = template.render(&before.values, &ext)
+                                && let Ok(dest) = template.render(&before.values, ext)
                             {
                                 pre_edit_dirs.insert(scan::album_dir(&dest));
                             }
@@ -1236,7 +1194,7 @@ pub(crate) async fn write_tags_inner(
                         }
                         None => {
                             let v = tags::read_kinds(&path, false, custom)?.values;
-                            if let Ok(dest) = template.render(&v, &ext) {
+                            if let Ok(dest) = template.render(&v, ext) {
                                 pre_edit_dirs.insert(scan::album_dir(&dest));
                             }
                             v
@@ -1735,10 +1693,7 @@ pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced
             .tracks
             .iter()
             .map(|t| {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
+                let path = s.lib.track_file(t.id)?;
                 let values = tags::read_kinds(&path, false, custom)?.values;
                 Ok((path, values))
             })
@@ -3683,16 +3638,9 @@ mod tests {
             .clone();
         let base = state.lib.album(&id).unwrap().unwrap();
 
-        // Hold a pass in the queue after its snapshot has finished. An API
-        // save during it must arrange a subsequent pass, even when several
-        // requests coalesce before the current pass releases its slot.
-        let (started, wait_started) = tokio::sync::oneshot::channel();
-        let (release, wait_release) = tokio::sync::oneshot::channel();
-        crate::queue_hashes(state.clone(), move |_| async move {
-            started.send(()).unwrap();
-            wait_release.await.unwrap();
-        });
-        wait_started.await.unwrap();
+        // Hold the lock as a running pass does. An API save during it must
+        // arrange another pass, which later requests join.
+        let running = state.hash_jobs.lock().await;
         let saved = put(&state, &id, save_on(&base, genre("Rock")))
             .await
             .unwrap()
@@ -3703,7 +3651,7 @@ mod tests {
         for _ in 0..5 {
             crate::spawn_hashes(state.clone());
         }
-        release.send(()).unwrap();
+        drop(running);
         wait_idle(&state).await;
         let after = state.lib.library_hashes().unwrap();
         assert_eq!(after.len(), 3, "tag save automatically queues its rehash");

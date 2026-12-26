@@ -175,16 +175,15 @@ pub fn digest(secret: &str) -> [u8; 32] {
 }
 
 /// 32 random bytes, base64url without padding.
-pub fn random_secret() -> rusqlite::Result<String> {
+pub fn random_secret() -> String {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+    getrandom::fill(&mut bytes).expect("the system gives random bytes");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 /// A new app token: `cst_` and 32 random bytes in base64url.
-pub fn new_token() -> rusqlite::Result<String> {
-    Ok(format!("{TOKEN_PREFIX}{}", random_secret()?))
+pub fn new_token() -> String {
+    format!("{TOKEN_PREFIX}{}", random_secret())
 }
 
 /// Hash a password for storage: argon2id with the crate's defaults (19 MiB,
@@ -356,7 +355,7 @@ impl Store {
         checked: &str,
         now: i64,
     ) -> rusqlite::Result<Option<String>> {
-        let id = random_secret()?;
+        let id = random_secret();
         let conn = self.conn();
         conn.execute(
             "DELETE FROM sessions WHERE seen_at <= ?1",
@@ -471,7 +470,7 @@ impl Store {
         new: &NewDevice,
         now: i64,
     ) -> rusqlite::Result<Option<(i64, String)>> {
-        let token = new_token()?;
+        let token = new_token();
         let hash = &digest(&token)[..];
         let conn = self.conn();
         let id = match new.replace {
@@ -1087,7 +1086,7 @@ mod tests {
                 last_seen_at INTEGER, revoked_at INTEGER);",
         )
         .unwrap();
-        let tokens = [new_token().unwrap(), new_token().unwrap()];
+        let tokens = [new_token(), new_token()];
         for (i, token) in tokens.iter().enumerate() {
             old.execute(
                 "INSERT INTO devices (id, name, scope, token_hash, created_at, last_seen_at)

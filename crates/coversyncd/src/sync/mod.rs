@@ -167,16 +167,8 @@ impl SyncState {
 /// Whether files are being got ready right now: a scan, a hash pass (or
 /// one queued), or cover or Opus files being made. Blocking.
 pub fn preparing_now(state: &Shared) -> bool {
-    state
-        .progress
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .running
-        || state
-            .hashes
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .running
+    state.scan_progress().running
+        || state.hash_progress().running
         || state.hash_pending.load(Ordering::SeqCst)
         || !state
             .sync

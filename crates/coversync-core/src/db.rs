@@ -2746,6 +2746,11 @@ impl Library {
         Ok(self.track_root(id)?.map(|(path, _)| path))
     }
 
+    /// [`Library::track_path`] of a track that has to be there.
+    pub fn track_file(&self, id: i64) -> Result<PathBuf> {
+        self.track_path(id)?.ok_or(Error::NotFound)
+    }
+
     /// A track's file and the folder it was found in.
     pub fn track_root(&self, id: i64) -> Result<Option<(PathBuf, PathBuf)>> {
         let conn = self.conn();
@@ -3120,11 +3125,8 @@ impl Library {
                         values.insert(rules::COLLECTION.to_string(), ov.to_string());
                     }
                 }
-                let ext = Path::new(&r.track.rel_path)
-                    .extension()
-                    .map(|e| e.to_string_lossy())
-                    .unwrap_or_default();
-                let Ok(dest) = template.render(&values, &ext) else {
+                let ext = crate::template::extension(&r.track.rel_path);
+                let Ok(dest) = template.render(&values, ext) else {
                     continue;
                 };
                 let entry = by_album.entry(r.track.album_id).or_insert_with(|| {

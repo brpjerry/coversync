@@ -1,5 +1,6 @@
 [package]
 name = "coversyncd"
+description = "Music library manager and tag editor with a web UI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

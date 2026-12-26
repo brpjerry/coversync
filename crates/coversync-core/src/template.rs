@@ -68,7 +68,7 @@
 //! up to where it goes.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -1744,6 +1744,14 @@ fn shorten(value: &str, max: usize) -> String {
     } else {
         tidy.to_string()
     }
+}
+
+/// A path's extension, or nothing.
+pub fn extension<P: AsRef<Path> + ?Sized>(path: &P) -> &str {
+    path.as_ref()
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
 }
 
 /// Trim, drop trailing dots (Windows), and cap the length of one component.

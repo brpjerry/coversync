@@ -29,7 +29,7 @@ use crate::ops::identify::{
     MAX_RESCAN_TIMEOUT_SECS, identify_and_wait, rescan_and_wait,
 };
 use crate::ops::import::{ImportParams, execute_import_unified, plan_import_unified, undo_import};
-use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
+use crate::ops::maintenance::{apply_restructure, preview_restructure};
 use crate::ops::saves::undo_saves;
 use crate::ops::setup::{
     InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
@@ -37,6 +37,7 @@ use crate::ops::setup::{
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::spawn_scan;
 use crate::suggest::{IdentifyRequest, mb_cover};
+use crate::trash;
 
 /// Why a tool did nothing: the text of its reply, which is marked as an error.
 pub struct ToolError(String);
@@ -688,7 +689,7 @@ impl CoversyncMcp {
         open_world_hint = false
     ))]
     async fn delete_albums(&self, Parameters(p): Parameters<DeleteAlbumsToolParams>) -> ToolResult {
-        json_ok(&delete_albums(&self.state, p.album_ids, p.confirm_permanent).await?)
+        json_ok(&trash::delete_albums(&self.state, p.album_ids, p.confirm_permanent).await?)
     }
 
     /// Patch Library setup rules, folder structure, collections, custom tags,

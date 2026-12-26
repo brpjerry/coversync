@@ -33,19 +33,12 @@ pub struct NotDeleted {
 }
 
 #[derive(Serialize)]
-pub struct DeleteResult {
-    pub deleted: Vec<Deleted>,
-    /// Albums that weren't, or not whole, and why.
-    pub failed: Vec<NotDeleted>,
-}
-
-/// Outcome returned to callers (like MCP) that also want trash metadata.
-#[derive(Serialize)]
 pub struct DeleteOutcome {
     pub trashed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_days: Option<u32>,
     pub deleted: Vec<Deleted>,
+    /// Albums that weren't, or not whole, and why.
     pub failed: Vec<NotDeleted>,
 }
 
@@ -76,12 +69,8 @@ fn kept_folders(s: &crate::AppState, setup: &InboxSetup) -> coversync_core::Resu
 pub async fn delete(
     State(state): State<Shared>,
     Json(req): Json<DeleteRequest>,
-) -> ApiResult<Json<DeleteResult>> {
-    let outcome = delete_albums(&state, req.albums, true).await?;
-    Ok(Json(DeleteResult {
-        deleted: outcome.deleted,
-        failed: outcome.failed,
-    }))
+) -> ApiResult<Json<DeleteOutcome>> {
+    delete_albums(&state, req.albums, true).await.map(Json)
 }
 
 /// Shared deletion helper. When `allow_permanent` is false and no trash folder
@@ -91,6 +80,11 @@ pub async fn delete_albums(
     albums: Vec<String>,
     allow_permanent: bool,
 ) -> ApiResult<DeleteOutcome> {
+    if albums.is_empty() {
+        return Err(
+            coversync_core::Error::Invalid("Choose at least one album to delete.".into()).into(),
+        );
+    }
     exclusively(state, move |s| {
         // The albums' files are where the index says: none left part way
         // by a save that stopped (as an import makes sure).

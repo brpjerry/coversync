@@ -575,7 +575,6 @@ async fn a_device_follows_the_library() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[tokio::test]
 async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
     use std::os::unix::fs::PermissionsExt;
@@ -766,7 +765,6 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
 // A folder the first scan of a new index can't read has unknown tracks, not
 // none.
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[tokio::test]
 async fn a_folder_the_first_scan_cant_read_deletes_nothing() {
     use std::os::unix::fs::PermissionsExt;
@@ -889,7 +887,6 @@ async fn downloads_resume_and_changed_files_are_gone() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[tokio::test]
 async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
     use std::os::unix::fs::PermissionsExt;

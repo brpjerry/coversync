@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use coversync_core::opus::Made;
-use coversync_protocol::{Capabilities, Client, EndReport, Fact, Failure};
+use coversync_protocol::{Capabilities, EndReport, Fact, Failure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -24,8 +24,7 @@ CREATE TABLE IF NOT EXISTS sync_devices (
     device_id       INTEGER PRIMARY KEY,
     -- From the last reconcile of the device's folder; null before the first.
     epoch           TEXT,
-    -- What the device last said about itself and its storage (JSON).
-    client          TEXT,
+    -- What the device last said about its storage (JSON).
     capabilities    TEXT,
     -- Asked for in Sync setup: a reconcile, a sync, removing other files.
     check_requested INTEGER NOT NULL DEFAULT 0,
@@ -113,12 +112,10 @@ pub struct LastSession {
 #[derive(Debug, Clone, Default)]
 pub struct DeviceState {
     pub epoch: Option<String>,
-    pub client: Client,
     pub capabilities: Capabilities,
     pub check_requested: bool,
     pub sync_requested: bool,
     pub remove_other: bool,
-    pub target: Option<String>,
     pub changed_at: Option<i64>,
     pub last: Option<LastSession>,
 }
@@ -221,22 +218,20 @@ impl Store {
         let found = self
             .conn()
             .query_row(
-                "SELECT epoch, client, capabilities, check_requested, sync_requested,
-                    remove_other, target, changed_at, last
+                "SELECT epoch, capabilities, check_requested, sync_requested,
+                    remove_other, changed_at, last
                  FROM sync_devices WHERE device_id = ?1",
                 [id],
                 |r| {
                     Ok(DeviceState {
                         epoch: r.get(0)?,
-                        client: parse(r.get(1)?),
-                        capabilities: parse(r.get(2)?),
-                        check_requested: r.get(3)?,
-                        sync_requested: r.get(4)?,
-                        remove_other: r.get(5)?,
-                        target: r.get(6)?,
-                        changed_at: r.get(7)?,
+                        capabilities: parse(r.get(1)?),
+                        check_requested: r.get(2)?,
+                        sync_requested: r.get(3)?,
+                        remove_other: r.get(4)?,
+                        changed_at: r.get(5)?,
                         last: r
-                            .get::<_, Option<String>>(8)?
+                            .get::<_, Option<String>>(6)?
                             .and_then(|t| serde_json::from_str(&t).ok()),
                     })
                 },
@@ -255,17 +250,12 @@ impl Store {
     }
 
     /// What a starting session says about the device.
-    pub fn session_started(
-        &self,
-        id: i64,
-        client: &Client,
-        capabilities: &Capabilities,
-    ) -> rusqlite::Result<()> {
+    pub fn session_started(&self, id: i64, capabilities: &Capabilities) -> rusqlite::Result<()> {
         let conn = self.conn();
         Self::ensure(&conn, id)?;
         conn.execute(
-            "UPDATE sync_devices SET client = ?2, capabilities = ?3 WHERE device_id = ?1",
-            params![id, json(client), json(capabilities)],
+            "UPDATE sync_devices SET capabilities = ?2 WHERE device_id = ?1",
+            params![id, json(capabilities)],
         )?;
         Ok(())
     }
@@ -562,22 +552,6 @@ impl Store {
             )?;
             Ok(())
         })
-    }
-
-    pub fn cover(&self, version: &str, width: u32) -> rusqlite::Result<Option<CoverFile>> {
-        self.conn()
-            .query_row(
-                "SELECT hash, size, ext FROM sync_covers WHERE version = ?1 AND width = ?2",
-                params![version, width],
-                |r| {
-                    Ok(CoverFile {
-                        hash: r.get(0)?,
-                        size: r.get::<_, i64>(1)? as u64,
-                        ext: r.get(2)?,
-                    })
-                },
-            )
-            .optional()
     }
 
     /// Every cover file made, by (art version, width).

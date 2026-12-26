@@ -989,11 +989,11 @@ the UI calls `POST /__coversync-app/v1/capabilities` once on its own origin to
 retrieve the capability list, showing app-dependent UI only when advertised so
 older apps remain compatible with newer UIs and vice versa. The proxy handles
 this path directly and never forwards it (`crates/coversync-proxy/src/app.rs`;
-commands are in `crates/coversync-desktop-core/src/bridge.rs`), and `coversyncd`
-serves nothing at that route. Only a page from the server's own UI can call it:
-requests require the proxy cookie, `Sec-Fetch-Site: same-origin`, the proxy's
-`Origin`, and a JSON body, blocking external pages, cross-origin or sandboxed
-frames, and pages from another server in the same window. All exposed commands
+commands are in `crates/coversync-desktop-core/src/bridge.rs`). Only a page from
+the server's own UI can call it: requests require the proxy cookie,
+`Sec-Fetch-Site: same-origin`, the proxy's `Origin`, and a JSON body, blocking
+external pages, cross-origin or sandboxed frames, and pages from another server
+in the same window. All exposed commands
 are safe for page scripts: none accept file paths, expose credentials, or change
 the active server. In a normal browser, `Coversync-App` is absent and the UI
 never makes this request.
