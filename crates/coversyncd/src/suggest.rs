@@ -154,10 +154,8 @@ pub struct IdentifyRequest {
     /// Inbox album ID to identify via AcoustID fingerprints and MusicBrainz.
     pub album_id: String,
     /// Optional MusicBrainz release MBID to switch to using cached identification evidence.
-    #[serde(default)]
     pub release_id: Option<String>,
     /// Override Inbox setup's Prefer English / romanization toggle for this lookup.
-    #[serde(default)]
     pub romanize: Option<bool>,
     /// Re-run identification even if a recent result is cached in memory.
     #[serde(default)]

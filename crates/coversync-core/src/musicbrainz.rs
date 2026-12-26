@@ -132,7 +132,6 @@ struct LookupResponse {
 struct BatchEntry {
     index: usize,
     /// As sent, to be saved.
-    #[serde(default)]
     results: Option<serde_json::Value>,
 }
 
@@ -631,7 +630,6 @@ pub struct Alias {
     pub name: String,
     pub locale: Option<String>,
     /// The name to use for its locale.
-    #[serde(default)]
     pub primary: Option<bool>,
     /// "Artist name", "Legal name", "Search hint"…
     #[serde(rename = "type")]

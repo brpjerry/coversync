@@ -351,9 +351,7 @@ async fn sync_paths(
 
 #[derive(Deserialize)]
 struct DeviceChange {
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     scope: Option<Scope>,
 }
 
@@ -424,7 +422,6 @@ struct NewPairing {
     name: String,
     scope: Scope,
     /// The device to replace (Replace an existing device).
-    #[serde(default)]
     replace: Option<i64>,
 }
 
@@ -601,11 +598,8 @@ fn private_transport(peer: Option<IpAddr>, headers: &HeaderMap) -> bool {
 #[derive(Deserialize)]
 struct AboutDevice {
     /// What the device runs on, such as "android" or "linux".
-    #[serde(default)]
     platform: Option<String>,
-    #[serde(default)]
     app_version: Option<String>,
-    #[serde(default)]
     hostname: Option<String>,
 }
 

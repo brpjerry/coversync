@@ -446,7 +446,6 @@ pub struct EndReport {
     pub bytes: u64,
     #[serde(default)]
     pub seconds: u64,
-    #[serde(default)]
     pub free_bytes: Option<u64>,
 }
 

@@ -91,7 +91,6 @@ pub struct ListAlbumsParams {
     /// Optional case-insensitive text search across album title, artist, album artist,
     /// track titles, genre, relative paths, and indexed tag values. Each word has to
     /// match somewhere on the album.
-    #[serde(default)]
     pub query: Option<String>,
     /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
     /// "collection", custom tag id, or "needs_attention") to accepted values.
@@ -103,20 +102,16 @@ pub struct ListAlbumsParams {
     pub filters: HashMap<String, Vec<String>>,
     /// Filter by whether an album needs attention (missing required tags, art, or
     /// incomplete numbering). True = needs attention, false = clean.
-    #[serde(default)]
     pub needs_attention: Option<bool>,
     /// If true, return only albums with no cover art.
     #[serde(default)]
     pub missing_cover: bool,
     /// Sort field: "recent" (newest first by default), "title", "artist", "year",
     /// "genre", or any catalog/custom tag kind id.
-    #[serde(default)]
     pub sort: Option<String>,
     /// Sort direction: "asc" or "desc". Defaults to "desc" for "recent", "asc" otherwise.
-    #[serde(default)]
     pub order: Option<SortOrder>,
     /// Page size (1–100, default 25).
-    #[serde(default)]
     pub limit: Option<usize>,
     /// Zero-based pagination offset (default 0).
     #[serde(default)]

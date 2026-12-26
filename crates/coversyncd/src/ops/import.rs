@@ -49,13 +49,10 @@ pub struct ImportParams {
     #[schemars(with = "HashMap<String, HashMap<String, String>>")]
     pub track_tags: HashMap<i64, HashMap<String, String>>,
     /// Optional MusicBrainz release MBID whose Cover Art Archive front cover should be used.
-    #[serde(default)]
     pub musicbrainz_art: Option<String>,
     /// Optional MusicBrainz release-group MBID fallback when the release has no front cover.
-    #[serde(default)]
     pub musicbrainz_release_group: Option<String>,
     /// Optional base64-encoded JPEG, PNG, or WebP cover image to use on import.
-    #[serde(default)]
     pub art_base64: Option<String>,
 }
 
