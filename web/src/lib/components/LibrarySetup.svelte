@@ -28,21 +28,19 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Toggle from './Toggle.svelte';
 	import type { ArtPlacement, TagKind } from '#lib/api.ts';
-	import { count, fold } from '#lib/format.ts';
+	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import SaveBar from './SaveBar.svelte';
 
 	interface Props {
-		/** Filter text from the top bar's search field. */
-		query: string;
 		scanning: boolean;
 		/** Bumped when an Inbox scan finishes, to refresh coverage. */
 		generation: number;
 		back: Back;
 		oncustomtags?: () => void;
 	}
-	let { query, scanning, generation, back, oncustomtags }: Props = $props();
+	let { scanning, generation, back, oncustomtags }: Props = $props();
 
 	setup.load();
 	$effect(() => {
@@ -83,15 +81,9 @@
 		return `${count(c.tracks)} of ${count(setup.coverage.tracks)} Inbox tracks · complete on ${count(c.albums)} albums`;
 	}
 
-	let terms = $derived(fold(query).split(/\s+/).filter(Boolean));
 	let groups = $derived(
 		setup.groups
-			.map((g) => ({
-				...g,
-				kinds: setup.kinds.filter(
-					(k) => k.group === g.id && terms.every((t) => fold(`${k.label} ${k.id}`).includes(t))
-				)
-			}))
+			.map((g) => ({ ...g, kinds: setup.kinds.filter((k) => k.group === g.id) }))
 			.filter((g) => g.kinds.length)
 	);
 
@@ -122,7 +114,6 @@
 			open['custom'] = true;
 		}
 	});
-	const isOpen = (id: string) => terms.length > 0 || !!open[id];
 
 	/** The cover file name as it will be saved (the daemon trims the same way). */
 	let artName = $derived(
@@ -659,13 +650,13 @@
 
 				{#snippet tagGroup(g: (typeof groups)[number])}
 					{const state = $derived(groupState(g.kinds))}
-					<div class={['group', { open: isOpen(g.id) }]}>
+					<div class={['group', { open: open[g.id] }]}>
 						<div class="group-head">
 							<button
 								class="group-toggle"
-								aria-expanded={isOpen(g.id)}
+								aria-expanded={open[g.id]}
 								aria-controls="group-{g.id}"
-								onclick={() => (open[g.id] = !isOpen(g.id))}
+								onclick={() => (open[g.id] = !open[g.id])}
 							>
 								<span class="chevron"><ChevronRight size={16} /></span>
 								<span class="group-label">{g.label}</span>
@@ -692,7 +683,7 @@
 								/>
 							</label>
 						</div>
-						{#if isOpen(g.id)}
+						{#if open[g.id]}
 							<ul
 								id="group-{g.id}"
 								class="kinds"
@@ -727,7 +718,7 @@
 				{/each}
 				{#if customGroup}
 					{@render tagGroup(customGroup)}
-				{:else if !terms.length}
+				{:else}
 					<div class="group custom-empty">
 						<div class="group-head">
 							<div class="group-toggle static">
@@ -745,15 +736,11 @@
 						label="Show all tags"
 						count={otherGroups.reduce((n, g) => n + g.kinds.length, 0)}
 						badge={hiddenRequired ? `${hiddenRequired} required` : undefined}
-						forceOpen={terms.length > 0}
 					>
 						{#each otherGroups as g (g.id)}
 							{@render tagGroup(g)}
 						{/each}
 					</ShowAll>
-				{/if}
-				{#if !groups.length}
-					<p class="no-match">No tags match “{query}”.</p>
 				{/if}
 			</div>
 
@@ -1490,11 +1477,6 @@
 
 	input[type='checkbox']:active {
 		transform: scale(0.88);
-	}
-
-	.no-match {
-		margin: 4px 0;
-		color: var(--text-3);
 	}
 
 	@media (max-width: 760px) {

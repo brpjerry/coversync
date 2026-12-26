@@ -11,37 +11,21 @@
 		count?: number;
 		/** Hidden items that are selected, e.g. "2 required"; shown while closed. */
 		badge?: string;
-		/** Keep it open regardless, e.g. while a filter is typed. */
-		forceOpen?: boolean;
 		/** Whether it's open, for a parent that keeps it (bind:open). */
 		open?: boolean;
 		children: Snippet;
 	}
-	let {
-		label,
-		count,
-		badge,
-		forceOpen = false,
-		open = $bindable(false),
-		children
-	}: Props = $props();
-	let shown = $derived(open || forceOpen);
+	let { label, count, badge, open = $bindable(false), children }: Props = $props();
 </script>
 
 <div class="show-all">
-	<button
-		type="button"
-		class="toggle"
-		aria-expanded={shown}
-		onclick={() => (open = !shown)}
-		disabled={forceOpen}
-	>
-		<span class={['chev', { open: shown }]}><ChevronRight size={15} /></span>
-		{shown ? label.replace(/^Show all/, 'Hide') : label}
-		{#if count !== undefined && !shown}<span class="count tabular">{count}</span>{/if}
-		{#if badge && !shown}<span class="badge">{badge}</span>{/if}
+	<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
+		<span class={['chev', { open }]}><ChevronRight size={15} /></span>
+		{open ? label.replace(/^Show all/, 'Hide') : label}
+		{#if count !== undefined && !open}<span class="count tabular">{count}</span>{/if}
+		{#if badge && !open}<span class="badge">{badge}</span>{/if}
 	</button>
-	{#if shown}
+	{#if open}
 		<div class="content" transition:slide={{ duration: 280, easing: cubicOut }}>
 			{@render children()}
 		</div>
@@ -65,11 +49,8 @@
 		color: var(--text-2);
 		transition: color 160ms;
 	}
-	.toggle:hover:not(:disabled) {
+	.toggle:hover {
 		color: var(--text);
-	}
-	.toggle:disabled {
-		cursor: default;
 	}
 	.chev {
 		display: grid;

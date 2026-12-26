@@ -15,8 +15,6 @@
 	import TagListEditor from './TagListEditor.svelte';
 
 	interface Props {
-		/** Filter text from the top bar's search field. */
-		query: string;
 		/** Saved: album data needs refreshing for any new sorts or filters. */
 		onsaved: () => void;
 		back: Back;
@@ -25,7 +23,7 @@
 		/** Albums to preview the cover size with. */
 		albums: Album[];
 	}
-	let { query, onsaved, back, gridWidth, albums }: Props = $props();
+	let { onsaved, back, gridWidth, albums }: Props = $props();
 
 	appearance.refresh();
 
@@ -113,7 +111,6 @@
 				<TagListEditor
 					list={appearance.sorts}
 					choices={appearance.sortable}
-					{query}
 					place="the sort menu"
 				/>
 			</div>
@@ -138,7 +135,6 @@
 				<TagListEditor
 					list={appearance.filters}
 					choices={appearance.filterable}
-					{query}
 					place="the sidebar"
 					empty="No filter tags selected."
 				/>

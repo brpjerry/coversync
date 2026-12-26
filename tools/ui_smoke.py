@@ -992,11 +992,6 @@ def main():
         d.click_text("main", "Credits")
         time.sleep(0.6)
         d.shot(out / f"1e-setup-essentials-{tag}.png")
-        d.type(".search input", "musicbrainz")
-        time.sleep(0.6)
-        print("filtered kinds:", d.js("return document.querySelectorAll('.kind').length"))
-        d.shot(out / f"1f-setup-filter-{tag}.png")
-        d.click(".search .clear")
         if "--save" in sys.argv:
             d.click_text("main", "Save")
             d.wait("return !!document.querySelector('.toast')")

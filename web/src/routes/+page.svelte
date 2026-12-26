@@ -233,8 +233,7 @@
 	/** Albums the sort and search leave, in order; the sidebar's tag filters narrow them. */
 	let searched = $derived.by(() => {
 		const list = sorted(source, activeSort);
-		// Setup screens use the search field for their own lists.
-		const terms = isSetup(view) ? [] : fold(query).split(/\s+/).filter(Boolean);
+		const terms = fold(query).split(/\s+/).filter(Boolean);
 		return terms.length
 			? list.filter((a) => terms.every((t) => haystack.get(a.id)!.includes(t)))
 			: list;
@@ -2137,7 +2136,6 @@
 				<div class="view" in:fly={{ x: 28 * direction, duration: 420, easing: cubicOut }}>
 					{#if view === 'library-setup'}
 						<LibrarySetup
-							{query}
 							back={setupBack}
 							scanning={status?.scan.running ?? false}
 							generation={dataGeneration}
@@ -2145,7 +2143,6 @@
 						/>
 					{:else if view === 'appearance'}
 						<AppearanceSetup
-							{query}
 							back={setupBack}
 							onsaved={loadAlbums}
 							{gridWidth}

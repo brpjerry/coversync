@@ -57,19 +57,11 @@
 
 	// Each setup screen sits under its collection's tab.
 	let tab = $derived(collection(view));
-	/** Filters only apply to album grids, not setup screens. */
+	/** Search and filters only apply to album grids, not setup screens. */
 	let setup = $derived(isSetup(view));
-	/** Library setup and Appearance reuse the search field to filter tags. */
-	let filtering = $derived(view === 'library-setup' || view === 'appearance');
-	/** Inbox setup, custom tags and sync setup have nothing to search. */
-	let searchable = $derived(
-		view !== 'inbox-setup' && view !== 'custom-tags-setup' && view !== 'sync-setup'
-	);
 	/** Phones: the field is too short for the long placeholder. */
 	const phone = new MediaQuery('max-width: 600px');
-	let placeholder = $derived(
-		filtering ? 'Filter tags' : phone.current ? 'Search' : 'Search albums, artists, genres'
-	);
+	let placeholder = $derived(phone.current ? 'Search' : 'Search albums, artists, genres');
 
 	let pct = $derived.by(() => {
 		if (!scan?.running) return 0;
@@ -113,15 +105,15 @@
 		</div>
 	</div>
 
-	<label class={['search', { disabled: !searchable }]}>
+	<label class={['search', { disabled: setup }]}>
 		<Search size={16} />
-		<span class="sr-only">{filtering ? 'Filter tags' : 'Search albums'}</span>
+		<span class="sr-only">Search albums</span>
 		<input
 			bind:this={search}
 			bind:value={query}
 			type="search"
 			{placeholder}
-			disabled={!searchable}
+			disabled={setup}
 			spellcheck="false"
 			autocomplete="off"
 		/>
