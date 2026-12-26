@@ -61,13 +61,10 @@ class WordsTest {
         assertEquals("Syncs once the phone is on Wi-Fi and charging.", why(pending.copy(chargingOnly = true)))
         assertEquals("Syncs at 1060000 if nothing else changes.", why(now = 1_059_999))
         assertEquals("The next sync starts soon.", why())
-        val stopped = LastSync(
-            beganAt = 0, endedAt = 1_000_001, complete = false, stopped = true, message = null,
-            files = 0, bytes = 0, deleted = 0, shortBytes = 0, failed = 0, failures = emptyList(),
-        )
         val waits = "The last sync was stopped. The next one starts when your library changes."
         assertEquals(waits, why(last = stopped))
         assertEquals(waits, why(last = stopped, now = 1_059_999))
+        assertEquals(waits, why(last = stopped, phone = wifi.copy(unmetered = false)))
         // The library changed since.
         assertEquals("Syncs at 1060000 if nothing else changes.", why(last = stopped.copy(endedAt = 999_999), now = 1_059_999))
     }

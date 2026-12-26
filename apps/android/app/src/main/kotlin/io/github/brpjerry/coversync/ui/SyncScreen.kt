@@ -151,6 +151,7 @@ private fun Standing(model: MainModel, library: LibraryModel) {
     val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
     val phone by model.phone.collectAsStateWithLifecycle()
     val trouble by library.trouble.collectAsStateWithLifecycle()
+    val last by model.last.collectAsStateWithLifecycle()
     val now = check
     val quiet = MaterialTheme.colorScheme.outline
     val error = MaterialTheme.colorScheme.error
@@ -191,7 +192,9 @@ private fun Standing(model: MainModel, library: LibraryModel) {
             FolderButton(model)
         }
         phone?.online == false -> {
-            Hero("Offline", "Syncs once the phone is online.", R.drawable.ic_cloud_off, quiet)
+            // One that was stopped may wait for more than that.
+            val why = "Syncs once the phone is online.".takeIf { last?.stopped != true }
+            Hero("Offline", why, R.drawable.ic_cloud_off, quiet)
             SyncButton(model)
         }
         now is Check.Away -> {
