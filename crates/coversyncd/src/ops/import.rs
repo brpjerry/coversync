@@ -66,10 +66,10 @@ pub async fn execute_import(
     musicbrainz_art: Option<String>,
 ) -> ApiResult<ImportResult> {
     let result = exclusively(state, move |s| {
-        // Tracks a save that stopped left part way go back first: one of them
-        // may be this album's, or have to come back to a path the import
-        // would take. (Not while the tag editor reads a file there.) The jobs
-        // lock keeps a save from recording moves meanwhile.
+        // Tracks a save that stopped left part way go back first, so the import
+        // won't write onto a path one of them has to come back to. (Not while
+        // the tag editor reads a file there.) The jobs lock keeps a save from
+        // recording moves meanwhile.
         if !s.lib.recorded_moves()?.is_empty() {
             let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "imported")?;
