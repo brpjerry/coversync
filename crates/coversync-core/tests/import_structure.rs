@@ -1215,7 +1215,7 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
             .into();
     s.lib.set_library_setup(ls.clone()).unwrap();
     let tmpl = ls.template().unwrap();
-    let req = import::required_kinds(&ls);
+    let req = import::required_kinds(&ls.rules, Some(&tmpl));
     assert!(!req.iter().any(|k| k == "album_artist"));
     let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s
@@ -1501,7 +1501,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     }
     rescan(&s3);
     let tmpl = ls.template().unwrap();
-    let req = import::required_kinds(&ls);
+    let req = import::required_kinds(&ls.rules, Some(&tmpl));
     assert!(req.iter().any(|k| k == "date"));
     let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
     let albums = s3

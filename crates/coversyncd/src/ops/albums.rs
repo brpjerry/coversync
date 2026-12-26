@@ -37,7 +37,8 @@ pub fn load_albums_and_tracks(
     filter_keys: &[String],
 ) -> coversync_core::Result<Vec<(Album, Vec<Track>)>> {
     let setup = s.lib.library_setup()?;
-    let mut required = import::required_kinds(&setup);
+    let template = setup.template().ok();
+    let mut required = import::required_kinds(&setup.rules, template.as_ref());
     if setup.rules.art.required {
         required.push(art::ART.to_string());
     }
@@ -46,7 +47,6 @@ pub fn load_albums_and_tracks(
     let autofill = (collection == Collection::Inbox)
         .then(|| s.lib.inbox_setup().map(|i| i.autofill))
         .transpose()?;
-    let template = setup.template().ok();
     let sort_refs: Vec<&str> = sort_keys.iter().map(String::as_str).collect();
     let filter_refs: Vec<&str> = filter_keys.iter().map(String::as_str).collect();
     s.lib.albums_and_tracks(

@@ -331,6 +331,41 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
 
 /// As in the web UI and the Android app: albums without a value come last in
 /// either order, and equal ones stay by artist.
+/// A structure an earlier version accepted may stop parsing: albums are then
+/// judged by the rules alone.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
+    let tmp = Scratch::new("bad-structure");
+    let state = setup_state(tmp.path());
+    let mut lib_setup = state.lib.library_setup().unwrap();
+    lib_setup.rules.required_tags = vec!["genre".into()];
+    state.lib.set_library_setup(lib_setup).unwrap();
+    rusqlite::Connection::open(tmp.path().join("state").join(coversync_core::db::LOCAL_DB))
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = json_set(value, '$.structure', '{album')
+             WHERE key = 'library_setup'",
+            [],
+        )
+        .unwrap();
+    assert!(state.lib.library_setup().unwrap().template().is_err());
+
+    // No genre, and none of the album artist the default structure needs.
+    flac(
+        &tmp.path().join("inbox/A/01.flac"),
+        &["ALBUM=Starlight", "TITLE=Opening"],
+    );
+    scan_now(&state);
+    let params = ListAlbumsParams {
+        collection: Collection::Inbox,
+        ..Default::default()
+    };
+    let res = list_albums(&state, params).await.unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.albums[0].attention.as_ref().unwrap().missing, ["genre"]);
+}
+
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn sorting_albums_puts_those_without_a_value_last() {

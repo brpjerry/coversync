@@ -2817,6 +2817,46 @@ mod tests {
         assert_eq!(parsed.disagreeing(&[&t1, &t2_diff_series]), ["series"]);
     }
 
+    // Bugs caught: 0, False positives: 1
+    #[test]
+    fn album_wide_values_that_differ_would_split_the_album() {
+        let disagreeing = |structure: &str, tracks: &[&HashMap<String, String>]| {
+            let structure = Template::parse(structure).unwrap();
+            structure.with_separator(";").disagreeing(tracks)
+        };
+        let a = vals(&[
+            ("album", "chiptune collection 1"),
+            ("date", "2017-03-08"),
+            ("title", "a"),
+        ]);
+        let b = vals(&[
+            ("album", "Chiptune collection 1"),
+            ("date", "2017"),
+            ("title", "b"),
+        ]);
+        let c = vals(&[("album", "chiptune collection 1"), ("title", "c")]);
+        let structure = "{album_artist} - {album} - {year} - {track_number} - {title}";
+        // Case alone makes another name; one year is one name.
+        assert_eq!(disagreeing(structure, &[&a, &b]), ["album"]);
+        // A track without a date differs from those with one.
+        assert_eq!(disagreeing(structure, &[&a, &b, &c]), ["album", "date"]);
+        // None has an album artist: that's alike.
+        let differ = disagreeing(structure, &[&a, &c]);
+        assert!(!differ.contains(&"album_artist".to_string()), "{differ:?}");
+        // The full date, when the structure shows it.
+        assert_eq!(disagreeing("{date}", &[&a, &b]), ["date"]);
+        // Titles are per track.
+        assert!(disagreeing("{title}", &[&a, &b]).is_empty());
+        // Names show a tag's first value: only that has to agree.
+        let [eve, rin, first_eve] =
+            ["Ado;Eve", "Ado; Rin", "Eve;Ado"].map(|credit| vals(&[("album_artist", credit)]));
+        assert!(disagreeing("{album_artist}", &[&eve, &rin]).is_empty());
+        assert_eq!(
+            disagreeing("{album_artist}", &[&eve, &first_eve]),
+            ["album_artist"]
+        );
+    }
+
     // Bugs caught: 0, False positives: 0
     #[test]
     fn discs_are_counted_alike_however_the_tags_give_the_total() {
