@@ -1043,9 +1043,10 @@ server, falling back to streaming otherwise
 (`crates/coversync-desktop-core/src/local.rs`). Local files are matched by path
 and size (as the sync engine does) without re-hashing on playback, so a file
 modified locally without changing its size plays as modified until **Check
-files** in Sync setup catches it. Fetching the device inventory requires pairing
-the app with the server rather than signing in with a password. Disabling sync
-(from the settings page or a terminal) stops local playback within 10 seconds.
+files** in Sync setup catches it. A track changed on the server plays as it was
+until the next sync. Fetching the device inventory requires pairing the app with
+the server rather than signing in with a password. Disabling sync (from the
+settings page or a terminal) stops local playback within 10 seconds.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
 app implements scroll momentum directly (`cpp/momentum.h` documents the
