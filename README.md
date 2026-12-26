@@ -374,8 +374,7 @@ This is an early-stage project designed for a single user with a password (see
   and MusicBrainz results are cached, so previously identified albums (such as
   re-imports) only need fingerprinting; the dialog displays when the lookup was
   run, and **Look up again** queries both services fresh. Lookups that find no
-  matches aren't cached and are retried each time. With **Save lookups** off,
-  every album is queried fresh and no cache entries are read or saved.
+  matches aren't cached and are retried each time.
 - **Appearance**: configures which sorts appear in the sort menu, which tags the
   sidebar filters by (plus its Library group: Needs attention and Collection),
   and cover size.

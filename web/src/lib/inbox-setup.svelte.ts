@@ -23,7 +23,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		suggestions: false,
 		preferEnglish: false,
 		familyNameFirst: false,
-		saveLookups: true,
 		keepAdded: false,
 		trash: '',
 		trashDays: 30
@@ -36,7 +35,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	suggestions = $state(false);
 	preferEnglish = $state(false);
 	familyNameFirst = $state(false);
-	saveLookups = $state(true);
 	/** Preserve modification date: imports keep the album's Inbox date as its date added. */
 	keepAdded = $state(false);
 	/** Where deleted albums go; '' deletes them outright. */
@@ -65,7 +63,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.suggestions === this.saved.suggestions ? 0 : 1) +
 			(this.preferEnglish === this.saved.preferEnglish ? 0 : 1) +
 			(this.familyNameFirst === this.saved.familyNameFirst ? 0 : 1) +
-			(this.saveLookups === this.saved.saveLookups ? 0 : 1) +
 			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
 			(this.trash.trim() === this.saved.trash ? 0 : 1) +
 			(this.trashDays === this.saved.trashDays ? 0 : 1) +
@@ -85,7 +82,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			suggestions: r.setup.suggestions.enabled,
 			preferEnglish: r.setup.suggestions.prefer_english,
 			familyNameFirst: r.setup.suggestions.family_name_first,
-			saveLookups: r.setup.suggestions.save_lookups,
 			keepAdded: r.setup.keep_added,
 			trash: r.setup.trash ?? '',
 			trashDays: r.setup.trash_days
@@ -98,7 +94,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		if (this.suggestions === was.suggestions) this.suggestions = now.suggestions;
 		if (this.preferEnglish === was.preferEnglish) this.preferEnglish = now.preferEnglish;
 		if (this.familyNameFirst === was.familyNameFirst) this.familyNameFirst = now.familyNameFirst;
-		if (this.saveLookups === was.saveLookups) this.saveLookups = now.saveLookups;
 		if (this.keepAdded === was.keepAdded) this.keepAdded = now.keepAdded;
 		if (this.trash.trim() === was.trash) this.trash = now.trash;
 		if (this.trashDays === was.trashDays) this.trashDays = now.trashDays;
@@ -117,7 +112,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.suggestions = this.saved.suggestions;
 		this.preferEnglish = this.saved.preferEnglish;
 		this.familyNameFirst = this.saved.familyNameFirst;
-		this.saveLookups = this.saved.saveLookups;
 		this.keepAdded = this.saved.keepAdded;
 		this.trash = this.saved.trash;
 		this.trashDays = this.saved.trashDays;
@@ -151,7 +145,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.suggestions = this.saved.suggestions;
 		this.preferEnglish = this.saved.preferEnglish;
 		this.familyNameFirst = this.saved.familyNameFirst;
-		this.saveLookups = this.saved.saveLookups;
 		this.keepAdded = this.saved.keepAdded;
 		this.trash = this.saved.trash;
 		this.trashDays = this.saved.trashDays;
@@ -184,8 +177,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 							suggestions: {
 								enabled: this.suggestions,
 								prefer_english: this.preferEnglish,
-								family_name_first: this.familyNameFirst,
-								save_lookups: this.saveLookups
+								family_name_first: this.familyNameFirst
 							},
 							keep_added: this.keepAdded,
 							trash: this.trash.trim() || null,
