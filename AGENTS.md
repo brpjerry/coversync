@@ -37,4 +37,5 @@
   - `./bootstrap-wrapper.sh` (on a fresh checkout)
   - `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`
   - `./gradlew :app:assembleRelease` (R8 can break what only native code calls)
+- On pull requests CI leaves out the release builds of the desktop and Android apps and the Arch packages, and runs them on `main` after the merge. Run the ones a change can break before merging it: the release build of the app it touches, the packages for changes to `packaging/` or to what they install.
 - Keep `Cargo.toml` workspace version, `apps/desktop-linux/Cargo.toml` version and `packaging/arch/PKGBUILD` in sync (checked by CI).

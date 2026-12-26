@@ -31,9 +31,48 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Nobody debugs CI's binaries, and without debug info they build faster and
+# their caches are smaller.
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+# Only main saves the caches of compiled crates. Pull requests read those; with
+# copies of their own, they'd fill GitHub's 10 GB and push main's out.
 jobs:
-  check:
-    name: Lint and test
+  web:
+    name: Web UI
+    if: ${{ !inputs.skip-ci }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install the UI's dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+      - name: Lint, type-check and test the UI
+        working-directory: web
+        run: |
+          pnpm lint
+          pnpm check
+          pnpm test
+      - name: Build the UI
+        working-directory: web
+        run: pnpm build
+
+  lint:
+    name: Lint
     if: ${{ !inputs.skip-ci }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -52,44 +91,56 @@ jobs:
           pkgbuild-path: packaging/arch/PKGBUILD
           extra-version-files: cargo-package:apps/desktop-linux/Cargo.toml
 
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Install the UI's dependencies
-        working-directory: web
-        run: pnpm install --frozen-lockfile
-      - name: Lint, type-check and test the UI
-        working-directory: web
-        run: |
-          pnpm lint
-          pnpm check
-          pnpm test
-      # The daemon embeds web/build, so the UI is built before the crates.
-      - name: Build the UI
-        working-directory: web
-        run: pnpm build
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: rustfmt
         run: cargo fmt --all --check
+      # The daemon embeds this folder, but no check looks at what's in it.
+      - name: Stand in for the built UI
+        run: mkdir web/build
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Clippy without the server feature
         run: cargo clippy -p coversync-core --no-default-features --all-targets --locked -- -D warnings
-      # The import converts lossless audio to FLAC with it.
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+  test:
+    name: Test
+    if: ${{ !inputs.skip-ci }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # It runs the tests of all crates at once, where cargo test takes one
+      # crate after the other.
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest
+      - name: Stand in for the built UI
+        run: mkdir web/build
+      # The import converts lossless audio to FLAC with ffmpeg. Without it those
+      # tests would skip themselves, so a failed install has to fail the job.
+      - name: Build the tests and install ffmpeg
+        run: |
+          (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg) > "$RUNNER_TEMP/apt.log" 2>&1 &
+          cargo nextest run --workspace --locked --no-run
+          wait $! || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo nextest run --workspace --locked
+      - name: Tests in the documentation
+        run: cargo test --workspace --locked --doc
 
   # Clients (the sync engine, the Android app) build coversync-core without
   # its default `server` feature, for their own platforms.
@@ -128,6 +179,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The bundled SQLite and BLAKE3's SIMD code are C, so each target needs
       # a C cross-compiler: the runner's Android NDK for Android, which Zig
@@ -145,7 +197,8 @@ jobs:
         if: matrix.cargo == 'zigbuild'
         with:
           version: 0.17.1
-          cache-key: ${{ matrix.target }}
+          # Rust's cache has what Zig compiled.
+          use-cache: false
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         if: matrix.cargo == 'zigbuild'
         with:
@@ -156,13 +209,18 @@ jobs:
       - name: Build the sync engine
         run: cargo ${{ matrix.cargo }} -p coversync-replica --locked --target ${{ matrix.target }}
 
+  # Not on pull requests, where it would take longer than everything else
+  # together: main builds the packages after each merge, and a release its own.
   package:
+    if: ${{ github.event_name != 'pull_request' }}
     uses: brpjerry/workflows/.github/workflows/arch-package.yml@6988ee9056ebf0b152e20ad6b1327476c2768080
     with:
       ref: ${{ inputs.ref }}
       source-mode: archive
       pkgver: ${{ inputs.pkgver }}
       pkgrel: ${{ inputs.pkgrel }}
-      nocheck: ${{ inputs.skip-ci == true }}
+      # The package's check() repeats the tests above in release mode, which
+      # takes longer than building it. That's for major releases.
+      nocheck: ${{ inputs.skip-ci == true || inputs.release-mode != true }}
       check-source-revision: true
       release-mode: ${{ inputs.release-mode == true }}
