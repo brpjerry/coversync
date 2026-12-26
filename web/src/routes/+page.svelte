@@ -662,7 +662,7 @@
 	const SCAN_RELOAD_MS = 4000;
 	/**
 	 * The daemon's change notices are arriving, so polling is only a safety
-	 * net. Without them, scans are polled for as before.
+	 * net. Without them, scans are polled for.
 	 */
 	let live = false;
 	const SAFETY_POLL_MS = 60_000;
@@ -1293,8 +1293,10 @@
 	const leavingHere = new Set<string>();
 	/** Import requests on their way: leaving the page could stop those not sent yet. */
 	let importRequests = 0;
-	/** Returns an error message, or null when the album was imported. */
-	/** `autofilled`: kinds autofill sets, mentioned in the success toast. */
+	/**
+	 * Returns an error message, or null when the album was imported.
+	 * `autofilled`: kinds autofill sets, mentioned in the success toast.
+	 */
 	async function runImport(
 		album: Album,
 		edits: ImportEdits,
@@ -2509,7 +2511,6 @@
 		background: rgb(0 0 0 / 0.45);
 		backdrop-filter: blur(2px);
 	}
-	/* Over the Inbox while files are dragged over it. Events pass through to the window. */
 	/* Select in the top bar, while albums are being selected. */
 	.select-btn.on {
 		color: var(--accent);
@@ -2518,6 +2519,7 @@
 	.select-space {
 		height: 84px;
 	}
+	/* Over the Inbox while files are dragged over it. Events pass through to the window. */
 	.drop {
 		position: fixed;
 		inset: var(--topbar-h) 0 var(--dock, 0px) 0;

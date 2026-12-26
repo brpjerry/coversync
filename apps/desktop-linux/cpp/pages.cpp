@@ -29,7 +29,7 @@ void AppPages::registerScheme(const QByteArray &name)
     QWebEngineUrlScheme scheme(name);
     scheme.setSyntax(QWebEngineUrlScheme::Syntax::Host);
     // Local: a server's pages can't load or link to it. Secure and CORS-enabled: module scripts need both.
-    // The fetch API: the fallback page's commands are POSTs.
+    // The fetch API: the pages' commands are POSTs.
     scheme.setFlags(QWebEngineUrlScheme::SecureScheme | QWebEngineUrlScheme::LocalScheme
                     | QWebEngineUrlScheme::CorsEnabled | QWebEngineUrlScheme::FetchApiAllowed);
     QWebEngineUrlScheme::registerScheme(scheme);

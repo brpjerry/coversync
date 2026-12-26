@@ -652,7 +652,7 @@ export interface DeviceSettings {
 		/**
 		 * The widest the cover file and the art inside Opus files may be, in
 		 * pixels; null for no limit. Art inside original files isn't shrunk
-		 * yet (SYN-12).
+		 * yet.
 		 */
 		max_width: number | null;
 	};

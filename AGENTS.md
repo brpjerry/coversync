@@ -9,7 +9,7 @@
 - `crates/coversync-replica`: Client sync engine.
 - `crates/coversync-desktop-core`, `crates/coversync-proxy`: Shared desktop client library and local webview proxy.
 - `crates/coversync-cli`: CLI client.
-- `crates/coversync-ffi`: UniFFI bindings of pairing and the sync engine for the Android app.
+- `crates/coversync-ffi`: UniFFI bindings of pairing, the sync engine and the proxy for the Android app.
 - `crates/coversyncd`: HTTP daemon that embeds `web/build`.
 - `crates/paste`: Stands in for the unmaintained `paste` crate that `lofty` needs (not a workspace member; see README, Develop).
 - `web/`: SvelteKit SPA (`pnpm`) embedded into `coversyncd`.

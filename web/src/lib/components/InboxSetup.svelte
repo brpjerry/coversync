@@ -353,7 +353,7 @@
 						</div>
 						<p class="key-help">
 							{#if !inboxSetup.keyHint && !inboxSetup.keyDraft}
-								Without a key, albums are matched by title and artist only.
+								Without a key, albums are matched by their tags only.
 							{/if}
 							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
 								Get a free key from AcoustID <ExternalLink size={12} />
@@ -363,8 +363,8 @@
 							{#if inboxSetup.fpcalc}
 								<AudioWaveform size={15} /> Fingerprints with fpcalc {inboxSetup.fpcalc}.
 							{:else}
-								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package),
-								so albums are matched by title and artist only.
+								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package){#if inboxSetup.keyHint || inboxSetup.keyDraft},
+									so albums are matched by their tags only{/if}.
 							{/if}
 						</p>
 					</div>

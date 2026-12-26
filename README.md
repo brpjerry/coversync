@@ -4,8 +4,9 @@ A music library manager and tag editor that runs as a lightweight daemon with a
 browser-based UI. It indexes an **Inbox** of unmanaged music and imports albums
 into a managed **Library**, copying or moving files into a folder structure you
 define while enforcing tag and album art rules and filling in or correcting tags
-during import. Server-side Library syncing is implemented; additional device
-apps are planned next.
+during import. The Library syncs to other devices with the
+[Linux app](#desktop-app), the [sync agent](#sync-agent), and the
+[Android app](#android-app).
 
 This is an early-stage project designed for a single user with a password (see
 [Signing in](#signing-in)) on a home server.
@@ -123,8 +124,8 @@ This is an early-stage project designed for a single user with a password (see
   split value matches, and an absent tag satisfies `!=` and `not in`. Newlines
   and indentation around line breaks are ignored, while inline spaces are
   preserved. Reusable segments can be declared at the top with `{% set name = …
-  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. Legacy `< >`
-  optional segments still work: a segment inside `< >` is omitted when any
+  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. `< >` marks
+  optional segments: a segment inside `< >` is omitted when any
   contained variable is empty, when it contains `{disc_number}` on a single-disc
   album, or when it contains `{track_number}` on a single. A folder segment
   containing only omitted parts and whitespace is dropped (earlier versions
@@ -251,7 +252,7 @@ This is an early-stage project designed for a single user with a password (see
   on MP3 files (such as ReplayGain from MP3Gain) are left untouched.
 - **Undo import**: a Library album shows **Undo import** on its detail sheet as
   long as all of its tracks are still the imported copies and their originals
-  are still there: hidden in the Inbox after a Copy import (**Show hidden files**
+  are still there: hidden in the Inbox after a Copy import (**Unhide all**
   clears the copy tracking), or in the trash folder after a Move import, until
   its retention period ends. Undo still works after tag saves move tracks, but not after the
   Library folder itself has been moved. Undo deletes the album's files from the
@@ -321,9 +322,9 @@ This is an early-stage project designed for a single user with a password (see
   album's context menu, or Ctrl/⌘-click or Shift-click to select albums, just as
   in the Inbox. **Collection ▾** assigns them to a collection (or **None**) in
   one step; on phones, this button is omitted from the bar and placed inside
-  **Edit tags…**. **Edit tags…** sets Collection, Album artist, and Genre on
-  every track of each selected album: each field displays how many albums share
-  each value, and leaving a field unchanged preserves each album's existing
+  **Edit tags…**. **Edit tags…** sets Collection, Album artist, Genre, and
+  custom album tags on every track of each selected album: each field shows how
+  many albums share each value, and leaving a field unchanged keeps each album's
   value. The dialog prevents clearing tags required by rules or by every
   template branch, including setting a required Collection to None; each
   individual save also checks the requirements for that album's specific branch.
@@ -378,9 +379,9 @@ This is an early-stage project designed for a single user with a password (see
 - **Appearance**: configures which sorts appear in the sort menu, which tags the
   sidebar filters by (plus its Library group: Needs attention and Collection),
   and cover size.
-- **Sync** (includes the server, the shared client engine, and the
-  [sync agent](#sync-agent) for desktops and laptops; additional device apps are
-  planned): devices pair with the server from Sync setup, each with its own
+- **Sync** (with the [Linux app](#desktop-app), the [sync agent](#sync-agent)
+  for desktops and laptops, and the [Android app](#android-app)): devices pair
+  with the server from Sync setup, each with its own
   token (see [Pairing devices](#pairing-devices)), and are listed in the
   sidebar's Sync section. Each device syncs the full Library using its own
   settings in Sync setup: either the Library's folder structure or a custom one,
@@ -812,13 +813,13 @@ changes: an import, a tag edit, or a scan that detects added, modified, or
 removed files (large scans and imports commit in multiple batches). Written
 tracks and removed file records store the new counter value. There is no
 endpoint to query changes since a specific counter; devices detect updates from
-the sync API's `target`, which includes the counter. If a Library's counter is
-ever lower than the highest value this installation previously recorded (for
-example, after restoring an older backup), `coversyncd` assigns a new Library ID
-so clients start fresh rather than trusting stale state. Moving a Library to
-another installation keeps its existing ID. An older `coversyncd` version can
-still open a database upgraded by a newer one, and its changes increment the
-counter as well.
+the sync API's `target`, a hash of the files they should hold. If a Library's
+counter is ever lower than the highest value this installation previously
+recorded (for example, after restoring an older backup), `coversyncd` assigns a
+new Library ID so clients start fresh rather than trusting stale state. Moving a
+Library to another installation keeps its existing ID. An older `coversyncd`
+version can still open a database upgraded by a newer one, and its changes
+increment the counter as well.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
@@ -953,8 +954,8 @@ sudo pacman -U coversync-desktop-0.2.3-1-x86_64.pkg.tar.zst
 ```
 
 To build and run it yourself, you need Qt 6 with Qt WebEngine, a C++ compiler,
-and Rust. It targets Qt 6.9's API and has been built and tested on Qt 6.12 with
-Qt WebEngine 6.11:
+and Rust. It targets Qt 6.9's API, and CI builds and tests it with the current
+Qt of Arch Linux (Qt 6.12 with Qt WebEngine 6.140 in December 2026):
 
 ```sh
 sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine
@@ -1075,7 +1076,7 @@ environment variables for tuning it; set `COVERSYNC_MOMENTUM=0` to disable it).
 Qt WebEngine does not report the display's refresh rate to Chromium
 (QTBUG-123640), so stock Qt packages cap rendering at 60 FPS regardless of the
 monitor. `patches/qt6-webengine-use-the-screens-refresh-rate.patch` forwards the
-real refresh rate; it applies to Qt WebEngine 6.11.3 (for example, in
+real refresh rate; it was written for Qt WebEngine 6.11.3 (apply it in
 `prepare()` of Arch's `qt6-webengine` PKGBUILD). On a 120 Hz laptop, two-finger
 drags across the album grid ran at 55 FPS on Arch's stock package and 111 FPS
 with the patch. Without the patch, `COVERSYNC_FRAME_RATE=unlimited` removes
@@ -1275,7 +1276,9 @@ that the patch "was not used in the crate graph" if it stays behind.
 1. Set `[workspace.package].version` in the root `Cargo.toml`, `version` in
    `apps/desktop-linux/Cargo.toml` (outside the workspace; the Linux app reports
    it when it pairs) and `pkgver` in `packaging/arch/PKGBUILD` to the new
-   version, with `pkgrel=1`. Run
+   version, with `pkgrel=1`. Update the version in this README's install
+   commands and in step 2, and describe the changes in
+   `release-notes/vX.Y.Z.md`, which becomes the release's text. Run
    `cargo metadata --format-version 1 > /dev/null` from the repository root and
    from `apps/desktop-linux/` to refresh both lockfiles. Commit the changes and
    merge them to `main`.

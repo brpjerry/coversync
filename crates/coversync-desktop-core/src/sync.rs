@@ -490,8 +490,6 @@ impl Panel {
         Self { file, service }
     }
 
-    /// What to show, for a window showing `server` (as [`server_url`]
-    /// writes it) that this computer is, or isn't, `paired` with.
     /// The settings file the agent reads, if it's known and isn't the one
     /// this panel writes.
     fn others(&self) -> Option<PathBuf> {
@@ -524,6 +522,8 @@ impl Panel {
         }
     }
 
+    /// What to show, for a window showing `server` (as [`server_url`]
+    /// writes it) that this computer is, or isn't, `paired` with.
     pub fn overview(&self, server: Option<&str>, paired: bool) -> Result<Overview, Problem> {
         let config = self.config()?;
         let state = self.service.state();

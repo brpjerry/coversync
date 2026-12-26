@@ -67,7 +67,7 @@ const OPEN: &[&str] = &[
     "/api/pair",
 ];
 
-/// Routes a `sync` token may use besides SYN-04's: checking how it's signed
+/// Routes a `sync` token may use besides the sync API: checking how it's signed
 /// in. It may also read its own sync settings and paths, and albums' covers
 /// (see [`devices::sync_readable`]).
 const SYNC_OPEN: &[&str] = &["/api/session"];

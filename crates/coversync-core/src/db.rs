@@ -3361,9 +3361,6 @@ impl Library {
         Ok(shown as u32)
     }
 
-    /// How many tracks and whole albums have each rule tag kind.
-    /// How common each kind is in the Inbox, counting what `autofill` would
-    /// fill in on import.
     /// Inbox tracks with a value longer than its limit in `limits` (kind,
     /// characters), as (album id, track id), the most shortened first.
     pub fn overlong(&self, limits: &[(String, usize)]) -> Result<Vec<(String, i64)>> {
@@ -3495,6 +3492,8 @@ impl Library {
             .collect())
     }
 
+    /// How common each kind is in the Inbox, counting what `autofill` would
+    /// fill in on import.
     pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);

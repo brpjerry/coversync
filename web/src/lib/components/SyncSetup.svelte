@@ -571,7 +571,6 @@
 												/>
 												<span class="muted">pixels</span>
 											</label>
-											<!-- Art inside original files: SYN-12. -->
 											<p class="help">
 												Scales down larger cover art while preserving aspect ratio; smaller art is
 												unchanged. Applies to cover files and to art embedded in Opus files (art

@@ -1,5 +1,5 @@
-//! Syncing devices: the sync API (`/api/sync/v1/`, types in
-//! coversync-protocol; the design is `artifacts/specs/sync-api-v1.md`).
+//! Syncing devices: the sync API (`/api/sync/v1/`, described with its types
+//! in [`coversync_protocol`]).
 //!
 //! The server plans every sync. For each device it works out a target
 //! ([`target`]): every file the device should hold, at its path, with its

@@ -1,4 +1,4 @@
-// Serves the app's own pages (coversync://app/, the files in src/pages.rs) and takes the fallback page's
+// Serves the app's own pages (coversync://app/, the files in src/pages.rs) and takes their
 // commands, which are POSTs to coversync://app/__bridge (src/bridge.rs).
 #pragma once
 

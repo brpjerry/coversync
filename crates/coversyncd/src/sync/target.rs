@@ -1,7 +1,7 @@
 //! A device's target: every file it should hold, at its path on the device,
 //! with the content's hash and size, and where the server reads the bytes.
 //!
-//! Tracks come from the device's paths (SYN-03), with the Library file's own
+//! Tracks come from the device's paths, with the Library file's own
 //! hash. With a cover file on, each folder that holds one album's tracks
 //! gets the album's art as a file, scaled to the device's width. A device
 //! that takes Opus gets the files made of the FLACs ([`super::opus`]). Files
@@ -87,8 +87,8 @@ impl Target {
     /// whose new content isn't ready: its copy stays meanwhile, wherever it
     /// is. A file also stays where a track or cover that isn't ready goes, as
     /// its track or album may have a new id since. A file the server doesn't
-    /// know the owner of (one recorded before owners were) stays while
-    /// anything is being prepared.
+    /// know the owner of (one recorded before owners were, or of content that
+    /// has since left the target) stays while anything is being prepared.
     pub fn waits(&self, path: &str, held: &Held) -> bool {
         match (held.track, &held.album) {
             (Some(track), _) => {

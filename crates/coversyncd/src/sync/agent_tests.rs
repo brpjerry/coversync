@@ -1,5 +1,5 @@
 //! The sync agent (`coversync run`, in `coversync-cli`) against the whole
-//! app, served over TCP as it is in use: what DSK-11 promises. The desktop
+//! app, served over TCP as it is in use. The desktop
 //! (a metered network, the battery) is told by hand.
 
 use std::net::SocketAddr;
