@@ -15,13 +15,13 @@ use serde::Serialize;
 
 use crate::art::{Art, Placement};
 use crate::cover::CoverCache;
-use crate::db::{CoverSource, FileStat};
+use crate::db::{CoverSource, FileStat, ImportLink, Trashed};
 use crate::inbox::IngestMode;
 use crate::model::Collection;
 use crate::scan::{self, Progress};
 use crate::split::Splitter;
 use crate::template::{self, Template};
-use crate::{Error, Library, Result, autofill, relocate, rules, tags};
+use crate::{Error, Library, Result, autofill, relocate, rules, tags, trash};
 
 /// Tag values typed in by the user: track id -> kind id -> value.
 pub type Edits = HashMap<i64, HashMap<String, String>>;
@@ -120,8 +120,9 @@ pub struct ImportResult {
     /// `not_moved` says why.
     pub mode: IngestMode,
     /// Why the originals were kept (and hidden, as in Copy mode) by an
-    /// import that was to move them: they're deleted only once the copies
-    /// are on disk. (A filesystem that can't sync folders moves them anyway.)
+    /// import that was to move them: they leave the Inbox only once the
+    /// copies are on disk (a filesystem that can't sync folders moves them
+    /// anyway), and if there's a trash folder, only for there.
     pub not_moved: Option<String>,
     /// What happened to the album art, e.g. "cover.jpg" or "embedded in 12 files".
     pub art: Option<String>,
@@ -897,6 +898,30 @@ pub fn execute(
             format!("Couldn't confirm the new files are safely on disk ({e}).")
         }),
     };
+    // Into the trash folder, if there's one, from where the import can be
+    // undone; one that can't take them all takes none.
+    let trash = match (plan.mode, &not_moved) {
+        (IngestMode::Move, None) => lib.inbox_setup()?.trash,
+        _ => None,
+    };
+    let mut links = Vec::new();
+    let not_moved = match trash {
+        None => not_moved,
+        Some(trash) => match trash_originals(lib, album_id, &sources, &copies, &trash, now) {
+            Ok(trashed) => {
+                links = trashed;
+                None
+            }
+            Err(e) => {
+                tracing::warn!("originals kept, they can't go to the trash folder: {e}");
+                let why = e.to_string();
+                Some(format!(
+                    "Couldn't move the originals to the trash folder: {}.",
+                    why.trim_end_matches('.')
+                ))
+            }
+        },
+    };
     let mode = match not_moved {
         Some(_) => IngestMode::Copy,
         None => plan.mode,
@@ -906,6 +931,7 @@ pub fn execute(
             let copied: Vec<(PathBuf, PathBuf)> = sources.iter().cloned().zip(copies).collect();
             lib.hide_copied(&copied, now)?
         }
+        IngestMode::Move if !links.is_empty() => lib.trash_copied(&links)?,
         IngestMode::Move => {
             for src in &sources {
                 if let Err(e) = fs::remove_file(src) {
@@ -932,6 +958,37 @@ pub fn execute(
         not_moved,
         art: art_summary(art_files.first(), embedded),
     })
+}
+
+/// Move the `originals` of Inbox album `album_id` to the trash folder
+/// `trash`, each linked to its copy.
+fn trash_originals(
+    lib: &Library,
+    album_id: &str,
+    originals: &[PathBuf],
+    copies: &[PathBuf],
+    trash: &str,
+    now: i64,
+) -> Result<Vec<ImportLink>> {
+    let album = lib.album(album_id)?.ok_or(Error::NotFound)?;
+    let first = album.tracks.first().ok_or(Error::NotFound)?;
+    let (_, root) = lib.track_root(first.id)?.ok_or(Error::NotFound)?;
+    let trash = Path::new(trash);
+    let went = trash::put(originals, &root, &album.album.title, trash, now)?;
+    Ok(originals
+        .iter()
+        .zip(copies)
+        .zip(went)
+        .map(|((original, copy), path)| ImportLink {
+            original: original.clone(),
+            copy: copy.clone(),
+            inbox_album: album_id.to_string(),
+            trashed: Some(Trashed {
+                path,
+                root: root.clone(),
+            }),
+        })
+        .collect())
 }
 
 /// Write the folders holding `files` to disk, and each above them down from
@@ -997,13 +1054,14 @@ pub struct Undone {
     pub files: usize,
 }
 
-/// Undo the import of Library album `album_id`, made in Copy mode: its files
-/// leave the Library, and the Inbox files they were copied from, never
-/// changed, show again. Only for an album every track of which is such a
-/// copy (see [`Library::import_links`]), and refused, with nothing changed,
-/// while any original is missing from the Inbox folder. Edits made to the
-/// album in the Library go with it, and so does its cover file (the art
-/// rule's) from a folder left with nothing else.
+/// Undo the import of Library album `album_id`: its files leave the Library,
+/// and the Inbox files they were copied from, never changed, show again. A
+/// Move import's come back from the trash folder first. Only for an album
+/// every track of which is such a copy (see [`Library::import_links`]), and
+/// refused, with nothing changed, while any original is missing from the
+/// Inbox or trash folder. Edits made to the album in the Library go with it,
+/// and so does its cover file (the art rule's) from a folder left with
+/// nothing else.
 pub fn undo(
     lib: &Library,
     covers: &CoverCache,
@@ -1012,19 +1070,29 @@ pub fn undo(
 ) -> Result<Undone> {
     let links = lib.import_links(album_id)?.ok_or_else(|| {
         Error::Invalid(
-            "This album wasn't copied from the Inbox (or its Inbox files are already visible again), so the import can't be undone."
+            "This album has no originals in the Inbox or the trash folder (or its Inbox files are already visible again), so the import can't be undone."
                 .into(),
         )
     })?;
-    if let Some(gone) = links
-        .iter()
-        .find(|l| !fs::metadata(&l.original).is_ok_and(|m| m.is_file()))
-    {
-        return Err(Error::Invalid(format!(
-            "{} is no longer in the Inbox folder, so the import wasn't undone (the Library has the only copy).",
-            gone.original.display()
-        )));
+    for link in &links {
+        let (path, folder) = match &link.trashed {
+            Some(t) => (&t.path, "trash"),
+            None => (&link.original, "Inbox"),
+        };
+        if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+            return Err(Error::Invalid(format!(
+                "{} is no longer in the {folder} folder, so the import wasn't undone (the Library has the only copy).",
+                path.display()
+            )));
+        }
+        if link.trashed.is_some() && fs::symlink_metadata(&link.original).is_ok() {
+            return Err(Error::Invalid(format!(
+                "The Inbox has another {}, so the import wasn't undone. Move that file away and try again.",
+                link.original.display()
+            )));
+        }
     }
+    restore_originals(lib, covers, &links, progress)?;
     let root = lib.library_folder()?.ok_or(Error::NotFound)?;
     let art = lib.library_setup()?.rules.art;
     let copies: Vec<PathBuf> = links.iter().map(|l| l.copy.clone()).collect();
@@ -1050,6 +1118,46 @@ pub fn undo(
         inbox_id: links[0].inbox_album.clone(),
         files: deleted,
     })
+}
+
+/// Take those of `links`' originals that are in the trash folder back to the
+/// Inbox, still hidden there: the import is then a Copy one, all of it or,
+/// if one can't come back, those that did, and can be undone as such.
+fn restore_originals(
+    lib: &Library,
+    covers: &CoverCache,
+    links: &[ImportLink],
+    progress: &Progress,
+) -> Result<()> {
+    let mut back = Vec::new();
+    let mut failed = None;
+    for link in links {
+        let Some(t) = &link.trashed else { continue };
+        if let Err(e) = trash::take_back(&t.path, &link.original) {
+            failed = Some(e);
+            break;
+        }
+        back.push(link.clone());
+    }
+    if !back.is_empty() {
+        lib.restore_trashed(&back, crate::upload::now())?;
+        let trashed = back.iter().filter_map(|l| l.trashed.as_ref());
+        let stats = back
+            .iter()
+            .zip(trashed.clone())
+            .filter_map(|(l, t)| scan::stat(l.original.clone(), &t.root, Collection::Inbox))
+            .collect();
+        scan::index_files(lib, stats, progress)?;
+        // Its cover was forgotten with its tracks.
+        scan::refresh_covers(lib, covers, progress)?;
+        trash::tidy(&trashed.map(|t| t.path.clone()).collect::<Vec<_>>());
+    }
+    match failed {
+        Some(e) => Err(Error::Invalid(format!(
+            "The originals couldn't be moved back to the Inbox, so the import wasn't undone: {e}"
+        ))),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

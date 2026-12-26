@@ -221,11 +221,14 @@ This is an early-stage project designed for a single user with a password (see
   (and the collection, if collections are defined), and copies or moves the
   files into place with the new tags and art. Original files are never modified:
   in Copy mode they are hidden from the Inbox afterward, and in Move mode they
-  are deleted once the new files and their folders are safely on disk. If
-  writing them to disk fails, the originals are kept and hidden as in Copy mode,
-  and a notice says so. Some network filesystems can't do this for folders; there,
-  the originals are deleted without that check. A read-only original produces a
-  writable copy in the Library.
+  leave the Inbox once the new files and their folders are safely on disk. They
+  go to Inbox setup's trash folder and stay there for its retention period, so
+  the import can be undone; without a trash folder, they are deleted. If writing
+  the new files to disk or moving the originals to the trash folder fails, the
+  originals are kept and hidden as in Copy mode, and a notice says so. Some
+  network filesystems can't confirm that folders are on disk; there, the
+  originals leave without that check. A read-only original produces a writable
+  copy in the Library.
   Unrecognized tags (`TITLE_JP`, `CDTOC`, ripper-specific tags) are preserved as
   is, along with FLAC/Ogg ratings and the file's vendor string. Recognized tags
   are written in coversync's standard format: `ORGANIZATION` as `LABEL`,
@@ -245,18 +248,20 @@ This is an early-stage project designed for a single user with a password (see
   files (whose correction files `ffmpeg` can't read) can't be imported, WavPack
   and Monkey's Audio files already in the Library can't be edited, and APE tags
   on MP3 files (such as ReplayGain from MP3Gain) are left untouched.
-- **Undo import**: a Library album imported in Copy mode shows **Undo import**
-  on its detail sheet as long as all of its tracks are still that copy and its
-  originals remain hidden in the Inbox (**Show hidden files** clears the copy
-  tracking). Undo still works after tag saves move tracks, but not after the
+- **Undo import**: a Library album shows **Undo import** on its detail sheet as
+  long as all of its tracks are still the imported copies and their originals
+  are still there: hidden in the Inbox after a Copy import (**Show hidden files**
+  clears the copy tracking), or in the trash folder after a Move import, until
+  its retention period ends. Undo still works after tag saves move tracks, but not after the
   Library folder itself has been moved. Undo deletes the album's files from the
   Library along with any edits made there. If a folder is left containing only
   the cover file, that cover file is deleted too, and empty folders are removed;
   any other files (such as booklet scans) remain in place. The untouched
-  originals reappear in the Inbox. Undo is blocked if any original is missing
-  from the Inbox, since the Library then holds the only copy. Albums imported
-  before this feature existed, or whose originals Move mode deleted, can't be
-  undone.
+  originals reappear in the Inbox, moved back from the trash folder to where they
+  were if necessary. Undo is blocked if any original is missing, since the
+  Library then holds the only copy, or if another file has taken its place in
+  the Inbox. Albums imported before this feature existed, or whose originals
+  Move mode deleted for lack of a trash folder, can't be undone.
 - **Delete** (right-click an album in the Inbox or Library; with multiple
   selected, click **Delete N selected** on any of them): executes immediately
   with no confirmation prompt. The album's tracks are removed, along with any of
@@ -320,7 +325,8 @@ This is an early-stage project designed for a single user with a password (see
   empty tags that can be inferred safely (album artist from artist, track
   numbers from filenames, etc.); the uploads folder (see
   [Uploading albums](#uploading-albums)); and the trash folder for deleted
-  albums along with retention days (see Delete).
+  albums and the originals of Move imports, along with retention days (see
+  Delete).
 - **Uploads**: drag and drop album folders or files onto the Inbox, or use the
   Upload button in the top bar, to upload them to the server's uploads folder
   and index them in the Inbox while preserving subfolders such as `CD1/` and

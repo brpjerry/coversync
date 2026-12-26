@@ -283,7 +283,7 @@ pub struct ImportAlbumToolParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UndoImportToolParams {
-    /// Library album ID whose Copy-mode import should be undone.
+    /// Library album ID whose import should be undone.
     pub album_id: String,
     /// The album's `version` from `get_album` (required to prevent clobbering concurrent edits).
     pub version: String,
@@ -507,10 +507,11 @@ pub struct UpdateInboxSetupToolParams {
     /// Preserve Inbox file modification time as Library date added.
     #[serde(default)]
     pub keep_added: Option<bool>,
-    /// Absolute path to the trash folder for deleted albums ("" disables trash).
+    /// Absolute path to the trash folder for deleted albums and the originals
+    /// of Move imports ("" disables trash).
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days to keep deleted albums in the trash folder (1–3650).
+    /// Days to keep albums in the trash folder (1–3650).
     #[serde(default)]
     pub trash_days: Option<u32>,
 }
@@ -1111,11 +1112,12 @@ impl CoversyncMcp {
         }
     }
 
-    /// Undo a Copy-mode import on a Library album: deletes the Library copy
-    /// (and any edits made there) and restores the untouched originals in the
-    /// Inbox. Requires `version` from `get_album`.
+    /// Undo the import of a Library album: deletes the Library copy (and any
+    /// edits made there) and restores the untouched originals in the Inbox,
+    /// from the trash folder if a Move import put them there. Possible when
+    /// `get_album` says `undo_import`; requires its `version`.
     #[tool(annotations(
-        title = "Undo Copy-mode album import",
+        title = "Undo album import",
         read_only_hint = false,
         destructive_hint = true,
         idempotent_hint = false,

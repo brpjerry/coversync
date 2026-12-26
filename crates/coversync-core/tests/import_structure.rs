@@ -9,7 +9,9 @@ use coversync_core::cover::CoverCache;
 use coversync_core::import::{self, Edits, ImportPlan};
 use coversync_core::scan::{self, Progress};
 use coversync_core::substitute::Substitution;
-use coversync_core::{Collection, HiddenStats, InboxSetup, Library, LibrarySetup, TagEdit, tags};
+use coversync_core::{
+    Collection, HiddenStats, InboxSetup, IngestMode, Library, LibrarySetup, TagEdit, tags,
+};
 
 struct Setup {
     root: PathBuf,
@@ -466,6 +468,119 @@ fn an_undone_import_leaves_the_library_and_shows_in_the_inbox_again() {
     assert!(!back.undo_import);
     // Nothing left to undo.
     assert!(import::undo(&s.lib, &covers, &done.album_id, &progress).is_err());
+}
+
+/// Imports the album in Move mode, with a trash folder at `trash`.
+fn move_import(s: &Setup, covers: &CoverCache, trash: &Path) -> import::ImportResult {
+    let mut inbox = s.lib.inbox_setup().unwrap();
+    inbox.ingest = IngestMode::Move;
+    inbox.trash = Some(trash.display().to_string());
+    s.lib.set_inbox_setup(inbox).unwrap();
+    let progress = Progress::default();
+    import::execute(&s.lib, covers, &s.album, &Edits::new(), None, &progress).unwrap()
+}
+
+// A Move import's originals wait in the trash folder, and undoing it puts
+// them back as they were, their cover with them.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_undone_move_brings_the_originals_back_from_the_trash() {
+    let s = setup("undo-move", "{album}/<{track_number} - >{title}");
+    let dir = s.root.parent().unwrap().to_path_buf();
+    let covers = CoverCache::new(dir.join("cache")).unwrap();
+    let progress = Progress::default();
+    let (inbox, trash) = (dir.join("Inbox/Record"), dir.join("Trash"));
+    image::RgbImage::new(8, 8)
+        .save(inbox.join("cover.png"))
+        .unwrap();
+    // Covers are looked for again once a track has changed.
+    touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
+    assert!(s.lib.cover_source(&s.album).unwrap().is_some());
+    let was = fs::read(inbox.join("1.flac")).unwrap();
+
+    let done = move_import(&s, &covers, &trash);
+    assert_eq!((done.mode, done.not_moved), (IngestMode::Move, None));
+    assert!(!inbox.join("1.flac").exists());
+    assert!(inbox.join("cover.png").exists(), "only the tracks go");
+    assert_eq!(fs::read(trash.join("Record/1.flac")).unwrap(), was);
+    rescan(&s);
+    assert!(s.lib.album(&s.album).unwrap().is_none());
+    let undoable = || s.lib.album(&done.album_id).unwrap().unwrap().undo_import;
+    assert!(undoable());
+
+    // Refused, with nothing changed, while another file has an original's
+    // place, or once the trash folder has lost one.
+    let refused = || {
+        let err = import::undo(&s.lib, &covers, &done.album_id, &progress).unwrap_err();
+        assert!(s.root.join("Record/01 - One.flac").exists());
+        assert!(trash.join("Record/1.flac").exists());
+        err.to_string()
+    };
+    fs::write(inbox.join("2.flac"), "another").unwrap();
+    assert!(refused().contains("2.flac"));
+    fs::remove_file(inbox.join("2.flac")).unwrap();
+    fs::rename(trash.join("Record/2.flac"), dir.join("2.flac")).unwrap();
+    assert!(!undoable());
+    assert!(refused().contains("only copy"));
+    fs::rename(dir.join("2.flac"), trash.join("Record/2.flac")).unwrap();
+
+    let undone = import::undo(&s.lib, &covers, &done.album_id, &progress).unwrap();
+    assert_eq!((undone.inbox_id, undone.files), (s.album.clone(), 2));
+    assert!(s.lib.album(&done.album_id).unwrap().is_none());
+    assert_eq!(fs::read(inbox.join("1.flac")).unwrap(), was);
+    assert_eq!(fs::read_dir(&trash).unwrap().count(), 0);
+    let back = s.lib.album(&s.album).unwrap().unwrap();
+    assert_eq!(back.tracks.len(), 2);
+    assert!(s.lib.cover_source(&s.album).unwrap().is_some());
+    assert_eq!(s.lib.hidden_stats().unwrap(), HiddenStats::default());
+}
+
+// An original that can't go back leaves the Library's copies alone, and the
+// undo can be done again.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn an_undo_stopped_part_way_can_be_done_again() {
+    let s = setup("undo-move-again", "{album}/<{track_number} - >{title}");
+    let dir = s.root.parent().unwrap().to_path_buf();
+    let covers = CoverCache::new(dir.join("cache")).unwrap();
+    let progress = Progress::default();
+    // Two discs, and a file takes the place of the second's folder.
+    let inbox = dir.join("Inbox/Record");
+    for n in [1, 2] {
+        fs::create_dir(inbox.join(format!("CD{n}"))).unwrap();
+        let name = format!("{n}.flac");
+        fs::rename(inbox.join(&name), inbox.join(format!("CD{n}/{name}"))).unwrap();
+    }
+    rescan(&s);
+    let done = move_import(&s, &covers, &dir.join("Trash"));
+    fs::remove_dir(inbox.join("CD2")).unwrap();
+    fs::write(inbox.join("CD2"), "in the way").unwrap();
+    let undo = || import::undo(&s.lib, &covers, &done.album_id, &progress);
+    assert!(undo().unwrap_err().to_string().contains("wasn't undone"));
+    let library = s.lib.album(&done.album_id).unwrap().unwrap();
+    assert_eq!((library.tracks.len(), library.undo_import), (2, true));
+    assert!(s.lib.album(&s.album).unwrap().is_none(), "still hidden");
+
+    fs::remove_file(inbox.join("CD2")).unwrap();
+    assert_eq!(undo().unwrap().files, 2);
+    assert_eq!(s.lib.album(&s.album).unwrap().unwrap().tracks.len(), 2);
+}
+
+// With a trash folder that can't take them, the originals stay, hidden as a
+// Copy import's.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_move_without_its_trash_folder_is_a_copy() {
+    let s = setup("move-no-trash", "{album}/<{track_number} - >{title}");
+    let dir = s.root.parent().unwrap().to_path_buf();
+    let covers = CoverCache::new(dir.join("cache")).unwrap();
+    let done = move_import(&s, &covers, &dir.join("Unmounted/Trash"));
+    assert_eq!(done.mode, IngestMode::Copy);
+    let why = done.not_moved.expect("says why");
+    assert!(why.contains("Unmounted"), "{why}");
+    assert!(dir.join("Inbox/Record/1.flac").exists());
+    assert_eq!(s.lib.hidden_stats().unwrap().files, 2);
+    assert!(s.lib.album(&done.album_id).unwrap().unwrap().undo_import);
 }
 
 /// A mono 8 kHz WAV of a second's ramp: 16-bit samples, or 32-bit floats

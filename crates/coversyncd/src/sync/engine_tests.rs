@@ -999,6 +999,7 @@ async fn names_the_device_keeps_are_never_touched() {
     }
 }
 
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_sync_that_never_finished_has_its_folder_checked() {
     let d = Daemon::new("engine-unfinished");
