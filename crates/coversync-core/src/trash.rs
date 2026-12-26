@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::inbox::{check_parent, folder_error, own};
 use crate::{Collection, Error, Library, Result, scan, tags, template};
 
 /// The file in each of the trash folder's albums that makes it
@@ -49,14 +50,6 @@ pub struct Deleted {
     /// The folder they went to in the trash folder; None when they were
     /// deleted outright.
     pub trashed: Option<PathBuf>,
-}
-
-/// Names that are coversync's own, in any case (see `relocate::own`): a
-/// folder holding one isn't the album's alone.
-fn own(name: &std::ffi::OsStr) -> bool {
-    name.as_encoded_bytes()
-        .to_ascii_lowercase()
-        .starts_with(b".coversync")
 }
 
 /// What deleting an album takes: folders whole, and the tracks left in
@@ -146,8 +139,8 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Copy a file, link or folder (with all it holds) to `to`, which isn't
-/// there yet, not following links. Files keep their modification times
-/// and permissions (set on the open copy, so a read-only file copies too).
+/// there yet, not following links. Files keep their modification times and
+/// permissions.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     let kind = meta.file_type();
@@ -161,16 +154,12 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else if kind.is_file() {
-        let mut src = fs::File::open(from)?;
-        let mut dst = fs::File::create_new(to)?;
-        io::copy(&mut src, &mut dst)?;
-        if let Ok(modified) = meta.modified() {
-            dst.set_modified(modified)?;
-        }
-        dst.set_permissions(meta.permissions())?;
+        fs::copy(from, to)?;
+        let copied = fs::File::open(to)?;
+        copied.set_modified(meta.modified()?)?;
         // On disk before `move_to` deletes the original: a power cut could
         // leave this copy empty otherwise.
-        dst.sync_all()
+        copied.sync_all()
     } else {
         Err(io::Error::new(
             ErrorKind::Unsupported,
@@ -179,31 +168,16 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `path` can be removed whole: the folder holding it can be
-/// written to, and so can every folder in it, if it's one.
-fn removable(path: &Path) -> bool {
-    if !path.parent().is_some_and(crate::import::writable) {
-        return false;
-    }
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        return true;
-    }
-    walkdir::WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
-        .all(|e| e.is_ok_and(|e| !e.file_type().is_dir() || crate::import::writable(e.path())))
-}
-
 /// Move a file, link or folder to `to`, which isn't there yet: renamed, or
-/// copied and then removed when `to` is on another file system (only once
-/// it's known that it can be removed, so a read-only one isn't copied for
-/// nothing). A copy that fails is taken back, and `from` stays as it was;
+/// copied and then removed when `to` is on another file system (only if the
+/// folder it's in can be written to, so one on a read-only disk isn't copied
+/// for nothing). A copy that fails is taken back, and `from` stays as it was;
 /// a file whose copy is made but which can't be removed loses the copy.
 /// One already gone counts as moved.
 fn move_to(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == ErrorKind::CrossesDevices => {
-            if !removable(from) {
+            if !from.parent().is_some_and(crate::import::writable) {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
                     format!("Can't remove {} from its current location", from.display()),
@@ -296,46 +270,11 @@ fn album_error(e: io::Error, dir: &Path) -> Error {
     }
 }
 
-/// An error putting files in the trash folder.
-fn trash_error(e: io::Error, trash: &Path) -> Error {
-    match e.kind() {
-        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't write to the trash folder {} ({e}). Choose a writable folder in Inbox setup.",
-            trash.display()
-        )),
-        ErrorKind::StorageFull => Error::NoSpace(format!(
-            "The disk containing the trash folder {} is full.",
-            trash.display()
-        )),
-        _ => e.into(),
-    }
-}
-
-/// The trash folder is made by the first delete, but not the folders above
-/// it: a missing folder or an unmounted disk isn't made up.
-pub fn check_parent(trash: &Path) -> Result<()> {
-    if trash.is_dir() || trash.parent().is_some_and(Path::is_dir) {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "Parent directory of the trash folder {} doesn't exist. Check the trash folder in Inbox setup.",
-        trash.display()
-    )))
-}
-
 /// The trash folder, made if it's missing but the folder holding it is
-/// there (see [`check_parent`]).
+/// there.
 fn open_trash(trash: &Path) -> Result<()> {
-    if trash.is_dir() {
-        return Ok(());
-    }
-    check_parent(trash)?;
-    match fs::create_dir(trash) {
-        Err(e) if !(e.kind() == ErrorKind::AlreadyExists && trash.is_dir()) => {
-            Err(trash_error(e, trash))
-        }
-        _ => Ok(()),
-    }
+    check_parent(trash, "trash")?;
+    fs::create_dir_all(trash).map_err(|e| folder_error(e, trash, "trash"))
 }
 
 /// The folder of the album `first` is a track of. Never above the folder it
@@ -350,11 +289,15 @@ fn album_folder(collection: Collection, root: &Path, first: &Path) -> PathBuf {
 }
 
 /// Move a file or folder of the album in `album_dir` to `to`, in the trash
-/// folder `trash`. A move that fails, fails at one end or the other.
+/// folder `trash`, making the folders to it. A move that fails, fails at one
+/// end or the other.
 fn trash_one(from: &Path, to: &Path, trash: &Path, album_dir: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| folder_error(e, trash, "trash"))?;
+    }
     move_to(from, to).map_err(|e| {
         if e.kind() == ErrorKind::StorageFull || !crate::import::writable(trash) {
-            trash_error(e, trash)
+            folder_error(e, trash, "trash")
         } else {
             album_error(e, album_dir)
         }
@@ -362,14 +305,10 @@ fn trash_one(from: &Path, to: &Path, trash: &Path, album_dir: &Path) -> Result<(
 }
 
 /// Where `path` goes in the trash folder's album `entry`: under the album's
-/// folder as it was; failing that, by its name alone, never outside `entry`.
+/// folder as it was.
 fn place_in(entry: &Path, album_dir: &Path, path: &Path) -> PathBuf {
-    let rel = path
-        .strip_prefix(album_dir)
-        .ok()
-        .or_else(|| path.file_name().map(Path::new))
-        .unwrap_or(Path::new(""));
-    entry.join(rel)
+    let rel = path.strip_prefix(album_dir);
+    entry.join(rel.expect("an album's tracks are in its folder"))
 }
 
 /// Mark the trash folder's album `entry`, to be emptied in time.
@@ -400,13 +339,10 @@ pub fn put(
     let album_dir = album_folder(Collection::Inbox, root, first);
     open_trash(trash)?;
     let entry = free_name(trash, &entry_name(&album_dir, root, title));
-    fs::create_dir(&entry).map_err(|e| trash_error(e, trash))?;
+    fs::create_dir(&entry).map_err(|e| folder_error(e, trash, "trash"))?;
     let mut went: Vec<PathBuf> = Vec::new();
     let done = tracks.iter().try_for_each(|from| -> Result<()> {
         let to = place_in(&entry, &album_dir, from);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|e| trash_error(e, trash))?;
-        }
         trash_one(from, &to, trash, &album_dir)?;
         went.push(to);
         Ok(())
@@ -507,12 +443,9 @@ pub fn delete_album(
         if plan.folders == [album_dir.clone()] {
             trash_one(&album_dir, &dest, trash, &album_dir)?;
         } else {
-            fs::create_dir(&dest).map_err(|e| trash_error(e, trash))?;
+            fs::create_dir(&dest).map_err(|e| folder_error(e, trash, "trash"))?;
             for path in plan.folders.iter().chain(&plan.files) {
                 let to = place_in(&dest, &album_dir, path);
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent).map_err(|e| trash_error(e, trash))?;
-                }
                 trash_one(path, &to, trash, &album_dir)?;
             }
         }
@@ -561,25 +494,11 @@ pub fn delete_album(
 }
 
 /// When the trash folder's album `entry` was deleted, if it's one of
-/// coversync's: its marker says, or failing that, when the marker was made.
+/// coversync's: its marker says.
 fn deleted_at(entry: &Path) -> Option<i64> {
-    let marker = entry.join(MARKER);
-    let meta = fs::symlink_metadata(&marker).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    if let Some(m) = fs::read(&marker)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Marker>(&b).ok())
-    {
-        return Some(m.deleted_at);
-    }
-    let modified = meta.modified().ok()?;
-    let secs = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    i64::try_from(secs).ok()
+    let marker = fs::read(entry.join(MARKER)).ok()?;
+    let marker: Marker = serde_json::from_slice(&marker).ok()?;
+    Some(marker.deleted_at)
 }
 
 /// Delete the albums in the trash folder `trash` deleted `days` days or
@@ -763,6 +682,46 @@ mod tests {
 
         move_to(&from, &s.0.join("again")).unwrap();
         assert!(!s.0.join("again").exists());
+    }
+
+    // On another file system, an album arrives in the trash folder whole
+    // before it leaves its own; one that couldn't be removed isn't copied.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_trash_folder_can_be_on_another_file_system() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let s = scratch("across");
+        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let shm = Path::new("/dev/shm");
+        if !crate::import::writable(shm) || device(shm) == device(&s.0) {
+            eprintln!("no second file system to move to: skipped");
+            return;
+        }
+        let trash = Scratch(shm.join(format!("coversync-trash-across-{}", std::process::id())));
+        let root = s.0.join("Inbox");
+        let tracks = [root.join("A/CD1/01.flac"), root.join("A/CD2/01.flac")];
+        for t in &tracks {
+            touch(t);
+        }
+        let went = put(&tracks, &root, "A", &trash.0, 5).unwrap();
+        assert!(went.iter().all(|t| t.exists()));
+        assert!(tracks.iter().all(|t| !t.exists()));
+        for (to, from) in went.iter().zip(&tracks) {
+            take_back(to, from).unwrap();
+        }
+        assert!(tracks.iter().all(|t| t.exists()));
+
+        let mode = |mode| fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let locked = !crate::import::writable(&root);
+        let refused = move_to(&root.join("A"), &trash.0.join("B"));
+        mode(0o755);
+        // Root writes anywhere.
+        if locked {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert!(tracks.iter().all(|t| t.exists()) && !trash.0.join("B").exists());
+        }
     }
 
     // A Move import's originals go to the trash folder without what's

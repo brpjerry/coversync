@@ -32,6 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::inbox::{check_parent, folder_error};
 use crate::{Error, Result, tags};
 
 /// The staging folder, in the uploads folder. The scanner skips folders
@@ -468,7 +469,7 @@ impl Upload {
         let file = OpenOptions::new()
             .write(true)
             .open(self.staged_path(index))
-            .map_err(|e| io_error(e, self.uploads_folder()))?;
+            .map_err(|e| folder_error(e, self.uploads_folder(), "uploads"))?;
         drop(phase);
         Ok(ChunkWriter {
             upload: self.clone(),
@@ -567,7 +568,7 @@ impl ChunkWriter {
             }
             self.file
                 .write_all_at(buf, self.pos)
-                .map_err(|e| io_error(e, self.upload.uploads_folder()))?;
+                .map_err(|e| folder_error(e, self.upload.uploads_folder(), "uploads"))?;
         }
         self.upload.record(self.index, self.pos, end);
         self.pos = end;
@@ -770,9 +771,9 @@ impl Uploads {
         let uploads = self.folder().ok_or_else(|| {
             Error::Invalid("Choose an Inbox folder in Inbox setup before uploading.".into())
         })?;
-        check_parent(&uploads)?;
+        check_parent(&uploads, "uploads")?;
         let staging = uploads.join(STAGING);
-        fs::create_dir_all(&staging).map_err(|e| io_error(e, &uploads))?;
+        fs::create_dir_all(&staging).map_err(|e| folder_error(e, &uploads, "uploads"))?;
         let id = new_id();
         let dir = staging.join(&id);
         let created_at = now();
@@ -804,7 +805,7 @@ impl Uploads {
             Err(e) => {
                 let _ = fs::remove_dir_all(&dir);
                 return Err(match e {
-                    Error::Io(e) => io_error(e, &uploads),
+                    Error::Io(e) => folder_error(e, &uploads, "uploads"),
                     e => e,
                 });
             }
@@ -997,18 +998,6 @@ fn remove_staged(dir: &Path) -> Result<()> {
     }
 }
 
-/// An uploads folder is made by the first upload, but not the folders
-/// above it: a missing Inbox folder or an unmounted disk isn't made up.
-pub fn check_parent(uploads: &Path) -> Result<()> {
-    if uploads.is_dir() || uploads.parent().is_some_and(Path::is_dir) {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "Parent directory of the uploads folder {} doesn't exist. Check the uploads folder in Inbox setup.",
-        uploads.display()
-    )))
-}
-
 /// Whether uploads can go into `uploads`: it can be written to, or, if it
 /// isn't there yet, the folder holding it can.
 pub fn can_write(uploads: &Path) -> bool {
@@ -1103,21 +1092,6 @@ fn place(src: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
     Err(Error::Conflict(format!(
         "Too many existing folders named \"{name}\" in the uploads folder."
     )))
-}
-
-/// An error writing into the uploads folder `folder`: one it can't write
-/// to is [`Error::ReadOnly`], and a full disk [`Error::NoSpace`].
-fn io_error(e: io::Error, folder: &Path) -> Error {
-    match e.kind() {
-        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't write to the uploads folder {} ({e}). Choose a writable uploads folder in Inbox setup.",
-            folder.display()
-        )),
-        ErrorKind::StorageFull => {
-            Error::NoSpace(format!("The disk containing {} is full.", folder.display()))
-        }
-        _ => e.into(),
-    }
 }
 
 /// Bytes free to this user on the filesystem holding `dir`.
@@ -1536,9 +1510,9 @@ mod tests {
     #[test]
     fn an_uploads_folder_needs_the_folder_holding_it() {
         let (folder, _u) = uploads("parent");
-        assert!(check_parent(&folder).is_ok() && can_write(&folder));
+        assert!(check_parent(&folder, "uploads").is_ok() && can_write(&folder));
         let away = folder.join("Unmounted/Uploads");
-        assert!(check_parent(&away).is_err());
+        assert!(check_parent(&away, "uploads").is_err());
         assert!(!can_write(&away), "the first upload wouldn't make it");
         fs::create_dir_all(&folder).unwrap();
         assert!(can_write(&folder.join("New")));

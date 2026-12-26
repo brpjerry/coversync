@@ -5,7 +5,7 @@ use coversync_core::inbox::IngestMode;
 use coversync_core::rules::CustomTag;
 use coversync_core::substitute::Substitution;
 use coversync_core::template::Template;
-use coversync_core::{InboxSetup, LibrarySetup, inbox, upload};
+use coversync_core::{InboxSetup, LibrarySetup, inbox};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -44,18 +44,7 @@ pub(crate) fn apply_library_setup(
     }
     must_be_folder(setup.folder.as_deref(), "library folder")?;
     let inbox_setup = s.lib.inbox_setup()?;
-    inbox::check_folders(inbox_setup.folder.as_deref(), setup.folder.as_deref())?;
-    inbox::check_uploads(
-        inbox_setup.uploads.as_deref(),
-        inbox_setup.folder.as_deref(),
-        setup.folder.as_deref(),
-    )?;
-    inbox::check_trash(
-        inbox_setup.trash.as_deref(),
-        inbox_setup.folder.as_deref(),
-        inbox_setup.uploads_folder().as_deref(),
-        setup.folder.as_deref(),
-    )?;
+    inbox::check_folders(&inbox_setup, setup.folder.as_deref())?;
     let saved = s.lib.set_library_setup(setup.clone())?;
     // Suggestions joined, split or substituted the old way shouldn't linger.
     if before.rules.separator != saved.rules.separator
@@ -238,25 +227,13 @@ pub(crate) fn apply_inbox_setup(
     }
     must_be_folder(setup.uploads.as_deref(), "uploads folder")?;
     if let Some(u) = &setup.uploads {
-        upload::check_parent(std::path::Path::new(u))?;
+        inbox::check_parent(std::path::Path::new(u), "uploads")?;
     }
-    let library = s.lib.library_setup()?.folder;
-    inbox::check_folders(setup.folder.as_deref(), library.as_deref())?;
-    inbox::check_uploads(
-        setup.uploads.as_deref(),
-        setup.folder.as_deref(),
-        library.as_deref(),
-    )?;
     must_be_folder(setup.trash.as_deref(), "trash folder")?;
     if let Some(t) = &setup.trash {
-        coversync_core::trash::check_parent(std::path::Path::new(t))?;
+        inbox::check_parent(std::path::Path::new(t), "trash")?;
     }
-    inbox::check_trash(
-        setup.trash.as_deref(),
-        setup.folder.as_deref(),
-        setup.uploads_folder().as_deref(),
-        library.as_deref(),
-    )?;
+    inbox::check_folders(&setup, s.lib.library_setup()?.folder.as_deref())?;
     if let Some(key) = key {
         s.lib.set_acoustid_key(key.as_deref())?;
     }
