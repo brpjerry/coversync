@@ -144,24 +144,29 @@ enum Node {
 
 type Branch = (Option<Expr>, Vec<Node>);
 
-/// Shows `f` every node, an `{% if %}` before what is in its branches.
-fn walk(nodes: &[Node], f: &mut impl FnMut(&Node)) {
+/// What [`walk`] shows.
+enum Piece<'a> {
+    Node(&'a Node),
+    Condition(&'a Expr),
+}
+
+/// Shows `f` every node and condition, in the order they are written.
+fn walk(nodes: &[Node], f: &mut impl FnMut(Piece)) {
     for node in nodes {
-        f(node);
+        f(Piece::Node(node));
         match node {
             Node::Optional(parts) => walk(parts, f),
             Node::If(branches) => {
-                for (_, body) in branches {
+                for (cond, body) in branches {
+                    if let Some(cond) = cond {
+                        f(Piece::Condition(cond));
+                    }
                     walk(body, f);
                 }
             }
             Node::Text(..) | Node::Slash(_) | Node::Var(..) => {}
         }
     }
-}
-
-fn conditions(branches: &[Branch]) -> impl Iterator<Item = &Expr> {
-    branches.iter().filter_map(|(cond, _)| cond.as_ref())
 }
 
 fn has_else(branches: &[Branch]) -> bool {
@@ -815,7 +820,9 @@ fn is_track_only(var: &str, custom: &[rules::CustomTag]) -> bool {
 
 fn nodes_can_slash(nodes: &[Node]) -> bool {
     let mut found = false;
-    walk(nodes, &mut |n| found |= matches!(n, Node::Slash(_)));
+    walk(nodes, &mut |p| {
+        found |= matches!(p, Piece::Node(Node::Slash(_)))
+    });
     found
 }
 
@@ -864,7 +871,7 @@ fn nodes_folder_can_vary(
             Node::If(branches) => {
                 let mut tested = Vec::new();
                 if before_slash || nodes_can_slash(std::slice::from_ref(node)) {
-                    for cond in conditions(branches) {
+                    for cond in branches.iter().filter_map(|(cond, _)| cond.as_ref()) {
                         expr_vars(cond, &mut tested);
                     }
                 }
@@ -945,11 +952,11 @@ fn expr_counts_discs(expr: &Expr) -> bool {
     }
 }
 
-/// Every variable in `nodes`, also in conditions and `< >`.
+/// Every variable in `nodes`, also in conditions and `< >`, in order.
 fn collect_vars(nodes: &[Node], out: &mut Vec<String>) {
-    walk(nodes, &mut |node| match node {
-        Node::Var(v, _, _) => push_unique(out, v),
-        Node::If(branches) => conditions(branches).for_each(|cond| expr_vars(cond, out)),
+    walk(nodes, &mut |piece| match piece {
+        Piece::Node(Node::Var(v, _, _)) => push_unique(out, v),
+        Piece::Condition(cond) => expr_vars(cond, out),
         _ => {}
     });
 }
@@ -1210,7 +1217,8 @@ impl Template {
         self
     }
 
-    /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions).
+    /// Variables used anywhere (rendered values, `< >`, and `{% if %}` conditions),
+    /// in order of first appearance.
     pub fn variables(&self) -> Vec<String> {
         let mut out = Vec::new();
         collect_vars(&self.nodes, &mut out);
@@ -1294,12 +1302,12 @@ impl Template {
     /// condition uses `multi_disc` or `single`.
     pub fn counts_discs(&self) -> bool {
         let mut found = false;
-        walk(&self.nodes, &mut |node| {
-            found |= match node {
-                Node::Optional(parts) => parts.iter().any(
+        walk(&self.nodes, &mut |piece| {
+            found |= match piece {
+                Piece::Node(Node::Optional(parts)) => parts.iter().any(
                     |p| matches!(p, Node::Var(v, ..) if v == "disc_number" || v == "track_number"),
                 ),
-                Node::If(branches) => conditions(branches).any(expr_counts_discs),
+                Piece::Condition(cond) => expr_counts_discs(cond),
                 _ => false,
             }
         });
@@ -1800,6 +1808,16 @@ mod tests {
                 "track_number",
                 "title"
             ]
+        );
+        // In the order they are written, which `disagreeing` goes by.
+        let t = Template::parse(
+            "{% if collection %}{album_artist}/{% elif genre %}{genre}/{% endif %}{title}",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            t.variables(),
+            ["collection", "album_artist", "genre", "title"]
         );
     }
 
