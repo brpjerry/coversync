@@ -1011,7 +1011,8 @@ fn well_matched(tracks: &[Local], found: Vec<Release>) -> Vec<(u32, Candidate)> 
 }
 
 /// The releases `found` recordings are on, scored by the share of the
-/// album's ISRCs each holds (100: all of them).
+/// album's ISRCs each holds (100: all of them). One that holds under half
+/// is likely a compilation, and is left out.
 fn isrc_candidates(
     tracks: &[Local],
     isrcs: &BTreeMap<String, Vec<usize>>,
@@ -1040,6 +1041,7 @@ fn isrc_candidates(
     let mut scored: Vec<(u32, Release)> = on
         .into_values()
         .map(|(r, held)| ((held.len() * 100 / tagged.len().max(1)) as u32, r))
+        .filter(|(share, _)| *share >= 50)
         .collect();
     // Equal ones: the album's title first, then the earliest dated, as
     // originals come before reissues.
@@ -1117,8 +1119,6 @@ fn tag_candidates(
         }
         by_barcode = found;
     }
-    // Releases holding under half of the ISRCs: kept, behind the rest.
-    let mut few_isrcs = Vec::new();
     // The first few place an album; releases are scored by those sent.
     let isrcs: BTreeMap<String, Vec<usize>> = isrcs(tracks).into_iter().take(MAX_ISRCS).collect();
     if !isrcs.is_empty() {
@@ -1127,12 +1127,10 @@ fn tag_candidates(
         let res = or_nothing("ISRC search", client.search_isrcs(&codes));
         saved = oldest(saved, res.saved);
         let mut found = isrc_candidates(tracks, &isrcs, res.value);
-        // At least half of them on one release: that's the album.
-        if found.first().is_some_and(|(share, _)| *share >= 50) {
+        if !found.is_empty() {
             found.append(&mut by_barcode);
             return done(Method::Isrc, found, by, saved);
         }
-        few_isrcs = found;
     }
     let mut found = Vec::new();
     if let Some(album) = consensus(tracks, "album") {
@@ -1141,9 +1139,7 @@ fn tag_candidates(
         let search = match client.search_releases(album, artist) {
             Ok(search) => search,
             // With something found already, a failed search finds nothing.
-            Err(e) if !by_barcode.is_empty() || !few_isrcs.is_empty() => {
-                or_nothing("title search", Err(e))
-            }
+            Err(e) if !by_barcode.is_empty() => or_nothing("title search", Err(e)),
             Err(e) => return Err(e),
         };
         saved = oldest(saved, search.saved);
@@ -1212,20 +1208,15 @@ fn tag_candidates(
         }
     }
     // The title search's releases first if one is laid out like the album,
-    // else the barcode's; releases with a few of the ISRCs come last.
+    // else the barcode's.
     let method = if !by_barcode.is_empty() && !laid_out(&found) {
         by_barcode.append(&mut found);
         found = by_barcode;
         Method::Barcode
     } else {
         found.append(&mut by_barcode);
-        if found.is_empty() && !few_isrcs.is_empty() {
-            Method::Isrc
-        } else {
-            Method::Tags
-        }
+        Method::Tags
     };
-    found.append(&mut few_isrcs);
     done(method, found, by, saved)
 }
 
@@ -2792,12 +2783,19 @@ mod tests {
             4,
             "2027-06-01",
         );
+        let single = found(
+            "e5555555-5555-4555-8555-555555555555",
+            "Single",
+            100,
+            1,
+            "2025-12-01",
+        );
         let all = serde_json::json!([deluxe, compilation, original, english]);
         let body = serde_json::json!({"recordings": [
             {"id": "r1", "isrcs": ["JPB602601761"], "releases": all},
             {"id": "r2", "isrcs": ["JPB602601762"], "releases": all},
             {"id": "r3", "isrcs": ["JPB602601763", "USXX00000001"], "releases": all},
-            {"id": "r4", "isrcs": ["JPB602601764"], "releases": [deluxe, original, english]},
+            {"id": "r4", "isrcs": ["JPB602601764"], "releases": [deluxe, original, english, single]},
         ]});
         mb::save_search(
             &cache,
@@ -2825,7 +2823,8 @@ mod tests {
             .map(|(share, c)| (*share, c.title.as_str()))
             .collect();
         // Every recording first, even on a release with a fifth track, and
-        // ahead of a compilation of the album's length holding three. Of
+        // ahead of a compilation of the album's length holding three. The
+        // single holding one is left out. Of
         // equal ones, the album's title comes before the earlier release.
         assert_eq!(
             found,
@@ -2838,8 +2837,12 @@ mod tests {
         );
     }
 
+    // A release holding under half of the album's ISRCs is likely a
+    // compilation: it isn't listed, let alone picked, even when nothing else
+    // is found.
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_few_isrcs_and_failed_searches_leave_the_title_search_to_decide() {
+    fn a_few_isrcs_leave_the_title_search_to_decide() {
         let cache = LookupCache::in_memory();
         let tracks: Vec<Local> = (1..=3)
             .map(|i| {
@@ -2870,45 +2873,39 @@ mod tests {
             &body.to_string(),
         );
         let search = |cache: &LookupCache| {
-            let s = tag_candidates(
+            tag_candidates(
                 searching(cache),
                 &tracks,
                 Some("4571694792695"),
                 &Splitter::default(),
             )
-            .unwrap();
-            let titles: Vec<(u32, String)> = s
-                .value
-                .found
-                .iter()
-                .map(|(score, c)| (*score, c.title.clone()))
-                .collect();
-            (s.value.method, titles, s.value.by)
+            .map(|s| {
+                let found: Vec<(u32, String)> = s
+                    .value
+                    .found
+                    .iter()
+                    .map(|(score, c)| (*score, c.title.clone()))
+                    .collect();
+                assert_eq!(s.value.by, ["barcode", "ISRC", "title and artist"]);
+                (s.value.method, found)
+            })
         };
-        // Nothing is saved for the barcode or the title search, so asking
-        // fails: with the compilation found, that only finds nothing.
-        let (method, titles, by) = search(&cache);
-        assert_eq!(by, ["barcode", "ISRC", "title and artist"]);
-        assert_eq!(
-            (method, titles),
-            (Method::Isrc, vec![(33, "Best".to_string())])
-        );
+        // Nothing is saved for the title search, so asking fails: whether
+        // the album is on MusicBrainz isn't known.
+        assert!(search(&cache).is_err());
 
-        // Nothing good by title, and the artist search fails too.
+        // Nothing good by title.
         let title = r#"release:"Soramimi" AND (artist:"Nanatsukaze" OR artistname:"Nanatsukaze")"#;
         let poor = serde_json::json!({"releases": [found("e5555555-5555-4555-8555-555555555555", "Sora", 40, 1, "")]});
         mb::save_search(&cache, "release", title, &poor.to_string());
-        assert_eq!(search(&cache).0, Method::Isrc);
+        assert_eq!(search(&cache).unwrap(), (Method::Tags, vec![]));
 
-        // Found by title with a fourth track, which isn't here: still ahead
-        // of the compilation holding one of the three.
+        // Found by title with a fourth track, which isn't here.
         let ep = serde_json::json!({"releases": [found("f6666666-6666-4666-8666-666666666666", "Soramimi", 100, 4, "2026-02-01")]});
         mb::save_search(&cache, "release", title, &ep.to_string());
-        let (method, titles, _) = search(&cache);
-        assert_eq!(method, Method::Tags);
         assert_eq!(
-            titles,
-            [(100, "Soramimi".to_string()), (33, "Best".to_string())]
+            search(&cache).unwrap(),
+            (Method::Tags, vec![(100, "Soramimi".to_string())])
         );
     }
 
