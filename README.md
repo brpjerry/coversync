@@ -420,10 +420,8 @@ This is an early-stage project designed for a single user with a password (see
 
 ```text
 crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz
-crates/coversync-protocol  sync API request and response types shared by server and clients;
-                        `cargo run -p coversync-protocol --example sync_client` syncs a folder
-crates/coversync-replica  shared client sync engine; `cargo run -p coversync-replica
-                        --example replica` syncs a folder with it
+crates/coversync-protocol  sync API request and response types shared by server and clients
+crates/coversync-replica  shared client sync engine
 crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the Library:
                         `coversync run` is the background sync agent
 crates/coversyncd       axum HTTP API with the web UI embedded in the binary
@@ -859,11 +857,6 @@ not hashed. Files with modification times outside the supported nanosecond range
 remain indexed without a digest until their timestamp is representable. A
 Library indexed only in memory keeps its hashes in memory too; the first import
 persists both the index and existing hashes.
-
-For a scratch Library, `cargo run --release -p coversync-core --example
-hash_bench -- STATE read` benchmarks plain parallel reads; `hash` mode computes
-and stores missing digests. Always use a scratch database and protect live
-source files from writes when benchmarking.
 
 ### As a systemd user service
 

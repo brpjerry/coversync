@@ -270,15 +270,6 @@ pub fn device_paths(
     settings_version: i64,
     settings: &DeviceSettings,
     separator: &str,
-) -> Result<DevicePaths> {
-    device_paths_with_custom(catalog, settings_version, settings, separator, &[])
-}
-
-pub fn device_paths_with_custom(
-    catalog: Catalog,
-    settings_version: i64,
-    settings: &DeviceSettings,
-    separator: &str,
     custom: &[crate::rules::CustomTag],
 ) -> Result<DevicePaths> {
     let template = settings
@@ -479,7 +470,7 @@ impl PathCache {
         let Some(catalog) = lib.sync_catalog(own)? else {
             return Ok(None);
         };
-        let paths = Arc::new(device_paths_with_custom(
+        let paths = Arc::new(device_paths(
             catalog,
             sync.version,
             &effective,
@@ -531,7 +522,7 @@ mod tests {
                 .collect(),
         };
         let settings = settings.normalize().unwrap();
-        let p = device_paths(catalog, 1, &settings, crate::rules::DEFAULT_SEPARATOR).unwrap();
+        let p = device_paths(catalog, 1, &settings, crate::rules::DEFAULT_SEPARATOR, &[]).unwrap();
         let files = p.files.into_iter().map(|f| f.path).collect();
         (files, p.incomplete, p.renamed)
     }
