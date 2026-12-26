@@ -18,12 +18,9 @@ import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -60,7 +57,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     private val _now = MutableStateFlow<Now?>(null)
     private val _queue = MutableStateFlow<List<Upcoming>>(emptyList())
     private val _open = MutableStateFlow(false)
-    private val _visits = MutableSharedFlow<Album>(extraBufferCapacity = 1)
 
     /** None if the queue is empty. */
     val now: StateFlow<Now?> = _now.asStateFlow()
@@ -68,9 +64,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
 
     /** Whether the Now playing screen is open. */
     val open: StateFlow<Boolean> = _open.asStateFlow()
-
-    /** Albums to show the page of. */
-    val visits: SharedFlow<Album> = _visits.asSharedFlow()
 
     /** The current track's album, unless the Library no longer has it. */
     val album: StateFlow<Album?> = combine(app.library.catalog, _now.map { it?.track?.track }.distinctUntilChanged()) { catalog, id ->
@@ -135,12 +128,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
 
     fun open(open: Boolean) {
         _open.value = open
-    }
-
-    /** Closes Now playing for an album's page. */
-    fun visit(album: Album) {
-        _open.value = false
-        _visits.tryEmit(album)
     }
 
     /** Plays an album from [track], or all of it. */

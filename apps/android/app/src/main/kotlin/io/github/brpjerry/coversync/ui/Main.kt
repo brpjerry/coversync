@@ -44,7 +44,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,7 +73,7 @@ import kotlinx.coroutines.launch
 enum class Part { LIBRARY, SYNC, SETTINGS }
 
 /** Where the app is. An album is over the Library. */
-private data class Place(val part: Part, val album: String?)
+private data class Place(val part: Part, val album: Album?)
 
 @Composable
 fun Main(model: MainModel, library: LibraryModel, player: PlayerModel) {
@@ -138,11 +137,11 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
     val focus = LocalFocusManager.current
     val context = LocalContext.current
     var part by rememberSaveable { mutableStateOf(Part.LIBRARY) }
-    var open by rememberSaveable { mutableStateOf<String?>(null) }
-    // The page keeps its album while it goes, or while the album isn't read yet.
-    var album by remember { mutableStateOf<Album?>(null) }
-    // Going from one album to another starts at the top of its page.
-    var visit by rememberSaveable { mutableIntStateOf(0) }
+    // The open album's first track: edited tags can give the album another ID, but not its tracks.
+    var open by rememberSaveable { mutableStateOf<Long?>(null) }
+    val album = remember(catalog, open) {
+        open?.let { id -> catalog?.albums?.find { album -> album.tracks.any { it.id == id } } }
+    }
 
     fun go(to: Part) {
         part = to
@@ -152,14 +151,6 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
     val playing by player.open.collectAsStateWithLifecycle()
     // From the notification, with the menu open.
     LaunchedEffect(playing) { if (playing) menu.close() }
-    LaunchedEffect(Unit) {
-        player.visits.collect {
-            part = Part.LIBRARY
-            if (open != it.id) visit++
-            album = it
-            open = it.id
-        }
-    }
     // Pairing again from a link: how that goes is in Settings.
     LaunchedEffect(attempt) {
         if (attempt.working || attempt.problem != null) {
@@ -173,21 +164,12 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
     val refreshedAt by library.refreshedAt.collectAsStateWithLifecycle()
     LaunchedEffect(part, refreshedAt) { if (part != Part.LIBRARY) model.refresh() }
     LaunchedEffect(menu.targetValue) { if (menu.targetValue == DrawerValue.Open) focus.clearFocus() }
-    LaunchedEffect(catalog, open) {
-        val albums = catalog?.albums ?: return@LaunchedEffect
-        val id = open ?: return@LaunchedEffect
-        // Edited tags can give an album another ID. Its tracks keep theirs.
-        val tracks = album?.takeIf { it.id == id }?.tracks.orEmpty().map { it.id }.toSet()
-        val now = albums.find { it.id == id } ?: albums.find { a -> a.tracks.any { it.id in tracks } }
-        album = now ?: album
-        open = now?.id
-    }
     // The keyboard, while it's up, goes back by itself, and so does the menu.
     val searching = library.query.text.isNotEmpty() && !WindowInsets.isImeVisible
-    BackHandler(part != Part.LIBRARY || open != null || searching) {
+    BackHandler(part != Part.LIBRARY || album != null || searching) {
         when {
             part != Part.LIBRARY -> go(Part.LIBRARY)
-            open != null -> open = null
+            album != null -> open = null
             else -> library.query.clearText()
         }
     }
@@ -203,12 +185,19 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
             )
         },
         drawerState = menu,
-        gesturesEnabled = menu.isOpen || part == Part.LIBRARY && open == null && !playing,
+        gesturesEnabled = menu.isOpen || part == Part.LIBRARY && album == null && !playing,
     ) {
-        WithPlayer(player) {
+        WithPlayer(
+            player,
+            onAlbum = {
+                player.open(false)
+                part = Part.LIBRARY
+                open = it.tracks.first().id
+            },
+        ) {
             SharedTransitionLayout {
                 AnimatedContent(
-                    Place(part, open),
+                    Place(part, album),
                     transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(200)) },
                     contentKey = { it.part to (it.album != null) },
                 ) { place ->
@@ -226,14 +215,14 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
                         // Set closer than Material's body text, as the web UI is.
                         else -> ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
                             if (place.album != null) {
-                                key(visit) { album?.let { AlbumScreen(it, files, player, cover(it.id)) { open = null } } }
+                                // Going from one album to another starts at the top of its page.
+                                key(place.album.tracks.first().id) {
+                                    AlbumScreen(place.album, files, player, cover(place.album.id)) { open = null }
+                                }
                             } else {
                                 LibraryScreen(
                                     model, library, grid, player, cover,
-                                    onOpen = {
-                                        album = it
-                                        open = it.id
-                                    },
+                                    onOpen = { open = it.tracks.first().id },
                                     onMenu = { scope.launch { menu.open() } },
                                     onSync = { go(Part.SYNC) },
                                 )
