@@ -1619,7 +1619,7 @@ impl Library {
         let (Some(version), Some(root)) = (library_version(&conn)?, library_root(&conn)?) else {
             return Ok(Vec::new());
         };
-        let mut stmt = conn.prepare("SELECT id, path, generation, size, mtime_ns FROM lib.tracks
+        let mut stmt = conn.prepare("SELECT id, path, generation FROM lib.tracks
             WHERE mtime_ns >= 0 AND (hash IS NULL OR hash_size IS NOT size OR hash_mtime_ns IS NOT mtime_ns)
             ORDER BY path")?;
         Ok(stmt
@@ -1630,8 +1630,6 @@ impl Library {
                     id: r.get(0)?,
                     path: root.join(r.get::<_, String>(1)?),
                     generation: r.get(2)?,
-                    size: r.get::<_, i64>(3)? as u64,
-                    mtime_ns: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)

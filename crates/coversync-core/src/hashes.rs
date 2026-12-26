@@ -30,8 +30,6 @@ pub struct HashJob {
     pub id: i64,
     pub path: PathBuf,
     pub generation: i64,
-    pub size: u64,
-    pub mtime_ns: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

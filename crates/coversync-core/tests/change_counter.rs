@@ -1097,7 +1097,11 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
         if indexed_first {
             index();
         }
+        let generation = s.library().generation;
         s.lib.store_hashes(&[(&job, hash)]).unwrap();
+        // Only the old file's hash, with its size and time, for its row.
+        let stored = s.library().generation != generation;
+        assert_eq!(stored, !saved_time && !indexed_first);
         if !indexed_first {
             index();
         }
