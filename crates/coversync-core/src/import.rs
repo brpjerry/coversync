@@ -134,6 +134,14 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Adds a problem unless it's listed already: tracks that share one give one
+/// line, as the import dialog can't show two equal ones.
+fn add_problem(problems: &mut Vec<String>, problem: String) {
+    if !problems.contains(&problem) {
+        problems.push(problem);
+    }
+}
+
 /// The album's art as the cover pass found it, and where it came from.
 fn found_art(lib: &Library, album_id: &str) -> Option<(Art, String)> {
     let source = lib.cover_source(album_id).ok()??;
@@ -409,13 +417,21 @@ pub fn plan(
                 (k, v)
             })
             .collect();
+        let on_track = |e: Error| match track.track_no {
+            Some(n) => format!("Track {n}: {e}"),
+            None => format!("{}: {e}", file_name(&path)),
+        };
         let mut typed_ok = true;
         for (kind, value) in edits.get(&track.id).into_iter().flatten() {
             if !rules::is_known(kind, custom) {
                 return Err(Error::Invalid(format!("unknown tag kind '{kind}'")));
             }
             if let Err(e) = tags::validate_kind(kind, value) {
-                problems.push(format!("Track {}: {e}", track.track_no.unwrap_or(0)));
+                let problem = match rules::is_album_kind(kind, custom) {
+                    true => e.to_string(),
+                    false => on_track(e),
+                };
+                add_problem(&mut problems, problem);
                 typed_ok = false;
             }
             let value = value.trim();
@@ -447,7 +463,7 @@ pub fn plan(
                 ),
             };
             if let Err(e) = checked {
-                problems.push(format!("Track {}: {e}", track.track_no.unwrap_or(0)));
+                add_problem(&mut problems, on_track(e));
             }
         }
         filled_by.push(
@@ -519,10 +535,8 @@ pub fn plan(
                     )),
                     _ => None,
                 };
-                if let Some(problem) = problem
-                    && !problems.contains(&problem)
-                {
-                    problems.push(problem);
+                if let Some(problem) = problem {
+                    add_problem(&mut problems, problem);
                 }
                 None
             }

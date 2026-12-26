@@ -233,6 +233,50 @@ fn an_albums_discs_have_to_count_alike() {
     }
 }
 
+/// The import dialog lists each problem once, and can't show two equal lines:
+/// one wrong value for the album is one line, and one for a track names it.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_wrong_value_is_reported_once() {
+    let s = setup("wrong-values", "{album}/{disc_number}-{title}");
+    let retag = |track_no: &str| {
+        for n in [1, 2] {
+            let path = s
+                .root
+                .parent()
+                .unwrap()
+                .join(format!("Inbox/Record/{n}.flac"));
+            let edit = TagEdit {
+                track_no: Some(track_no.into()),
+                disc_no: Some(n.to_string()),
+                ..Default::default()
+            };
+            tags::write(&path, &edit).unwrap();
+        }
+        rescan(&s);
+    };
+    let problems = |kind: &str, value: &str| s.plan([&[(kind, value)], &[(kind, value)]]).problems;
+    let refused = |kind: &str, value: &str| {
+        let e = tags::validate_kind(kind, value).unwrap_err();
+        e.to_string()
+    };
+    let (year, number) = (refused("date", "200"), refused("track_number", "x"));
+    // Two discs, each with a first track.
+    retag("1");
+    assert_eq!(problems("date", "200"), [year.as_str()]);
+    assert_eq!(
+        problems("track_number", "x"),
+        [format!("Track 1: {number}")]
+    );
+    // Without track numbers.
+    retag("");
+    assert_eq!(problems("date", "200"), [year]);
+    assert_eq!(
+        problems("track_number", "x"),
+        [format!("1.flac: {number}"), format!("2.flac: {number}")]
+    );
+}
+
 #[test]
 fn names_are_split_at_library_setups_phrases() {
     let s = setup("split", "{album_artist}/{album}/<{track_number} - >{title}");

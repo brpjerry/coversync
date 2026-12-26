@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { untrack, type Component } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
@@ -322,6 +322,16 @@
 	let upload = $state<Upload | null>(null);
 	/** MusicBrainz's cover, ticked among the suggestions; an upload takes its place. */
 	let mbArt = $state<ChosenArt | null>(null);
+	/** The image chosen here, of either kind. */
+	let chosen = $derived(
+		upload ??
+			(mbArt && {
+				url: musicbrainzArtUrl(mbArt.release),
+				name: 'MusicBrainz cover',
+				width: mbArt.width,
+				height: mbArt.height
+			})
+	);
 	let artError = $state<string | null>(null);
 	let dragging = $state(false);
 	let picker = $state<HTMLInputElement>();
@@ -379,11 +389,11 @@
 		}
 	}
 
+	const labels = (kinds: string[]) => kinds.map((k) => label(k)).join(', ');
+
 	/** What the import does with the album art, in a sentence. */
 	let artNote = $derived.by(() => {
 		const a = live.art;
-		// An image chosen here replaces the art the tracks have.
-		const chosen = !!(upload || mbArt);
 		const from = upload ? 'Selected image' : mbArt ? 'MusicBrainz cover' : a.source;
 		if (!from) return null;
 		const ext = upload
@@ -391,6 +401,7 @@
 			: mbArt?.extension;
 		const file = a.placement === 'embedded' ? null : ext ? `${a.file_name}.${ext}` : a.file;
 		const embed = a.placement === 'embedded' || a.placement === 'both';
+		// An image chosen here replaces the art the tracks have.
 		const into = embed
 			? chosen
 				? 'embedded in every track'
@@ -515,7 +526,7 @@
 
 	let busy = $state(false);
 	let error = $state<string | null>(null);
-	let artMissing = $derived(artNeeded && !upload && !mbArt);
+	let artMissing = $derived(artNeeded && !chosen);
 	/** Missing values plus the album art, if it's needed. */
 	let outstanding = $derived(missing + (artMissing ? 1 : 0));
 	const requestedTrackFields = new SvelteSet<string>(
@@ -626,6 +637,10 @@
 	});
 </script>
 
+{#snippet info(Icon: Component<{ size?: number }>, text: string)}
+	<p class="autofilled"><Icon size={14} /> <span>{text}</span></p>
+{/snippet}
+
 <div
 	class="scrim"
 	role="presentation"
@@ -653,11 +668,11 @@
 		{/if}
 		<header class="head">
 			<span class="art">
-				{#if upload}<img src={upload.url} alt="" in:fade={{ duration: 240 }} />{:else if mbArt}<img
-						src={musicbrainzArtUrl(mbArt.release)}
-						alt=""
-						in:fade={{ duration: 240 }}
-					/>{:else if album.has_cover}<img src={coverUrl(album, 256)} alt="" />{:else}<Disc3
+				{#if chosen}{#key chosen}<img
+							src={chosen.url}
+							alt=""
+							in:fade={{ duration: 240 }}
+						/>{/key}{:else if album.has_cover}<img src={coverUrl(album, 256)} alt="" />{:else}<Disc3
 						size={28}
 						strokeWidth={1.3}
 					/>{/if}
@@ -750,53 +765,42 @@
 							// Ticked by default, it never replaces an image chosen by hand.
 							if (art && auto && upload) return;
 							mbArt = art;
-							if (art) upload = null;
+							if (art) upload = artError = null;
 						}}
 					/>
 				{/if}
 				{#if live.autofilled.length}
-					<p class="autofilled">
-						<WandSparkles size={14} />
-						<span>
-							Autofilled: {live.autofilled.map((k) => label(k)).join(', ')}. Configurable in Inbox
-							setup.
-						</span>
-					</p>
+					{@render info(
+						WandSparkles,
+						`Autofilled: ${labels(live.autofilled)}. Configurable in Inbox setup.`
+					)}
 				{/if}
 				{#if live.split.length}
-					<p class="autofilled">
-						<Split size={14} />
-						<span>
-							Split names: {live.split.map((k) => label(k)).join(', ')}. Configurable in Library
-							setup.
-						</span>
-					</p>
+					{@render info(
+						Split,
+						`Split names: ${labels(live.split)}. Configurable in Library setup.`
+					)}
 				{/if}
 				{#if live.substituted.length}
-					<p class="autofilled">
-						<Replace size={14} />
-						<span>
-							Updated by substitutions: {live.substituted.map((k) => label(k)).join(', ')}.
-							Configurable in Library setup.
-						</span>
-					</p>
+					{@render info(
+						Replace,
+						`Updated by substitutions: ${labels(live.substituted)}. Configurable in Library setup.`
+					)}
 				{/if}
 				{#if live.tracks.some((t) => t.to_flac)}
 					{const converted = $derived(live.tracks.filter((t) => t.to_flac))}
-					<p class="autofilled">
-						<AudioWaveform size={14} />
-						<span>
-							Converted to FLAC: {converted.length === live.tracks.length
-								? 'all tracks'
-								: converted.map((t) => t.file_name).join(', ')} (Library stores lossless audio as FLAC).
-						</span>
-					</p>
+					{const which = $derived(
+						converted.length === live.tracks.length
+							? 'all tracks'
+							: converted.map((t) => t.file_name).join(', ')
+					)}
+					{@render info(
+						AudioWaveform,
+						`Converted to FLAC: ${which} (Library stores lossless audio as FLAC).`
+					)}
 				{/if}
 				{#if artNote}
-					<p class="autofilled">
-						<ImageIcon size={14} />
-						<span>{artNote} Configurable in Library setup.</span>
-					</p>
+					{@render info(ImageIcon, `${artNote} Configurable in Library setup.`)}
 				{/if}
 				{#if live.problems.length}
 					<ul class="problems" transition:fly={{ y: -6, duration: 200 }}>
@@ -840,60 +844,38 @@
 							ondragleave={() => (dragging = false)}
 							{ondrop}
 						>
-							{#if upload}
-								<img class="art-preview" src={upload.url} alt="Chosen album art" in:fade />
-								<span class="art-text">
-									<b>{upload.name}</b>
-									<span class="tabular">{upload.width} × {upload.height}</span>
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose another
-									</button>
+							{#if chosen}
+								{#key chosen}
+									<img class="art-preview" src={chosen.url} alt="Chosen album art" in:fade />
+								{/key}
+							{:else}
+								<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>
+							{/if}
+							<span class="art-text">
+								{#if chosen}
+									<b>{chosen.name}</b>
+									<span class="tabular">{chosen.width} × {chosen.height}</span>
+								{:else}
+									<b>No cover art</b>
+									<span>Required by Library rules. Drop, paste, or choose an image.</span>
+								{/if}
+								{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
+							</span>
+							<span class="art-actions">
+								<button class="btn art-choose" onclick={() => picker?.click()}>
+									<ImagePlus size={14} />
+									{chosen ? 'Choose another' : 'Choose image'}
+								</button>
+								{#if chosen}
 									<button
 										class="icon-btn"
-										onclick={() => (upload = null)}
+										onclick={() => (upload = mbArt = artError = null)}
 										aria-label="Remove the chosen image"
 									>
 										<Trash2 size={16} />
 									</button>
-								</span>
-							{:else if mbArt}
-								<img
-									class="art-preview"
-									src={musicbrainzArtUrl(mbArt.release)}
-									alt="MusicBrainz cover"
-									in:fade
-								/>
-								<span class="art-text">
-									<b>MusicBrainz cover</b>
-									<span class="tabular">{mbArt.width} × {mbArt.height}</span>
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose another
-									</button>
-									<button
-										class="icon-btn"
-										onclick={() => (mbArt = null)}
-										aria-label="Remove MusicBrainz cover"
-									>
-										<Trash2 size={16} />
-									</button>
-								</span>
-							{:else}
-								<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>
-								<span class="art-text">
-									<b>No cover art</b>
-									<span>Required by Library rules. Drop, paste, or choose an image.</span>
-									{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose image
-									</button>
-								</span>
-							{/if}
+								{/if}
+							</span>
 							<input
 								bind:this={picker}
 								type="file"
