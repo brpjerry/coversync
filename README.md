@@ -377,8 +377,7 @@ This is an early-stage project designed for a single user with a password (see
   every album is queried fresh and no cache entries are read or saved.
 - **Appearance**: configures which sorts appear in the sort menu, which tags the
   sidebar filters by (plus its Library group: Needs attention and Collection),
-  and cover size. Settings saved from older versions where Needs attention and
-  Collection were sort options keep them enabled as filters.
+  and cover size.
 - **Sync** (includes the server, the shared client engine, and the
   [sync agent](#sync-agent) for desktops and laptops; additional device apps are
   planned): devices pair with the server from Sync setup, each with its own

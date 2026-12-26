@@ -29,8 +29,7 @@ pub const DEFAULT_FILTERS: &[&str] = &["genre", "album_artist", "date", ATTENTIO
 /// Long free text, of no use for picking albums by.
 const NOT_FILTERABLE: &[&str] = &["lyrics", "acoustid_fingerprint"];
 
-/// Sixteen tags, and Needs attention and Collection (which settings saved
-/// when they were sorts add to as many).
+/// Sixteen tags, and Needs attention and Collection.
 const MAX_FILTERS: usize = 18;
 
 /// The narrowest an album grid cover may be, in CSS pixels.
@@ -188,18 +187,6 @@ impl AppearanceSetup {
                 "At least one sort option is required.".into(),
             ));
         }
-        // These were sorts before they were filters; moved in their order.
-        self.sort_tabs.retain(|t| match t.as_str() {
-            ATTENTION | rules::COLLECTION => {
-                self.filter_tags.push(t.clone());
-                false
-            }
-            _ => true,
-        });
-        // Sorts that were only those leave the default ones.
-        if self.sort_tabs.is_empty() {
-            self.sort_tabs = default_tabs();
-        }
         let known = sortable_with_custom(custom);
         if let Some(bad) = self
             .sort_tabs
@@ -239,11 +226,7 @@ impl AppearanceSetup {
     /// custom tag removed from Library setup).
     pub fn prune_unknown(mut self, custom: &[rules::CustomTag]) -> Self {
         let known = sortable_with_custom(custom);
-        // Needs attention and Collection were sorts once: `normalize_with_custom`
-        // moves them to the filters.
-        self.sort_tabs.retain(|t| {
-            matches!(t.as_str(), ATTENTION | rules::COLLECTION) || known.iter().any(|s| s.id == *t)
-        });
+        self.sort_tabs.retain(|t| known.iter().any(|s| s.id == *t));
         if self.sort_tabs.is_empty() {
             self.sort_tabs = default_tabs();
         }
@@ -287,37 +270,6 @@ mod tests {
         assert!(tabs(&[]).normalize().is_err());
         assert!(tabs(&["rating"]).normalize().is_err());
         assert!(tabs(&["nope"]).normalize().is_err());
-        // Needs attention and Collection, sorts once, move to the filters
-        // (kept once, after those there).
-        let moved = AppearanceSetup {
-            filter_tags: vec!["genre".into(), "collection".into()],
-            ..tabs(&["attention", "label", "collection"])
-        }
-        .normalize()
-        .unwrap();
-        assert_eq!(moved.sort_tabs, ["label"]);
-        assert_eq!(moved.filter_tags, ["genre", "collection", "attention"]);
-        // In their order, sorts that were only those leave the default ones,
-        // a full list of filters takes them, and the rest is kept.
-        let full: Vec<String> = filterable()
-            .iter()
-            .filter(|f| f.group != LIBRARY)
-            // The limit when settings had these as sorts.
-            .take(16)
-            .map(|f| f.id.to_string())
-            .collect();
-        let only = AppearanceSetup {
-            filter_tags: full.clone(),
-            cover_size: 240,
-            ..tabs(&["collection", "attention"])
-        }
-        .normalize()
-        .unwrap();
-        assert_eq!(only.sort_tabs, DEFAULT_TABS);
-        assert_eq!(only.filter_tags[..full.len()], full);
-        assert_eq!(only.filter_tags[full.len()..], ["collection", "attention"]);
-        assert_eq!(only.cover_size, 240);
-        assert_eq!(only.clone().normalize().unwrap(), only);
         let parsed: AppearanceSetup = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed, d);
     }
