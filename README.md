@@ -112,8 +112,7 @@ This is an early-stage project designed for a single user with a password (see
   `{album_artist}/{year} - {album}/{track_number} - {title}`. `{track_number}`
   is zero-padded and the file extension is appended automatically. Multi-value
   tags (album artists, genres; see Multiple values) expand to their first value
-  only, so `{album_artist}` for `Ado;Eve` resolves to `Ado`. Separators inside
-  brackets don't split the value: `Unit (A;B);Eve` resolves to `Unit (A;B)`.
+  only, so `{album_artist}` for `Ado;Eve` resolves to `Ado`.
   `{album:40}` truncates a value to at most 40 characters, breaking at a nearby
   word boundary when possible. Conditionals use Jinja-style `{% if … %}` / `{%
   elif … %}` / `{% else %}` / `{% endif %}` blocks, which can span multiple
@@ -144,21 +143,23 @@ This is an early-stage project designed for a single user with a password (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): configures the separator joining multiple
   values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,
-  `featuring`, and `(CV` by default). In artist, album artist, composer, and
-  other person-name tags (excluding sort names), any configured phrase between
-  two names is replaced with the separator both on import and in MusicBrainz
-  suggestions: `Ado feat. Eve` becomes `Ado;Eve`, and `Hoshizora Rin (CV. Iida
-  Riho)` becomes `Hoshizora Rin;Iida Riho`. Matching ignores case and full-width
-  forms, consumes a `:` or `.` immediately following a phrase, strips enclosing
-  brackets when a phrase starts with an opening bracket (so a `(` phrase paired
-  with `,` turns `Unit (A, B)` into `Unit;A;B`), and splits only between two
-  names in the same value—never inside a word (accented letters count as word
-  characters; Chinese, Japanese, and Korean don't require spaces). When a file
-  stores multiple entries for the same tag (for example, two `ARTIST` comments),
-  all entries are read together when one splits so no values are lost. Values
-  typed manually in the import dialog are written verbatim; the dialog indicates
-  which tags were split. Sidebar filters also split names at these phrases, so
-  individual artists can be filtered in the Inbox too.
+  `featuring`, and `(CV` by default). A separator inside brackets doesn't split
+  the value: `Unit (A;B);Eve` is `Unit (A;B)` and `Eve`. In artist, album
+  artist, composer, and other person-name tags (excluding sort names), any
+  configured phrase between two names is replaced with the separator both on
+  import and in MusicBrainz suggestions: `Ado feat. Eve` becomes `Ado;Eve`, and
+  `Hoshizora Rin (CV. Iida Riho)` becomes `Hoshizora Rin;Iida Riho`. Matching
+  ignores case and full-width forms, consumes a `:` or `.` immediately following
+  a phrase, strips enclosing brackets when a phrase starts with an opening
+  bracket (so a `(` phrase paired with `,` turns `Unit (A, B)` into `Unit;A;B`),
+  and splits only between two names in the same value—never inside a word
+  (accented letters count as word characters; Chinese, Japanese, and Korean
+  don't require spaces). When a file stores multiple entries for the same tag
+  (for example, two `ARTIST` comments), all entries are read together when one
+  splits so no values are lost. Values typed manually in the import dialog are
+  written verbatim; the dialog indicates which tags were split. Sidebar filters
+  also split names at these phrases, so individual artists can be filtered in
+  the Inbox too.
 - **Substitutions** (Library setup): regular expressions applied to selected
   tags using vim-style syntax: `s/pattern/replacement/flags` (any ASCII
   punctuation except `\` can be used in place of `/`). Patterns are Perl-style,

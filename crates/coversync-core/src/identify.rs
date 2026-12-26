@@ -3872,6 +3872,10 @@ mod tests {
         let plain = Splitter::new(";", &[]);
         let joint = r#"[{"name": "4ikai", "joinphrase": " & "}, {"name": "Friend"}]"#;
         assert_eq!(first("4ikai & Friend", joint, &plain), "album");
+        // A group's with its members, which the brackets keep whole.
+        let group = r#"[{"name": "Unit", "joinphrase": "（"}, {"name": "Aki", "joinphrase": "、"},
+            {"name": "Mio", "joinphrase": "、"}, {"name": "Rin", "joinphrase": "）"}]"#;
+        assert_eq!(first("Unit (Aki; Mio; Rin)", group, &plain), "album");
         // But two names the rules part aren't one run together.
         assert_eq!(
             first("Black;Pink", r#"[{"name": "BLACKPINK"}]"#, &plain),
