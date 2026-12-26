@@ -300,17 +300,20 @@ mod imp {
 
         fn list(
             &self,
-            skip: &dyn Fn(&str) -> bool,
+            cancelled: &dyn Fn() -> bool,
             each: &mut dyn FnMut(Listed),
         ) -> io::Result<()> {
             fn walk(
                 dir: OwnedFd,
                 prefix: &str,
-                skip: &dyn Fn(&str) -> bool,
+                cancelled: &dyn Fn() -> bool,
                 each: &mut dyn FnMut(Listed),
             ) -> io::Result<()> {
                 let mut entries = Dir::read_from(&dir)?;
                 while let Some(e) = entries.read() {
+                    if cancelled() {
+                        break;
+                    }
                     let e = e?;
                     let raw: &CStr = e.file_name();
                     let bytes = raw.to_bytes();
@@ -331,9 +334,6 @@ mod imp {
                     } else {
                         format!("{prefix}/{name}")
                     };
-                    if skip(&path) {
-                        continue;
-                    }
                     let kind = match e.file_type() {
                         FileType::Unknown => match statat(&dir, raw, AtFlags::SYMLINK_NOFOLLOW) {
                             Ok(st) => entry(&st),
@@ -352,7 +352,7 @@ mod imp {
                     match kind {
                         Entry::File { size } => each(Listed { path, size }),
                         Entry::Dir => match openat(&dir, raw, DIR, Mode::empty()) {
-                            Ok(sub) => walk(sub, &path, skip, each)?,
+                            Ok(sub) => walk(sub, &path, cancelled, each)?,
                             // Gone meanwhile, or swapped for a link.
                             Err(e) if not_found(&e) || e == Errno::LOOP => {}
                             Err(e) => return Err(e.into()),
@@ -363,7 +363,7 @@ mod imp {
                 Ok(())
             }
             let root = openat(&self.root, ".", DIR, Mode::empty())?;
-            walk(root, "", skip, each)
+            walk(root, "", cancelled, each)
         }
 
         fn stat(&self, path: &str) -> io::Result<Option<Entry>> {
@@ -739,16 +739,19 @@ mod imp {
 
         fn list(
             &self,
-            skip: &dyn Fn(&str) -> bool,
+            cancelled: &dyn Fn() -> bool,
             each: &mut dyn FnMut(Listed),
         ) -> io::Result<()> {
             fn walk(
                 dir: &Path,
                 prefix: &str,
-                skip: &dyn Fn(&str) -> bool,
+                cancelled: &dyn Fn() -> bool,
                 each: &mut dyn FnMut(Listed),
             ) -> io::Result<()> {
                 for e in fs::read_dir(dir)? {
+                    if cancelled() {
+                        break;
+                    }
                     let e = e?;
                     let Ok(name) = e.file_name().into_string() else {
                         continue;
@@ -761,18 +764,15 @@ mod imp {
                     } else {
                         format!("{prefix}/{name}")
                     };
-                    if skip(&path) {
-                        continue;
-                    }
                     match entry(&fs::symlink_metadata(e.path())?) {
                         Entry::File { size } => each(Listed { path, size }),
-                        Entry::Dir => walk(&e.path(), &path, skip, each)?,
+                        Entry::Dir => walk(&e.path(), &path, cancelled, each)?,
                         Entry::Other => {}
                     }
                 }
                 Ok(())
             }
-            walk(&self.root, "", skip, each)
+            walk(&self.root, "", cancelled, each)
         }
 
         fn stat(&self, path: &str) -> io::Result<Option<Entry>> {
@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(s.stat("A/B").unwrap(), None);
 
         let mut listed = Vec::new();
-        s.list(&|_| false, &mut |l| listed.push((l.path, l.size)))
+        s.list(&|| false, &mut |l| listed.push((l.path, l.size)))
             .unwrap();
         listed.sort();
         assert_eq!(
@@ -994,15 +994,28 @@ mod tests {
                 ("New/Album/two.flac".to_string(), 2)
             ]
         );
+        // Nothing leads out of the folder, or into the client's own.
+        let outside = scratch("basic-outside");
+        let up = format!("../{}/x", outside.file_name().unwrap().display());
         for bad in [
-            "../x",
+            up.as_str(),
             "/etc/passwd",
             ".coversync-replica/device.json",
             "a//b",
         ] {
-            assert!(s.stat(bad).is_err(), "{bad}");
-            assert!(s.remove_file(bad).is_err(), "{bad}");
+            let invalid = |e: io::Error| e.kind() == io::ErrorKind::InvalidInput;
+            assert!(s.stat(bad).is_err_and(invalid), "{bad}");
+            assert!(s.open(bad).is_err_and(invalid), "{bad}");
+            assert!(s.remove_file(bad).is_err_and(invalid), "{bad}");
+            assert!(s.remove_dir(bad).is_err_and(invalid), "{bad}");
+            assert!(s.create_dirs(bad).is_err_and(invalid), "{bad}");
+            assert!(s.rename("A/one.flac", bad).is_err_and(invalid), "{bad}");
+            assert!(s.rename(bad, "A/new.flac").is_err_and(invalid), "{bad}");
+            drop(s.write_partial("z", false).unwrap());
+            assert!(s.publish("z", bad, false).is_err_and(invalid), "{bad}");
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{bad}");
         }
+        let _ = std::fs::remove_dir_all(&outside);
 
         s.write_marker(br#"{"device":1,"epoch":"e"}"#).unwrap();
         assert_eq!(
@@ -1093,7 +1106,7 @@ mod tests {
 
         // Not listed either.
         let mut listed = Vec::new();
-        s.list(&|_| false, &mut |l| listed.push(l.path)).unwrap();
+        s.list(&|| false, &mut |l| listed.push(l.path)).unwrap();
         assert!(listed.is_empty(), "{listed:?}");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);

@@ -12,8 +12,8 @@ use coversync_core::rules::CustomTag;
 use coversync_core::sync::DeviceSettings;
 use coversync_protocol::{AutoSync, Capabilities, Client, Fact, Listed};
 use coversync_replica::{
-    CancellationToken, Engine, Entry, Error, FsStorage, Options, Outcome, Partial, Reason,
-    ReconcileBy, Report, Server, Source, Storage, Tls, Token, Trigger, WatchOptions,
+    CancellationToken, Engine, Entry, Error, FsStorage, Options, Outcome, Partial, Reason, Report,
+    Server, Source, Storage,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,8 +52,7 @@ pub(super) fn engine(
 ) -> Engine {
     let server = Server {
         url: format!("http://{addr}"),
-        token: Token::new(token).unwrap(),
-        tls: Tls::System,
+        authorization: format!("Bearer {token}").parse().unwrap(),
     };
     Engine::new(&server, storage, options).unwrap()
 }
@@ -223,75 +222,74 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[tokio::test]
 async fn a_copied_folder_is_adopted_where_it_lies() {
-    for by in [ReconcileBy::Samples, ReconcileBy::Hashes] {
-        let d = Daemon::new(&format!("engine-adopt-{by:?}"));
-        // Thirty tracks all the same size: each must be told apart from
-        // the others by its sample, not taken for the first of its size.
-        for n in 10..40 {
-            write_track(
-                &d.library.join(format!("Same/Size/{n} - Track {n}.flac")),
-                &tags(&format!("Track {n}"), "Same", "Size", n),
-                40_000,
-            );
-        }
-        d.rescan();
-        let (_, token) = d.device(Scope::Sync);
-        covers_made(&d, &token).await;
-        let addr = serve(&d).await;
-        let (root, storage) = folder(&d, "player");
-        // The Library copied in by hand, one album reorganised, and a file
-        // of the user's own.
-        copy_dir(&d.library, &root);
-        std::fs::create_dir_all(root.join("Elsewhere")).unwrap();
-        std::fs::rename(
-            root.join("Artist B/Album Two/01 - Three.flac"),
-            root.join("Elsewhere/three.flac"),
-        )
-        .unwrap();
-        std::fs::write(root.join("notes.txt"), b"mine").unwrap();
-
-        let e = engine(
-            addr,
-            &token,
-            storage,
-            Options {
-                reconcile_by: by,
-                ..options()
-            },
+    let d = Daemon::new("engine-adopt");
+    // Thirty tracks all the same size: each must be told apart from
+    // the others by its sample, not taken for the first of its size.
+    for n in 10..40 {
+        write_track(
+            &d.library.join(format!("Same/Size/{n} - Track {n}.flac")),
+            &tags(&format!("Track {n}"), "Same", "Size", n),
+            40_000,
         );
-        let r = sync(&e).await;
-        let done = r.reconciled.clone().unwrap();
-        assert_eq!(
-            (done.adopted, done.moves, done.other.files),
-            (33, 1, 1),
-            "{by:?}: {done:?}"
-        );
-        assert_eq!((r.files, r.moved), (0, 1), "{by:?}: {r:?}");
-        let mut want = d.files();
-        want.insert("notes.txt".into(), b"mine".to_vec());
-        assert_eq!(tree(&root), want, "{by:?}");
-        // The folder the move emptied goes too.
-        assert!(!root.join("Elsewhere").exists());
     }
+    d.rescan();
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "player");
+    // The Library copied in by hand, one album reorganised, and a file
+    // of the user's own.
+    copy_dir(&d.library, &root);
+    std::fs::create_dir_all(root.join("Elsewhere")).unwrap();
+    std::fs::rename(
+        root.join("Artist B/Album Two/01 - Three.flac"),
+        root.join("Elsewhere/three.flac"),
+    )
+    .unwrap();
+    std::fs::write(root.join("notes.txt"), b"mine").unwrap();
+
+    let e = engine(addr, &token, storage, options());
+    let r = sync(&e).await;
+    let done = r.reconciled.clone().unwrap();
+    assert_eq!(
+        (done.adopted, done.moves, done.other.files),
+        (33, 1, 1),
+        "{done:?}"
+    );
+    assert_eq!((r.files, r.moved), (0, 1), "{r:?}");
+    let mut want = d.files();
+    want.insert("notes.txt".into(), b"mine".to_vec());
+    assert_eq!(tree(&root), want);
+    // The folder the move emptied goes too.
+    assert!(!root.join("Elsewhere").exists());
 }
 
-/// A relay to the server that cuts one connection once it has carried
-/// `cut` bytes of replies, mid-download. Returns its address, the reply
-/// bytes it has carried, and whether it has cut.
-async fn cutting_relay(
+/// What a relay does to a download.
+#[derive(Clone, Copy, PartialEq)]
+enum Harm {
+    Cut,
+    /// One byte arrives as another.
+    Damage,
+}
+
+/// A relay to the server that harms one connection once it has carried
+/// `at` bytes of replies, mid-download. Returns its address, the reply
+/// bytes it has carried, and whether it has done its harm.
+async fn bad_relay(
     upstream: SocketAddr,
-    cut: u64,
+    harm: Harm,
+    at: u64,
 ) -> (SocketAddr, Arc<AtomicU64>, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let carried = Arc::new(AtomicU64::new(0));
-    let cut_done = Arc::new(AtomicBool::new(false));
-    let (total, did_cut) = (carried.clone(), cut_done.clone());
+    let done = Arc::new(AtomicBool::new(false));
+    let (total, harmed) = (carried.clone(), done.clone());
     tokio::spawn(async move {
         loop {
             let (client, _) = listener.accept().await.unwrap();
             let server = TcpStream::connect(upstream).await.unwrap();
-            let (total, cut_done) = (total.clone(), cut_done.clone());
+            let (total, done) = (total.clone(), done.clone());
             tokio::spawn(async move {
                 let (mut cr, mut cw) = client.into_split();
                 let (mut sr, mut sw) = server.into_split();
@@ -305,12 +303,14 @@ async fn cutting_relay(
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    let mut n = n;
-                    if here + n as u64 > cut && !cut_done.swap(true, Ordering::SeqCst) {
-                        n = (cut - here) as usize;
-                        let _ = cw.write_all(&buf[..n]).await;
-                        total.fetch_add(n as u64, Ordering::SeqCst);
-                        break;
+                    if here + n as u64 > at && !done.swap(true, Ordering::SeqCst) {
+                        let n = (at - here) as usize;
+                        if harm == Harm::Cut {
+                            let _ = cw.write_all(&buf[..n]).await;
+                            total.fetch_add(n as u64, Ordering::SeqCst);
+                            break;
+                        }
+                        buf[n] ^= 0xff;
                     }
                     if cw.write_all(&buf[..n]).await.is_err() {
                         break;
@@ -322,7 +322,7 @@ async fn cutting_relay(
             });
         }
     });
-    (addr, carried, did_cut)
+    (addr, carried, harmed)
 }
 
 #[tokio::test]
@@ -338,7 +338,7 @@ async fn a_cut_connection_resumes_where_it_stopped() {
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
     let addr = serve(&d).await;
-    let (relay, carried, cut) = cutting_relay(addr, 1_000_000).await;
+    let (relay, carried, cut) = bad_relay(addr, Harm::Cut, 1_000_000).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(
         relay,
@@ -361,6 +361,31 @@ async fn a_cut_connection_resumes_where_it_stopped() {
         carried < files + 200_000,
         "{carried} bytes carried for {files} bytes of files"
     );
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_download_damaged_on_the_way_is_thrown_away_and_fetched_again() {
+    let d = Daemon::new("engine-damaged");
+    let big = 3_000_000;
+    write_track(
+        &d.library.join("Artist C/Big/01 - Big.flac"),
+        &tags("Big", "C", "Big", 1),
+        big,
+    );
+    d.rescan();
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let (relay, carried, damaged) = bad_relay(addr, Harm::Damage, 1_000_000).await;
+    let (root, storage) = folder(&d, "laptop");
+    let e = engine(relay, &token, storage, options());
+    let r = sync(&e).await;
+    assert!(damaged.load(Ordering::SeqCst), "the relay damaged a file");
+    assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
+    assert_eq!(tree(&root), d.files());
+    let files: u64 = d.files().values().map(|v| v.len() as u64).sum();
+    assert!(carried.load(Ordering::SeqCst) > files + big as u64);
 }
 
 /// A folder on storage with `room` bytes for downloads, which may say it
@@ -414,8 +439,8 @@ impl Storage for Tight {
             .saturating_sub(self.used.load(Ordering::SeqCst));
         Ok(Some(self.claims.unwrap_or(free)))
     }
-    fn list(&self, skip: &dyn Fn(&str) -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
-        self.inner.list(skip, each)
+    fn list(&self, cancelled: &dyn Fn() -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
+        self.inner.list(cancelled, each)
     }
     fn stat(&self, path: &str) -> io::Result<Option<Entry>> {
         self.inner.stat(path)
@@ -637,8 +662,8 @@ impl Storage for Hooked {
     fn free_bytes(&self) -> io::Result<Option<u64>> {
         self.inner.free_bytes()
     }
-    fn list(&self, skip: &dyn Fn(&str) -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
-        self.inner.list(skip, each)
+    fn list(&self, cancelled: &dyn Fn() -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
+        self.inner.list(cancelled, each)
     }
     fn stat(&self, path: &str) -> io::Result<Option<Entry>> {
         self.inner.stat(path)
@@ -852,7 +877,7 @@ async fn a_stopped_sync_reports_what_it_finished() {
     assert_eq!(tree(&root), d.files());
 }
 
-async fn next(w: &mut coversync_replica::Watch) -> Trigger {
+async fn next(w: &mut coversync_replica::Watch) -> Reason {
     tokio::time::timeout(Duration::from_secs(20), w.next())
         .await
         .expect("the watch speaks up")
@@ -877,27 +902,14 @@ async fn the_watch_says_when_to_sync() {
     let addr = serve(&d).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(addr, &token, storage, options());
-    let mut w = e.watch(WatchOptions {
-        heartbeat: 15,
-        ..Default::default()
-    });
+    let mut w = e.watch();
     // Waking with nothing synced yet: sync.
-    assert_eq!(
-        next(&mut w).await,
-        Trigger {
-            reason: Reason::Wake
-        }
-    );
+    assert_eq!(next(&mut w).await, Reason::Wake);
     // The stream opening (say while that sync runs) reads the status again
     // for the settings, but leaves the work it finds to the stream's first
     // event: no second sync straight after the first, only the event's,
     // once quiet, which the sync reaching that target would drop.
-    assert_eq!(
-        next(&mut w).await,
-        Trigger {
-            reason: Reason::Event
-        }
-    );
+    assert_eq!(next(&mut w).await, Reason::Event);
     let r = sync(&e).await;
     w.synced(r.target.as_deref());
     assert_eq!(tree(&root), d.files());
@@ -917,24 +929,14 @@ async fn the_watch_says_when_to_sync() {
     d.rescan();
     // What the server's watcher, polling every 2 s, does.
     d.state.sync.changed();
-    assert_eq!(
-        next(&mut w).await,
-        Trigger {
-            reason: Reason::Event
-        }
-    );
+    assert_eq!(next(&mut w).await, Reason::Event);
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
     w.synced(r.target.as_deref());
 
     // Sync now, from Sync setup: at once.
     d.state.sync.requests.send(id).unwrap();
-    assert_eq!(
-        next(&mut w).await,
-        Trigger {
-            reason: Reason::User
-        }
-    );
+    assert_eq!(next(&mut w).await, Reason::User);
     assert_eq!(w.auto().map(|a| a.quiet_seconds), Some(1));
 
     // A change heard while a sync runs, which that sync reaches: no second
@@ -974,12 +976,7 @@ async fn the_watch_says_when_to_sync() {
     let off = tokio::time::timeout(Duration::from_millis(1500), w.next()).await;
     assert!(off.is_err(), "{off:?}");
     d.settings(id, auto(true));
-    assert_eq!(
-        next(&mut w).await,
-        Trigger {
-            reason: Reason::Timer
-        }
-    );
+    assert_eq!(next(&mut w).await, Reason::Timer);
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
 
@@ -987,16 +984,8 @@ async fn the_watch_says_when_to_sync() {
     // has everything: waking still syncs, which finds the folder new.
     let (root2, storage2) = folder(&d, "laptop-2");
     let e2 = engine(addr, &token, storage2, options());
-    let mut w2 = e2.watch(WatchOptions {
-        heartbeat: 15,
-        ..Default::default()
-    });
-    assert_eq!(
-        next(&mut w2).await,
-        Trigger {
-            reason: Reason::Wake
-        }
-    );
+    let mut w2 = e2.watch();
+    assert_eq!(next(&mut w2).await, Reason::Wake);
     let r = sync(&e2).await;
     assert!(r.reconciled.is_some());
     assert_eq!(tree(&root2), d.files());
@@ -1007,77 +996,13 @@ async fn the_watch_says_when_to_sync() {
     d.settings(id, auto(false));
     let (root3, storage3) = folder(&d, "laptop-3");
     let e3 = engine(addr, &token, storage3, options());
-    let mut w3 = e3.watch(WatchOptions {
-        heartbeat: 15,
-        ..Default::default()
-    });
+    let mut w3 = e3.watch();
     let off = tokio::time::timeout(Duration::from_secs(2), w3.next()).await;
     assert!(off.is_err(), "{off:?}");
     d.settings(id, auto(true));
-    assert_eq!(
-        next(&mut w3).await,
-        Trigger {
-            reason: Reason::Wake
-        }
-    );
+    assert_eq!(next(&mut w3).await, Reason::Wake);
     sync(&e3).await;
     assert_eq!(tree(&root3), d.files());
-}
-
-#[tokio::test]
-async fn names_the_device_keeps_are_never_touched() {
-    let d = Daemon::new("engine-protected");
-    let (id, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "player");
-    std::fs::create_dir_all(root.join(".rockbox")).unwrap();
-    std::fs::write(root.join(".rockbox/config.cfg"), b"volume: -20").unwrap();
-    // A folder in it the sync couldn't even read: never entered.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(root.join(".rockbox/locked")).unwrap();
-        std::fs::set_permissions(
-            root.join(".rockbox/locked"),
-            std::fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
-    }
-    std::fs::write(root.join("notes.txt"), b"mine").unwrap();
-    let e = engine(
-        addr,
-        &token,
-        storage,
-        Options {
-            protected: vec![".Rockbox".into()],
-            ..options()
-        },
-    );
-    let r = sync(&e).await;
-    // Not even listed: only the user's note counts as theirs.
-    assert_eq!(r.reconciled.unwrap().other.files, 1);
-    d.state
-        .sync
-        .store
-        .set_flag(id, super::store::Flag::RemoveOther, true)
-        .unwrap();
-    let r = sync(&e).await;
-    assert_eq!(r.deleted, 1, "{r:?}");
-    assert!(!root.join("notes.txt").exists());
-    assert_eq!(
-        std::fs::read(root.join(".rockbox/config.cfg")).unwrap(),
-        b"volume: -20"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            root.join(".rockbox/locked"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
 }
 
 // Bugs caught: 0, False positives: 1

@@ -10,9 +10,7 @@ use std::time::Duration;
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{Config, Service, ServiceState};
 use coversync_proxy::{Proxy, Upstream};
-use coversync_replica::{
-    CancellationToken, Engine, FsStorage, Options, Reason, Server, Tls, Token,
-};
+use coversync_replica::{CancellationToken, Engine, FsStorage, Options, Reason, Server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -129,8 +127,7 @@ async fn a_synced_track_plays_from_this_computers_copy_while_sync_is_on() {
     let engine = Engine::new(
         &Server {
             url: url.clone(),
-            token: Token::new(token.as_str()).unwrap(),
-            tls: Tls::System,
+            authorization: format!("Bearer {token}").parse().unwrap(),
         },
         Arc::new(FsStorage::open(&root).unwrap()),
         Options::default(),

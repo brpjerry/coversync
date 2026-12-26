@@ -18,13 +18,12 @@
 //! ```no_run
 //! # async fn run() -> Result<(), coversync_replica::Error> {
 //! use std::sync::Arc;
-//! use coversync_replica::{Engine, FsStorage, Options, Reason, Server, Tls, Token};
+//! use coversync_replica::{Engine, FsStorage, Options, Reason, Server};
 //!
 //! let storage = Arc::new(FsStorage::open("/home/me/Music".as_ref()).unwrap());
 //! let server = Server {
 //!     url: "https://n5pro.internal/coversync".into(),
-//!     token: Token::new("cst_…").unwrap(),
-//!     tls: Tls::System,
+//!     authorization: "Bearer cst_…".parse().unwrap(),
 //! };
 //! let engine = Engine::new(&server, storage, Options::default())?;
 //! let report = engine.sync(Reason::User, Arc::new(()), Default::default()).await?;
@@ -48,10 +47,10 @@ pub use coversync_protocol::{
     Totals,
 };
 pub use fs::FsStorage;
-pub use http::{Server, Tls, Token};
+pub use http::Server;
 pub use storage::{Entry, Partial, Source, Storage};
 pub use tokio_util::sync::CancellationToken;
-pub use watch::{StatusCheck, Trigger, Watch, WatchOptions};
+pub use watch::Watch;
 
 /// What went wrong, when a sync couldn't go on.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -98,19 +97,6 @@ impl Error {
     }
 }
 
-/// How a reconcile identifies the files already in the folder.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ReconcileBy {
-    /// Samples of the byte ranges the server picks: the tag areas and the
-    /// ends of each file.
-    #[default]
-    Samples,
-    /// Whole-file hashes: every byte read, which also catches a file
-    /// damaged in its audio. Which is faster per device is SYN-11's to
-    /// measure.
-    Hashes,
-}
-
 /// How the engine works on this device.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -118,19 +104,6 @@ pub struct Options {
     /// Downloads at once. Several fill a link one stream can't, and keep
     /// small files (covers) from leaving it idle.
     pub downloads: usize,
-    /// Check each download's bytes against its hash as they arrive, which
-    /// costs a fast device nothing. TLS already protects the transfer.
-    pub verify_hashes: bool,
-    pub reconcile_by: ReconcileBy,
-    /// Files read at once in a reconcile.
-    pub readers: usize,
-    /// How much of a download is handed to the disk at a time.
-    pub buffer_bytes: usize,
-    /// Top-level names the engine never touches, whatever the plan says
-    /// (a player's `.rockbox`). Compared ignoring case.
-    pub protected: Vec<String>,
-    /// What the storage can hold, if not what it says itself.
-    pub capabilities: Option<Capabilities>,
 }
 
 impl Default for Options {
@@ -141,12 +114,6 @@ impl Default for Options {
                 version: env!("CARGO_PKG_VERSION").into(),
             },
             downloads: 4,
-            verify_hashes: true,
-            reconcile_by: ReconcileBy::Samples,
-            readers: 4,
-            buffer_bytes: 1 << 20,
-            protected: Vec::new(),
-            capabilities: None,
         }
     }
 }
@@ -155,12 +122,8 @@ impl Default for Options {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Starting,
-    /// Listing the folder for a reconcile.
+    /// Listing the folder and reading samples of it, for a reconcile.
     Listing,
-    /// Reading the files the server picked.
-    Sampling {
-        files: u64,
-    },
     /// The folder has just been given its marker (after a reconcile): from
     /// here on it can be told from an empty one, whatever ends the sync.
     Marked,
@@ -196,19 +159,6 @@ pub trait Observer: Send + Sync {
 /// Hear nothing.
 impl Observer for () {}
 
-/// When to sync again by itself.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Again {
-    /// Not until something changes.
-    #[default]
-    No,
-    /// The server is still preparing files: at its next `target` event, or
-    /// a status check that finds something pending.
-    WhenChanged,
-    /// After this long (the network or the server was away).
-    After(Duration),
-}
-
 /// What a sync did.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
@@ -222,8 +172,6 @@ pub struct Report {
     /// Files the device couldn't put, held back by the server until they
     /// change or someone chooses Retry.
     pub failed: Vec<Failure>,
-    /// Downloads dropped because their content changed meanwhile.
-    pub gone: u64,
     /// Files the server is still making or hashing.
     pub preparing: u64,
     /// Room the device would still need.
@@ -232,7 +180,9 @@ pub struct Report {
     /// The target the sync worked to.
     pub target: Option<String>,
     pub seconds: f64,
-    pub again: Again,
+    /// Worth syncing again after this long: the network or the server was
+    /// away or busy, or the Library kept changing.
+    pub again: Option<Duration>,
 }
 
 /// The sync engine for one device's folder.
@@ -287,16 +237,14 @@ impl Engine {
         }
     }
 
-    /// Whether there's anything to sync: [`StatusCheck::Unchanged`] when
-    /// the status is still the one `etag` names, which costs the server one
-    /// small reply.
-    pub async fn status(&self, etag: Option<&str>) -> Result<StatusCheck, Error> {
-        watch::status(&self.api, etag).await
+    /// Whether there's anything to sync.
+    pub async fn status(&self) -> Result<Status, Error> {
+        watch::status(&self.api).await
     }
 
     /// Listen for the server's word that there's something to sync.
-    pub fn watch(&self, options: WatchOptions) -> Watch {
-        Watch::new(self.api.clone(), options)
+    pub fn watch(&self) -> Watch {
+        Watch::new(self.api.clone())
     }
 }
 
