@@ -55,10 +55,15 @@ jobs:
       - name: Get Gradle's wrapper
         working-directory: apps/android
         run: ./bootstrap-wrapper.sh
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # A change to the build files starts from main's last cache, too.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
         with:
-          # The default is a closed component with its own terms of use.
-          cache-provider: basic
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**', 'apps/android/gradle.properties') }}
+          restore-keys: gradle-
       - name: Build, test and lint
         working-directory: apps/android
         # The runner's default NDK is older than r28, the first to align
@@ -70,3 +75,10 @@ jobs:
             -Dorg.gradle.internal.repository.max.tentatives=8 \
             :app:assembleDebug :app:testDebugUnitTest :app:lintDebug \
             ${{ github.ref == 'refs/heads/main' && ':app:assembleRelease' || '' }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
