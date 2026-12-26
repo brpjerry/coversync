@@ -404,14 +404,8 @@ pub fn scan(
             None
         })
         .collect();
-    tracing::info!(
-        total,
-        changed = changed.len() + reread.len(),
-        for_reader = reread.len(),
-        removed = removed.len(),
-        unseen = unseen.len(),
-        "scan"
-    );
+    let (new, for_reader) = (changed.len(), reread.len());
+    let started = std::time::Instant::now();
     update(progress, |p| {
         p.files_seen = total;
         p.files_read = total - changed.len() as u64 - reread.len() as u64;
@@ -438,6 +432,15 @@ pub fn scan(
             done.push(collection);
         }
     }
+    tracing::info!(
+        total,
+        changed = new + for_reader,
+        for_reader,
+        removed = removed.len(),
+        unseen = unseen.len(),
+        reading_ms = started.elapsed().as_millis() as u64,
+        "scan"
+    );
     lib.remove_paths(&removed)?;
     for collection in done {
         lib.set_tag_reader(collection, crate::tags::READER)?;
