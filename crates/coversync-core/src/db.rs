@@ -3068,7 +3068,8 @@ impl Library {
             let (mut job, existing) = row?;
             let (tracks, seen) = match existing.as_deref() {
                 Some(s) => s.rsplit_once('\n').unwrap_or((s, "")),
-                None => ("", ""),
+                // Differs from what any scan notes, so the next one looks.
+                None => ("", "?"),
             };
             let beside = match images {
                 Some(images) => [Some(job.album_dir.as_path()), job.first_track.parent()]

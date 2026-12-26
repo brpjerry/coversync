@@ -759,14 +759,26 @@ fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
 
     // A save sees only what it touched: it doesn't walk the folders.
     paint(&s.root.join("A/cover.png"), [40, 40, 200]);
-    let track = s.root.join("B/1.flac");
-    regenre(&track, "Jazz");
-    let stat = scan::stat(track, &s.root, Collection::Library).unwrap();
+    let track_b = s.root.join("B/1.flac");
+    regenre(&track_b, "Jazz");
+    let stat = scan::stat(track_b, &s.root, Collection::Library).unwrap();
     scan::index_files(&s.lib, vec![stat], &s.progress).unwrap();
     scan::refresh_covers(&s.lib, &s.covers, &s.progress).unwrap();
     assert_eq!((looked(), version("A")), (1, green));
     s.scan();
     assert_eq!(looked(), 1);
+
+    // Nor does an import: the next scan notices an image deleted since.
+    let (track_d, image) = (s.root.join("D/1.flac"), s.root.join("D/cover.png"));
+    track(&track_d, "One", "D", 1);
+    paint(&image, [200, 40, 40]);
+    let stat = scan::stat(track_d, &s.root, Collection::Library).unwrap();
+    scan::index_files(&s.lib, vec![stat], &s.progress).unwrap();
+    scan::refresh_covers(&s.lib, &s.covers, &s.progress).unwrap();
+    assert_eq!(version("D"), red);
+    fs::remove_file(image).unwrap();
+    s.scan();
+    assert_eq!(version("D"), None);
 }
 
 /// Retag a file with a genre, as an edit made outside coversync would.
