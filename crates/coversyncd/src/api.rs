@@ -820,13 +820,15 @@ async fn import_album(
 ) -> ApiResult<Json<ImportResult>> {
     let art = blocking(&state, move |s| {
         let release = req.musicbrainz_art.as_deref();
-        // Without its cached copy, a cover that was the release group's isn't
-        // found: only the dialog knows the group.
-        chosen_cover(s, req.art.as_deref(), release, None).map_err(|e| match release {
-            Some(_) => coversync_core::Error::Invalid(format!(
-                "{e} Reopen the import dialog and try again."
-            )),
-            None => e,
+        chosen_cover(s, req.art.as_deref(), release, None).map_err(|e| match e {
+            // Without its cached copy, a cover that was the release group's isn't
+            // found: only the dialog knows the group.
+            coversync_core::Error::Invalid(e) if release.is_some() => {
+                coversync_core::Error::Invalid(format!(
+                    "{e} Reopen the import dialog and try again."
+                ))
+            }
+            e => e,
         })
     })
     .await?;
