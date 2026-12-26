@@ -138,6 +138,9 @@ struct Walked {
     /// a failing disk, a link to a disk not mounted): what was indexed at or
     /// under them is unknown, not gone.
     unreadable: HashSet<PathBuf>,
+    /// Each folder's image files: a sum of digests of their names, times
+    /// and sizes, whatever order they're found in.
+    images: HashMap<PathBuf, u64>,
 }
 
 #[cfg(feature = "server")]
@@ -209,11 +212,19 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
                 inside.push(entry.into_path());
                 continue;
             }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy();
-            if !entry.file_type().is_file()
-                || name.starts_with('.')
-                || !tags::is_audio(entry.path())
+            if crate::cover::is_image(entry.path())
+                && let (Some(folder), Ok(meta)) = (entry.path().parent(), entry.metadata())
             {
+                let time = crate::hashes::mtime_ns(&meta).unwrap_or(-1);
+                let digest = Sha256::digest(format!("{name}\n{time}\n{}", meta.len()));
+                let sum = found.images.entry(folder.to_path_buf()).or_default();
+                *sum = sum.wrapping_add(digest[..8].iter().fold(0, |n, b| n << 8 | u64::from(*b)));
+            }
+            if name.starts_with('.') || !tags::is_audio(entry.path()) {
                 continue;
             }
             match try_stat(entry.path().to_path_buf(), root, *collection) {
@@ -437,7 +448,7 @@ pub fn scan(
         lib.set_custom_tag_reader(collection, &custom_sig)?;
     }
     update(progress, |p| p.phase = "covers".into());
-    refresh_covers(lib, covers, progress)?;
+    look_at_covers(lib, covers, lib.cover_jobs(Some(&walked.images))?, progress)?;
     if lib.partly_indexed()? {
         let mut library = roots.iter().filter(|(_, c)| *c == Collection::Library);
         let unread = library.any(|(root, _)| walked.unreadable.iter().any(|p| p.starts_with(root)));
@@ -467,9 +478,19 @@ pub fn scan(
     Ok(())
 }
 
+/// Look at the covers of the albums whose tracks changed.
 #[cfg(feature = "server")]
 pub fn refresh_covers(lib: &Library, covers: &CoverCache, progress: &Progress) -> Result<()> {
-    let jobs = lib.cover_jobs()?;
+    look_at_covers(lib, covers, lib.cover_jobs(None)?, progress)
+}
+
+#[cfg(feature = "server")]
+fn look_at_covers(
+    lib: &Library,
+    covers: &CoverCache,
+    jobs: Vec<crate::db::CoverJob>,
+    progress: &Progress,
+) -> Result<()> {
     let total = jobs.len() as u64;
     update(progress, |p| {
         p.covers_total = total;

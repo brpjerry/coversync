@@ -900,8 +900,8 @@ async fn full_cover(
             .ok_or(coversync_core::Error::NotFound)
     })
     .await?;
-    // Read from the art as it is now, which can change without the cover pass
-    // noticing (an image beside the tracks replaced on its own): always check.
+    // Read from the art as it is now, which can change before a scan sees it:
+    // always check.
     let cache = "no-cache";
     match source {
         CoverSource::File(path) => Ok(serve_file(path, req, cache).await),

@@ -160,7 +160,7 @@ mod tests {
     use coversync_core::hide::HideTracks;
     use serde_json::{Value, json};
 
-    use super::super::tests::{Daemon, json as body, tags, write_track};
+    use super::super::tests::{Daemon, PNG, json as body, tags, write_track};
     use crate::auth::store::Scope;
 
     async fn ask(d: &Daemon, token: &str, etag: Option<&str>) -> Response {
@@ -231,11 +231,10 @@ mod tests {
                 d.scan();
             },
             &|| {
-                let albums = d.state.lib.cover_versions().unwrap();
-                let album = albums.keys().next().unwrap();
-                let detail = d.state.lib.album(album).unwrap().unwrap();
-                let color = detail.album.color.unwrap();
-                d.state.lib.set_cover_version(album, "new", &color).unwrap();
+                // The same picture, in another file.
+                let cover = d.library.join("Artist A/Album One/cover.png");
+                std::fs::write(cover, [PNG, b"."].concat()).unwrap();
+                d.scan();
             },
             &|| {
                 let mut setup = d.state.lib.appearance().unwrap();
