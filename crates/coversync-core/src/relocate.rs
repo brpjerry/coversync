@@ -27,6 +27,7 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use crate::db::{Library, MoveRecord};
+use crate::inbox::own;
 use crate::template::Template;
 use crate::{Error, Result, cover, rules, scan, tags};
 
@@ -69,16 +70,6 @@ const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
-
-/// Names that are coversync's own, in any case: its database's folder,
-/// uploads being staged, a device's own folder, and files a save keeps
-/// beside the album's while it works (`.coversync-tmp-*` copies and
-/// `.coversync-move-*` files waiting to move).
-fn own(name: &OsStr) -> bool {
-    name.as_bytes()
-        .to_ascii_lowercase()
-        .starts_with(b".coversync")
-}
 
 /// The name a moving track waits under, beside where it was.
 fn staged_name(batch: &str, seq: i64) -> String {

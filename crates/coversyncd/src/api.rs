@@ -246,7 +246,7 @@ pub(crate) fn folder_status(path: &str) -> FolderStatus {
 }
 
 /// [`folder_status`] for an uploads folder, which the first upload makes
-/// only if the folder holding it is there (see `upload::check_parent`).
+/// only if the folder holding it is there (see `inbox::check_parent`).
 pub(crate) fn uploads_folder_status(path: &str) -> FolderStatus {
     FolderStatus {
         creatable: upload::can_write(std::path::Path::new(path)),
@@ -4167,6 +4167,37 @@ mod tests {
         assert!(inbox.join("Mixed/notes.txt").exists());
         assert!(trash.join("Mixed/a1.flac").exists() && trash.join("Mixed/a2.flac").exists());
         assert_eq!(titles(&state, Collection::Inbox), ["B"]);
+    }
+
+    // An Inbox folder that is itself named like a disc's is as far up as an
+    // album in it goes: it stays, and so does what's beside it.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_in_an_inbox_folder_named_cd1_takes_nothing_above_it() {
+        let dir = daemon_dir("delete-cd1");
+        let _scratch = Scratch(dir.clone());
+        let inbox = dir.join("Music/CD1");
+        flac(
+            &inbox.join("01.flac"),
+            &["ARTIST=Artist", "ALBUM=A", "TITLE=Song"],
+        );
+        std::fs::write(dir.join("Music/notes.txt"), b"notes").unwrap();
+        let state = crate::test_state(&dir);
+        state
+            .lib
+            .set_inbox_setup(InboxSetup {
+                folder: Some(inbox.display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        rescan_now(&state);
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        delete_ids(&state, &[detail(&state, "A").album.id])
+            .await
+            .unwrap();
+        assert!(trash.join("A/01.flac").exists() && !inbox.join("01.flac").exists());
+        assert!(inbox.is_dir() && dir.join("Music/notes.txt").exists());
     }
 
     // A Library album imported by copying, deleted, leaves its Inbox

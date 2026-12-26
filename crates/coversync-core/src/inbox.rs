@@ -137,91 +137,87 @@ pub fn resolved(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-/// `inner` is `outer` or inside it, as resolved paths.
-fn within(inner: &Path, outer: &Path) -> bool {
-    inner.starts_with(outer)
-}
-
-/// The Inbox and Library folders must not contain one another, or each
-/// would show up in the other.
-pub fn check_folders(inbox: Option<&str>, library: Option<&str>) -> crate::Result<()> {
-    let (Some(a), Some(b)) = (inbox, library) else {
-        return Ok(());
-    };
-    let (a, b) = (resolved(Path::new(a)), resolved(Path::new(b)));
-    if within(&a, &b) || within(&b, &a) {
-        return Err(crate::Error::Invalid(
-            "The Inbox and Library folders can't be the same or nested inside each other.".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// The uploads folder (the one set in Inbox setup, or `Uploads` in the
-/// Inbox folder) is part of the Inbox: inside the Inbox folder, or apart
-/// from it and from the Library folder. One holding the Inbox folder would
-/// scan it twice. Links are followed, as the scan follows them.
+/// The Inbox, uploads, trash and Library folders are apart from one another:
+/// one inside another would be scanned twice, or emptied with the trash. Only
+/// uploads may go into the Inbox folder, or be it. Links are followed, as the
+/// scan follows them.
 #[cfg(feature = "server")]
-pub fn check_uploads(
-    uploads: Option<&str>,
-    inbox: Option<&str>,
-    library: Option<&str>,
-) -> crate::Result<()> {
-    let uploads = uploads
-        .map(PathBuf::from)
-        .or_else(|| inbox.map(|i| Path::new(i).join(crate::upload::DEFAULT_FOLDER)));
-    let Some(u) = uploads.as_deref().map(resolved) else {
-        return Ok(());
-    };
-    if let Some(i) = inbox.map(|i| resolved(Path::new(i)))
-        && within(&i, &u)
-        && i != u
+pub fn check_folders(setup: &InboxSetup, library: Option<&str>) -> crate::Result<()> {
+    let at = |folder: Option<&str>| folder.map(|f| resolved(Path::new(f)));
+    let (inbox, library) = (at(setup.folder.as_deref()), at(library));
+    let uploads = setup.uploads_folder().as_deref().map(resolved);
+    let trash = at(setup.trash.as_deref());
+    for (a, first, b, second) in [
+        ("Inbox", &inbox, "Library", &library),
+        ("uploads", &uploads, "Library", &library),
+        ("trash", &trash, "Inbox", &inbox),
+        ("trash", &trash, "uploads", &uploads),
+        ("trash", &trash, "Library", &library),
+    ] {
+        if let (Some(first), Some(second)) = (first, second)
+            && (first.starts_with(second) || second.starts_with(first))
+        {
+            return Err(crate::Error::Invalid(format!(
+                "The {a} folder and the {b} folder can't be the same or nested inside each other."
+            )));
+        }
+    }
+    if let (Some(inbox), Some(uploads)) = (inbox, uploads)
+        && inbox != uploads
+        && inbox.starts_with(uploads)
     {
         return Err(crate::Error::Invalid(
             "The uploads folder can't contain the Inbox folder. Choose a folder inside the Inbox folder or separate from it."
                 .into(),
         ));
     }
-    if let Some(l) = library.map(|l| resolved(Path::new(l)))
-        && (within(&u, &l) || within(&l, &u))
-    {
-        return Err(crate::Error::Invalid(
-            "The uploads folder and the Library folder can't be the same or nested inside each other."
-                .into(),
-        ));
-    }
     Ok(())
 }
 
-/// The trash folder is apart from the Inbox, uploads and Library folders
-/// (`uploads` as it's used: set, or `Uploads` in the Inbox folder): one
-/// inside them would be scanned, deleted albums and all, and one holding
-/// them would be emptied around them. Links are followed, as the scan
-/// follows them.
-pub fn check_trash(
-    trash: Option<&str>,
-    inbox: Option<&str>,
-    uploads: Option<&Path>,
-    library: Option<&str>,
-) -> crate::Result<()> {
-    let Some(t) = trash.map(|t| resolved(Path::new(t))) else {
+/// The uploads and trash folders (`name` says which) are made when first
+/// used, but not the folders above them: a missing Inbox folder or an
+/// unmounted disk isn't made up.
+#[cfg(feature = "server")]
+pub fn check_parent(folder: &Path, name: &str) -> crate::Result<()> {
+    if folder.is_dir() || folder.parent().is_some_and(Path::is_dir) {
         return Ok(());
-    };
-    let others = [
-        (inbox.map(Path::new), "Inbox"),
-        (uploads, "uploads"),
-        (library.map(Path::new), "Library"),
-    ];
-    for (folder, name) in others {
-        if let Some(f) = folder.map(resolved)
-            && (within(&t, &f) || within(&f, &t))
-        {
-            return Err(crate::Error::Invalid(format!(
-                "The trash folder and the {name} folder can't be the same or nested inside each other."
-            )));
-        }
     }
-    Ok(())
+    Err(crate::Error::Invalid(format!(
+        "Parent directory of the {name} folder {} doesn't exist. Check the {name} folder in Inbox setup.",
+        folder.display()
+    )))
+}
+
+/// An error writing into the uploads or trash folder: one coversyncd can't
+/// write to is [`crate::Error::ReadOnly`], and a full disk
+/// [`crate::Error::NoSpace`].
+#[cfg(feature = "server")]
+pub(crate) fn folder_error(e: std::io::Error, folder: &Path, name: &str) -> crate::Error {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => {
+            crate::Error::ReadOnly(format!(
+                "coversyncd can't write to the {name} folder {} ({e}). Choose a writable folder in Inbox setup.",
+                folder.display()
+            ))
+        }
+        ErrorKind::StorageFull => crate::Error::NoSpace(format!(
+            "The disk containing the {name} folder {} is full.",
+            folder.display()
+        )),
+        _ => e.into(),
+    }
+}
+
+/// Names that are coversync's own, in any case: its database's folder,
+/// uploads being staged, a device's own folder, a trashed album's marker, and
+/// files a save keeps beside the album's while it works (`.coversync-tmp-*`
+/// copies and `.coversync-move-*` files waiting to move).
+#[cfg(feature = "server")]
+pub(crate) fn own(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes()
+        .to_ascii_lowercase()
+        .starts_with(b".coversync")
 }
 
 /// Inbox files hidden because they were already copied into the Library.
@@ -244,11 +240,10 @@ mod tests {
         assert!(on.keep_added);
     }
 
-    // The days are checked, and a trash folder must be apart from the
-    // Inbox, uploads and Library folders, either way round.
+    // A trash folder is an absolute path or none, and the days are checked.
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_trash_folder_is_optional_and_apart() {
+    fn the_trash_folder_is_optional() {
         let with = |trash: &str, days| InboxSetup {
             trash: Some(trash.into()),
             trash_days: days,
@@ -262,14 +257,6 @@ mod tests {
         assert!(with("t", 7).normalize().is_err());
         assert!(with("/t", 0).normalize().is_err());
         assert!(with("/t", MAX_TRASH_DAYS + 1).normalize().is_err());
-
-        let up = Path::new("/m/up");
-        let check = |t| check_trash(Some(t), Some("/m/in"), Some(up), Some("/m/lib"));
-        for bad in ["/m/in/t", "/m/lib/t", "/m/up/t", "/m", "/m/in"] {
-            assert!(check(bad).is_err(), "{bad}");
-        }
-        assert!(check("/m/trash").is_ok());
-        assert!(check_trash(None, Some("/m"), None, None).is_ok());
     }
 
     // What a setup saved by an older version lacks is read as this.
@@ -302,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn folders_must_be_absolute_and_apart() {
+    fn folders_must_be_absolute() {
         let s = InboxSetup {
             folder: Some(" /data/Music/ ".into()),
             ..Default::default()
@@ -321,11 +308,44 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(blank.normalize().unwrap().folder, None);
-        assert!(check_folders(Some("/m"), Some("/m/lib")).is_err());
-        assert!(check_folders(Some("/m/in"), Some("/m")).is_err());
-        assert!(check_folders(Some("/m"), Some("/m")).is_err());
-        assert!(check_folders(Some("/m"), Some("/music")).is_ok());
-        assert!(check_folders(None, Some("/m")).is_ok());
+    }
+
+    /// Whether these Inbox, uploads, trash and Library folders go together.
+    #[cfg(feature = "server")]
+    fn apart(
+        inbox: Option<&str>,
+        uploads: Option<&str>,
+        trash: Option<&str>,
+        library: Option<&str>,
+    ) -> bool {
+        let setup = InboxSetup {
+            folder: inbox.map(Into::into),
+            uploads: uploads.map(Into::into),
+            trash: trash.map(Into::into),
+            ..Default::default()
+        };
+        check_folders(&setup, library).is_ok()
+    }
+
+    // None of the Inbox, Library and trash folders may be, hold or be in
+    // another, nor may the trash with the uploads folder.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    #[cfg(feature = "server")]
+    fn the_inbox_library_and_trash_are_apart() {
+        let inbox = |inbox, library| apart(inbox, None, None, library);
+        assert!(!inbox(Some("/m"), Some("/m/lib")));
+        assert!(!inbox(Some("/m/in"), Some("/m")));
+        assert!(!inbox(Some("/m"), Some("/m")));
+        assert!(inbox(Some("/m"), Some("/music")));
+        assert!(inbox(None, Some("/m")));
+
+        let trash = |t| apart(Some("/m/in"), Some("/m/up"), Some(t), Some("/m/lib"));
+        for bad in ["/m/in/t", "/m/lib/t", "/m/up/t", "/m", "/m/in"] {
+            assert!(!trash(bad), "{bad}");
+        }
+        assert!(trash("/m/trash"));
+        assert!(apart(Some("/m"), None, None, None));
     }
 
     #[test]
@@ -361,15 +381,16 @@ mod tests {
     #[cfg(feature = "server")]
     fn an_uploads_folder_is_inside_the_inbox_or_apart() {
         let (inbox, lib) = (Some("/m/in"), Some("/m/lib"));
-        assert!(check_uploads(None, inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/in/Up"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/in"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/up"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/inbox"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m"), inbox, None).is_err());
-        assert!(check_uploads(Some("/m/lib"), inbox, lib).is_err());
-        assert!(check_uploads(Some("/m/lib/Up"), inbox, lib).is_err());
-        assert!(check_uploads(Some("/m/up"), None, Some("/m/up/lib")).is_err());
+        let uploads = |uploads, inbox, library| apart(inbox, uploads, None, library);
+        assert!(uploads(None, inbox, lib));
+        assert!(uploads(Some("/m/in/Up"), inbox, lib));
+        assert!(uploads(Some("/m/in"), inbox, lib));
+        assert!(uploads(Some("/m/up"), inbox, lib));
+        assert!(uploads(Some("/m/inbox"), inbox, lib));
+        assert!(!uploads(Some("/m"), inbox, None));
+        assert!(!uploads(Some("/m/lib"), inbox, lib));
+        assert!(!uploads(Some("/m/lib/Up"), inbox, lib));
+        assert!(!uploads(Some("/m/up"), None, Some("/m/up/lib")));
     }
 
     #[test]
@@ -394,13 +415,17 @@ mod tests {
         // A link to the Library, or a folder in it through one, is the Library.
         assert_eq!(resolved(&link.join("Up")), dir.join("Library/Up"));
         let lib = Some(library.as_str());
-        assert!(check_uploads(Some(&s(&link)), Some(&inbox), lib).is_err());
-        assert!(check_uploads(Some(&s(&link.join("Up"))), Some(&inbox), lib).is_err());
-        assert!(check_folders(Some(&s(&link)), lib).is_err());
-        assert!(check_uploads(Some(&s(&dir.join("Uploads"))), Some(&inbox), lib).is_ok());
+        let uploads = |uploads: Option<&Path>| {
+            let uploads = uploads.map(s);
+            apart(Some(&inbox), uploads.as_deref(), None, lib)
+        };
+        assert!(!uploads(Some(&link)));
+        assert!(!uploads(Some(&link.join("Up"))));
+        assert!(!apart(Some(&s(&link)), None, None, lib));
+        assert!(uploads(Some(&dir.join("Uploads"))));
         // The default, Uploads in the Inbox folder, is checked too.
         std::os::unix::fs::symlink(dir.join("Library"), dir.join("Inbox/Uploads")).unwrap();
-        assert!(check_uploads(None, Some(&inbox), lib).is_err());
+        assert!(!uploads(None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
