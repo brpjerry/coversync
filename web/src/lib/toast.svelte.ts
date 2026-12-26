@@ -13,18 +13,23 @@ export interface Toast {
 	id: number;
 	kind: ToastKind;
 	message: string;
-	action?: ToastAction;
+	actions: ToastAction[];
 }
 
 let next = 0;
 export const toasts = $state<Toast[]>([]);
 
 /** Show a toast; `ms = 0` keeps it until dismissed. Returns its id. */
-export function toast(message: string, kind: ToastKind = 'info', ms = 4200, action?: ToastAction) {
+export function toast(
+	message: string,
+	kind: ToastKind = 'info',
+	ms = 4200,
+	...actions: (ToastAction | undefined)[]
+) {
 	const id = next++;
 	// A request turned away for want of a login: the login view says so.
 	if (kind === 'error' && session.state === 'out') return id;
-	toasts.push({ id, kind, message, action });
+	toasts.push({ id, kind, message, actions: actions.filter((a) => !!a) });
 	if (ms > 0) setTimeout(() => dismiss(id), ms);
 	return id;
 }

@@ -44,6 +44,7 @@
 	import { drafts } from '#lib/drafts.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import { undoAction } from '#lib/undo-saves.ts';
 	import {
 		ALBUM_CORE,
 		CORE,
@@ -479,7 +480,9 @@
 					(result.files_moved
 						? ` and moved ${files(result.files_moved)} to match the folder structure`
 						: ''),
-				'success'
+				'success',
+				8000,
+				undoAction([result.save_id])
 			);
 			if (result.warning) toast(result.warning, 'error', 10000);
 			// Saved: no longer a draft, while the album is reloaded with them;

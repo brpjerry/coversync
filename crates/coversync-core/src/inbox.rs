@@ -44,7 +44,8 @@ pub struct InboxSetup {
     /// outright.
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days an album stays in the trash folder.
+    /// Days an album stays in the trash folder, and what a tag save replaced
+    /// is kept to undo it (that, with or without a trash folder).
     #[serde(default = "trash_days")]
     pub trash_days: u32,
 }

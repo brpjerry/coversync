@@ -1,5 +1,6 @@
 //! Deleting albums (`POST /api/albums/delete`, see `coversync_core::trash`),
-//! and emptying the trash folder of those kept their days.
+//! and emptying the trash folder of those kept their days, along with the
+//! saves kept as long to be undone (see `ops::saves`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -183,6 +184,18 @@ fn empty_trash(s: &crate::AppState) {
     }
 }
 
+/// Forget the tag saves kept their days: they can't be undone any more.
+fn forget_saves(s: &crate::AppState) {
+    let forgotten = s.lib.inbox_setup().and_then(|setup| {
+        let days = i64::from(setup.trash_days);
+        s.lib
+            .forget_saves_before(upload::now() - days * 24 * 60 * 60)
+    });
+    if let Err(e) = forgotten {
+        tracing::warn!("couldn't forget old saves: {e}");
+    }
+}
+
 /// Empty the trash folder now, and every [`EMPTY_EVERY`] after.
 pub async fn housekeeping(state: Shared) {
     let mut tick = tokio::time::interval(EMPTY_EVERY);
@@ -193,6 +206,10 @@ pub async fn housekeeping(state: Shared) {
         // Not while an undo takes an import's originals from there.
         let _jobs = state.jobs.lock().await;
         let s = state.clone();
-        let _ = tokio::task::spawn_blocking(move || empty_trash(&s)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            empty_trash(&s);
+            forget_saves(&s);
+        })
+        .await;
     }
 }

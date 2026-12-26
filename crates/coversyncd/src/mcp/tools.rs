@@ -32,6 +32,7 @@ use crate::ops::identify::{
 };
 use crate::ops::import::{execute_import_unified, plan_import_unified, undo_import};
 use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
+use crate::ops::saves::undo_saves;
 use crate::ops::setup::{
     ArtRulesPatch, AutofillPatch, HideTracksPatch, InboxSetupPatch, LibrarySetupPatch,
     SuggestionsPatch, patch_inbox_setup, patch_library_setup,
@@ -287,6 +288,14 @@ pub struct UndoImportToolParams {
     pub album_id: String,
     /// The album's `version` from `get_album` (required to prevent clobbering concurrent edits).
     pub version: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoSavesToolParams {
+    /// Save IDs: `save_id` from `update_album_tags` or `batch_update_albums`,
+    /// `saves` from `restructure_library`, or `undo_save.id` from `get_album`.
+    pub save_ids: Vec<i64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1128,6 +1137,28 @@ impl CoversyncMcp {
         Parameters(p): Parameters<UndoImportToolParams>,
     ) -> Result<CallToolResult, McpError> {
         match undo_import(&self.state, p.album_id, p.version).await {
+            Ok(undone) => json_ok(&undone),
+            Err(e) => Ok(api_err_result(e)),
+        }
+    }
+
+    /// Undo tag saves and folder restructuring: puts the files back as they were
+    /// before each save (tags, embedded art, paths), latest save first. Saves are
+    /// kept for Inbox setup's `trash_days`. One whose files have changed since is
+    /// left alone and listed in `failed`; undo the later save first. An undo
+    /// can't itself be undone.
+    #[tool(annotations(
+        title = "Undo tag saves and file moves",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    async fn undo_saves(
+        &self,
+        Parameters(p): Parameters<UndoSavesToolParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match undo_saves(&self.state, p.save_ids).await {
             Ok(undone) => json_ok(&undone),
             Err(e) => Ok(api_err_result(e)),
         }

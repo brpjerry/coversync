@@ -387,6 +387,29 @@ fn plan_inner(
             )));
         }
     }
+    plan_moves(root, placed)
+}
+
+/// The moves that take `files` (tracks under the Library folder `root`, each
+/// where it is and where it was) back to where they were before a save moved
+/// them, and the album's covers with them. Refused as [`plan`]'s are, but
+/// for what the folder structure says.
+pub fn plan_back(root: &Path, files: &[(PathBuf, PathBuf)]) -> Result<Plan> {
+    let rel = |p: &Path| {
+        p.strip_prefix(root)
+            .map(Path::to_path_buf)
+            .map_err(|_| not_in_library(p))
+    };
+    let placed = files
+        .iter()
+        .map(|(now, before)| Ok((rel(now)?, rel(before)?)))
+        .collect::<io::Result<_>>()?;
+    plan_moves(root, placed)
+}
+
+/// The moves of `placed`, the paths an album's tracks have and will have
+/// under the Library folder `root`, checked against what's there.
+fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
     let mut plan = Plan {
         root: root.to_path_buf(),
         ..Plan::default()

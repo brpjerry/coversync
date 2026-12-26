@@ -41,6 +41,8 @@
 		onimport?: (edits?: ImportEdits) => void;
 		/** Present for a Library album whose import can be undone: undo it. */
 		onundoimport?: () => void;
+		/** Present for a Library album whose last save can be undone: undo it. */
+		onundosave?: () => void;
 		/** The album changed elsewhere (while its tags were being edited here, say); the sheet shows it as it was. */
 		changed?: boolean;
 		/**
@@ -70,6 +72,7 @@
 		onsaved,
 		onimport,
 		onundoimport,
+		onundosave,
 		changed = false,
 		onreload,
 		ondraft,
@@ -314,6 +317,12 @@
 								<Pencil size={15} /> Edit tags
 							</button>
 						</div>{/if}
+					{#if onundosave && mode !== 'edit'}
+						<button class="btn undo" onclick={onundosave}>
+							<Undo2 size={16} />
+							{detail?.undo_save?.wrote === false ? 'Undo last move' : 'Undo last save'}
+						</button>
+					{/if}
 					{#if onundoimport && mode !== 'edit'}
 						<button class="btn undo" onclick={onundoimport}>
 							<Undo2 size={16} /> Undo import

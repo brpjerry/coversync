@@ -273,7 +273,7 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn mcp_handshake_lists_tools_resources_and_prompts() {
     let tmp = Scratch::new("handshake");
@@ -332,7 +332,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let list = parse_mcp_response(&headers, &body);
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 21);
     let read_only = [
         "get_status",
         "get_setup",
@@ -349,6 +349,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     let mutating = [
         "import_album",
         "undo_import",
+        "undo_saves",
         "update_album_tags",
         "batch_update_albums",
         "delete_albums",
@@ -359,6 +360,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     ];
     let destructive = [
         "undo_import",
+        "undo_saves",
         "update_album_tags",
         "batch_update_albums",
         "delete_albums",
