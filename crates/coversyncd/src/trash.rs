@@ -190,6 +190,8 @@ pub async fn housekeeping(state: Shared) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
+        // Not while an undo takes an import's originals from there.
+        let _jobs = state.jobs.lock().await;
         let s = state.clone();
         let _ = tokio::task::spawn_blocking(move || empty_trash(&s)).await;
     }

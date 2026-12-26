@@ -125,7 +125,7 @@ pub async fn execute_import_unified(
     execute_import(state, album_id, edits, art_base64, musicbrainz_art).await
 }
 
-/// Undo a Copy-mode import on a Library album, guarded by its `version`.
+/// Undo the import of a Library album, guarded by its `version`.
 pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResult<Undone> {
     exclusively(state, move |s| {
         match s.lib.album(&id)? {

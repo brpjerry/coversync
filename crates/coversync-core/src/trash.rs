@@ -432,8 +432,10 @@ pub fn put(
 }
 
 /// Move a file [`put`] in the trash folder back to where it was, making the
-/// folders to it again. Never over a file there now.
+/// folders to it again. Never over a file there now, and an error if it's no
+/// longer in the trash folder.
 pub fn take_back(trashed: &Path, original: &Path) -> io::Result<()> {
+    fs::symlink_metadata(trashed)?;
     if fs::symlink_metadata(original).is_ok() {
         return Err(io::Error::new(
             ErrorKind::AlreadyExists,
@@ -799,6 +801,8 @@ mod tests {
         // Never over a file that has taken its place.
         touch(&tracks[0]);
         assert!(take_back(&went[0], &tracks[0]).is_err());
+        // Nor is one that's gone taken for one that came back.
+        assert!(take_back(&trash.join("A/gone.flac"), &root.join("gone.flac")).is_err());
         fs::remove_dir_all(root.join("A")).unwrap();
         for (to, from) in went.iter().zip(&tracks) {
             take_back(to, from).unwrap();

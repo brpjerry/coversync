@@ -17,7 +17,7 @@
 		placeholder: string;
 		/**
 		 * Inbox folders must exist; a Library folder can be created on first import, an
-		 * uploads folder by the first upload, and a trash folder by the first delete.
+		 * uploads folder by the first upload, and a trash folder once files go there.
 		 */
 		purpose: 'inbox' | 'library' | 'uploads' | 'trash';
 		/** The folder as saved, to tell switching to another library from keeping this one. */
@@ -118,14 +118,13 @@
 	});
 
 	function trashVerdict(): { tone: Tone; text: string } | null {
-		if (!value.trim())
-			return { tone: 'info', text: 'Not set. Deleted albums are permanently deleted.' };
+		if (!value.trim()) return { tone: 'info', text: 'Not set. Files are deleted permanently.' };
 		if (!status) return null;
 		if (status.exists && !status.dir)
 			return { tone: 'error', text: "That's a file, not a folder." };
 		if (!status.exists)
 			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; will be created on first delete." }
+				? { tone: 'info', text: "Doesn't exist yet; will be created when needed." }
 				: {
 						tone: 'error',
 						text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
@@ -135,7 +134,7 @@
 				tone: 'error',
 				text: 'Read-only for coversyncd. Choose a writable folder.'
 			};
-		return { tone: 'ok', text: 'Ready for deleted albums.' };
+		return { tone: 'ok', text: 'Ready.' };
 	}
 </script>
 
