@@ -264,18 +264,20 @@ This is an early-stage project designed for a single user with a password (see
   Move mode deleted for lack of a trash folder, can't be undone.
 - **Undo last save**: a Library album shows **Undo last save** on its detail
   sheet (**Undo last move** if its files were only moved) after its tags were
-  edited or **Move files to match** moved it. Undo puts the album's files back
+  edited or **Move files to match** moved it. Undo puts the album's tracks back
   exactly as they were before that save: tags, embedded art, names, folders, and
-  dates. Undoing again steps back through earlier saves. The toast shown after
-  editing one or more albums, or after Move files to match, has an **Undo** that
-  takes back all of them. Saves are kept for Inbox setup's trash retention period
-  (30 days by default), with or without a trash folder. Only the parts of a file
-  that a save replaced are stored, in the Library's database: a few kilobytes
-  per track, plus the size of its embedded cover in Ogg, Opus, and M4A files. An
-  Ogg or Opus file is stored whole if the save changed how many pages its tags
-  take up, such as by adding a cover. A save can't be undone once any of its
-  files has been changed outside coversync, and an undo can't be undone. Paired
-  devices sync the result like any other edit.
+  dates. Cover images beside them move back with the album, as in a save; one
+  that went into an album folder still in use stays there. Undoing again steps
+  back through earlier saves. The toast shown after editing one or more albums,
+  or after Move files to match, has an **Undo** that takes back all of them.
+  Saves are kept for Inbox setup's trash retention period (30 days by default),
+  with or without a trash folder. Only the parts of a file that a save replaced
+  are stored, in the Library's database: a few kilobytes per track, plus the
+  size of its embedded cover in Ogg, Opus, and M4A files. An Ogg or Opus file is
+  stored whole if the save changed how many pages its tags take up, such as by
+  adding a cover. A save can't be undone once any of its files has been changed
+  outside coversync, and an undo can't be undone. Paired devices sync the result
+  like any other edit.
 - **Delete** (right-click an album in the Inbox or Library; with multiple
   selected, click **Delete N selected** on any of them): executes immediately
   with no confirmation prompt. The album's tracks are removed, along with any of

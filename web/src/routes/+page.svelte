@@ -1742,7 +1742,7 @@
 			timeStyle: 'short'
 		});
 		const asked = save.wrote
-			? `Undo the save of “${album.title}” from ${when}? Every file it changed, in this album or another, goes back to the tags, covers, and name it had before.`
+			? `Undo the save of “${album.title}” from ${when}? Every file it changed, in this album or another, goes back to the tags, embedded art, and name it had before.`
 			: `Undo moving the files of “${album.title}” on ${when}? They go back to where they were.`;
 		if (confirm(asked)) await undoSaves([save.id]);
 	}

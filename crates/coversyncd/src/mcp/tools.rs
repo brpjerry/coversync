@@ -293,8 +293,9 @@ pub struct UndoImportToolParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UndoSavesToolParams {
-    /// Save IDs: `save_id` from `update_album_tags` or `batch_update_albums`,
-    /// `saves` from `restructure_library`, or `undo_save.id` from `get_album`.
+    /// Save IDs: `save_id` from `update_album_tags`, each result's `save_id`
+    /// from `batch_update_albums`, `restructured.saves` from
+    /// `restructure_library`, or `undo_save.id` from `get_album`.
     pub save_ids: Vec<i64>,
 }
 
@@ -778,8 +779,8 @@ impl CoversyncMcp {
     }
 
     /// Get full details for a single album: tracks, audio properties, folder,
-    /// `version` (for optimistic concurrency on edits/undo), `undo_import`,
-    /// `incomplete`, and compacted file tags (`shared_tags`, `mixed_tags`, and
+    /// `version` (for optimistic concurrency on tag edits and `undo_import`),
+    /// `undo_import`, `undo_save` (for `undo_saves`), `incomplete`, and compacted file tags (`shared_tags`, `mixed_tags`, and
     /// per-track tags). Missing required tags (`attention`) are only reported
     /// by `list_albums`.
     #[tool(annotations(

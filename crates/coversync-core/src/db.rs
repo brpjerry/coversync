@@ -3083,9 +3083,10 @@ impl Library {
         let same: bool =
             conn.query_row(&format!("SELECT {}", as_saved("?1")), [id], |r| r.get(0))?;
         if !same {
-            return Err(Error::Conflict(
-                "Some of these files have changed since this save, so it wasn't undone.".into(),
-            ));
+            return Err(Error::Conflict(format!(
+                "Files saved with {} have changed since, so that save wasn't undone.",
+                files[0].file.to.display()
+            )));
         }
         Ok(files)
     }

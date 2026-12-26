@@ -320,7 +320,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED);
 
-    // 3. tools/list -> all 20 tools present with expected readOnly/destructive annotations
+    // 3. tools/list -> all tools present with expected readOnly/destructive annotations
     let (status, headers, body) = post_mcp(
         &router,
         Some(&token),

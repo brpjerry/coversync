@@ -37,7 +37,12 @@ export async function undoSaves(saves: number[]): Promise<void> {
 				12000
 			);
 	} catch (e) {
-		toast(e instanceof ApiError ? e.message : "Couldn't undo the save", 'error', 8000);
+		// Once begun, the undo goes on without its request.
+		toast(
+			e instanceof ApiError ? e.message : 'Lost the connection. The undo may still finish.',
+			'error',
+			8000
+		);
 	} finally {
 		dismiss(working);
 	}

@@ -15,7 +15,7 @@ use axum::routing::{any, post};
 use common::{Log, Window, echo, serve, text, upstream};
 use coversync_proxy::{AboutApp, Proxy, Token, Upstream};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::TcpSocket;
 
 fn about() -> AboutApp {
     AboutApp {
@@ -194,14 +194,13 @@ async fn a_code_goes_only_to_the_address_named() {
     assert_eq!(log.len(), 0, "the code wasn't sent on");
 }
 
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_server_that_cant_be_reached_says_why() {
-    // Nothing listens there.
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Nothing listens there, and no other test's server can start to.
+    let held = TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap();
     let err = proxy()
         .await
         .pair(&upstream(closed, "/"), "K7QM4ZTD", &about())
