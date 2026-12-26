@@ -58,6 +58,7 @@ it("doesn't call the Library empty when its albums couldn't be read", async () =
 	const page = await shown();
 	expect(page.querySelector('main [aria-busy="true"]')).not.toBeNull();
 	expect(page.textContent).not.toContain('Your library is empty');
+	expect(page.textContent).not.toContain('0 albums');
 });
 
 // Bugs caught: 0, False positives: 1
