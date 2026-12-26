@@ -2768,15 +2768,15 @@ impl Library {
             .collect())
     }
 
-    /// Album IDs in `collection` where any visible track matches `query`
-    /// (case-insensitively) across title, artist, album, album artist, genre,
-    /// path under the collection's folder, or indexed tag values.
+    /// Album IDs in `collection` with every word of `query` (whatever its
+    /// case) on their visible tracks: in a title, artist, album, album artist,
+    /// genre, path under the collection's folder, or indexed tag value. The
+    /// words can be on different tracks, so that an artist and a title find an
+    /// album of several artists.
     pub fn search_album_ids(&self, collection: Collection, query: &str) -> Result<HashSet<String>> {
-        let needle = query.trim().to_lowercase();
+        let query = query.to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
         let mut rows = self.all_tracks(collection)?;
-        if needle.is_empty() {
-            return Ok(rows.into_iter().map(|r| r.track.album_id).collect());
-        }
         if collection == Collection::Library {
             let hider = self.library_setup()?.rules.track_hider();
             let hidden = hidden_flags(
@@ -2789,25 +2789,24 @@ impl Library {
                 row.track.hidden = is_hidden;
             }
         }
-        let matches = |s: &str| s.to_lowercase().contains(&needle);
-        let mut out = HashSet::new();
-        for r in rows {
-            if r.track.hidden || out.contains(&r.track.album_id) {
+        // The words not found yet, by album.
+        let mut missing: HashMap<String, Vec<&str>> = HashMap::new();
+        for r in rows.into_iter().filter(|r| !r.track.hidden) {
+            let t = r.track;
+            let missing = missing.entry(t.album_id).or_insert_with(|| words.clone());
+            if missing.is_empty() {
                 continue;
             }
-            let hit = matches(&r.track.album)
-                || matches(&r.track.title)
-                || matches(&r.track.artist)
-                || r.track.album_artist.as_deref().is_some_and(matches)
-                || r.track.genre.as_deref().is_some_and(matches)
-                || matches(&r.track.rel_path)
-                || serde_json::from_str::<HashMap<String, String>>(&r.values)
-                    .is_ok_and(|values| values.values().any(|v| matches(v)));
-            if hit {
-                out.insert(r.track.album_id);
-            }
+            let values: HashMap<String, String> =
+                serde_json::from_str(&r.values).unwrap_or_default();
+            let mut texts = vec![t.album, t.title, t.artist, t.rel_path];
+            texts.extend(t.album_artist.into_iter().chain(t.genre));
+            texts.extend(values.into_values());
+            let text = texts.join("\n").to_lowercase();
+            missing.retain(|word| !text.contains(word));
         }
-        Ok(out)
+        missing.retain(|_, missing| missing.is_empty());
+        Ok(missing.into_keys().collect())
     }
 
     /// The Inbox albums with a file in `dir` or under it, as the last scan

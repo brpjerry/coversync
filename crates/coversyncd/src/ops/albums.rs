@@ -1,7 +1,7 @@
 //! Album discovery, server-side filtering/sorting/pagination, tag faceting,
 //! status counts, and compacted album tag views.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use coversync_core::model::{Attention, Incomplete};
 use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, import, rules, tags};
@@ -219,10 +219,11 @@ fn list_albums_sync(
         sort_keys.push(sort_key.to_string());
     }
 
-    let query_hits: Option<HashSet<String>> = match params.query.as_deref().map(str::trim) {
-        Some(q) if !q.is_empty() => Some(s.lib.search_album_ids(params.collection, q)?),
-        _ => None,
-    };
+    let query_hits = params
+        .query
+        .as_deref()
+        .map(|q| s.lib.search_album_ids(params.collection, q))
+        .transpose()?;
 
     let mut albums = load_albums(s, params.collection, &sort_keys, &filter_keys)?;
 
@@ -298,48 +299,25 @@ fn list_albums_sync(
     } else {
         SortOrder::Asc
     });
-    albums.sort_by(|a, b| {
-        let ord = match sort_key {
-            "added" => a
-                .added_at
-                .cmp(&b.added_at)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "album" => a
-                .title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
-            "date" => a
-                .year
-                .cmp(&b.year)
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "genre" => a
-                .genre
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase()
-                .cmp(&b.genre.as_deref().unwrap_or("").to_lowercase())
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "album_artist" => a
-                .artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.year.cmp(&b.year))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            extra => a
-                .sort_values
-                .get(extra)
-                .map(|v| v.to_lowercase())
-                .cmp(&b.sort_values.get(extra).map(|v| v.to_lowercase()))
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-        };
-        match order {
-            SortOrder::Asc => ord,
-            SortOrder::Desc => ord.reverse(),
+    let value = |a: &Album| {
+        let text = |s: &str| (0, s.to_lowercase());
+        let number = |n: i64| (n, String::new());
+        match sort_key {
+            "added" => Some(number(a.added_at)),
+            "album" => Some(text(&a.title)),
+            "date" => a.year.map(|y| number(y.into())),
+            "genre" => a.genre.as_deref().map(text),
+            "album_artist" => Some(text(&a.artist)),
+            extra => a.sort_values.get(extra).map(|v| text(v)),
         }
+    };
+    let mut albums: Vec<_> = albums.into_iter().map(|a| (value(&a), a)).collect();
+    // Albums without a value come last in either order. Equal ones stay as
+    // they were loaded, by artist, year and title.
+    albums.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Some(a), Some(b)) if order == SortOrder::Desc => b.cmp(a),
+        (Some(a), Some(b)) => a.cmp(b),
+        _ => a.is_none().cmp(&b.is_none()),
     });
 
     let total = albums.len();
@@ -347,7 +325,7 @@ fn list_albums_sync(
         .into_iter()
         .skip(params.offset)
         .take(limit)
-        .map(|a| {
+        .map(|(_, a)| {
             let collection_tag = a
                 .filter_values
                 .get(rules::COLLECTION)
