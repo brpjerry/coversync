@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -42,6 +43,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,6 +66,7 @@ import io.github.brpjerry.coversync.LibraryModel
 import io.github.brpjerry.coversync.MainModel
 import io.github.brpjerry.coversync.ManageActivity
 import io.github.brpjerry.coversync.Pairing
+import io.github.brpjerry.coversync.PlayerModel
 import io.github.brpjerry.coversync.R
 import kotlinx.coroutines.launch
 
@@ -73,7 +77,7 @@ enum class Part { LIBRARY, SYNC, SETTINGS }
 private data class Place(val part: Part, val album: String?)
 
 @Composable
-fun Main(model: MainModel, library: LibraryModel) {
+fun Main(model: MainModel, library: LibraryModel, player: PlayerModel) {
     val pairing by model.pairing.collectAsStateWithLifecycle()
     val link by model.link.collectAsStateWithLifecycle()
 
@@ -97,7 +101,7 @@ fun Main(model: MainModel, library: LibraryModel) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val paired = pairing) {
             null -> Page { PairScreen(model) }
-            else -> Paired(model, library, paired)
+            else -> Paired(model, library, player, paired)
         }
     }
 
@@ -124,7 +128,7 @@ fun Main(model: MainModel, library: LibraryModel) {
 /** The Library with its menu, an album over it, or another page. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Paired(model: MainModel, library: LibraryModel, pairing: Pairing) {
+private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel, pairing: Pairing) {
     val catalog by library.catalog.collectAsStateWithLifecycle()
     val files by library.files.collectAsStateWithLifecycle()
     val attempt by model.attempt.collectAsStateWithLifecycle()
@@ -137,17 +141,31 @@ private fun Paired(model: MainModel, library: LibraryModel, pairing: Pairing) {
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     // The page keeps its album while it goes, or while the album isn't read yet.
     var album by remember { mutableStateOf<Album?>(null) }
+    // Going from one album to another starts at the top of its page.
+    var visit by rememberSaveable { mutableIntStateOf(0) }
 
     fun go(to: Part) {
         part = to
         scope.launch { menu.close() }
     }
 
+    val playing by player.open.collectAsStateWithLifecycle()
+    // From the notification, with the menu open.
+    LaunchedEffect(playing) { if (playing) menu.close() }
+    LaunchedEffect(Unit) {
+        player.visits.collect {
+            part = Part.LIBRARY
+            if (open != it.id) visit++
+            album = it
+            open = it.id
+        }
+    }
     // Pairing again from a link: how that goes is in Settings.
     LaunchedEffect(attempt) {
         if (attempt.working || attempt.problem != null) {
             go(Part.SETTINGS)
             open = null
+            player.open(false)
         }
     }
     // The other pages show what the server said last. It's asked again when they
@@ -185,39 +203,41 @@ private fun Paired(model: MainModel, library: LibraryModel, pairing: Pairing) {
             )
         },
         drawerState = menu,
-        gesturesEnabled = menu.isOpen || part == Part.LIBRARY && open == null,
+        gesturesEnabled = menu.isOpen || part == Part.LIBRARY && open == null && !playing,
     ) {
-        SharedTransitionLayout {
-            AnimatedContent(
-                Place(part, open),
-                transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(200)) },
-                contentKey = { it.part to (it.album != null) },
-            ) { place ->
-                // An album's cover grows into its page.
-                val cover = @Composable { id: String ->
-                    Modifier.sharedElement(
-                        rememberSharedContentState(id),
-                        this,
-                        boundsTransform = { _, _ -> spring(dampingRatio = 0.9f, stiffness = 420f) },
-                    )
-                }
-                when {
-                    place.part == Part.SYNC -> Page("Sync", { go(Part.LIBRARY) }) { SyncScreen(model, library) }
-                    place.part == Part.SETTINGS -> Page("Settings", { go(Part.LIBRARY) }) { SettingsScreen(model, pairing) }
-                    // Set closer than Material's body text, as the web UI is.
-                    else -> ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
-                        if (place.album != null) {
-                            album?.let { AlbumScreen(it, files, cover(it.id)) { open = null } }
-                        } else {
-                            LibraryScreen(
-                                model, library, grid, cover,
-                                onOpen = {
-                                    album = it
-                                    open = it.id
-                                },
-                                onMenu = { scope.launch { menu.open() } },
-                                onSync = { go(Part.SYNC) },
-                            )
+        WithPlayer(player) {
+            SharedTransitionLayout {
+                AnimatedContent(
+                    Place(part, open),
+                    transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(200)) },
+                    contentKey = { it.part to (it.album != null) },
+                ) { place ->
+                    // An album's cover grows into its page.
+                    val cover = @Composable { id: String ->
+                        Modifier.sharedElement(
+                            rememberSharedContentState(id),
+                            this,
+                            boundsTransform = { _, _ -> spring(dampingRatio = 0.9f, stiffness = 420f) },
+                        )
+                    }
+                    when {
+                        place.part == Part.SYNC -> Page("Sync", { go(Part.LIBRARY) }) { SyncScreen(model, library) }
+                        place.part == Part.SETTINGS -> Page("Settings", { go(Part.LIBRARY) }) { SettingsScreen(model, pairing) }
+                        // Set closer than Material's body text, as the web UI is.
+                        else -> ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
+                            if (place.album != null) {
+                                key(visit) { album?.let { AlbumScreen(it, files, player, cover(it.id)) { open = null } } }
+                            } else {
+                                LibraryScreen(
+                                    model, library, grid, player, cover,
+                                    onOpen = {
+                                        album = it
+                                        open = it.id
+                                    },
+                                    onMenu = { scope.launch { menu.open() } },
+                                    onSync = { go(Part.SYNC) },
+                                )
+                            }
                         }
                     }
                 }
@@ -233,7 +253,7 @@ private fun Page(title: String? = null, onBack: () -> Unit = {}, content: @Compo
         .fillMaxSize()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
         .verticalScroll(rememberScrollState())
-        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom).union(WindowInsets(bottom = LocalPlayerRoom.current)))
         .padding(horizontal = 16.dp, vertical = if (title == null) 24.dp else 8.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {

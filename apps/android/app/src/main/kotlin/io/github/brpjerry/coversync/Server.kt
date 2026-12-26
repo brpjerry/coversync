@@ -30,7 +30,7 @@ val json = Json { ignoreUnknownKeys = true }
 
 /** What the library view reads from the server, over Android's own HTTPS: a CA the user installed is trusted. */
 class Server(cache: File) {
-    private val client = OkHttpClient.Builder()
+    val client = OkHttpClient.Builder()
         // The token is for this address only.
         .followRedirects(false)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
@@ -85,6 +85,9 @@ class Server(cache: File) {
             it.body.bytes()
         }
     }
+
+    /** For a track's file, any part of it. */
+    fun track(pairing: Pairing, id: Long): Request = pairing.request("api/tracks/$id/stream").build()
 
     /**
      * Emits once it listens for the server's events, and whenever the Library

@@ -2,6 +2,7 @@ package io.github.brpjerry.coversync
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.util.AtomicFile
 import androidx.core.content.edit
 import androidx.core.content.getSystemService
@@ -57,7 +58,7 @@ class Library(private val context: Context, private val store: Store, private va
     private val filesFile = AtomicFile(folder.resolve("files.json"))
     private val coversFolder = folder.resolve("covers")
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
-    private val server = Server(context.cacheDir.resolve("covers"))
+    val server = Server(context.cacheDir.resolve("covers"))
     private val conditions = Conditions(context)
     private val changing = Mutex()
     private val _catalog = MutableStateFlow<Catalog?>(null)
@@ -185,6 +186,9 @@ class Library(private val context: Context, private val store: Store, private va
         _files.value = files
     }
 
+    /** The file of a track that's on this phone. For any thread, once it's [loaded]. */
+    fun file(track: Long): File? = _files.value.tracks[track]?.let(store.folder.value::resolve)?.takeIf(File::canRead)
+
     /** The name of a small cover's file. What the server says never leads out of the folder. */
     private fun coverName(album: String, version: String) = "$album-$version".replace('/', '_')
 
@@ -244,6 +248,16 @@ class Library(private val context: Context, private val store: Store, private va
         }
     }
 
+    /** A [coverUri]'s: the small one, or what there is without the server. */
+    suspend fun keptCover(uri: Uri): ByteArray = withContext(Dispatchers.IO) {
+        val (album, version) = uri.pathSegments
+        try {
+            smallCover(album, version).readBytes()
+        } catch (e: IOException) {
+            syncedCover(album) ?: throw e
+        }
+    }
+
     private suspend fun syncedCover(album: String): ByteArray? = withContext(Dispatchers.IO) {
         val folder = store.folder.value
         val files = _files.value
@@ -282,7 +296,7 @@ class Library(private val context: Context, private val store: Store, private va
     }
 }
 
-private inline fun <reified T> AtomicFile.read(): T? = try {
+inline fun <reified T> AtomicFile.read(): T? = try {
     json.decodeFromString<T>(readText())
 } catch (_: IOException) {
     null

@@ -412,7 +412,7 @@ crates/coversync-ffi    pairing, the sync engine and the proxy for the Android a
 crates/paste            stands in for the unmaintained `paste` crate (see Develop)
 web/                    SvelteKit / Svelte 5 single-page app
 apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
-apps/android/           Android app (Kotlin, Compose) that keeps a copy of the Library on a phone
+apps/android/           Android app (Kotlin, Compose) that syncs the Library to a phone and plays it
 tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
 tools/player_stall.py   tests the player's buffering spinner during audio stalls in headless Firefox
 tools/upload.py         uploads an album folder through the upload API
@@ -1133,9 +1133,9 @@ device**.
 ## Android app
 
 `apps/android` keeps a copy of a server's Library in a folder on an Android
-phone (Android 11 or later), where any music app can play it, and shows the
-Library with or without the server. **Manage library** opens the server's web UI.
-Playback in the app is planned.
+phone (Android 11 or later), where any music app can play it, and shows and
+plays the Library with or without the server. **Manage library** opens the
+server's web UI.
 
 - **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
   and sync**, then scan the QR code with the phone's camera or the app's
@@ -1156,6 +1156,12 @@ Playback in the app is planned.
   albums, opens the menu: the server and whether it's in reach, **Manage
   library**, **Sync**, and **Settings** with the folder, auto sync, and the
   server.
+- **Playback.** An album's page plays the album, or puts it or a track in the
+  queue. Synced tracks play from their files, so they work offline. The rest is
+  streamed, which takes a phone paired with **Manage and sync**. The queue is
+  kept when the app or the phone is closed: Play on a headset or in Android's
+  media controls goes on from there. Tracks that can't be played are skipped.
+  Android Auto and casting aren't supported.
 - **Files.** To sync, the app needs **All files access**, which it asks for,
   because the sync engine writes to the folder directly rather than through
   Android's slower file APIs. The folder is `Music/Coversync` unless you choose
