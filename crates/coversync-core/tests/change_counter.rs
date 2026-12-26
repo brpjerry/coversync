@@ -277,7 +277,10 @@ fn a_move_whose_copies_fail_leaves_the_originals() {
     let record = s.root.join("Record");
     fs::create_dir_all(record.join(".coversync-tmp-cover.png")).unwrap();
     let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
-    assert!(result.is_err());
+    assert!(matches!(
+        result.unwrap_err(),
+        coversync_core::Error::Io(e) if e.kind() == std::io::ErrorKind::IsADirectory
+    ));
     let left = fs::read_dir(&record).unwrap().map(|e| e.unwrap());
     assert_eq!(left.filter(|e| e.path().is_file()).count(), 0);
     assert!(originals.iter().all(|f| f.is_file()));

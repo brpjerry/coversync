@@ -720,8 +720,9 @@ pub fn execute(
             }
         }
         // Files, names and folders at once, before the originals leave: were
-        // the power to go, neither they nor the copies might be left.
-        crate::upload::sync_filesystem(&folder)
+        // the power to go, neither they nor the copies might be left. By the
+        // album's folder, as one above it can be a link to another disk.
+        crate::upload::sync_filesystem(written[0].parent().unwrap_or(&folder))
     })();
     if let Err(e) = copied {
         for f in written.iter().chain(&art_files) {
