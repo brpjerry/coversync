@@ -3,8 +3,8 @@ import type { FinishedUpload, ServerUpload } from './api';
 import { Uploader, type Transport, type Upload } from './upload-engine';
 import type { Picked } from './upload-files';
 
-const KiB = 1024;
-const MiB = 1024 * KiB;
+/** The uploader's chunk size in these tests. */
+const CHUNK = 16 * 1024;
 
 /** Bytes that don't repeat, so a chunk written in the wrong place shows. */
 function bytes(n: number, seed: number) {
@@ -183,7 +183,7 @@ function uploader(server: FakeServer, parallel = 4, budget?: number, delay = 1) 
 	const engine = new Uploader(server, {
 		parallel,
 		budget,
-		chunk: MiB,
+		chunk: CHUNK,
 		delays: [delay],
 		changed: (u) => progress.push(u.received)
 	});
@@ -203,16 +203,14 @@ async function sameBytes(server: FakeServer, picked: Picked) {
 
 describe('Uploader', () => {
 	// Bugs caught: 0, False positives: 2
-	// (Timed out twice at the default 5 seconds on a CI runner, on changes that touched nothing it
-	// uses: it takes 3 to 4.5 seconds there, 13 MB through the engine. It has 30 seconds now.)
 	it('sends large files in chunks, several at once, with progress that only goes up', async () => {
 		const server = new FakeServer();
 		// Up to 16 requests, but no more than 4 chunks' worth of bytes.
-		const { engine, progress, until } = uploader(server, 16, 4 * MiB);
+		const { engine, progress, until } = uploader(server, 16, 4 * CHUNK);
 		const picked = album(
-			['CD1/01.flac', 10 * MiB + 123],
-			['CD1/02.flac', 300 * KiB],
-			['CD2/01.flac', 3 * MiB]
+			['CD1/01.flac', 10 * CHUNK + 123],
+			['CD1/02.flac', CHUNK / 4],
+			['CD2/01.flac', 3 * CHUNK]
 		);
 		const upload = engine.add(picked);
 		await until(upload, 'done');
@@ -220,25 +218,25 @@ describe('Uploader', () => {
 		await sameBytes(server, picked);
 		expect(upload.result).toEqual({ folder: 'Album', path: '/uploads/Album' });
 		expect(server.maxInflight).toBeGreaterThanOrEqual(4);
-		expect(server.maxBytesInflight).toBeLessThanOrEqual(4 * MiB);
-		expect(Math.max(...server.puts.map((p) => p.length))).toBe(MiB);
+		expect(server.maxBytesInflight).toBeLessThanOrEqual(4 * CHUNK);
+		expect(Math.max(...server.puts.map((p) => p.length))).toBe(CHUNK);
 		expect(progress.at(-1)).toBe(upload.size);
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
 
 		// Small files: as many requests at once as allowed.
 		const small = new FakeServer();
-		const many = uploader(small, 16, 4 * MiB);
-		const files = Array.from({ length: 40 }, (_, i): [string, number] => [`${i}.flac`, 64 * KiB]);
+		const many = uploader(small, 16, 4 * CHUNK);
+		const files = Array.from({ length: 40 }, (_, i): [string, number] => [`${i}.flac`, 1024]);
 		const second = many.engine.add(album(...files));
 		await many.until(second, 'done');
 		expect(small.maxInflight).toBe(16);
-	}, 30_000);
+	});
 
 	it('carries on from what the server kept after the connection drops mid-chunk', async () => {
 		const server = new FakeServer();
-		server.cut = { index: 0, offset: 2 * MiB, after: 300 * KiB };
+		server.cut = { index: 0, offset: 2 * CHUNK, after: CHUNK / 4 };
 		const { engine, progress, until } = uploader(server);
-		const picked = album(['01.flac', 5 * MiB], ['02.flac', 2 * MiB]);
+		const picked = album(['01.flac', 5 * CHUNK], ['02.flac', 2 * CHUNK]);
 		const upload = engine.add(picked);
 		await until(upload, 'done');
 
@@ -246,8 +244,8 @@ describe('Uploader', () => {
 		// The rest of the cut chunk went from where the server's copy ended.
 		expect(server.puts).toContainEqual({
 			index: 0,
-			offset: 2 * MiB + 300 * KiB,
-			length: MiB - 300 * KiB
+			offset: 2 * CHUNK + CHUNK / 4,
+			length: CHUNK - CHUNK / 4
 		});
 		// Shown progress held while it reconnected.
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
@@ -257,10 +255,10 @@ describe('Uploader', () => {
 		const server = new FakeServer();
 		server.failFinish = 1;
 		const { engine, until } = uploader(server, 4, undefined, 30);
-		const first = engine.add(album(['01.flac', 2 * MiB]));
+		const first = engine.add(album(['01.flac', 2 * CHUNK]));
 		await until(first, 'retrying');
 		// Not started while the server can't be reached.
-		const second = engine.add({ ...album(['01.flac', MiB]), folder: 'Second' });
+		const second = engine.add({ ...album(['01.flac', CHUNK]), folder: 'Second' });
 		expect(second.phase).toBe('queued');
 		await until(second, 'done');
 		expect(server.finished.map((f) => f.folder)).toEqual(['Album', 'Second']);
@@ -271,7 +269,7 @@ describe('Uploader', () => {
 		// Chunks that never get through, until they're stopped.
 		server.holdChunks = new Promise(() => {});
 		const { engine, until } = uploader(server);
-		const sending = engine.add(album(['01.flac', 8 * MiB]));
+		const sending = engine.add(album(['01.flac', 8 * CHUNK]));
 		await until(sending, 'sending');
 		expect(server.inflight).toBe(4);
 		engine.cancel(sending);
@@ -283,7 +281,7 @@ describe('Uploader', () => {
 		// Cancelled while the server was starting it: removed once it answers.
 		let open = () => {};
 		server.holdStarts = new Promise((r) => (open = r));
-		const starting = engine.add(album(['01.flac', MiB]));
+		const starting = engine.add(album(['01.flac', CHUNK]));
 		await until(starting, 'starting');
 		engine.cancel(starting);
 		open();
@@ -297,7 +295,7 @@ describe('Uploader', () => {
 		const server = new FakeServer();
 		server.refuse = { index: 1, status: 422 };
 		const { engine, until } = uploader(server);
-		const picked = album(['01.flac', 3 * MiB], ['02.flac', MiB]);
+		const picked = album(['01.flac', 3 * CHUNK], ['02.flac', CHUNK]);
 		const upload = engine.add(picked);
 		await until(upload, 'failed');
 		expect(upload.error).toBe('refused');
@@ -312,7 +310,7 @@ describe('Uploader', () => {
 		// A file the browser can't read any more fails it too, rather than retrying for ever.
 		const gone: Picked = {
 			folder: 'Gone',
-			files: [{ path: '01.flac', file: unreadable(2 * MiB) }],
+			files: [{ path: '01.flac', file: unreadable(2 * CHUNK) }],
 			skipped: []
 		};
 		const failing = engine.add(gone);

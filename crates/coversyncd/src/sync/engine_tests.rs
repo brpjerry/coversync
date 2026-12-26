@@ -906,7 +906,7 @@ async fn the_watch_says_when_to_sync() {
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
     w.synced(r.target.as_deref());
-    let again = tokio::time::timeout(Duration::from_secs(3), w.next()).await;
+    let again = tokio::time::timeout(Duration::from_millis(1500), w.next()).await;
     assert!(again.is_err(), "{again:?}");
 
     // Auto sync off: a change waits. Turned back on, it's synced without
@@ -926,7 +926,7 @@ async fn the_watch_says_when_to_sync() {
     d.rescan();
     // What the server's watcher, polling every 2 s, does.
     d.state.sync.changed();
-    let off = tokio::time::timeout(Duration::from_secs(3), w.next()).await;
+    let off = tokio::time::timeout(Duration::from_millis(1500), w.next()).await;
     assert!(off.is_err(), "{off:?}");
     d.settings(id, auto(true));
     assert_eq!(

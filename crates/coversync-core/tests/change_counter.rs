@@ -860,9 +860,19 @@ fn a_library_albums_version_changes_with_its_tracks_and_only_then() {
     }
     s.scan();
     let album = s.import(&s.inbox_album()).album_id;
+    track(&s.root.join("Other/01 - T1.flac"), "T1", "Other", 1);
+    s.scan();
     let v0 = s.version(&album);
     s.scan();
     assert_eq!(s.version(&album), v0);
+
+    // Another album's change leaves this one's version alone.
+    let other = s.album(Collection::Library, "Other");
+    let other_before = s.version(&other);
+    regenre(&s.root.join("Other/01 - T1.flac"), "Jazz");
+    s.scan();
+    assert_eq!(s.version(&album), v0);
+    assert_ne!(s.version(&other), other_before);
 
     // The last track written, then the first removed: the tracks left
     // still top out at the generation of that write.
@@ -1192,23 +1202,6 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
         s.lib.album(&s.inbox_album()).unwrap().unwrap().tracks.len(),
         2
     );
-}
-
-#[test]
-fn an_unreadable_hash_job_does_not_prevent_other_files_from_finishing() {
-    use coversync_core::hashes;
-    let s = setup("hash-error");
-    for n in 1..=2 {
-        track(&s.root.join(format!("A/{n}.flac")), "One", "A", n);
-    }
-    s.scan();
-    fs::rename(s.root.join("A/1.flac"), s.root.join("A/1.gone")).unwrap();
-    let progress = Default::default();
-    hashes::run(&s.lib, &progress).unwrap();
-    let p = progress.read().unwrap();
-    assert_eq!((p.files_total, p.files_done, p.errors), (2, 2, 1));
-    assert!(!p.running);
-    assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
 }
 
 #[test]

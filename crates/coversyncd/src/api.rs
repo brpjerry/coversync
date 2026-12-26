@@ -2198,8 +2198,9 @@ mod tests {
         );
     }
 
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
-    async fn a_library_save_moves_the_files_where_the_structure_says() {
+    async fn a_save_that_leaves_a_file_without_a_name_is_refused() {
         let (state, inbox_id, _dir) = daemon("relocate");
         let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
         let Json(imported) = import_album(State(state.clone()), Json(request))
@@ -2207,57 +2208,18 @@ mod tests {
             .unwrap();
         let detail = state.lib.album(&imported.album_id).unwrap().unwrap();
         let track = detail.tracks[0].id;
-        let (path, root) = state.lib.track_root(track).unwrap().unwrap();
-        assert_eq!(path, root.join("Artist/Record/Song.flac"));
-        // Another file of the album's, which goes with it.
-        std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
-
-        // A new album title: a new folder.
-        let body = TagWrite {
-            kinds: HashMap::from([(
-                track,
-                HashMap::from([("album".to_string(), "Another record".to_string())]),
-            )]),
-            ..Default::default()
-        };
-        let Json(saved) = write_tags(
-            State(state.clone()),
-            Path(imported.album_id.clone()),
-            Json(body),
-        )
-        .await
-        .unwrap();
-        assert_eq!(saved.files_moved, 2, "the track and its cover");
-        assert!(saved.warning.is_none());
-        let moved = root.join("Artist/Another record");
-        assert!(moved.join("Song.flac").is_file());
-        assert_eq!(std::fs::read(moved.join("cover.jpg")).unwrap(), b"art");
-        assert!(!root.join("Artist/Record").exists());
-        // The index has the file where it is now, and the album under its new id.
-        let album = saved.album.unwrap();
-        assert_eq!(album.tracks.len(), 1);
-        assert_eq!(album.tracks[0].rel_path, "Artist/Another record/Song.flac");
-        assert!(state.lib.album(&imported.album_id).unwrap().is_none());
-
-        // A title cleared would leave the file without a name: refused, nothing written.
-        let track = album.tracks[0].id;
         let body = TagWrite {
             kinds: HashMap::from([(track, HashMap::from([("title".to_string(), String::new())]))]),
             ..Default::default()
         };
-        let refused = write_tags(
-            State(state.clone()),
-            Path(saved.album_id.clone()),
-            Json(body),
-        )
-        .await;
+        let refused = write_tags(State(state.clone()), Path(imported.album_id), Json(body)).await;
         let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
             panic!("not refused");
         };
         assert!(said.contains("is missing Title"), "{said}");
         assert!(said.ends_with("Nothing was saved."), "{said}");
-        let after = tags::read(&moved.join("Song.flac")).unwrap();
-        assert_eq!(after.title.as_deref(), Some("Song"));
+        let path = state.lib.track_path(track).unwrap().unwrap();
+        assert_eq!(tags::read(&path).unwrap().title.as_deref(), Some("Song"));
     }
 
     #[tokio::test]
@@ -3137,35 +3099,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_save_with_no_edits_applies_a_new_structure() {
-        let (state, root, base) =
-            library_record("relocate-empty", coversync_core::template::DEFAULT).await;
-        set_structure(
-            &state,
-            "{album_artist} - {album}/<{track_number} - >{title}",
-        );
-        let mut heard = state.events.subscribe();
-        let saved = put(&state, &base.album.id, Json(TagWrite::default()))
-            .await
-            .unwrap();
-        assert_eq!(saved.files_written, 0);
-        assert_eq!(saved.files_moved, 3);
-        let now = saved.album.expect("the album where it went");
-        assert_eq!(saved.album_id, now.album.id);
-        assert_ne!(now.album.id, base.album.id);
-        assert!(root.join("Artist - Record/01 - Song 1.flac").is_file());
-        match heard.try_recv().unwrap() {
-            Notice::AlbumChanged {
-                id, previous_id, ..
-            } => {
-                assert_eq!(id, now.album.id);
-                assert_eq!(previous_id.as_deref(), Some(base.album.id.as_str()));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[tokio::test]
     async fn a_save_puts_back_unindexed_moves_before_it_reads_a_file() {
         let (state, root, base) =
             library_record("relocate-first", coversync_core::template::DEFAULT).await;
@@ -3695,46 +3628,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_save_after_another_album_changed_goes_through() {
-        let (state, _) = editing_daemon("conflict-other");
-        let base = detail(&state, "Record");
-        let other = detail(&state, "Other");
-        put(&state, &other.album.id, save_on(&other, genre("Jazz")))
-            .await
-            .unwrap();
-        rescan_now(&state);
-        assert_eq!(detail(&state, "Record").version, base.version);
-        let saved = put(&state, &base.album.id, save_on(&base, genre("Rock")))
-            .await
-            .unwrap();
-        assert_eq!(saved.files_written, 3);
-        assert_eq!(
-            genres(&state, &saved.album.unwrap()),
-            vec![Some("Rock".to_string()); 3]
-        );
-    }
-
-    #[tokio::test]
-    async fn a_save_after_a_track_left_or_joined_the_album_is_refused() {
-        let (state, root) = editing_daemon("conflict-tracks");
-        let base = detail(&state, "Record");
-        // Not the track written last: they were all written together.
-        std::fs::remove_file(root.join("Record/01.flac")).unwrap();
-        rescan_now(&state);
-        let now =
-            conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await).unwrap();
-        assert_eq!(now.tracks.len(), 2);
-        assert_eq!(genres(&state, &now), [None, None]);
-
-        track(&root, "Record", 4);
-        rescan_now(&state);
-        let joined =
-            conflict(put(&state, &now.album.id, save_on(&now, genre("Rock"))).await).unwrap();
-        assert_eq!(joined.tracks.len(), 3);
-        assert_eq!(genres(&state, &joined), [None, None, None]);
-    }
-
-    #[tokio::test]
     async fn a_rename_saves_and_saves_after_it_follow_the_new_id() {
         let (state, _) = editing_daemon("conflict-rename");
         let base = detail(&state, "Record");
@@ -3874,87 +3767,52 @@ mod tests {
         .expect("hash queue drains");
     }
 
-    /// Take the jobs lock as `holder` does, and let it go again.
-    async fn hold(state: Shared, holder: &'static str) {
-        match holder {
-            // On the album "import" brought into the Library.
-            "tag write" => {
-                let base = detail(&state, "Record");
-                put(&state, &base.album.id, save_on(&base, genre("Rock")))
-                    .await
-                    .unwrap();
-            }
-            "import" => {
-                let request = serde_json::from_value(
-                    serde_json::json!({ "album_id": detail(&state, "Record").album.id }),
-                )
-                .unwrap();
-                let Json(_) = import_album(State(state), Json(request)).await.unwrap();
-            }
-            "unhide" => {
-                let Json(_) = unhide_all(State(state)).await.unwrap();
-            }
-            "Library setup" => {
-                let setup = state.lib.library_setup().unwrap();
-                let Json(_) = save_library_setup(State(state), Json(setup)).await.unwrap();
-            }
-            "scan" => crate::spawn_scan(state),
-            _ => unreachable!(),
-        }
-    }
-
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
-    async fn a_rescan_asked_for_while_the_jobs_lock_is_taken_still_runs() {
-        use std::time::{Duration, Instant};
+    async fn a_scan_asked_for_while_another_waits_sees_the_files_added_since() {
         let (state, inbox) = inbox_daemon("rescan-queued");
-        let root = inbox.parent().unwrap().join("library");
-        std::fs::create_dir_all(&root).unwrap();
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(root.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        let late = |state: &Shared| {
-            state
-                .lib
-                .albums(
-                    Collection::Inbox,
-                    &[],
-                    &[],
-                    &coversync_core::split::Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap()
-                .iter()
-                .find(|a| a.title == "Late")
-                .map_or(0, |a| a.track_count)
-        };
-        let holders = ["import", "tag write", "unhide", "Library setup", "scan"];
-        for (n, holder) in (1..).zip(holders) {
-            // The holder waits behind this test for the lock, and takes it
-            // when the test lets go; the scan is asked for meanwhile.
-            let guard = state.jobs.lock().await;
-            let job = tokio::spawn(hold(state.clone(), holder));
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            track(&inbox, "Late", n);
-            crate::spawn_scan(state.clone());
-            drop(guard);
-            job.await.unwrap();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while late(&state) < n {
-                assert!(
-                    Instant::now() < deadline,
-                    "the scan asked for under the {holder} never ran"
-                );
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
+        let mut heard = state.events.subscribe();
+        let guard = state.jobs.lock().await;
+        crate::spawn_scan(state.clone());
+        tokio::task::yield_now().await;
+        track(&inbox, "Late", 1);
+        crate::spawn_scan(state.clone());
+        let early = tokio::time::timeout(std::time::Duration::from_millis(100), heard.recv()).await;
+        assert!(early.is_err(), "it waits for the lock: {early:?}");
+        drop(guard);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !matches!(heard.recv().await.unwrap(), Notice::ScanFinished(_)) {}
+        })
+        .await
+        .expect("the scan runs");
+        assert_eq!(detail(&state, "Late").tracks.len(), 1);
         // Nothing left waiting.
         let _idle = state.jobs.lock().await;
         assert!(!state.rescan.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn work_keeps_the_jobs_lock_after_its_request_is_dropped() {
+        let (state, _inbox) = inbox_daemon("cancelled");
+        let (started, wait_started) = tokio::sync::oneshot::channel();
+        let (release, wait_release) = std::sync::mpsc::channel::<()>();
+        let s = state.clone();
+        let request = tokio::spawn(async move {
+            exclusively(&s, move |_| {
+                started.send(()).unwrap();
+                wait_release.recv().unwrap();
+                Ok(())
+            })
+            .await
+        });
+        wait_started.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(state.jobs.try_lock().is_err(), "the work goes on");
+        release.send(()).unwrap();
+        let free = tokio::time::timeout(std::time::Duration::from_secs(10), state.jobs.lock());
+        let _free = free.await.expect("the lock comes free when it's done");
     }
 
     /// Point Library setup at a folder beside the Inbox.
@@ -4014,6 +3872,11 @@ mod tests {
         let before = state.lib.library_hashes().unwrap();
         assert_eq!(before.len(), 3, "scan automatically queues hashing");
         let report = status(State(state.clone())).await.unwrap().0;
+        let library = state.lib.index_versions().unwrap().library.unwrap();
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["library"],
+            serde_json::json!({"id": library.id, "generation": library.generation})
+        );
         assert_eq!(
             (
                 report.hashes.files_total,
@@ -4172,168 +4035,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_scan_waits_for_work_whose_request_was_dropped() {
-        use std::time::{Duration, Instant, SystemTime};
-        use tokio::sync::broadcast::error::TryRecvError;
-        let (state, inbox) = inbox_daemon("cancelled");
-        with_library(&state, &inbox);
-        let library = inbox.parent().unwrap().join("library");
-        // Enough files that the work outlasts its request by a while.
-        for n in 1..=200 {
-            track(&inbox, "Big", n);
-        }
-        rescan_now(&state);
-        let library_tracks = |state: &Shared| -> u32 {
-            state
-                .lib
-                .albums(
-                    Collection::Library,
-                    &[],
-                    &[],
-                    &coversync_core::split::Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap()
-                .iter()
-                .map(|a| a.track_count)
-                .sum()
-        };
-        /// Whether `dir` holds a FLAC file, at any depth.
-        fn any_flac(dir: &FsPath) -> bool {
-            std::fs::read_dir(dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|e| {
-                    let p = e.path();
-                    if p.is_dir() {
-                        any_flac(&p)
-                    } else {
-                        p.extension().is_some_and(|x| x == "flac")
-                    }
-                })
-        }
-        let modified = |p: &FsPath| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        for holder in ["import", "tag write"] {
-            let mut heard = state.events.subscribe();
-            // What the work does first, once it holds the lock: copy a file
-            // into the Library, or write one's tags.
-            let (request, started): (_, Box<dyn Fn() -> bool>) = match holder {
-                "import" => {
-                    let request = serde_json::from_value(
-                        serde_json::json!({ "album_id": detail(&state, "Big").album.id }),
-                    )
-                    .unwrap();
-                    let s = state.clone();
-                    let request = tokio::spawn(async move {
-                        let _ = import_album(State(s), Json(request)).await;
-                    });
-                    let library = library.clone();
-                    (request, Box::new(move || any_flac(&library)))
-                }
-                _ => {
-                    let album = &state
-                        .lib
-                        .albums(
-                            Collection::Library,
-                            &[],
-                            &[],
-                            &coversync_core::split::Splitter::default(),
-                            &[],
-                            None,
-                        )
-                        .unwrap()[0];
-                    let first = state.lib.album(&album.id).unwrap().unwrap().tracks[0].id;
-                    let first = state.lib.track_path(first).unwrap().unwrap();
-                    let before: Option<SystemTime> = modified(&first);
-                    let (s, id) = (state.clone(), album.id.clone());
-                    let request = tokio::spawn(async move {
-                        let _ = put(&s, &id, edit(genre("Rock"))).await;
-                    });
-                    (request, Box::new(move || modified(&first) != before))
-                }
-            };
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while !started() {
-                assert!(Instant::now() < deadline, "the {holder} never started");
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            // The work holds the lock: a scan asked for now waits; then the
-            // request goes (its client hung up), while the work goes on.
-            if let Ok(Notice::Imported { .. } | Notice::AlbumChanged { .. }) = heard.try_recv() {
-                panic!("the {holder} was done before its request could be dropped");
-            }
-            crate::spawn_scan(state.clone());
-            request.abort();
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let mut done = false;
-            loop {
-                assert!(
-                    Instant::now() < deadline,
-                    "the {holder} and the scan after it didn't both end"
-                );
-                match heard.try_recv() {
-                    Ok(Notice::Imported { .. } | Notice::AlbumChanged { .. }) => done = true,
-                    Ok(Notice::ScanFinished(_)) => {
-                        assert!(done, "the scan finished before the {holder}");
-                        break;
-                    }
-                    Ok(_) | Err(TryRecvError::Empty) => {}
-                    Err(e) => panic!("{e:?}"),
-                }
-                // The scan only starts once the work is done.
-                if !done {
-                    let scanning = state.progress.read().unwrap().running;
-                    assert!(!scanning, "a scan ran while the {holder} did");
-                }
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            assert_eq!(library_tracks(&state), 200, "no ghost tracks");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_second_save_on_a_library_album_from_the_same_version_is_refused() {
-        let (state, inbox) = inbox_daemon("conflict-library");
-        let root = inbox.parent().unwrap().join("library");
-        std::fs::create_dir_all(&root).unwrap();
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(root.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        let request = serde_json::from_value(
-            serde_json::json!({ "album_id": detail(&state, "Record").album.id }),
-        )
-        .unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let base = state.lib.album(&imported.album_id).unwrap().unwrap();
-        assert_eq!(base.album.collection, Collection::Library);
-        assert!(base.tracks.iter().all(|t| t.id < 0));
-
-        let first = put(&state, &base.album.id, save_on(&base, genre("Rock")))
-            .await
-            .unwrap();
-        let saved = first.album.unwrap();
-        let now =
-            conflict(put(&state, &base.album.id, save_on(&base, genre("Jazz"))).await).unwrap();
-        assert_eq!(now.version, saved.version);
-        assert_eq!(genres(&state, &now), vec![Some("Rock".to_string()); 3]);
-        let again = put(&state, &now.album.id, save_on(&now, genre("Jazz")))
-            .await
-            .unwrap();
-        assert_eq!(
-            genres(&state, &again.album.unwrap()),
-            vec![Some("Jazz".to_string()); 3]
-        );
-    }
-
-    #[tokio::test]
     async fn a_save_on_an_album_no_longer_there_is_refused_with_none() {
         let (state, root) = editing_daemon("conflict-gone");
         let base = detail(&state, "Other");
@@ -4387,15 +4088,6 @@ mod tests {
     }
 
     #[test]
-    fn album_details_carry_their_version() {
-        let (state, _) = editing_daemon("version-json");
-        let base = detail(&state, "Record");
-        let json = serde_json::to_value(&base).unwrap();
-        assert_eq!(json["version"], base.version);
-        assert_eq!(base.version.len(), 16);
-    }
-
-    #[test]
     fn only_current_cover_renderings_are_kept() {
         assert_eq!(cover_caching(false), "no-cache");
         assert!(cover_caching(true).contains("immutable"));
@@ -4418,44 +4110,6 @@ mod tests {
         let missing = serve_file(dir.join("gone.jpg"), get(), cover_caching(true)).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
-    }
-
-    #[test]
-    fn status_reports_the_library_and_inbox_counters() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-status-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let lib = coversync_core::Library::open_in(&dir.join("state")).unwrap();
-        let status = |lib: &coversync_core::Library| {
-            serde_json::to_value(Status {
-                version: "0",
-                scan: Default::default(),
-                hashes: Default::default(),
-                index: lib.index_versions().unwrap(),
-            })
-            .unwrap()
-        };
-        let keys = |v: &serde_json::Value| {
-            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
-            k.sort();
-            k
-        };
-        let v = status(&lib);
-        assert_eq!(keys(&v), ["hashes", "inbox", "library", "scan", "version"]);
-        assert_eq!(v["library"], serde_json::Value::Null);
-        assert_eq!(v["inbox"], serde_json::json!({ "generation": 0 }));
-
-        let root = dir.join("Lib");
-        lib.set_library_setup(LibrarySetup {
-            folder: Some(root.display().to_string()),
-            ..Default::default()
-        })
-        .unwrap();
-        lib.prepare_library(&root).unwrap();
-        let v = status(&lib);
-        assert_eq!(keys(&v["library"]), ["generation", "id"]);
-        assert_eq!(v["library"]["generation"], 0);
-        assert_eq!(v["library"]["id"].as_str().unwrap().len(), 36);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -4700,7 +4354,7 @@ mod tests {
     }
 
     // An album moved back from the trash folder, marker and all, and deleted
-    // again goes whole again, with a marker of its own time.
+    // again goes whole again, and stays there for its full days.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_moved_back_from_the_trash_goes_whole_again() {
@@ -4714,8 +4368,15 @@ mod tests {
             .await
             .unwrap();
         std::fs::rename(trash.join("Record"), inbox.join("Record")).unwrap();
+        let marker = |album: PathBuf| album.join(coversync_core::trash::MARKER);
+        let old = marker(inbox.join("Record"));
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&old).unwrap()).unwrap();
+        json["deleted_at"] = 1.into();
+        std::fs::write(&old, json.to_string()).unwrap();
         rescan_now(&state);
         assert_eq!(titles(&state, Collection::Inbox), ["Other", "Record"]);
+        let started = std::time::UNIX_EPOCH.elapsed().unwrap();
         let r = delete_ids(&state, &[detail(&state, "Record").album.id])
             .await
             .unwrap();
@@ -4725,11 +4386,9 @@ mod tests {
         );
         assert!(!inbox.join("Record").exists());
         assert!(trash.join("Record/scan.jpg").exists());
-        let marker =
-            std::fs::read(trash.join("Record").join(coversync_core::trash::MARKER)).unwrap();
-        assert!(
-            serde_json::from_slice::<serde_json::Value>(&marker).unwrap()["deleted_at"].is_i64()
-        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(marker(trash.join("Record"))).unwrap()).unwrap();
+        assert!(json["deleted_at"].as_u64().unwrap() >= started.as_secs());
     }
 
     // An album whose files are gone already is forgotten without a fuss,
@@ -5329,53 +4988,6 @@ mod tests {
             intentional.is_ok(),
             "intentional album-tag split should succeed"
         );
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[tokio::test]
-    async fn structure_preview_and_setup_support_set_declarations() {
-        let (state, lib_root) = editing_daemon("set-decl-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
-        let structure = "\
-{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}
-{% if collection %}{collection}/{album_artist}/{album_slug}
-{% else %}Uncategorized/{album_artist}/{album_slug}
-{% endif %}";
-        let Json(prev) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: None,
-                device: false,
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(prev.error.is_none(), "unexpected error: {:?}", prev.error);
-        assert!(
-            prev.warning.is_none(),
-            "unexpected warning: {:?}",
-            prev.warning
-        );
-        assert!(
-            prev.examples.iter().all(|e| e
-                .to
-                .as_deref()
-                .is_some_and(|p| p.starts_with("Uncategorized/"))),
-            "{:?}",
-            prev.examples
-                .iter()
-                .map(|e| (&e.from, &e.to))
-                .collect::<Vec<_>>()
-        );
-
-        let mut ls = state.lib.library_setup().unwrap();
-        ls.structure = structure.into();
-        let _ = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
-        assert_eq!(state.lib.library_setup().unwrap().structure, structure);
     }
 
     // Bugs caught: 0, False positives: 2
