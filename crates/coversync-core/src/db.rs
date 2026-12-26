@@ -1579,7 +1579,7 @@ impl Library {
         Ok(hashes)
     }
 
-    /// Path -> (mtime, size, collection) for every indexed file.
+    /// Path -> (mtime_ns, size, collection) for every indexed file.
     pub fn file_stats(&self) -> Result<HashMap<PathBuf, (i64, u64, Collection)>> {
         let conn = self.conn();
         let mut stmt =
@@ -3732,7 +3732,7 @@ mod tests {
         let path = root.join(rel);
         let dir = path.parent().unwrap().to_path_buf();
         let stat = FileStat {
-            mtime_ns: -1,
+            mtime_ns: mtime * 1_000_000_000,
             hash: None,
             path,
             root: root.to_path_buf(),
@@ -3795,7 +3795,7 @@ mod tests {
         assert_eq!(lib.track_path(id).unwrap(), Some(root.join("A/1.flac")));
         assert_eq!(
             lib.file_stats().unwrap()[&root.join("A/1.flac")],
-            (-1, 1, Collection::Library)
+            (7_000_000_000, 1, Collection::Library)
         );
         assert_eq!(
             lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
@@ -4344,7 +4344,7 @@ mod tests {
         // Unchanged files keep their index rows, so a scan has nothing to re-read.
         assert_eq!(
             lib.file_stats().unwrap()[&moved.join("A/1.flac")],
-            (-1, 1, Collection::Library)
+            (7_000_000_000, 1, Collection::Library)
         );
         let albums = lib
             .albums(
