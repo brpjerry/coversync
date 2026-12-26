@@ -37,12 +37,10 @@ export async function undoSaves(saves: number[]): Promise<void> {
 				12000
 			);
 	} catch (e) {
-		// Once begun, the undo goes on without its request.
-		toast(
-			e instanceof ApiError ? e.message : 'Lost the connection. The undo may still finish.',
-			'error',
-			8000
-		);
+		// Once begun, the undo goes on without its request, which a proxy on the
+		// way may give up on, too.
+		const answered = e instanceof ApiError && e.status !== 502 && e.status !== 504;
+		toast(answered ? e.message : 'Lost the connection. The undo may still finish.', 'error', 8000);
 	} finally {
 		dismiss(working);
 	}

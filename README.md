@@ -273,11 +273,11 @@ This is an early-stage project designed for a single user with a password (see
   Saves are kept for Inbox setup's trash retention period (30 days by default),
   with or without a trash folder. Only the parts of a file that a save replaced
   are stored, in the Library's database: a few kilobytes per track, plus the
-  size of its embedded cover in Ogg, Opus, and M4A files. An Ogg or Opus file is
-  stored whole if the save changed how many pages its tags take up, such as by
-  adding a cover. A save can't be undone once any of its files has been changed
-  outside coversync, and an undo can't be undone. Paired devices sync the result
-  like any other edit.
+  size of its embedded cover in Ogg, Opus, and M4A files. A file is stored
+  whole when its audio can't be matched up with the saved file's, as when an Ogg
+  or Opus file's tags take up another number of pages. A save can't be undone
+  once any of its files has been changed outside coversync, and an undo can't be
+  undone. Paired devices sync the result like any other edit.
 - **Delete** (right-click an album in the Inbox or Library; with multiple
   selected, click **Delete N selected** on any of them): executes immediately
   with no confirmation prompt. The album's tracks are removed, along with any of

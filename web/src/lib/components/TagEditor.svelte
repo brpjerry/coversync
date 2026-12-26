@@ -475,8 +475,10 @@
 				base_tracks: sent.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
 			});
 			const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+			// Named: another album's toast, with its own Undo, may still be up.
+			const { title } = result.album ?? sent;
 			toast(
-				`Saved tags to ${files(result.files_written)}` +
+				`Saved tags to ${files(result.files_written)} of “${title}”` +
 					(result.files_moved
 						? ` and moved ${files(result.files_moved)} to match the folder structure`
 						: ''),

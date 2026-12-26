@@ -416,9 +416,9 @@
 					<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
 				</label>
 				<p class="field-help">
-					Each album is stored in its own folder; move it back to restore. Leave blank to delete
-					files permanently. Must be outside the Inbox, uploads, and Library folders. Changing this
-					folder leaves previously trashed albums in the old location.
+					Each album is stored in its own folder; move it back to restore. Leave the trash folder
+					blank to delete files permanently. It must be outside the Inbox, uploads, and Library
+					folders. Changing it leaves previously trashed albums in the old location.
 				</p>
 			</div>
 		</section>
