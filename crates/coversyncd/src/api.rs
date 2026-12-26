@@ -3855,19 +3855,6 @@ mod tests {
             serde_json::to_value(&report).unwrap()["library"],
             serde_json::json!({"id": library.id, "generation": library.generation})
         );
-        assert_eq!(
-            (
-                report.hashes.files_total,
-                report.hashes.files_done,
-                report.hashes.errors,
-                report.hashes.skipped
-            ),
-            (3, 3, 0, 0)
-        );
-        assert_eq!(
-            report.hashes.bytes_hashed,
-            before.values().map(|h| h.size).sum::<u64>()
-        );
         assert!(!report.hashes.running);
         let id = state
             .lib
@@ -3915,15 +3902,6 @@ mod tests {
         assert_eq!(
             state.lib.album(&id).unwrap().unwrap().version,
             saved.version
-        );
-        let report = status(State(state.clone())).await.unwrap().0;
-        assert_eq!(
-            (
-                report.hashes.files_done,
-                report.hashes.errors,
-                report.hashes.skipped
-            ),
-            (3, 0, 0)
         );
     }
 

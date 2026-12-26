@@ -97,14 +97,7 @@ export interface ScanProgress {
 export interface Status {
 	version: string;
 	scan: ScanProgress;
-	hashes: {
-		running: boolean;
-		files_total: number;
-		files_done: number;
-		bytes_hashed: number;
-		errors: number;
-		skipped: number;
-	};
+	hashes: { running: boolean };
 	/** null while no Library folder is set up. */
 	library: { id: string; generation: number } | null;
 }

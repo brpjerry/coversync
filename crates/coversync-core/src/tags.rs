@@ -2231,9 +2231,7 @@ pub fn copy_with_tags(
         .map(|(embedded, _)| embedded)
 }
 
-/// Import variant that returns the digest of the final bytes. Plain copies
-/// hash while streaming or after a reflink; Lofty's seek-based tag rewrites
-/// require a final read.
+/// Import variant that returns the digest of the final bytes.
 pub fn copy_with_tags_hashed(
     src: &Path,
     dest: &Path,
@@ -2260,12 +2258,8 @@ pub fn copy_with_tags_hashed_with_custom(
     let name = dest.file_name().ok_or(Error::NotFound)?.to_string_lossy();
     let tmp = dest.with_file_name(format!(".coversync-tmp-{name}"));
     let result = (|| {
-        let copied_hash = if values.is_empty() && art.is_none() {
-            Some(crate::hashes::copy(src, &tmp)?)
-        } else {
-            fs::copy(src, &tmp)?;
-            None
-        };
+        // Shares the original's blocks where the filesystem can (btrfs, XFS).
+        fs::copy(src, &tmp)?;
         // Library files are coversync's to edit: the copy is its owner's to
         // read and write, though the original (in a read-only Inbox, say)
         // isn't.
@@ -2322,10 +2316,7 @@ pub fn copy_with_tags_hashed_with_custom(
             }
         }
         fs::File::open(&tmp)?.sync_all()?;
-        let hash = match copied_hash {
-            Some(hash) => hash,
-            None => crate::hashes::file(&tmp)?,
-        };
+        let hash = crate::hashes::file(&tmp)?;
         if dest.exists() {
             return Err(Error::Invalid(format!("{} already exists", dest.display())));
         }

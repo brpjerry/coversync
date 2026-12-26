@@ -1016,7 +1016,6 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     assert_eq!(s.version(&album), version);
     let before = s.lib.library_hashes().unwrap()[Path::new("A/1.flac")].clone();
     let generation = s.library().generation;
-    assert_eq!(progress.read().unwrap().files_done, 1);
     assert!(!progress.read().unwrap().running);
     // Replace just an audio byte: tags and file length stay unchanged.
     let mut bytes = fs::read(&path).unwrap();
@@ -1038,8 +1037,7 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     assert!(s.library().generation > generation);
     let generation = s.library().generation;
     s.scan();
-    hashes::run(&s.lib, &progress).unwrap();
-    assert_eq!(progress.read().unwrap().files_done, 0);
+    assert!(s.lib.hash_jobs().unwrap().is_empty());
     assert_eq!(s.library().generation, generation);
 }
 
@@ -1059,7 +1057,7 @@ fn a_background_hash_cannot_overwrite_a_newer_row_or_another_library() {
         &s.progress,
     )
     .unwrap();
-    assert_eq!(s.lib.store_hashes(&[(&job, hash.clone())]).unwrap(), 0);
+    assert!(s.lib.store_hashes(&[(&job, hash.clone())]).unwrap());
     assert!(s.lib.library_hashes().unwrap().is_empty());
     let job = s.lib.hash_jobs().unwrap().pop().unwrap();
     let other = s.root.with_file_name("Other");
@@ -1067,21 +1065,60 @@ fn a_background_hash_cannot_overwrite_a_newer_row_or_another_library() {
     let mut setup = s.lib.library_setup().unwrap();
     setup.folder = Some(other.display().to_string());
     s.lib.set_library_setup(setup).unwrap();
-    assert_eq!(s.lib.store_hashes(&[(&job, hash)]).unwrap(), 0);
+    assert!(!s.lib.store_hashes(&[(&job, hash)]).unwrap());
     assert!(s.lib.library_hashes().unwrap().is_empty());
 }
 
+// The pass read the old bytes, then finds the size and time of the old file or
+// of the saved one, and stores what it has before or after the save is indexed.
+// Bugs caught: 0, False positives: 0
 #[test]
-fn hash_publication_rechecks_disk_and_survives_persisting_the_library() {
+fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
+    use coversync_core::hashes::{self, FileHash};
+    for (saved_time, indexed_first) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let s = setup("hash-save");
+        let path = s.root.join("A/1.flac");
+        track(&path, "One", "A", 1);
+        s.scan();
+        let job = s.lib.hash_jobs().unwrap().pop().unwrap();
+        let old = hashes::file(&path).unwrap();
+        regenre(&path, "Rock");
+        let saved = hashes::file(&path).unwrap();
+        let found = if saved_time { &saved } else { &old };
+        let hash = FileHash {
+            hash: old.hash.clone(),
+            ..found.clone()
+        };
+        let index = || {
+            let stat = scan::stat(path.clone(), &s.root, Collection::Library).unwrap();
+            scan::index_files(&s.lib, vec![stat], &s.progress).unwrap();
+        };
+        if indexed_first {
+            index();
+        }
+        s.lib.store_hashes(&[(&job, hash)]).unwrap();
+        if !indexed_first {
+            index();
+        }
+        assert!(
+            s.lib.library_hashes().unwrap().is_empty(),
+            "saved time: {saved_time}, indexed first: {indexed_first}"
+        );
+        hashes::run(&s.lib, &Default::default()).unwrap();
+        assert_eq!(
+            s.lib.library_hashes().unwrap()[Path::new("A/1.flac")],
+            saved
+        );
+    }
+}
+
+#[test]
+fn hashes_survive_persisting_the_library() {
     use coversync_core::hashes;
     let s = setup("hash-persist");
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
-    s.scan();
-    let job = s.lib.hash_jobs().unwrap().pop().unwrap();
-    let hash = hashes::file(&path).unwrap();
-    regenre(&path, "Rock");
-    assert_eq!(s.lib.store_hashes(&[(&job, hash)]).unwrap(), 0);
     s.scan();
     hashes::run(&s.lib, &Default::default()).unwrap();
     let hashes = s.lib.library_hashes().unwrap();
@@ -1104,8 +1141,6 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     let progress = Default::default();
     hashes::run_cancellable(&s.lib, &progress, &AtomicBool::new(true)).unwrap();
     assert!(s.lib.library_hashes().unwrap().is_empty());
-    assert_eq!(progress.read().unwrap().files_done, 0);
-    assert_eq!(progress.read().unwrap().errors, 0);
     assert!(!progress.read().unwrap().running);
     hashes::run(&s.lib, &progress).unwrap();
     assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
@@ -1201,22 +1236,12 @@ fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
 }
 
 #[test]
-fn written_files_rehash_stale_supplied_digests_and_index_even_when_hashing_fails() {
-    use coversync_core::hashes;
+fn written_files_are_indexed_even_when_hashing_fails() {
     use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-written-mismatch");
+    let s = setup("hash-written");
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
-    let old = hashes::file(&path).unwrap();
-    regenre(&path, "Jazz");
-    let mut stat = scan::stat(path.clone(), &s.root, Collection::Library).unwrap();
-    stat.hash = Some(old);
-    scan::index_written_files(&s.lib, vec![stat], &s.progress).unwrap();
-    assert_eq!(
-        s.lib.library_hashes().unwrap()[Path::new("A/1.flac")],
-        hashes::file(&path).unwrap()
-    );
     regenre(&path, "Rock");
     fs::File::open(&path)
         .unwrap()
