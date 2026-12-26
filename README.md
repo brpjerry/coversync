@@ -65,7 +65,7 @@ This is an early-stage project designed for a single user with a password (see
   set to `"yes"`), or any tag unsupported by one of the album's files, rejects
   the save before modifying any file. `GET /api/albums/{id}/tags` returns each
   track's values by tag kind along with read-only tags; saves can send any tag
-  kind per track via `kinds`.
+  kind per track via `kinds`, or for every track via `album_kinds`.
   In the Library, saving relocates every file in the album to match Library
   setup's current folder structure using the saved tags (edited or not):
   changing a title renames the file, changing the album title (or any tag used

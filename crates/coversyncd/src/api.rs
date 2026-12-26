@@ -18,7 +18,7 @@ use coversync_core::sync::SyncSetup;
 use coversync_core::template::{self, Template};
 use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
-    TagEdit, relocate, rules, tags, upload,
+    relocate, rules, tags, upload,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,7 @@ use tower_http::services::ServeFile;
 use crate::events::{Notice, Setup};
 use crate::ops::import::{chosen_cover, execute_import};
 use crate::ops::setup::{apply_inbox_setup, apply_library_setup};
+use crate::ops::tags::expand_unified_kinds;
 use crate::{Shared, spawn_scan};
 
 pub fn router() -> Router<Shared> {
@@ -1019,17 +1020,9 @@ async fn album_tags(
     .map(Json)
 }
 
-/// One track's edit: by field, and by tag kind.
-type TrackEdit<'a> = (i64, TagEdit, Vec<(&'a str, String)>);
-
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TagWrite {
-    /// Applied to every track in the album.
-    #[serde(default)]
-    pub album: TagEdit,
-    /// Per-track edits keyed by track id; applied after the album edit.
-    #[serde(default)]
-    pub tracks: HashMap<i64, TagEdit>,
     /// The album's `version` (from its details) the edits were made on.
     /// If the album has changed since, nothing is written and the answer
     /// is 409 Conflict, with the album as it is now (see [`TagConflict`]).
@@ -1047,18 +1040,19 @@ pub(crate) struct TagWrite {
     /// without them, the album is the one its id names now.
     #[serde(default)]
     pub base_tracks: Option<Vec<BaseTrack>>,
-    /// Tag kinds (catalog ids) to set, by track id, after `album` and
-    /// `tracks`; an empty value removes the kind.
+    /// Tag kinds (catalog ids) to set on every track; an empty value removes
+    /// the kind.
+    #[serde(default)]
+    pub album_kinds: HashMap<String, String>,
+    /// Those to set on single tracks, by track id, over `album_kinds`.
     #[serde(default)]
     pub kinds: HashMap<i64, HashMap<String, String>>,
 }
 
 /// A track a tag save's edits were made on.
-#[derive(Clone, Deserialize, JsonSchema)]
+#[derive(Deserialize)]
 pub(crate) struct BaseTrack {
-    /// Track ID from `get_album`.
     pub id: i64,
-    /// Track `rel_path` from `get_album`.
     pub rel_path: String,
 }
 
@@ -1109,22 +1103,6 @@ impl IntoResponse for TagWriteError {
             TagWriteError::Api(e) => e.into_response(),
             TagWriteError::Conflict(c) => (StatusCode::CONFLICT, Json(c)).into_response(),
         }
-    }
-}
-
-fn merge(album: &TagEdit, track: Option<&TagEdit>) -> TagEdit {
-    let pick = |a: &Option<String>, t: Option<&Option<String>>| {
-        t.and_then(|v| v.clone()).or_else(|| a.clone())
-    };
-    TagEdit {
-        title: pick(&album.title, track.map(|t| &t.title)),
-        artist: pick(&album.artist, track.map(|t| &t.artist)),
-        album: pick(&album.album, track.map(|t| &t.album)),
-        album_artist: pick(&album.album_artist, track.map(|t| &t.album_artist)),
-        track_no: pick(&album.track_no, track.map(|t| &t.track_no)),
-        disc_no: pick(&album.disc_no, track.map(|t| &t.disc_no)),
-        year: pick(&album.year, track.map(|t| &t.year)),
-        genre: pick(&album.genre, track.map(|t| &t.genre)),
     }
 }
 
@@ -1190,36 +1168,24 @@ pub(crate) async fn write_tags_inner(
         }
         let current = current.ok_or(coversync_core::Error::NotFound)?;
         let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
-        if let Some(stray) = body
-            .tracks
-            .keys()
-            .chain(body.kinds.keys())
-            .find(|t| !ids.contains(t))
-        {
-            return Err(coversync_core::Error::Tags(format!(
-                "Track {stray} isn't in this album."
-            )));
-        }
-        // Validate every edit before writing anything, so a bad field can't
-        // leave the album half-written.
-        let kinds_of = |t: &i64| -> Vec<(&str, String)> {
-            let mut kinds: Vec<(&str, String)> = body
-                .kinds
-                .get(t)
-                .map(|k| k.iter().map(|(id, v)| (id.as_str(), v.clone())).collect())
-                .unwrap_or_default();
-            kinds.sort();
-            kinds
-        };
-        let edits: Vec<TrackEdit> = ids
+        let by_track = expand_unified_kinds(&ids, &body.album_kinds, &body.kinds)?;
+        let edits: Vec<(i64, Vec<(&str, String)>)> = ids
             .iter()
-            .map(|t| (*t, merge(&body.album, body.tracks.get(t)), kinds_of(t)))
-            .filter(|(_, e, k)| !e.is_empty() || !k.is_empty())
+            .filter_map(|t| {
+                let mut kinds: Vec<(&str, String)> = by_track
+                    .get(t)?
+                    .iter()
+                    .map(|(id, v)| (id.as_str(), v.clone()))
+                    .collect();
+                kinds.sort();
+                Some((*t, kinds))
+            })
             .collect();
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
-        for (_, edit, kinds) in &edits {
-            tags::validate(edit)?;
+        // Validate every edit before writing anything, so a bad field can't
+        // leave the album half-written.
+        for (_, kinds) in &edits {
             for (id, value) in kinds {
                 if !coversync_core::rules::is_known(id, custom) {
                     return Err(coversync_core::Error::Invalid(format!(
@@ -1236,12 +1202,12 @@ pub(crate) async fn write_tags_inner(
         moves_put_back(s, "saved")?;
         // Every file can take its edits, as it is, before any is written: an
         // album of mixed formats or files isn't left half edited.
-        for (track, edit, kinds) in &edits {
+        for (track, kinds) in &edits {
             let (path, _) = s
                 .lib
                 .track_root(*track)?
                 .ok_or(coversync_core::Error::NotFound)?;
-            tags::check_kinds_with_custom(&path, edit, kinds, custom).map_err(|e| {
+            tags::check_kinds(&path, kinds, custom).map_err(|e| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 coversync_core::Error::Invalid(format!("{name}: {e}"))
             })?;
@@ -1254,14 +1220,14 @@ pub(crate) async fn write_tags_inner(
         let mut prepared = Vec::new();
         let mut recorded = Vec::new();
         let mut kept = Some(HashMap::new());
-        for (track, edit, kinds) in &edits {
+        for (track, kinds) in &edits {
             let (path, root) = s
                 .lib
                 .track_root(*track)?
                 .ok_or(coversync_core::Error::NotFound)?;
             // Recorded as soon as it exists, so one left by coversyncd
             // stopping before it's in place or gone is found again.
-            let copy = tags::prepare_owned_with_custom(&path, edit, kinds, custom, |copy, file| {
+            let copy = tags::prepare_owned(&path, kinds, custom, |copy, file| {
                 record_copy(&s.lib, copy, file)?;
                 recorded.extend(copy.to_str().map(String::from));
                 Ok(())
@@ -2041,13 +2007,19 @@ mod tests {
         (state, id, Scratch(dir))
     }
 
-    fn edit(album: TagEdit) -> Json<TagWrite> {
+    /// Tag values by kind.
+    fn kinds(values: &[(&str, &str)]) -> HashMap<String, String> {
+        values
+            .iter()
+            .map(|(kind, value)| (kind.to_string(), value.to_string()))
+            .collect()
+    }
+
+    /// A save of `album_kinds` to every track.
+    fn edit(album_kinds: HashMap<String, String>) -> Json<TagWrite> {
         Json(TagWrite {
-            album,
-            tracks: HashMap::new(),
-            version: None,
-            base_tracks: None,
-            kinds: HashMap::new(),
+            album_kinds,
+            ..Default::default()
         })
     }
 
@@ -2074,15 +2046,7 @@ mod tests {
         assert_eq!(tags.version, detail.version);
 
         // Any kind, on its track; an empty value removes one.
-        let kinds = |pairs: &[(&str, &str)]| {
-            HashMap::from([(
-                track.id,
-                pairs
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect::<HashMap<_, _>>(),
-            )])
-        };
+        let kinds = |values: &[(&str, &str)]| HashMap::from([(track.id, kinds(values))]);
         let body = TagWrite {
             kinds: kinds(&[("label", "Lantis"), ("track_total", "1"), ("artist", "")]),
             ..Default::default()
@@ -2133,15 +2097,14 @@ mod tests {
             include_bytes!("../../coversync-core/tests/fixtures/silence.m4a"),
         )
         .unwrap();
-        let tags_of = TagEdit {
-            title: Some("Other".into()),
-            artist: Some("Artist".into()),
-            album: Some("Record".into()),
-            album_artist: Some("Artist".into()),
-            track_no: Some("2".into()),
-            ..Default::default()
-        };
-        tags::write(&m4a, &tags_of).unwrap();
+        let tags_of = [
+            ("title", "Other".into()),
+            ("artist", "Artist".into()),
+            ("album", "Record".into()),
+            ("album_artist", "Artist".into()),
+            ("track_number", "2".into()),
+        ];
+        tags::write(&m4a, &tags_of, &[]).unwrap();
         rescan_now(&state);
         // The index was filled by this tag reader.
         assert_eq!(
@@ -2295,7 +2258,7 @@ mod tests {
         let album = detail(&state, "Record");
         // A save that stopped once its copy was made: no cleanup ran.
         let file = root.join("Record/01.flac");
-        let left = tags::prepare_owned(&file, &genre("Rock"), &[], |c, f| {
+        let left = tags::prepare_owned(&file, &[("genre", "Rock".into())], &[], |c, f| {
             record_copy(&state.lib, c, f)
         })
         .unwrap();
@@ -2429,10 +2392,7 @@ mod tests {
         // One that moves none goes through, and can still be undone once the
         // first import has made the database.
         let genre = |g: &str| TagWrite {
-            album: TagEdit {
-                genre: Some(g.into()),
-                ..Default::default()
-            },
+            album_kinds: kinds(&[("genre", g)]),
             ..Default::default()
         };
         let before = files_in(&root);
@@ -2495,13 +2455,9 @@ mod tests {
         // Tracks 1 and 2 trade numbers and titles: each file takes the other's path.
         let (one, two) = (&base.tracks[0], &base.tracks[1]);
         assert_eq!(one.rel_path, "Artist/Record/01 - Song 1.flac");
-        let swap = |n: &str, title: &str| TagEdit {
-            track_no: Some(n.into()),
-            title: Some(title.into()),
-            ..Default::default()
-        };
+        let swap = |n: &str, title: &str| kinds(&[("track_number", n), ("title", title)]);
         let body = Json(TagWrite {
-            tracks: HashMap::from([(one.id, swap("2", "Song 2")), (two.id, swap("1", "Song 1"))]),
+            kinds: HashMap::from([(one.id, swap("2", "Song 2")), (two.id, swap("1", "Song 1"))]),
             version: Some(base.version.clone()),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
@@ -2527,10 +2483,7 @@ mod tests {
 
         // A new title: every file moves, and the album gets a new id.
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
-        let renamed = TagEdit {
-            album: Some("Record 2".into()),
-            ..Default::default()
-        };
+        let renamed = kinds(&[("album", "Record 2")]);
         let saved = put(&state, &album.album.id, save_on(&album, renamed))
             .await
             .unwrap();
@@ -2558,7 +2511,7 @@ mod tests {
         // found at the paths they had, and the save refused with the album
         // as it is now.
         let stale = Json(TagWrite {
-            tracks: HashMap::from([(album.tracks[2].id, genre("Jazz"))]),
+            kinds: HashMap::from([(album.tracks[2].id, genre("Jazz"))]),
             version: Some(album.version.clone()),
             base_tracks: Some(base_tracks(&album)),
             ..Default::default()
@@ -2592,7 +2545,7 @@ mod tests {
         );
         // One track edited; the other two move all the same.
         let body = Json(TagWrite {
-            tracks: HashMap::from([(base.tracks[2].id, genre("Rock"))]),
+            kinds: HashMap::from([(base.tracks[2].id, genre("Rock"))]),
             version: Some(base.version.clone()),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
@@ -2698,10 +2651,7 @@ mod tests {
 
     fn titled(album: &str) -> TagWrite {
         TagWrite {
-            album: TagEdit {
-                album: Some(album.into()),
-                ..Default::default()
-            },
+            album_kinds: kinds(&[("album", album)]),
             ..Default::default()
         }
     }
@@ -2722,13 +2672,7 @@ mod tests {
         let second = files_in(&root);
         let one = album.tracks[0].id;
         let edit = TagWrite {
-            tracks: HashMap::from([(
-                one,
-                TagEdit {
-                    title: Some("Another".into()),
-                    ..Default::default()
-                },
-            )]),
+            kinds: HashMap::from([(one, kinds(&[("title", "Another")]))]),
             ..Default::default()
         };
         let retitled = save(&state, &renamed.album_id, edit).await;
@@ -2770,7 +2714,7 @@ mod tests {
             library_record("undo-run", coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         let split = TagWrite {
-            tracks: HashMap::from([(album.tracks[2].id, titled("Bonus disc").album)]),
+            kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", "Bonus disc")]))]),
             ..Default::default()
         };
         let one = save(&state, &album.album.id, split).await;
@@ -2798,10 +2742,7 @@ mod tests {
             library_record("undo-changed", coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
         let genre = |g: &str| TagWrite {
-            album: TagEdit {
-                genre: Some(g.into()),
-                ..Default::default()
-            },
+            album_kinds: kinds(&[("genre", g)]),
             ..Default::default()
         };
         let run = [
@@ -2810,11 +2751,8 @@ mod tests {
         ];
         let run: Vec<i64> = run.iter().map(|s| s.save_id.unwrap()).collect();
         let path = root.join("Artist/Record/01 - Song 1.flac");
-        let edit = TagEdit {
-            genre: Some("Mine".into()),
-            ..Default::default()
-        };
-        tags::write(&path, &edit).unwrap();
+        let edit = [("genre", "Mine".into())];
+        tags::write(&path, &edit, &[]).unwrap();
         let mine = std::fs::read(&path).unwrap();
         let done = undo(&state, &run).await.unwrap();
         assert_eq!(
@@ -2841,11 +2779,8 @@ mod tests {
         let here = album.album.id;
         for (title, last_there) in [("Bonus disc", true), ("Other", false)] {
             let split = TagWrite {
-                album: TagEdit {
-                    genre: Some(title.into()),
-                    ..Default::default()
-                },
-                tracks: HashMap::from([(album.tracks[2].id, titled(title).album)]),
+                album_kinds: kinds(&[("genre", title)]),
+                kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", title)]))]),
                 ..Default::default()
             };
             let saved = save(&state, &here, split).await;
@@ -2974,7 +2909,7 @@ mod tests {
         let mut heard = state.events.subscribe();
         let first = base.tracks[0].id;
         let body = Json(TagWrite {
-            tracks: HashMap::from([(first, genre("Rock"))]),
+            kinds: HashMap::from([(first, genre("Rock"))]),
             version: Some(base.version.clone()),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
@@ -3020,14 +2955,13 @@ mod tests {
             include_bytes!("../../coversync-core/tests/fixtures/silence.mp3"),
         )
         .unwrap();
-        let tagged = TagEdit {
-            title: Some("Song".into()),
-            artist: Some("Artist".into()),
-            album_artist: Some("Artist".into()),
-            album: Some("Tape".into()),
-            ..Default::default()
-        };
-        tags::write_with_kinds(&mp3, &tagged, &[]).unwrap();
+        let tagged = [
+            ("title", "Song".into()),
+            ("artist", "Artist".into()),
+            ("album_artist", "Artist".into()),
+            ("album", "Tape".into()),
+        ];
+        tags::write(&mp3, &tagged, &[]).unwrap();
         // And a FLAC whose disc total is written 02.
         flac(
             &inbox.join("Box/01.flac"),
@@ -3079,10 +3013,7 @@ mod tests {
             root.join("Artist/Box-02/Song.flac").is_file(),
             "imported as written"
         );
-        let retitled = TagEdit {
-            title: Some("Song!".into()),
-            ..Default::default()
-        };
+        let retitled = kinds(&[("title", "Song!")]);
         let saved = put(&state, &boxed, edit(retitled)).await.unwrap();
         assert!(saved.warning.is_none());
         assert!(root.join("Artist/Box-02/Song!.flac").is_file());
@@ -3135,7 +3066,7 @@ mod tests {
             )
             .unwrap();
         let body = Json(TagWrite {
-            tracks: HashMap::from([(base.tracks[0].id, genre("Rock"))]),
+            kinds: HashMap::from([(base.tracks[0].id, genre("Rock"))]),
             ..Default::default()
         });
         let saved = put(&state, &base.album.id, body).await.unwrap();
@@ -3185,10 +3116,7 @@ mod tests {
         let base = detail(&state, "Record");
         scan::refresh_covers(&state.lib, &state.covers, &state.progress).unwrap();
         assert!(state.lib.cover(&base.album.id).unwrap().is_some());
-        let retitled = TagEdit {
-            album: Some("Record 2".into()),
-            ..Default::default()
-        };
+        let retitled = kinds(&[("album", "Record 2")]);
         let saved = put(&state, &base.album.id, save_on(&base, retitled))
             .await
             .unwrap();
@@ -3235,10 +3163,7 @@ mod tests {
         }
 
         // An edit that keeps the album's id comes with no previous id.
-        let genre = TagEdit {
-            genre: Some("Rock".into()),
-            ..Default::default()
-        };
+        let genre = kinds(&[("genre", "Rock")]);
         let path = Path(imported.album_id.clone());
         let Json(kept) = write_tags(State(state.clone()), path, edit(genre))
             .await
@@ -3264,10 +3189,7 @@ mod tests {
         }
 
         // A new album title gives the album a new id, and the old one comes along.
-        let title = TagEdit {
-            album: Some("Another record".into()),
-            ..Default::default()
-        };
+        let title = kinds(&[("album", "Another record")]);
         let path = Path(imported.album_id.clone());
         let Json(renamed) = write_tags(State(state.clone()), path, edit(title))
             .await
@@ -3496,11 +3418,8 @@ mod tests {
         state.lib.album(&album.id).unwrap().unwrap()
     }
 
-    fn genre(genre: &str) -> TagEdit {
-        TagEdit {
-            genre: Some(genre.into()),
-            ..Default::default()
-        }
+    fn genre(genre: &str) -> HashMap<String, String> {
+        kinds(&[("genre", genre)])
     }
 
     /// `album`'s tracks as a save made on it sends them.
@@ -3515,15 +3434,14 @@ mod tests {
             .collect()
     }
 
-    /// A save of `edit` to every track, made on `base` as the tag editor
+    /// A save of `album_kinds` to every track, made on `base` as the tag editor
     /// sends it: with its version and tracks.
-    fn save_on(base: &AlbumDetail, edit: TagEdit) -> Json<TagWrite> {
+    fn save_on(base: &AlbumDetail, album_kinds: HashMap<String, String>) -> Json<TagWrite> {
         Json(TagWrite {
-            album: edit,
-            tracks: HashMap::new(),
             version: Some(base.version.clone()),
             base_tracks: Some(base_tracks(base)),
-            kinds: HashMap::new(),
+            album_kinds,
+            ..Default::default()
         })
     }
 
@@ -3630,10 +3548,7 @@ mod tests {
     async fn a_rename_saves_and_saves_after_it_follow_the_new_id() {
         let (state, _) = editing_daemon("conflict-rename");
         let base = detail(&state, "Record");
-        let title = TagEdit {
-            album: Some("Renamed".into()),
-            ..Default::default()
-        };
+        let title = kinds(&[("album", "Renamed")]);
         let renamed = put(&state, &base.album.id, save_on(&base, title))
             .await
             .unwrap();
@@ -3991,10 +3906,7 @@ mod tests {
         // id it had, is found by its tracks and written.
         let old_id = import_titled(&state, "Record").await;
         let base = state.lib.album(&old_id).unwrap().unwrap();
-        let title = TagEdit {
-            album: Some("Renamed".into()),
-            ..Default::default()
-        };
+        let title = kinds(&[("album", "Renamed")]);
         let renamed = put(&state, &old_id, save_on(&base, title))
             .await
             .unwrap()
@@ -4029,32 +3941,61 @@ mod tests {
         put(&state, &base.album.id, save_on(&base, genre("Rock")))
             .await
             .unwrap();
-        // An older client's save, made on the album before that one.
-        let old = Json(TagWrite {
-            album: genre("Jazz"),
-            tracks: HashMap::new(),
-            version: None,
-            base_tracks: None,
-            kinds: HashMap::new(),
-        });
-        let saved = put(&state, &base.album.id, old).await.unwrap();
+        // A save without one, made on the album before that save.
+        let saved = put(&state, &base.album.id, edit(genre("Jazz")))
+            .await
+            .unwrap();
         assert_eq!(
             genres(&state, &saved.album.unwrap()),
             vec![Some("Jazz".to_string()); 3]
         );
     }
 
+    // Saving would also move the files, so a form it doesn't know has to be
+    // refused rather than taken for a save of no tags.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_save_takes_only_tags_by_kind_a_tracks_own_over_the_albums() {
+        let (state, root, album) =
+            library_record("save-form", coversync_core::template::DEFAULT).await;
+        let _scratch = Scratch(root.parent().unwrap().to_path_buf());
+        set_structure(&state, "{album}/{title}");
+        let before = files_in(&root);
+        let first = album.tracks[0].id.to_string();
+        let send = async |body: serde_json::Value| {
+            let request = Request::put(format!("/api/albums/{}/tags", album.album.id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let app = router().with_state(state.clone());
+            app.oneshot(request).await.unwrap().status()
+        };
+        for body in [
+            serde_json::json!({ "album": { "genre": "Rock" } }),
+            serde_json::json!({ "tracks": { first.as_str(): { "genre": "Rock" } } }),
+        ] {
+            assert_eq!(send(body).await, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        assert!(files_in(&root) == before);
+
+        let body = serde_json::json!({
+            "album_kinds": { "genre": "Rock" },
+            "kinds": { first.as_str(): { "genre": "Jazz" } }
+        });
+        assert_eq!(send(body).await, StatusCode::OK);
+        let saved = ["Jazz", "Rock", "Rock"].map(|genre| Some(genre.to_string()));
+        assert_eq!(genres(&state, &album), saved);
+    }
+
     #[tokio::test]
     async fn a_version_without_tracks_is_checked_against_the_albums_id() {
         let (state, _) = editing_daemon("conflict-by-id");
         let base = detail(&state, "Record");
-        let by_id = |edit| {
+        let by_id = |album_kinds| {
             Json(TagWrite {
-                album: edit,
-                tracks: HashMap::new(),
                 version: Some(base.version.clone()),
-                base_tracks: None,
-                kinds: HashMap::new(),
+                album_kinds,
+                ..Default::default()
             })
         };
         put(&state, &base.album.id, by_id(genre("Rock")))
@@ -4087,23 +4028,6 @@ mod tests {
         let missing = serve_file(dir.join("gone.jpg"), get(), cover_caching(true)).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
-    }
-
-    #[test]
-    fn track_edits_override_album_edits() {
-        let album = TagEdit {
-            genre: Some("Rock".into()),
-            artist: Some("A".into()),
-            ..Default::default()
-        };
-        let track = TagEdit {
-            artist: Some("B".into()),
-            ..Default::default()
-        };
-        let m = merge(&album, Some(&track));
-        assert_eq!(m.artist.as_deref(), Some("B"));
-        assert_eq!(m.genre.as_deref(), Some("Rock"));
-        assert!(m.title.is_none());
     }
 
     /// Delete the albums with these ids, as `POST /api/albums/delete` does;
@@ -4518,10 +4442,10 @@ mod tests {
         let (lib_state, lib_root) = editing_daemon("conditional-lib-preview");
         let _lib_scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
         for album in ["Record", "Other"] {
-            tags::write_with_kinds(
+            tags::write(
                 &lib_root.join(format!("{album}/01.flac")),
-                &TagEdit::default(),
                 &[("collection", "Soundtracks".to_string())],
+                &[],
             )
             .unwrap();
             // Remove a track on disk to verify unreadable files are skipped.
@@ -4694,8 +4618,6 @@ mod tests {
             State(state.clone()),
             Path(album.id.clone()),
             Json(TagWrite {
-                album: TagEdit::default(),
-                tracks: HashMap::new(),
                 kinds: track_kinds,
                 version: Some(before.version.clone()),
                 base_tracks: Some(
@@ -4708,6 +4630,7 @@ mod tests {
                         })
                         .collect(),
                 ),
+                ..Default::default()
             }),
         )
         .await
@@ -4792,20 +4715,11 @@ mod tests {
         std::fs::write(rec.join("cover.jpg"), b"art").unwrap();
         tags::write(
             &rec.join("01.flac"),
-            &TagEdit {
-                artist: Some("Alice Longname".into()),
-                ..Default::default()
-            },
+            &[("artist", "Alice Longname".into())],
+            &[],
         )
         .unwrap();
-        tags::write(
-            &rec.join("02.flac"),
-            &TagEdit {
-                artist: Some("Bob".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        tags::write(&rec.join("02.flac"), &[("artist", "Bob".into())], &[]).unwrap();
         rescan_now(&state);
 
         // Preview of an accidental duplicated template fails statically with line/col.
@@ -4857,10 +4771,8 @@ mod tests {
         // Disagreeing album-wide tags don't falsely trigger the structure-split warning.
         tags::write(
             &lib_root.join("Other/01.flac"),
-            &TagEdit {
-                album_artist: Some("Other Artist".into()),
-                ..Default::default()
-            },
+            &[("album_artist", "Other Artist".into())],
+            &[],
         )
         .unwrap();
         rescan_now(&state);
@@ -4877,10 +4789,8 @@ mod tests {
         // Restore Other's album_artist so Other can move cleanly in Move all below.
         tags::write(
             &lib_root.join("Other/01.flac"),
-            &TagEdit {
-                album_artist: Some("Artist".into()),
-                ..Default::default()
-            },
+            &[("album_artist", "Artist".into())],
+            &[],
         )
         .unwrap();
         rescan_now(&state);
@@ -4919,10 +4829,7 @@ mod tests {
             State(state.clone()),
             Path(rec_detail.album.id.clone()),
             Json(TagWrite {
-                album: TagEdit {
-                    genre: Some("Electronic".into()),
-                    ..Default::default()
-                },
+                album_kinds: kinds(&[("genre", "Electronic")]),
                 ..Default::default()
             }),
         )
@@ -4947,13 +4854,7 @@ mod tests {
             State(state.clone()),
             Path(rec_detail.album.id.clone()),
             Json(TagWrite {
-                tracks: HashMap::from([(
-                    first_track,
-                    TagEdit {
-                        album: Some("Split Out".into()),
-                        ..Default::default()
-                    },
-                )]),
+                kinds: HashMap::from([(first_track, kinds(&[("album", "Split Out")]))]),
                 ..Default::default()
             }),
         )
@@ -4995,9 +4896,8 @@ mod tests {
 
         // Populate Library tracks with mixed-case custom tag values.
         let rec = lib_root.join("Record");
-        tags::write_with_kinds_and_custom(
+        tags::write(
             &rec.join("01.flac"),
-            &TagEdit::default(),
             &[
                 ("series", "nichijou".into()),
                 ("mood_note", "Upbeat".into()),
@@ -5005,9 +4905,8 @@ mod tests {
             &custom,
         )
         .unwrap();
-        tags::write_with_kinds_and_custom(
+        tags::write(
             &rec.join("02.flac"),
-            &TagEdit::default(),
             &[
                 ("series", "Made in Abyss".into()),
                 ("mood_note", "calm".into()),
@@ -5021,13 +4920,12 @@ mod tests {
         let incoming = inbox_root.join("Incoming");
         std::fs::create_dir_all(&incoming).unwrap();
         std::fs::copy(rec.join("01.flac"), incoming.join("01.flac")).unwrap();
-        tags::write_with_kinds_and_custom(
+        tags::write(
             &incoming.join("01.flac"),
-            &TagEdit {
-                album: Some("Incoming Album".into()),
-                ..Default::default()
-            },
-            &[("series", "Inbox Only Series".into())],
+            &[
+                ("album", "Incoming Album".into()),
+                ("series", "Inbox Only Series".into()),
+            ],
             &custom,
         )
         .unwrap();
