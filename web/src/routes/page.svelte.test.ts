@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import Page from './+page.svelte';
 
 /** What the daemon answers, by the `api` function that asks; the rest fails. */
 const answers = vi.hoisted((): Record<string, unknown> => ({}));
@@ -46,14 +47,13 @@ afterEach(async () => {
 
 /** The page, once its first reads are done. */
 async function shown() {
-	const { default: Page } = await import('./+page.svelte');
 	component = mount(Page, { target: document.body });
 	await vi.advanceTimersByTimeAsync(2000);
 	flushSync();
 	return document.body;
 }
 
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 it('keeps the chosen sort over a reload', async () => {
 	answers.appearance = {
 		setup: { sort_tabs: ['album', 'artist'], filter_tags: [], cover_size: 176 },
