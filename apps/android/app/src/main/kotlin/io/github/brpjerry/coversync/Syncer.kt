@@ -64,6 +64,8 @@ data class LastSync(
     val message: String?,
     val files: Long,
     val bytes: Long,
+    /** To another name or folder, as edited tags do. */
+    val moved: Long = 0,
     val deleted: Long,
     /** Room the phone would still need. */
     val shortBytes: Long,
@@ -230,6 +232,7 @@ class Syncer(private val context: Context, private val store: Store) {
                 message = report.message,
                 files = report.files.toLong(),
                 bytes = report.bytes.toLong(),
+                moved = report.moved.toLong(),
                 deleted = report.deleted.toLong(),
                 shortBytes = report.shortBytes.toLong(),
                 failed = report.failed.size,

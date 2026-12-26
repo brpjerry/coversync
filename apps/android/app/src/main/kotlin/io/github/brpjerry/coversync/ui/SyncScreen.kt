@@ -212,11 +212,11 @@ private fun Known(model: MainModel, status: Status) {
     val failed = last?.failed ?: 0
     when {
         // What doesn't fit stays pending.
-        short > 0 -> Hero(
+        short > 0 && status.pendingFiles > 0u -> Hero(
             "Not enough room", "This phone needs ${size(context, short.toULong())} more free space for the rest of your library.",
             R.drawable.ic_alert, warning,
         )
-        status.pendingFiles > 0u || status.preparing == 0uL && !model.filled -> {
+        status.pendingFiles > 0u || status.preparing == 0uL && !model.filled && failed == 0 -> {
             val size = "${size(context, status.pendingBytes)} to download.".takeIf { status.pendingBytes > 0u }
             val why = phone?.let { waitWords(status, it, last, now(), { at -> clock(context, at) }) }
             Hero(
@@ -262,6 +262,7 @@ private fun LastSection(model: MainModel) {
         Fact("Took", if (last.took < 60_000) "${(last.took / 1000).coerceAtLeast(1)} s" else longDuration(last.took))
         val size = if (last.bytes > 0) ", ${size(context, last.bytes.toULong())}" else ""
         Fact("Copied", if (last.files > 0) files(last.files.toULong()) + size else "Nothing")
+        if (last.moved > 0) Fact("Moved", files(last.moved.toULong()))
         if (last.deleted > 0) Fact("Deleted", files(last.deleted.toULong()))
         when {
             last.failed > 0 -> Failures(last)
