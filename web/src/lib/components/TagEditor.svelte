@@ -1297,9 +1297,14 @@
 		.thead,
 		.tr {
 			grid-template-columns: 44px 44px minmax(0, 1fr);
+			row-gap: 4px;
 		}
+		/* Under the title, and closer to it than to the next track. */
 		.col-artist {
-			display: none;
+			grid-column: 3;
+		}
+		.table {
+			gap: 14px;
 		}
 		.row,
 		.track-value,

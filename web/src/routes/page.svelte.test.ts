@@ -53,6 +53,13 @@ async function shown() {
 	return document.body;
 }
 
+// Bugs caught: 0, False positives: 0
+it("doesn't call the Library empty when its albums couldn't be read", async () => {
+	const page = await shown();
+	expect(page.querySelector('main [aria-busy="true"]')).not.toBeNull();
+	expect(page.textContent).not.toContain('Your library is empty');
+});
+
 // Bugs caught: 0, False positives: 1
 it('keeps the chosen sort over a reload', async () => {
 	answers.appearance = {

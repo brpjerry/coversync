@@ -66,11 +66,10 @@
 
 	let loaded = $state(false);
 	let cached = $state(false);
-	let failed = $state(false);
-	// A cover asked for while signed out failed; try again once signed back in.
-	$effect(() => {
-		if (session.generation) failed = false;
-	});
+	/** The cover shown, and the sign-in it was asked for under. */
+	let version = $derived(`${session.generation} ${album.cover_version}`);
+	/** The one that failed to load: new art, or signing back in, is worth another try. */
+	let failed = $state<string | null>(null);
 	let cover: HTMLElement;
 	let playing = $derived(player.album?.id === album.id && player.playing);
 </script>
@@ -95,7 +94,7 @@
 			aria-pressed={selecting ? checked : undefined}
 			aria-haspopup="menu"
 		>
-			{#if album.has_cover && !failed}
+			{#if album.has_cover && failed !== version}
 				<img
 					src={coverUrl(album, 256)}
 					srcset="{coverUrl(album, 256)} 256w, {coverUrl(album, 512)} 512w, {coverUrl(
@@ -115,7 +114,7 @@
 						// until its card was hovered.
 						(e.currentTarget as HTMLImageElement).decode().then(show, show);
 					}}
-					onerror={() => (failed = true)}
+					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
 						// Cards are rebuilt as the grid scrolls; covers already in the
 						// browser's cache show at once instead of fading in again.

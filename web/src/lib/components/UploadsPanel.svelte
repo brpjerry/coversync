@@ -63,7 +63,7 @@
 			case 'done':
 				if (item.albums.length > 1) return `${count(item.albums.length)} albums in Inbox`;
 				if (item.albums.length) return 'In Inbox';
-				return item.scanned ? 'Uploaded (no albums found)' : 'Uploaded · scanning into Inbox…';
+				return item.scanned ? 'Uploaded' : 'Uploaded · scanning into Inbox…';
 			case 'failed':
 				return item.error ?? 'Upload failed.';
 			case 'cancelled':
@@ -357,14 +357,6 @@
 			width: auto;
 			max-width: none;
 			bottom: calc(var(--dock, 0px) + 12px);
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.bar span {
-			transition: none;
-		}
-		.bar.pulse span {
-			animation: none;
 		}
 	}
 </style>
