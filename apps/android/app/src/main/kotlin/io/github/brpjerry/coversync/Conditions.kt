@@ -8,8 +8,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Environment
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import androidx.core.content.getSystemService
 import io.github.brpjerry.coversync.engine.Status
+import java.io.File
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -22,11 +26,21 @@ data class Terms(val unmeteredOnly: Boolean, val chargingOnly: Boolean)
 
 val Status.terms get() = Terms(unmeteredOnly, chargingOnly)
 
-/** The phone's network and power, as they change. */
+/** What the phone is connected to. */
+data class Phone(val online: Boolean, val unmetered: Boolean, val charging: Boolean) {
+    fun allows(terms: Terms) = online && (unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
+}
+
+/** Whether the storage it's on is there: a card can be taken out and put back. */
+fun File.mounted() = Environment.getExternalStorageState(this) == Environment.MEDIA_MOUNTED
+
+/** The phone's network, power and card, as they change. */
 class Conditions(private val context: Context) {
-    fun allow(terms: Terms): Flow<Boolean> = combine(connection, charging) { connection, charging ->
-        connection != null && (connection.unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
+    val phone: Flow<Phone> get() = combine(connection, charging) { connection, charging ->
+        Phone(connection != null, connection?.unmetered == true, charging)
     }.distinctUntilChanged()
+
+    fun allow(terms: Terms): Flow<Boolean> = phone.map { it.allows(terms) }.distinctUntilChanged()
 
     /** The network in use, if there's one. */
     val networks: Flow<Network?> get() = connection.map { it?.network }.distinctUntilChanged()
@@ -49,6 +63,20 @@ class Conditions(private val context: Context) {
         if (networks.activeNetwork == null) trySend(null)
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
+
+    /** Whether [folder] is [mounted]. */
+    fun mounted(folder: File): Flow<Boolean> = callbackFlow {
+        val storage = context.getSystemService<StorageManager>()!!
+        fun look() = trySend(folder.mounted())
+        val callback = object : StorageManager.StorageVolumeCallback() {
+            override fun onStateChanged(volume: StorageVolume) {
+                look()
+            }
+        }
+        storage.registerStorageVolumeCallback(context.mainExecutor, callback)
+        look()
+        awaitClose { storage.unregisterStorageVolumeCallback(callback) }
+    }.distinctUntilChanged()
 
     /** Whether it's plugged in. Android itself speaks of charging only a while later. */
     private val charging: Flow<Boolean> = callbackFlow {

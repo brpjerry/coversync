@@ -44,7 +44,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use coversync_protocol::{
-    AutoSync, Capabilities, Client, Outcome, Reason, ReconcileDone, Status, Totals,
+    AutoSync, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status, Totals,
 };
 pub use fs::FsStorage;
 pub use http::{Server, Tls, Token};
@@ -173,7 +173,7 @@ pub enum Phase {
 }
 
 /// How far a sync has got.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub files: u64,
     pub files_total: u64,
@@ -181,6 +181,8 @@ pub struct Progress {
     pub bytes_total: u64,
     /// Bytes a second, lately.
     pub rate: u64,
+    /// The paths of the files being downloaded, in the order they started.
+    pub downloading: Vec<String>,
 }
 
 /// What a client hears during a sync. Called from the engine's tasks: keep
@@ -218,7 +220,7 @@ pub struct Report {
     pub deleted: u64,
     /// Files the device couldn't put, held back by the server until they
     /// change or someone chooses Retry.
-    pub failed: u64,
+    pub failed: Vec<Failure>,
     /// Downloads dropped because their content changed meanwhile.
     pub gone: u64,
     /// Files the server is still making or hashing.

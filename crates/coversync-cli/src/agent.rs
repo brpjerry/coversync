@@ -887,7 +887,7 @@ impl Session<'_> {
                         bytes = report.bytes,
                         moved = report.moved,
                         deleted = report.deleted,
-                        failed = report.failed,
+                        failed = report.failed.len(),
                         preparing = report.preparing,
                         seconds = report.seconds,
                         again = ?report.again,

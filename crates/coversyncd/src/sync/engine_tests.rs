@@ -471,7 +471,7 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
     assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
     assert!(r.short_bytes > 0, "{r:?}");
     assert!(r.files > 0 && r.files < 4, "{r:?}");
-    assert_eq!(r.failed, 0);
+    assert_eq!(r.failed, []);
     // With room made, the rest follows.
     room.store(reserve + files * 2, Ordering::SeqCst);
     let r = sync(&e).await;
@@ -495,7 +495,7 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
     let e = engine(addr, &token2, liar, options());
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
-    assert_eq!(r.failed, 0, "{r:?}");
+    assert_eq!(r.failed, [], "{r:?}");
     room.store(files * 2, Ordering::SeqCst);
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
@@ -574,7 +574,7 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     )
     .unwrap();
     let r = sync(&e).await;
-    assert_eq!((r.files, r.failed), (1, 0), "{r:?}");
+    assert_eq!((r.files, r.failed.len()), (1, 0), "{r:?}");
     assert_eq!(tree(&root), d.files());
 }
 
@@ -724,6 +724,51 @@ async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     // And it said so: the next sync has nothing to do.
     let r = sync(&e).await;
     assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_client_hears_which_files_are_under_way_and_which_failed() {
+    use coversync_replica::{Observer, Progress};
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<Vec<String>>>);
+    impl Observer for Heard {
+        fn progress(&self, progress: &Progress) {
+            self.0.lock().unwrap().push(progress.downloading.clone());
+        }
+    }
+
+    let d = Daemon::new("engine-heard");
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let root = d.dir.join("laptop");
+    // A folder is in one file's place, and another takes its time.
+    let blocked = "Artist A/Album One/01 - One.flac";
+    std::fs::create_dir_all(root.join(blocked).join("mine")).unwrap();
+    let storage = Arc::new(Hooked {
+        inner: FsStorage::open(&root).unwrap(),
+        hook: Mutex::new(Some(Box::new(|| {
+            std::thread::sleep(Duration::from_secs(3));
+        }))),
+    });
+    let e = engine(addr, &token, storage, options());
+    let heard = Arc::new(Heard::default());
+    let r = e
+        .sync(Reason::User, heard.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
+    let failed: Vec<_> = r.failed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(failed, [blocked], "{r:?}");
+    let heard = std::mem::take(&mut *heard.0.lock().unwrap());
+    let files = d.files();
+    assert!(
+        heard.iter().flatten().any(|path| files.contains_key(path)),
+        "{heard:?}"
+    );
+    assert_eq!(heard.last(), Some(&vec![]), "{heard:?}");
 }
 
 async fn next(w: &mut coversync_replica::Watch) -> Trigger {

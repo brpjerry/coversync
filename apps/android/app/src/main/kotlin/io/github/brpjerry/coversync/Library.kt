@@ -34,7 +34,12 @@ import kotlinx.serialization.SerializationException
 
 /** The files of the Library this phone holds, by their paths in the synced folder. */
 @Serializable
-data class Files(val tracks: Map<Long, String> = emptyMap(), val covers: Map<String, String> = emptyMap())
+data class Files(
+    val tracks: Map<Long, String> = emptyMap(),
+    val covers: Map<String, String> = emptyMap(),
+    /** Their size in all. */
+    val bytes: Long = 0,
+)
 
 /** Why the copy couldn't be brought up to date. */
 enum class Trouble { OFFLINE, SERVER, REFUSED }
@@ -173,6 +178,7 @@ class Library(private val context: Context, private val store: Store, private va
         val files = Files(
             tracks = held.filter { it.track != null }.associate { it.track!! to it.path!! },
             covers = held.filter { it.track == null && it.album != null }.associate { it.album!! to it.path!! },
+            bytes = held.sumOf { it.size },
         )
         if (pairing != store.pairing.value) return
         withContext(Dispatchers.IO) { filesFile.writeText(json.encodeToString(files)) }

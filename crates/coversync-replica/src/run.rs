@@ -1,7 +1,7 @@
 //! One sync: a session, a reconcile if the server asks for one, then the
 //! plan, page by page.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,8 @@ use crate::{Again, Error, Observer, Options, Phase, Progress, Report, blocking};
 
 /// How often facts and progress go to the server.
 const FACTS_EVERY: Duration = Duration::from_secs(2);
+/// How far back the rate looks: far enough to stay steady from file to file.
+const RATE_OVER: Duration = Duration::from_secs(20);
 /// Tries of one download before the network counts as lost.
 const DOWNLOAD_TRIES: u32 = 4;
 /// Failed facts batches in a row before the network counts as lost.
@@ -151,7 +153,7 @@ struct Stats {
     bytes: AtomicU64,
     moved: AtomicU64,
     deleted: AtomicU64,
-    failed: AtomicU64,
+    failed: Mutex<Vec<Failure>>,
     gone: AtomicU64,
     /// Gone in the last plan, which no fresh plan has made up for.
     gone_last: AtomicU64,
@@ -159,6 +161,12 @@ struct Stats {
     bytes_total: AtomicU64,
     /// Bytes still to arrive for the downloads under way.
     owed: AtomicU64,
+    /// Their paths.
+    downloading: Mutex<Vec<String>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Ctx {
@@ -191,8 +199,30 @@ struct Ctx {
 struct Sending {
     failures: u32,
     last_bytes: u64,
-    last_at: Option<Instant>,
-    rate: u64,
+    /// The bytes there were at times of the last [`RATE_OVER`].
+    lately: VecDeque<(Instant, u64)>,
+}
+
+impl Sending {
+    /// Bytes a second, with `bytes` there `now`: none until there's a while
+    /// to tell it from. What an earlier sync left of a file counts at once,
+    /// so the time before the first bytes is no part of it.
+    fn rate(&mut self, now: Instant, bytes: u64) -> u64 {
+        if bytes == 0 {
+            self.lately.clear();
+            return 0;
+        }
+        self.lately.push_back((now, bytes));
+        while self.lately.len() > 2 && now - self.lately[1].0 >= RATE_OVER {
+            self.lately.pop_front();
+        }
+        let (at, had) = self.lately[0];
+        let secs = (now - at).as_secs_f64();
+        if secs < 1.0 {
+            return 0;
+        }
+        (bytes.saturating_sub(had) as f64 / secs) as u64
+    }
 }
 
 impl Ctx {
@@ -218,6 +248,7 @@ impl Ctx {
             bytes: s.bytes.load(Ordering::Relaxed),
             bytes_total: s.bytes_total.load(Ordering::Relaxed),
             rate: 0,
+            downloading: lock(&s.downloading).clone(),
         }
     }
 
@@ -250,16 +281,8 @@ impl Ctx {
     async fn send_one(&self, always: bool) -> Result<(), Error> {
         let mut sending = self.sending.lock().await;
         let mut progress = self.progress();
-        let now = Instant::now();
-        if let Some(at) = sending.last_at {
-            let secs = now.duration_since(at).as_secs_f64();
-            if secs > 0.5 {
-                let fresh = progress.bytes.saturating_sub(sending.last_bytes) as f64 / secs;
-                // Smoothed over the last few batches.
-                sending.rate = ((sending.rate as f64) * 0.5 + fresh * 0.5) as u64;
-            }
-        }
-        progress.rate = sending.rate;
+        progress.rate = sending.rate(Instant::now(), progress.bytes);
+        self.observer.progress(&progress);
         let batch = self.facts.batch();
         if batch.done.is_empty()
             && batch.failed.is_empty()
@@ -269,8 +292,6 @@ impl Ctx {
             return Ok(());
         }
         sending.last_bytes = progress.bytes;
-        sending.last_at = Some(now);
-        self.observer.progress(&progress);
         let free = self.free_bytes().await?;
         let n = batch.done.len();
         let body = FactsBatch {
@@ -414,7 +435,7 @@ async fn session(
     report.bytes = s.bytes.load(Ordering::Relaxed);
     report.moved = s.moved.load(Ordering::Relaxed);
     report.deleted = s.deleted.load(Ordering::Relaxed);
-    report.failed = s.failed.load(Ordering::Relaxed);
+    report.failed = std::mem::take(&mut *lock(&s.failed));
     report.gone = s.gone.load(Ordering::Relaxed);
 
     let cancelled = cancel.is_cancelled();
@@ -475,9 +496,9 @@ async fn session(
             )),
             Again::No,
         ),
-        (Ok(()), None) if report.failed > 0 => (
+        (Ok(()), None) if !report.failed.is_empty() => (
             Outcome::Partial,
-            Some(format!("{} files failed", report.failed)),
+            Some(format!("{} files failed", report.failed.len())),
             Again::No,
         ),
         (Ok(()), None) => (Outcome::Complete, None, Again::No),
@@ -1013,6 +1034,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
     // Started: the partial file is the download's now.
     claim.name = None;
     ctx.stats.owed.fetch_add(put.size, Ordering::Relaxed);
+    lock(&ctx.stats.downloading).push(put.path.clone());
     let c = ctx.clone();
     puts.spawn(async move {
         let size = put.size;
@@ -1038,6 +1060,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
         c.stats
             .owed
             .fetch_sub(size - counted.min(size), Ordering::Relaxed);
+        lock(&c.stats.downloading).retain(|path| *path != put.path);
         match result {
             Ok(()) => {}
             Err(Halt::Gone) => {
@@ -1046,14 +1069,15 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
             }
             Err(Halt::File(error, detail)) => {
                 tracing::info!(path = put.path, error, detail, "a download failed");
-                c.stats.failed.fetch_add(1, Ordering::Relaxed);
-                c.facts.failed(Failure {
+                let failure = Failure {
                     op: "put".into(),
                     path: put.path,
                     hash: Some(put.hash),
                     error: error.into(),
                     detail: Some(detail),
-                });
+                };
+                lock(&c.stats.failed).push(failure.clone());
+                c.facts.failed(failure);
             }
             Err(Halt::Stop(stop)) => c.stop(stop),
             Err(Halt::Cancelled | Halt::Mismatch) => {}
@@ -1576,5 +1600,25 @@ mod tests {
         assert!(protected(&options, "música/track.flac"));
         assert!(!protected(&options, "musica/track.flac"));
         assert!(!protected(&options, "Artist/.rockbox"));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn the_rate_is_that_of_the_last_while_from_the_first_bytes_on() {
+        let mut sending = Sending::default();
+        let start = Instant::now();
+        let mut rate = |secs, bytes| sending.rate(start + Duration::from_secs(secs), bytes);
+        // Moves and deletes come first.
+        assert_eq!(rate(0, 0), 0);
+        assert_eq!(rate(30, 0), 0);
+        // 500 bytes were there already.
+        assert_eq!(rate(32, 600), 0);
+        assert_eq!(rate(34, 800), 100);
+        assert_eq!(rate(42, 1_600), 100);
+        // A stall shows, and is forgotten once it's long over.
+        assert_eq!(rate(52, 1_600), 50);
+        assert_eq!(rate(72, 1_600), 0);
+        assert_eq!(rate(82, 2_600), 33);
+        assert_eq!(rate(92, 3_600), 100);
     }
 }
