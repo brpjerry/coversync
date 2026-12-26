@@ -1145,8 +1145,9 @@ impl CoversyncMcp {
     /// Undo tag saves and folder restructuring: puts the files back as they were
     /// before each save (tags, embedded art, paths), latest save first. Saves are
     /// kept for Inbox setup's `trash_days`. One whose files have changed since is
-    /// left alone and listed in `failed`; undo the later save first. An undo
-    /// can't itself be undone.
+    /// left alone: undo the later save first. If some are undone, the others are
+    /// listed in `failed`; if none are, that's an error. An undo can't itself be
+    /// undone.
     #[tool(annotations(
         title = "Undo tag saves and file moves",
         read_only_hint = false,

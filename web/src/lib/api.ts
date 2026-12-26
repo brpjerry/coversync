@@ -399,7 +399,7 @@ export interface InboxSetup {
 	keep_added: boolean;
 	/** Where deleted albums go; null deletes them outright. */
 	trash: string | null;
-	/** Days a deleted album stays in the trash folder before coversync empties it. */
+	/** Days the trash folder keeps files, and tag saves can be undone. */
 	trash_days: number;
 }
 

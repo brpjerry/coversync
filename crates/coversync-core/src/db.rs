@@ -593,6 +593,7 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
             conn.execute_batch(&format!(
                 "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
                  INSERT INTO lib_new.removed ({removed}) SELECT {removed} FROM lib.removed;
+                 INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
                  {given}
                  INSERT OR REPLACE INTO lib_new.settings
                     SELECT * FROM lib.settings WHERE key IN ('{LIBRARY_ID}', '{GENERATION}');"
@@ -934,20 +935,16 @@ fn moves_schema(schema: &str) -> String {
     )
 }
 
-/// v7: the tag saves that can be undone, each with the tracks it wrote or
-/// moved: where each was and what the save took from it (see
+/// v7: the tag saves that can be undone, by the tracks each wrote or moved:
+/// where each was and what the save took from it (see
 /// [`crate::kept`]; null when it only moved), and where and as what the save
 /// left it. A save can be undone while they're all still so; a track gone
 /// since is no part of it any more.
 fn saves_schema(schema: &str) -> String {
     format!(
-        "CREATE TABLE IF NOT EXISTS {schema}.saves (
-             -- Never given out twice: a client may hold one for a while.
-             id       INTEGER PRIMARY KEY AUTOINCREMENT,
-             -- Unix seconds.
-             saved_at INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS {schema}.saved_tracks (
+        "CREATE TABLE IF NOT EXISTS {schema}.saved_tracks (
+             -- When it was made, in Unix milliseconds, after any before it:
+             -- a client may hold one for a while, even as Libraries change.
              save_id   INTEGER NOT NULL,
              track_id  INTEGER NOT NULL,
              -- Relative to the Library folder.
@@ -988,12 +985,14 @@ pub struct SavedTrack {
     pub mtime_ns: i64,
 }
 
-/// SQL condition: the save `{id}` left its tracks as they are now.
+/// SQL condition: the save `{id}` left its tracks as they are now, and is
+/// the last of each.
 fn as_saved(id: &str) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM lib.saved_tracks f JOIN lib.tracks t ON t.id = f.track_id
             WHERE f.save_id = {id} AND (t.path <> f.to_path OR t.size <> f.size
-                OR t.mtime_ns <> f.mtime_ns))"
+                OR t.mtime_ns <> f.mtime_ns OR EXISTS (SELECT 1 FROM lib.saved_tracks later
+                    WHERE later.track_id = f.track_id AND later.save_id > f.save_id)))"
     )
 }
 
@@ -2965,7 +2964,7 @@ impl Library {
         Ok((!links.is_empty()).then_some(links))
     }
 
-    /// Remember a save made at `now` (Unix seconds) that wrote or moved
+    /// Remember a save made at `now` (Unix milliseconds) that wrote or moved
     /// `files`, once they're indexed as it left them. Returns its id; None
     /// when it did nothing.
     #[cfg(unix)]
@@ -2981,8 +2980,11 @@ impl Library {
             let rel = rel.map_err(|e| Error::Invalid(e.to_string()))?;
             Ok(rel.to_string_lossy().into_owned())
         };
-        tx.execute("INSERT INTO lib.saves (saved_at) VALUES (?1)", [now])?;
-        let id = tx.last_insert_rowid();
+        let id: i64 = tx.query_row(
+            "SELECT MAX(?1, (SELECT COALESCE(MAX(save_id), 0) + 1 FROM lib.saved_tracks))",
+            [now],
+            |r| r.get(0),
+        )?;
         let mut recorded = 0;
         {
             let mut stmt = tx.prepare_cached(
@@ -3017,20 +3019,20 @@ impl Library {
     pub fn undoable_save(&self, album_id: &str) -> Result<Option<Save>> {
         let conn = self.conn();
         let mut stmt = conn.prepare_cached(&format!(
-            "SELECT id, saved_at, EXISTS (SELECT 1 FROM lib.saved_tracks
+            "SELECT s.id, EXISTS (SELECT 1 FROM lib.saved_tracks
                     WHERE save_id = s.id AND was_mtime_ns IS NOT NULL)
-             FROM lib.saves s
-             WHERE id = (SELECT MAX(f.save_id) FROM lib.saved_tracks f
-                    JOIN lib.tracks t ON t.id = f.track_id WHERE t.album_id = ?1)
-                AND {}",
+             FROM (SELECT MAX(f.save_id) AS id FROM lib.saved_tracks f
+                    JOIN lib.tracks t ON t.id = f.track_id WHERE t.album_id = ?1) s
+             WHERE s.id IS NOT NULL AND {}",
             as_saved("s.id")
         ))?;
         Ok(stmt
             .query_row([album_id], |r| {
+                let id: i64 = r.get(0)?;
                 Ok(Save {
-                    id: r.get(0)?,
-                    saved_at: r.get(1)?,
-                    wrote: r.get(2)?,
+                    id,
+                    saved_at: id / 1000,
+                    wrote: r.get(1)?,
                 })
             })
             .optional()?)
@@ -3090,27 +3092,18 @@ impl Library {
 
     /// Forget a save, undone.
     pub fn forget_save(&self, id: i64) -> Result<()> {
-        self.forget_saves("id = ?1", id)
+        self.conn()
+            .execute("DELETE FROM lib.saved_tracks WHERE save_id = ?1", [id])?;
+        Ok(())
     }
 
     /// Forget the saves made before `time` (Unix seconds): they can't be
     /// undone any more.
     pub fn forget_saves_before(&self, time: i64) -> Result<()> {
-        self.forget_saves("saved_at < ?1", time)
-    }
-
-    fn forget_saves(&self, which: &str, value: i64) -> Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        tx.execute(
-            &format!(
-                "DELETE FROM lib.saved_tracks
-                 WHERE save_id IN (SELECT id FROM lib.saves WHERE {which})"
-            ),
-            [value],
+        self.conn().execute(
+            "DELETE FROM lib.saved_tracks WHERE save_id < ?1 * 1000",
+            [time],
         )?;
-        tx.execute(&format!("DELETE FROM lib.saves WHERE {which}"), [value])?;
-        tx.commit()?;
         Ok(())
     }
 

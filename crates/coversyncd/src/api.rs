@@ -1379,10 +1379,12 @@ fn remember_save(
         to: to.clone(),
         kept: None,
     }));
-    lib.record_save(&files, upload::now()).unwrap_or_else(|e| {
-        tracing::warn!("this save can't be undone: {e}");
-        None
-    })
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    lib.record_save(&files, now.as_millis() as i64)
+        .unwrap_or_else(|e| {
+            tracing::warn!("this save can't be undone: {e}");
+            None
+        })
 }
 
 /// Put a save's files in place, move them, and index and announce them.
@@ -2434,6 +2436,24 @@ mod tests {
         assert!(said.contains("database"), "{said}");
         let file = root.join("Artist/Record/01 - Song 1.flac");
         assert_eq!(tags::read(&file).unwrap().album.as_deref(), Some("Record"));
+
+        // One that moves none goes through, and can still be undone once the
+        // first import has made the database.
+        let genre = |g: &str| TagWrite {
+            album: TagEdit {
+                genre: Some(g.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let before = files_in(&root);
+        let saved = save(&state, &album.album.id, genre("Jazz")).await;
+        import_titled(&state, "Other").await;
+        assert!(state.lib.library_stored().unwrap());
+        let now = state.lib.album(&album.album.id).unwrap().unwrap();
+        assert_eq!(now.undo_save.map(|s| s.id), saved.save_id);
+        undo(&state, &[saved.save_id.unwrap()]).await.unwrap();
+        assert!(before.iter().all(|f| files_in(&root).contains(f)));
     }
 
     /// The "Record" album (three tracks) imported from `editing_daemon`'s
@@ -2887,6 +2907,30 @@ mod tests {
             };
             assert_eq!(told, expected, "{title}");
         }
+    }
+
+    // A save isn't undone before the ones after it, even when they left the
+    // files where it did.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_older_move_waits_for_the_later_ones() {
+        let (state, root, album) =
+            library_record("undo-older", coversync_core::template::DEFAULT).await;
+        let first = files_in(&root);
+        let mut saves = Vec::new();
+        for structure in ["{album}/{title}", "{title}", "{album}/{title}"] {
+            set_structure(&state, structure);
+            let Json(moved) = restructure(State(state.clone()), Json(serde_json::json!({})))
+                .await
+                .unwrap();
+            saves.extend(moved.saves);
+        }
+        assert_eq!(saves.len(), 3);
+        assert!(undo(&state, &saves[..1]).await.is_err());
+        undo(&state, &saves).await.unwrap();
+        assert!(files_in(&root) == first);
+        let now = state.lib.album(&album.album.id).unwrap().unwrap();
+        assert_eq!(now.undo_save, None);
     }
 
     // Moves that can't be taken back leave the save to be undone later.
