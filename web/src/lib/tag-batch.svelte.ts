@@ -75,6 +75,8 @@ export interface SaveItem {
 	problem: string | null;
 	/** Files the save moved to fit the folder structure. */
 	moved: number;
+	/** The save, to undo it. */
+	save: number | null;
 }
 
 /**
@@ -116,7 +118,8 @@ export class TagSaves {
 				tags: tags ?? null,
 				status: 'waiting',
 				problem: null,
-				moved: 0
+				moved: 0,
+				save: null
 			});
 		this.hooks.progress?.(this);
 		return (this.#run ??= this.#saveAll().finally(() => (this.#run = null)));
@@ -162,6 +165,7 @@ async function save(item: SaveItem) {
 		});
 		item.status = 'saved';
 		item.moved = result.files_moved;
+		item.save = result.save_id ?? null;
 		item.problem = result.warning ?? null;
 	} catch (e) {
 		item.status = 'failed';

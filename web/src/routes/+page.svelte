@@ -60,6 +60,7 @@
 	import { desktopApp } from '#lib/desktop.svelte.ts';
 	import { notify } from '#lib/notify.ts';
 	import { dismiss, toast, update, type ToastAction } from '#lib/toast.svelte.ts';
+	import { undoAction, undoSaves } from '#lib/undo-saves.ts';
 	import { ImportBatch, type BatchItem } from '#lib/batch.svelte.ts';
 	import { TagSaves, type SaveItem, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import { drafts } from '#lib/drafts.svelte.ts';
@@ -1709,9 +1710,10 @@
 			text.charAt(0).toUpperCase() + text.slice(1),
 			bad.length ? 'error' : 'success',
 			// Kept until dismissed: it's the only way to the albums that need a look.
-			bad.length ? 0 : 7000,
+			bad.length ? 0 : 10000,
 			// Show stays: the list it opens may be read while another edit is open, to come back to.
-			bad.length ? { label: 'Show', run: () => (problems = bad), keep: true } : undefined
+			bad.length ? { label: 'Show', run: () => (problems = bad), keep: true } : undefined,
+			undoAction(items.map((i) => i.save))
 		);
 	}
 
@@ -1729,6 +1731,20 @@
 		anchor = null;
 		for (const id of ids) if (here.has(id)) selected.add(id);
 		selecting = true;
+	}
+
+	/** Undo the last save of Library album `album`, as shown, once confirmed. */
+	async function undoSave(album: Detail) {
+		const save = album.undo_save;
+		if (!save || leavingHere.has(album.id)) return;
+		const when = new Date(save.saved_at * 1000).toLocaleString(undefined, {
+			dateStyle: 'medium',
+			timeStyle: 'short'
+		});
+		const asked = save.wrote
+			? `Undo the save of “${album.title}” from ${when}? Every file it changed, in this album or another, goes back to the tags, embedded art, and name it had before.`
+			: `Undo moving the files of “${album.title}” on ${when}? They go back to where they were.`;
+		if (confirm(asked)) await undoSaves([save.id]);
 	}
 
 	/**
@@ -2282,6 +2298,7 @@
 				? (edits) => startImport(sheetAlbum!, edits)
 				: undefined}
 			onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
+			onundosave={sheetDetail?.undo_save ? () => undoSave(sheetDetail!) : undefined}
 			changed={holding?.changed ?? false}
 			onreload={reloadHeld}
 			{ondraft}

@@ -305,6 +305,9 @@ pub struct BatchAlbumOutcome {
     pub planned_moves: Vec<PlannedMove>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The save, to undo it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -439,6 +442,7 @@ where
                         files_moved: 0,
                         planned_moves: Vec::new(),
                         warning: None,
+                        save_id: None,
                         error: Some("Album not found.".into()),
                     });
                     continue;
@@ -453,6 +457,7 @@ where
                         files_moved: 0,
                         planned_moves: Vec::new(),
                         warning: None,
+                        save_id: None,
                         error: Some(e),
                     });
                     continue;
@@ -469,6 +474,7 @@ where
                     files_moved: 0,
                     planned_moves: Vec::new(),
                     warning: None,
+                    save_id: None,
                     error: None,
                 });
                 continue;
@@ -504,6 +510,7 @@ where
                             files_moved: dr.planned_moves.len(),
                             planned_moves: dr.planned_moves,
                             warning: None,
+                            save_id: None,
                             error: None,
                         });
                     }
@@ -517,6 +524,7 @@ where
                             files_moved: 0,
                             planned_moves: Vec::new(),
                             warning: None,
+                            save_id: None,
                             error: Some(e),
                         });
                     }
@@ -530,6 +538,7 @@ where
                             files_moved: 0,
                             planned_moves: Vec::new(),
                             warning: None,
+                            save_id: None,
                             error: Some(c.error.into()),
                         });
                     }
@@ -556,6 +565,7 @@ where
                             files_moved: saved.files_moved,
                             planned_moves: Vec::new(),
                             warning: saved.warning,
+                            save_id: saved.save_id,
                             error: None,
                         });
                     }
@@ -569,6 +579,7 @@ where
                             files_moved: 0,
                             planned_moves: Vec::new(),
                             warning: None,
+                            save_id: None,
                             error: Some(e),
                         });
                     }
@@ -582,6 +593,7 @@ where
                             files_moved: 0,
                             planned_moves: Vec::new(),
                             warning: None,
+                            save_id: None,
                             error: Some(c.error.into()),
                         });
                     }

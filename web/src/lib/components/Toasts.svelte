@@ -21,17 +21,20 @@
 				/>{/if}
 			{#if t.kind === 'progress'}<span class="spin"><LoaderCircle size={16} /></span>{/if}
 			<span class="message">{t.message}</span>
-			{#if t.action}
+			{#each t.actions as action (action.label)}
 				<button
 					class="action"
 					onclick={() => {
-						t.action?.run();
-						if (!t.action?.keep) dismiss(t.id);
+						action.run();
+						if (action.keep) return;
+						// One that stays can still be used after another.
+						t.actions = t.actions.filter((a) => a !== action);
+						if (!t.actions.some((a) => a.keep)) dismiss(t.id);
 					}}
 				>
-					{t.action.label}
+					{action.label}
 				</button>
-			{/if}
+			{/each}
 			<button class="x" onclick={() => dismiss(t.id)} aria-label="Dismiss"><X size={14} /></button>
 		</div>
 	{/each}

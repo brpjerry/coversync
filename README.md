@@ -262,6 +262,22 @@ This is an early-stage project designed for a single user with a password (see
   Library then holds the only copy, or if another file has taken its place in
   the Inbox. Albums imported before this feature existed, or whose originals
   Move mode deleted for lack of a trash folder, can't be undone.
+- **Undo last save**: a Library album shows **Undo last save** on its detail
+  sheet (**Undo last move** if its files were only moved) after its tags were
+  edited or **Move files to match** moved it. Undo puts the album's tracks back
+  exactly as they were before that save: tags, embedded art, names, folders, and
+  dates. Cover images beside them move back with the album, as in a save; one
+  that went into an album folder still in use stays there. Undoing again steps
+  back through earlier saves. The toast shown after editing one or more albums,
+  or after Move files to match, has an **Undo** that takes back all of them.
+  Saves are kept for Inbox setup's trash retention period (30 days by default),
+  with or without a trash folder. Only the parts of a file that a save replaced
+  are stored, in the Library's database: a few kilobytes per track, plus the
+  size of its embedded cover in Ogg, Opus, and M4A files. A file is stored
+  whole when its audio can't be matched up with the saved file's, as when an Ogg
+  or Opus file's tags take up another number of pages. A save can't be undone
+  once any of its files has been changed outside coversync, and an undo can't be
+  undone. Paired devices sync the result like any other edit.
 - **Delete** (right-click an album in the Inbox or Library; with multiple
   selected, click **Delete N selected** on any of them): executes immediately
   with no confirmation prompt. The album's tracks are removed, along with any of
@@ -754,8 +770,9 @@ and organize the library while keeping open browser tabs updated live over
     suggestions with progress notifications), `get_musicbrainz_cover` (scaled
     MCP image content).
   - *Import, editing & maintenance*: `plan_import`, `import_album`,
-    `undo_import`, `update_album_tags` (requires `version`, supports
-    `dry_run`), `batch_update_albums` (up to 50 albums, supports `dry_run`),
+    `undo_import`, `undo_saves` (takes back tag saves and folder moves),
+    `update_album_tags` (requires `version`, supports `dry_run`),
+    `batch_update_albums` (up to 50 albums, supports `dry_run`),
     `delete_albums` (moves to trash when configured; requires
     `confirm_permanent: true` if no trash folder is set),
     `update_library_setup` and `update_inbox_setup` (partial patches; the

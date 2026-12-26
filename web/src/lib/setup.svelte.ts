@@ -20,6 +20,7 @@ import {
 import { count } from './format';
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
+import { undoAction } from './undo-saves';
 
 const sameList = (a: string[], b: string[]) =>
 	a.length === b.length && a.every((v, i) => v === b[i]);
@@ -268,7 +269,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			if (r.albums)
 				toast(
 					`Moved ${n(r.files, 'file')} across ${n(r.albums, 'album')} to match the folder structure`,
-					'success'
+					'success',
+					10000,
+					undoAction(r.saves)
 				);
 			else if (!r.failed.length) toast('All albums already match the folder structure', 'success');
 			if (r.failed.length)

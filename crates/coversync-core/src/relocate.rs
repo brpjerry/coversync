@@ -387,6 +387,29 @@ fn plan_inner(
             )));
         }
     }
+    plan_moves(root, placed)
+}
+
+/// The moves that take `files` (tracks under the Library folder `root`, each
+/// where it is and where it was) back to where they were before a save moved
+/// them, and the album's covers with them. Refused as [`plan`]'s are, but
+/// for what the folder structure says.
+pub fn plan_back(root: &Path, files: &[(PathBuf, PathBuf)]) -> Result<Plan> {
+    let rel = |p: &Path| {
+        p.strip_prefix(root)
+            .map(Path::to_path_buf)
+            .map_err(|_| not_in_library(p))
+    };
+    let placed = files
+        .iter()
+        .map(|(now, before)| Ok((rel(now)?, rel(before)?)))
+        .collect::<io::Result<_>>()?;
+    plan_moves(root, placed)
+}
+
+/// The moves of `placed`, the paths an album's tracks have and will have
+/// under the Library folder `root`, checked against what's there.
+fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
     let mut plan = Plan {
         root: root.to_path_buf(),
         ..Plan::default()
@@ -595,6 +618,16 @@ fn companions(
             let path = from.join(&name);
             match kind {
                 _ if own(&name) || departing.contains(path.as_path()) => {}
+                // A disc's folder is the album's, too: audio may stay there.
+                FileType::Directory
+                    if scan::disc_folder_number(&name.to_string_lossy()).is_some() =>
+                {
+                    let disc = open_dir(root, &path)?;
+                    stays |= list(disc.as_fd())?.iter().any(|(name, _)| {
+                        let path = path.join(name);
+                        !own(name) && !departing.contains(path.as_path()) && tags::is_audio(&path)
+                    });
+                }
                 FileType::Directory => {}
                 // Audio that stays (a link to some a scan follows, too).
                 _ if tags::is_audio(&path) => stays = true,
@@ -1913,6 +1946,27 @@ mod tests {
         assert_eq!(read(&new.join("cover.jpg")), "art");
         assert_eq!(done.files, 3, "two tracks and the cover");
         assert!(!old.exists());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_disc_taken_back_out_of_an_album_leaves_it_its_cover() {
+        let s = scratch("disc-back");
+        for file in ["A/cover.jpg", "A/Disc 1/1.flac", "A/Disc 2/1.flac"] {
+            touch(&s.root.join(file), file);
+        }
+        let back = |discs: &[&str]| {
+            let files: Vec<_> = discs
+                .iter()
+                .map(|disc| {
+                    let file = Path::new(disc).join("1.flac");
+                    (s.root.join("A").join(&file), s.root.join("B").join(&file))
+                })
+                .collect();
+            plan_back(&s.root, &files).unwrap().companions.len()
+        };
+        assert_eq!(back(&["Disc 2"]), 0);
+        assert_eq!(back(&["Disc 1", "Disc 2"]), 1);
     }
 
     #[test]

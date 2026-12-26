@@ -42,7 +42,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	keepAdded = $state(false);
 	/** Where deleted albums go; '' deletes them outright. */
 	trash = $state('');
-	/** Days a deleted album stays in the trash folder; null while the field is empty. */
+	/** Days the trash folder keeps files, and tag saves can be undone; null while the field is empty. */
 	trashDays = $state<number | null>(30);
 	/** The saved AcoustID key's last characters; null if none is saved. */
 	keyHint = $state<string | null>(null);
@@ -69,8 +69,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.saveLookups === this.saved.saveLookups ? 0 : 1) +
 			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
 			(this.trash.trim() === this.saved.trash ? 0 : 1) +
-			// Hidden without a trash folder, the days aren't saved then.
-			(this.trash.trim() && this.trashDays !== this.saved.trashDays ? 1 : 0) +
+			(this.trashDays === this.saved.trashDays ? 0 : 1) +
 			(this.keyDraft === null ? 0 : 1)
 	);
 	/** Move deletes originals, so the Inbox folder must be writable. */
@@ -191,7 +190,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 							},
 							keep_added: this.keepAdded,
 							trash: this.trash.trim() || null,
-							trash_days: this.trash.trim() ? this.#days() : this.saved.trashDays
+							trash_days: this.#days()
 						},
 						this.keyDraft?.trim() ?? undefined
 					)

@@ -62,6 +62,7 @@ vi.mock('./api', () => {
 					album_id: `moved-${id}`,
 					files_written: Object.keys(body.kinds ?? {}).length,
 					files_moved: 2,
+					save_id: calls.length,
 					warning: how === 'warning' ? "Saved, but the files weren't moved: busy" : undefined,
 					album: null
 				};
@@ -217,6 +218,7 @@ describe('saving', () => {
 		const items = finished.mock.calls[0][0];
 		expect(items.map((i: { status: string }) => i.status)).toEqual(['saved', 'unchanged', 'saved']);
 		expect(items[0].moved).toBe(2);
+		expect(items.map((i: { save: number | null }) => i.save)).toEqual([2, null, 5]);
 		expect(saves.running).toBe(false);
 		expect(saves.items).toEqual([]);
 	});

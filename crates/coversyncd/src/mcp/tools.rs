@@ -32,6 +32,7 @@ use crate::ops::identify::{
 };
 use crate::ops::import::{execute_import_unified, plan_import_unified, undo_import};
 use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
+use crate::ops::saves::undo_saves;
 use crate::ops::setup::{
     ArtRulesPatch, AutofillPatch, HideTracksPatch, InboxSetupPatch, LibrarySetupPatch,
     SuggestionsPatch, patch_inbox_setup, patch_library_setup,
@@ -290,6 +291,15 @@ pub struct UndoImportToolParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoSavesToolParams {
+    /// Save IDs: `save_id` from `update_album_tags`, each result's `save_id`
+    /// from `batch_update_albums`, `restructured.saves` from
+    /// `restructure_library`, or `undo_save.id` from `get_album`.
+    pub save_ids: Vec<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct BaseTrackInput {
     /// Track ID from `get_album`.
     pub id: i64,
@@ -511,7 +521,7 @@ pub struct UpdateInboxSetupToolParams {
     /// of Move imports ("" disables trash).
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days to keep albums in the trash folder (1–3650).
+    /// Days the trash folder keeps files, and tag saves can be undone (1–3650).
     #[serde(default)]
     pub trash_days: Option<u32>,
 }
@@ -769,8 +779,8 @@ impl CoversyncMcp {
     }
 
     /// Get full details for a single album: tracks, audio properties, folder,
-    /// `version` (for optimistic concurrency on edits/undo), `undo_import`,
-    /// `incomplete`, and compacted file tags (`shared_tags`, `mixed_tags`, and
+    /// `version` (for optimistic concurrency on tag edits and `undo_import`),
+    /// `undo_import`, `undo_save` (for `undo_saves`), `incomplete`, and compacted file tags (`shared_tags`, `mixed_tags`, and
     /// per-track tags). Missing required tags (`attention`) are only reported
     /// by `list_albums`.
     #[tool(annotations(
@@ -1128,6 +1138,29 @@ impl CoversyncMcp {
         Parameters(p): Parameters<UndoImportToolParams>,
     ) -> Result<CallToolResult, McpError> {
         match undo_import(&self.state, p.album_id, p.version).await {
+            Ok(undone) => json_ok(&undone),
+            Err(e) => Ok(api_err_result(e)),
+        }
+    }
+
+    /// Undo tag saves and folder restructuring: puts the files back as they were
+    /// before each save (tags, embedded art, paths), latest save first. Saves are
+    /// kept for Inbox setup's `trash_days`. One whose files have changed since is
+    /// left alone: undo the later save first. If some are undone, the others are
+    /// listed in `failed`; if none are, that's an error. An undo can't itself be
+    /// undone.
+    #[tool(annotations(
+        title = "Undo tag saves and file moves",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = false,
+        open_world_hint = false
+    ))]
+    async fn undo_saves(
+        &self,
+        Parameters(p): Parameters<UndoSavesToolParams>,
+    ) -> Result<CallToolResult, McpError> {
+        match undo_saves(&self.state, p.save_ids).await {
             Ok(undone) => json_ok(&undone),
             Err(e) => Ok(api_err_result(e)),
         }

@@ -1285,6 +1285,23 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    /// Begin one of `path`: an empty copy beside it, to fill, once `owner`
+    /// has been told of it (see [`prepare_owned`]). From here a failure (a
+    /// full disk, say) takes the copy away.
+    pub(crate) fn begin(
+        path: &Path,
+        owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
+    ) -> Result<(Self, fs::File)> {
+        let (copy, file) = new_beside(path)?;
+        let prepared = Self {
+            path: path.to_path_buf(),
+            copy,
+            done: false,
+        };
+        owner(&prepared.copy, &file)?;
+        Ok((prepared, file))
+    }
+
     /// Put the edited copy in the file's place (one rename).
     pub fn commit(mut self) -> Result<()> {
         fs::rename(&self.copy, &self.path)?;
@@ -1353,14 +1370,7 @@ pub fn prepare_owned_with_custom(
     owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
 ) -> Result<Prepared> {
     let mut source = fs::File::open(path)?;
-    let (copy, mut file) = new_beside(path)?;
-    // Owned now: from here a failure (a full disk, say) takes the copy away.
-    let prepared = Prepared {
-        path: path.to_path_buf(),
-        copy,
-        done: false,
-    };
-    owner(&prepared.copy, &file)?;
+    let (prepared, mut file) = Prepared::begin(path, owner)?;
     io::copy(&mut source, &mut file)?;
     file.set_permissions(source.metadata()?.permissions())?;
     drop(file);

@@ -44,6 +44,7 @@
 	import { drafts } from '#lib/drafts.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import { undoAction } from '#lib/undo-saves.ts';
 	import {
 		ALBUM_CORE,
 		CORE,
@@ -474,12 +475,16 @@
 				base_tracks: sent.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
 			});
 			const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
+			// Named: another album's toast, with its own Undo, may still be up.
+			const { title } = result.album ?? sent;
 			toast(
-				`Saved tags to ${files(result.files_written)}` +
+				`Saved tags to ${files(result.files_written)} of “${title}”` +
 					(result.files_moved
 						? ` and moved ${files(result.files_moved)} to match the folder structure`
 						: ''),
-				'success'
+				'success',
+				8000,
+				undoAction([result.save_id])
 			);
 			if (result.warning) toast(result.warning, 'error', 10000);
 			// Saved: no longer a draft, while the album is reloaded with them;

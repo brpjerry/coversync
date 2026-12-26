@@ -14,6 +14,8 @@ pub mod identify;
 pub mod import;
 pub mod inbox;
 pub mod incomplete;
+#[cfg(unix)]
+pub mod kept;
 #[cfg(feature = "server")]
 pub mod lookups;
 pub mod model;
@@ -48,8 +50,8 @@ pub use inbox::{HiddenStats, InboxSetup, IngestMode};
 #[cfg(feature = "server")]
 pub use lookups::LookupCache;
 pub use model::{
-    Album, AlbumDetail, Collection, IndexVersions, LibraryChanges, LibraryVersion, ScanProgress,
-    TagCoverage, TagEdit, Track,
+    Album, AlbumDetail, Collection, IndexVersions, LibraryChanges, LibraryVersion, Save,
+    ScanProgress, TagCoverage, TagEdit, Track,
 };
 pub use rules::LibrarySetup;
 

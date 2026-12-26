@@ -44,7 +44,8 @@ pub struct InboxSetup {
     /// outright.
     #[serde(default)]
     pub trash: Option<String>,
-    /// Days an album stays in the trash folder.
+    /// Days an album stays in the trash folder, and what a tag save replaced
+    /// is kept to undo it (that, with or without a trash folder).
     #[serde(default = "trash_days")]
     pub trash_days: u32,
 }
@@ -135,7 +136,7 @@ impl InboxSetup {
         self.trash = crate::rules::folder_setting(self.trash, "trash folder")?;
         if !(1..=MAX_TRASH_DAYS).contains(&self.trash_days) {
             return Err(crate::Error::Invalid(format!(
-                "Deleted albums can be kept in the trash folder for 1 to {MAX_TRASH_DAYS} days."
+                "Deleted albums and tag saves can be kept for 1 to {MAX_TRASH_DAYS} days."
             )));
         }
         Ok(self)

@@ -22,7 +22,7 @@ use crate::hashes::{FileHash, HashJob};
 use crate::inbox::{HiddenStats, InboxSetup};
 use crate::model::{
     Album, AlbumDetail, Attention, ChangedTrack, Collection, InboxVersion, IndexVersions,
-    KindCoverage, LibraryChanges, LibraryVersion, RemovedTrack, TagCoverage, Track,
+    KindCoverage, LibraryChanges, LibraryVersion, RemovedTrack, Save, TagCoverage, Track,
 };
 use crate::rules::{self, LibrarySetup};
 use crate::split::Splitter;
@@ -593,6 +593,7 @@ fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool
             conn.execute_batch(&format!(
                 "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
                  INSERT INTO lib_new.removed ({removed}) SELECT {removed} FROM lib.removed;
+                 INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
                  {given}
                  INSERT OR REPLACE INTO lib_new.settings
                     SELECT * FROM lib.settings WHERE key IN ('{LIBRARY_ID}', '{GENERATION}');"
@@ -885,17 +886,18 @@ fn migrate_library(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
             5,
         )?;
     }
-    if version < 6 {
-        conn.execute_batch(&format!(
-            "BEGIN;
-             {}
-             PRAGMA {schema}.user_version = 6;
-             COMMIT;",
-            moves_schema(schema)
-        ))
-        .inspect_err(|_| {
-            let _ = conn.execute_batch("ROLLBACK");
-        })?;
+    for (v, tables) in [(6, moves_schema(schema)), (7, saves_schema(schema))] {
+        if version < v {
+            conn.execute_batch(&format!(
+                "BEGIN;
+                 {tables}
+                 PRAGMA {schema}.user_version = {v};
+                 COMMIT;"
+            ))
+            .inspect_err(|_| {
+                let _ = conn.execute_batch("ROLLBACK");
+            })?;
+        }
     }
     Ok(())
 }
@@ -930,6 +932,67 @@ fn moves_schema(schema: &str) -> String {
          );
          CREATE TRIGGER IF NOT EXISTS {schema}.tracks_moved_from_removed AFTER DELETE ON tracks
             BEGIN DELETE FROM moved_from WHERE track_id = OLD.id; END;"
+    )
+}
+
+/// v7: the tag saves that can be undone, by the tracks each wrote or moved:
+/// where each was and what the save took from it (see
+/// [`crate::kept`]; null when it only moved), and where and as what the save
+/// left it. A save can be undone while they're all still so; a track gone
+/// since is no part of it any more.
+fn saves_schema(schema: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {schema}.saved_tracks (
+             -- When it was made, in Unix milliseconds, after any before it:
+             -- a client may hold one for a while, even as Libraries change.
+             save_id   INTEGER NOT NULL,
+             track_id  INTEGER NOT NULL,
+             -- Relative to the Library folder.
+             from_path TEXT NOT NULL,
+             to_path   TEXT NOT NULL,
+             size      INTEGER NOT NULL,
+             mtime_ns  INTEGER NOT NULL,
+             was_mtime_ns INTEGER,
+             head      BLOB,
+             run_from  INTEGER,
+             run_len   INTEGER,
+             tail      BLOB,
+             PRIMARY KEY (save_id, track_id)
+         );
+         CREATE INDEX IF NOT EXISTS {schema}.saved_tracks_track ON saved_tracks (track_id);
+         CREATE TRIGGER IF NOT EXISTS {schema}.saved_tracks_removed AFTER DELETE ON tracks
+            BEGIN DELETE FROM saved_tracks WHERE track_id = OLD.id; END;"
+    )
+}
+
+/// A Library file a save wrote or moved (absolute paths).
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedFile {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// What the save took from it; None when it only moved.
+    pub kept: Option<crate::kept::Kept>,
+}
+
+/// A track of a save that can be undone, and its file since the save.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedTrack {
+    pub id: i64,
+    pub file: SavedFile,
+    pub size: u64,
+    pub mtime_ns: i64,
+}
+
+/// SQL condition: the save `{id}` left its tracks as they are now, and is
+/// the last of each.
+fn as_saved(id: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM lib.saved_tracks f JOIN lib.tracks t ON t.id = f.track_id
+            WHERE f.save_id = {id} AND (t.path <> f.to_path OR t.size <> f.size
+                OR t.mtime_ns <> f.mtime_ns OR EXISTS (SELECT 1 FROM lib.saved_tracks later
+                    WHERE later.track_id = f.track_id AND later.save_id > f.save_id)))"
     )
 }
 
@@ -2838,12 +2901,17 @@ impl Library {
                     .iter()
                     .all(|l| l.trashed.as_ref().is_none_or(|t| t.path.is_file()))
             });
+        let undo_save = match collection {
+            Collection::Library => self.undoable_save(id)?,
+            Collection::Inbox => None,
+        };
         Ok(Some(AlbumDetail {
             album,
             dir,
             tracks,
             version,
             undo_import,
+            undo_save,
         }))
     }
 
@@ -2894,6 +2962,150 @@ impl Library {
             links.push(link);
         }
         Ok((!links.is_empty()).then_some(links))
+    }
+
+    /// Remember a save made at `now` (Unix milliseconds) that wrote or moved
+    /// `files`, once they're indexed as it left them. Returns its id; None
+    /// when it did nothing.
+    #[cfg(unix)]
+    pub fn record_save(&self, files: &[SavedFile], now: i64) -> Result<Option<i64>> {
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let root = library_root(&tx)?.ok_or(Error::NotFound)?;
+        let rel = |p: &Path| -> Result<String> {
+            let rel = p.strip_prefix(&root);
+            let rel = rel.map_err(|e| Error::Invalid(e.to_string()))?;
+            Ok(rel.to_string_lossy().into_owned())
+        };
+        let id: i64 = tx.query_row(
+            "SELECT MAX(?1, (SELECT COALESCE(MAX(save_id), 0) + 1 FROM lib.saved_tracks))",
+            [now],
+            |r| r.get(0),
+        )?;
+        let mut recorded = 0;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO lib.saved_tracks (save_id, track_id, from_path, to_path, size,
+                    mtime_ns, was_mtime_ns, head, run_from, run_len, tail)
+                 SELECT ?1, id, ?2, path, size, mtime_ns, ?4, ?5, ?6, ?7, ?8
+                    FROM lib.tracks WHERE path = ?3",
+            )?;
+            for f in files {
+                let k = f.kept.as_ref();
+                recorded += stmt.execute(params![
+                    id,
+                    rel(&f.from)?,
+                    rel(&f.to)?,
+                    k.map(|k| k.mtime_ns),
+                    k.map(|k| &k.head),
+                    k.map(|k| k.from as i64),
+                    k.map(|k| k.len as i64),
+                    k.map(|k| &k.tail),
+                ])?;
+            }
+        }
+        if recorded == 0 {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// The last save of any of Library album `album_id`'s tracks, if it can
+    /// be undone: all the tracks it wrote or moved are as it left them.
+    pub fn undoable_save(&self, album_id: &str) -> Result<Option<Save>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT s.id, EXISTS (SELECT 1 FROM lib.saved_tracks
+                    WHERE save_id = s.id AND was_mtime_ns IS NOT NULL)
+             FROM (SELECT MAX(f.save_id) AS id FROM lib.saved_tracks f
+                    JOIN lib.tracks t ON t.id = f.track_id WHERE t.album_id = ?1) s
+             WHERE s.id IS NOT NULL AND {}",
+            as_saved("s.id")
+        ))?;
+        Ok(stmt
+            .query_row([album_id], |r| {
+                let id: i64 = r.get(0)?;
+                Ok(Save {
+                    id,
+                    saved_at: id / 1000,
+                    wrote: r.get(1)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// The tracks save `id` wrote or moved, by id. Refused when it's no
+    /// longer kept, or any has changed since.
+    #[cfg(unix)]
+    pub fn saved_tracks(&self, id: i64) -> Result<Vec<SavedTrack>> {
+        let conn = self.conn();
+        let root = library_root(&conn)?.ok_or(Error::NotFound)?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT r.prefix, f.track_id, from_path, to_path, was_mtime_ns, head, run_from,
+                run_len, tail, size, mtime_ns FROM lib.saved_tracks f JOIN temp.lib_root r
+             WHERE save_id = ?1 ORDER BY f.track_id",
+        )?;
+        let files = stmt
+            .query_map([id], |r| {
+                let kept = match r.get::<_, Option<i64>>(4)? {
+                    Some(mtime_ns) => Some(crate::kept::Kept {
+                        mtime_ns,
+                        head: r.get(5)?,
+                        from: r.get::<_, i64>(6)? as u64,
+                        len: r.get::<_, i64>(7)? as u64,
+                        tail: r.get(8)?,
+                    }),
+                    None => None,
+                };
+                let track = -(r.get::<_, i64>(0)? * ID_SPAN + r.get::<_, i64>(1)?);
+                let file = SavedFile {
+                    from: root.join(r.get::<_, String>(2)?),
+                    to: root.join(r.get::<_, String>(3)?),
+                    kept,
+                };
+                Ok(SavedTrack {
+                    id: track,
+                    file,
+                    size: r.get::<_, i64>(9)? as u64,
+                    mtime_ns: r.get(10)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if files.is_empty() {
+            return Err(Error::Invalid(
+                "This save can't be undone: it was undone already, or its files are gone or no longer kept.".into(),
+            ));
+        }
+        let same: bool =
+            conn.query_row(&format!("SELECT {}", as_saved("?1")), [id], |r| r.get(0))?;
+        if !same {
+            return Err(Error::Conflict(format!(
+                "Files saved with {} have changed since, so that save wasn't undone.",
+                files[0].file.to.display()
+            )));
+        }
+        Ok(files)
+    }
+
+    /// Forget a save, undone.
+    pub fn forget_save(&self, id: i64) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM lib.saved_tracks WHERE save_id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Forget the saves made before `time` (Unix seconds): they can't be
+    /// undone any more.
+    pub fn forget_saves_before(&self, time: i64) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM lib.saved_tracks WHERE save_id < ?1 * 1000",
+            [time],
+        )?;
+        Ok(())
     }
 
     /// The album most of `tracks` (ids, with their `rel_path`s) are in now
@@ -4393,7 +4605,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     /// Turn a Library database this build made into what v2 left: no
@@ -4606,6 +4818,7 @@ mod tests {
         assert_eq!(library_version(&lib).id, start.id);
     }
 
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn a_library_from_before_the_counter_gets_one() {
         let (dir, root, lib) = new_library("libv2");
@@ -4624,7 +4837,7 @@ mod tests {
         let journal: String = conn
             .query_row("PRAGMA lib.journal_mode", [], |r| r.get(0))
             .unwrap();
-        assert_eq!((version, journal.as_str()), (6, "delete"));
+        assert_eq!((version, journal.as_str()), (7, "delete"));
         drop(conn);
         // The rows there start at generation 0, with the counter: nothing
         // has changed since.
@@ -4675,7 +4888,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         // The rows came along, ids, digests and generations and all, with
         // every index and trigger, and the removal is still recorded.
         assert_eq!(tracks_objects(&lib.conn(), "lib"), objects);

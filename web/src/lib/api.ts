@@ -78,8 +78,10 @@ export interface AlbumDetail extends Album {
 	tracks: Track[];
 	/** Changes whenever any of the album's tracks is written, or a track joins or leaves it. */
 	version: string;
-	/** A Library album copied from the Inbox by an import that can be undone. */
+	/** A Library album whose import can be undone. */
 	undo_import: boolean;
+	/** The Library album's last tag save, or move to fit the folder structure, if it can be undone. */
+	undo_save?: { id: number; saved_at: number; /** False: it only moved files. */ wrote: boolean };
 }
 
 export interface ScanProgress {
@@ -150,6 +152,8 @@ export interface TagWriteResult {
 	files_moved: number;
 	/** Saved, but the files couldn't all be moved: why. */
 	warning?: string;
+	/** The save, to undo it. None if nothing changed, or it can't be. */
+	save_id?: number;
 	album: AlbumDetail | null;
 }
 
@@ -395,7 +399,7 @@ export interface InboxSetup {
 	keep_added: boolean;
 	/** Where deleted albums go; null deletes them outright. */
 	trash: string | null;
-	/** Days a deleted album stays in the trash folder before coversync empties it. */
+	/** Days the trash folder keeps files, and tag saves can be undone. */
 	trash_days: number;
 }
 
@@ -420,6 +424,22 @@ export interface Restructured {
 	files: number;
 	/** Albums left where they were, with why; `dir` is the album's folder. */
 	failed: { title: string; dir: string; error: string }[];
+	/** The moves, one save an album, to undo them. */
+	saves: number[];
+}
+
+/** What undoing saves did. */
+export interface UndoneSaves {
+	/** Each save undone: files restored and moved back, and why any couldn't be moved. */
+	undone: {
+		save_id: number;
+		album_id: string;
+		files_written: number;
+		files_moved: number;
+		warning?: string;
+	}[];
+	/** Saves left as they were, with why. */
+	failed: { save_id: number; error: string }[];
 }
 
 export interface HiddenStats {
@@ -1019,6 +1039,8 @@ export const api = {
 			`/api/albums/${encodeURIComponent(id)}/undo-import`,
 			json('POST', { version })
 		),
+	/** Undo tag saves, and moves to fit the folder structure: the files as they were before. */
+	undoSaves: (saves: number[]) => request<UndoneSaves>('/api/saves/undo', json('POST', { saves })),
 	/** Delete albums, into the trash folder Inbox setup names, or outright without one. */
 	deleteAlbums: (ids: string[]) =>
 		request<DeleteResult>('/api/albums/delete', json('POST', { albums: ids })),

@@ -389,7 +389,8 @@
 					<h2 id="trash-title">Trash</h2>
 					<p>
 						Deleted albums and the originals of Move imports are moved here and automatically purged
-						after the retention period (checked hourly).
+						after the retention period (checked hourly). Tag saves are kept for the same period so
+						they can be undone, with or without a trash folder.
 					</p>
 				</div>
 			</header>
@@ -401,25 +402,23 @@
 					purpose="trash"
 					bind:value={inboxSetup.trash}
 				/>
-				{#if inboxSetup.trash.trim()}
-					<label class="days" transition:slide={{ duration: 180 }}>
-						<span class="days-label">Keep albums for</span>
-						<input
-							type="number"
-							min="1"
-							max="3650"
-							step="1"
-							inputmode="numeric"
-							placeholder="30"
-							bind:value={inboxSetup.trashDays}
-						/>
-						<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
-					</label>
-				{/if}
+				<label class="days">
+					<span class="days-label">Keep for</span>
+					<input
+						type="number"
+						min="1"
+						max="3650"
+						step="1"
+						inputmode="numeric"
+						placeholder="30"
+						bind:value={inboxSetup.trashDays}
+					/>
+					<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
+				</label>
 				<p class="field-help">
-					Each album is stored in its own folder; move it back to restore. Leave blank to delete
-					files permanently. Must be outside the Inbox, uploads, and Library folders. Changing this
-					folder leaves previously trashed albums in the old location.
+					Each album is stored in its own folder; move it back to restore. Leave the trash folder
+					blank to delete files permanently. It must be outside the Inbox, uploads, and Library
+					folders. Changing it leaves previously trashed albums in the old location.
 				</p>
 			</div>
 		</section>

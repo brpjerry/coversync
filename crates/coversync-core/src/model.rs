@@ -154,6 +154,21 @@ pub struct AlbumDetail {
     /// A Library album whose import can be undone (see
     /// [`Library::import_links`](crate::Library::import_links)).
     pub undo_import: bool,
+    /// The last tag save (or move to fit the folder structure) of a Library
+    /// album, if it can be undone (see
+    /// [`Library::undoable_save`](crate::Library::undoable_save)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_save: Option<Save>,
+}
+
+/// A tag save, or a move to fit the folder structure, that can be undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Save {
+    pub id: i64,
+    /// Unix time, in seconds.
+    pub saved_at: i64,
+    /// It wrote tags; otherwise it only moved files.
+    pub wrote: bool,
 }
 
 /// Which Library an index is of, and how far its changes go.

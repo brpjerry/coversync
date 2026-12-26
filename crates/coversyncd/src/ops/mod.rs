@@ -5,6 +5,7 @@ pub mod albums;
 pub mod identify;
 pub mod import;
 pub mod maintenance;
+pub mod saves;
 pub mod setup;
 pub mod tags;
 
