@@ -1230,7 +1230,8 @@ mod tests {
                         || revoked.iter().any(|token| sent.ends_with(token.as_str())) =>
                 {
                     (
-                        "401 Unauthorized",
+                        "401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"coversync\", \
+                         error=\"invalid_token\"",
                         r#"{"error":"This app's token isn't valid; pair it again.","code":"invalid_token"}"#
                             .to_owned(),
                     )
