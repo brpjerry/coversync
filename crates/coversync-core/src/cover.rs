@@ -9,13 +9,13 @@ use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
 
+use crate::art::IMAGE_EXTENSIONS;
 use crate::db::{CoverJob, CoverSource};
 use crate::{Error, Library, Result, tags};
 
 /// Thumbnail edge lengths the daemon serves; requests round up to one of these.
 pub const SIZES: &[u32] = &[256, 512, 1024];
 const PREFERRED: &[&str] = &["cover", "folder", "front", "album", "albumart"];
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
 pub struct CoverCache {
     dir: PathBuf,

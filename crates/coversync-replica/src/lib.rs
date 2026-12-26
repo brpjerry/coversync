@@ -44,7 +44,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use coversync_protocol::{
-    AutoSync, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status, Totals,
+    AutoSync, CLIENT_DIR, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status,
+    Totals,
 };
 pub use fs::FsStorage;
 pub use http::{Server, Tls, Token};

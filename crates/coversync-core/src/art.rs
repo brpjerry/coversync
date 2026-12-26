@@ -23,7 +23,7 @@ pub const ART: &str = "album_art";
 pub const FILE_NAMES: &[&str] = &["cover", "folder", "front"];
 /// The largest image accepted as album art.
 pub const MAX_BYTES: usize = 32 << 20;
-const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
+pub(crate) const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
 /// Where an imported album keeps its art.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -29,8 +29,9 @@ use std::time::Duration;
 
 use coversync_proxy::Token;
 use coversync_replica::{
-    Again, AutoSync, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome,
-    Phase, Progress, Reason, Report, Server, StatusCheck, Storage, Tls, Watch, WatchOptions,
+    Again, AutoSync, CLIENT_DIR, CancellationToken, Engine, Error, FsStorage, Observer, Options,
+    Outcome, Phase, Progress, Reason, Report, Server, StatusCheck, Storage, Tls, Watch,
+    WatchOptions,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -317,7 +318,7 @@ struct Folder {
 /// The folder at `root` and the engine's own two in it, by device and
 /// inode.
 fn identity(root: &Path) -> std::io::Result<[(u64, u64); 3]> {
-    let own = root.join(".coversync-replica");
+    let own = root.join(CLIENT_DIR);
     let of = |path: &Path| {
         let meta = std::fs::symlink_metadata(path)?;
         Ok::<_, std::io::Error>((meta.dev(), meta.ino()))

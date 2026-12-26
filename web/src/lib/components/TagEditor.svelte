@@ -49,6 +49,7 @@
 		ALBUM_CORE,
 		CORE,
 		MULTILINE,
+		NUMERIC,
 		TRACK_CORE,
 		changeCount,
 		changed,
@@ -162,7 +163,6 @@
 	let upfrontAlbum = $derived([...ALBUM_CORE, ...albumCustom]);
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
-	const NUMERIC = new Set(['track_number', 'disc_number', 'track_total', 'disc_total']);
 
 	// The editor is made anew for each album version, except after its own
 	// save, when it reads the album as saved in place (see AlbumDetail): the
