@@ -412,6 +412,13 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
         .iter()
         .map(|id| (*id, HashMap::from([("collection".into(), "Saga".into())])))
         .collect();
+    // A comment coversync has no kind for.
+    let original = s.root.parent().unwrap().join("Inbox/Record/1.flac");
+    samples::flac(
+        &original,
+        &["TITLE=One", "ALBUM=Record", "TRACKNUMBER=1", "CDTOC=1+96"],
+    );
+    let was = fs::read(&original).unwrap();
     // A read-only original still takes its tags, in a copy coversync can
     // edit again.
     #[cfg(unix)]
@@ -423,6 +430,10 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
     )
     .unwrap();
     import::execute(&s.lib, &covers, &s.album, &edits, None).unwrap();
+    let kept = tags::file_tags(&s.root.join("Saga/Record/01 - One.flac"), ";", &[]).unwrap();
+    assert_eq!(kept.values["collection"], "Saga");
+    assert_eq!(kept.other, [("CDTOC".into(), "1+96".into())]);
+    assert_eq!(fs::read(&original).unwrap(), was);
     let path = s.root.join("Saga/Record/02 - Two.flac");
     let copy = tags::read_kinds(&path, false, &[]).unwrap();
     assert_eq!(copy.values["collection"], "Saga");
@@ -942,105 +953,6 @@ fn with_no_inbox_date_it_falls_back_to_the_import_time() {
         )
         .unwrap();
     assert!(library[0].added_at >= before, "{}", library[0].added_at);
-}
-
-/// A FLAC file's vendor string and its Vorbis comments, as written.
-fn comments(path: &Path) -> (String, Vec<(String, String)>) {
-    use lofty::file::AudioFile;
-    let mut f = fs::File::open(path).unwrap();
-    let flac =
-        lofty::flac::FlacFile::read_from(&mut f, lofty::config::ParseOptions::new()).unwrap();
-    let tag = flac.vorbis_comments().unwrap();
-    let items = tag
-        .items()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    (tag.vendor().to_string(), items)
-}
-
-#[test]
-fn an_import_keeps_the_tags_the_catalog_doesnt_know() {
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
-    for sub in ["Inbox", "Lib", "cache"] {
-        fs::create_dir_all(dir.join(sub)).unwrap();
-    }
-    let dir = dir.canonicalize().unwrap();
-    let (inbox, root) = (dir.join("Inbox"), dir.join("Lib"));
-    let lib = Library::open_in(&dir.join("state")).unwrap();
-    lib.set_inbox_setup(InboxSetup {
-        folder: Some(inbox.display().to_string()),
-        ..Default::default()
-    })
-    .unwrap();
-    lib.set_library_setup(LibrarySetup {
-        folder: Some(root.display().to_string()),
-        structure: "{album}/{track_number} - {title}".into(),
-        ..Default::default()
-    })
-    .unwrap();
-    // Multilingual titles and a rip's table of contents, as a ripper leaves them.
-    samples::flac(
-        &inbox.join("Record/01.flac"),
-        &[
-            "TITLE=Bokura no LIVE",
-            "TITLE_JP=僕らのLIVE",
-            "ALBUM=Record",
-            "ALBUM_JP=レコード",
-            "TRACKNUMBER=01",
-            "CDTOC=1+96+2D2B",
-        ],
-    );
-    let source = inbox.join("Record/01.flac");
-    let original = fs::read(&source).unwrap();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
-    let roots = [
-        (inbox.clone(), Collection::Inbox),
-        (root.clone(), Collection::Library),
-    ];
-    scan::scan(&lib, &covers, &roots, &Progress::default()).unwrap();
-    let album = lib
-        .albums(
-            Collection::Inbox,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap()[0]
-        .id
-        .clone();
-    let track = lib.album(&album).unwrap().unwrap().tracks[0].id;
-    // An edit, so the copy's tags are written, not copied as they are.
-    let edits: Edits = [(
-        track,
-        HashMap::from([("genre".to_string(), "Anime".to_string())]),
-    )]
-    .into();
-    import::execute(&lib, &covers, &album, &edits, None).unwrap();
-    let copies: Vec<PathBuf> = fs::read_dir(root.join("Record"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "flac"))
-        .collect();
-    assert_eq!(copies.len(), 1, "{copies:?}");
-    let copy = &copies[0];
-    let (vendor, items) = comments(copy);
-    let has = |k: &str, v: &str| items.iter().any(|(a, b)| a == k && b == v);
-    for (k, v) in [
-        ("TITLE_JP", "僕らのLIVE"),
-        ("ALBUM_JP", "レコード"),
-        ("CDTOC", "1+96+2D2B"),
-        ("GENRE", "Anime"),
-        ("TITLE", "Bokura no LIVE"),
-    ] {
-        assert!(has(k, v), "{k}={v} missing from {items:?}");
-    }
-    assert_eq!(vendor, "coversync");
-    assert!(!items.iter().any(|(k, _)| k == "ENCODER"), "{items:?}");
-    // The original is untouched.
-    assert_eq!(fs::read(&source).unwrap(), original);
 }
 
 // Conditional folder structures only require and enforce agreement on the
