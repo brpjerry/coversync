@@ -1453,7 +1453,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
     assert!(plan2f.disagree.is_empty(), "{:?}", plan2f.disagree);
 
     // 2g. Length-limited tag agreeing after truncation across branches (`Sony US` / `Sony UK` -> `Sony`),
-    // and optional suppressed by single-disc rule (`Indie<{disc_number}-{label}>` vs `{label}`).
+    // while a label only one track has is named, even where the other's folder has that text.
     let s2g = setup(
         "cross-branch-limit",
         r#"{% if track_number == "01" %}{label:4}/Lead - {% else %}{label:4}/{% endif %}{title}"#,
@@ -1472,7 +1472,7 @@ fn compound_condition_attribution_and_unparseable_year_attention() {
         &[("disc_total", "1")],
         &[("disc_total", "1"), ("label", "Indie")],
     ]);
-    assert!(suppressed.disagree.is_empty(), "{:?}", suppressed.disagree);
+    assert_eq!(suppressed.disagree, ["label"]);
 
     // 2h. `{album:6}` still flags distinct album titles (`Record US` vs `Record UK`) so the index
     // doesn't split one folder into two Library albums; `<{track_number} of {track_total} - >`
