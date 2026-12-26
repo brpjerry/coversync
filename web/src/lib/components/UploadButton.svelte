@@ -15,7 +15,11 @@
 	let files = $state<HTMLInputElement>();
 	let menu = $state<{ x: number; y: number } | null>(null);
 
+	/** Android's WebView (the app) asks for files when a page wants a folder. */
+	const picksFolders = !navigator.userAgent.includes('; wv)');
+
 	function toggle() {
+		if (!picksFolders) return files?.click();
 		if (menu || !button) return (menu = null);
 		// Below the button, its right edge lined up with the button's.
 		const r = button.getBoundingClientRect();
@@ -36,8 +40,8 @@
 	onclick={toggle}
 	aria-label="Upload to Inbox"
 	title="Upload to Inbox"
-	aria-haspopup="menu"
-	aria-expanded={!!menu}
+	aria-haspopup={picksFolders ? 'menu' : undefined}
+	aria-expanded={picksFolders ? !!menu : undefined}
 >
 	<Upload size={17} />
 </button>

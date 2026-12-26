@@ -192,10 +192,10 @@ class Syncer(private val context: Context, private val store: Store) {
     }
 
     /**
-     * With the app in sight: [start]s a sync whenever the server tells of a
+     * With the app in sight: starts a sync whenever the server tells of a
      * change, until cancelled or the token is refused.
      */
-    suspend fun follow(start: (Reason, Terms?) -> Unit) = coroutineScope {
+    suspend fun follow() = coroutineScope {
         launch {
             check.collectLatest {
                 while (it is Check.Away) {
@@ -211,7 +211,7 @@ class Syncer(private val context: Context, private val store: Store) {
             usable {
                 while (true) {
                     check()
-                    replica.watch().use { follow(it, start) }
+                    replica.watch().use { follow(it) }
                     _last.value = null // what it waited for
                 }
             }
@@ -219,7 +219,7 @@ class Syncer(private val context: Context, private val store: Store) {
     }
 
     /** Until a sync that waited for its terms may start: what's due is then asked anew. */
-    private suspend fun follow(watch: Watch, start: (Reason, Terms?) -> Unit) {
+    private suspend fun follow(watch: Watch) {
         watch.synced(reached)
         var failures = 0
         var due = watch.next()
@@ -236,7 +236,7 @@ class Syncer(private val context: Context, private val store: Store) {
                 due = merge(allowed, flow { emit(watch.next(LOOK_AGAIN)) }).first() ?: return
                 continue
             }
-            val (report, stopped) = ended.onSubscription { start(due.reason, terms) }.first()
+            val (report, stopped) = ended.onSubscription { SyncService.start(context, due.reason, terms) }.first()
             if (stopped == Stopped.BY_TERMS) continue
             val complete = report?.outcome == Outcome.COMPLETE
             // Stopped by hand, it waits for the next change.
@@ -258,6 +258,11 @@ class Syncer(private val context: Context, private val store: Store) {
     fun stop() {
         _running.update { it?.copy(stopping = true) }
         stop?.stop()
+    }
+
+    /** The server refused [pairing]'s token elsewhere. For any thread. */
+    fun refused(pairing: Pairing) {
+        if (pairing == store.pairing.value) _check.value = Check.Refused
     }
 
     /** Leaves another server or folder, and what was said of it. */

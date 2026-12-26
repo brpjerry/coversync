@@ -66,7 +66,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _attempt.value = try {
                 val paired = pair(server, code, phoneName(), BuildConfig.VERSION_NAME)
-                store.pair(Pairing(paired.server, paired.name, paired.token))
+                store.pair(Pairing(paired.server, paired.name, paired.token, paired.manages))
                 syncer.reset()
                 AutoSync.schedule(getApplication())
                 refresh()
@@ -99,7 +99,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Syncs as the server tells of changes, while the app is in sight. */
-    suspend fun follow() = syncer.follow { reason, terms -> SyncService.start(getApplication(), reason, terms) }
+    suspend fun follow() = syncer.follow()
 
     fun sync() = SyncService.start(getApplication())
 

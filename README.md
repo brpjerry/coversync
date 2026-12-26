@@ -406,9 +406,9 @@ crates/coversync-replica  shared client sync engine; `cargo run -p coversync-rep
 crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the Library:
                         `coversync run` is the background sync agent
 crates/coversyncd       axum HTTP API with the web UI embedded in the binary
-crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop app
+crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop and Android apps
 crates/coversync-desktop-core  desktop app settings, server management, and launch logic (separate from the GUI)
-crates/coversync-ffi    pairing and the sync engine for the Android app, through UniFFI
+crates/coversync-ffi    pairing, the sync engine and the proxy for the Android app, through UniFFI
 crates/paste            stands in for the unmaintained `paste` crate (see Develop)
 web/                    SvelteKit / Svelte 5 single-page app
 apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
@@ -1133,8 +1133,9 @@ device**.
 ## Android app
 
 `apps/android` keeps a copy of a server's Library in a folder on an Android
-phone (Android 11 or later), where any music app can play it. So far it pairs
-and syncs; browsing and playback are planned.
+phone (Android 11 or later), where any music app can play it. So far it pairs,
+syncs and opens the server's web UI; browsing and playback of its own are
+planned.
 
 - **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
   and sync**, then scan the QR code with the phone's camera or the app's
@@ -1161,6 +1162,11 @@ and syncs; browsing and playback are planned.
   delays the checks of apps that are rarely opened, unless you choose **Allow in
   the background**. If the folder was emptied or its card is out, only **Sync
   now** downloads the Library again.
+- **Manage library** opens the server's web UI in the app, already signed in,
+  for importing, tagging and setup. As in the desktop app, it comes through a
+  proxy on the phone (`crates/coversync-proxy`), which only the app can use.
+  You can upload one or more files at once, but not a folder, which Android's
+  WebView can't choose. A phone added with **Sync only** doesn't have it.
 
 Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
 later), and Rust's Android targets:

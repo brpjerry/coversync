@@ -1,6 +1,6 @@
-//! What the Android app (`apps/android`) uses of the Rust code: pairing, and
-//! the sync engine on a folder of shared storage. UniFFI writes the Kotlin
-//! side. A panic in here reaches Kotlin as an exception.
+//! What the Android app (`apps/android`) uses of the Rust code: pairing, the
+//! sync engine on a folder of shared storage, and the proxy its WebView loads
+//! the server's web UI from. UniFFI writes the Kotlin side. A panic in here reaches Kotlin as an exception.
 //!
 //! The app calls [`android::init`] first, once: checking certificates goes
 //! through Android, so whatever the app trusts, a server's private CA the
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use coversync_proxy::{AboutApp, Upstream};
+use coversync_proxy::{AboutApp, Proxy, Upstream};
 use coversync_replica::{
     Again, CancellationToken, Client, Engine, FsStorage, Options, Server, StatusCheck, Tls, Token,
     WatchOptions,
@@ -502,5 +502,56 @@ impl Watch {
     /// Asks the server again: a sync that was due didn't happen.
     pub async fn check_soon(&self) {
         self.0.lock().await.check_soon();
+    }
+}
+
+/// Told when the server refuses this phone's token, on any thread.
+#[uniffi::export(with_foreign)]
+pub trait RefusedListener: Send + Sync {
+    fn refused(&self);
+}
+
+/// The server's web UI for this app's WebView. It comes through a proxy on
+/// this phone, as in the desktop app: a WebView can't send the token with
+/// every request itself.
+#[derive(uniffi::Object)]
+pub struct WebUi(Proxy);
+
+#[uniffi::export]
+impl WebUi {
+    /// Listens on `port` if it's free, for as long as the app runs. What the
+    /// page remembers belongs to its address, the port included.
+    #[uniffi::constructor]
+    pub async fn start(
+        server: String,
+        token: String,
+        port: Option<u16>,
+        listener: Arc<dyn RefusedListener>,
+    ) -> Result<Arc<Self>, SyncError> {
+        let upstream = Upstream::parse(&server).map_err(|e| SyncError::Failed {
+            reason: e.to_string(),
+        })?;
+        let token = coversync_proxy::Token::new(token).ok_or(SyncError::Unauthorized)?;
+        let start = Proxy::builder()
+            .upstream(Some(
+                upstream.with_authorization(Some(token.authorization())),
+            ))
+            .preferred_port(port)
+            .on_rejected(move |_| listener.refused())
+            .start();
+        let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
+            reason: format!("Can't show the server's pages: {e}."),
+        })?;
+        Ok(Arc::new(Self(proxy)))
+    }
+
+    pub fn port(&self) -> u16 {
+        self.0.addr().port()
+    }
+
+    /// The address to open. It holds a secret of this launch: other apps can
+    /// reach the port, but not the pages.
+    pub fn address(&self) -> String {
+        self.0.entry_url()
     }
 }
