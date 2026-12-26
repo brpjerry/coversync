@@ -5,21 +5,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class SyncerTest {
-    private val pending = Status(
-        pendingFiles = 3u,
-        pendingBytes = 90u,
-        preparing = 0u,
-        requested = false,
-        changedAt = 1_000,
-        autoEnabled = true,
-        quietSeconds = 60u,
-        unmeteredOnly = true,
-        chargingOnly = false,
-        lastAt = null,
-        lastOutcome = null,
-    )
+/** Three files to sync since second 1,000, by a phone that waits for a minute of quiet and for Wi-Fi. */
+internal val pending = Status(
+    pendingFiles = 3u,
+    pendingBytes = 90u,
+    preparing = 0u,
+    requested = false,
+    changedAt = 1_000,
+    autoEnabled = true,
+    quietSeconds = 60u,
+    unmeteredOnly = true,
+    chargingOnly = false,
+    lastAt = null,
+    lastOutcome = null,
+)
 
+class SyncerTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun aSyncIsDueOnceTheLibraryHasBeenQuiet() {

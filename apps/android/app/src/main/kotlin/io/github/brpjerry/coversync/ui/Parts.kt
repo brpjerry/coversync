@@ -84,6 +84,10 @@ fun RoundButton(
     Box(contentAlignment = Alignment.Center) { Icon(painterResource(icon), description, Modifier.size(22.dp)) }
 }
 
+/** Something needs a look. */
+@Composable
+fun Dot(modifier: Modifier = Modifier) = Box(modifier.size(12.dp).background(warning, CircleShape))
+
 /** A rounded button with a word or two. */
 @Composable
 fun Pill(onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false, content: @Composable RowScope.() -> Unit) = Surface(
@@ -119,7 +123,11 @@ fun SearchField(query: TextFieldState, hint: String, modifier: Modifier = Modifi
         lineLimits = TextFieldLineLimits.SingleLine,
         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
         decorator = { field ->
-            Row(Modifier.padding(start = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Row(
+                Modifier.padding(start = 16.dp, end = if (query.text.isEmpty()) 16.dp else 0.dp),
+                Arrangement.spacedBy(12.dp),
+                Alignment.CenterVertically,
+            ) {
                 Icon(painterResource(R.drawable.ic_search), null, Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
                 Box(Modifier.weight(1f)) {
                     if (query.text.isEmpty()) {

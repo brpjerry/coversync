@@ -41,13 +41,42 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
 
 /** A sync under way. */
 data class Running(
     val phase: Phase = Phase.Starting,
     val progress: Progress? = null,
     val stopping: Boolean = false,
+    /** In milliseconds since 1970. */
+    val beganAt: Long = System.currentTimeMillis(),
 )
+
+/** What a sync did. Times are in milliseconds since 1970. */
+@Serializable
+data class LastSync(
+    val beganAt: Long,
+    val endedAt: Long,
+    val complete: Boolean,
+    /** By the user, or because the phone no longer met its terms. */
+    val stopped: Boolean,
+    /** Why it isn't complete, if the engine said. */
+    val message: String?,
+    val files: Long,
+    val bytes: Long,
+    val deleted: Long,
+    /** Room the phone would still need. */
+    val shortBytes: Long,
+    val failed: Int,
+    /** The first of those that [failed]. */
+    val failures: List<Failure>,
+) {
+    val took get() = endedAt - beganAt
+
+    /** A file that couldn't be put in the folder, and the engine's words for why. */
+    @Serializable
+    data class Failure(val path: String, val error: String, val detail: String?)
+}
 
 /** What the server last said, or why it couldn't be asked. */
 sealed interface Check {
@@ -75,6 +104,9 @@ private enum class Stopped {
 /** The engine's own folder in the synced one. */
 const val OWN_FOLDER = ".coversync-replica"
 
+/** The most files of a sync remembered as failed. */
+private const val FAILURES = 100
+
 /** How often a sync that's held up is looked at again. */
 private val LOOK_AGAIN = 30.seconds
 
@@ -87,7 +119,7 @@ class Syncer(private val context: Context, private val store: Store) {
     private val conditions = Conditions(context)
     private val _running = MutableStateFlow<Running?>(null)
     private val _check = MutableStateFlow<Check>(Check.Asking)
-    private val _last = MutableStateFlow<String?>(null)
+    private val _emptied = MutableStateFlow(false)
     private val ended = MutableSharedFlow<Ended>(extraBufferCapacity = 1)
     private val opening = Mutex()
     private var open: Triple<Pairing, File, Replica>? = null
@@ -100,8 +132,8 @@ class Syncer(private val context: Context, private val store: Store) {
     val running: StateFlow<Running?> = _running.asStateFlow()
     val check: StateFlow<Check> = _check.asStateFlow()
 
-    /** What's worth telling of the last sync since the app started. */
-    val last: StateFlow<String?> = _last.asStateFlow()
+    /** Whether a sync that's due waits because the folder's copy is gone. */
+    val emptied: StateFlow<Boolean> = _emptied.asStateFlow()
 
     /** How many syncs began since the app started. */
     var begun = 0
@@ -134,7 +166,7 @@ class Syncer(private val context: Context, private val store: Store) {
         if (!_running.compareAndSet(null, Running())) return
         checking?.cancel()
         val (pairing, folder) = store.pairing.value to store.folder.value
-        _last.value = null
+        _emptied.value = false
         begun++
         store.filesRead = false
         var report: Report? = null
@@ -161,6 +193,7 @@ class Syncer(private val context: Context, private val store: Store) {
                 else -> null
             }
             stop = null
+            val beganAt = _running.value!!.beganAt
             _running.value = null
             val left = pairing != store.pairing.value || folder != store.folder.value
             // Other apps see new, changed and removed files only after this.
@@ -173,17 +206,36 @@ class Syncer(private val context: Context, private val store: Store) {
                 store.filled = true
             }
             ended.tryEmit(Ended(report, stopped))
-            when {
-                left -> _last.value = null
-                stopped == Stopped.BY_TERMS && terms != null -> _last.value = terms.waitWords()
-                report != null -> _last.value = report.words()
-            }
+            if (report != null && !left) remember(report, beganAt)
             // If it failed, why is on the screen already.
-            if (left || report != null || _last.value != null) {
+            if (left || report != null || stopped != null) {
                 _check.value = Check.Asking
                 check()
             }
         }
+    }
+
+    private fun remember(report: Report, beganAt: Long) {
+        val complete = report.outcome == Outcome.COMPLETE
+        // Many syncs only find that there's nothing to do, which says nothing
+        // new. Files that failed stay out until they change.
+        val last = store.last.value
+        if (complete && report.changedNothing() && last != null && (last.complete || last.failed > 0)) return
+        store.setLast(
+            LastSync(
+                beganAt = beganAt,
+                endedAt = System.currentTimeMillis(),
+                complete = complete,
+                stopped = report.outcome == Outcome.STOPPED,
+                message = report.message,
+                files = report.files.toLong(),
+                bytes = report.bytes.toLong(),
+                deleted = report.deleted.toLong(),
+                shortBytes = report.shortBytes.toLong(),
+                failed = report.failed.size,
+                failures = report.failed.take(FAILURES).map { LastSync.Failure(it.path, it.error, it.detail) },
+            ),
+        )
     }
 
     /** With the app closed: one look at the server, and the sync it calls for. */
@@ -218,7 +270,7 @@ class Syncer(private val context: Context, private val store: Store) {
                 while (true) {
                     check()
                     replica.watch().use { follow(it) }
-                    _last.value = null // what it waited for
+                    _emptied.value = false
                 }
             }
         }
@@ -232,7 +284,7 @@ class Syncer(private val context: Context, private val store: Store) {
         while (true) {
             val terms = Terms(due.unmeteredOnly, due.chargingOnly).takeIf { due.reason != Reason.USER }
             if (terms != null && emptied()) {
-                _last.value = "The folder was emptied or isn't there. Sync now downloads the Library again."
+                _emptied.value = true
                 due = watch.next(LOOK_AGAIN)
                 continue
             }
@@ -278,7 +330,7 @@ class Syncer(private val context: Context, private val store: Store) {
         open = null
         reached = null
         _check.value = Check.Asking
-        _last.value = null
+        _emptied.value = false
     }
 
     private val listener = object : SyncListener {
@@ -291,7 +343,7 @@ class Syncer(private val context: Context, private val store: Store) {
     } catch (e: SyncException) {
         when (e) {
             is SyncException.Unauthorized -> _check.value = Check.Refused
-            is SyncException.Stopped -> _last.value = "Sync stopped."
+            is SyncException.Stopped -> {}
             is SyncException.Away -> _check.value = Check.Away(e.reason)
             is SyncException.Failed -> {
                 // The folder may be another by now, or its card back.
@@ -335,11 +387,3 @@ private fun Report.changedNothing() = files == 0uL && moved == 0uL && deleted ==
  */
 fun Status.dueAt(now: Long, filled: Boolean): Boolean =
     autoEnabled && (pendingFiles > 0u || !filled) && now >= (changedAt ?: 0) + quietSeconds.toLong()
-
-/** A sync's end in words, if there's more to say than that all is synced. */
-private fun Report.words(): String? = message?.replaceFirstChar(Char::uppercase) ?: when (outcome) {
-    Outcome.COMPLETE -> null
-    Outcome.PARTIAL -> "Some files are left for the next sync."
-    Outcome.STOPPED -> "Sync stopped."
-    Outcome.FAILED -> "The sync failed."
-}

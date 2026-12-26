@@ -1152,6 +1152,10 @@ Playback in the app is planned.
   return to the app. On a metered network, the app only downloads the covers you
   look at. A cloud on a cover means the album isn't on this phone, a ring that
   part of it is.
+- **Menu.** The button beside the search field, or a swipe to the right over the
+  albums, opens the menu: the server and whether it's in reach, **Manage
+  library**, **Sync**, and **Settings** with the folder, auto sync, and the
+  server.
 - **Files.** To sync, the app needs **All files access**, which it asks for,
   because the sync engine writes to the folder directly rather than through
   Android's slower file APIs. The folder is `Music/Coversync` unless you choose
@@ -1162,7 +1166,10 @@ Playback in the app is planned.
   asks whether to allow it the first time you choose **Sync now**. Stop lasts
   until the next automatic sync. Android allows this for 6 hours a day; opening
   the app resets the limit, and the next sync picks up where the last one
-  stopped.
+  stopped. The button at the top right opens the **Sync** page: how far a running
+  sync is, its speed (the average of the last 20 seconds) and the files it's
+  copying, or else what's waiting and why. It also shows what the last sync
+  copied, what it couldn't, and how much room is left.
 - **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
   period, and whether it needs an unmetered network or charging. With the app
   open, a change arrives once the quiet period is over, and **Sync now** in

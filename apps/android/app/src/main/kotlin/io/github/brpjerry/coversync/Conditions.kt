@@ -22,11 +22,18 @@ data class Terms(val unmeteredOnly: Boolean, val chargingOnly: Boolean)
 
 val Status.terms get() = Terms(unmeteredOnly, chargingOnly)
 
+/** What the phone is connected to. */
+data class Phone(val online: Boolean, val unmetered: Boolean, val charging: Boolean) {
+    fun allows(terms: Terms) = online && (unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
+}
+
 /** The phone's network and power, as they change. */
 class Conditions(private val context: Context) {
-    fun allow(terms: Terms): Flow<Boolean> = combine(connection, charging) { connection, charging ->
-        connection != null && (connection.unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
+    val phone: Flow<Phone> get() = combine(connection, charging) { connection, charging ->
+        Phone(connection != null, connection?.unmetered == true, charging)
     }.distinctUntilChanged()
+
+    fun allow(terms: Terms): Flow<Boolean> = phone.map { it.allows(terms) }.distinctUntilChanged()
 
     /** The network in use, if there's one. */
     val networks: Flow<Network?> get() = connection.map { it?.network }.distinctUntilChanged()

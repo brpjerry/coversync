@@ -27,11 +27,15 @@ class Store(context: Context) {
     private val prefs = context.getSharedPreferences("coversync", Context.MODE_PRIVATE)
     private val _pairing = MutableStateFlow(readPairing())
     private val _folder = MutableStateFlow(File(prefs.getString(FOLDER, null) ?: DEFAULT_FOLDER))
+    private val _last = MutableStateFlow(prefs.getString(LAST, null)?.let { json.decodeFromString<LastSync>(it) })
 
     val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
 
     /** The folder on shared storage that the copy of the Library is in. */
     val folder: StateFlow<File> = _folder.asStateFlow()
+
+    /** The last sync of this folder that did something, or didn't get to its end. */
+    val last: StateFlow<LastSync?> = _last.asStateFlow()
 
     /** Whether the folder has held a whole copy of this server's Library. */
     var filled: Boolean
@@ -57,7 +61,9 @@ class Store(context: Context) {
             remove(WEB_PORT)
             remove(FILLED)
             remove(FILES_READ)
+            remove(LAST)
         }
+        _last.value = null
         _pairing.value = pairing
     }
 
@@ -77,8 +83,15 @@ class Store(context: Context) {
         prefs.edit {
             putString(FOLDER, folder.path)
             remove(FILLED)
+            remove(LAST)
         }
+        _last.value = null
         _folder.value = folder
+    }
+
+    fun setLast(last: LastSync) {
+        prefs.edit { putString(LAST, json.encodeToString(last)) }
+        _last.value = last
     }
 
     /** None if the token's key is gone, too: pairing again makes another. */
@@ -98,6 +111,7 @@ class Store(context: Context) {
         const val FILLED = "filled"
         const val WEB_PORT = "web port"
         const val FILES_READ = "files-read"
+        const val LAST = "last-sync"
 
         // A debug build beside the real app stays out of its folder.
         val DEFAULT_FOLDER = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)

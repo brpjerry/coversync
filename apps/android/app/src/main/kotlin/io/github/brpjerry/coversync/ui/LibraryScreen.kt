@@ -2,7 +2,6 @@ package io.github.brpjerry.coversync.ui
 
 import android.text.format.DateUtils
 import android.view.accessibility.AccessibilityManager
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -29,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -104,6 +101,7 @@ fun LibraryScreen(
     grid: LazyGridState,
     cover: @Composable (String) -> Modifier,
     onOpen: (Album) -> Unit,
+    onMenu: () -> Unit,
     onSync: () -> Unit,
 ) {
     val shown by library.shown.collectAsStateWithLifecycle()
@@ -112,8 +110,6 @@ fun LibraryScreen(
     val filters by library.filters.collectAsStateWithLifecycle()
     val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
 
-    // The keyboard, while it's up, goes back by itself.
-    BackHandler(library.query.text.isNotEmpty() && !WindowInsets.isImeVisible) { library.query.clearText() }
     // Another search, sort or filter starts at the top again.
     LaunchedEffect(Unit) {
         snapshotFlow { Triple(library.query.text.toString(), filters, shown?.sort) }.drop(1).collect { grid.scrollToItem(0) }
@@ -194,24 +190,33 @@ fun LibraryScreen(
                 .padding(top = insets.calculateTopPadding() + BAR_ROOM, bottom = BAR_ROOM * 2),
             Arrangement.spacedBy(10.dp),
         ) {
+            RoundButton(R.drawable.ic_menu, "Menu", onMenu)
             SearchField(library.query, "Search", Modifier.weight(1f))
-            SyncButton(model, attention = !storageAllowed, onSync)
+            SyncButton(model, onSync)
         }
     }
 }
 
-/** To the Sync screen, with a sync's progress around it, or a dot when something there needs a look. */
+/** Whether something keeps this phone from syncing that the Sync page can solve. */
 @Composable
-private fun SyncButton(model: MainModel, attention: Boolean, onClick: () -> Unit) {
-    val running by model.running.collectAsStateWithLifecycle()
+fun needsLook(model: MainModel): Boolean {
+    val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
+    val emptied by model.emptied.collectAsStateWithLifecycle()
     val check by model.check.collectAsStateWithLifecycle()
+    return !storageAllowed || emptied || check is Check.Failed || check == Check.Refused
+}
+
+/** To the Sync page, with a sync's progress around it, or a dot when something there needs a look. */
+@Composable
+private fun SyncButton(model: MainModel, onClick: () -> Unit) {
+    val running by model.running.collectAsStateWithLifecycle()
     val words = running?.words(LocalContext.current)
-    val dot = attention || check is Check.Failed || check == Check.Refused
+    val dot = needsLook(model)
     Box {
         RoundButton(R.drawable.ic_sync, words?.title ?: if (dot) "Sync, needs attention" else "Sync", onClick)
         val ring = Modifier.size(BAR)
         when {
-            words == null -> if (dot) Box(Modifier.align(Alignment.TopEnd).size(12.dp).background(warning, CircleShape))
+            words == null -> if (dot) Dot(Modifier.align(Alignment.TopEnd))
             words.fraction == null -> CircularProgressIndicator(ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
             else -> CircularProgressIndicator({ words.fraction }, ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
         }
@@ -329,7 +334,7 @@ private fun Waiting(library: LibraryModel) {
         null -> Box(Modifier.fillMaxWidth().padding(top = 120.dp), Alignment.Center) { CircularProgressIndicator() }
         Trouble.OFFLINE -> Message("You're offline", "Your albums show up here once this phone has reached the server.")
         Trouble.SERVER -> Message("Can't reach the server", "Your albums show up here once this phone has reached it.")
-        Trouble.REFUSED -> Message("This phone was removed from the server", "Unpair it in Sync, then pair it again.")
+        Trouble.REFUSED -> Message("This phone was removed from the server", "Pair it again in Sync.")
     }
 }
 

@@ -14,8 +14,10 @@ import io.github.brpjerry.coversync.engine.pair
 import io.github.brpjerry.coversync.engine.readPairLink
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -34,7 +36,14 @@ class MainModel(app: Application) : AndroidViewModel(app) {
     val folder = store.folder
     val running = syncer.running
     val check = syncer.check
-    val last = syncer.last
+    val emptied = syncer.emptied
+    val last = store.last
+
+    /** Whether the folder has had the whole Library. The server can't tell of a new folder. */
+    val filled get() = store.filled
+
+    /** None before Android has said. */
+    val phone: StateFlow<Phone?> = Conditions(app).phone.stateIn(viewModelScope, SharingStarted.WhileSubscribed(), null)
 
     /** A link that was opened or scanned, until the user has answered it. */
     val link: StateFlow<PairLink?> = _link.asStateFlow()

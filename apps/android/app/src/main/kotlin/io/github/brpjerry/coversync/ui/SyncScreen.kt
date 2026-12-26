@@ -1,141 +1,241 @@
 package io.github.brpjerry.coversync.ui
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Environment
-import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brpjerry.coversync.Check
+import io.github.brpjerry.coversync.LastSync
+import io.github.brpjerry.coversync.LibraryModel
 import io.github.brpjerry.coversync.MainModel
-import io.github.brpjerry.coversync.ManageActivity
-import io.github.brpjerry.coversync.OWN_FOLDER
-import io.github.brpjerry.coversync.Pairing
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.Running
-import io.github.brpjerry.coversync.autoSyncWords
-import io.github.brpjerry.coversync.engine.Outcome
+import io.github.brpjerry.coversync.Trouble
+import io.github.brpjerry.coversync.count
+import io.github.brpjerry.coversync.doing
 import io.github.brpjerry.coversync.engine.Status
 import io.github.brpjerry.coversync.files
-import io.github.brpjerry.coversync.folderName
-import io.github.brpjerry.coversync.pickedFolder
+import io.github.brpjerry.coversync.longDuration
 import io.github.brpjerry.coversync.size
+import io.github.brpjerry.coversync.timeLeft
+import io.github.brpjerry.coversync.waitWords
 import io.github.brpjerry.coversync.words
-import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
+/** How a sync is doing, or how things stand without one. */
 @Composable
-fun SyncScreen(model: MainModel, pairing: Pairing) {
+fun SyncScreen(model: MainModel, library: LibraryModel) {
     val running by model.running.collectAsStateWithLifecycle()
-    val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
-    val attempt by model.attempt.collectAsStateWithLifecycle()
+    val emptied by model.emptied.collectAsStateWithLifecycle()
+    val last by model.last.collectAsStateWithLifecycle()
 
-    Text("Coversync", style = MaterialTheme.typography.headlineMedium)
-    attempt.problem?.let { Note(it, error = true) }
-    if (attempt.working) Note("Pairing…")
-    if (storageAllowed) {
-        LibrarySection(model, running)
-        AutoSyncSection(model)
-    } else {
-        StorageSection()
+    when (val now = running) {
+        null -> {
+            Standing(model, library)
+            LastSection(model)
+            // The server doesn't know when the folder is new or was emptied.
+            if (!emptied && (model.filled || last != null)) RoomSection(model, library)
+        }
+        else -> {
+            UnderWay(now, model::stop)
+            CopyingSection(now)
+        }
     }
-    FolderSection(model, enabled = running == null)
-    ServerSection(model, pairing, enabled = running == null && !attempt.working)
 }
 
 @Composable
-private fun StorageSection() = Section {
+private fun UnderWay(running: Running, stop: () -> Unit) {
     val context = LocalContext.current
-    Text("Allow access to your files", style = MaterialTheme.typography.titleMedium)
-    Note("Coversync keeps the Library in a folder where other music apps can play it too. Android calls this All files access.")
-    Button(
-        onClick = {
-            val here = "package:${context.packageName}".toUri()
-            try {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, here))
-            } catch (_: ActivityNotFoundException) {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { Text("Open settings") }
+    val fraction = running.words(context).fraction
+    val progress = running.progress?.takeIf { fraction != null }
+
+    Hero(running.doing(), ring = {
+        if (fraction == null) {
+            Turning()
+        } else {
+            val shown by animateFloatAsState(fraction, tween(900))
+            Ring(shown)
+            Text("${(fraction * 100).toInt()}%", fontSize = 38.sp, fontWeight = FontWeight.SemiBold, style = numbers)
+        }
+    })
+    Section {
+        if (progress != null) {
+            Fact("Files", "${count(progress.files)} of ${count(progress.filesTotal)}")
+            Fact("Data", "${size(context, progress.bytes)} of ${size(context, progress.bytesTotal)}")
+            Fact("Speed", if (progress.rate > 0u) "${size(context, progress.rate)}/s" else "–")
+            Fact("Time left", progress.timeLeft() ?: "–")
+        }
+        Fact("Started", clock(context, running.beganAt))
+    }
+    OutlinedButton(stop, Modifier.fillMaxWidth(), enabled = !running.stopping) {
+        Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Stop")
+    }
+}
+
+/** The files being copied. More than a few only wait for their turn to be saved. */
+@Composable
+private fun CopyingSection(running: Running) {
+    val paths = running.progress?.downloading.orEmpty().take(4)
+    if (paths.isEmpty()) return
+    Section(Modifier.animateContentSize()) {
+        Title("Copying now")
+        for (path in paths) key(path) { PathLines(path) }
+    }
+}
+
+/** Whether the phone has everything, or what's in the way, with the button that helps. */
+@Composable
+private fun Standing(model: MainModel, library: LibraryModel) {
+    val check by model.check.collectAsStateWithLifecycle()
+    val emptied by model.emptied.collectAsStateWithLifecycle()
+    val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
+    val phone by model.phone.collectAsStateWithLifecycle()
+    val trouble by library.trouble.collectAsStateWithLifecycle()
+    val now = check
+    val quiet = MaterialTheme.colorScheme.outline
+    val error = MaterialTheme.colorScheme.error
+
+    when {
+        now == Check.Refused || trouble == Trouble.REFUSED -> {
+            Hero(
+                "This phone was removed from the server", "Pair it again to go on syncing. The music in the folder stays.",
+                R.drawable.ic_alert, error,
+            )
+            Button(model::unpair, Modifier.fillMaxWidth()) { Text("Pair again") }
+        }
+        !storageAllowed -> {
+            Hero(
+                "Allow access to your files",
+                "Coversync keeps your library in a folder where other music apps can play it too. Android calls this All files access.",
+                R.drawable.ic_folder, warning,
+            )
+            val context = LocalContext.current
+            Button({ context.askForFiles() }, Modifier.fillMaxWidth()) { Text("Open settings") }
+        }
+        emptied -> {
+            Hero(
+                "The folder was emptied or isn't there",
+                "If it's on a card, put the card back in. Sync now downloads your library again.",
+                R.drawable.ic_folder, warning,
+            )
+            SyncButton(model)
+            FolderButton(model)
+        }
+        now is Check.Failed -> {
+            Hero("Can't sync", now.reason, R.drawable.ic_alert, error)
+            SyncButton(model)
+            FolderButton(model)
+        }
+        phone?.online == false -> {
+            Hero("Offline", "Syncs once the phone is online.", R.drawable.ic_cloud_off, quiet)
+            SyncButton(model)
+        }
+        now is Check.Away -> {
+            Hero("Can't reach the server", now.reason.replaceFirstChar(Char::uppercase), R.drawable.ic_cloud_off, quiet)
+            SyncButton(model)
+        }
+        now is Check.Known -> {
+            Known(model, now.status)
+            SyncButton(model)
+        }
+        else -> {
+            Hero("Asking the server…", ring = { Turning() })
+            SyncButton(model)
+        }
+    }
 }
 
 @Composable
-private fun LibrarySection(model: MainModel, running: Running?) = Section {
-    val check by model.check.collectAsStateWithLifecycle()
+private fun Known(model: MainModel, status: Status) {
+    val phone by model.phone.collectAsStateWithLifecycle()
     val last by model.last.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val short = last?.shortBytes ?: 0
+    val failed = last?.failed ?: 0
+    when {
+        // What doesn't fit stays pending.
+        short > 0 -> Hero(
+            "Not enough room", "This phone needs ${size(context, short.toULong())} more free space for the rest of your library.",
+            R.drawable.ic_alert, warning,
+        )
+        status.pendingFiles > 0u || status.preparing == 0uL && !model.filled -> {
+            val size = "${size(context, status.pendingBytes)} to download.".takeIf { status.pendingBytes > 0u }
+            val why = phone?.let { waitWords(status, it, last, now(), { at -> clock(context, at) }) }
+            Hero(
+                if (status.pendingFiles > 0u) "${files(status.pendingFiles)} to sync" else "Not synced yet",
+                listOfNotNull(size, why).joinToString(" "), R.drawable.ic_clock,
+            )
+        }
+        status.preparing > 0u ->
+            Hero("The server is preparing ${files(status.preparing)}", "They sync once they're ready.", R.drawable.ic_clock)
+        failed > 0 ->
+            Hero("${files(failed.toULong())} couldn't be copied", "Everything else is up to date.", R.drawable.ic_alert, warning)
+        else -> Hero("Up to date", null, R.drawable.ic_check)
+    }
+}
+
+@Composable
+private fun SyncButton(model: MainModel) {
     // Without it the sync runs all the same, only out of sight.
     val notify = rememberLauncherForActivityResult(RequestPermission()) { model.sync() }
-
-    if (running != null) {
-        val words = running.words(context)
-        Text(words.title, style = MaterialTheme.typography.titleMedium)
-        when (val fraction = words.fraction) {
-            null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            else -> LinearProgressIndicator({ fraction }, Modifier.fillMaxWidth())
-        }
-        words.detail?.let { Note(it) }
-        OutlinedButton(model::stop, Modifier.fillMaxWidth(), enabled = !running.stopping) {
-            Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Stop")
-        }
-        return@Section
-    }
-
-    when (val now = check) {
-        Check.Asking -> Text("Asking the server…", style = MaterialTheme.typography.titleMedium)
-        is Check.Known -> {
-            StatusWords(now.status)
-            last?.let { Note(it) }
-        }
-        is Check.Away -> {
-            Text("Can't reach the server", style = MaterialTheme.typography.titleMedium)
-            Note("A sync that was cut short picks up where it stopped.")
-            Note(now.reason)
-        }
-        is Check.Failed -> {
-            Text("Can't sync", style = MaterialTheme.typography.titleMedium)
-            Note(now.reason, error = true)
-        }
-        Check.Refused -> {
-            Text("This phone was removed from the server", style = MaterialTheme.typography.titleMedium)
-            Note("Pair it again to go on syncing. The music in the folder stays.")
-            Button(model::unpair, Modifier.fillMaxWidth()) { Text("Pair again") }
-            return@Section
-        }
-    }
     Button(
         onClick = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -153,139 +253,156 @@ private fun LibrarySection(model: MainModel, running: Running?) = Section {
 }
 
 @Composable
-private fun StatusWords(status: Status) {
-    val context = LocalContext.current
-    Text(
-        when {
-            status.pendingFiles > 0u -> "${files(status.pendingFiles)} to sync"
-            status.preparing > 0u -> "The server is preparing ${files(status.preparing)}"
-            status.lastAt == null -> "Not synced yet"
-            else -> "Up to date"
-        },
-        style = MaterialTheme.typography.titleMedium,
-    )
-    if (status.pendingBytes > 0u) Note("${size(context, status.pendingBytes)} to download")
-    status.lastAt?.let {
-        val at = it * DateUtils.SECOND_IN_MILLIS
-        val now = System.currentTimeMillis()
-        val ago = if (now - at < DateUtils.MINUTE_IN_MILLIS) {
-            "just now"
-        } else {
-            DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS)
-        }
-        Note(if (status.lastOutcome == Outcome.COMPLETE) "Last synced $ago" else "Last tried $ago")
-    }
-}
-
-@Composable
-private fun AutoSyncSection(model: MainModel) {
-    val check by model.check.collectAsStateWithLifecycle()
-    val backgroundAllowed by model.backgroundAllowed.collectAsStateWithLifecycle()
-    val status = (check as? Check.Known)?.status ?: return
+private fun LastSection(model: MainModel) {
+    val last = model.last.collectAsStateWithLifecycle().value ?: return
     val context = LocalContext.current
     Section {
-        Text("Auto sync", style = MaterialTheme.typography.titleMedium)
-        Text(autoSyncWords(status))
-        Note("Change this for the phone in Sync setup on the server.")
-        if (status.autoEnabled && !backgroundAllowed) {
-            Note("If you don't open Coversync for a while, Android puts its syncs off, unless you let it run in the background.")
-            OutlinedButton(
-                onClick = {
-                    val here = "package:${context.packageName}".toUri()
-                    @SuppressLint("BatteryLife") // Not on Google Play, whose rule this is.
-                    val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, here)
-                    context.startActivity(ask)
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Allow in the background") }
-        }
-    }
-}
-
-@Composable
-private fun FolderSection(model: MainModel, enabled: Boolean) = Section {
-    val folder by model.folder.collectAsStateWithLifecycle()
-    var problem by remember { mutableStateOf<String?>(null) }
-    var asking by rememberSaveable { mutableStateOf<File?>(null) }
-    val internal = Environment.getExternalStorageDirectory()
-    val pick = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val picked = pickedFolder(DocumentsContract.getTreeDocumentId(uri), internal)
-            .takeIf { uri.authority == "com.android.externalstorage.documents" }
-        problem = if (picked == null) "Choose a folder on this phone's storage." else null
+        Title("Last sync")
+        Fact("When", moment(context, last.endedAt, now()))
+        Fact("Took", if (last.took < 60_000) "${(last.took / 1000).coerceAtLeast(1)} s" else longDuration(last.took))
+        val size = if (last.bytes > 0) ", ${size(context, last.bytes.toULong())}" else ""
+        Fact("Copied", if (last.files > 0) files(last.files.toULong()) + size else "Nothing")
+        if (last.deleted > 0) Fact("Deleted", files(last.deleted.toULong()))
         when {
-            picked == null -> {}
-            // Its first sync starts by itself.
-            picked.list()?.isEmpty() == true || picked.resolve(OWN_FOLDER).exists() -> model.setFolder(picked)
-            else -> asking = picked
+            last.failed > 0 -> Failures(last)
+            last.stopped -> Note("It was stopped before the end.")
+            !last.complete -> Note(last.message?.replaceFirstChar(Char::uppercase) ?: "It didn't get to the end.")
         }
-    }
-
-    Text("Folder", style = MaterialTheme.typography.titleMedium)
-    Text(folderName(folder, internal))
-    problem?.let { Note(it, error = true) }
-    OutlinedButton({ pick.launch(null) }, Modifier.fillMaxWidth(), enabled) {
-        Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Change folder")
-    }
-
-    asking?.let {
-        AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text("Use a folder with files in it?") },
-            text = {
-                Text(
-                    "Syncing replaces a file in ${folderName(it, internal)} that has the same path and " +
-                        "name as one in the Library. Other files stay as they are.",
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    asking = null
-                    model.setFolder(it)
-                }) { Text("Use folder") }
-            },
-            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
-        )
     }
 }
 
 @Composable
-private fun ServerSection(model: MainModel, pairing: Pairing, enabled: Boolean) = Section {
-    var asking by rememberSaveable { mutableStateOf(false) }
-    val context = LocalContext.current
-
-    Text("Server", style = MaterialTheme.typography.titleMedium)
-    Text(pairing.server)
-    Note("This phone is called ${pairing.device} there.")
-    if (pairing.manages) {
-        val check by model.check.collectAsStateWithLifecycle()
-        OutlinedButton(
-            onClick = { context.startActivity(Intent(context, ManageActivity::class.java)) },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = check != Check.Refused,
-        ) { Text("Manage library") }
+private fun Failures(last: LastSync) {
+    var all by rememberSaveable { mutableStateOf(false) }
+    Text(
+        "${files(last.failed.toULong())} couldn't be copied. The next syncs leave " +
+            (if (last.failed == 1) "it out until it changes" else "them out until they change") +
+            ", or until you choose Retry in Sync setup on the server.",
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error,
+    )
+    val shown = if (all) last.failures else last.failures.take(3)
+    for (failure in shown) PathLines(failure.path, failure.words())
+    val more = last.failed - shown.size
+    when {
+        more == 0 -> {}
+        all -> Note("And ${count(more.toULong())} more.")
+        else -> TextButton({ all = true }) { Text("Show all") }
     }
-    OutlinedButton({ asking = true }, Modifier.fillMaxWidth(), enabled) { Text("Unpair") }
+}
 
-    if (asking) {
-        AlertDialog(
-            onDismissRequest = { asking = false },
-            title = { Text("Unpair this phone?") },
-            text = {
-                Text(
-                    "It stops syncing. The music in the folder stays. To carry on later, choose " +
-                        "Replace an existing device when you add it again.",
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    asking = false
-                    model.unpair()
-                }) { Text("Unpair") }
-            },
-            dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+/** What the music takes of the storage it's on. */
+@Composable
+private fun RoomSection(model: MainModel, library: LibraryModel) {
+    val folder by model.folder.collectAsStateWithLifecycle()
+    val held by library.files.collectAsStateWithLifecycle()
+    val room by produceState<Pair<Long, Long>?>(null, folder, held, now()) {
+        value = withContext(Dispatchers.IO) { folder.totalSpace to folder.usableSpace }
+    }
+    val (total, free) = room ?: return
+    // No such folder now.
+    if (total == 0L) return
+    val context = LocalContext.current
+    Section {
+        Title("Storage")
+        val other = (total - free - held.bytes).coerceAtLeast(0)
+        val parts = listOf(
+            Triple("Your library", held.bytes, MaterialTheme.colorScheme.primary),
+            Triple("Other files", other, MaterialTheme.colorScheme.outline),
+            Triple("Free", free, MaterialTheme.colorScheme.outlineVariant),
         )
+        Row(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape)) {
+            for ((_, bytes, color) in parts) if (bytes > 0) Box(Modifier.weight(bytes.toFloat()).fillMaxHeight().background(color))
+        }
+        for ((name, bytes, color) in parts) Fact(name, size(context, bytes.toULong()), color)
+    }
+}
+
+/** The page's head: a ring around how it stands, and that in words. */
+@Composable
+private fun Hero(title: String, text: String? = null, ring: @Composable () -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics(mergeDescendants = true) {},
+    Arrangement.spacedBy(6.dp),
+    Alignment.CenterHorizontally,
+) {
+    Box(Modifier.padding(bottom = 12.dp).size(148.dp), Alignment.Center) { ring() }
+    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+    if (text != null) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun Hero(
+    title: String, text: String?, @DrawableRes icon: Int, color: Color = MaterialTheme.colorScheme.primary,
+) = Hero(title, text) {
+    Box(Modifier.fillMaxSize().border(RING, color.copy(alpha = 0.35f), CircleShape))
+    Icon(painterResource(icon), null, Modifier.fillMaxSize(0.4f), color)
+}
+
+@Composable
+private fun Ring(fraction: Float) = CircularProgressIndicator(
+    { fraction }, Modifier.fillMaxSize().clearAndSetSemantics {},
+    strokeWidth = RING, trackColor = MaterialTheme.colorScheme.outlineVariant,
+)
+
+/** While there's no telling how long it takes. */
+@Composable
+private fun Turning() = CircularProgressIndicator(
+    Modifier.fillMaxSize(), strokeWidth = RING, trackColor = MaterialTheme.colorScheme.outlineVariant,
+)
+
+private val RING = 9.dp
+
+private val numbers @Composable get() = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = "tnum")
+
+@Composable
+private fun Title(text: String) = Text(text, style = MaterialTheme.typography.titleMedium)
+
+/** A line of a table. Large text takes two. */
+@Composable
+private fun Fact(name: String, value: String, dot: Color? = null) = FlowRow(
+    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+    Arrangement.SpaceBetween,
+) {
+    Row(Modifier.padding(end = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (dot != null) Box(Modifier.size(10.dp).background(dot, CircleShape))
+        Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Text(value, style = numbers)
+}
+
+/** A file's name over its folder, or over [why]. */
+@Composable
+private fun PathLines(path: String, why: String? = null) = Column(Modifier.semantics(mergeDescendants = true) {}) {
+    Text(path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+    Text(
+        why ?: path.substringBeforeLast('/', "").replace("/", " / "),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = if (why == null) 1 else 3, overflow = if (why == null) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
+    )
+}
+
+/** The time, which goes on while the page is open. */
+@Composable
+private fun now(): Long = produceState(System.currentTimeMillis()) {
+    while (true) {
+        delay(10_000)
+        value = System.currentTimeMillis()
+    }
+}.value
+
+private fun clock(context: Context, at: Long): String = DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_TIME)
+
+/** "5 minutes ago, 4:55 PM", "Yesterday, 4:55 PM". */
+private fun moment(context: Context, at: Long, now: Long): String = if (now - at < DateUtils.MINUTE_IN_MILLIS) {
+    "Just now"
+} else {
+    DateUtils.getRelativeDateTimeString(context, at, DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0).toString()
+}
+
+private fun Context.askForFiles() {
+    val here = "package:$packageName".toUri()
+    try {
+        startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, here))
+    } catch (_: ActivityNotFoundException) {
+        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
     }
 }

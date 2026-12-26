@@ -263,6 +263,8 @@ pub struct Progress {
     pub bytes_total: u64,
     /// Bytes a second, lately.
     pub rate: u64,
+    /// The paths of the files being downloaded, in the order they started.
+    pub downloading: Vec<String>,
 }
 
 /// Hears about a sync, on the engine's threads and a few times a second at
@@ -301,8 +303,19 @@ impl coversync_replica::Observer for Listening {
             bytes: p.bytes,
             bytes_total: p.bytes_total,
             rate: p.rate,
+            downloading: p.downloading.clone(),
         });
     }
+}
+
+/// A file that couldn't be put in the folder. The next syncs leave it out
+/// until it changes or someone chooses Retry in Sync setup.
+#[derive(uniffi::Record)]
+pub struct FailedFile {
+    pub path: String,
+    /// The server's word for it: `no_space`, `path_too_long`, `protected`, …
+    pub error: String,
+    pub detail: Option<String>,
 }
 
 /// What a sync did.
@@ -315,8 +328,7 @@ pub struct Report {
     pub bytes: u64,
     pub moved: u64,
     pub deleted: u64,
-    /// Files that couldn't be put in the folder.
-    pub failed: u64,
+    pub failed: Vec<FailedFile>,
     pub preparing: u64,
     /// Room the phone would still need.
     pub short_bytes: u64,
@@ -335,7 +347,15 @@ impl From<coversync_replica::Report> for Report {
             bytes: r.bytes,
             moved: r.moved,
             deleted: r.deleted,
-            failed: r.failed,
+            failed: r
+                .failed
+                .into_iter()
+                .map(|f| FailedFile {
+                    path: f.path,
+                    error: f.error,
+                    detail: f.detail,
+                })
+                .collect(),
             preparing: r.preparing,
             short_bytes: r.short_bytes,
             again_seconds: match r.again {

@@ -55,7 +55,10 @@ class Server(cache: File) {
 
     /** A line of `GET inventory`: a file this phone holds, or at a page's end where to go on. */
     @Serializable
-    data class Held(val path: String? = null, val track: Long? = null, val album: String? = null, val next: String? = null)
+    data class Held(
+        val path: String? = null, val size: Long = 0, val track: Long? = null, val album: String? = null,
+        val next: String? = null,
+    )
 
     /** The files this phone holds, as its syncs told the server. */
     suspend fun inventory(pairing: Pairing): List<Held> = buildList {
@@ -83,7 +86,10 @@ class Server(cache: File) {
         }
     }
 
-    /** Emits once it listens for the server's events, and whenever the Library changes. Ends when the server hangs up. */
+    /**
+     * Emits once it listens for the server's events, and whenever the Library
+     * or this phone's settings there change. Ends when the server hangs up.
+     */
     fun changes(pairing: Pairing): Flow<Unit> = callbackFlow {
         val request = pairing.request("api/sync/v1/events") { addQueryParameter("heartbeat", "$HEARTBEAT") }
         val call = client.newBuilder().readTimeout(HEARTBEAT * 2 + 10, TimeUnit.SECONDS).build().newCall(request.build())
@@ -97,7 +103,7 @@ class Server(cache: File) {
                     response.use {
                         it.check()
                         trySendBlocking(Unit)
-                        while (true) if ((it.body.source().readUtf8Line() ?: break) == "event: target") trySendBlocking(Unit)
+                        while (true) if ((it.body.source().readUtf8Line() ?: break) in CHANGES) trySendBlocking(Unit)
                     }
                 }
                 close(end.exceptionOrNull())
@@ -128,5 +134,6 @@ class Server(cache: File) {
     private companion object {
         /** Seconds between the event stream's signs of life. */
         const val HEARTBEAT = 30L
+        val CHANGES = setOf("event: target", "event: settings")
     }
 }

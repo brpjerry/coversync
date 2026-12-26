@@ -3,6 +3,7 @@ package io.github.brpjerry.coversync
 import android.content.Context
 import android.text.format.Formatter
 import io.github.brpjerry.coversync.engine.Phase
+import io.github.brpjerry.coversync.engine.Progress
 import io.github.brpjerry.coversync.engine.Status
 import java.io.File
 import java.util.Locale
@@ -34,10 +35,43 @@ fun autoSyncWords(status: Status): String = when {
         if (status.chargingOnly) ", while charging" else ""
 }
 
-/** What an automatic sync waits for that the phone no longer allowed. */
-fun Terms.waitWords(): String {
-    val conditions = listOfNotNull(if (unmeteredOnly) "on Wi-Fi" else "online", "charging".takeIf { chargingOnly })
-    return "The sync continues once the phone is ${conditions.joinToString(" and ")}."
+/** What a sync is doing now. */
+fun Running.doing(): String = if (stopping) "Stopping" else when (val now = phase) {
+    Phase.Starting -> "Starting"
+    Phase.Checking -> "Checking the folder"
+    is Phase.Planned -> if (now.moves + now.deletes > 0u) "Moving and deleting files" else "Copying files"
+    Phase.Downloading -> "Copying files"
+    Phase.Ending -> "Finishing"
+}
+
+/** How long the rest takes at this rate: none while there's no telling. */
+fun Progress.timeLeft(): String? {
+    if (rate == 0uL || bytesTotal <= bytes) return null
+    val seconds = ((bytesTotal - bytes) / rate).toLong()
+    return if (seconds < 60) "Less than a minute" else "About ${longDuration(seconds * 1000)}"
+}
+
+/** Why what's to sync isn't synced yet. Times are in milliseconds since 1970, which [clock] puts in words. */
+fun waitWords(status: Status, phone: Phone, last: LastSync?, now: Long, clock: (Long) -> String): String {
+    val quietAt = ((status.changedAt ?: 0) + status.quietSeconds.toLong()) * 1000
+    val terms = listOfNotNull(
+        if (status.unmeteredOnly) "on Wi-Fi" else "online",
+        "charging".takeIf { status.chargingOnly },
+    )
+    return when {
+        !status.autoEnabled -> "Auto sync is off for this phone."
+        !phone.allows(status.terms) -> "Syncs once the phone is ${terms.joinToString(" and ")}."
+        now < quietAt -> "Syncs at ${clock(quietAt)} if nothing else changes."
+        last?.stopped == true -> "The last sync was stopped. The next one starts when your library changes."
+        else -> "The next sync starts soon."
+    }
+}
+
+/** Why a file couldn't be put in the folder. */
+fun LastSync.Failure.words(): String = when (error) {
+    "no_space" -> "No space left"
+    "path_too_long" -> "Its path is too long for this phone"
+    else -> "Couldn't be saved: ${detail ?: error}"
 }
 
 fun count(n: ULong): String = "%,d".format(n.toLong())
