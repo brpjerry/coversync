@@ -2880,26 +2880,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let values = [("track_number", "1".to_string())];
-        // ID3v2.4: a PRIV frame with a data length indicator (flags 00 01),
-        // its payload led by the four-byte length.
-        let src = dir.join("dli.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x04\x00\x00\x00\x00\x00\x1e\
-              PRIV\x00\x00\x00\x14\x00\x01\x00\x00\x00\x10coversync\x00\x01\x02\x03\x04\x05\x06",
-        );
-        let refused = copy_with_tags(&src, &dir.join("dli-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("length-prefixed"));
-        assert!(!dir.join("dli-out.wav").exists());
-        // ID3v2.2: a title, and an XYZ frame with no ID3v2.4 name.
-        let src = dir.join("v22.wav");
-        wav_with_id3_chunk(
-            &src,
-            b"ID3\x02\x00\x00\x00\x00\x00\x14TT2\x00\x00\x05\x00SongXYZ\x00\x00\x03abc",
-        );
-        let refused = copy_with_tags(&src, &dir.join("v22-out.wav"), &values, None, false);
-        assert!(refused.unwrap_err().to_string().contains("XYZ"));
-        assert!(!dir.join("v22-out.wav").exists());
+        let cases: [(&[u8], &str); 2] = [
+            // ID3v2.4: a PRIV frame with a data length indicator (flags 00 01),
+            // its payload led by the four-byte length.
+            (
+                b"ID3\x04\x00\x00\x00\x00\x00\x1e\
+                  PRIV\x00\x00\x00\x14\x00\x01\x00\x00\x00\x10coversync\x00\x01\x02\x03\x04\x05\x06",
+                "length-prefixed",
+            ),
+            // ID3v2.2: a title, and an XYZ frame with no ID3v2.4 name.
+            (
+                b"ID3\x02\x00\x00\x00\x00\x00\x14TT2\x00\x00\x05\x00SongXYZ\x00\x00\x03abc",
+                "XYZ",
+            ),
+        ];
+        let (src, dest) = (dir.join("in.wav"), dir.join("out.wav"));
+        for (id3, reason) in cases {
+            wav_with_id3_chunk(&src, id3);
+            let refused = copy_with_tags(&src, &dest, &values, None, false);
+            assert!(refused.unwrap_err().to_string().contains(reason));
+            assert!(!dest.exists(), "{reason}");
+        }
     }
 
     #[test]
@@ -3905,48 +3906,31 @@ mod tests {
                 scope: rules::CustomTagScope::Track,
             },
         ];
-        let p_flac = dir.join("a.flac");
-        flac_with_comments(&p_flac, &[]);
-        let p_mp3 = dir.join("a.mp3");
-        fs::write(&p_mp3, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
-        let p_m4a = dir.join("a.m4a");
-        fs::write(&p_m4a, include_bytes!("../tests/fixtures/silence.m4a")).unwrap();
-        for (name, p) in [("a.flac", p_flac), ("a.mp3", p_mp3), ("a.m4a", p_m4a)] {
-            let set = vec![
+        let mp3 = include_bytes!("../tests/fixtures/silence.mp3");
+        let m4a = include_bytes!("../tests/fixtures/silence.m4a");
+        flac_with_comments(&dir.join("a.flac"), &[]);
+        fs::write(dir.join("a.mp3"), mp3).unwrap();
+        fs::write(dir.join("a.m4a"), m4a).unwrap();
+        let all = ["collection", "series", "mood_note"];
+        for name in ["a.flac", "a.mp3", "a.m4a"] {
+            let p = dir.join(name);
+            let set = [
                 ("collection", "Anime".to_string()),
                 ("series", "Macross".to_string()),
                 ("mood_note", "Upbeat".to_string()),
             ];
             write(&p, &set, &custom).unwrap();
-
-            let scanned = read(&p, &custom).unwrap();
+            let scanned = read(&p, &custom).unwrap().values;
+            let got = all.map(|kind| scanned.get(kind).map(String::as_str));
             assert_eq!(
-                scanned.values.get("collection").map(String::as_str),
-                Some("Anime"),
-                "{name}"
-            );
-            assert_eq!(
-                scanned.values.get("series").map(String::as_str),
-                Some("Macross"),
-                "{name}"
-            );
-            assert_eq!(
-                scanned.values.get("mood_note").map(String::as_str),
-                Some("Upbeat"),
+                got,
+                [Some("Anime"), Some("Macross"), Some("Upbeat")],
                 "{name}"
             );
 
             let ft = file_tags(&p, "; ", &custom).unwrap();
-            assert_eq!(
-                ft.values.get("series").map(String::as_str),
-                Some("Macross"),
-                "{name}"
-            );
-            assert_eq!(
-                ft.values.get("mood_note").map(String::as_str),
-                Some("Upbeat"),
-                "{name}"
-            );
+            let got = [&ft.values["series"], &ft.values["mood_note"]];
+            assert_eq!(got, ["Macross", "Upbeat"], "{name}");
             assert!(
                 !ft.other
                     .iter()
@@ -3957,26 +3941,14 @@ mod tests {
             );
 
             // Replace one, clear the other; collection stays untouched.
-            let update = vec![
+            let update = [
                 ("series", "Gundam".to_string()),
                 ("mood_note", String::new()),
             ];
             write(&p, &update, &custom).unwrap();
-            let after = read(&p, &custom).unwrap();
-            assert_eq!(
-                after.values.get("collection").map(String::as_str),
-                Some("Anime"),
-                "{name}"
-            );
-            assert_eq!(
-                after.values.get("series").map(String::as_str),
-                Some("Gundam"),
-                "{name}"
-            );
-            assert!(
-                !after.values.contains_key("mood_note"),
-                "{name}: cleared custom tag remained"
-            );
+            let after = read(&p, &custom).unwrap().values;
+            let got = all.map(|kind| after.get(kind).map(String::as_str));
+            assert_eq!(got, [Some("Anime"), Some("Gundam"), None], "{name}");
         }
 
         // Values are trimmed, and blank ones skipped.
@@ -3987,47 +3959,21 @@ mod tests {
         assert!(!padded.contains_key("mood_note"));
 
         // Case-insensitive ID3v2 TXXX:Series read, replacement, and carry_tags.
+        let series = |path: &Path| read(path, &custom).unwrap().values["series"].clone();
         let p_ci = dir.join("ci.mp3");
-        fs::write(&p_ci, include_bytes!("../tests/fixtures/silence.mp3")).unwrap();
+        fs::write(&p_ci, mp3).unwrap();
         let mut id3 = lofty::id3::v2::Id3v2Tag::new();
-        id3.insert(lofty::id3::v2::Frame::UserText(
-            lofty::id3::v2::ExtendedTextFrame::new(
-                lofty::TextEncoding::UTF8,
-                "Series",
-                "Evangelion",
-            ),
-        ));
+        id3.insert_user_text("Series".into(), "Evangelion".into());
         id3.save_to_path(&p_ci, WriteOptions::default()).unwrap();
-        assert_eq!(
-            read(&p_ci, &custom)
-                .unwrap()
-                .values
-                .get("series")
-                .map(String::as_str),
-            Some("Evangelion")
-        );
+        assert_eq!(series(&p_ci), "Evangelion");
         write(&p_ci, &[("series", "Macross".to_string())], &custom).unwrap();
-        assert_eq!(
-            read(&p_ci, &custom)
-                .unwrap()
-                .values
-                .get("series")
-                .map(String::as_str),
-            Some("Macross")
-        );
+        assert_eq!(series(&p_ci), "Macross");
         #[cfg(feature = "server")]
         {
             let p_carried = dir.join("carried.flac");
             flac_with_comments(&p_carried, &[]);
             carry_tags(&p_ci, &p_carried, &custom).unwrap();
-            assert_eq!(
-                read(&p_carried, &custom)
-                    .unwrap()
-                    .values
-                    .get("series")
-                    .map(String::as_str),
-                Some("Macross")
-            );
+            assert_eq!(series(&p_carried), "Macross");
         }
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Identification, ImportTrack } from './api';
+import type { Identification, ImportTrack, Suggestion } from './api';
 import { presetPick } from './batch.svelte';
 import {
 	buildSuggestionRows,
@@ -22,7 +22,15 @@ const makeTracks = (n: number): ImportTrack[] =>
 		to_flac: false
 	}));
 
-const makeResult = (tracks: Identification['tracks']): Identification => ({
+const suggest = (
+	kind: string,
+	current: string | null,
+	value: string,
+	follows_artist = false
+): Suggestion => ({ kind, current, value, follows_artist });
+
+/** What was found for tracks 1, 2 and so on, with these suggestions. */
+const makeResult = (...tracks: Suggestion[][]): Identification => ({
 	method: 'acoustid',
 	release: {
 		id: 'rel-1',
@@ -38,7 +46,12 @@ const makeResult = (tracks: Identification['tracks']): Identification => ({
 	},
 	candidates: [],
 	recognized: tracks.length,
-	tracks,
+	tracks: tracks.map((suggestions, i) => ({
+		id: i + 1,
+		via: 'acoustid',
+		position: `${i + 1}`,
+		suggestions
+	})),
 	missing: [],
 	missing_discs: [],
 	notes: [],
@@ -59,14 +72,8 @@ const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOpti
 describe("suggest-rows for a tag that can't be read", () => {
 	// Bugs caught: 0, False positives: 0
 	it('is not empty, so only the user ticks what replaces it', () => {
-		const r = makeResult(
-			[1, 2].map((id) => ({
-				id,
-				via: 'acoustid' as const,
-				position: `${id}`,
-				suggestions: [{ kind: 'date', current: null, value: '2010-08-25' }]
-			}))
-		);
+		const date = suggest('date', null, '2010-08-25');
+		const r = makeResult([date], [date]);
 		const opts = { ...baseOpts(2), albumKinds: ['date'], order: ['date'] };
 		const ticked = () => {
 			const [row] = buildSuggestionRows(r, opts);
@@ -81,36 +88,11 @@ describe("suggest-rows for a tag that can't be read", () => {
 describe('suggest-rows sort name linkage', () => {
 	// Bugs caught: 0, False positives: 0
 	it('defers follows_artist sort names by default and syncs them when the artist row is toggled', () => {
-		const r = makeResult([
-			{
-				id: 1,
-				via: 'acoustid',
-				position: '1',
-				suggestions: [
-					{ kind: 'album_artist', current: 'Akari Nanawo', value: 'NANAOAKARI' },
-					{
-						kind: 'album_artist_sort',
-						current: null,
-						value: 'Nanawo, Akari',
-						follows_artist: true
-					}
-				]
-			},
-			{
-				id: 2,
-				via: 'acoustid',
-				position: '2',
-				suggestions: [
-					{ kind: 'album_artist', current: 'Akari Nanawo', value: 'NANAOAKARI' },
-					{
-						kind: 'album_artist_sort',
-						current: null,
-						value: 'Nanawo, Akari',
-						follows_artist: true
-					}
-				]
-			}
-		]);
+		const track = [
+			suggest('album_artist', 'Akari Nanawo', 'NANAOAKARI'),
+			suggest('album_artist_sort', null, 'Nanawo, Akari', true)
+		];
+		const r = makeResult(track, track);
 		const rows = buildSuggestionRows(r, baseOpts(2));
 		const artistRow = rows.find((x) => x.kind === 'album_artist')!;
 		const sortRow = rows.find((x) => x.kind === 'album_artist_sort')!;
@@ -139,50 +121,13 @@ describe('suggest-rows sort name linkage', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('splits mixed albums so agreeing tracks auto-tick while differing tracks follow their artist', () => {
-		// Models Daydream café (uniform sort value, tracks 1-2 agree, tracks 3-4 differ)
-		// and Prhythmatic Futurebass (varying sort values, track 1 differs, tracks 2-3 agree).
-		const uniformMixed = makeResult([
-			{
-				id: 1,
-				via: 'acoustid',
-				position: '1',
-				suggestions: [{ kind: 'artist_sort', current: null, value: 'Petit Rabbit’s' }]
-			},
-			{
-				id: 2,
-				via: 'acoustid',
-				position: '2',
-				suggestions: [{ kind: 'artist_sort', current: null, value: 'Petit Rabbit’s' }]
-			},
-			{
-				id: 3,
-				via: 'acoustid',
-				position: '3',
-				suggestions: [
-					{ kind: 'artist', current: 'Other', value: 'Petit Rabbit’s' },
-					{
-						kind: 'artist_sort',
-						current: null,
-						value: 'Petit Rabbit’s',
-						follows_artist: true
-					}
-				]
-			},
-			{
-				id: 4,
-				via: 'acoustid',
-				position: '4',
-				suggestions: [
-					{ kind: 'artist', current: 'Other', value: 'Petit Rabbit’s' },
-					{
-						kind: 'artist_sort',
-						current: null,
-						value: 'Petit Rabbit’s',
-						follows_artist: true
-					}
-				]
-			}
-		]);
+		// Models Daydream café: one sort value, tracks 1-2 agree, tracks 3-4 differ.
+		const agrees = [suggest('artist_sort', null, 'Petit Rabbit’s')];
+		const differs = [
+			suggest('artist', 'Other', 'Petit Rabbit’s'),
+			suggest('artist_sort', null, 'Petit Rabbit’s', true)
+		];
+		const uniformMixed = makeResult(agrees, agrees, differs, differs);
 		const rows = buildSuggestionRows(uniformMixed, baseOpts(4));
 		const sortRows = rows.filter((x) => x.kind === 'artist_sort');
 		expect(sortRows).toHaveLength(2);
@@ -204,26 +149,11 @@ describe('suggest-rows sort name linkage', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('splits deferred sort rows per parent artist row so tracks toggle independently', () => {
-		const r = makeResult([
-			{
-				id: 1,
-				via: 'acoustid',
-				position: '1',
-				suggestions: [
-					{ kind: 'artist', current: 'Foo', value: 'Baz' },
-					{ kind: 'artist_sort', current: null, value: 'Baz', follows_artist: true }
-				]
-			},
-			{
-				id: 2,
-				via: 'acoustid',
-				position: '2',
-				suggestions: [
-					{ kind: 'artist', current: 'Bar', value: 'Baz' },
-					{ kind: 'artist_sort', current: null, value: 'Baz', follows_artist: true }
-				]
-			}
-		]);
+		const sort = suggest('artist_sort', null, 'Baz', true);
+		const r = makeResult(
+			[suggest('artist', 'Foo', 'Baz'), sort],
+			[suggest('artist', 'Bar', 'Baz'), sort]
+		);
 		const rows = buildSuggestionRows(r, baseOpts(2));
 		const artist1 = rows.find((x) => x.key === '1:artist')!;
 		const artist2 = rows.find((x) => x.key === '2:artist')!;
@@ -252,35 +182,13 @@ describe('suggest-rows sort name linkage', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('reconciles followsArtist both off and on from pre-dialog base edits', () => {
-		const r = makeResult([
-			{
-				id: 1,
-				via: 'acoustid',
-				position: '1',
-				suggestions: [
-					{ kind: 'artist', current: 'Yuki Kajiura', value: 'Kajiura Yuki' },
-					{
-						kind: 'artist_sort',
-						current: null,
-						value: 'Kajiura, Yuki',
-						follows_artist: true
-					}
-				]
-			},
-			{
-				id: 2,
-				via: 'acoustid',
-				position: '2',
-				suggestions: [
-					{ kind: 'artist', current: null, value: 'Kajiura Yuki' },
-					{
-						kind: 'artist_sort',
-						current: null,
-						value: 'Kajiura, Yuki'
-					}
-				]
-			}
-		]);
+		const r = makeResult(
+			[
+				suggest('artist', 'Yuki Kajiura', 'Kajiura Yuki'),
+				suggest('artist_sort', null, 'Kajiura, Yuki', true)
+			],
+			[suggest('artist', null, 'Kajiura Yuki'), suggest('artist_sort', null, 'Kajiura, Yuki')]
+		);
 		const rows = buildSuggestionRows(
 			r,
 			baseOpts(2, { 1: { artist: 'Kajiura Yuki' }, 2: { artist: 'Custom Artist' } })

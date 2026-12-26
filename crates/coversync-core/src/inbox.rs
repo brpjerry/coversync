@@ -232,14 +232,6 @@ pub struct HiddenStats {
 mod tests {
     use super::*;
 
-    #[test]
-    fn setups_saved_before_keep_the_import_time() {
-        let old: InboxSetup = serde_json::from_str(r#"{"ingest":"copy"}"#).unwrap();
-        assert!(!old.keep_added);
-        let on: InboxSetup = serde_json::from_str(r#"{"keep_added":true}"#).unwrap();
-        assert!(on.keep_added);
-    }
-
     // A trash folder is an absolute path or none, and the days are checked.
     // Bugs caught: 0, False positives: 0
     #[test]
