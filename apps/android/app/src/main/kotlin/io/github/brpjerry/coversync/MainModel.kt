@@ -75,7 +75,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
         _attempt.value = PairAttempt(working = true)
         viewModelScope.launch {
             _attempt.value = try {
-                val paired = pair(server, code, phoneName(), BuildConfig.VERSION_NAME)
+                val paired = pair(server, code, phoneName())
                 store.pair(Pairing(paired.server, paired.name, paired.token, paired.manages))
                 syncer.reset()
                 AutoSync.schedule(getApplication())
