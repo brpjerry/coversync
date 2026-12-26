@@ -122,16 +122,9 @@
 			.replace(/(?:\.(?:jpe?g|png|webp)\s*)+$/i, '')
 			.trimEnd() || 'cover'
 	);
-	let artNameBad = $derived(
-		/[/\\:*?"<>|]/.test(artName) ||
-			artName.startsWith('.') ||
-			// Names Windows keeps for devices, as the server refuses them.
-			/^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³])\s*(\.|$)/i.test(artName)
-	);
 	/** Offered beside the separator field. */
 	const SEPARATORS = [';', '; ', '/', ' / '];
 	const joinedExample = (separator: string) => `Rock${separator}Pop`;
-	let separatorBad = $derived(!setup.separator.trim() || [...setup.separator].length > 8);
 	/** Offered beside the phrases names are split at. */
 	const PHRASES = ['feat.', 'ft.', 'featuring', '(CV', 'vs.', 'with', 'x', '×', '&', ','];
 	/** Shown for the phrases they need, with | for the separator. */
@@ -148,7 +141,6 @@
 			.replace(/\u3000/g, ' ')
 			.replace(/[A-Z]/g, (c) => c.toLowerCase());
 	const hasPhrase = (p: string) => setup.splitAt.some((q) => phraseKey(q) === phraseKey(p));
-	let phraseBad = $derived([...phrase.trim()].length > 32);
 	let phraseExamples = $derived(
 		PHRASE_EXAMPLES.filter(([p]) => hasPhrase(p)).map(([, from, to]) => ({
 			from,
@@ -157,7 +149,7 @@
 	);
 	function addPhrase(p: string) {
 		const t = p.trim();
-		if (!t || [...t].length > 32) return;
+		if (!t) return;
 		if (!hasPhrase(t)) setup.splitAt = [...setup.splitAt, t];
 		phrase = '';
 	}
@@ -339,7 +331,7 @@
 				</div>
 			</header>
 			<div class="card-body art-name">
-				<label class={['name-field', { bad: separatorBad }]}>
+				<label class="name-field">
 					<span class="name-label">Separator</span>
 					<span class="name-input separator-input">
 						<input
@@ -361,13 +353,9 @@
 						</button>
 					{/each}
 				</div>
-				<p class={['name-hint', { bad: separatorBad }]} id="separator-hint">
-					{#if separatorBad}
-						Separator must include a non-space character and be at most 8 characters.
-					{:else}
-						Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file
-						tags are unchanged.
-					{/if}
+				<p class="name-hint" id="separator-hint">
+					Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file tags
+					are unchanged.
 				</p>
 				<div class="phrases-field">
 					<span class="name-label" id="split-title">Split names at</span>
@@ -384,7 +372,7 @@
 								</button>
 							</li>
 						{/each}
-						<li class={['phrase-new', { bad: phraseBad }]}>
+						<li class="phrase-new">
 							<span class="name-input">
 								<input
 									bind:value={phrase}
@@ -412,10 +400,8 @@
 						{/each}
 					</div>
 				{/if}
-				<p class={['name-hint', { bad: phraseBad }]} id="split-hint">
-					{#if phraseBad}
-						Phrases can be at most 32 characters.
-					{:else if setup.splitAt.length}
+				<p class="name-hint" id="split-hint">
+					{#if setup.splitAt.length}
 						In artist, album artist, and other person tags, these phrases are replaced with the
 						separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
 							(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined">
@@ -447,7 +433,7 @@
 			</header>
 			<div class="card-body subs">
 				{#each setup.substitutions as sub, i}
-					<div class="sub" transition:slide={{ duration: 160 }}>
+					<div class="sub" in:slide={{ duration: 160 }}>
 						<span class="name-input sub-input">
 							<input
 								bind:value={sub.expression}
@@ -555,7 +541,7 @@
 				/>
 				<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
 					{#each setup.hideTracks.patterns as _, i}
-						<div class="sub" transition:slide={{ duration: 160 }}>
+						<div class="sub" in:slide={{ duration: 160 }}>
 							<span class="name-input sub-input">
 								<input
 									bind:value={setup.hideTracks.patterns[i]}
@@ -782,7 +768,7 @@
 
 				{#if setup.art.placement !== 'embedded'}
 					<div class="art-name" transition:slide={{ duration: 260, easing: cubicOut }}>
-						<label class={['name-field', { bad: artNameBad }]}>
+						<label class="name-field">
 							<span class="name-label">File name</span>
 							<span class="name-input">
 								<input
@@ -804,14 +790,9 @@
 								</button>
 							{/each}
 						</div>
-						<p class={['name-hint', { bad: artNameBad }]}>
-							{#if artNameBad}
-								File names can't contain / \\ : * ? &quot; &lt; &gt; |, start with a dot, or use
-								Windows reserved names (such as CON).
-							{:else}
-								Saved as <code>{artName}.jpg</code> (or <code>.png</code> / <code>.webp</code>
-								matching the source format). Other image files are not copied.
-							{/if}
+						<p class="name-hint">
+							Saved as <code>{artName}.jpg</code> (or <code>.png</code> / <code>.webp</code>
+							matching the source format). Other image files are not copied.
 						</p>
 					</div>
 				{/if}
@@ -1051,9 +1032,6 @@
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
-	.bad .name-input {
-		border-color: color-mix(in oklab, var(--danger) 60%, transparent);
-	}
 	.name-input input {
 		width: 14ch;
 		border: 0;
@@ -1109,9 +1087,6 @@
 		margin: 0;
 		font-size: 13px;
 		color: var(--text-3);
-	}
-	.name-hint.bad {
-		color: var(--danger);
 	}
 	.name-hint code {
 		font-size: 12.5px;

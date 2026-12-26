@@ -96,7 +96,7 @@
 			</header>
 			<div class="card-body list">
 				{#each setup.collections as _, i}
-					<div class="row" transition:slide={{ duration: 160 }}>
+					<div class="row" in:slide={{ duration: 160 }}>
 						<input
 							bind:value={setup.collections[i]}
 							placeholder="Name"
@@ -146,7 +146,7 @@
 				{#each setup.customTags as tag, i (tag.id || i)}
 					{const id = $derived(effectiveId(tag))}
 					{const err = $derived(tagError(tag, i))}
-					<div class="custom-row" transition:slide={{ duration: 160 }}>
+					<div class="custom-row" in:slide={{ duration: 160 }}>
 						<div class="custom-main">
 							<input
 								class={{ bad: !!err }}
