@@ -843,7 +843,6 @@ The Arch package installs this unit using `/usr/bin/coversyncd`:
 ```ini
 [Unit]
 Description=coversync music library daemon
-After=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/coversyncd --listen 127.0.0.1:8770
