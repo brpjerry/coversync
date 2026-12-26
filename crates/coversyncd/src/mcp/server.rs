@@ -35,12 +35,11 @@ pub struct CoversyncMcp {
 }
 
 impl CoversyncMcp {
-    pub fn new(state: Shared, tool_router: Arc<ToolRouter<Self>>) -> Self {
-        Self { state, tool_router }
-    }
-
-    pub fn build_tool_router() -> ToolRouter<Self> {
-        Self::tool_router()
+    pub fn new(state: Shared) -> Self {
+        Self {
+            state,
+            tool_router: Arc::new(Self::tool_router()),
+        }
     }
 }
 

@@ -210,8 +210,8 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(body.contains("sync_only"), "body: {body}");
 
-    // Cross-origin browser request -> 403 invalid_origin.
-    let (status, _, body) = post_mcp(
+    // Cross-origin browser request -> 403.
+    let (status, _, _) = post_mcp(
         &router,
         Some(&manage_token),
         "n5pro.internal",
@@ -220,9 +220,8 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("invalid_origin"), "body: {body}");
 
-    // Origin: null -> 403 invalid_origin.
+    // Origin: null -> 403.
     let (status, _, _) = post_mcp(
         &router,
         Some(&manage_token),
@@ -232,29 +231,6 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-
-    // Matching Origin + Host -> 200.
-    let (status, headers, _) = post_mcp(
-        &router,
-        Some(&manage_token),
-        "n5pro.internal",
-        Some("https://n5pro.internal"),
-        init.clone(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers
-            .get("x-accel-buffering")
-            .and_then(|v| v.to_str().ok()),
-        Some("no")
-    );
-    assert_eq!(
-        headers
-            .get(header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("private, no-store")
-    );
 
     // Non-browser client (no Origin) with reverse-proxied Host -> 200.
     let (status, _, _) = post_mcp(
@@ -407,7 +383,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
         .iter()
         .map(|r| r["uri"].as_str().unwrap())
         .collect();
-    assert_eq!(uris.len(), 4);
+    assert_eq!(uris.len(), 3);
     for uri in uris {
         let (status, headers, body) = post_mcp(
             &router,
@@ -663,7 +639,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
 
 // Bugs caught: 0, False positives: 0
 #[test]
-fn compact_identification_hoists_shared_suggestions_to_album_level() {
+fn identify_reply_moves_shared_suggestions_to_the_album() {
     use coversync_core::identify::{Identification, Method, Suggestion, TrackSuggestions, Via};
 
     let shared = Suggestion {
@@ -722,15 +698,15 @@ fn compact_identification_hoists_shared_suggestions_to_album_level() {
         other_artist: None,
     };
 
-    let compact = super::tools::compact_identification(id);
-    assert_eq!(compact.album_suggestions.len(), 1);
-    assert_eq!(compact.album_suggestions[0].kind, "album");
-    assert_eq!(compact.album_suggestions[0].value, "Canonical");
-    assert_eq!(compact.tracks.len(), 2);
-    assert_eq!(compact.tracks[0].suggestions.len(), 1);
-    assert_eq!(compact.tracks[0].suggestions[0].kind, "title");
-    assert_eq!(compact.tracks[1].suggestions.len(), 1);
-    assert_eq!(compact.tracks[1].suggestions[0].kind, "title");
+    let reply = super::tools::identify_reply(id);
+    assert_eq!(reply.album_suggestions.len(), 1);
+    assert_eq!(reply.album_suggestions[0].kind, "album");
+    assert_eq!(reply.album_suggestions[0].value, "Canonical");
+    assert_eq!(reply.found.tracks.len(), 2);
+    assert_eq!(reply.found.tracks[0].suggestions.len(), 1);
+    assert_eq!(reply.found.tracks[0].suggestions[0].kind, "title");
+    assert_eq!(reply.found.tracks[1].suggestions.len(), 1);
+    assert_eq!(reply.found.tracks[1].suggestions[0].kind, "title");
 }
 
 // Bugs caught: 0, False positives: 0

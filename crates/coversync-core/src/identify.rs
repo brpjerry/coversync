@@ -132,7 +132,7 @@ pub struct Candidate {
     pub matched: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Suggestion {
     pub kind: &'static str,
     /// What the import would write without the suggestion; None if empty.

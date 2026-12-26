@@ -748,12 +748,10 @@ and organize the library while keeping open browser tabs updated live over
 }
 ```
 
-- **Proxy buffering**: Fast tool calls return `application/json`, while
-  long-running calls (`identify_album`, `batch_update_albums`, `trigger_rescan`
-  with `wait: true`) upgrade to `text/event-stream` when the client sends a
-  `progressToken`. `/api/mcp` sends `X-Accel-Buffering: no` and
-  `Cache-Control: private, no-store`; ensure any reverse proxy streams this path
-  unbuffered (Caddy does by default).
+- **Proxy buffering**: Long-running calls (`identify_album`,
+  `batch_update_albums`, `trigger_rescan` with `wait: true`) answer with an
+  event stream when the client sends a `progressToken`. A reverse proxy must not
+  buffer it (Caddy doesn't by default).
 - **Tools**:
   - *Discovery & inspection*: `get_status`, `get_setup`, `list_albums`
     (server-side search, tag/attention/incomplete/cover filters, sorting,
@@ -773,9 +771,8 @@ and organize the library while keeping open browser tabs updated live over
     AcoustID API key is never modified, and only its last four characters are
     shown), `restructure_library` (`dry_run: true` by default), `trigger_rescan`.
 - **Resources & prompts**: Read-only resources `coversync://status`,
-  `coversync://setup/library`, `coversync://setup/inbox`, and
-  `coversync://catalog/tags`; workflow prompts `triage_inbox`, `audit_library`,
-  and `organize_collection`.
+  `coversync://setup/library`, and `coversync://setup/inbox`; workflow prompts
+  `triage_inbox`, `audit_library`, and `organize_collection`.
 
 ### Moving the Library
 

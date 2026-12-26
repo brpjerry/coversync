@@ -4,8 +4,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use coversync_core::{ScanProgress, identify::Stage};
-use tokio::sync::broadcast::error::RecvError;
+use coversync_core::ScanProgress;
+use coversync_core::identify::{Identification, Stage};
 
 use crate::api::{ApiResult, blocking};
 use crate::events::Notice;
@@ -25,20 +25,20 @@ pub async fn identify_and_wait<F, Fut>(
     req: IdentifyRequest,
     timeout: Duration,
     mut on_progress: F,
-) -> ApiResult<Snapshot>
+) -> ApiResult<Identification>
 where
     F: FnMut(Stage, u32, u32) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let (initial, rx) = suggest::start_job(state, req)?;
-    let Some(mut rx) = rx else {
-        return Ok(initial);
-    };
+    let mut rx = suggest::start_job(state, req)?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let current = rx.borrow_and_update().clone();
         match current {
-            Snapshot::Done { .. } | Snapshot::Failed { .. } => return Ok(current),
+            Snapshot::Done { result } => return Ok(*result),
+            Snapshot::Failed { error } => {
+                return Err(coversync_core::Error::Invalid(error).into());
+            }
             Snapshot::Running { stage, done, total } => {
                 on_progress(stage, done, total).await;
             }
@@ -86,11 +86,10 @@ pub async fn fetch_mb_cover_bytes(
     .await
 }
 
-/// Trigger a rescan; when `wait` is true, forward scan progress notices until
-/// `ScanFinished` (or `timeout`).
+/// Trigger a rescan and forward scan progress notices until `ScanFinished`
+/// (or `timeout`).
 pub async fn rescan_and_wait<F, Fut>(
     state: &Shared,
-    wait: bool,
     timeout: Duration,
     mut on_progress: F,
 ) -> ApiResult<ScanProgress>
@@ -98,15 +97,6 @@ where
     F: FnMut(ScanProgress) -> Fut,
     Fut: Future<Output = ()>,
 {
-    if !wait {
-        spawn_scan(state.clone());
-        let current = state
-            .progress
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        return Ok(current);
-    }
     let deadline = tokio::time::Instant::now() + timeout;
     // A scan under way tells of its end before it lets go of the jobs lock:
     // subscribed with the lock held, the next ScanFinished heard is the
@@ -140,7 +130,8 @@ where
             Ok(Ok(Notice::Scan(p))) => on_progress(p).await,
             Ok(Ok(Notice::ScanFinished(p))) => return Ok(p),
             Ok(Ok(_)) => continue,
-            Ok(Err(RecvError::Lagged(_))) => {
+            // Some notices were missed, maybe the end of the scan.
+            Ok(Err(_)) => {
                 let current = state
                     .progress
                     .read()
@@ -149,14 +140,6 @@ where
                 if !current.running {
                     return Ok(current);
                 }
-            }
-            Ok(Err(RecvError::Closed)) => {
-                let current = state
-                    .progress
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                return Ok(current);
             }
             Err(_) => {
                 return Err(coversync_core::Error::Invalid(format!(

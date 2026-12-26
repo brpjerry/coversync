@@ -5,16 +5,19 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine;
+use coversync_core::Collection;
 use coversync_core::art::{Art, Placement};
 use coversync_core::db::CoverSource;
+use coversync_core::identify::{Identification, Suggestion};
+use coversync_core::import::ImportPlan;
 use coversync_core::inbox::IngestMode;
 use coversync_core::rules::{CustomTag, CustomTagScope};
 use coversync_core::substitute::Substitution;
-use coversync_core::{Collection, identify};
-use rmcp::ErrorData as McpError;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, ProgressNotificationParam};
-use rmcp::service::{RequestContext, RoleServer};
+use rmcp::model::{
+    CallToolResult, ContentBlock, IntoContents, ProgressNotificationParam, ProgressToken,
+};
+use rmcp::service::{Peer, RequestContext, RoleServer};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,35 +41,73 @@ use crate::ops::setup::{
     SuggestionsPatch, patch_inbox_setup, patch_library_setup,
 };
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
-use crate::suggest::{IdentifyRequest, Snapshot};
+use crate::spawn_scan;
+use crate::suggest::IdentifyRequest;
 
-pub(crate) fn json_ok<T: Serialize>(value: &T) -> Result<CallToolResult, McpError> {
-    let text = serde_json::to_string_pretty(value)
-        .map_err(|e| McpError::internal_error(format!("JSON serialization failed: {e}"), None))?;
+/// Why a tool did nothing: the text of its reply, which is marked as an error.
+pub struct ToolError(String);
+
+impl From<ApiError> for ToolError {
+    fn from(e: ApiError) -> Self {
+        ToolError(e.1)
+    }
+}
+
+impl From<TagWriteError> for ToolError {
+    fn from(e: TagWriteError) -> Self {
+        match e {
+            TagWriteError::Api(e) => e.into(),
+            TagWriteError::Conflict(c) => {
+                let conflict = json!({ "conflict": true, "error": c.error, "album": c.album });
+                ToolError(conflict.to_string())
+            }
+        }
+    }
+}
+
+impl IntoContents for ToolError {
+    fn into_contents(self) -> Vec<ContentBlock> {
+        vec![ContentBlock::text(self.0)]
+    }
+}
+
+type ToolResult = Result<CallToolResult, ToolError>;
+
+fn json_ok(value: &impl Serialize) -> ToolResult {
+    let text = serde_json::to_string(value).expect("replies serialize");
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
-pub(crate) fn tool_err(message: impl Into<String>) -> CallToolResult {
-    CallToolResult::error(vec![ContentBlock::text(message.into())])
+/// Tells the client how far a call is, if it asked for that. MCP progress has
+/// to keep increasing, but the stages of an identification or a scan each count
+/// from 0, so this counts the messages.
+struct ProgressReporter {
+    token: Option<ProgressToken>,
+    peer: Peer<RoleServer>,
+    sent: u32,
 }
 
-pub(crate) fn api_err_result(err: ApiError) -> CallToolResult {
-    tool_err(err.1)
-}
+impl ProgressReporter {
+    fn new(ctx: &RequestContext<RoleServer>) -> Self {
+        Self {
+            token: ctx.meta.get_progress_token(),
+            peer: ctx.peer.clone(),
+            sent: 0,
+        }
+    }
 
-fn tag_write_err_result(err: TagWriteError) -> Result<CallToolResult, McpError> {
-    match err {
-        TagWriteError::Api(e) => Ok(api_err_result(e)),
-        TagWriteError::Conflict(c) => {
-            let text = serde_json::to_string_pretty(&json!({
-                "conflict": true,
-                "error": c.error,
-                "album": c.album,
-            }))
-            .map_err(|e| {
-                McpError::internal_error(format!("JSON serialization failed: {e}"), None)
-            })?;
-            Ok(CallToolResult::error(vec![ContentBlock::text(text)]))
+    fn send(&mut self, total: Option<usize>, message: String) -> impl Future<Output = ()> + use<> {
+        let progress = self.token.clone().map(|token| {
+            let mut p = ProgressNotificationParam::new(token, f64::from(self.sent));
+            p.total = total.map(|t| t as f64);
+            p.with_message(message)
+        });
+        self.sent += 1;
+        let peer = self.peer.clone();
+        async move {
+            if let Some(progress) = progress {
+                let _ = peer.notify_progress(progress).await;
+            }
         }
     }
 }
@@ -100,12 +141,13 @@ fn parse_collection(value: &str) -> Result<Collection, String> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct GetSetupParams {
-    /// Which section to return: "all" (default), "library", "inbox", or "catalog".
+    /// Which section to return: "all" (default), "library", or "inbox".
     #[serde(default)]
     pub section: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListAlbumsToolParams {
     /// Which collection to query: "inbox" or "library".
     pub collection: String,
@@ -116,6 +158,8 @@ pub struct ListAlbumsToolParams {
     pub query: Option<String>,
     /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
     /// "collection", custom tag id, or "needs_attention") to accepted values.
+    /// For "needs_attention" these are the labels of missing tags, "Album art",
+    /// and "Incomplete" (gaps in the track or disc numbering).
     /// Values within one tag are ORed; multiple tags are ANDed. Use "__none__"
     /// to match albums with no value for that tag.
     #[serde(default)]
@@ -124,13 +168,6 @@ pub struct ListAlbumsToolParams {
     /// incomplete numbering). True = needs attention, false = clean.
     #[serde(default)]
     pub needs_attention: Option<bool>,
-    /// Match albums needing any of these specific attention labels or tag kind IDs
-    /// (e.g. ["genre", "Album art", "Incomplete"]).
-    #[serde(default)]
-    pub attention_kinds: Vec<String>,
-    /// If true, return only albums with gaps in their track or disc numbering.
-    #[serde(default)]
-    pub incomplete_only: bool,
     /// If true, return only albums with no cover art.
     #[serde(default)]
     pub missing_cover: bool,
@@ -588,74 +625,44 @@ fn convert_custom_tags(items: Vec<CustomTagInput>) -> Result<Vec<CustomTag>, Str
         .collect()
 }
 
-/// Compact identification view: pulls suggestions shared across all paired tracks
-/// into `album_suggestions` so multi-track releases stay concise for LLM context.
+/// An identification with the suggestions that all its tracks share moved to
+/// the album, so releases with many tracks stay short.
 #[derive(Serialize)]
-pub(super) struct CompactIdentification {
-    pub(super) method: identify::Method,
-    pub(super) release: Option<identify::ReleaseSummary>,
-    pub(super) candidates: Vec<identify::Candidate>,
-    pub(super) fingerprinted: u32,
-    pub(super) recognized: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) romanization: Option<identify::Romanization>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) other_artist: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) notes: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) saved: Option<i64>,
-    pub(super) album_suggestions: Vec<identify::Suggestion>,
-    pub(super) tracks: Vec<identify::TrackSuggestions>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) missing_tracks: Vec<identify::ReleaseTrack>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) missing_discs: Vec<identify::ReleaseDisc>,
+pub(super) struct IdentifyReply {
+    pub(super) album_suggestions: Vec<Suggestion>,
+    #[serde(flatten)]
+    pub(super) found: Identification,
 }
 
-pub(super) fn compact_identification(id: identify::Identification) -> CompactIdentification {
+pub(super) fn identify_reply(mut found: Identification) -> IdentifyReply {
     let mut album_suggestions = Vec::new();
-    let mut tracks = id.tracks;
-    if tracks.len() > 1 {
-        let first = &tracks[0].suggestions;
-        for cand in first {
-            let shared = tracks[1..].iter().all(|t| {
-                t.suggestions.iter().any(|s| {
-                    s.kind == cand.kind
-                        && s.value == cand.value
-                        && s.current == cand.current
-                        && s.original == cand.original
-                        && s.romanizes == cand.romanizes
-                        && s.follows_artist == cand.follows_artist
-                })
-            });
-            if shared {
-                album_suggestions.push(cand.clone());
-            }
-        }
-        if !album_suggestions.is_empty() {
-            let shared_kinds: std::collections::HashSet<&str> =
-                album_suggestions.iter().map(|s| s.kind).collect();
-            for t in &mut tracks {
-                t.suggestions.retain(|s| !shared_kinds.contains(s.kind));
-            }
-        }
+    if let [first, others @ ..] = found.tracks.as_slice()
+        && !others.is_empty()
+    {
+        let shared = |s: &&Suggestion| others.iter().all(|t| t.suggestions.contains(s));
+        album_suggestions = first.suggestions.iter().filter(shared).cloned().collect();
     }
-    CompactIdentification {
-        method: id.method,
-        release: id.release,
-        candidates: id.candidates,
-        fingerprinted: id.fingerprinted,
-        recognized: id.recognized,
-        romanization: id.romanization,
-        other_artist: id.other_artist,
-        notes: id.notes,
-        saved: id.saved,
+    for t in &mut found.tracks {
+        t.suggestions.retain(|s| !album_suggestions.contains(s));
+    }
+    IdentifyReply {
         album_suggestions,
-        tracks,
-        missing_tracks: id.missing,
-        missing_discs: id.missing_discs,
+        found,
     }
+}
+
+#[derive(Serialize)]
+struct PlanReply {
+    #[serde(flatten)]
+    plan: ImportPlan,
+    ready: bool,
+}
+
+#[derive(Serialize)]
+struct SetupReply<T> {
+    #[serde(flatten)]
+    setup: T,
+    rescan_triggered: bool,
 }
 
 #[tool_router(vis = "pub(crate)")]
@@ -669,9 +676,8 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn get_status(&self) -> Result<CallToolResult, McpError> {
-        let status = resources::status_json(&self.state).await?;
-        json_ok(&status)
+    async fn get_status(&self) -> ToolResult {
+        json_ok(&resources::status_json(&self.state).await?)
     }
 
     /// Get coversync Library setup (rules, folder structure, collections, custom
@@ -684,10 +690,7 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn get_setup(
-        &self,
-        Parameters(params): Parameters<GetSetupParams>,
-    ) -> Result<CallToolResult, McpError> {
+    async fn get_setup(&self, Parameters(params): Parameters<GetSetupParams>) -> ToolResult {
         let section = params.section.as_deref().unwrap_or("all").trim();
         let value = match section {
             "all" | "" => json!({
@@ -696,10 +699,9 @@ impl CoversyncMcp {
             }),
             "library" => resources::library_setup_json(&self.state).await?,
             "inbox" => resources::inbox_setup_json(&self.state).await?,
-            "catalog" => resources::catalog_json(&self.state).await?,
             other => {
-                return Ok(tool_err(format!(
-                    "Invalid section '{other}': expected 'all', 'library', 'inbox', or 'catalog'."
+                return Err(ToolError(format!(
+                    "Invalid section '{other}': expected 'all', 'library', or 'inbox'."
                 )));
             }
         };
@@ -715,20 +717,14 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn list_albums(
-        &self,
-        Parameters(p): Parameters<ListAlbumsToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let collection = match parse_collection(&p.collection) {
-            Ok(c) => c,
-            Err(msg) => return Ok(tool_err(msg)),
-        };
+    async fn list_albums(&self, Parameters(p): Parameters<ListAlbumsToolParams>) -> ToolResult {
+        let collection = parse_collection(&p.collection).map_err(ToolError)?;
         let order = match p.order.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(s) if s.eq_ignore_ascii_case("asc") => Some(SortOrder::Asc),
             Some(s) if s.eq_ignore_ascii_case("desc") => Some(SortOrder::Desc),
             Some(other) => {
-                return Ok(tool_err(format!(
+                return Err(ToolError(format!(
                     "Invalid order '{other}': expected 'asc' or 'desc'."
                 )));
             }
@@ -738,18 +734,13 @@ impl CoversyncMcp {
             query: p.query,
             filters: p.filters,
             needs_attention: p.needs_attention,
-            attention_kinds: p.attention_kinds,
-            incomplete_only: p.incomplete_only,
             missing_cover: p.missing_cover,
             sort: p.sort,
             order,
             limit: p.limit,
             offset: p.offset,
         };
-        match list_albums(&self.state, params).await {
-            Ok(res) => json_ok(&res),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        json_ok(&list_albums(&self.state, params).await?)
     }
 
     /// List distinct values and album counts for any tag kind (or "needs_attention")
@@ -765,15 +756,9 @@ impl CoversyncMcp {
     async fn list_tag_values(
         &self,
         Parameters(p): Parameters<ListTagValuesToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let collection = match parse_collection(&p.collection) {
-            Ok(c) => c,
-            Err(msg) => return Ok(tool_err(msg)),
-        };
-        match list_tag_values(&self.state, collection, p.kind, p.query, p.limit).await {
-            Ok(res) => json_ok(&res),
-            Err(e) => Ok(api_err_result(e)),
-        }
+    ) -> ToolResult {
+        let collection = parse_collection(&p.collection).map_err(ToolError)?;
+        json_ok(&list_tag_values(&self.state, collection, p.kind, p.query, p.limit).await?)
     }
 
     /// Get full details for a single album: tracks, audio properties, folder,
@@ -788,21 +773,16 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn get_album(
-        &self,
-        Parameters(p): Parameters<GetAlbumToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match get_album_view(
-            &self.state,
-            p.album_id,
-            p.include_tags,
-            p.include_readonly_tags,
+    async fn get_album(&self, Parameters(p): Parameters<GetAlbumToolParams>) -> ToolResult {
+        json_ok(
+            &get_album_view(
+                &self.state,
+                p.album_id,
+                p.include_tags,
+                p.include_readonly_tags,
+            )
+            .await?,
         )
-        .await
-        {
-            Ok(view) => json_ok(&view),
-            Err(e) => Ok(api_err_result(e)),
-        }
     }
 
     /// Visually inspect an album's cover art thumbnail (returns MCP image content
@@ -817,12 +797,12 @@ impl CoversyncMcp {
     async fn get_album_cover(
         &self,
         Parameters(p): Parameters<GetAlbumCoverToolParams>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> ToolResult {
         let size = p.size.unwrap_or(512).clamp(256, 1024);
         let album_id = p.album_id;
         let _moving = self.state.moving.read().await;
         let id_c = album_id.clone();
-        let fetched = blocking(&self.state, move |s| {
+        let read = blocking(&self.state, move |s| {
             let detail = s.lib.album(&id_c)?.ok_or(coversync_core::Error::NotFound)?;
             let source_desc = s
                 .lib
@@ -856,14 +836,10 @@ impl CoversyncMcp {
                 mime,
                 out_bytes,
             ))
-        })
-        .await;
-        let (title, cover_version, source, width, height, mime, bytes) = match fetched {
-            Ok(v) => v,
-            Err(e) => return Ok(api_err_result(e)),
-        };
+        });
+        let (title, cover_version, source, width, height, mime, bytes) = read.await?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let meta = serde_json::to_string_pretty(&json!({
+        let meta = json!({
             "album_id": album_id,
             "title": title,
             "source": source,
@@ -871,10 +847,9 @@ impl CoversyncMcp {
             "width": width,
             "height": height,
             "mime_type": mime,
-        }))
-        .map_err(|e| McpError::internal_error(format!("JSON serialization failed: {e}"), None))?;
+        });
         Ok(CallToolResult::success(vec![
-            ContentBlock::text(meta),
+            ContentBlock::text(meta.to_string()),
             ContentBlock::image(b64, mime),
         ]))
     }
@@ -888,16 +863,12 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = false
     ))]
-    async fn get_inbox_coverage(&self) -> Result<CallToolResult, McpError> {
+    async fn get_inbox_coverage(&self) -> ToolResult {
         let coverage = blocking(&self.state, |s| {
             let autofill = s.lib.inbox_setup()?.autofill;
             s.lib.tag_coverage(Some(&autofill))
-        })
-        .await;
-        match coverage {
-            Ok(c) => json_ok(&c),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        });
+        json_ok(&coverage.await?)
     }
 
     /// Identify an Inbox album on MusicBrainz (via Chromaprint/AcoustID when
@@ -915,7 +886,7 @@ impl CoversyncMcp {
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(p): Parameters<IdentifyAlbumToolParams>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> ToolResult {
         let timeout_secs = p
             .timeout_secs
             .unwrap_or(DEFAULT_IDENTIFY_TIMEOUT_SECS)
@@ -927,36 +898,17 @@ impl CoversyncMcp {
             refresh: p.refresh,
             fresh: p.fresh,
         };
-        let progress_token = ctx.meta.get_progress_token();
-        let peer = ctx.peer.clone();
-        // MCP progress has to keep increasing, but each stage counts from 0.
-        let mut step = 0u32;
-        let snap = identify_and_wait(
+        let mut progress = ProgressReporter::new(&ctx);
+        let found = identify_and_wait(
             &self.state,
             req,
             Duration::from_secs(timeout_secs),
             move |stage, done, total| {
-                let token = progress_token.clone();
-                let peer = peer.clone();
-                step += 1;
-                async move {
-                    if let Some(token) = token {
-                        let param = ProgressNotificationParam::new(token, f64::from(step))
-                            .with_message(format!("identify: {stage:?} ({done}/{total})"));
-                        let _ = peer.notify_progress(param).await;
-                    }
-                }
+                progress.send(None, format!("identify: {stage:?} ({done}/{total})"))
             },
         )
-        .await;
-        match snap {
-            Ok(Snapshot::Done { result }) => json_ok(&compact_identification(*result)),
-            Ok(Snapshot::Failed { error }) => Ok(tool_err(error)),
-            Ok(Snapshot::Running { stage, done, total }) => Ok(tool_err(format!(
-                "Identification is still running ({stage:?}, {done}/{total})."
-            ))),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        .await?;
+        json_ok(&identify_reply(found))
     }
 
     /// Fetch and visually inspect a MusicBrainz release's front cover from the
@@ -971,7 +923,7 @@ impl CoversyncMcp {
     async fn get_musicbrainz_cover(
         &self,
         Parameters(p): Parameters<GetMusicBrainzCoverToolParams>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> ToolResult {
         let max_width = p.max_width.unwrap_or(512).clamp(256, 1024);
         let fetched = fetch_mb_cover_bytes(
             &self.state,
@@ -979,40 +931,31 @@ impl CoversyncMcp {
             p.release_group_id,
             p.front,
         )
-        .await;
-        let cover = match fetched {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                return Ok(tool_err(format!(
-                    "Cover Art Archive has no front cover for release '{}'.",
-                    p.release_id
-                )));
-            }
-            Err(e) => return Ok(api_err_result(e)),
+        .await?;
+        let Some(cover) = fetched else {
+            return Err(ToolError(format!(
+                "Cover Art Archive has no front cover for release '{}'.",
+                p.release_id
+            )));
         };
         let scaled = blocking(&self.state, move |_| {
             let art = Art::new(cover.bytes)?;
             let (bytes, _) = art.device_file(Some(max_width))?;
             let mime = coversync_core::art::media_type(&bytes);
             Ok((cover.meta, bytes, mime))
-        })
-        .await;
-        let (meta, bytes, mime) = match scaled {
-            Ok(v) => v,
-            Err(e) => return Ok(api_err_result(e)),
-        };
+        });
+        let (meta, bytes, mime) = scaled.await?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let summary = serde_json::to_string_pretty(&json!({
+        let summary = json!({
             "release_id": p.release_id,
             "from": meta.from,
             "original_width": meta.width,
             "original_height": meta.height,
             "returned_max_width": max_width,
             "mime_type": mime,
-        }))
-        .map_err(|e| McpError::internal_error(format!("JSON serialization failed: {e}"), None))?;
+        });
         Ok(CallToolResult::success(vec![
-            ContentBlock::text(summary),
+            ContentBlock::text(summary.to_string()),
             ContentBlock::image(b64, mime),
         ]))
     }
@@ -1029,17 +972,14 @@ impl CoversyncMcp {
     async fn preview_folder_structure(
         &self,
         Parameters(p): Parameters<PreviewFolderStructureToolParams>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> ToolResult {
         let q = PreviewQuery {
             structure: p.structure,
             separator: p.separator,
             collection: p.collection,
             device: false,
         };
-        match preview_structure(&self.state, q).await {
-            Ok(preview) => json_ok(&preview),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        json_ok(&preview_structure(&self.state, q).await?)
     }
 
     /// Dry-run importing an Inbox album into the Library with proposed tag edits
@@ -1053,15 +993,9 @@ impl CoversyncMcp {
         idempotent_hint = true,
         open_world_hint = true
     ))]
-    async fn plan_import(
-        &self,
-        Parameters(p): Parameters<PlanImportToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let track_tags = match parse_track_tags(p.track_tags) {
-            Ok(t) => t,
-            Err(msg) => return Ok(tool_err(msg)),
-        };
-        match plan_import_unified(
+    async fn plan_import(&self, Parameters(p): Parameters<PlanImportToolParams>) -> ToolResult {
+        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
+        let plan = plan_import_unified(
             &self.state,
             p.album_id,
             p.album_tags,
@@ -1070,20 +1004,9 @@ impl CoversyncMcp {
             p.musicbrainz_release_group,
             p.art_base64,
         )
-        .await
-        {
-            Ok(plan) => {
-                let ready = plan.ready();
-                let mut val = serde_json::to_value(plan).map_err(|e| {
-                    McpError::internal_error(format!("JSON serialization failed: {e}"), None)
-                })?;
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("ready".into(), json!(ready));
-                }
-                json_ok(&val)
-            }
-            Err(e) => Ok(api_err_result(e)),
-        }
+        .await?;
+        let ready = plan.ready();
+        json_ok(&PlanReply { plan, ready })
     }
 
     /// Import an Inbox album into the Library with tag edits and optional cover
@@ -1096,28 +1019,20 @@ impl CoversyncMcp {
         idempotent_hint = false,
         open_world_hint = true
     ))]
-    async fn import_album(
-        &self,
-        Parameters(p): Parameters<ImportAlbumToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let track_tags = match parse_track_tags(p.track_tags) {
-            Ok(t) => t,
-            Err(msg) => return Ok(tool_err(msg)),
-        };
-        match execute_import_unified(
-            &self.state,
-            p.album_id,
-            p.album_tags,
-            track_tags,
-            p.musicbrainz_art,
-            p.musicbrainz_release_group,
-            p.art_base64,
+    async fn import_album(&self, Parameters(p): Parameters<ImportAlbumToolParams>) -> ToolResult {
+        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
+        json_ok(
+            &execute_import_unified(
+                &self.state,
+                p.album_id,
+                p.album_tags,
+                track_tags,
+                p.musicbrainz_art,
+                p.musicbrainz_release_group,
+                p.art_base64,
+            )
+            .await?,
         )
-        .await
-        {
-            Ok(res) => json_ok(&res),
-            Err(e) => Ok(api_err_result(e)),
-        }
     }
 
     /// Undo the import of a Library album: deletes the Library copy (and any
@@ -1131,14 +1046,8 @@ impl CoversyncMcp {
         idempotent_hint = false,
         open_world_hint = false
     ))]
-    async fn undo_import(
-        &self,
-        Parameters(p): Parameters<UndoImportToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match undo_import(&self.state, p.album_id, p.version).await {
-            Ok(undone) => json_ok(&undone),
-            Err(e) => Ok(api_err_result(e)),
-        }
+    async fn undo_import(&self, Parameters(p): Parameters<UndoImportToolParams>) -> ToolResult {
+        json_ok(&undo_import(&self.state, p.album_id, p.version).await?)
     }
 
     /// Undo tag saves and folder restructuring: puts the files back as they were
@@ -1154,14 +1063,8 @@ impl CoversyncMcp {
         idempotent_hint = false,
         open_world_hint = false
     ))]
-    async fn undo_saves(
-        &self,
-        Parameters(p): Parameters<UndoSavesToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match undo_saves(&self.state, p.save_ids).await {
-            Ok(undone) => json_ok(&undone),
-            Err(e) => Ok(api_err_result(e)),
-        }
+    async fn undo_saves(&self, Parameters(p): Parameters<UndoSavesToolParams>) -> ToolResult {
+        json_ok(&undo_saves(&self.state, p.save_ids).await?)
     }
 
     /// Edit tags on a Library album (any catalog or custom tag kind; empty string
@@ -1178,11 +1081,8 @@ impl CoversyncMcp {
     async fn update_album_tags(
         &self,
         Parameters(p): Parameters<UpdateAlbumTagsToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let track_tags = match parse_track_tags(p.track_tags) {
-            Ok(t) => t,
-            Err(msg) => return Ok(tool_err(msg)),
-        };
+    ) -> ToolResult {
+        let track_tags = parse_track_tags(p.track_tags).map_err(ToolError)?;
         let base_tracks = p.base_tracks.map(|tracks| {
             tracks
                 .into_iter()
@@ -1193,33 +1093,29 @@ impl CoversyncMcp {
                 .collect()
         });
         if p.dry_run {
-            match dry_run_album_tags(
-                &self.state,
-                p.album_id,
-                p.version,
-                base_tracks,
-                p.album_tags,
-                track_tags,
+            json_ok(
+                &dry_run_album_tags(
+                    &self.state,
+                    p.album_id,
+                    p.version,
+                    base_tracks,
+                    p.album_tags,
+                    track_tags,
+                )
+                .await?,
             )
-            .await
-            {
-                Ok(res) => json_ok(&res),
-                Err(e) => tag_write_err_result(e),
-            }
         } else {
-            match update_album_tags(
-                &self.state,
-                p.album_id,
-                p.version,
-                base_tracks,
-                p.album_tags,
-                track_tags,
+            json_ok(
+                &update_album_tags(
+                    &self.state,
+                    p.album_id,
+                    p.version,
+                    base_tracks,
+                    p.album_tags,
+                    track_tags,
+                )
+                .await?,
             )
-            .await
-            {
-                Ok(res) => json_ok(&res),
-                Err(e) => tag_write_err_result(e),
-            }
         }
     }
 
@@ -1238,34 +1134,22 @@ impl CoversyncMcp {
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(p): Parameters<BatchUpdateAlbumsToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let progress_token = ctx.meta.get_progress_token();
-        let peer = ctx.peer.clone();
-        match batch_update_albums_with_progress(
+    ) -> ToolResult {
+        let mut progress = ProgressReporter::new(&ctx);
+        let done = batch_update_albums_with_progress(
             &self.state,
             p.album_ids,
             p.album_tags,
             p.dry_run,
             move |done, total, album_id| {
-                let token = progress_token.clone();
-                let peer = peer.clone();
-                async move {
-                    if let Some(token) = token {
-                        let param = ProgressNotificationParam::new(token, done as f64)
-                            .with_total(total as f64)
-                            .with_message(format!(
-                                "batch_update_albums: {done}/{total} ({album_id})"
-                            ));
-                        let _ = peer.notify_progress(param).await;
-                    }
-                }
+                progress.send(
+                    Some(total),
+                    format!("batch_update_albums: {done}/{total} ({album_id})"),
+                )
             },
         )
-        .await
-        {
-            Ok(res) => json_ok(&res),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        .await?;
+        json_ok(&done)
     }
 
     /// Delete Inbox or Library albums. Moves deleted albums into the configured
@@ -1278,14 +1162,8 @@ impl CoversyncMcp {
         idempotent_hint = false,
         open_world_hint = false
     ))]
-    async fn delete_albums(
-        &self,
-        Parameters(p): Parameters<DeleteAlbumsToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        match delete_albums(&self.state, p.album_ids, p.confirm_permanent).await {
-            Ok(outcome) => json_ok(&outcome),
-            Err(e) => Ok(api_err_result(e)),
-        }
+    async fn delete_albums(&self, Parameters(p): Parameters<DeleteAlbumsToolParams>) -> ToolResult {
+        json_ok(&delete_albums(&self.state, p.album_ids, p.confirm_permanent).await?)
     }
 
     /// Patch Library setup rules, folder structure, collections, custom tags,
@@ -1301,24 +1179,15 @@ impl CoversyncMcp {
     async fn update_library_setup(
         &self,
         Parameters(p): Parameters<UpdateLibrarySetupToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let art = match p.art {
-            Some(a) => {
-                let placement = match a.placement.as_deref() {
-                    Some(s) => match parse_placement(s) {
-                        Ok(pl) => Some(pl),
-                        Err(msg) => return Ok(tool_err(msg)),
-                    },
-                    None => None,
-                };
-                Some(ArtRulesPatch {
-                    required: a.required,
-                    placement,
-                    file_name: a.file_name,
-                })
-            }
-            None => None,
+    ) -> ToolResult {
+        let parse_art = |a: ArtRulesInput| {
+            Ok(ArtRulesPatch {
+                required: a.required,
+                placement: a.placement.as_deref().map(parse_placement).transpose()?,
+                file_name: a.file_name,
+            })
         };
+        let art = p.art.map(parse_art).transpose().map_err(ToolError)?;
         let substitutions = p.substitutions.map(|subs| {
             subs.into_iter()
                 .map(|s| Substitution {
@@ -1327,20 +1196,16 @@ impl CoversyncMcp {
                 })
                 .collect()
         });
-        let custom_tags = match p.custom_tags {
-            Some(ct) => match convert_custom_tags(ct) {
-                Ok(v) => Some(v),
-                Err(msg) => return Ok(tool_err(msg)),
-            },
-            None => None,
-        };
-        let add_custom_tags = match p.add_custom_tags {
-            Some(ct) => match convert_custom_tags(ct) {
-                Ok(v) => Some(v),
-                Err(msg) => return Ok(tool_err(msg)),
-            },
-            None => None,
-        };
+        let custom_tags = p
+            .custom_tags
+            .map(convert_custom_tags)
+            .transpose()
+            .map_err(ToolError)?;
+        let add_custom_tags = p
+            .add_custom_tags
+            .map(convert_custom_tags)
+            .transpose()
+            .map_err(ToolError)?;
         let hide_tracks = p.hide_tracks.map(|h| HideTracksPatch {
             enabled: h.enabled,
             patterns: h.patterns,
@@ -1361,18 +1226,11 @@ impl CoversyncMcp {
             remove_custom_tag_ids: p.remove_custom_tag_ids,
             hide_tracks,
         };
-        match patch_library_setup(&self.state, patch).await {
-            Ok((resp, rescan_triggered)) => {
-                let mut val = serde_json::to_value(resp).map_err(|e| {
-                    McpError::internal_error(format!("JSON serialization failed: {e}"), None)
-                })?;
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("rescan_triggered".into(), json!(rescan_triggered));
-                }
-                json_ok(&val)
-            }
-            Err(e) => Ok(api_err_result(e)),
-        }
+        let (setup, rescan_triggered) = patch_library_setup(&self.state, patch).await?;
+        json_ok(&SetupReply {
+            setup,
+            rescan_triggered,
+        })
     }
 
     /// Patch Inbox setup (ingest mode, autofill rules, Smart suggestion toggles,
@@ -1388,14 +1246,13 @@ impl CoversyncMcp {
     async fn update_inbox_setup(
         &self,
         Parameters(p): Parameters<UpdateInboxSetupToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        let ingest = match p.ingest.as_deref() {
-            Some(s) => match parse_ingest_mode(s) {
-                Ok(m) => Some(m),
-                Err(msg) => return Ok(tool_err(msg)),
-            },
-            None => None,
-        };
+    ) -> ToolResult {
+        let ingest = p
+            .ingest
+            .as_deref()
+            .map(parse_ingest_mode)
+            .transpose()
+            .map_err(ToolError)?;
         let autofill = p.autofill.map(|a| AutofillPatch {
             album_artist_from_artist: a.album_artist_from_artist,
             various_artists: a.various_artists,
@@ -1425,18 +1282,11 @@ impl CoversyncMcp {
             trash: p.trash,
             trash_days: p.trash_days,
         };
-        match patch_inbox_setup(&self.state, patch).await {
-            Ok((resp, rescan_triggered)) => {
-                let mut val = serde_json::to_value(resp).map_err(|e| {
-                    McpError::internal_error(format!("JSON serialization failed: {e}"), None)
-                })?;
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("rescan_triggered".into(), json!(rescan_triggered));
-                }
-                json_ok(&val)
-            }
-            Err(e) => Ok(api_err_result(e)),
-        }
+        let (setup, rescan_triggered) = patch_inbox_setup(&self.state, patch).await?;
+        json_ok(&SetupReply {
+            setup,
+            rescan_triggered,
+        })
     }
 
     /// Preview (`dry_run: true`, default) or apply (`dry_run: false`) relocating
@@ -1451,24 +1301,12 @@ impl CoversyncMcp {
     async fn restructure_library(
         &self,
         Parameters(p): Parameters<RestructureLibraryToolParams>,
-    ) -> Result<CallToolResult, McpError> {
-        if p.dry_run {
-            match preview_restructure(&self.state).await {
-                Ok(preview) => json_ok(&json!({
-                    "dry_run": true,
-                    "preview": preview,
-                })),
-                Err(e) => Ok(api_err_result(e)),
-            }
+    ) -> ToolResult {
+        json_ok(&if p.dry_run {
+            json!({ "dry_run": true, "preview": preview_restructure(&self.state).await? })
         } else {
-            match apply_restructure(&self.state).await {
-                Ok(done) => json_ok(&json!({
-                    "dry_run": false,
-                    "restructured": done,
-                })),
-                Err(e) => Ok(api_err_result(e)),
-            }
-        }
+            json!({ "dry_run": false, "restructured": apply_restructure(&self.state).await? })
+        })
     }
 
     /// Trigger a full rescan of the Inbox and Library folders. Set `wait: true`
@@ -1485,39 +1323,30 @@ impl CoversyncMcp {
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(p): Parameters<TriggerRescanToolParams>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> ToolResult {
+        if !p.wait {
+            spawn_scan(self.state.clone());
+            return json_ok(&json!({ "queued": true }));
+        }
         let timeout_secs = p
             .timeout_secs
             .unwrap_or(DEFAULT_RESCAN_TIMEOUT_SECS)
             .clamp(5, MAX_RESCAN_TIMEOUT_SECS);
-        let progress_token = ctx.meta.get_progress_token();
-        let peer = ctx.peer.clone();
-        let mut step = 0u32;
-        let result = rescan_and_wait(
+        let mut progress = ProgressReporter::new(&ctx);
+        let done = rescan_and_wait(
             &self.state,
-            p.wait,
             Duration::from_secs(timeout_secs),
-            move |progress| {
-                let token = progress_token.clone();
-                let peer = peer.clone();
-                step += 1;
-                async move {
-                    if let Some(token) = token {
-                        let param = ProgressNotificationParam::new(token, f64::from(step))
-                            .with_message(format!(
-                                "scan: {} ({} files read, {} albums)",
-                                progress.phase, progress.files_read, progress.albums
-                            ));
-                        let _ = peer.notify_progress(param).await;
-                    }
-                }
+            move |scan| {
+                progress.send(
+                    None,
+                    format!(
+                        "scan: {} ({} files read, {} albums)",
+                        scan.phase, scan.files_read, scan.albums
+                    ),
+                )
             },
         )
-        .await;
-        match result {
-            Ok(_) if !p.wait => json_ok(&json!({ "queued": true })),
-            Ok(progress) => json_ok(&progress),
-            Err(e) => Ok(api_err_result(e)),
-        }
+        .await?;
+        json_ok(&done)
     }
 }
