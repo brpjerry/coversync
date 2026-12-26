@@ -1958,7 +1958,10 @@
 		if (session.state === 'out') return;
 		// Edit tags of several albums, or its problems, is up: keys are its own.
 		if (tagDialog || listed) return;
-		if (e.key === 'Escape' && openId) {
+		if (e.key === 'Escape' && importing) {
+			// Before the album it was opened from, which would lose its edits.
+			importing = null;
+		} else if (e.key === 'Escape' && openId) {
 			e.preventDefault();
 			close();
 		} else if (e.key === 'Escape' && narrow && drawerOpen) {
