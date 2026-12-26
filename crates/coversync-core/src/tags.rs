@@ -15,7 +15,6 @@ use lofty::tag::items::Timestamp;
 use lofty::tag::{ItemValue, SplitTag, Tag, TagItem, TagType};
 use serde::Serialize;
 
-use crate::model::TagEdit;
 use crate::unread::{self, Unread};
 use crate::{Error, Result, rules};
 
@@ -322,49 +321,6 @@ fn parse_number(field: &str, value: &str) -> Result<Option<u32>> {
     head.parse()
         .map(Some)
         .map_err(|_| Error::Tags(format!("{field}: '{value}' is not a number")))
-}
-
-/// Check an edit's numeric and date fields without touching any file.
-pub fn validate(edit: &TagEdit) -> Result<()> {
-    for (id, value) in edit_values(edit) {
-        validate_kind(id, &value)?;
-    }
-    Ok(())
-}
-
-/// `edit`'s fields as tag kinds (catalog ids) with their values: written
-/// the way any kind is ([`apply_kinds`]).
-fn edit_values(edit: &TagEdit) -> Vec<(&'static str, String)> {
-    [
-        ("title", &edit.title),
-        ("artist", &edit.artist),
-        ("album", &edit.album),
-        ("album_artist", &edit.album_artist),
-        ("track_number", &edit.track_no),
-        ("disc_number", &edit.disc_no),
-        ("date", &edit.year),
-        ("genre", &edit.genre),
-    ]
-    .into_iter()
-    .filter_map(|(id, value)| value.clone().map(|v| (id, v)))
-    .collect()
-}
-
-/// `edit`'s fields and `kinds` as one edit: a kind given both ways takes
-/// its value from `kinds` (applied after the fields), so only what's
-/// written has to fit the format.
-fn merged<'a>(edit: &TagEdit, kinds: &[(&'a str, String)]) -> Result<Vec<(&'a str, String)>> {
-    let mut all: Vec<(&'a str, String)> = edit_values(edit).into_iter().collect();
-    for (id, value) in kinds {
-        let id = rules::kind(id).map_or(*id, |k| k.id);
-        // A field given another way still had to be one.
-        for (_, displaced) in all.iter().filter(|(x, _)| *x == id) {
-            validate_kind(id, displaced)?;
-        }
-        all.retain(|(x, _)| *x != id);
-        all.push((id, value.clone()));
-    }
-    Ok(all)
 }
 
 /// The Vorbis comments of a FLAC or Ogg file that lofty's generic [`Tag`]
@@ -1134,26 +1090,12 @@ pub(crate) fn unreadable_kinds(path: &Path) -> Result<Vec<&'static str>> {
     Ok(kinds.map(|kind| kind.id).collect())
 }
 
-/// Apply `edit` to the file's primary tag. The change is written to a copy
-/// beside the file and renamed over it, so a failed write leaves the original.
-pub fn write(path: &Path, edit: &TagEdit) -> Result<()> {
-    write_with_kinds(path, edit, &[])
-}
-
-/// As [`write`], then set tag kinds (catalog ids) as an import does; an
-/// empty value removes the kind.
-pub fn write_with_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
-    write_with_kinds_and_custom(path, edit, kinds, &[])
-}
-
-/// [`write_with_kinds`], also accepting configured custom tags.
-pub fn write_with_kinds_and_custom(
-    path: &Path,
-    edit: &TagEdit,
-    kinds: &[(&str, String)],
-    custom: &[rules::CustomTag],
-) -> Result<()> {
-    prepare_owned_with_custom(path, edit, kinds, custom, |_, _| Ok(()))?.commit()
+/// Set tag kinds (catalog ids, or those of `custom` tags) in the file's
+/// primary tag, as an import does; an empty value removes the kind. The change
+/// is written to a copy beside the file and renamed over it, so a failed write
+/// leaves the original.
+pub fn write(path: &Path, kinds: &[(&str, String)], custom: &[rules::CustomTag]) -> Result<()> {
+    prepare_owned(path, kinds, custom, |_, _| Ok(()))?.commit()
 }
 
 /// An edited copy of a file, written beside it and not yet in its place:
@@ -1232,23 +1174,13 @@ pub(crate) fn new_beside(path: &Path) -> Result<(PathBuf, fs::File)> {
     }
 }
 
-/// [`write_with_kinds`]'s edit, written to a copy beside the file (see
+/// [`write`]'s edit, written to a copy beside the file (see
 /// [`Prepared`]), telling `owner` the copy's name and file as soon
 /// as it exists, before any of the file is copied: coversyncd records it,
 /// so a copy left by a coversyncd that stopped meanwhile can be found and
 /// removed (and nothing else by its name). A copy `owner` refuses goes.
 pub fn prepare_owned(
     path: &Path,
-    edit: &TagEdit,
-    kinds: &[(&str, String)],
-    owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
-) -> Result<Prepared> {
-    prepare_owned_with_custom(path, edit, kinds, &[], owner)
-}
-
-pub fn prepare_owned_with_custom(
-    path: &Path,
-    edit: &TagEdit,
     kinds: &[(&str, String)],
     custom: &[rules::CustomTag],
     owner: impl FnOnce(&Path, &fs::File) -> Result<()>,
@@ -1261,10 +1193,9 @@ pub fn prepare_owned_with_custom(
     let tmp = &prepared.copy;
     let (mut file, mut aside) = open_to_edit(tmp, tags_only(true))?;
     let rest = vorbis_rest(tmp, file.file_type())?;
-    let values = merged(edit, kinds)?;
-    apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
-    mark_replaced(&mut aside, &values)?;
-    save(tmp, file, rest, &[], &values, custom, &aside)?;
+    apply_kinds(primary_tag_mut(&mut file), kinds, custom)?;
+    mark_replaced(&mut aside, kinds)?;
+    save(tmp, file, rest, &[], kinds, custom, &aside)?;
     fs::File::open(tmp)?.sync_all()?;
     Ok(prepared)
 }
@@ -2034,21 +1965,15 @@ fn lost(
 /// has no field for, a value it would drop, a field held as data, a frame
 /// that can't be written back) is refused, so an album of mixed formats or
 /// files isn't left half edited. Pictures and the audio stream aren't decoded.
-pub fn check_kinds(path: &Path, edit: &TagEdit, kinds: &[(&str, String)]) -> Result<()> {
-    check_kinds_with_custom(path, edit, kinds, &[])
-}
-
-pub fn check_kinds_with_custom(
+pub fn check_kinds(
     path: &Path,
-    edit: &TagEdit,
     kinds: &[(&str, String)],
     custom: &[rules::CustomTag],
 ) -> Result<()> {
     let (mut file, mut aside) = open_to_edit(path, tags_only(false))?;
-    let values = merged(edit, kinds)?;
-    apply_kinds(primary_tag_mut(&mut file), &values, custom)?;
-    mark_replaced(&mut aside, &values)?;
-    let unmapped_writes = unmapped_writes_in(&values, custom);
+    apply_kinds(primary_tag_mut(&mut file), kinds, custom)?;
+    mark_replaced(&mut aside, kinds)?;
+    let unmapped_writes = unmapped_writes_in(kinds, custom);
     let primary = file.primary_tag_type();
     if primary != TagType::VorbisComments
         && let Some(tag) = file.remove(primary)
@@ -2213,17 +2138,9 @@ mod tests {
 
     #[test]
     fn validate_rejects_bad_fields() {
-        let ok = TagEdit {
-            track_no: Some("3/12".into()),
-            year: Some("2003-04-01".into()),
-            ..Default::default()
-        };
-        assert!(validate(&ok).is_ok());
-        let bad = TagEdit {
-            year: Some("twenty".into()),
-            ..Default::default()
-        };
-        assert!(validate(&bad).is_err());
+        assert!(validate_kind("track_number", "3/12").is_ok());
+        assert!(validate_kind("date", "2003-04-01").is_ok());
+        assert!(validate_kind("date", "twenty").is_err());
     }
 
     /// A tiny silent WAV whose only tag is RIFF INFO (as ffmpeg writes them).
@@ -2585,11 +2502,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.flac");
         flac_with_comments(&path, &["TITLE=Song", "TITLE_KO=노래", "ARTIST=A"]);
-        let edit = TagEdit {
-            title: Some("New".into()),
-            ..Default::default()
-        };
-        write(&path, &edit).unwrap();
+        let edit = [("title", "New".into())];
+        write(&path, &edit, &[]).unwrap();
         let (vendor, items) = vorbis(&path);
         assert!(has(&items, "TITLE_KO", "노래"), "{items:?}");
         assert!(has(&items, "TITLE", "New"));
@@ -2623,12 +2537,7 @@ mod tests {
         )
         .unwrap();
         let set = |file: &Path, value: &str| {
-            write_with_kinds(
-                file,
-                &TagEdit::default(),
-                &[(rules::COLLECTION, value.into())],
-            )
-            .unwrap()
+            write(file, &[(rules::COLLECTION, value.into())], &[]).unwrap()
         };
         let options = ParseOptions::new().read_properties(false);
         let open = |name: &str| std::io::BufReader::new(fs::File::open(path(name)).unwrap());
@@ -2684,14 +2593,7 @@ mod tests {
                 tags.other
             );
             // An edit of other tags keeps it.
-            write(
-                &file,
-                &TagEdit {
-                    title: Some("New".into()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+            write(&file, &[("title", "New".into())], &[]).unwrap();
             assert_eq!(native(name).as_deref(), Some("Saga 2"), "{name}");
             set(&file, "");
             assert_eq!(native(name), None, "{name}");
@@ -2729,10 +2631,7 @@ mod tests {
             0o600
         );
         // Told before a byte is copied; a copy it refuses goes.
-        let edit = TagEdit {
-            title: Some("New".into()),
-            ..Default::default()
-        };
+        let edit = [("title", "New".into())];
         let mut told = None;
         let prepared = prepare_owned(&path, &edit, &[], |c, _| {
             told = Some((c.to_path_buf(), fs::metadata(c).unwrap().len()));
@@ -3060,8 +2959,8 @@ mod tests {
             let before = fs::read(&src).unwrap();
             let title = [("title", "New".to_string())];
             let refused = |r: Result<()>| assert!(r.unwrap_err().to_string().contains("APE tag"));
-            refused(write_with_kinds(&src, &TagEdit::default(), &title));
-            refused(check_kinds(&src, &TagEdit::default(), &title));
+            refused(write(&src, &title, &[]));
+            refused(check_kinds(&src, &title, &[]));
             refused(copy_with_tags(&src, &dest, &title, None, false).map(drop));
             assert_eq!(fs::read(&src).unwrap(), before);
             assert!(!dest.exists());
@@ -3746,12 +3645,9 @@ mod tests {
             ("label", "Lantis Company, Limited".to_string()),
             ("track_total", "13".to_string()),
             ("genre", String::new()),
+            ("title", "Song!".to_string()),
         ];
-        let edit = TagEdit {
-            title: Some("Song!".into()),
-            ..Default::default()
-        };
-        write_with_kinds(&path, &edit, &kinds).unwrap();
+        write(&path, &kinds, &[]).unwrap();
         let tags = file_tags(&path, "; ").unwrap();
         assert_eq!(tags.values["title"], "Song!");
         assert_eq!(tags.values["label"], "Lantis Company, Limited");
@@ -3761,7 +3657,7 @@ mod tests {
         assert!(has(&vorbis(&path).1, "TITLE_JP", "歌"));
         // A bad value writes nothing.
         let bad = [("track_total", "thirteen".to_string())];
-        assert!(write_with_kinds(&path, &TagEdit::default(), &bad).is_err());
+        assert!(write(&path, &bad, &[]).is_err());
         assert_eq!(file_tags(&path, "; ").unwrap().values["track_total"], "13");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3889,12 +3785,7 @@ mod tests {
         bytes.resize(bytes.len() + 122, 0);
         fs::write(path("lyrics.mp3"), bytes).unwrap();
         for title in ["One", "Two"] {
-            write_with_kinds(
-                &path("lyrics.mp3"),
-                &TagEdit::default(),
-                &[("title", title.to_string())],
-            )
-            .unwrap();
+            write(&path("lyrics.mp3"), &[("title", title.to_string())], &[]).unwrap();
             let tags = file_tags(&path("lyrics.mp3"), "; ").unwrap();
             assert_eq!(tags.values["title"], title);
             assert!(
@@ -3994,12 +3885,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name);
-        let none = TagEdit::default();
 
         // FLAC: lyrics edited where they are (UNSYNCEDLYRICS), not added
         // beside them.
         flac_with_comments(&path("a.flac"), &["TITLE=Song", "UNSYNCEDLYRICS=old"]);
-        write_with_kinds(&path("a.flac"), &none, &[("lyrics", "new".to_string())]).unwrap();
+        write(&path("a.flac"), &[("lyrics", "new".to_string())], &[]).unwrap();
         let (_, items) = vorbis(&path("a.flac"));
         let lyrics: Vec<&(String, String)> =
             items.iter().filter(|(k, _)| k.contains("LYRICS")).collect();
@@ -4013,7 +3903,7 @@ mod tests {
             ("lyrics", "La la".to_string()),
             ("artist_url", "https://example.org/riho".to_string()),
         ];
-        write_with_kinds(&path("a.mp3"), &none, &kinds).unwrap();
+        write(&path("a.mp3"), &kinds, &[]).unwrap();
         let tags = file_tags(&path("a.mp3"), "; ").unwrap();
         assert_eq!(tags.values["comment"], "Better");
         assert_eq!(tags.values["lyrics"], "La la");
@@ -4023,7 +3913,7 @@ mod tests {
                 .contains(&("COMM:iTunNORM".into(), "0000ABCD".into()))
         );
         // Clearing the comment leaves the described one too.
-        write_with_kinds(&path("a.mp3"), &none, &[("comment", String::new())]).unwrap();
+        write(&path("a.mp3"), &[("comment", String::new())], &[]).unwrap();
         let tags = file_tags(&path("a.mp3"), "; ").unwrap();
         assert!(!tags.values.contains_key("comment"));
         assert!(
@@ -4038,9 +3928,9 @@ mod tests {
         )
         .unwrap();
         let yes = [("compilation", "yes".to_string())];
-        let refused = write_with_kinds(&path("a.m4a"), &none, &yes).unwrap_err();
+        let refused = write(&path("a.m4a"), &yes, &[]).unwrap_err();
         assert!(refused.to_string().contains("Compilation"), "{refused}");
-        write_with_kinds(&path("a.m4a"), &none, &[("compilation", "1".to_string())]).unwrap();
+        write(&path("a.m4a"), &[("compilation", "1".to_string())], &[]).unwrap();
         assert!(
             file_tags(&path("a.m4a"), "; ")
                 .unwrap()
@@ -4050,8 +3940,8 @@ mod tests {
 
         // Checked before writing: a kind the format has no field for.
         let publisher = [("publisher", "Lantis".to_string())];
-        assert!(check_kinds(&path("a.m4a"), &TagEdit::default(), &publisher).is_err());
-        assert!(check_kinds(&path("a.flac"), &TagEdit::default(), &publisher).is_ok());
+        assert!(check_kinds(&path("a.m4a"), &publisher, &[]).is_err());
+        assert!(check_kinds(&path("a.flac"), &publisher, &[]).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4166,11 +4056,8 @@ mod tests {
             (Some(2010), "2010-08-25")
         );
         // An edit of another tag leaves it.
-        let edit = TagEdit {
-            title: Some("Song".into()),
-            ..Default::default()
-        };
-        write(&path, &edit).unwrap();
+        let edit = [("title", "Song".into())];
+        write(&path, &edit, &[]).unwrap();
         assert_eq!(read(&path).unwrap().values["date"], "2010-08-25");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4302,16 +4189,13 @@ mod tests {
             // As an import copies it, then edited twice: the second edit
             // reads what the first wrote.
             let genre = [("genre", "Rock".to_string())];
-            check_kinds(&path, &TagEdit::default(), &genre).unwrap();
+            check_kinds(&path, &genre, &[]).unwrap();
             let _ = fs::remove_file(&copy);
             copy_with_tags(&path, &copy, &genre, None, false).unwrap();
             check_saved(&copy);
             for album in ["One", "Two"] {
-                let edit = TagEdit {
-                    album: Some(album.into()),
-                    ..Default::default()
-                };
-                write(&path, &edit).unwrap();
+                let edit = [("album", album.into())];
+                write(&path, &edit, &[]).unwrap();
                 check_saved(&path);
                 assert_eq!(read(&path).unwrap().album.as_deref(), Some(album));
             }
@@ -4329,11 +4213,8 @@ mod tests {
         let (date, comment) = (b"\x002010/08/25", b"\0eng");
         for typed in ["2010-08-25", ""] {
             mp3_with_frames(&path, 3, &[("TYER", date), ("COMM", comment)]);
-            let edit = TagEdit {
-                year: Some(typed.into()),
-                ..Default::default()
-            };
-            write_with_kinds(&path, &edit, &[("comment", "Hello".into())]).unwrap();
+            let edit = [("date", typed.into()), ("comment", "Hello".into())];
+            write(&path, &edit, &[]).unwrap();
             assert!(!has_frame(&path, "TDRC", date), "{typed}");
             let values = read(&path).unwrap().values;
             assert_eq!(values.get("date").map_or("", String::as_str), typed);
@@ -4343,7 +4224,7 @@ mod tests {
         }
         // Cleared with nothing else in the tag, which goes with it.
         mp3_with_frames(&path, 4, &[("TDRC", b"\x032010/08/25")]);
-        write_with_kinds(&path, &TagEdit::default(), &[("date", String::new())]).unwrap();
+        write(&path, &[("date", String::new())], &[]).unwrap();
         assert!(!read(&path).unwrap().values.contains_key("date"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4355,10 +4236,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.mp3");
-        let edit = TagEdit {
-            album: Some("Album".into()),
-            ..Default::default()
-        };
+        let edit = [("album", "Album".into())];
         let title: (&str, &[u8]) = ("TIT2", b"\0Song");
         let comment: (&str, &[u8]) = ("COMM", b"\0eng");
         // Dropped without a word: the file as such can be read.
@@ -4380,7 +4258,7 @@ mod tests {
             fs::write(&path, &before).unwrap();
             assert_eq!(read(&path).unwrap().title.as_deref(), Some("Song"));
             let checked = check_kinds(&path, &edit, &[]).unwrap_err().to_string();
-            let refused = write(&path, &edit).unwrap_err().to_string();
+            let refused = write(&path, &edit, &[]).unwrap_err().to_string();
             assert_eq!(checked, refused);
             assert!(refused.contains(what), "{refused}");
             assert!(refused.contains("it wasn't modified"), "{refused}");
@@ -4392,12 +4270,12 @@ mod tests {
         let before = fs::read(&path).unwrap();
         let (number, total) = (("track_number", "5".into()), ("track_total", "12".into()));
         for half in [&number, &total] {
-            let refused = write_with_kinds(&path, &TagEdit::default(), std::slice::from_ref(half));
+            let refused = write(&path, std::slice::from_ref(half), &[]);
             let refused = refused.unwrap_err().to_string();
             assert!(refused.contains("set both"), "{refused}");
             assert_eq!(fs::read(&path).unwrap(), before);
         }
-        write_with_kinds(&path, &TagEdit::default(), &[number, total]).unwrap();
+        write(&path, &[number, total], &[]).unwrap();
         assert!(has_frame(&path, "TRCK", b"\x035/12"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4448,7 +4326,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name);
-        let none = TagEdit::default();
         let comment = |lang: &[u8; 3], description: &str, text: &str| {
             Frame::Comment(CommentFrame::new(
                 TextEncoding::UTF8,
@@ -4500,7 +4377,7 @@ mod tests {
         id3.insert(comment(b"jpn", "", "いい"));
         id3.save_to_path(path("two.mp3"), WriteOptions::default())
             .unwrap();
-        let refused = write_with_kinds(&path("two.mp3"), &none, &[("comment", "One".to_string())]);
+        let refused = write(&path("two.mp3"), &[("comment", "One".to_string())], &[]);
         assert!(
             refused
                 .unwrap_err()
@@ -4535,7 +4412,7 @@ mod tests {
             ("label", "Lantis".to_string()),
             ("publisher", "Bandai".to_string()),
         ];
-        let refused = write_with_kinds(&path("itunes.mp3"), &none, &both).unwrap_err();
+        let refused = write(&path("itunes.mp3"), &both, &[]).unwrap_err();
         assert!(
             refused.to_string().contains("alongside the other tags"),
             "{refused}"
@@ -4545,18 +4422,11 @@ mod tests {
             ("label", "Lantis".to_string()),
             ("publisher", "Lantis".to_string()),
         ];
-        write_with_kinds(&path("itunes.mp3"), &none, &same).unwrap();
+        write(&path("itunes.mp3"), &same, &[]).unwrap();
         assert_eq!(
             file_tags(&path("itunes.mp3"), "; ").unwrap().values["publisher"],
             "Lantis"
         );
-        // The album and track fields check dates as the kinds do.
-        let year = TagEdit {
-            year: Some("2010-08-25 12:30".into()),
-            ..Default::default()
-        };
-        assert!(validate(&year).is_err());
-        assert!(write(&path("itunes.mp3"), &year).is_err());
 
         // MP4 holds a track number up to 65535.
         fs::write(
@@ -4565,11 +4435,11 @@ mod tests {
         )
         .unwrap();
         let big = [("track_number", "65536".to_string())];
-        assert!(write_with_kinds(&path("a.m4a"), &none, &big).is_err());
-        write_with_kinds(
+        assert!(write(&path("a.m4a"), &big, &[]).is_err());
+        write(
             &path("a.m4a"),
-            &none,
             &[("track_number", "65535".to_string())],
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -4586,7 +4456,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name);
-        let none = TagEdit::default();
         let kinds = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
         };
@@ -4597,10 +4466,10 @@ mod tests {
             include_bytes!("../tests/fixtures/silence.mp3"),
         )
         .unwrap();
-        write_with_kinds(
+        write(
             &path("a.mp3"),
-            &none,
             &kinds(&[("original_date", "2010.08.25"), ("genre", "17")]),
+            &[],
         )
         .unwrap();
         let tags = file_tags(&path("a.mp3"), "; ").unwrap();
@@ -4611,7 +4480,7 @@ mod tests {
             tags.values
         );
         // A month 13 ID3v2 can't encode: refused, nothing written.
-        let refused = write_with_kinds(&path("a.mp3"), &none, &kinds(&[("date", "2024-13-01")]));
+        let refused = write(&path("a.mp3"), &kinds(&[("date", "2024-13-01")]), &[]);
         assert!(refused.is_err());
 
         // M4A: an explicit advisory of 4 is MP4's 1; 3 is dropped, and a
@@ -4621,26 +4490,13 @@ mod tests {
             include_bytes!("../tests/fixtures/silence.m4a"),
         )
         .unwrap();
-        write_with_kinds(&path("a.m4a"), &none, &kinds(&[("advisory", "4")])).unwrap();
-        let refused = write_with_kinds(
+        write(&path("a.m4a"), &kinds(&[("advisory", "4")]), &[]).unwrap();
+        let refused = write(
             &path("a.m4a"),
-            &none,
             &kinds(&[("advisory", "3"), ("track_number", "3")]),
+            &[],
         );
         assert!(refused.unwrap_err().to_string().contains("'3'"));
-
-        // A field and a kind for the same tag: only the kind's value (applied
-        // after) has to fit.
-        let field = TagEdit {
-            track_no: Some("65536".into()),
-            ..Default::default()
-        };
-        write_with_kinds(&path("a.m4a"), &field, &kinds(&[("track_number", "1")])).unwrap();
-        assert!(check_kinds(&path("a.m4a"), &field, &kinds(&[("track_number", "1")])).is_ok());
-        assert_eq!(
-            file_tags(&path("a.m4a"), "; ").unwrap().values["track_number"],
-            "1"
-        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4652,7 +4508,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name);
-        let none = TagEdit::default();
         let kinds = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
             pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
         };
@@ -4663,15 +4518,14 @@ mod tests {
         .unwrap();
         // An original or release date ID3v2 would read only part of.
         for kind in ["original_date", "release_date"] {
-            let refused =
-                write_with_kinds(&path("a.mp3"), &none, &kinds(&[(kind, "2010-08-25 12:30")]));
+            let refused = write(&path("a.mp3"), &kinds(&[(kind, "2010-08-25 12:30")]), &[]);
             assert!(refused.is_err(), "{kind}");
         }
         // A URL ID3v2 can't hold (its URL frames are Latin-1).
-        let refused = write_with_kinds(
+        let refused = write(
             &path("a.mp3"),
-            &none,
             &kinds(&[("artist_url", "https://例え.jp")]),
+            &[],
         );
         assert!(refused.is_err());
         // A movement number and total, in either order: both kept (MVIN).
@@ -4679,17 +4533,17 @@ mod tests {
             [("movement_number", "2"), ("movement_total", "4")],
             [("movement_total", "4"), ("movement_number", "2")],
         ] {
-            write_with_kinds(&path("a.mp3"), &none, &kinds(&pair)).unwrap();
+            write(&path("a.mp3"), &kinds(&pair), &[]).unwrap();
             let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
             assert_eq!(values["movement_number"], "2");
             assert_eq!(values["movement_total"], "4");
         }
         // A total changed beside another field, the number left as it is.
-        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("movement_number", "2")])).unwrap();
-        write_with_kinds(
+        write(&path("a.mp3"), &kinds(&[("movement_number", "2")]), &[]).unwrap();
+        write(
             &path("a.mp3"),
-            &none,
             &kinds(&[("movement_total", "5"), ("title", "Song")]),
+            &[],
         )
         .unwrap();
         let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
@@ -4702,21 +4556,16 @@ mod tests {
         );
         // Encoder and Encoder settings are one field (TSSE), read as Encoder
         // settings: a new one of either replaces what the file has there.
-        write_with_kinds(
-            &path("a.mp3"),
-            &none,
-            &kinds(&[("encoder_settings", "-V0")]),
-        )
-        .unwrap();
-        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("encoder", "LAME")])).unwrap();
+        write(&path("a.mp3"), &kinds(&[("encoder_settings", "-V0")]), &[]).unwrap();
+        write(&path("a.mp3"), &kinds(&[("encoder", "LAME")]), &[]).unwrap();
         let values = file_tags(&path("a.mp3"), "; ").unwrap().values;
         assert_eq!(values["encoder_settings"], "LAME");
         assert!(!values.contains_key("encoder"));
         // So are Label and Publisher (TPUB), read as Publisher.
-        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("publisher", "Bandai")])).unwrap();
+        write(&path("a.mp3"), &kinds(&[("publisher", "Bandai")]), &[]).unwrap();
         let label = kinds(&[("album", "Record"), ("label", "Lantis")]);
-        check_kinds(&path("a.mp3"), &none, &label).unwrap();
-        write_with_kinds(&path("a.mp3"), &none, &label).unwrap();
+        check_kinds(&path("a.mp3"), &label, &[]).unwrap();
+        write(&path("a.mp3"), &label, &[]).unwrap();
         let publisher = || file_tags(&path("a.mp3"), "; ").unwrap().values["publisher"].clone();
         assert_eq!(publisher(), "Lantis");
         // Both at once can't be stored, whichever comes first, and the file
@@ -4725,13 +4574,13 @@ mod tests {
             [("label", "Sony"), ("publisher", "Bandai")],
             [("publisher", "Bandai"), ("label", "Sony")],
         ] {
-            assert!(write_with_kinds(&path("a.mp3"), &none, &kinds(&both)).is_err());
+            assert!(write(&path("a.mp3"), &kinds(&both), &[]).is_err());
         }
-        write_with_kinds(&path("a.mp3"), &none, &kinds(&[("label", "")])).unwrap();
+        write(&path("a.mp3"), &kinds(&[("label", "")]), &[]).unwrap();
         assert_eq!(publisher(), "Lantis");
         // A FLAC has a field for each.
         flac_with_comments(&path("a.flac"), &["PUBLISHER=Bandai"]);
-        write_with_kinds(&path("a.flac"), &none, &kinds(&[("label", "Lantis")])).unwrap();
+        write(&path("a.flac"), &kinds(&[("label", "Lantis")]), &[]).unwrap();
         let values = file_tags(&path("a.flac"), "; ").unwrap().values;
         assert_eq!(
             [&values["label"], &values["publisher"]],
@@ -4743,12 +4592,6 @@ mod tests {
         for date in ["2024-13-01", "2024-06-32", "2024-06-03T24:00"] {
             assert!(validate_kind("date", date).is_err(), "{date}");
         }
-        // A field given another way must still have been one.
-        let bad = TagEdit {
-            track_no: Some("invalid".into()),
-            ..Default::default()
-        };
-        assert!(check_kinds(&path("a.mp3"), &bad, &kinds(&[("track_number", "1")])).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -4785,13 +4628,12 @@ mod tests {
         let p_m4a = dir.join("a.m4a");
         fs::write(&p_m4a, include_bytes!("../tests/fixtures/silence.m4a")).unwrap();
         for (name, p) in [("a.flac", p_flac), ("a.mp3", p_mp3), ("a.m4a", p_m4a)] {
-            let none = TagEdit::default();
             let set = vec![
                 ("collection", "Anime".to_string()),
                 ("series", "Macross".to_string()),
                 ("mood_note", "Upbeat".to_string()),
             ];
-            write_with_kinds_and_custom(&p, &none, &set, &custom).unwrap();
+            write(&p, &set, &custom).unwrap();
 
             let scanned = read_with_custom(&p, &custom).unwrap();
             assert_eq!(
@@ -4835,7 +4677,7 @@ mod tests {
                 ("series", "Gundam".to_string()),
                 ("mood_note", String::new()),
             ];
-            write_with_kinds_and_custom(&p, &none, &update, &custom).unwrap();
+            write(&p, &update, &custom).unwrap();
             let after = read_with_custom(&p, &custom).unwrap();
             assert_eq!(
                 after.values.get("collection").map(String::as_str),
@@ -4880,13 +4722,7 @@ mod tests {
                 .map(String::as_str),
             Some("Evangelion")
         );
-        write_with_kinds_and_custom(
-            &p_ci,
-            &TagEdit::default(),
-            &[("series", "Macross".to_string())],
-            &custom,
-        )
-        .unwrap();
+        write(&p_ci, &[("series", "Macross".to_string())], &custom).unwrap();
         assert_eq!(
             read_with_custom(&p_ci, &custom)
                 .unwrap()

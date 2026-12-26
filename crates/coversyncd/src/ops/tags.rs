@@ -6,12 +6,12 @@ use std::future::Future;
 use std::path::Path as FsPath;
 
 use axum::http::StatusCode;
-use coversync_core::{Collection, TagEdit, relocate, rules, scan, tags};
+use coversync_core::{Collection, relocate, rules, scan, tags};
 use serde::Serialize;
 
 use crate::Shared;
 use crate::api::{
-    ApiError, ApiResult, BaseTrack, TagConflict, TagWrite, TagWriteError, TagWriteResult, blocking,
+    ApiError, ApiResult, TagConflict, TagWrite, TagWriteError, TagWriteResult, blocking,
     exclusively, write_tags_inner,
 };
 
@@ -88,22 +88,11 @@ pub async fn dry_run_album_tags(
     state: &Shared,
     id: String,
     version: String,
-    base_tracks: Option<Vec<BaseTrack>>,
     album_tags: HashMap<String, String>,
     track_tags: HashMap<i64, HashMap<String, String>>,
 ) -> Result<DryRunTagResult, TagWriteError> {
     let checked = exclusively(state, move |s| {
-        let current = match &base_tracks {
-            Some(tracks) => {
-                let pairs: Vec<(i64, String)> =
-                    tracks.iter().map(|t| (t.id, t.rel_path.clone())).collect();
-                match s.lib.album_of_tracks(&pairs)? {
-                    Some(album) => s.lib.album(&album)?,
-                    None => s.lib.album(&id)?,
-                }
-            }
-            None => s.lib.album(&id)?,
-        };
+        let current = s.lib.album(&id)?;
         if current
             .as_ref()
             .is_some_and(|d| d.album.collection == Collection::Inbox)
@@ -147,7 +136,6 @@ pub async fn dry_run_album_tags(
         }
 
         let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let empty_edit = TagEdit::default();
         for (track_id, pairs) in &edits {
             let (path, _) = s
                 .lib
@@ -155,7 +143,7 @@ pub async fn dry_run_album_tags(
                 .ok_or(coversync_core::Error::NotFound)?;
             let refs: Vec<(&str, String)> =
                 pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            tags::check_kinds_with_custom(&path, &empty_edit, &refs, custom).map_err(|e| {
+            tags::check_kinds(&path, &refs, custom).map_err(|e| {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 coversync_core::Error::Invalid(format!("{name}: {e}"))
             })?;
@@ -227,59 +215,14 @@ pub async fn update_album_tags(
     state: &Shared,
     id: String,
     version: String,
-    base_tracks: Option<Vec<BaseTrack>>,
     album_tags: HashMap<String, String>,
     track_tags: HashMap<i64, HashMap<String, String>>,
 ) -> Result<TagWriteResult, TagWriteError> {
-    // Resolve the album's track list to expand `album_tags` onto every track.
-    // Note: if `version` is stale, `write_tags_inner` detects the conflict under
-    // the jobs lock and returns the current album state without writing.
-    let (track_ids, resolved_base_tracks) = {
-        let id_c = id.clone();
-        let version_c = version.clone();
-        let base_c = base_tracks.as_ref().map(|v| {
-            v.iter()
-                .map(|t| (t.id, t.rel_path.clone()))
-                .collect::<Vec<_>>()
-        });
-        blocking(state, move |s| {
-            let current = match base_c {
-                Some(pairs) => match s.lib.album_of_tracks(&pairs)? {
-                    Some(album) => s.lib.album(&album)?,
-                    None => s.lib.album(&id_c)?,
-                },
-                None => s.lib.album(&id_c)?,
-            };
-            Ok(current.filter(|d| d.version == version_c).map(|d| {
-                let ids: Vec<i64> = d.tracks.iter().map(|t| t.id).collect();
-                let base: Vec<BaseTrack> = d
-                    .tracks
-                    .iter()
-                    .map(|t| BaseTrack {
-                        id: t.id,
-                        rel_path: t.rel_path.clone(),
-                    })
-                    .collect();
-                (ids, base)
-            }))
-        })
-        .await?
-        .unwrap_or_default()
-    };
-
-    let kinds = if track_ids.is_empty() {
-        HashMap::new()
-    } else {
-        expand_unified_kinds(&track_ids, &album_tags, &track_tags).map_err(ApiError::from)?
-    };
-
     let body = TagWrite {
-        album: TagEdit::default(),
-        tracks: HashMap::new(),
         version: Some(version),
-        base_tracks: base_tracks
-            .or_else(|| (!resolved_base_tracks.is_empty()).then_some(resolved_base_tracks)),
-        kinds,
+        base_tracks: None,
+        album_kinds: album_tags,
+        kinds: track_tags,
     };
     write_tags_inner(state, id, body).await
 }
@@ -455,7 +398,7 @@ async fn update_batch_album(
     }
     let (id, tags) = (album_id.to_string(), album_tags.clone());
     if dry_run {
-        let plan = dry_run_album_tags(state, id, version, None, tags, HashMap::new()).await?;
+        let plan = dry_run_album_tags(state, id, version, tags, HashMap::new()).await?;
         return Ok(BatchAlbumOutcome {
             status: BatchItemStatus::WouldUpdate,
             files_written: plan.files_to_write,
@@ -464,7 +407,7 @@ async fn update_batch_album(
             ..Default::default()
         });
     }
-    let saved = update_album_tags(state, id, version, None, tags, HashMap::new()).await?;
+    let saved = update_album_tags(state, id, version, tags, HashMap::new()).await?;
     Ok(BatchAlbumOutcome {
         new_album_id: Some(saved.album_id).filter(|new| new != album_id),
         status: BatchItemStatus::Updated,

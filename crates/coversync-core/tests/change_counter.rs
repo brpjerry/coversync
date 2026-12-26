@@ -8,7 +8,7 @@ use coversync_core::cover::CoverCache;
 use coversync_core::import::{self, Edits};
 use coversync_core::scan::{self, Progress};
 use coversync_core::{
-    Collection, InboxSetup, IngestMode, Library, LibrarySetup, LibraryVersion, TagEdit, tags,
+    Collection, InboxSetup, IngestMode, Library, LibrarySetup, LibraryVersion, tags,
 };
 
 struct Setup {
@@ -65,20 +65,19 @@ fn track(path: &Path, title: &str, album: &str, n: u32) {
     fs::write(path, b).unwrap();
     retag(
         path,
-        TagEdit {
-            title: Some(title.into()),
-            album: Some(album.into()),
-            track_no: Some(n.to_string()),
-            ..Default::default()
-        },
+        &[
+            ("title", title.into()),
+            ("album", album.into()),
+            ("track_number", n.to_string()),
+        ],
     );
 }
 
 /// Write `edit` to a file and move its modification time on, as a scan
 /// only reads files whose time or size changed.
-fn retag(path: &Path, edit: TagEdit) {
+fn retag(path: &Path, edit: &[(&str, String)]) {
     let before = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-    tags::write(path, &edit).unwrap();
+    tags::write(path, edit, &[]).unwrap();
     if let Some(t) = before {
         let file = fs::File::options().write(true).open(path).unwrap();
         file.set_modified(t + std::time::Duration::from_secs(10))
@@ -349,13 +348,7 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
     let mut stats = Vec::new();
     for t in tracks {
         let (path, root) = s.lib.track_root(t.id).unwrap().unwrap();
-        retag(
-            &path,
-            TagEdit {
-                album: Some("Renamed".into()),
-                ..Default::default()
-            },
-        );
+        retag(&path, &[("album", "Renamed".into())]);
         stats.push(scan::stat(path, &root, Collection::Library).unwrap());
     }
     scan::index_files(&s.lib, stats, &s.progress).unwrap();
@@ -400,13 +393,7 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
     assert_eq!(s.library().generation, 1, "nothing changed");
 
     // Changed outside coversync.
-    retag(
-        &s.root.join("A/1.flac"),
-        TagEdit {
-            title: Some("First".into()),
-            ..Default::default()
-        },
-    );
+    retag(&s.root.join("A/1.flac"), &[("title", "First".into())]);
     s.scan();
     assert_eq!(s.library().generation, 2);
     assert_eq!(s.changed_paths(1), [("A/1.flac".into(), 2)]);
@@ -736,13 +723,7 @@ fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
 
 /// Retag a file with a genre, as an edit made outside coversync would.
 fn regenre(path: &Path, genre: &str) {
-    retag(
-        path,
-        TagEdit {
-            genre: Some(genre.into()),
-            ..Default::default()
-        },
-    );
+    retag(path, &[("genre", genre.into())]);
 }
 
 #[test]
@@ -872,10 +853,7 @@ fn an_albums_tracks_find_it_under_a_new_id() {
     for n in 1..=3 {
         retag(
             &s.inbox.join(format!("Rec/{n}.flac")),
-            TagEdit {
-                album: Some("Renamed".into()),
-                ..Default::default()
-            },
+            &[("album", "Renamed".into())],
         );
     }
     s.scan();
@@ -887,13 +865,7 @@ fn an_albums_tracks_find_it_under_a_new_id() {
     );
 
     // Split across albums: the one most of them are in.
-    retag(
-        &s.inbox.join("Rec/1.flac"),
-        TagEdit {
-            album: Some("Single".into()),
-            ..Default::default()
-        },
-    );
+    retag(&s.inbox.join("Rec/1.flac"), &[("album", "Single".into())]);
     s.scan();
     assert_eq!(
         s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
@@ -1150,13 +1122,7 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
     for disc in 1..=2 {
         let path = s.inbox.join(format!("Record/CD{disc}/1.flac"));
         track(&path, "One", "Record", 1);
-        retag(
-            &path,
-            TagEdit {
-                disc_no: Some(disc.to_string()),
-                ..Default::default()
-            },
-        );
+        retag(&path, &[("disc_number", disc.to_string())]);
     }
     s.scan();
     let readonly = s.root.join("Record/CD2");

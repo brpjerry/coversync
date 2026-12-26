@@ -10,7 +10,7 @@ use coversync_core::import::{self, Edits, ImportPlan};
 use coversync_core::scan::{self, Progress};
 use coversync_core::substitute::Substitution;
 use coversync_core::{
-    Collection, HiddenStats, InboxSetup, IngestMode, Library, LibrarySetup, TagEdit, tags,
+    Collection, HiddenStats, InboxSetup, IngestMode, Library, LibrarySetup, tags,
 };
 
 struct Setup {
@@ -78,13 +78,12 @@ fn setup(name: &str, structure: &str) -> Setup {
 /// A tiny FLAC tagged with `title`, album "Record" and track `n`.
 fn track(path: &Path, title: &str, n: u32) {
     flac(path, &[]);
-    let edit = TagEdit {
-        title: Some(title.into()),
-        album: Some("Record".into()),
-        track_no: Some(n.to_string()),
-        ..Default::default()
-    };
-    tags::write(path, &edit).unwrap();
+    let edit = [
+        ("title", title.into()),
+        ("album", "Record".into()),
+        ("track_number", n.to_string()),
+    ];
+    tags::write(path, &edit, &[]).unwrap();
 }
 
 impl Setup {
@@ -246,12 +245,11 @@ fn a_wrong_value_is_reported_once() {
                 .parent()
                 .unwrap()
                 .join(format!("Inbox/Record/{n}.flac"));
-            let edit = TagEdit {
-                track_no: Some(track_no.into()),
-                disc_no: Some(n.to_string()),
-                ..Default::default()
-            };
-            tags::write(&path, &edit).unwrap();
+            let edit = [
+                ("track_number", track_no.into()),
+                ("disc_number", n.to_string()),
+            ];
+            tags::write(&path, &edit, &[]).unwrap();
         }
         rescan(&s);
     };
@@ -282,12 +280,11 @@ fn names_are_split_at_library_setups_phrases() {
     let s = setup("split", "{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, artist) in [(1, "Ado feat. Eve"), (2, "Rin (CV. Riho)")] {
-        let edit = TagEdit {
-            artist: Some(artist.into()),
-            album_artist: Some("Ado feat. Eve".into()),
-            ..Default::default()
-        };
-        tags::write(&inbox.join(format!("{n}.flac")), &edit).unwrap();
+        let edit = [
+            ("artist", artist.into()),
+            ("album_artist", "Ado feat. Eve".into()),
+        ];
+        tags::write(&inbox.join(format!("{n}.flac")), &edit, &[]).unwrap();
     }
     let plan = s.plan([&[], &[]]);
     assert_eq!(plan.split, ["artist", "album_artist"]);
@@ -324,11 +321,8 @@ fn tracks_need_only_the_first_album_artist_alike() {
     let s = setup("first", "{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, credit) in [(1, "Ado;Eve"), (2, "Ado;Rin")] {
-        let edit = TagEdit {
-            album_artist: Some(credit.into()),
-            ..Default::default()
-        };
-        tags::write(&inbox.join(format!("{n}.flac")), &edit).unwrap();
+        let edit = [("album_artist", credit.into())];
+        tags::write(&inbox.join(format!("{n}.flac")), &edit, &[]).unwrap();
     }
     let plan = s.plan([&[], &[]]);
     assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
@@ -361,13 +355,12 @@ fn substitutions_change_tags_on_import_once_names_are_split() {
     s.lib.set_library_setup(setup).unwrap();
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for (n, title) in [(1, "One (Live)"), (2, "Two")] {
-        let edit = TagEdit {
-            title: Some(title.into()),
-            artist: Some("Ado feat. Eve".into()),
-            album_artist: Some("Ado".into()),
-            ..Default::default()
-        };
-        tags::write(&inbox.join(format!("{n}.flac")), &edit).unwrap();
+        let edit = [
+            ("title", title.into()),
+            ("artist", "Ado feat. Eve".into()),
+            ("album_artist", "Ado".into()),
+        ];
+        tags::write(&inbox.join(format!("{n}.flac")), &edit, &[]).unwrap();
     }
     let plan = s.plan([&[], &[]]);
     assert_eq!(plan.split, ["artist"]);
@@ -639,20 +632,17 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
     let wv = inbox.join("3.wv");
     fs::write(&wv, include_bytes!("fixtures/silence.wv")).unwrap();
     for (n, path) in [(2, &inbox.join("2.wav")), (3, &wv)] {
-        let edit = TagEdit {
-            title: Some(format!("Track {n}")),
-            album: Some("Record".into()),
-            track_no: Some(n.to_string()),
-            ..Default::default()
-        };
         if n == 2 {
             // The album's collection (the WavPack gets it from autofill),
             // and a BPM ID3v2 holds as an integer.
             let kinds = [
+                ("title", "Track 2".to_string()),
+                ("album", "Record".to_string()),
+                ("track_number", "2".to_string()),
                 ("collection", "Saga".to_string()),
                 ("bpm", "120".to_string()),
             ];
-            tags::write_with_kinds(path, &edit, &kinds).unwrap();
+            tags::write(path, &kinds, &[]).unwrap();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -744,13 +734,12 @@ fn float_audio_isnt_imported() {
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     fs::remove_file(inbox.join("2.flac")).unwrap();
     wav(&inbox.join("2.wav"), true);
-    let edit = TagEdit {
-        title: Some("Two".into()),
-        album: Some("Record".into()),
-        track_no: Some("2".into()),
-        ..Default::default()
-    };
-    tags::write(&inbox.join("2.wav"), &edit).unwrap();
+    let edit = [
+        ("title", "Two".into()),
+        ("album", "Record".into()),
+        ("track_number", "2".into()),
+    ];
+    tags::write(&inbox.join("2.wav"), &edit, &[]).unwrap();
     rescan(&s);
     let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
     let refused = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None)
@@ -769,11 +758,8 @@ fn no_phrases_split_nothing() {
     setup.rules.split_at.clear();
     s.lib.set_library_setup(setup).unwrap();
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
-    let edit = TagEdit {
-        artist: Some("Ado feat. Eve".into()),
-        ..Default::default()
-    };
-    tags::write(&inbox.join("1.flac"), &edit).unwrap();
+    let edit = [("artist", "Ado feat. Eve".into())];
+    tags::write(&inbox.join("1.flac"), &edit, &[]).unwrap();
     let plan = s.plan([&[], &[]]);
     assert!(plan.split.is_empty());
     assert!(!plan.tracks[0].autofilled.contains_key("artist"));
@@ -787,11 +773,8 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
     );
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
     for n in [1, 2] {
-        let edit = TagEdit {
-            artist: Some("Ado feat. Eve".into()),
-            ..Default::default()
-        };
-        tags::write(&inbox.join(format!("{n}.flac")), &edit).unwrap();
+        let edit = [("artist", "Ado feat. Eve".into())];
+        tags::write(&inbox.join(format!("{n}.flac")), &edit, &[]).unwrap();
     }
     let plan = s.plan([&[], &[]]);
     assert!(
@@ -1555,9 +1538,8 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     // Write a raw Vorbis comment `SERIES=Macross` BEFORE `series` is registered as a custom tag.
     for n in [1, 2] {
         let p = inbox_dir.join(format!("{n}.flac"));
-        tags::write_with_kinds_and_custom(
+        tags::write(
             &p,
-            &TagEdit::default(),
             &[("series", "Macross".to_string())],
             &[CustomTag {
                 id: "series".into(),

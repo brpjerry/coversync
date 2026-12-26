@@ -22,7 +22,7 @@ use serde_json::json;
 
 use super::resources;
 use super::server::CoversyncMcp;
-use crate::api::{ApiError, BaseTrack, PreviewQuery, TagWriteError, blocking, preview_structure};
+use crate::api::{ApiError, PreviewQuery, TagWriteError, blocking, preview_structure};
 use crate::ops::albums::{ListAlbumsParams, get_album_view, list_albums, list_tag_values};
 use crate::ops::identify::{
     DEFAULT_IDENTIFY_TIMEOUT_SECS, DEFAULT_RESCAN_TIMEOUT_SECS, MAX_IDENTIFY_TIMEOUT_SECS,
@@ -208,10 +208,6 @@ pub struct UpdateAlbumTagsToolParams {
     pub album_id: String,
     /// The album's `version` from `get_album` (required for optimistic concurrency).
     pub version: String,
-    /// Optional track snapshot (`id` and `rel_path` from `get_album`) for conflict detection
-    /// even if a concurrent edit renamed the album and changed its ID.
-    #[serde(default)]
-    pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag values applied to every track (catalog or custom tag kind -> value;
     /// empty string "" removes the tag). Leave both `album_tags` and `track_tags`
     /// empty to relocate the album to match the current folder structure without editing tags.
@@ -637,7 +633,6 @@ impl CoversyncMcp {
                     &self.state,
                     p.album_id,
                     p.version,
-                    p.base_tracks,
                     p.album_tags,
                     p.track_tags,
                 )
@@ -649,7 +644,6 @@ impl CoversyncMcp {
                     &self.state,
                     p.album_id,
                     p.version,
-                    p.base_tracks,
                     p.album_tags,
                     p.track_tags,
                 )

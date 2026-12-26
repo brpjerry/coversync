@@ -453,12 +453,7 @@ pub fn plan(
         if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write_refs.is_empty() {
             let checked = match to_flac {
                 true => tags::check_flac_kinds_with_custom(&to_write_refs, custom),
-                false => tags::check_kinds_with_custom(
-                    &path,
-                    &crate::model::TagEdit::default(),
-                    &to_write_refs,
-                    custom,
-                ),
+                false => tags::check_kinds(&path, &to_write_refs, custom),
             };
             if let Err(e) = checked {
                 add_problem(&mut problems, on_track(e));

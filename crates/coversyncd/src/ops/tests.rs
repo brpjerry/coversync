@@ -604,20 +604,11 @@ async fn dry_run_refuses_move_without_stored_library_db() {
         &state,
         album_id.clone(),
         detail.version.clone(),
-        None,
         rename.clone(),
         HashMap::new(),
     )
     .await;
-    let real = update_album_tags(
-        &state,
-        album_id,
-        detail.version,
-        None,
-        rename,
-        HashMap::new(),
-    )
-    .await;
+    let real = update_album_tags(&state, album_id, detail.version, rename, HashMap::new()).await;
     assert!(matches!(dry, Err(TagWriteError::Api(_))));
     assert!(matches!(real, Err(TagWriteError::Api(_))));
 }
@@ -795,7 +786,6 @@ async fn hide_tracks_imports_copies_hides_and_edits() {
         &state,
         imported.album_id.clone(),
         view.detail.version.clone(),
-        None,
         HashMap::from([("genre".into(), "J-Pop".into())]),
         HashMap::new(),
     )

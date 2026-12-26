@@ -98,14 +98,7 @@ export interface Status {
 	library: { id: string; generation: number } | null;
 }
 
-export type TagField =
-	'title' | 'artist' | 'album' | 'album_artist' | 'track_no' | 'disc_no' | 'year' | 'genre';
-
-export type TagEdit = Partial<Record<TagField, string>>;
-
 export interface TagWrite {
-	album?: TagEdit;
-	tracks?: Record<number, TagEdit>;
 	/** Tag kinds (catalog ids) to set, by track id; '' removes one. */
 	kinds?: Record<number, Record<string, string>>;
 	/** The album's version the edits were made on: if it has changed since, nothing is saved (see TagConflict). */

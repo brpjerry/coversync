@@ -217,29 +217,3 @@ pub struct KindCoverage {
     /// Albums where every track has a value for this kind.
     pub albums: u32,
 }
-
-/// A partial tag update. `None` leaves a field untouched; `Some("")` clears it.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct TagEdit {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub album_artist: Option<String>,
-    pub track_no: Option<String>,
-    pub disc_no: Option<String>,
-    pub year: Option<String>,
-    pub genre: Option<String>,
-}
-
-impl TagEdit {
-    pub fn is_empty(&self) -> bool {
-        self.title.is_none()
-            && self.artist.is_none()
-            && self.album.is_none()
-            && self.album_artist.is_none()
-            && self.track_no.is_none()
-            && self.disc_no.is_none()
-            && self.year.is_none()
-            && self.genre.is_none()
-    }
-}

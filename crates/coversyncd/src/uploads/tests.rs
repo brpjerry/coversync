@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
-use coversync_core::{InboxSetup, LibrarySetup, TagEdit, tags};
+use coversync_core::{InboxSetup, LibrarySetup, tags};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
@@ -196,14 +196,13 @@ fn wav(dir: &FsPath, title: &str, album: &str, n: u32) -> Vec<u8> {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(format!("{album}-{n}-{title}.wav"));
     fs::write(&path, b).unwrap();
-    let edit = TagEdit {
-        title: Some(title.into()),
-        album: Some(album.into()),
-        artist: Some("Someone".into()),
-        track_no: Some(n.to_string()),
-        ..Default::default()
-    };
-    tags::write(&path, &edit).unwrap();
+    let edit = [
+        ("title", title.into()),
+        ("album", album.into()),
+        ("artist", "Someone".into()),
+        ("track_number", n.to_string()),
+    ];
+    tags::write(&path, &edit, &[]).unwrap();
     fs::read(path).unwrap()
 }
 
