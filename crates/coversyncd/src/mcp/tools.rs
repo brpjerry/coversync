@@ -26,7 +26,7 @@ use crate::api::{ApiError, BaseTrack, PreviewQuery, TagWriteError, blocking, pre
 use crate::ops::albums::{ListAlbumsParams, get_album_view, list_albums, list_tag_values};
 use crate::ops::identify::{
     DEFAULT_IDENTIFY_TIMEOUT_SECS, DEFAULT_RESCAN_TIMEOUT_SECS, MAX_IDENTIFY_TIMEOUT_SECS,
-    MAX_RESCAN_TIMEOUT_SECS, fetch_mb_cover_bytes, identify_and_wait, rescan_and_wait,
+    MAX_RESCAN_TIMEOUT_SECS, identify_and_wait, rescan_and_wait,
 };
 use crate::ops::import::{ImportParams, execute_import_unified, plan_import_unified, undo_import};
 use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
@@ -36,7 +36,7 @@ use crate::ops::setup::{
 };
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::spawn_scan;
-use crate::suggest::IdentifyRequest;
+use crate::suggest::{IdentifyRequest, mb_cover};
 
 /// Why a tool did nothing: the text of its reply, which is marked as an error.
 pub struct ToolError(String);
@@ -70,6 +70,15 @@ type ToolResult = Result<CallToolResult, ToolError>;
 fn json_ok(value: &impl Serialize) -> ToolResult {
     let text = serde_json::to_string(value).expect("replies serialize");
     Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+/// A picture, after what's known about it as JSON.
+fn image_ok(about: serde_json::Value, mime: &str, bytes: &[u8]) -> ToolResult {
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(CallToolResult::success(vec![
+        ContentBlock::text(about.to_string()),
+        ContentBlock::image(data, mime),
+    ]))
 }
 
 /// Tells the client how far a call is, if it asked for that. MCP progress has
@@ -165,9 +174,6 @@ pub struct GetMusicBrainzCoverToolParams {
     /// Optional MusicBrainz release-group MBID used as a fallback if the release has no cover.
     #[serde(default)]
     pub release_group_id: Option<String>,
-    /// Whether MusicBrainz reported front art on the release itself (default true).
-    #[serde(default = "default_true")]
-    pub front: bool,
     /// Maximum image width in pixels returned to the client (256–1024, default 512).
     #[serde(default)]
     pub max_width: Option<u32>,
@@ -417,59 +423,36 @@ impl CoversyncMcp {
         Parameters(p): Parameters<GetAlbumCoverToolParams>,
     ) -> ToolResult {
         let size = p.size.unwrap_or(512).clamp(256, 1024);
-        let album_id = p.album_id;
         let _moving = self.state.moving.read().await;
-        let id_c = album_id.clone();
         let read = blocking(&self.state, move |s| {
-            let detail = s.lib.album(&id_c)?.ok_or(coversync_core::Error::NotFound)?;
-            let source_desc = s
+            let album = s
                 .lib
-                .cover_source(&id_c)?
-                .map(|src| match src {
-                    CoverSource::File(p) => format!(
-                        "file: {}",
-                        p.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    CoverSource::Embedded(p) => format!(
-                        "embedded: {}",
-                        p.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                })
-                .ok_or_else(|| {
-                    coversync_core::Error::Invalid("This album has no cover art.".into())
-                })?;
-            let (thumb_path, _) =
-                s.covers
-                    .thumbnail(&s.lib, &id_c, size, detail.album.cover_version.as_deref())?;
-            let bytes = std::fs::read(&thumb_path)?;
-            let art = Art::new(bytes)?;
-            let out_bytes = art.file_bytes()?;
-            let mime = coversync_core::art::media_type(&out_bytes);
-            Ok((
-                detail.album.title,
-                detail.album.cover_version,
-                source_desc,
-                art.width,
-                art.height,
-                mime,
-                out_bytes,
-            ))
+                .album(&p.album_id)?
+                .ok_or(coversync_core::Error::NotFound)?
+                .album;
+            let source = s.lib.cover_source(&p.album_id)?.ok_or_else(|| {
+                coversync_core::Error::Invalid("This album has no cover art.".into())
+            })?;
+            let (kind, path) = match &source {
+                CoverSource::File(p) => ("file", p),
+                CoverSource::Embedded(p) => ("embedded", p),
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let (thumbnail, _) = s.covers.thumbnail(&s.lib, &p.album_id, size, None)?;
+            let art = Art::new(std::fs::read(thumbnail)?)?;
+            let about = json!({
+                "album_id": p.album_id,
+                "title": album.title,
+                "source": format!("{kind}: {name}"),
+                "cover_version": album.cover_version,
+                "width": art.width,
+                "height": art.height,
+                "mime_type": "image/jpeg",
+            });
+            Ok((about, art.file_bytes()?))
         });
-        let (title, cover_version, source, width, height, mime, bytes) = read.await?;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let meta = json!({
-            "album_id": album_id,
-            "title": title,
-            "source": source,
-            "cover_version": cover_version,
-            "width": width,
-            "height": height,
-            "mime_type": mime,
-        });
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(meta.to_string()),
-            ContentBlock::image(b64, mime),
-        ]))
+        let (about, jpeg) = read.await?;
+        image_ok(about, "image/jpeg", &jpeg)
     }
 
     /// Get tag and cover art completeness coverage across all Inbox albums
@@ -536,39 +519,22 @@ impl CoversyncMcp {
         Parameters(p): Parameters<GetMusicBrainzCoverToolParams>,
     ) -> ToolResult {
         let max_width = p.max_width.unwrap_or(512).clamp(256, 1024);
-        let fetched = fetch_mb_cover_bytes(
-            &self.state,
-            p.release_id.clone(),
-            p.release_group_id,
-            p.front,
-        )
-        .await?;
-        let Some(cover) = fetched else {
-            return Err(ToolError(format!(
-                "Cover Art Archive has no front cover for release '{}'.",
-                p.release_id
-            )));
-        };
-        let scaled = blocking(&self.state, move |_| {
-            let art = Art::new(cover.bytes)?;
+        let scaled = blocking(&self.state, move |s| {
+            let (found, art) = mb_cover(s, &p.release_id, p.release_group_id.as_deref())?;
             let (bytes, _) = art.device_file(Some(max_width))?;
             let mime = coversync_core::art::media_type(&bytes);
-            Ok((cover.meta, bytes, mime))
+            let about = json!({
+                "release_id": p.release_id,
+                "from": found.from,
+                "original_width": found.width,
+                "original_height": found.height,
+                "returned_max_width": max_width,
+                "mime_type": mime,
+            });
+            Ok((about, mime, bytes))
         });
-        let (meta, bytes, mime) = scaled.await?;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let summary = json!({
-            "release_id": p.release_id,
-            "from": meta.from,
-            "original_width": meta.width,
-            "original_height": meta.height,
-            "returned_max_width": max_width,
-            "mime_type": mime,
-        });
-        Ok(CallToolResult::success(vec![
-            ContentBlock::text(summary.to_string()),
-            ContentBlock::image(b64, mime),
-        ]))
+        let (about, mime, bytes) = scaled.await?;
+        image_ok(about, mime, &bytes)
     }
 
     /// Validate a folder structure template and preview rendered paths against

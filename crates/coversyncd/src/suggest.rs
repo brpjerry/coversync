@@ -474,52 +474,32 @@ pub async fn art_image(
     Ok(serve_file(path, req, "private, max-age=86400").await)
 }
 
-/// MusicBrainz's cover for `release`, as `art` downloaded it, for an import.
-pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art> {
-    check_mbid(release)?;
-    let (_, path) = cached(&state.mb_art, release).ok_or_else(|| {
-        coversync_core::Error::Invalid(
-            "MusicBrainz cover is no longer cached. Reopen the import dialog and try again.".into(),
-        )
-    })?;
-    Art::new(fs::read(path)?)
-}
-
-/// Download (if not already cached) MusicBrainz's front cover for `release`.
-pub fn fetch_or_cached_art(
+/// MusicBrainz's front cover for `release`, or its `group`'s if it has none:
+/// the cached one, or downloaded now.
+pub fn mb_cover(
     state: &AppState,
     release: &str,
     group: Option<&str>,
-    front: bool,
-) -> coversync_core::Result<Option<(MbArt, PathBuf)>> {
+) -> coversync_core::Result<(MbArt, Art)> {
     check_mbid(release)?;
     if let Some(g) = group {
         check_mbid(g)?;
     }
     let q = ArtQuery {
         group: group.map(str::to_owned),
-        front,
+        front: true,
     };
-    fetch_art(&state.mb_art, release, &q)
-}
-
-/// MusicBrainz's cover for `release`, downloading from Cover Art Archive if
-/// not already cached (falling back to `group` when provided).
-pub fn chosen_or_fetched_art(
-    state: &AppState,
-    release: &str,
-    group: Option<&str>,
-) -> coversync_core::Result<Art> {
-    check_mbid(release)?;
-    if let Some((_, path)) = cached(&state.mb_art, release) {
-        return Art::new(fs::read(path)?);
-    }
-    let (_, path) = fetch_or_cached_art(state, release, group, true)?.ok_or_else(|| {
+    // Looked for before `fetch_art`, which waits for another cover's download.
+    let found = match cached(&state.mb_art, release) {
+        Some(hit) => Some(hit),
+        None => fetch_art(&state.mb_art, release, &q)?,
+    };
+    let (meta, path) = found.ok_or_else(|| {
         coversync_core::Error::Invalid(format!(
             "Cover Art Archive has no front cover for release '{release}'."
         ))
     })?;
-    Art::new(fs::read(path)?)
+    Ok((meta, Art::new(fs::read(path)?)?))
 }
 
 #[cfg(test)]

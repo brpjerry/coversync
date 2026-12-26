@@ -26,6 +26,7 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::events::{Notice, Setup};
+use crate::ops::import::{chosen_cover, execute_import};
 use crate::ops::setup::{apply_inbox_setup, apply_library_setup};
 use crate::{Shared, spawn_scan};
 
@@ -817,15 +818,23 @@ async fn import_album(
     State(state): State<Shared>,
     Json(req): Json<ImportRequest>,
 ) -> ApiResult<Json<ImportResult>> {
-    crate::ops::import::execute_import(
-        &state,
-        req.album_id,
-        req.edits,
-        req.art,
-        req.musicbrainz_art,
-    )
-    .await
-    .map(Json)
+    let art = blocking(&state, move |s| {
+        let release = req.musicbrainz_art.as_deref();
+        chosen_cover(s, req.art.as_deref(), release, None).map_err(|e| match e {
+            // Without its cached copy, a cover that was the release group's isn't
+            // found: only the dialog knows the group.
+            coversync_core::Error::Invalid(e) if release.is_some() => {
+                coversync_core::Error::Invalid(format!(
+                    "{e} Reopen the import dialog and try again."
+                ))
+            }
+            e => e,
+        })
+    })
+    .await?;
+    execute_import(&state, req.album_id, req.edits, art)
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize)]

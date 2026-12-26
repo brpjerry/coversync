@@ -1,5 +1,5 @@
-//! Awaitable wrappers for Smart suggestions identification, MusicBrainz cover
-//! art, and library rescans with streaming progress callbacks.
+//! Awaitable wrappers for Smart suggestions identification and library rescans
+//! with streaming progress callbacks.
 
 use std::future::Future;
 use std::time::Duration;
@@ -7,9 +7,9 @@ use std::time::Duration;
 use coversync_core::ScanProgress;
 use coversync_core::identify::{Identification, Stage};
 
-use crate::api::{ApiResult, blocking};
+use crate::api::ApiResult;
 use crate::events::Notice;
-use crate::suggest::{self, IdentifyRequest, MbArt, Snapshot};
+use crate::suggest::{self, IdentifyRequest, Snapshot};
 use crate::{Shared, spawn_scan};
 
 pub const DEFAULT_IDENTIFY_TIMEOUT_SECS: u64 = 60;
@@ -60,30 +60,6 @@ where
             }
         }
     }
-}
-
-/// MusicBrainz cover art metadata + raw image bytes.
-pub struct MbCoverBytes {
-    pub meta: MbArt,
-    pub bytes: Vec<u8>,
-}
-
-pub async fn fetch_mb_cover_bytes(
-    state: &Shared,
-    release_id: String,
-    group_id: Option<String>,
-    front: bool,
-) -> ApiResult<Option<MbCoverBytes>> {
-    blocking(state, move |s| {
-        let Some((meta, path)) =
-            suggest::fetch_or_cached_art(s, &release_id, group_id.as_deref(), front)?
-        else {
-            return Ok(None);
-        };
-        let bytes = std::fs::read(&path)?;
-        Ok(Some(MbCoverBytes { meta, bytes }))
-    })
-    .await
 }
 
 /// Trigger a rescan and forward scan progress notices until `ScanFinished`
