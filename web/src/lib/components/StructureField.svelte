@@ -141,17 +141,16 @@
 		const start = textarea?.selectionStart ?? text.length;
 		const end = textarea?.selectionEnd ?? text.length;
 		if (kind === 'collection') {
-			const sample = (cleanCollections[0] || 'Soundtracks')
-				.replace(/\\/g, '\\\\')
-				.replace(/"/g, '\\"');
+			const sample = cleanCollections[0] || 'Soundtracks';
+			const quotes = sample.includes('"') ? "''" : '""';
 			const snippet = [
-				'{% if collection == "" %}',
+				`{% if collection == ${quotes} %}`,
 				'  {collection}/{album}',
 				'{% else %}',
 				'  {album_artist}/{album}',
 				'{% endif %}'
 			].join('\n');
-			const edit = insertSnippet(text, start, end, snippet, '""');
+			const edit = insertSnippet(text, start, end, snippet, quotes);
 			const at = edit.start + 1;
 			applyEdit({
 				value: edit.value.slice(0, at) + sample + edit.value.slice(at),
