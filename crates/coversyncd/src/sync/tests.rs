@@ -694,7 +694,9 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
     let progress = coversync_core::scan::Progress::default();
     let scan = std::thread::spawn({
         let (s, progress) = (d.state.clone(), progress.clone());
-        move || coversync_core::scan::scan(&s.lib, &s.covers, &s.roots(), &progress).unwrap()
+        move || {
+            coversync_core::scan::scan(&s.lib, &s.covers, &s.roots().unwrap(), &progress).unwrap()
+        }
     });
     // A scan that can't report its progress waits: held here, it stays
     // where it is.
