@@ -3941,7 +3941,7 @@ mod tests {
         put(&state, &base.album.id, save_on(&base, genre("Rock")))
             .await
             .unwrap();
-        // An older client's save, made on the album before that one.
+        // A save without one, made on the album before that save.
         let saved = put(&state, &base.album.id, edit(genre("Jazz")))
             .await
             .unwrap();
@@ -3958,6 +3958,7 @@ mod tests {
     async fn a_save_takes_only_tags_by_kind_a_tracks_own_over_the_albums() {
         let (state, root, album) =
             library_record("save-form", coversync_core::template::DEFAULT).await;
+        let _scratch = Scratch(root.parent().unwrap().to_path_buf());
         set_structure(&state, "{album}/{title}");
         let before = files_in(&root);
         let first = album.tracks[0].id.to_string();
