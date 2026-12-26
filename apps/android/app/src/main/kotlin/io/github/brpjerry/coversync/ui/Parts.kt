@@ -189,10 +189,10 @@ fun hereWords(here: Int, of: Int): String = if (here == 0) "Not on this phone ye
 
 /** [HereMark] on a cover. */
 @Composable
-fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier) = Box(
-    modifier.size(28.dp).background(Color.Black.copy(alpha = 0.75f), CircleShape)
+fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier, size: Dp = 28.dp) = Box(
+    modifier.size(size).background(Color.Black.copy(alpha = 0.75f), CircleShape)
         .semantics { contentDescription = hereWords(here, of) },
     Alignment.Center,
 ) {
-    HereMark(here, of, Color.White, Modifier.size(17.dp))
+    HereMark(here, of, Color.White, Modifier.size(size * 0.6f))
 }

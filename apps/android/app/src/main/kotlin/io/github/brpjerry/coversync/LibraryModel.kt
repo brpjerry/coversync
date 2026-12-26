@@ -43,6 +43,10 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     private val tag = MutableStateFlow(prefs.getString(TAG, null))
     val filters: StateFlow<Filters> = _filters.asStateFlow()
 
+    /** The album grid's columns, on a phone held upright. Wider windows have more in proportion. */
+    private val _columns = MutableStateFlow(prefs.getFloat(COLUMNS, 2f))
+    val columns: StateFlow<Float> = _columns.asStateFlow()
+
     /** Compares as the web UI does: case and accents don't count, and 9 comes before 10. */
     private val words = (Collator.getInstance() as RuleBasedCollator).run {
         strength = Collator.PRIMARY
@@ -100,6 +104,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         sort.value = id
     }
 
+    fun setColumns(columns: Float) {
+        prefs.edit { putFloat(COLUMNS, columns) }
+        _columns.value = columns
+    }
+
     fun lookAt(tag: String) {
         prefs.edit { putString(TAG, tag) }
         this.tag.value = tag
@@ -120,5 +129,6 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val SORT = "sort"
         const val TAG = "tag"
+        const val COLUMNS = "columns"
     }
 }

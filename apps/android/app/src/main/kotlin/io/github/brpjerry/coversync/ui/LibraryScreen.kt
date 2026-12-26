@@ -1,6 +1,7 @@
 package io.github.brpjerry.coversync.ui
 
 import android.text.format.DateUtils
+import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,8 +49,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -66,8 +71,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.getSystemService
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brpjerry.coversync.Album
 import io.github.brpjerry.coversync.Check
@@ -80,6 +87,8 @@ import io.github.brpjerry.coversync.albums
 import io.github.brpjerry.coversync.count
 import io.github.brpjerry.coversync.valueLabel
 import io.github.brpjerry.coversync.words
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 
 /** The search bar's height, and the room above and below it. */
@@ -120,23 +129,44 @@ fun LibraryScreen(
         start = insets.calculateStartPadding(direction) + 16.dp,
         end = insets.calculateEndPadding(direction) + 16.dp,
     )
-    val narrow = LocalWindowInfo.current.containerDpSize.width < 560.dp
-    val size = (shown?.catalog?.appearance?.coverSize ?: 176).let { if (narrow) it * 0.8f else it.toFloat() }
+    val phones = phonesWide(LocalWindowInfo.current.containerDpSize.width)
+    val choice = columnChoice(phones)
+    val columns = (library.columns.collectAsStateWithLifecycle().value * phones).roundToInt().coerceIn(choice)
+    // Smaller albums stand closer, with smaller text: from 14 dp and sp down to 10 and 12.
+    val dense = columns / phones
+    val gap = (18 - 2 * dense).dp
     val needs = shown?.catalog?.appearance?.filters.orEmpty().any { it.id == "attention" && !filters[it.id].isNullOrEmpty() }
 
+    // The search row makes room for the albums, unless it's in use. TalkBack finds only what's in sight.
+    var focused by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val accessibility = LocalContext.current.getSystemService<AccessibilityManager>()!!
+    val row = remember(density) {
+        Leaving(with(density) { (BAR + BAR_ROOM * 2).toPx() }) {
+            focused || library.query.text.isNotEmpty() || accessibility.isTouchExplorationEnabled
+        }
+    }
+    LaunchedEffect(row) {
+        snapshotFlow { focused || library.query.text.isNotEmpty() || !grid.canScrollBackward }
+            .collectLatest { if (it) row.settle(0f) }
+    }
+
+    val top = insets.calculateTopPadding() + BAR + BAR_ROOM * 2
+    val content = with(density) { Offset(sides.calculateLeftPadding(direction).toPx(), top.toPx()) }
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            GridCells.Adaptive(size.dp),
-            Modifier.fillMaxSize(),
+            GridCells.Fixed(columns),
+            Modifier.fillMaxSize().nestedScroll(row)
+                .pinched(grid, columns, choice, content) { library.setColumns(it / phones) },
             grid,
             PaddingValues(
                 start = sides.calculateStartPadding(direction),
                 end = sides.calculateEndPadding(direction),
-                top = insets.calculateTopPadding() + BAR + BAR_ROOM * 2,
+                top = top,
                 bottom = insets.calculateBottomPadding() + 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(if (narrow) 22.dp else 30.dp),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 14.dp else 22.dp),
+            verticalArrangement = Arrangement.spacedBy(gap + 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(gap),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "controls") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -151,15 +181,19 @@ fun LibraryScreen(
             } else if (now.albums.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { Nothing(library, now) }
             }
-            items(now?.albums.orEmpty(), key = { it.id }, contentType = { "album" }) { album ->
-                AlbumCard(album, here[album.id] ?: 0, needs, cover(album.id)) { onOpen(album) }
+            items(now?.albums.orEmpty(), key = { it.id }, contentType = { ALBUM }) { album ->
+                AlbumCard(album, here[album.id] ?: 0, needs, dense, gap, cover(album.id)) { onOpen(album) }
             }
         }
 
         val background = MaterialTheme.colorScheme.background
         Row(
             Modifier.fillMaxWidth()
+                // What's left of it is behind the status bar.
+                .graphicsLayer { translationY = -row.gone * (BAR + BAR_ROOM * 2).toPx() }
                 .background(Brush.verticalGradient(0.86f to background, 1f to Color.Transparent))
+                .graphicsLayer { alpha = 1 - row.gone }
+                .onFocusChanged { focused = it.hasFocus }
                 .padding(sides)
                 .padding(top = insets.calculateTopPadding() + BAR_ROOM, bottom = BAR_ROOM * 2),
             Arrangement.spacedBy(10.dp),
@@ -333,33 +367,40 @@ private fun Message(title: String, text: String, action: @Composable () -> Unit 
 }
 
 @Composable
-private fun AlbumCard(album: Album, here: Int, needs: Boolean, cover: Modifier, onClick: () -> Unit) = Column(
+private fun AlbumCard(
+    album: Album, here: Int, needs: Boolean, dense: Float, gap: Dp, cover: Modifier, onClick: () -> Unit,
+) = Column(
     Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick),
 ) {
+    val scale = LocalDensity.current.fontScale
     Box {
-        CoverImage(album, cover)
-        if (needs) album.needs()?.let { NeedsBadge(it, Modifier.align(Alignment.TopStart).padding(8.dp)) }
+        CoverImage(album, cover, corner = gap)
+        val inset = gap - 6.dp
+        if (needs) album.needs()?.let { NeedsBadge(it, dense * scale < 3.5f, Modifier.align(Alignment.TopStart).padding(inset)) }
         if (here < album.tracks.size) {
-            HereBadge(here, album.tracks.size, Modifier.align(Alignment.BottomEnd).padding(8.dp))
+            HereBadge(here, album.tracks.size, Modifier.align(Alignment.BottomEnd).padding(inset), (34 - 3 * dense).dp)
         }
     }
     // Large text gets a second line, or little of it would be left.
-    val lines = if (LocalDensity.current.fontScale > 1.3f) 2 else 1
+    val lines = if (scale > 1.3f) 2 else 1
+    val size = 16 - dense
+    val tight = dense > 3.5f
     Text(
         album.title,
-        Modifier.padding(start = 2.dp, top = 10.dp),
-        fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+        Modifier.padding(start = 2.dp, top = (12 - dense).dp),
+        fontSize = size.sp, lineHeight = (size + 5).sp, fontWeight = FontWeight.SemiBold,
         maxLines = lines, overflow = TextOverflow.Ellipsis,
     )
     val year = SpanStyle(MaterialTheme.colorScheme.outline)
     Text(
         buildAnnotatedString {
             append(album.artist)
-            if (album.year != null) withStyle(year) { append(" · ${album.year}") }
+            // Of a year there'd be a digit or two.
+            if (album.year != null && !tight) withStyle(year) { append(" · ${album.year}") }
         },
         Modifier.padding(start = 2.dp),
-        fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = lines, overflow = TextOverflow.Ellipsis,
+        fontSize = (size - 1).sp, lineHeight = (size + 4).sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = if (tight) 1 else lines, overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -372,12 +413,15 @@ private fun Album.needs(): String? {
 }
 
 @Composable
-private fun NeedsBadge(text: String, modifier: Modifier) = Row(
-    modifier.clip(CircleShape).background(Color(0xE6141006)).padding(start = 6.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
+private fun NeedsBadge(text: String, inWords: Boolean, modifier: Modifier) = Row(
+    modifier.clip(CircleShape).background(Color(0xE6141006)).padding(start = 6.dp, end = if (inWords) 9.dp else 6.dp)
+        .padding(vertical = if (inWords) 3.dp else 6.dp),
     Arrangement.spacedBy(5.dp),
     Alignment.CenterVertically,
 ) {
     val color = Color(0xFFFBCA74)
-    Icon(painterResource(R.drawable.ic_alert), null, Modifier.size(14.dp), color)
-    Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Icon(painterResource(R.drawable.ic_alert), text.takeIf { !inWords }, Modifier.size(14.dp), color)
+    if (inWords) {
+        Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }

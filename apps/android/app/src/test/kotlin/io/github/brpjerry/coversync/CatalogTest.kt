@@ -26,7 +26,6 @@ class CatalogTest {
                  "duration_ms": 0, "format": "MP3", "sample_rate": null, "bit_depth": null, "bitrate": null}]}]}
             """,
         )
-        assertEquals(176, catalog.appearance.coverSize)
         assertEquals(listOf(Choice("attention", "Needs attention")), catalog.appearance.filters)
         val (full, bare) = catalog.albums
         assertEquals("ee5b", full.coverVersion)

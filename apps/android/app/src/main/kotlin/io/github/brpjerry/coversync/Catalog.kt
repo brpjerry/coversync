@@ -7,12 +7,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Catalog(val appearance: Appearance, val albums: List<Album>)
 
-/** The sorts and filters picked in Appearance, in order, and the size of its covers. */
+/** The sorts and filters picked in Appearance, in order. Its cover size is for the web UI alone. */
 @Serializable
 data class Appearance(
     val sorts: List<Choice>,
     val filters: List<Choice>,
-    @SerialName("cover_size") val coverSize: Int,
 )
 
 @Serializable

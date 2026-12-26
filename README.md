@@ -1144,13 +1144,14 @@ Playback in the app is planned.
   private CA (such as mkcert), install that CA on the phone first: Settings >
   Security > Install a certificate > CA certificate (the wording varies).
 - **Library.** The app opens on the albums, with the web UI's search and the
-  sorts and filters picked in Appearance. It shows its own copy of the catalog
-  and small covers, about 70 kB an album, so all of this works offline; a line
-  under the filters then says when the copy was last updated. With the server in
-  reach, changes to the music show within seconds, and changes in Appearance
-  when you return to the app. On a metered network, the app only downloads the
-  covers you look at. A cloud on a cover means the album isn't on this phone, a
-  ring that part of it is.
+  sorts and filters picked in Appearance. Pinch the albums for 2 to 4 columns,
+  or more on a wider screen. The app shows its own copy of the catalog and small
+  covers, about 70 kB an album, so all of this works offline; a line under the
+  filters then says when the copy was last updated. With the server in reach,
+  changes to the music show within seconds, and changes in Appearance when you
+  return to the app. On a metered network, the app only downloads the covers you
+  look at. A cloud on a cover means the album isn't on this phone, a ring that
+  part of it is.
 - **Files.** To sync, the app needs **All files access**, which it asks for,
   because the sync engine writes to the folder directly rather than through
   Android's slower file APIs. The folder is `Music/Coversync` unless you choose
