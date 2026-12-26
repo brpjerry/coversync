@@ -1633,9 +1633,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     assert!(s.root.join("Macross/Record/01 - One.flac").exists());
     assert!(s.root.join("Macross/Record/02 - Two.flac").exists());
 
-    // Device paths with custom tags: rendered via PathCache, and fall back to
-    // Library paths if the custom tag is later removed from the Library.
-    let cache = coversync_core::sync::PathCache::default();
+    // A device's own structure can use custom tags.
     let dev_sync = coversync_core::sync::DeviceSync {
         version: 1,
         settings: coversync_core::sync::DeviceSettings {
@@ -1643,9 +1641,14 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
             ..Default::default()
         },
     };
-    let dev_paths = cache.paths(&s.lib, 1, &dev_sync).unwrap().unwrap();
+    let dev_paths = || {
+        let catalog = s.lib.sync_catalog(true).unwrap().unwrap();
+        let rules = s.lib.library_setup().unwrap().rules;
+        coversync_core::sync::device_paths(catalog, &dev_sync, &rules)
+    };
     assert_eq!(
-        dev_paths
+        dev_paths()
+            .unwrap()
             .files
             .iter()
             .map(|f| f.path.as_str())
@@ -1663,7 +1666,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
         .unwrap();
 
     // Removing `series` from custom tags prunes Appearance, drops it on rescan,
-    // and lets PathCache fall back to the Library's paths rather than erroring.
+    // and leaves a device's structure that uses it an error naming it.
     let mut stripped = ls;
     stripped.rules.custom_tags.retain(|t| t.id != "series");
     stripped.rules.required_tags.clear();
@@ -1677,18 +1680,8 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     let pruned = s.lib.appearance().unwrap();
     assert_eq!(pruned.sort_tabs, ["album_artist"]);
     assert_eq!(pruned.filter_tags, ["genre"]);
-    let fallback = cache.paths(&s.lib, 1, &dev_sync).unwrap().unwrap();
-    assert_eq!(
-        fallback
-            .files
-            .iter()
-            .map(|f| f.path.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "Macross/Record/01 - One.flac",
-            "Macross/Record/02 - Two.flac"
-        ]
-    );
+    let error = dev_paths().unwrap_err().to_string();
+    assert!(error.contains("{series}"), "{error}");
 }
 
 // Bugs caught: 0, False positives: 0

@@ -12,7 +12,7 @@ use coversync_replica::Outcome;
 
 use super::engine_tests::{engine, folder, options, serve, sync};
 use super::tests::{Daemon, tree};
-use super::{NoTarget, opus, target};
+use super::{NoTarget, Seen, look, opus, target};
 use crate::auth::store::Scope;
 
 /// A FLAC of a tone this high, with these tags.
@@ -69,6 +69,37 @@ fn titles(tree: &BTreeMap<String, Vec<u8>>) -> Vec<(&str, String)> {
         (path.as_str(), text[at..at + 3].to_string())
     })
     .collect()
+}
+
+// Opus files reach a device that waits for them at the watcher's next look.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn the_watcher_sees_opus_files_made() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let d = Daemon::new("opus-watched");
+    tone(&d.library.join("C/1.flac"), 300, &["TITLE=One"]);
+    d.rescan();
+    let (id, _) = d.device(Scope::Sync);
+    d.settings(id, takes_opus(128));
+    let mut seen = Seen::default();
+    assert!(look(&d.state, &mut seen));
+    let made = async {
+        while seen.targets.as_ref().unwrap()[&id]
+            .as_ref()
+            .unwrap()
+            .at("C/1.opus")
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            look(&d.state, &mut seen);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), made)
+        .await
+        .expect("the Opus file");
 }
 
 // A device that changes to Opus gets every FLAC as Opus, and other files

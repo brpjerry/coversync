@@ -1507,16 +1507,17 @@ impl Library {
 
     /// Every Library track's id, album, path and content, and with `values`
     /// its tag values, read at once with the Library version they belong to
-    /// (see [`crate::sync::device_paths`]). None without a Library folder.
+    /// (see [`crate::sync::device_paths`]). None without a Library folder, or
+    /// with one that's gone.
     /// A hash counts only while it's for the file's size and time as indexed.
     pub fn sync_catalog(&self, values: bool) -> Result<Option<Catalog>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let (Some(library), Some(a)) = (library_version(&tx)?, attached(&tx)?) else {
+        let attached = attached(&tx)?.filter(|a| a.root.is_dir());
+        let (Some(library), Some(a)) = (library_version(&tx)?, attached) else {
             return Ok(None);
         };
-        let hide_tracks = library_setup_on(&tx)?.rules.hide_tracks;
-        let hider = hide_tracks.matcher();
+        let hider = library_setup_on(&tx)?.rules.hide_tracks.matcher();
         let rows: Vec<(CatalogTrack, String)> = tx
             .prepare(
                 "SELECT id, path, album_id, CASE WHEN ?1 THEN tag_values ELSE '' END,
@@ -1564,7 +1565,6 @@ impl Library {
         Ok(Some(Catalog {
             library,
             root: a.root,
-            hide_tracks,
             tracks,
         }))
     }

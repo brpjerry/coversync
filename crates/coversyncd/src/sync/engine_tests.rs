@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use coversync_core::rules::CustomTag;
 use coversync_core::sync::DeviceSettings;
 use coversync_protocol::{AutoSync, Capabilities, Client, Fact, Listed};
 use coversync_replica::{
@@ -161,6 +162,49 @@ async fn the_engine_follows_the_library() {
     d.rescan();
     let r = sync(&e).await;
     assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+    assert_eq!(tree(&root), before);
+}
+
+// A device's own structure stops working once it uses a custom tag the
+// Library no longer has: the sync fails with the reason and the device keeps
+// its files as they are.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_structure_that_stops_working_moves_nothing() {
+    let d = Daemon::new("engine-structure");
+    let custom_tags = |ids: &[&str]| {
+        let mut setup = d.state.lib.library_setup().unwrap();
+        setup.rules.custom_tags = ids
+            .iter()
+            .map(|id| CustomTag {
+                id: id.to_string(),
+                label: id.to_string(),
+                scope: Default::default(),
+            })
+            .collect();
+        d.state.lib.set_library_setup(setup).unwrap();
+    };
+    custom_tags(&["series"]);
+    let (id, token) = d.device(Scope::Sync);
+    let settings = DeviceSettings {
+        structure: Some("{series}/{album}/{title}".into()),
+        ..Default::default()
+    };
+    d.state.auth.store().set_device_sync(id, &settings).unwrap();
+    covers_made(&d, &token).await;
+    let (root, storage) = folder(&d, "laptop");
+    let e = engine(serve(&d).await, &token, storage, options());
+    assert_eq!(sync(&e).await.outcome, Some(Outcome::Complete));
+    let before = tree(&root);
+    assert_eq!(before.len(), 4);
+
+    custom_tags(&[]);
+    let failed = e
+        .sync(Reason::User, Arc::new(()), CancellationToken::new())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(failed.contains("{series}"), "{failed}");
     assert_eq!(tree(&root), before);
 }
 

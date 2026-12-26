@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
@@ -668,14 +668,20 @@ fn device_sync(conn: &Connection, id: i64) -> rusqlite::Result<Option<DeviceSync
 }
 
 /// Sync settings as stored: the defaults, at version 0, until first saved.
-/// Settings this build can't read or use (a newer one's, say) read as the
-/// defaults; usable ones read as saved.
+/// Settings this build can't read (a newer one's, say) read as the defaults.
 fn sync_row(version: Option<i64>, settings: Option<String>) -> DeviceSync {
+    let settings = settings.map(|s| serde_json::from_str(&s)).transpose();
     DeviceSync {
         version: version.unwrap_or(0),
         settings: settings
-            .and_then(|s| serde_json::from_str::<DeviceSettings>(&s).ok())
-            .filter(|s| s.clone().normalize_stored().is_ok())
+            .unwrap_or_else(|e| {
+                // Once: they're read every few seconds.
+                static TOLD: Once = Once::new();
+                TOLD.call_once(|| {
+                    tracing::warn!("can't read a device's sync settings, using the defaults: {e}");
+                });
+                None
+            })
             .unwrap_or_default(),
     }
 }

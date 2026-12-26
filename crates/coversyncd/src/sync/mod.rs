@@ -27,15 +27,18 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use coversync_core::art::Art;
-use coversync_core::sync::AudioFormat;
+use coversync_core::db::CoverSource;
+use coversync_core::model::LibraryVersion;
+use coversync_core::rules::Rules;
+use coversync_core::sync::{AudioFormat, device_paths};
 use coversync_protocol::Capabilities;
 use tokio::sync::{broadcast, watch};
 
@@ -72,12 +75,10 @@ pub struct SyncState {
     cover_dir: PathBuf,
     /// Each device's target, as last worked out.
     targets: Mutex<HashMap<i64, Cached>>,
-    /// Goes up as cover files are made, or are to be tried again, so targets
-    /// lacking them are worked out again.
-    covers_made: AtomicU64,
-    /// Goes up when the watcher sees albums' art change (a cover image
-    /// replaced beside the tracks changes no track).
-    art_seen: AtomicU64,
+    /// Goes up as cover files are made, or are to be tried again, and when
+    /// the watcher sees albums' art change (a cover image replaced beside
+    /// the tracks changes no track): targets are worked out again.
+    covers: AtomicU64,
     /// Cover files being made, and when others couldn't be.
     making: Mutex<HashSet<(String, u32)>>,
     failed_covers: Mutex<HashMap<(String, u32), Instant>>,
@@ -94,14 +95,13 @@ pub struct SyncState {
 
 /// A target, with what it was worked out from.
 struct Cached {
-    /// The device's paths, as `PathCache` gave them: new ones (another
-    /// Library version or folder, or separator) make a new target. Weak, so
-    /// replaced paths are freed.
-    paths: Weak<coversync_core::sync::DevicePaths>,
+    library: LibraryVersion,
+    /// The Library folder: a Library moved elsewhere keeps its version.
+    root: PathBuf,
+    rules: Rules,
     settings_version: i64,
     capabilities: Capabilities,
-    covers_made: u64,
-    art_seen: u64,
+    covers: u64,
     /// The Opus files made by then (see [`opus::Opus`]).
     opus_made: u64,
     target: Arc<Target>,
@@ -132,8 +132,7 @@ impl SyncState {
             store: Store::open(&state_dir.join(coversync_core::db::LOCAL_DB))?,
             cover_dir,
             targets: Mutex::new(HashMap::new()),
-            covers_made: AtomicU64::new(0),
-            art_seen: AtomicU64::new(0),
+            covers: AtomicU64::new(0),
             making: Mutex::new(HashSet::new()),
             failed_covers: Mutex::new(HashMap::new()),
             opus: opus::Opus::new(cache_dir.join("sync-opus")),
@@ -193,34 +192,43 @@ pub fn preparing_now(state: &Shared) -> bool {
 }
 
 /// A device's target as things are now, worked out again only when the
-/// Library (or where it is), the device's settings or capabilities, albums'
-/// art or the cover or Opus files made have changed. Files it lacks start
-/// being made. Blocking.
+/// Library (or where it is) or its rules, the device's settings or
+/// capabilities, albums' art or the cover or Opus files made have changed.
+/// The watcher relies on that: it takes another target for a change. Files
+/// it lacks start being made. Blocking.
 pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     let sync = state.auth.device_sync(device)?.ok_or(NoTarget::NoDevice)?;
     let capabilities = state.sync.store.device(device)?.capabilities;
-    let covers_made = state.sync.covers_made.load(Ordering::SeqCst);
-    let art_seen = state.sync.art_seen.load(Ordering::SeqCst);
+    // Read before what they stand for, so a change meanwhile is seen next time.
+    let covers_seen = state.sync.covers.load(Ordering::SeqCst);
     let opus_made = state.sync.opus.made();
-    let Some(paths) = state.device_paths.paths(&state.lib, device, &sync)? else {
+    let rules = state.lib.library_setup()?.rules;
+    let no_library = || {
         // Once it's back, what's lacking is worked out with the target.
         state.sync.forget(device);
         opus::want(state, device, Vec::new());
-        return Err(NoTarget::NoLibrary);
+        NoTarget::NoLibrary
     };
+    let (library, root) = state.lib.sync_location()?.ok_or_else(no_library)?;
     {
         let cached = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cached.get(&device)
-            && c.paths.ptr_eq(&Arc::downgrade(&paths))
-            && c.art_seen == art_seen
+            && c.library == library
+            && c.root == root
+            && c.rules == rules
             && c.settings_version == sync.version
             && c.capabilities == capabilities
-            && c.covers_made == covers_made
+            && c.covers == covers_seen
             && c.opus_made >= state.sync.opus.shown()
         {
             return Ok(c.target.clone());
         }
     }
+    let catalog = state
+        .lib
+        .sync_catalog(sync.settings.structure.is_some())?
+        .ok_or_else(no_library)?;
+    let paths = device_paths(catalog, &sync, &rules)?;
     let art = state.lib.cover_versions()?;
     // The cache folder can be cleared, or moved: a cover file that isn't
     // there any more is made again.
@@ -263,11 +271,12 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         targets.insert(
             device,
             Cached {
-                paths: Arc::downgrade(&paths),
-                art_seen,
+                library,
+                root,
+                rules,
                 settings_version: sync.version,
                 capabilities,
-                covers_made,
+                covers: covers_seen,
                 opus_made,
                 target: target.clone(),
             },
@@ -332,7 +341,7 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
         }
-        state.sync.covers_made.fetch_add(1, Ordering::SeqCst);
+        state.sync.covers.fetch_add(1, Ordering::SeqCst);
         state.sync.changed();
         tell_browsers(&state);
         if let Err(e) = tidy_covers(&state) {
@@ -341,9 +350,8 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
     });
 }
 
-/// Let covers that couldn't be made a while ago be tried again; says whether
-/// there are any.
-fn retry_covers(state: &Shared) -> bool {
+/// Let covers that couldn't be made a while ago be tried again.
+fn retry_covers(state: &Shared) {
     let mut failed = state
         .sync
         .failed_covers
@@ -351,11 +359,9 @@ fn retry_covers(state: &Shared) -> bool {
         .unwrap_or_else(|e| e.into_inner());
     let before = failed.len();
     failed.retain(|_, at| at.elapsed() < COVER_RETRY);
-    let again = failed.len() < before;
-    if again {
-        state.sync.covers_made.fetch_add(1, Ordering::SeqCst);
+    if failed.len() < before {
+        state.sync.covers.fetch_add(1, Ordering::SeqCst);
     }
-    again
 }
 
 /// Remove the cover files no device takes: those of art no album has any
@@ -440,94 +446,97 @@ fn make_cover(dir: &Path, w: &CoverWanted) -> anyhow::Result<CoverFile> {
     })
 }
 
-/// Watch for changes that move devices' targets: the Library's version
-/// (which also goes up as files are hashed) and folder, devices' settings,
-/// albums' art, and Library setup's separator (folder names a device's own
-/// structure makes take a tag's first value). Each
-/// device's target is worked out again then, so its `changed_at` is when
-/// the change happened rather than when the device next asked, and event
-/// streams hear of it. The first look counts as a change: what happened
-/// while coversyncd was stopped is seen, and files still to be made are
-/// carried on with.
+/// What the watcher saw at its last look.
+#[derive(Default)]
+struct Seen {
+    art: Option<HashMap<String, (CoverSource, String)>>,
+    /// Each device's target, if it has one.
+    targets: Option<BTreeMap<i64, Option<Arc<Target>>>>,
+    errors: String,
+}
+
+/// Look at every device's target, which works out those that something moved
+/// on. Says whether any did since the last look. Blocking.
+fn look(state: &Shared, seen: &mut Seen) -> bool {
+    let mut errors = Vec::new();
+    let looked = (|| -> anyhow::Result<_> {
+        let art = state.lib.cover_versions()?;
+        if seen.art.as_ref() != Some(&art) {
+            state.sync.covers.fetch_add(1, Ordering::SeqCst);
+            seen.art = Some(art);
+        }
+        let mut targets = BTreeMap::new();
+        for device in state.auth.device_syncs()?.into_keys() {
+            let target = target(state, device);
+            if let Err(NoTarget::Failed(e)) = &target {
+                errors.push(format!("device {device}: {e}"));
+            }
+            targets.insert(device, target.ok());
+        }
+        Ok(targets)
+    })();
+    let changed = match looked {
+        Ok(targets) => {
+            let one = |(device, target): (&i64, &Option<Arc<Target>>)| {
+                (*device, target.as_ref().map(Arc::as_ptr))
+            };
+            let last = seen.targets.as_ref();
+            let same = last.is_some_and(|last| last.iter().map(one).eq(targets.iter().map(one)));
+            seen.targets = Some(targets);
+            !same
+        }
+        Err(e) => {
+            errors.push(e.to_string());
+            false
+        }
+    };
+    errors.sort_unstable();
+    let errors = errors.join("; ");
+    if errors != seen.errors && !errors.is_empty() {
+        tracing::error!("can't work out what devices should hold: {errors}");
+    }
+    seen.errors = errors;
+    changed
+}
+
+/// Watch for changes that move devices' targets. Each is worked out again
+/// then, so its `changed_at` is when the change happened rather than when the
+/// device next asked, and event streams hear of it. The first look counts as
+/// a change: what happened while coversyncd was stopped is seen, and files
+/// still to be made are carried on with.
 pub fn spawn_watcher(state: Shared) {
     tokio::spawn(async move {
-        let mut seen = None;
+        let mut seen = Seen::default();
         let mut closed = state.events.closed();
         loop {
             tokio::select! {
                 _ = tokio::time::sleep(WATCH) => {}
                 _ = closed.wait_for(|c| *c) => return,
             }
-            let s = state.clone();
-            let now = tokio::task::spawn_blocking(move || {
-                let library = s.lib.sync_location().ok()?;
-                let devices = s.auth.device_syncs().ok()?;
-                let lib_rules = match library {
-                    Some(_) => Some(s.lib.library_setup().ok()?.rules),
-                    None => None,
-                };
-                // Only a device's own structure names folders by tag values.
-                let separator = match devices
-                    .iter()
-                    .any(|(_, sync)| sync.settings.structure.is_some())
-                {
-                    true => lib_rules.as_ref().map(|r| r.separator.clone()),
-                    false => None,
-                };
-                let hide_tracks = lib_rules.map(|r| r.hide_tracks);
-                let mut settings: Vec<(i64, i64)> = devices
-                    .into_iter()
-                    .map(|(id, sync)| (id, sync.version))
-                    .collect();
-                settings.sort_unstable();
-                // Albums' art, as a digest of every album's art version.
-                let mut art: Vec<(String, String)> = s
-                    .lib
-                    .cover_versions()
-                    .ok()?
-                    .into_iter()
-                    .map(|(album, (_, version))| (album, version))
-                    .collect();
-                art.sort_unstable();
-                let mut digest = blake3::Hasher::new();
-                for (album, version) in &art {
-                    digest.update(album.as_bytes());
-                    digest.update(b"\0");
-                    digest.update(version.as_bytes());
-                    digest.update(b"\n");
-                }
-                Some((library, settings, digest.finalize(), separator, hide_tracks))
-            })
-            .await
-            .ok()
-            .flatten();
             opus::retry(&state);
-            if retry_covers(&state) {
-                seen = None;
-            }
-            let Some(now) = now else { continue };
-            if seen.as_ref() == Some(&now) {
-                continue;
-            }
-            let art_changed = seen.as_ref().is_some_and(|s| s.2 != now.2);
-            seen = Some(now.clone());
-            if art_changed {
-                state.sync.art_seen.fetch_add(1, Ordering::SeqCst);
-            }
+            retry_covers(&state);
             let s = state.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                for (device, _) in &now.1 {
-                    let _ = target(&s, *device);
+            let mut last = std::mem::take(&mut seen);
+            let looked = tokio::task::spawn_blocking(move || {
+                let changed = look(&s, &mut last);
+                if changed {
+                    // Files no device takes any more go.
+                    let devices = last.targets.iter().flatten().map(|(id, _)| *id);
+                    opus::keep_devices(&s, devices.collect());
+                    if let Err(e) = tidy_covers(&s) {
+                        tracing::warn!("removing cover files no device takes: {e}");
+                    }
                 }
-                // Files no device takes any more go.
-                opus::keep_devices(&s, now.1.iter().map(|(id, _)| *id).collect());
-                if let Err(e) = tidy_covers(&s) {
-                    tracing::warn!("removing cover files no device takes: {e}");
-                }
-            })
-            .await;
-            state.sync.changed();
-            tell_browsers(&state);
+                (last, changed)
+            });
+            let Ok((last, changed)) = looked.await else {
+                continue;
+            };
+            seen = last;
+            if changed {
+                state.sync.changed();
+                tell_browsers(&state);
+            }
         }
     });
 }
