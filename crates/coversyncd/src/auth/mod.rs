@@ -3,10 +3,10 @@
 //!
 //! The API is the boundary. Every `/api` route needs a session cookie or an
 //! app token, except the few [`OPEN`] lists: `/api/hello`, logging in and
-//! out, trading a token for a cookie, and pairing with a code. The UI's own
-//! files stay open (they are the app's source and hold no data); it shows its
-//! login view when the API answers 401. Covers and streams are loaded by
-//! `<img>` and `<audio>`, which send the cookie, being same-origin.
+//! out, and pairing with a code. The UI's own files stay open (they are the
+//! app's source and hold no data); it shows its login view when the API
+//! answers 401. Covers and streams are loaded by `<img>` and `<audio>`, which
+//! send the cookie, being same-origin.
 //!
 //! The password is set on the server with `coversyncd set-password`, never
 //! from the web. Until it is, the API answers 401 with the code
@@ -56,13 +56,7 @@ const HASHING: usize = 2;
 const API_VERSIONS: &[&str] = &["1"];
 
 /// Routes open without a login. Everything else under `/api` is guarded.
-const OPEN: &[&str] = &[
-    "/api/hello",
-    "/api/login",
-    "/api/login/token",
-    "/api/logout",
-    "/api/pair",
-];
+const OPEN: &[&str] = &["/api/hello", "/api/login", "/api/logout", "/api/pair"];
 
 /// Routes a `sync` token may use besides the sync API: checking how it's signed
 /// in. It may also read its own sync settings and paths, and albums' covers
@@ -395,8 +389,8 @@ fn credentials(headers: &HeaderMap) -> Credentials {
 /// What checking credentials found, and what to write down about it.
 struct Checked {
     access: Result<Access, Denied>,
-    /// Sessions (by their hash) and devices to note the use of.
-    touch: Vec<Touch>,
+    /// The session (by its hash) or device to note the use of.
+    touch: Option<Touch>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -408,7 +402,7 @@ enum Touch {
 fn check(store: &Store, credentials: Credentials, now: i64) -> rusqlite::Result<Checked> {
     let denied = |why| Checked {
         access: Err(why),
-        touch: Vec::new(),
+        touch: None,
     };
     let unknown = match credentials {
         Credentials::Token(token) => {
@@ -423,7 +417,7 @@ fn check(store: &Store, credentials: Credentials, now: i64) -> rusqlite::Result<
                         scope: d.scope,
                         device: Some(d.id),
                     }),
-                    touch: d.stale.then_some(Touch::Device(d.id)).into_iter().collect(),
+                    touch: d.stale.then_some(Touch::Device(d.id)),
                 },
                 None => denied(Denied::InvalidToken),
             });
@@ -431,16 +425,9 @@ fn check(store: &Store, credentials: Credentials, now: i64) -> rusqlite::Result<
         Credentials::Sessions(ids) => {
             for id in ids {
                 if let Some(s) = store.session(&id, now)? {
-                    let mut touch = Vec::new();
-                    if s.stale {
-                        touch.push(Touch::Session(store::digest(&id)));
-                    }
-                    if let Some(device) = s.access.device.filter(|_| s.device_stale) {
-                        touch.push(Touch::Device(device));
-                    }
                     return Ok(Checked {
                         access: Ok(s.access),
-                        touch,
+                        touch: s.stale.then(|| Touch::Session(store::digest(&id))),
                     });
                 }
             }
@@ -456,7 +443,6 @@ fn check(store: &Store, credentials: Credentials, now: i64) -> rusqlite::Result<
 }
 
 /// What a device's use notes about where it came from.
-#[derive(Clone, Default)]
 struct Seen {
     ip: Option<String>,
     /// From the app's `Coversync-App-Version` header.
@@ -522,15 +508,13 @@ pub async fn guard(State(state): State<Shared>, mut req: Request, next: Next) ->
         Ok(Err(e)) => return internal(e),
         Err(e) => return internal(e),
     };
-    if !checked.touch.is_empty() {
+    if let Some(used) = checked.touch {
         let peer = req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|c| c.0.ip());
         let seen = Seen::of(client_ip(peer, req.headers()), req.headers());
-        for t in checked.touch {
-            touch(&state, t, now, seen.clone());
-        }
+        touch(&state, used, now, seen);
     }
     match checked.access {
         Ok(access)
@@ -708,7 +692,6 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/hello", get(hello))
         .route("/api/login", post(login))
-        .route("/api/login/token", post(login_with_token))
         .route("/api/logout", post(logout))
         .route("/api/session", get(session))
         .merge(devices::router())
@@ -829,74 +812,6 @@ async fn login(
 struct PathRequest {
     /// The UI's base path, for the cookie (see [`cookie_path`]).
     path: Option<String>,
-}
-
-/// Trade an app's token (`Authorization: Bearer`) for a session cookie, for
-/// a WebView that can't send the header itself. The session keeps the
-/// device's scope, and isn't a password login.
-async fn login_with_token(
-    State(state): State<Shared>,
-    ClientAddr { client: ip, .. }: ClientAddr,
-    headers: HeaderMap,
-    Json(body): Json<PathRequest>,
-) -> Response {
-    let Some(path) = body
-        .path
-        .as_deref()
-        .and_then(cookie_path)
-        .map(str::to_owned)
-    else {
-        return bad_path();
-    };
-    let Credentials::Token(token) = credentials(&headers) else {
-        return denied(Denied::InvalidToken);
-    };
-    let client = limit::Client::new(ip);
-    if let Err(wait) = state.auth.take_try(client) {
-        return too_many(wait);
-    }
-    let s = state.clone();
-    let now = now();
-    let seen = Seen::of(ip, &headers);
-    let traded = tokio::task::spawn_blocking(move || -> rusqlite::Result<Result<_, Denied>> {
-        let found = check(&s.auth.store, Credentials::Token(token.clone()), now)?;
-        let stale = !found.touch.is_empty();
-        match found.access {
-            Ok(Access {
-                device: Some(device),
-                ..
-            }) => {
-                // Only while the token is still the device's: pairing again
-                // or revoking may have committed since the check.
-                let Some(id) = s.auth.store.create_device_session(&token, now)? else {
-                    return Ok(Err(Denied::InvalidToken));
-                };
-                if stale {
-                    let (ip, version) = (seen.ip.as_deref(), seen.app_version.as_deref());
-                    s.auth.store.touch_device(device, now, ip, version)?;
-                }
-                Ok(Ok((id, device)))
-            }
-            // A token always names its device.
-            Ok(_) => Ok(Err(Denied::InvalidToken)),
-            Err(why) => Ok(Err(why)),
-        }
-    })
-    .await;
-    match traded {
-        Ok(Ok(Ok((id, device)))) => {
-            state.auth.give_back(client);
-            tracing::info!(client = ?ip, device, "traded a token for a session");
-            signed_in(&id, &path, &headers)
-        }
-        Ok(Ok(Err(why))) => {
-            state.auth.failed(client);
-            tracing::warn!(client = ?ip, "failed token trade: {}", why.code());
-            denied(why)
-        }
-        Ok(Err(e)) => internal(e),
-        Err(e) => internal(e),
-    }
 }
 
 /// End this browser's session and clear its cookie. Open without a login,

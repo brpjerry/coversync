@@ -556,10 +556,7 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   managing devices) or `sync` (syncing and browsing: `/api/sync/v1/`, `GET
   /api/session`, album covers from `GET /api/albums/{id}/cover`, and the
   device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
-  `/sync/state`; everything else returns 403). `POST
-  /api/login/token` exchanges a token for a session cookie (for an app's web
-  view); that session inherits the device's scope and does not count as a
-  password login.
+  `/sync/state`; everything else returns 403).
 - **All endpoints under `/api` require authentication**, except `GET /api/hello`
   (server name, `coversyncd` version, and supported API versions for client
   discovery), login and logout endpoints, and `POST /api/pair`. Static UI assets
@@ -675,19 +672,18 @@ without affecting other devices, and only the browser ever handles the password.
 
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping
-  its ID and associated settings; its previous token and any cookies exchanged
-  from it stop working immediately. Removing the device while a pairing code is
-  pending cancels the code. Removed device IDs are never reused.
+  its ID and associated settings; its previous token stops working immediately.
+  Removing the device while a pairing code is pending cancels the code. Removed
+  device IDs are never reused.
 - Sync setup lists all devices along with when and where each was last seen and
   its app version (from pairing or sent in a `Coversync-App-Version` header).
   Devices can be renamed, re-scoped, and revoked; revoked tokens immediately
-  receive 401, and scope changes take effect immediately for both the token and
-  cookies exchanged from it. Revoked devices stay listed so they can be replaced
-  until explicitly removed.
+  receive 401, and scope changes take effect immediately. Revoked devices stay
+  listed so they can be replaced until explicitly removed.
 - **Only a password login can add, modify, or revoke devices** or allow pairing
-  over plain HTTP. App tokens (and cookies exchanged from them) can list devices
-  but receive 403 `password_required` for all modifications, so a lost phone
-  can't add devices or lock out other devices.
+  over plain HTTP. App tokens can list devices but receive 403
+  `password_required` for all modifications, so a lost phone can't add devices
+  or lock out other devices.
 - **Invalid pairing codes are rate-limited** like logins (5 tries per client,
   then 1 per minute, tracked separately from logins). After 10 failed pairing
   attempts overall, all pending codes are canceled. Retrying an already-used

@@ -650,7 +650,6 @@ async fn event_streams_end_with_their_devices() {
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let traded = cookie_of(&app.send(trade(Some(&token), Some("/"))).await);
     let bearer_of = |t: &str| {
         let mut h = HeaderMap::new();
         h.insert(
@@ -664,22 +663,19 @@ async fn event_streams_end_with_their_devices() {
         h.insert(header::COOKIE, c.parse().unwrap());
         h
     };
-    let (by_token, by_cookie) = (bearer_of(&token), cookie_header(&traded));
-    // A device's app can listen, through its token or its web view's cookie.
+    let by_token = bearer_of(&token);
     let res = app.send(bearer("/api/events", &token)).await;
     assert_eq!(res.status(), StatusCode::OK);
     drop(res);
     assert!(still_valid(&app.state, &by_token).await);
-    assert!(still_valid(&app.state, &by_cookie).await);
     // Made sync-only, then managing again: its streams follow.
     let path = format!("/api/devices/{device}");
     app.call("PUT", &path, &cookie, Some(json!({ "scope": "sync" })))
         .await;
     assert!(!still_valid(&app.state, &by_token).await);
-    assert!(!still_valid(&app.state, &by_cookie).await);
     app.call("PUT", &path, &cookie, Some(json!({ "scope": "manage" })))
         .await;
-    assert!(still_valid(&app.state, &by_cookie).await);
+    assert!(still_valid(&app.state, &by_token).await);
     // Paired again in its place: the old token's streams end, the new one's don't.
     let (_, code) = app
         .new_code(
@@ -689,7 +685,6 @@ async fn event_streams_end_with_their_devices() {
         .await;
     let (_, new) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
     assert!(!still_valid(&app.state, &by_token).await);
-    assert!(!still_valid(&app.state, &by_cookie).await);
     let by_new = bearer_of(&new);
     assert!(still_valid(&app.state, &by_new).await);
     // Revoked: they end at the next check, as the browser's own doesn't.
@@ -866,48 +861,44 @@ async fn a_sync_only_token_gets_403_on_management_routes() {
 }
 
 #[tokio::test]
-async fn neither_a_token_nor_its_cookie_can_manage_devices() {
+async fn a_token_cant_manage_devices() {
     let app = App::with_password("not-password");
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let res = app.send(trade(Some(&token), Some("/"))).await;
-    let traded = cookie_of(&res);
     let (pending, _) = app.new_code(&cookie, phone()).await;
 
-    for auth in [token.as_str(), traded.as_str()] {
-        let list = app.devices(auth).await;
-        assert_eq!(list["can_manage"], false);
-        assert_eq!(list["this_device"], device);
-        for (method, path, body) in [
-            ("POST", "/api/pairings".to_owned(), Some(phone())),
-            (
-                "PUT",
-                format!("/api/devices/{device}"),
-                Some(json!({ "name": "Mine now" })),
-            ),
-            (
-                "PUT",
-                format!("/api/devices/{device}"),
-                Some(json!({ "scope": "sync" })),
-            ),
-            ("POST", format!("/api/devices/{device}/revoke"), None),
-            ("DELETE", format!("/api/devices/{device}"), None),
-            ("GET", format!("/api/pairings/{pending}"), None),
-            ("DELETE", format!("/api/pairings/{pending}"), None),
-            (
-                "PUT",
-                "/api/pairing/setup".to_owned(),
-                Some(json!({ "allow_http": true })),
-            ),
-        ] {
-            let res = app.call(method, &path, auth, body).await;
-            assert_eq!(
-                code_of(res).await,
-                (StatusCode::FORBIDDEN, "password_required".into()),
-                "{method} {path}"
-            );
-        }
+    let list = app.devices(&token).await;
+    assert_eq!(list["can_manage"], false);
+    assert_eq!(list["this_device"], device);
+    for (method, path, body) in [
+        ("POST", "/api/pairings".to_owned(), Some(phone())),
+        (
+            "PUT",
+            format!("/api/devices/{device}"),
+            Some(json!({ "name": "Mine now" })),
+        ),
+        (
+            "PUT",
+            format!("/api/devices/{device}"),
+            Some(json!({ "scope": "sync" })),
+        ),
+        ("POST", format!("/api/devices/{device}/revoke"), None),
+        ("DELETE", format!("/api/devices/{device}"), None),
+        ("GET", format!("/api/pairings/{pending}"), None),
+        ("DELETE", format!("/api/pairings/{pending}"), None),
+        (
+            "PUT",
+            "/api/pairing/setup".to_owned(),
+            Some(json!({ "allow_http": true })),
+        ),
+    ] {
+        let res = app.call(method, &path, &token, body).await;
+        assert_eq!(
+            code_of(res).await,
+            (StatusCode::FORBIDDEN, "password_required".into()),
+            "{method} {path}"
+        );
     }
     // Nothing changed.
     let list = app.devices(&cookie).await;
@@ -930,12 +921,6 @@ async fn revoking_locks_the_device_out_at_once() {
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let res = app.send(trade(Some(&token), Some("/"))).await;
-    let traded = cookie_of(&res);
-    assert_eq!(
-        app.get("/api/status", Some(&traded)).await.status(),
-        StatusCode::OK
-    );
 
     let res = app
         .call(
@@ -951,11 +936,6 @@ async fn revoking_locks_the_device_out_at_once() {
     assert_eq!(
         code_of(res).await,
         (StatusCode::UNAUTHORIZED, "invalid_token".into())
-    );
-    let res = app.get("/api/status", Some(&traded)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::UNAUTHORIZED, "session_expired".into())
     );
     // It's listed as revoked until removed.
     let list = app.devices(&cookie).await;
@@ -1096,61 +1076,6 @@ async fn a_removed_devices_id_never_reaches_another() {
     assert_eq!(
         app.send(bearer("/api/status", &token)).await.status(),
         StatusCode::OK
-    );
-}
-
-#[tokio::test]
-async fn a_cookie_traded_for_a_sync_token_follows_its_devices_scope() {
-    let app = App::with_password("promote");
-    let cookie = app.cookie().await;
-    let (_, code) = app
-        .new_code(&cookie, json!({ "name": "Tablet", "scope": "sync" }))
-        .await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let res = app.send(trade(Some(&token), Some("/"))).await;
-    let traded = cookie_of(&res);
-    let res = app.get("/api/albums", Some(&traded)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::FORBIDDEN, "sync_only".into())
-    );
-    // Promoted: the cookie it already has may manage at once, and back.
-    let path = format!("/api/devices/{device}");
-    for (scope, status) in [("manage", StatusCode::OK), ("sync", StatusCode::FORBIDDEN)] {
-        app.call("PUT", &path, &cookie, Some(json!({ "scope": scope })))
-            .await;
-        let res = app.get("/api/albums", Some(&traded)).await;
-        assert_eq!(res.status(), status, "{scope}");
-    }
-}
-
-#[tokio::test]
-async fn a_token_replaced_can_no_longer_be_traded() {
-    let app = App::with_password("trade-replace");
-    let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, old) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let (_, code) = app
-        .new_code(
-            &cookie,
-            json!({ "name": "Pixel 8", "scope": "manage", "replace": device }),
-        )
-        .await;
-    paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let res = app.send(trade(Some(&old), Some("/"))).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::UNAUTHORIZED, "invalid_token".into())
-    );
-    // The trade that checked the old token just before the replacement
-    // committed is the store's: `create_device_session` is tried with it.
-    assert!(
-        app.state
-            .auth
-            .store()
-            .create_device_session(&old, now())
-            .unwrap()
-            .is_none()
     );
 }
 
@@ -1311,18 +1236,9 @@ async fn an_app_reads_only_its_own_sync_settings() {
         (&b["version"], &b["settings"]["art"]["cover_name"]),
         (&json!(1), &json!("folder"))
     );
-    let traded = app
-        .state
-        .auth
-        .store()
-        .create_device_session(&phone_token, now())
-        .unwrap()
-        .unwrap();
-    let traded = format!("{COOKIE}={traded}");
     for (id, other, auth) in [
         (player, phone, player_token.as_str()),
         (phone, player, phone_token.as_str()),
-        (phone, player, traded.as_str()),
     ] {
         for what in ["settings", "paths"] {
             let res = app.call("GET", &url(id, what), auth, None).await;
