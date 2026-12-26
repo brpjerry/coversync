@@ -2,7 +2,7 @@
 // grid's cover size. Loaded at start-up because the top bar, sidebar and grid
 // need them; the Appearance screen edits `sorts`, `filters` and `coverSize`.
 
-import { api, ApiError, type AppearanceResponse, type CoverSizes, type Sortable } from './api';
+import { api, type AppearanceResponse, type CoverSizes, type Sortable } from './api';
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 
@@ -163,7 +163,7 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 				toast('Appearance saved', 'success');
 				return true;
 			} catch (e) {
-				toast(e instanceof ApiError ? e.message : 'Saving failed', 'error', 6000);
+				toast((e as Error).message, 'error', 6000);
 				return false;
 			}
 		});

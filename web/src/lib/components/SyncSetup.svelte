@@ -25,7 +25,6 @@
 	import FileMusic from '@lucide/svelte/icons/file-music';
 	import {
 		api,
-		ApiError,
 		OPUS_BITRATES,
 		type CaInfo,
 		type Device,
@@ -234,7 +233,7 @@
 				result = {
 					path,
 					ca: null,
-					error: e instanceof ApiError ? e.message : 'Could not check this file',
+					error: (e as Error).message,
 					at
 				};
 			}

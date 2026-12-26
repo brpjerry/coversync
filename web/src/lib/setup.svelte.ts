@@ -4,7 +4,6 @@
 import { SvelteSet } from 'svelte/reactivity';
 import {
 	api,
-	ApiError,
 	ART,
 	type ArtRules,
 	type CustomTag,
@@ -283,7 +282,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 					8000
 				);
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : 'Failed to move albums', 'error', 8000);
+			toast((e as Error).message, 'error', 8000);
 		} finally {
 			this.moving = false;
 		}
@@ -314,7 +313,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 					toast(`Opened library in ${r.setup.folder} with its saved rules`, 'info', 6000);
 				else toast('Library setup saved', 'success');
 			} catch (e) {
-				toast(e instanceof ApiError ? e.message : 'Failed to save Library setup', 'error', 6000);
+				toast((e as Error).message, 'error', 6000);
 			}
 		});
 	}

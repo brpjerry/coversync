@@ -1,7 +1,7 @@
 // Undoing tag saves and moves to fit the folder structure, from the toast
 // that says what they did or an album's page.
 
-import { api, ApiError } from './api';
+import { api, type ApiError } from './api';
 import { count } from './format';
 import { dismiss, toast, type ToastAction } from './toast.svelte';
 
@@ -39,8 +39,8 @@ export async function undoSaves(saves: number[]): Promise<void> {
 	} catch (e) {
 		// Once begun, the undo goes on without its request, which a proxy on the
 		// way may give up on, too.
-		const answered = e instanceof ApiError && e.status !== 502 && e.status !== 504;
-		toast(answered ? e.message : 'Lost the connection. The undo may still finish.', 'error', 8000);
+		const { answered, message } = e as ApiError;
+		toast(answered ? message : 'Lost the connection. The undo may still finish.', 'error', 8000);
 	} finally {
 		dismiss(working);
 	}

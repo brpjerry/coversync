@@ -141,8 +141,7 @@
 			ticker = setInterval(() => (now = Date.now()), 1000);
 			timer = setTimeout(poll, POLL_MS);
 		} catch (e) {
-			if (mine === attempt)
-				error = e instanceof ApiError ? e.message : 'Could not reach coversyncd.';
+			if (mine === attempt) error = (e as Error).message;
 			// The device to replace is gone: the list says so too, and the form
 			// comes back without it, to pair as a new device or to choose
 			// another one to replace (if any is left).

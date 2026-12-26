@@ -3,7 +3,6 @@
 
 import {
 	api,
-	ApiError,
 	type Autofill,
 	type FolderStatus,
 	type HiddenStats,
@@ -199,7 +198,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 				toast('Inbox setup saved', 'success');
 				return this.saved.folder !== before[0] || this.saved.uploads !== before[1];
 			} catch (e) {
-				toast(e instanceof ApiError ? e.message : 'Saving failed', 'error', 6000);
+				toast((e as Error).message, 'error', 6000);
 				return false;
 			}
 		});
@@ -216,7 +215,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 				return r.unhidden;
 			}, true);
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : 'Unhiding failed', 'error', 6000);
+			toast((e as Error).message, 'error', 6000);
 			return null;
 		} finally {
 			this.unhiding = false;

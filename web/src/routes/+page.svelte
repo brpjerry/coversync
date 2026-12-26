@@ -611,8 +611,8 @@
 			lastAlbums = Date.now();
 			// Finished uploads' albums may be among them.
 			void uploads.albumsLoaded(inbox);
-		} catch {
-			toast('Could not reach coversyncd', 'error');
+		} catch (e) {
+			toast((e as Error).message, 'error');
 		}
 		loaded = true;
 	}
@@ -1268,7 +1268,7 @@
 		try {
 			plan = await api.importPlan(album.id, edits ?? {});
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : 'Could not check the album', 'error', 6000);
+			toast((e as Error).message, 'error', 6000);
 			return;
 		} finally {
 			dismiss(checking);
@@ -1337,7 +1337,7 @@
 			tellNotMoved(album, r);
 			return null;
 		} catch (e) {
-			const message = e instanceof ApiError ? e.message : 'Import failed';
+			const message = (e as Error).message;
 			if (!importing) toast(message, 'error', 8000, fixAction(message));
 			return message;
 		} finally {
@@ -1770,7 +1770,7 @@
 				{ label: 'Show', run: () => showIn('inbox', r.inbox_id) }
 			);
 		} catch (e) {
-			toast(e instanceof ApiError ? e.message : "Couldn't undo import", 'error', 8000);
+			toast((e as Error).message, 'error', 8000);
 			// It may have been undone in part; refused as changed, the sheet shows it as it is.
 			inboxChanged();
 			if (e instanceof ApiError && e.status === 409)
@@ -1829,13 +1829,7 @@
 					8000
 				);
 		} catch (e) {
-			toast(
-				e instanceof ApiError
-					? e.message
-					: `Failed to delete ${list.length === 1 ? 'album' : 'albums'}`,
-				'error',
-				8000
-			);
+			toast((e as Error).message, 'error', 8000);
 			// Some files may have gone all the same.
 			inboxChanged();
 			if (openId && ids.includes(openId)) enqueue({ kind: 'notice', id: openId, previous: null });

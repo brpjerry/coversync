@@ -86,7 +86,7 @@ class SyncSetupStore extends SetupStore<SyncAndPairing> {
 					this.savedEnabled = r.setup.enabled;
 				} catch (e) {
 					ok = false;
-					toast(e instanceof ApiError ? e.message : 'Saving failed', 'error', 6000);
+					toast((e as Error).message, 'error', 6000);
 				}
 			}
 			if (caPath !== this.savedCaPath || allowHttp !== this.savedAllowHttp) {
@@ -106,7 +106,7 @@ class SyncSetupStore extends SetupStore<SyncAndPairing> {
 					ok = false;
 					if (e instanceof ApiError && e.code === 'bad_ca')
 						this.caRefused = { path: caPath, why: e.message, at: Date.now() };
-					toast(e instanceof ApiError ? e.message : 'Saving failed', 'error', 6000);
+					toast((e as Error).message, 'error', 6000);
 				}
 			}
 			if (ok) toast('Sync setup saved', 'success');

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Album, AlbumTags, TagWrite } from './api';
+import type { Album, AlbumDetail, AlbumTags, TagWrite } from './api';
 
 /** Each album's tags as the daemon has them, by album id. */
 const stored = new Map<string, AlbumTags>();
@@ -8,28 +8,13 @@ const calls: string[] = [];
 /** Saves' bodies, by album id. */
 const sent = new Map<string, TagWrite>();
 /** How a save of an album answers instead of saving it. */
-const refuse = new Map<string, 'conflict' | 'gone' | 'error' | 'warning' | 'blank' | 'lost'>();
+const refuse = new Map<string, 'conflict' | 'gone' | 'error' | 'warning' | 'gateway' | 'lost'>();
 /** Saves running at once, and the most there were. */
 let running = 0;
 let most = 0;
 
-vi.mock('./api', () => {
-	class ApiError extends Error {
-		constructor(
-			public status: number,
-			message: string
-		) {
-			super(message);
-		}
-	}
-	class TagConflict extends ApiError {
-		constructor(
-			message: string,
-			public album: unknown
-		) {
-			super(409, message);
-		}
-	}
+vi.mock('./api', async (original) => {
+	const { ApiError, TagConflict } = await original<typeof import('./api')>();
 	return {
 		ApiError,
 		TagConflict,
@@ -53,11 +38,12 @@ vi.mock('./api', () => {
 				await new Promise((r) => setTimeout(r, 1));
 				running--;
 				const how = refuse.get(id);
-				if (how === 'conflict') throw new TagConflict('changed', { id: `renamed-${id}` });
+				if (how === 'conflict')
+					throw new TagConflict('changed', { id: `renamed-${id}` } as AlbumDetail);
 				if (how === 'gone') throw new TagConflict('gone', null);
 				if (how === 'error') throw new ApiError(400, 'The folder is already there: Anime/A');
-				if (how === 'blank') throw new ApiError(502, '');
-				if (how === 'lost') throw new TypeError('NetworkError when attempting to fetch resource.');
+				if (how === 'gateway') throw new ApiError(504, 'Lost connection to coversyncd.');
+				if (how === 'lost') throw new ApiError(0, 'Lost connection to coversyncd.');
 				return {
 					album_id: `moved-${id}`,
 					files_written: Object.keys(body.kinds ?? {}).length,
@@ -262,7 +248,7 @@ describe('saving', () => {
 		refuse.set('a', 'error');
 		refuse.set('b', 'gone');
 		refuse.set('c', 'warning');
-		refuse.set('e', 'blank');
+		refuse.set('e', 'gateway');
 		refuse.set('f', 'lost');
 		const finished = vi.fn();
 		const saves = new TagSaves({ finished });
@@ -287,9 +273,8 @@ describe('saving', () => {
 		expect(items[2].problem).toMatch(/weren't moved/);
 		expect(items[3].problem).toBe(null);
 		expect(items[4].problem).toMatch(/no longer in the Library/);
-		// An error with no message still says something, so it's listed.
-		expect(items[5].problem).toMatch(/HTTP 502/);
-		// No answer: the daemon may have saved it all the same.
+		// No answer, to a proxy or to the page: the daemon may have saved it all the same.
+		expect(items[5].problem).toMatch(/couldn't confirm/i);
 		expect(items[6].problem).toMatch(/couldn't confirm/i);
 	});
 

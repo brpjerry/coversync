@@ -23,7 +23,6 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import {
 		api,
-		ApiError,
 		coverUrl,
 		fullCoverUrl,
 		musicbrainzArtUrl,
@@ -439,7 +438,7 @@
 				}
 			} catch (err) {
 				if (mine === seq) {
-					planError = (err instanceof Error && err.message.trim()) || 'Could not load import plan.';
+					planError = (err as Error).message;
 				}
 			} finally {
 				if (mine === seq) planning = false;

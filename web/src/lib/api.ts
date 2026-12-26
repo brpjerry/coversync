@@ -864,6 +864,7 @@ export interface FinishedUpload {
 
 export class ApiError extends Error {
 	constructor(
+		/** The answer's HTTP status; 0 when none came, or only part of one. */
 		public status: number,
 		message: string,
 		/** The error response's JSON, `{}` if it had none. */
@@ -876,6 +877,25 @@ export class ApiError extends Error {
 	get code(): string | undefined {
 		return typeof this.body.code === 'string' ? this.body.code : undefined;
 	}
+
+	/**
+	 * Whether coversyncd answered. If not (a proxy says so with a 502 or
+	 * 504), what was asked may have been done all the same.
+	 */
+	get answered(): boolean {
+		return ![0, 502, 504].includes(this.status);
+	}
+}
+
+/** What a request without an answer says. It may have reached coversyncd. */
+export const LOST = 'Lost connection to coversyncd.';
+const lost = () => new ApiError(0, LOST);
+
+/** An error answer in words: the API's own, or for a proxy's, what it means. */
+export function errorText(status: number, statusText: string, body: Record<string, unknown>) {
+	if (typeof body.error === 'string') return body.error;
+	if (status === 502 || status === 504) return LOST;
+	return statusText || `Server returned HTTP ${status}.`;
 }
 
 /** A tag save refused because the album had changed since the version it was made on: nothing was saved. */
@@ -895,14 +915,23 @@ export function onUnauthorized(handler: (code: string) => void) {
 	unauthorized = handler;
 }
 
+/** `fetch`, failing with an ApiError unless the answer is a good one. */
+async function ask(path: string, init?: RequestInit): Promise<Response> {
+	const res = await fetch(BASE + path, init).catch(() => {
+		throw lost();
+	});
+	if (res.ok) return res;
+	const body = await res.json().catch(() => ({}));
+	if (res.status === 401) unauthorized(body.code ?? 'login_required');
+	throw new ApiError(res.status, errorText(res.status, res.statusText, body), body);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-	const res = await fetch(BASE + path, init);
-	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		if (res.status === 401) unauthorized(body.code ?? 'login_required');
-		throw new ApiError(res.status, body.error ?? res.statusText, body);
-	}
-	return res.status === 202 || res.status === 204 ? (undefined as T) : res.json();
+	const res = await ask(path, init);
+	if (res.status === 202 || res.status === 204) return undefined as T;
+	return res.json().catch(() => {
+		throw lost();
+	});
 }
 
 /**
@@ -921,8 +950,8 @@ export function sendChunk(
 	signal: AbortSignal
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const lost = () => reject(new ApiError(0, 'Lost connection to coversyncd.'));
-		if (signal.aborted) return lost();
+		const drop = () => reject(lost());
+		if (signal.aborted) return drop();
 		const xhr = new XMLHttpRequest();
 		xhr.open(
 			'PUT',
@@ -937,10 +966,9 @@ export function sendChunk(
 			} catch {}
 			const code = typeof answer.code === 'string' ? answer.code : 'login_required';
 			if (xhr.status === 401) unauthorized(code);
-			const message = typeof answer.error === 'string' ? answer.error : xhr.statusText;
-			reject(new ApiError(xhr.status, message, answer));
+			reject(new ApiError(xhr.status, errorText(xhr.status, xhr.statusText, answer), answer));
 		};
-		xhr.onerror = xhr.onabort = xhr.ontimeout = lost;
+		xhr.onerror = xhr.onabort = xhr.ontimeout = drop;
 		signal.addEventListener('abort', () => xhr.abort(), { once: true });
 		xhr.send(body);
 	});
@@ -954,6 +982,8 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 export const api = {
 	session: () => request<Access>('/api/session'),
+	/** `path`: the UI's base path, which the session's cookie is for. */
+	logout: (path: string) => request<void>('/api/logout', json('POST', { path })),
 	status: () => request<Status>('/api/status'),
 	albums: (collection: Collection = 'inbox') =>
 		request<Album[]>(`/api/albums?collection=${collection}`),
@@ -1140,10 +1170,10 @@ let greeting: Promise<Hello> | undefined;
  */
 export function hello(): Promise<Hello> {
 	if (!greeting) {
-		greeting = fetch(`${BASE}/api/hello`, { cache: 'no-store' }).then((res) => {
-			if (!res.ok) throw new Error(`/api/hello: ${res.status}`);
-			return { server: res.headers.get('coversync-server'), app: res.headers.get('coversync-app') };
-		});
+		greeting = ask('/api/hello', { cache: 'no-store' }).then(({ headers }) => ({
+			server: headers.get('coversync-server'),
+			app: headers.get('coversync-app')
+		}));
 		greeting.catch(() => (greeting = undefined));
 	}
 	return greeting;

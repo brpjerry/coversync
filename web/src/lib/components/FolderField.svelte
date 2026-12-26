@@ -7,7 +7,7 @@
 	import LibraryBig from '@lucide/svelte/icons/library-big';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade } from 'svelte/transition';
-	import { api, ApiError, type FolderStatus } from '#lib/api.ts';
+	import { api, type FolderStatus } from '#lib/api.ts';
 	import { session } from '#lib/session.svelte.ts';
 
 	interface Props {
@@ -61,7 +61,7 @@
 			} catch (e) {
 				if (mine === seq) {
 					status = null;
-					error = e instanceof ApiError ? e.message : 'Could not check this folder';
+					error = (e as Error).message;
 				}
 			} finally {
 				if (mine === seq) checking = false;
