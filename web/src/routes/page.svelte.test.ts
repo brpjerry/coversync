@@ -106,7 +106,7 @@ it('reads everything once the stream opens, and again each time it reopens', asy
 	answers.albums = [];
 	component = mount(Page, { target: document.body });
 	await vi.advanceTimersByTimeAsync(1000);
-	expect(reads()).toEqual({ inbox: 0, library: 0 });
+	expect(asked).toEqual([]);
 	const first = Stream.latest;
 	first.onopen!();
 	await vi.advanceTimersByTimeAsync(5000);

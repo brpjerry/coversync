@@ -44,8 +44,8 @@
 
 	setup.load();
 	$effect(() => {
-		generation;
-		untrack(() => setup.loadCoverage());
+		// 0 until the page's first reads, which bump it.
+		if (generation) untrack(() => setup.loadCoverage());
 	});
 
 	let coverage = $derived(new Map(setup.coverage?.kinds.map((k, i) => [k.id, { ...k, i }]) ?? []));

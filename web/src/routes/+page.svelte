@@ -1775,11 +1775,12 @@
 		const mine = ++shows;
 		await setView(where);
 		const seen = openings;
-		// Just imported (or back), the list may not have it yet; if another
-		// view or album is opened or closed meanwhile (Back and Forward too),
-		// that stays.
+		// Just imported (or back), the list may still be on its way, or not have
+		// been asked for with the stream down. If another view or album is opened
+		// or closed meanwhile (Back and Forward too), that stays.
 		if (!byId.get(id)) {
-			await loadAlbums();
+			await gridsSettled();
+			if (!byId.get(id)) await loadAlbums();
 			if (mine !== shows || view !== where || openings !== seen) return;
 		}
 		await tick();
