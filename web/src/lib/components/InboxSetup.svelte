@@ -355,7 +355,6 @@
 				class="btn"
 				onclick={unhide}
 				disabled={inboxSetup.unhiding || inboxSetup.hidden.files === 0}
-				title={inboxSetup.hidden.files === 0 ? 'No files are hidden' : undefined}
 			>
 				{#if inboxSetup.unhiding}<span class="spin"><LoaderCircle size={16} /></span>{:else}<Eye
 						size={16}

@@ -524,12 +524,12 @@
 	{const field = $derived({
 		class: ['input', id === null && 'all', marks(kind, of)],
 		readonly: setup.notEditable.includes(kind),
-		title: id === null ? albumNote(kind) : trackNote(id, kind),
+		'data-tip': id === null ? albumNote(kind) : trackNote(id, kind),
 		placeholder: id === null ? placeholder(kind) : undefined,
 		'aria-label': aria
 	})}
 	{#if MULTILINE.has(kind)}
-		<textarea {...field} rows="3" spellcheck="false" bind:value={get, set}></textarea>
+		<textarea {...field} spellcheck="false" bind:value={get, set}></textarea>
 	{:else}
 		<AutocompleteInput
 			{...field}
@@ -545,7 +545,6 @@
 		type="button"
 		class={['per-track', { open: perTrack.has(kind) }]}
 		aria-expanded={perTrack.has(kind)}
-		title="Edit value per track"
 		onclick={() => (perTrack.has(kind) ? perTrack.delete(kind) : perTrack.add(kind))}
 	>
 		<ChevronRight size={13} /> Per track
@@ -556,7 +555,7 @@
 	<div class="track-values" transition:slide={{ duration: 200 }}>
 		{#each shownTracks as t, i (t.id)}
 			<label class={['track-value', { 'hidden-track': t.hidden }]}>
-				<span class="which tabular" title={t.title}>
+				<span class="which tabular" data-tip>
 					<b>{t.track_no ?? i + 1}</b>
 					{t.title || t.rel_path}
 				</span>
@@ -599,7 +598,7 @@
 						<Listbox
 							class={marks(COLLECTION, ids)}
 							label="Collection"
-							title={albumNote(COLLECTION)}
+							tip={albumNote(COLLECTION)}
 							{value}
 							options={[
 								...(value === null || shared(base, ids, COLLECTION) === null
@@ -677,7 +676,7 @@
 						{#each TRACK_CORE as kind (kind)}
 							<input
 								class={['input cell', `col-${kind}`, marks(kind, [t.id])]}
-								title={trackNote(t.id, kind)}
+								data-tip={trackNote(t.id, kind)}
 								bind:value={form[t.id][kind]}
 								aria-label="{label(kind)}, track {i + 1}"
 								inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
@@ -748,7 +747,7 @@
 											ontoggle={(e) =>
 												e.currentTarget.open ? otherOpen.add(o.key) : otherOpen.delete(o.key)}
 										>
-											<summary>Differs per track</summary>
+											<summary><ChevronRight size={13} /> Differs per track</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
 													{const track = $derived(tracks.find((x) => x.id === t.id))}
@@ -1062,7 +1061,6 @@
 		white-space: pre-wrap;
 	}
 	.other summary {
-		cursor: pointer;
 		color: var(--text-3);
 	}
 	/* A key held several times: each value on its own line. */

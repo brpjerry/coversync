@@ -88,17 +88,11 @@
 				onclick={() => (collapsed = !collapsed)}
 				aria-expanded={!collapsed}
 				aria-label={collapsed ? 'Show uploads' : 'Hide uploads'}
-				title={collapsed ? 'Show uploads' : 'Hide uploads'}
 			>
 				<ChevronDown size={16} />
 			</button>
 			{#if !uploads.busy}
-				<button
-					class="icon-btn sm"
-					onclick={() => uploads.clear()}
-					aria-label="Close uploads"
-					title="Close"
-				>
+				<button class="icon-btn sm" onclick={() => uploads.clear()} aria-label="Close uploads">
 					<X size={15} />
 				</button>
 			{/if}
@@ -113,13 +107,12 @@
 							{:else if item.phase === 'failed'}
 								<span class="mark bad"><TriangleAlert size={15} strokeWidth={2.2} /></span>
 							{/if}
-							<span class="name" title={name(item)}>{name(item)}</span>
+							<span class="name" data-tip>{name(item)}</span>
 							{#if item.cancellable}
 								<button
 									class="icon-btn sm"
 									onclick={() => uploads.cancel(item)}
 									aria-label="Cancel uploading {name(item)}"
-									title="Cancel"
 								>
 									<X size={15} />
 								</button>
@@ -128,7 +121,6 @@
 									class="icon-btn sm"
 									onclick={() => uploads.dismiss(item)}
 									aria-label="Dismiss {name(item)}"
-									title="Dismiss"
 								>
 									<X size={15} />
 								</button>
@@ -155,7 +147,7 @@
 						<div class="line">
 							<span
 								class="text tabular"
-								title={item.phase === 'retrying'
+								data-tip={item.phase === 'retrying'
 									? (item.error ?? undefined)
 									: item.phase === 'done'
 										? item.result?.path
@@ -174,7 +166,7 @@
 						{#if item.picked.skipped.length}
 							<div
 								class="skipped"
-								title="Hidden files and unsupported file types are skipped:
+								data-tip="Hidden files and unsupported file types are skipped:
 {item.picked.skipped.slice(0, 30).join('\n')}{item.picked.skipped.length > 30 ? '\n…' : ''}"
 							>
 								{count(item.picked.skipped.length)}

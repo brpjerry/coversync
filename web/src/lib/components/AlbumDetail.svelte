@@ -278,7 +278,7 @@
 					<span>{trackCount} {trackCount === 1 ? 'track' : 'tracks'}</span>
 					<span>{longDuration(totalDuration)}</span>
 					{#if incomplete}
-						<span class="incomplete" title={describeIncomplete(incomplete)}>
+						<span class="incomplete" data-tip={describeIncomplete(incomplete)}>
 							<CircleAlert size={13} strokeWidth={2.2} /> Incomplete
 						</span>
 					{/if}
@@ -348,7 +348,7 @@
 					</span>
 					<button
 						class="link"
-						title="Discard your unsaved edits and reload"
+						data-tip="Discard your unsaved edits and reload"
 						onclick={() => onreload?.()}
 					>
 						Reload
@@ -444,7 +444,7 @@
 							</button>
 						</div>
 					{/if}
-					<p class="path" title={detail.dir}>{`\u200e${detail.dir}\u200e`}</p>
+					<p class="path" data-tip>{`\u200e${detail.dir}\u200e`}</p>
 				</div>
 			{:else}
 				<div

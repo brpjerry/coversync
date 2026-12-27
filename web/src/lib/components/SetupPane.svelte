@@ -29,7 +29,7 @@
 
 <div class="setup">
 	<header class="head">
-		<button class="back" onclick={back.run} aria-label={back.label} title={back.label}>
+		<button class="back" onclick={back.run} aria-label={back.label}>
 			<ArrowLeft size={20} />
 		</button>
 		<h1>{title}</h1>

@@ -125,7 +125,7 @@
 				<span class="placeholder" aria-hidden="true"><Disc3 size={40} strokeWidth={1.25} /></span>
 			{/if}
 			{#if flag}
-				<span class="flag" title={flagTitle} transition:scale={{ start: 0.6, duration: 220 }}>
+				<span class="flag" data-tip={flagTitle} transition:scale={{ start: 0.6, duration: 220 }}>
 					<CircleAlert size={13} strokeWidth={2.2} />
 					{flag}
 				</span>
@@ -134,7 +134,7 @@
 				<span class="now" aria-hidden="true"><i></i><i></i><i></i></span>
 			{/if}
 			{#if busy === 'saving'}
-				<span class="saving" title="Saving tags…" transition:fade={{ duration: 180 }}>
+				<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
 					<LoaderCircle size={22} />
 				</span>
 			{/if}

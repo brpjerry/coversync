@@ -1,0 +1,88 @@
+<script lang="ts">
+	// The page's one tooltip, for elements with `data-tip`. Not `title`: the
+	// browser and the desktop app each show that in a tooltip of their own.
+	// An empty `data-tip` shows the element's own text, if that is cut off.
+
+	const DELAY_MS = 500;
+
+	let bubble: HTMLElement;
+	let text = $state('');
+	let target: HTMLElement | null = null;
+	let timer: ReturnType<typeof setTimeout>;
+	/** The last key or press was Tab: focus that moves otherwise, as when a dialog closes, shows nothing. */
+	let tabbed = false;
+
+	/** The pointer or the focus is here now: a tooltip shows after a while. */
+	function rest(on: EventTarget | null) {
+		const next = (on as Element | null)?.closest<HTMLElement>('[data-tip]') ?? null;
+		if (next === target) return;
+		hide();
+		target = next;
+		if (next) timer = setTimeout(show, DELAY_MS, next);
+	}
+
+	function show(on: HTMLElement) {
+		const cut = on.scrollWidth > on.clientWidth;
+		text = on.dataset.tip || (cut && ((on as HTMLInputElement).value ?? on.innerText)) || '';
+		if (!text) return;
+		on.style.setProperty('anchor-name', '--tip');
+		on.setAttribute('aria-describedby', 'tooltip');
+		bubble.showPopover();
+	}
+
+	/** Until the pointer or the focus goes elsewhere. */
+	function hide() {
+		clearTimeout(timer);
+		target?.style.removeProperty('anchor-name');
+		target?.removeAttribute('aria-describedby');
+		bubble.hidePopover();
+	}
+</script>
+
+<svelte:window
+	onpointerover={(e) => e.pointerType === 'mouse' && rest(e.target)}
+	onpointerout={(e) => !e.relatedTarget && rest(null)}
+	onpointerdown={() => {
+		tabbed = false;
+		hide();
+	}}
+	onkeydown={(e) => {
+		tabbed = e.key === 'Tab';
+		hide();
+	}}
+	onfocusin={(e) => tabbed && rest(e.target)}
+	onscrollcapture={hide}
+/>
+
+<!-- A popover, to show over open dialogs too. -->
+<div bind:this={bubble} id="tooltip" role="tooltip" popover="manual">{text.trim()}</div>
+
+<style>
+	div {
+		position-anchor: --tip;
+		position-area: bottom;
+		position-try-fallbacks: flip-block;
+		margin: 6px 8px;
+		max-width: 360px;
+		max-height: 50vh;
+		overflow: hidden;
+		padding: 6px 10px;
+		border: 1px solid var(--border-strong);
+		border-radius: 9px;
+		background: var(--bg-raised);
+		box-shadow: var(--shadow);
+		color: var(--text);
+		font-size: 13px;
+		white-space: pre-line;
+		overflow-wrap: anywhere;
+		pointer-events: none;
+	}
+	div:popover-open {
+		animation: appear 120ms;
+	}
+	@keyframes appear {
+		from {
+			opacity: 0;
+		}
+	}
+</style>
