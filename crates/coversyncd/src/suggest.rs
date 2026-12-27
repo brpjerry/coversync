@@ -229,7 +229,7 @@ pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Recei
                 job.watch.send_replace(Snapshot::from_state(&job.state));
             });
         };
-        let outcome = (|| -> coversync_core::Result<(Option<Evidence>, Identification)> {
+        let outcome = (|| -> coversync_core::Result<(Arc<Evidence>, Identification)> {
             let setup = state.lib.inbox_setup()?.suggestions;
             let split = state.lib.library_setup()?.rules.splitter();
             let romanize = asked
@@ -237,50 +237,33 @@ pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Recei
                 .then_some(romanize::Options {
                     family_first: setup.family_name_first,
                 });
+            let lookups = &state.lookups;
             // Another release, or the same one romanized or not: the
             // evidence gathered already will do.
-            let best = evidence
-                .as_ref()
-                .and_then(|ev| ev.auto_release().map(str::to_string));
-            let lookups = &state.lookups;
-            match (release.as_deref().or(best.as_deref()), evidence) {
-                (Some(r), Some(ev)) => Ok((
-                    None,
-                    identify::suggest(
-                        &ev,
-                        lookups,
-                        r,
-                        release.is_some(),
-                        romanize,
-                        &split,
-                        &progress,
-                    )?,
-                )),
-                (None, Some(ev)) => Ok((None, ev.unmatched())),
-                (_, None) => {
+            let ev = match evidence {
+                Some(ev) => ev,
+                None => {
                     let key = state.lib.acoustid_key()?;
                     let client = musicbrainz::Client {
                         cache: lookups,
                         fresh,
                     };
-                    let (ev, best) = identify::identify(
+                    Arc::new(identify::identify(
                         &state.lib,
                         client,
                         &album_id,
                         key.as_deref(),
-                        romanize,
                         &split,
                         &progress,
-                    )?;
-                    let result = match release.as_deref() {
-                        Some(r) => {
-                            identify::suggest(&ev, lookups, r, true, romanize, &split, &progress)?
-                        }
-                        None => best,
-                    };
-                    Ok((Some(ev), result))
+                    )?)
                 }
-            }
+            };
+            let chosen = release.is_some();
+            let result = match release.as_deref().or(ev.auto_release()) {
+                Some(r) => identify::suggest(&ev, lookups, r, chosen, romanize, &split, &progress)?,
+                None => ev.unmatched(),
+            };
+            Ok((ev, result))
         })();
         match &outcome {
             Ok((_, r)) => tracing::info!(
@@ -298,9 +281,7 @@ pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Recei
             job.finished = Some(Instant::now());
             match outcome {
                 Ok((ev, result)) => {
-                    if let Some(ev) = ev {
-                        job.evidence = Some(Arc::new(ev));
-                    }
+                    job.evidence = Some(ev);
                     job.state = JobState::Done(Box::new(result));
                 }
                 Err(coversync_core::Error::NotFound) => {
@@ -589,8 +570,8 @@ mod tests {
             fresh: false,
         };
         let split = state.lib.library_setup().unwrap().rules.splitter();
-        let (mut ev, _) =
-            identify::identify(&state.lib, client, &album_id, None, None, &split, &|_| {}).unwrap();
+        let mut ev =
+            identify::identify(&state.lib, client, &album_id, None, &split, &|_| {}).unwrap();
         assert_eq!(ev.auto_release(), None);
         ev.candidates.push(identify::Candidate {
             id: "38e566a4-00d3-401e-b9c5-f07424e1097e".into(),
@@ -617,8 +598,7 @@ mod tests {
         state.identify.lock().insert(album_id.clone(), cached);
 
         // Follow-up non-manual request (different romanize option, release_id: None)
-        // must reuse cached Evidence via `(None, Some(ev)) => ev.unmatched()` and
-        // NOT auto-select candidates[0].
+        // must reuse the cached Evidence and NOT auto-select candidates[0].
         let _ = start(
             State(state.clone()),
             Json(IdentifyRequest {
