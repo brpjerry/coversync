@@ -1,6 +1,6 @@
 //! Whether an album is missing tracks, by its tracks' own numbers and totals.
-//! Discs past the last one there aren't missing: a disc total often counts a
-//! DVD or Blu-ray without audio. The album's total on every disc isn't taken
+//! Discs past the highest number it has aren't missing: a disc total often counts
+//! a DVD or Blu-ray without audio. The album's total on every disc isn't taken
 //! for each disc's. When a track has no number, or only some are on a numbered
 //! disc, it says nothing.
 
