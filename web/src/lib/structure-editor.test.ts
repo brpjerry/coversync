@@ -18,61 +18,50 @@ const tab = (value: string, start: number, end: number, shift: boolean) =>
 	after(value, editTab(value, start, end, shift));
 const enter = (value: string, at = value.length) => after(value, editEnter(value, at, at));
 
+/** The colored tokens of each line as one text, checked to add up to the source. */
+const tokens = (src: string) => {
+	const lines = tokenizeStructure(src);
+	expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual(src.split(/\r?\n/));
+	return lines.map((l) =>
+		l
+			.filter((t) => t.kind !== 'plain')
+			.map((t) => `${t.kind} ${t.text}`)
+			.join(' | ')
+	);
+};
+
 describe('structure-editor', () => {
 	// Bugs caught: 0, False positives: 0
 	it('tokenizes conditionals, variables, limits, slashes, and legacy optionals losslessly', () => {
-		const src = [
-			'{% if collection == "Soundtracks" and not single %}',
-			'  {collection}/{album:40}',
-			'{% elif multi_disc %}',
-			'  {album_artist}/<{disc_number}->{title}',
-			'{% else %}',
-			'  {album_artist}/{title}',
-			'{% endif %}'
-		].join('\n');
-
-		const lines = tokenizeStructure(src);
-		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual(src.split('\n'));
-
-		// Line 1: directive keywords, variable, operator, quoted string, boolean ops, flag
-		expect(lines[0].filter((t) => t.kind !== 'plain')).toEqual([
-			{ kind: 'delim', text: '{%' },
-			{ kind: 'keyword', text: 'if' },
-			{ kind: 'var', text: 'collection' },
-			{ kind: 'op', text: '==' },
-			{ kind: 'string', text: '"Soundtracks"' },
-			{ kind: 'op', text: 'and' },
-			{ kind: 'op', text: 'not' },
-			{ kind: 'flag', text: 'single' },
-			{ kind: 'delim', text: '%}' }
-		]);
-
-		// Line 2: variable + length limit + slash
-		expect(lines[1]).toEqual([
-			{ kind: 'plain', text: '  ' },
-			{ kind: 'var', text: '{collection}' },
-			{ kind: 'slash', text: '/' },
-			{ kind: 'var', text: '{album' },
-			{ kind: 'limit', text: ':40' },
-			{ kind: 'var', text: '}' }
-		]);
-
-		// Line 4: legacy `< >` delimiters with variable inside
-		expect(lines[3].filter((t) => t.kind === 'legacy')).toEqual([
-			{ kind: 'legacy', text: '<' },
-			{ kind: 'legacy', text: '>' }
+		const lines = tokens(
+			[
+				'{% if collection == "Soundtracks" and not single %}',
+				'  {collection}/{album:40}',
+				'{% elif multi_disc %}',
+				'  {album_artist}/<{disc_number}->{title}',
+				'{% else %}',
+				'  {album_artist}/{title}',
+				'{% endif %}'
+			].join('\n')
+		);
+		expect(lines).toEqual([
+			'delim {% | keyword if | var collection | op == | string "Soundtracks" | op and | op not | flag single | delim %}',
+			'var {collection} | slash / | var {album | limit :40 | var }',
+			'delim {% | keyword elif | flag multi_disc | delim %}',
+			'var {album_artist} | slash / | legacy < | var {disc_number} | legacy > | var {title}',
+			'delim {% | keyword else | delim %}',
+			'var {album_artist} | slash / | var {title}',
+			'delim {% | keyword endif | delim %}'
 		]);
 	});
 
 	// Bugs caught: 0, False positives: 0
 	it('preserves exact text on unclosed directives, quotes, and CRLF line endings', () => {
-		const messy = '{% if collection == "A %B"\r\n  {album}';
-		const lines = tokenizeStructure(messy);
-		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual([
-			'{% if collection == "A %B"',
-			'  {album}'
-		]);
-		expect(lines[0].find((t) => t.kind === 'string')?.text).toBe('"A %B"');
+		expect(tokens('{% if collection == "A %B"\r\n  {album}')[0]).toContain('string "A %B"');
+		const [unfinished] = tokens('{% if collection == "unfinished %}{title}');
+		expect(unfinished).toContain('string "unfinished  | delim %} | var {title}');
+		tokens('{% if \n{album:40}/{title}');
+		tokens('{% set foo = {album:20}/{title}');
 	});
 
 	// Bugs caught: 0, False positives: 0
@@ -181,55 +170,20 @@ describe('structure-editor', () => {
 			'{% endif %}'
 		].join('\n');
 
-		const lines = tokenizeStructure(src);
-		expect(lines.map((l) => l.map((t) => t.text).join(''))).toEqual(src.split('\n'));
-
+		const lines = tokens(src);
 		// Inline set highlights keyword, variable name, `=`, template vars/limits/slashes/legacy, and `%}`
-		expect(lines[1].filter((t) => t.kind !== 'plain')).toEqual([
-			{ kind: 'delim', text: '{%' },
-			{ kind: 'keyword', text: 'set' },
-			{ kind: 'var', text: 'album_slug' },
-			{ kind: 'op', text: '=' },
-			{ kind: 'var', text: '{album' },
-			{ kind: 'limit', text: ':40' },
-			{ kind: 'var', text: '}' },
-			{ kind: 'slash', text: '/' },
-			{ kind: 'legacy', text: '<' },
-			{ kind: 'var', text: '{disc_number}' },
-			{ kind: 'legacy', text: '><' },
-			{ kind: 'var', text: '{track_number}' },
-			{ kind: 'legacy', text: '>' },
-			{ kind: 'var', text: '{title}' },
-			{ kind: 'delim', text: '%}' }
-		]);
-
+		expect(lines[1]).toBe(
+			'delim {% | keyword set | var album_slug | op = | var {album | limit :40 | var } | slash / | ' +
+				'legacy < | var {disc_number} | legacy >< | var {track_number} | legacy > | var {title} | delim %}'
+		);
 		// Block set & endset keywords
-		expect(lines[2].filter((t) => t.kind !== 'plain')).toEqual([
-			{ kind: 'delim', text: '{%' },
-			{ kind: 'keyword', text: 'set' },
-			{ kind: 'var', text: 'track_name' },
-			{ kind: 'delim', text: '%}' }
-		]);
-		expect(lines[4].filter((t) => t.kind !== 'plain')).toEqual([
-			{ kind: 'delim', text: '{%' },
-			{ kind: 'keyword', text: 'endset' },
-			{ kind: 'delim', text: '%}' }
-		]);
+		expect(lines[2]).toBe('delim {% | keyword set | var track_name | delim %}');
+		expect(lines[4]).toBe('delim {% | keyword endset | delim %}');
 
 		// Enter auto-indents after block `{% set name %}` but not after inline `{% set name = ... %}`
 		const blockHeader = '{% set track_name %}';
 		expect(enter(blockHeader).value).toBe('{% set track_name %}\n  ');
 		const inlineDecl = '{% set album_slug = {album}/{title} %}';
 		expect(enter(inlineDecl).value).toBe('{% set album_slug = {album}/{title} %}\n');
-
-		// Unclosed `{%` or inline `{% set =` stays lossless
-		const partial = '{% if \n{album:40}/{title}';
-		expect(tokenizeStructure(partial).map((l) => l.map((t) => t.text).join(''))).toEqual(
-			partial.split('\n')
-		);
-		const partialSet = '{% set foo = {album:20}/{title}';
-		expect(tokenizeStructure(partialSet).map((l) => l.map((t) => t.text).join(''))).toEqual([
-			partialSet
-		]);
 	});
 });
