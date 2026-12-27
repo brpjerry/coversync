@@ -43,8 +43,10 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	trashDays = $state<number | null>(30);
 	/** The saved AcoustID key's last characters; null if none is saved. */
 	keyHint = $state<string | null>(null);
-	/** A new AcoustID key to save; '' removes the saved one, null leaves it be. */
-	keyDraft = $state<string | null>(null);
+	/** A new AcoustID key to save; '' leaves the saved one be. */
+	keyDraft = $state('');
+	/** The saved key goes on the next save. */
+	keyRemoved = $state(false);
 	/** The installed fpcalc's version, null if it's missing. */
 	fpcalc = $state<string | null>(null);
 	/** Bumped on every save, so album flags can be refreshed. */
@@ -66,7 +68,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
 			(this.trash.trim() === this.saved.trash ? 0 : 1) +
 			(this.trashDays === this.saved.trashDays ? 0 : 1) +
-			(this.keyDraft === null ? 0 : 1)
+			(this.keyDraft.trim() || this.keyRemoved ? 1 : 0)
 	);
 
 	/** The setup as saved, and what the daemon owns, leaving edits be. */
@@ -113,7 +115,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.keepAdded = this.saved.keepAdded;
 		this.trash = this.saved.trash;
 		this.trashDays = this.saved.trashDays;
-		this.keyDraft = null;
+		this.keyDraft = '';
+		this.keyRemoved = false;
 	}
 
 	/** What the daemon owns, refreshed even over unsaved edits. */
@@ -146,7 +149,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.keepAdded = this.saved.keepAdded;
 		this.trash = this.saved.trash;
 		this.trashDays = this.saved.trashDays;
-		this.keyDraft = null;
+		this.keyDraft = '';
+		this.keyRemoved = false;
 	}
 
 	/**
@@ -181,7 +185,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 							trash: this.trash.trim() || null,
 							trash_days: this.#days()
 						},
-						this.keyDraft?.trim() ?? undefined
+						this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
 					)
 				);
 				this.version++;

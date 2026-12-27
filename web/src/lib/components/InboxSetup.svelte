@@ -16,9 +16,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import KeyRound from '@lucide/svelte/icons/key-round';
-	import AudioWaveform from '@lucide/svelte/icons/audio-waveform';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
-	import Undo2 from '@lucide/svelte/icons/undo-2';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import type { IngestMode } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
@@ -55,19 +53,10 @@
 		}
 	];
 
-	/** Typing a key over a saved one; the saved one shows until then. */
-	let replacing = $state(false);
-	let keyInput = $state<HTMLInputElement>();
-	function editKey() {
-		replacing = true;
-		inboxSetup.keyDraft = null;
-		requestAnimationFrame(() => keyInput?.focus());
-	}
-	$effect(() => {
-		// Saved or reverted: back to showing the saved key.
-		if (inboxSetup.keyDraft === null && !inboxSetup.changes) replacing = false;
-	});
-	let showInput = $derived(!inboxSetup.keyHint || replacing);
+	/** Whether there will be an AcoustID key once this is saved. */
+	let hasKey = $derived(
+		!!inboxSetup.keyDraft.trim() || (!!inboxSetup.keyHint && !inboxSetup.keyRemoved)
+	);
 
 	/** Where uploads go when no uploads folder is set. */
 	let uploadsDefault = $derived(
@@ -312,61 +301,44 @@
 							<KeyRound size={15} /> AcoustID API key
 						</label>
 						<div class="key-row">
-							{#if showInput}
-								<input
-									id="acoustid-key"
-									class="key-input"
-									bind:this={keyInput}
-									value={inboxSetup.keyDraft ?? ''}
-									oninput={(e) => {
-										const v = e.currentTarget.value;
-										inboxSetup.keyDraft = v.trim() ? v : null;
+							<input
+								id="acoustid-key"
+								class="key-input"
+								bind:value={inboxSetup.keyDraft}
+								placeholder={inboxSetup.keyRemoved
+									? 'Removed when you save'
+									: inboxSetup.keyHint
+										? `Saved key ending in ${inboxSetup.keyHint}`
+										: 'Paste your application key'}
+								autocomplete="off"
+								spellcheck="false"
+							/>
+							{#if inboxSetup.keyHint && !inboxSetup.keyRemoved}
+								<button
+									class="btn sm"
+									onclick={() => {
+										inboxSetup.keyDraft = '';
+										inboxSetup.keyRemoved = true;
 									}}
-									placeholder={replacing ? 'Paste the new key' : 'Paste your application key'}
-									autocomplete="off"
-									spellcheck="false"
-								/>
-								{#if replacing}
-									<button
-										class="btn sm"
-										onclick={() => {
-											replacing = false;
-											inboxSetup.keyDraft = null;
-										}}
-									>
-										Keep the saved key
-									</button>
-								{/if}
-							{:else if inboxSetup.keyDraft === ''}
-								<span class="key-saved removing">The saved key will be removed when you save.</span>
-								<button class="btn sm" onclick={() => (inboxSetup.keyDraft = null)}>
-									<Undo2 size={14} /> Keep
+								>
+									Remove
 								</button>
-							{:else}
-								<span class="key-saved" id="acoustid-key">
-									<span class="dots" aria-hidden="true">••••••</span>{inboxSetup.keyHint}
-									<span class="sr-only">Saved key ending in {inboxSetup.keyHint}</span>
-								</span>
-								<button class="btn sm" onclick={editKey}>Replace</button>
-								<button class="btn sm" onclick={() => (inboxSetup.keyDraft = '')}>Remove</button>
 							{/if}
 						</div>
 						<p class="key-help">
-							{#if !inboxSetup.keyHint && !inboxSetup.keyDraft}
+							{#if !hasKey}
 								Without a key, albums are matched by their tags only.
 							{/if}
 							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
 								Get a free key from AcoustID <ExternalLink size={12} />
 							</a>
 						</p>
-						<p class={['fpcalc', { missing: !inboxSetup.fpcalc }]}>
-							{#if inboxSetup.fpcalc}
-								<AudioWaveform size={15} /> Fingerprints with fpcalc {inboxSetup.fpcalc}.
-							{:else}
-								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package){#if inboxSetup.keyHint || inboxSetup.keyDraft},
+						{#if !inboxSetup.fpcalc}
+							<p class="fpcalc">
+								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package){#if hasKey},
 									so albums are matched by their tags only{/if}.
-							{/if}
-						</p>
+							</p>
+						{/if}
 					</div>
 				{/if}
 			</div>
@@ -766,26 +738,6 @@
 		border-color: var(--accent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 25%, transparent);
 	}
-	.key-saved {
-		display: inline-flex;
-		align-items: center;
-		gap: 2px;
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		font-family: var(--mono, ui-monospace, monospace);
-		font-size: 13px;
-	}
-	.key-saved.removing {
-		font-family: inherit;
-		color: var(--text-2);
-	}
-	.dots {
-		color: var(--text-3);
-		letter-spacing: 0.1em;
-	}
 	.key-help,
 	.fpcalc {
 		margin: 0;
@@ -806,8 +758,6 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-	}
-	.fpcalc.missing {
 		color: var(--warn);
 	}
 
