@@ -14,7 +14,7 @@ use coversync_core::trash::{self, Deleted};
 use serde::{Deserialize, Serialize};
 
 use crate::Shared;
-use crate::api::{ApiResult, exclusively, moves_put_back};
+use crate::api::{ApiResult, exclusively};
 use crate::events::Notice;
 
 /// How often the trash folder is emptied of albums kept their days.
@@ -86,11 +86,6 @@ pub async fn delete_albums(
         );
     }
     exclusively(state, move |s| {
-        // The albums' files are where the index says: none left part way
-        // by a save that stopped (as an import makes sure).
-        if !s.lib.recorded_moves()?.is_empty() {
-            moves_put_back(s, "deleted")?;
-        }
         let setup = s.lib.inbox_setup()?;
         let trash = setup.trash.as_deref().map(Path::new);
         if trash.is_none() && !allow_permanent {
