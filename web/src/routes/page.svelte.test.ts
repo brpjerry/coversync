@@ -239,6 +239,7 @@ describe('an open album with its tags being edited', () => {
 			version,
 			title: `Album ${id}`,
 			artist: 'Mira',
+			genre,
 			collection: 'library',
 			track_count: 1,
 			duration_ms: 1000,
@@ -274,6 +275,7 @@ describe('an open album with its tags being edited', () => {
 		genre().dispatchEvent(new Event('input', { bubbles: true }));
 		flushSync();
 	}
+	const heading = () => document.querySelector('.sheet .facts')!.textContent;
 	const notice = () => document.querySelector('.sheet [role="status"]')?.textContent;
 
 	beforeEach(async () => {
@@ -335,9 +337,11 @@ describe('an open album with its tags being edited', () => {
 		await settled();
 		expect(genre().value).toBe('Jazz');
 		expect(notice()).toContain('modified elsewhere');
+		expect(heading()).toContain('Pop');
 		expect(button('Save').disabled).toBe(true);
 		await click('Reload');
 		expect(genre().value).toBe('Rock');
+		expect(heading()).toContain('Rock');
 		expect(notice()).toBeUndefined();
 	});
 

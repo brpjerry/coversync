@@ -502,6 +502,7 @@
 			target.style.viewTransitionName = '';
 			if (hidden) hidden.style.viewTransitionName = 'album-cover';
 		});
+		await vt.updateCallbackDone.catch(() => {});
 	}
 
 	/** Whether the open album can go: unsaved tag edits are asked about first. */
