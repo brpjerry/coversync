@@ -164,30 +164,26 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 
 	save(): Promise<void> {
 		return this.write(async () => {
-			try {
-				this.#apply(
-					await api.saveInboxSetup(
-						{
-							ingest: this.ingest,
-							folder: this.folder.trim() || null,
-							uploads: this.uploads.trim() || null,
-							autofill: this.autofill!,
-							suggestions: {
-								enabled: this.suggestions,
-								prefer_english: this.preferEnglish,
-								family_name_first: this.familyNameFirst
-							},
-							keep_added: this.keepAdded,
-							trash: this.trash.trim() || null,
-							trash_days: this.#days()
+			this.#apply(
+				await api.saveInboxSetup(
+					{
+						ingest: this.ingest,
+						folder: this.folder.trim() || null,
+						uploads: this.uploads.trim() || null,
+						autofill: this.autofill!,
+						suggestions: {
+							enabled: this.suggestions,
+							prefer_english: this.preferEnglish,
+							family_name_first: this.familyNameFirst
 						},
-						this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
-					)
-				);
-				toast('Inbox setup saved', 'success');
-			} catch (e) {
-				toast((e as Error).message, 'error', 6000);
-			}
+						keep_added: this.keepAdded,
+						trash: this.trash.trim() || null,
+						trash_days: this.#days()
+					},
+					this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
+				)
+			);
+			toast('Inbox setup saved', 'success');
 		});
 	}
 
@@ -195,12 +191,9 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 	async unhideAll(): Promise<number | null> {
 		this.unhiding = true;
 		try {
-			// Hidden counts read meanwhile could be from before.
-			return await this.write(async () => {
-				const r = await api.unhideAll();
-				this.hidden = r.hidden;
-				return r.unhidden;
-			}, true);
+			const r = await api.unhideAll();
+			this.hidden = r.hidden;
+			return r.unhidden;
 		} catch (e) {
 			toast((e as Error).message, 'error', 6000);
 			return null;

@@ -14,7 +14,6 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Eraser from '@lucide/svelte/icons/eraser';
-	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import FileImage from '@lucide/svelte/icons/file-image';
 	import FileMusic from '@lucide/svelte/icons/file-music';
@@ -31,7 +30,6 @@
 	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
-	import SaveBar from './SaveBar.svelte';
 
 	interface Props {
 		scanning: boolean;
@@ -194,588 +192,564 @@
 	);
 </script>
 
-<SetupPane {back} title="Library setup">
-	{#if setup.failed}
-		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load Library setup from coversyncd.
-			<button class="btn sm" onclick={() => setup.load()}>Retry</button>
+<SetupPane {back} store={setup} title="Library setup">
+	<section class="card" aria-labelledby="location-title" in:fly={{ y: 12, duration: 420 }}>
+		<header class="card-head">
+			<span class="card-icon"><HardDrive size={20} /></span>
+			<div>
+				<h2 id="location-title">Library folder</h2>
+				<p>
+					Imported albums are saved here, with rules and index stored inside
+					<code>.coversync</code> so the folder stays portable. Cannot be inside the Inbox folder.
+				</p>
+			</div>
+		</header>
+		<div class="card-body">
+			<FolderField
+				id="library-folder"
+				label="Folder"
+				placeholder="/data/Library"
+				purpose="library"
+				saved={setup.saved.folder}
+				problem={setup.libraryProblem}
+				bind:value={setup.folder}
+			/>
 		</div>
-	{:else if !setup.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
-	{:else}
-		<section class="card" aria-labelledby="location-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head">
-				<span class="card-icon"><HardDrive size={20} /></span>
-				<div>
-					<h2 id="location-title">Library folder</h2>
-					<p>
-						Imported albums are saved here, with rules and index stored inside
-						<code>.coversync</code> so the folder stays portable. Cannot be inside the Inbox folder.
-					</p>
-				</div>
-			</header>
-			<div class="card-body">
-				<FolderField
-					id="library-folder"
-					label="Folder"
-					placeholder="/data/Library"
-					purpose="library"
-					saved={setup.saved.folder}
-					problem={setup.libraryProblem}
-					bind:value={setup.folder}
-				/>
-			</div>
-		</section>
+	</section>
 
-		<section
-			class="card"
-			aria-labelledby="structure-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><FolderTree size={20} /></span>
-				<div>
-					<h2 id="structure-title">Folder structure</h2>
+	<section
+		class="card"
+		aria-labelledby="structure-title"
+		in:fly={{ y: 12, duration: 420, delay: 60 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><FolderTree size={20} /></span>
+			<div>
+				<h2 id="structure-title">Folder structure</h2>
+				<p>
+					Path template inside the Library folder. Use <code>/</code> for folders and
+					<code>{'{variables}'}</code> for tags; file extensions are added automatically.
+				</p>
+			</div>
+		</header>
+		<div class="card-body">
+			<StructureField
+				bind:value={setup.structure}
+				separator={setup.separator}
+				folder={setup.folder}
+				suggestions={setup.suggestions}
+				variables={setup.variables}
+				collections={setup.collections
+					.map((name) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
+					.filter(Boolean)}
+				label={(id) => setup.label(id)}
+			/>
+			<div class="restructure">
+				<p>
+					Existing albums stay in their current folders until their tags are saved. Move all albums
+					to match the saved structure.
+				</p>
+				<button
+					class="btn"
+					onclick={() => setup.moveAll()}
+					disabled={!!moveBlocked || setup.moving}
+					title={moveBlocked ?? undefined}
+				>
+					{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
+					{:else}<FolderSync size={16} /> Move files to match{/if}
+				</button>
+			</div>
+			{#if setup.unmoved.length}
+				<div class="unmoved" transition:slide={{ duration: 200 }}>
 					<p>
-						Path template inside the Library folder. Use <code>/</code> for folders and
-						<code>{'{variables}'}</code> for tags; file extensions are added automatically.
+						{count(setup.unmoved.length)}
+						{setup.unmoved.length === 1 ? 'album' : 'albums'} couldn't be moved:
 					</p>
+					<ul>
+						{#each setup.unmoved as u (u)}
+							<li><b>{u.title}</b> <span class="dir">{u.dir}</span> {u.error}</li>
+						{/each}
+					</ul>
 				</div>
-			</header>
-			<div class="card-body">
-				<StructureField
-					bind:value={setup.structure}
-					separator={setup.separator}
-					folder={setup.folder}
-					suggestions={setup.suggestions}
-					variables={setup.variables}
-					collections={setup.collections
-						.map((name) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
-						.filter(Boolean)}
-					label={(id) => setup.label(id)}
+			{/if}
+		</div>
+	</section>
+
+	<section
+		class="card"
+		aria-labelledby="separator-title"
+		in:fly={{ y: 12, duration: 420, delay: 90 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><Combine size={20} /></span>
+			<div>
+				<h2 id="separator-title">Multiple values</h2>
+				<p>
+					Separator used to join multi-value MusicBrainz tags (such as artists, genres, or release
+					types) and split artist names for filtering.
+				</p>
+			</div>
+		</header>
+		<div class="card-body art-name">
+			<label class="name-field">
+				<span class="name-label">Separator</span>
+				<input
+					class="input typed separator"
+					bind:value={setup.separator}
+					placeholder=";"
+					spellcheck="false"
+					autocomplete="off"
+					aria-describedby="separator-hint"
 				/>
-				<div class="restructure">
-					<p>
-						Existing albums stay in their current folders until their tags are saved. Move all
-						albums to match the saved structure.
-					</p>
+			</label>
+			<div class="name-suggestions" role="group" aria-label="Common separators">
+				{#each SEPARATORS as s (s)}
 					<button
-						class="btn"
-						onclick={() => setup.moveAll()}
-						disabled={!!moveBlocked || setup.moving}
-						title={moveBlocked ?? undefined}
+						class={['suggestion joined', { on: setup.separator === s }]}
+						onclick={() => (setup.separator = s)}
 					>
-						{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
-						{:else}<FolderSync size={16} /> Move files to match{/if}
+						{joinedExample(s)}
 					</button>
-				</div>
-				{#if setup.unmoved.length}
-					<div class="unmoved" transition:slide={{ duration: 200 }}>
-						<p>
-							{count(setup.unmoved.length)}
-							{setup.unmoved.length === 1 ? 'album' : 'albums'} couldn't be moved:
-						</p>
-						<ul>
-							{#each setup.unmoved as u (u)}
-								<li><b>{u.title}</b> <span class="dir">{u.dir}</span> {u.error}</li>
-							{/each}
-						</ul>
-					</div>
-				{/if}
+				{/each}
 			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="separator-title"
-			in:fly={{ y: 12, duration: 420, delay: 90 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Combine size={20} /></span>
-				<div>
-					<h2 id="separator-title">Multiple values</h2>
-					<p>
-						Separator used to join multi-value MusicBrainz tags (such as artists, genres, or release
-						types) and split artist names for filtering.
-					</p>
-				</div>
-			</header>
-			<div class="card-body art-name">
-				<label class="name-field">
-					<span class="name-label">Separator</span>
-					<input
-						class="input typed separator"
-						bind:value={setup.separator}
-						placeholder=";"
-						spellcheck="false"
-						autocomplete="off"
-						aria-describedby="separator-hint"
-					/>
-				</label>
-				<div class="name-suggestions" role="group" aria-label="Common separators">
-					{#each SEPARATORS as s (s)}
-						<button
-							class={['suggestion joined', { on: setup.separator === s }]}
-							onclick={() => (setup.separator = s)}
-						>
-							{joinedExample(s)}
-						</button>
+			<p class="name-hint" id="separator-hint">
+				Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file tags
+				are unchanged.
+			</p>
+			<div class="phrases-field">
+				<span class="name-label" id="split-title">Split names at</span>
+				<ul class="phrases" aria-labelledby="split-title">
+					{#each setup.splitAt as p (p)}
+						<li class="phrase" transition:fly={{ y: -4, duration: 160 }}>
+							<span class="joined">{p}</span>
+							<button
+								class="icon-btn sm"
+								style:--size="22px"
+								aria-label={`Don't split at ${p}`}
+								onclick={() => removePhrase(p)}
+							>
+								<X size={13} />
+							</button>
+						</li>
+					{/each}
+					<li class="phrase-new">
+						<input
+							class="input typed new-phrase"
+							bind:value={phrase}
+							placeholder="Add…"
+							spellcheck="false"
+							autocomplete="off"
+							aria-label="Add a phrase to split names at"
+							aria-describedby="split-hint"
+							onkeydown={(e) => {
+								if (e.key === 'Enter' && !e.isComposing) {
+									e.preventDefault();
+									addPhrase(phrase);
+								}
+							}}
+							onblur={() => addPhrase(phrase)}
+						/>
+					</li>
+				</ul>
+			</div>
+			{#if PHRASES.some((p) => !hasPhrase(p))}
+				<div class="name-suggestions" role="group" aria-label="Common phrases">
+					{#each PHRASES.filter((p) => !hasPhrase(p)) as p (p)}
+						<button class="suggestion joined" onclick={() => addPhrase(p)}>+ {p}</button>
 					{/each}
 				</div>
-				<p class="name-hint" id="separator-hint">
-					Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file tags
-					are unchanged.
+			{/if}
+			<p class="name-hint" id="split-hint">
+				{#if setup.splitAt.length}
+					In artist, album artist, and other person tags, these phrases are replaced with the
+					separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
+						(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined">
+								{ex.from}
+							</code>
+							→ <code class="joined">{ex.to}</code>{/each}){/if}. Trailing colons or periods are
+					included. Sidebar filters list each name separately.
+				{:else}
+					Names are not split.
+				{/if}
+			</p>
+		</div>
+	</section>
+
+	<section class="card" aria-labelledby="subs-title" in:fly={{ y: 12, duration: 420, delay: 105 }}>
+		<header class="card-head">
+			<span class="card-icon"><Replace size={20} /></span>
+			<div>
+				<h2 id="subs-title">Substitutions</h2>
+				<p>
+					Regular expressions applied to tags in order on import and in MusicBrainz suggestions,
+					after name splitting. Manual edits in the import dialog are not modified.
 				</p>
-				<div class="phrases-field">
-					<span class="name-label" id="split-title">Split names at</span>
-					<ul class="phrases" aria-labelledby="split-title">
-						{#each setup.splitAt as p (p)}
-							<li class="phrase" transition:fly={{ y: -4, duration: 160 }}>
-								<span class="joined">{p}</span>
+			</div>
+		</header>
+		<div class="card-body subs">
+			{#each setup.substitutions as sub, i}
+				<div class="sub" in:slide={{ duration: 160 }}>
+					<input
+						class="input typed"
+						bind:value={sub.expression}
+						placeholder="s/pattern/replacement/g"
+						spellcheck="false"
+						autocomplete="off"
+						aria-label={`Substitution ${i + 1}`}
+					/>
+					<button
+						class="icon-btn sm"
+						style:--size="22px"
+						aria-label={`Remove substitution ${i + 1}`}
+						onclick={() => setup.substitutions.splice(i, 1)}
+					>
+						<X size={15} />
+					</button>
+					<ul class="phrases" aria-label={`Tags substitution ${i + 1} changes`}>
+						{#each sub.tags as t (t)}
+							<li class="phrase tag">
+								{setup.label(t)}
 								<button
 									class="icon-btn sm"
 									style:--size="22px"
-									aria-label={`Don't split at ${p}`}
-									onclick={() => removePhrase(p)}
+									aria-label={`Don't change ${setup.label(t)}`}
+									onclick={() => (sub.tags = sub.tags.filter((x) => x !== t))}
 								>
 									<X size={13} />
 								</button>
 							</li>
 						{/each}
-						<li class="phrase-new">
-							<input
-								class="input typed new-phrase"
-								bind:value={phrase}
-								placeholder="Add…"
-								spellcheck="false"
-								autocomplete="off"
-								aria-label="Add a phrase to split names at"
-								aria-describedby="split-hint"
-								onkeydown={(e) => {
-									if (e.key === 'Enter' && !e.isComposing) {
-										e.preventDefault();
-										addPhrase(phrase);
-									}
+						<li>
+							<Listbox
+								label={`Add a tag substitution ${i + 1} changes`}
+								value=""
+								options={[
+									{
+										value: '',
+										label: sub.tags.length ? 'Add a tag…' : 'Choose tags…',
+										disabled: true
+									},
+									...setup.groups.map((g) => ({
+										label: g.label,
+										options: setup.kinds
+											.filter(
+												(k) =>
+													k.group === g.id &&
+													!setup.notEditable.includes(k.id) &&
+													!sub.tags.includes(k.id)
+											)
+											.map((k) => ({ value: k.id, label: k.label }))
+									}))
+								]}
+								onchoose={(id) => {
+									// In catalog order, as the daemon saves them.
+									sub.tags = setup.kinds
+										.map((k) => k.id)
+										.filter((k) => k === id || sub.tags.includes(k));
 								}}
-								onblur={() => addPhrase(phrase)}
+								invalid={!!sub.expression.trim() && !sub.tags.length}
 							/>
 						</li>
 					</ul>
 				</div>
-				{#if PHRASES.some((p) => !hasPhrase(p))}
-					<div class="name-suggestions" role="group" aria-label="Common phrases">
-						{#each PHRASES.filter((p) => !hasPhrase(p)) as p (p)}
-							<button class="suggestion joined" onclick={() => addPhrase(p)}>+ {p}</button>
-						{/each}
-					</div>
-				{/if}
-				<p class="name-hint" id="split-hint">
-					{#if setup.splitAt.length}
-						In artist, album artist, and other person tags, these phrases are replaced with the
-						separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
-							(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined">
-									{ex.from}
-								</code>
-								→ <code class="joined">{ex.to}</code>{/each}){/if}. Trailing colons or periods are
-						included. Sidebar filters list each name separately.
-					{:else}
-						Names are not split.
-					{/if}
+			{/each}
+			<div>
+				<button
+					class="btn sm"
+					onclick={() => setup.substitutions.push({ expression: '', tags: [] })}
+				>
+					<Plus size={14} /> Add substitution
+				</button>
+			</div>
+			<p class="name-hint">
+				Uses vim syntax <code>s/pattern/replacement/flags</code> with Perl-style regex (<code>
+					(a|b)+
+				</code>, <code>\d{'{'}4}</code>, <code>\b</code>). Flags: <code>g</code>
+				(all matches), <code>i</code> (case-insensitive). In replacements, <code>&amp;</code> is the
+				full match, <code>\1</code>–<code>\9</code> are capture groups, and
+				<code>\u</code>/<code>\U…\E</code> or <code>\l</code>/<code>\L…\E</code> change case. Multi-value
+				tags are processed per value. Rules that would empty a tag are skipped.
+			</p>
+		</div>
+	</section>
+
+	<section
+		class="card"
+		aria-labelledby="hide-tracks-title"
+		in:fly={{ y: 12, duration: 420, delay: 112 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><EyeOff size={20} /></span>
+			<div>
+				<h2 id="hide-tracks-title">Hide tracks</h2>
+				<p>
+					Hide matching tracks (such as off-vocal or instrumental versions) in the Library and
+					exclude them from device sync. Files stay in the Library folder; turning this off shows
+					them again.
 				</p>
 			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="subs-title"
-			in:fly={{ y: 12, duration: 420, delay: 105 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Replace size={20} /></span>
-				<div>
-					<h2 id="subs-title">Substitutions</h2>
-					<p>
-						Regular expressions applied to tags in order on import and in MusicBrainz suggestions,
-						after name splitting. Manual edits in the import dialog are not modified.
-					</p>
-				</div>
-			</header>
-			<div class="card-body subs">
-				{#each setup.substitutions as sub, i}
+		</header>
+		<div class="card-body subs">
+			<Toggle
+				bind:checked={setup.hideTracks.enabled}
+				label="Hide matching tracks"
+				description="Albums where every track matches stay visible."
+			/>
+			<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
+				{#each setup.hideTracks.patterns as _, i}
 					<div class="sub" in:slide={{ duration: 160 }}>
 						<input
 							class="input typed"
-							bind:value={sub.expression}
-							placeholder="s/pattern/replacement/g"
+							bind:value={setup.hideTracks.patterns[i]}
+							placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
 							spellcheck="false"
 							autocomplete="off"
-							aria-label={`Substitution ${i + 1}`}
+							aria-label={`Hide pattern ${i + 1}`}
 						/>
 						<button
 							class="icon-btn sm"
 							style:--size="22px"
-							aria-label={`Remove substitution ${i + 1}`}
-							onclick={() => setup.substitutions.splice(i, 1)}
+							aria-label={`Remove hide pattern ${i + 1}`}
+							onclick={() => setup.hideTracks.patterns.splice(i, 1)}
 						>
 							<X size={15} />
 						</button>
-						<ul class="phrases" aria-label={`Tags substitution ${i + 1} changes`}>
-							{#each sub.tags as t (t)}
-								<li class="phrase tag">
-									{setup.label(t)}
-									<button
-										class="icon-btn sm"
-										style:--size="22px"
-										aria-label={`Don't change ${setup.label(t)}`}
-										onclick={() => (sub.tags = sub.tags.filter((x) => x !== t))}
-									>
-										<X size={13} />
-									</button>
-								</li>
-							{/each}
-							<li>
-								<Listbox
-									label={`Add a tag substitution ${i + 1} changes`}
-									value=""
-									options={[
-										{
-											value: '',
-											label: sub.tags.length ? 'Add a tag…' : 'Choose tags…',
-											disabled: true
-										},
-										...setup.groups.map((g) => ({
-											label: g.label,
-											options: setup.kinds
-												.filter(
-													(k) =>
-														k.group === g.id &&
-														!setup.notEditable.includes(k.id) &&
-														!sub.tags.includes(k.id)
-												)
-												.map((k) => ({ value: k.id, label: k.label }))
-										}))
-									]}
-									onchoose={(id) => {
-										// In catalog order, as the daemon saves them.
-										sub.tags = setup.kinds
-											.map((k) => k.id)
-											.filter((k) => k === id || sub.tags.includes(k));
-									}}
-									invalid={!!sub.expression.trim() && !sub.tags.length}
-								/>
-							</li>
-						</ul>
 					</div>
 				{/each}
-				<div>
-					<button
-						class="btn sm"
-						onclick={() => setup.substitutions.push({ expression: '', tags: [] })}
-					>
-						<Plus size={14} /> Add substitution
+				<div class="hide-actions">
+					<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}>
+						<Plus size={14} /> Add pattern
 					</button>
-				</div>
-				<p class="name-hint">
-					Uses vim syntax <code>s/pattern/replacement/flags</code> with Perl-style regex (<code>
-						(a|b)+
-					</code>, <code>\d{'{'}4}</code>, <code>\b</code>). Flags: <code>g</code>
-					(all matches), <code>i</code> (case-insensitive). In replacements, <code>&amp;</code> is
-					the full match, <code>\1</code>–<code>\9</code> are capture groups, and
-					<code>\u</code>/<code>\U…\E</code> or <code>\l</code>/<code>\L…\E</code> change case. Multi-value
-					tags are processed per value. Rules that would empty a tag are skipped.
-				</p>
-			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="hide-tracks-title"
-			in:fly={{ y: 12, duration: 420, delay: 112 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><EyeOff size={20} /></span>
-				<div>
-					<h2 id="hide-tracks-title">Hide tracks</h2>
-					<p>
-						Hide matching tracks (such as off-vocal or instrumental versions) in the Library and
-						exclude them from device sync. Files stay in the Library folder; turning this off shows
-						them again.
-					</p>
-				</div>
-			</header>
-			<div class="card-body subs">
-				<Toggle
-					bind:checked={setup.hideTracks.enabled}
-					label="Hide matching tracks"
-					description="Albums where every track matches stay visible."
-				/>
-				<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
-					{#each setup.hideTracks.patterns as _, i}
-						<div class="sub" in:slide={{ duration: 160 }}>
-							<input
-								class="input typed"
-								bind:value={setup.hideTracks.patterns[i]}
-								placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
-								spellcheck="false"
-								autocomplete="off"
-								aria-label={`Hide pattern ${i + 1}`}
-							/>
-							<button
-								class="icon-btn sm"
-								style:--size="22px"
-								aria-label={`Remove hide pattern ${i + 1}`}
-								onclick={() => setup.hideTracks.patterns.splice(i, 1)}
-							>
-								<X size={15} />
-							</button>
-						</div>
-					{/each}
-					<div class="hide-actions">
-						<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}>
-							<Plus size={14} /> Add pattern
-						</button>
-						{#if setup.hideTrackDefaults.length && !hidePatternsAtDefault}
-							<button
-								class="btn sm"
-								onclick={() => (setup.hideTracks.patterns = [...setup.hideTrackDefaults])}
-							>
-								<RotateCcw size={14} /> Defaults
-							</button>
-						{/if}
-					</div>
-				</div>
-				<p class="name-hint">
-					Case-insensitive regular expressions matched against track titles (e.g.
-					<code>\boff[\s-]*vocal\b</code>, <code>\binstrumental\b</code>, <code>karaoke</code>).
-					Hidden tracks can still be revealed per album from the album sheet.
-				</p>
-			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="rules-title"
-			in:fly={{ y: 12, duration: 420, delay: 120 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><ShieldCheck size={20} /></span>
-				<div>
-					<h2 id="rules-title">Rules</h2>
-					<p>Requirements files must meet before importing into the Library.</p>
-				</div>
-			</header>
-
-			<div class="rule card-body">
-				<div class="rule-head">
-					<span class="rule-icon"><Tags size={17} /></span>
-					<div class="rule-text">
-						<h3>Require tags</h3>
-					</div>
-					<div class="rule-actions">
-						<button class="btn sm" onclick={() => setup.setAll(setup.essentials, true)}>
-							<Sparkles size={14} /> Essentials
-						</button>
+					{#if setup.hideTrackDefaults.length && !hidePatternsAtDefault}
 						<button
 							class="btn sm"
-							onclick={() => setup.setAll([...setup.required], false)}
-							disabled={setup.required.size === 0}
+							onclick={() => (setup.hideTracks.patterns = [...setup.hideTrackDefaults])}
 						>
-							<Eraser size={14} /> Clear
+							<RotateCcw size={14} /> Defaults
 						</button>
-					</div>
-				</div>
-
-				<div class="impact" aria-live="polite">
-					{#if meeting === null}
-						<span class="impact-text muted">Checking Inbox…</span>
-					{:else}
-						<span class="impact-text">
-							<b class="tabular">{count(Math.round(shown.current))}</b>
-							of {count(setup.coverage?.albums ?? 0)} Inbox albums
-							{setup.required.size
-								? 'have all required tags (including autofill)'
-								: 'qualify (no tags required)'}
-						</span>
-						<span class="required tabular">{setup.required.size} required</span>
 					{/if}
-					<span class="meter"><span style:transform="scaleX({ratio})"></span></span>
-					{#if scanning}<span class="impact-note">
-							Scanning Inbox; counts will update when finished.
-						</span>{/if}
 				</div>
+			</div>
+			<p class="name-hint">
+				Case-insensitive regular expressions matched against track titles (e.g.
+				<code>\boff[\s-]*vocal\b</code>, <code>\binstrumental\b</code>, <code>karaoke</code>).
+				Hidden tracks can still be revealed per album from the album sheet.
+			</p>
+		</div>
+	</section>
 
-				{#snippet tagGroup(g: (typeof groups)[number])}
-					{const state = $derived(groupState(g.kinds))}
-					<div class={['group', { open: open[g.id] }]}>
-						<div class="group-head">
-							<button
-								class="group-toggle"
-								aria-expanded={open[g.id]}
-								aria-controls="group-{g.id}"
-								onclick={() => (open[g.id] = !open[g.id])}
-							>
-								<span class="chevron"><ChevronRight size={16} /></span>
-								<span class="group-label">{g.label}</span>
-								<span class={['pill group-count tabular', { active: state.on > 0 }]}>
-									{state.on ? `${state.on} of ${g.kinds.length}` : g.kinds.length}
-								</span>
-							</button>
-							<label
-								class="all"
-								title={state.all ? 'Require none in this group' : 'Require all in this group'}
-							>
-								<input
-									type="checkbox"
-									checked={state.all}
-									{@attach (el: HTMLInputElement) => {
-										el.indeterminate = state.some;
-									}}
-									onchange={(e) =>
-										setup.setAll(
-											g.kinds.map((k) => k.id),
-											e.currentTarget.checked
-										)}
-									aria-label="Require every {g.label} tag"
-								/>
-							</label>
-						</div>
-						{#if open[g.id]}
-							<ul
-								id="group-{g.id}"
-								class="kinds"
-								transition:slide={{ duration: 280, easing: cubicOut }}
-							>
-								{#each g.kinds as k (k.id)}
-									{const p = $derived(share(k))}
-									<li>
-										<label class={['kind', { on: setup.required.has(k.id) }]}>
-											<input
-												type="checkbox"
-												checked={setup.required.has(k.id)}
-												onchange={(e) => setup.toggle(k.id, e.currentTarget.checked)}
-											/>
-											<span class="kind-label">{k.label}</span>
-											<span class="share" title={shareTitle(k)}>
-												<span class="share-bar"><i style:width="{p * 100}%"></i></span>
-												<span class={['share-pct tabular', { none: p === 0 }]}>
-													{shareLabel(p)}
-												</span>
-											</span>
-										</label>
-									</li>
-								{/each}
-							</ul>
-						{/if}
-					</div>
-				{/snippet}
+	<section class="card" aria-labelledby="rules-title" in:fly={{ y: 12, duration: 420, delay: 120 }}>
+		<header class="card-head">
+			<span class="card-icon"><ShieldCheck size={20} /></span>
+			<div>
+				<h2 id="rules-title">Rules</h2>
+				<p>Requirements files must meet before importing into the Library.</p>
+			</div>
+		</header>
 
-				{#each groups.filter((g) => g.id === 'core') as g (g.id)}
-					{@render tagGroup(g)}
-				{/each}
-				{#if customGroup}
-					{@render tagGroup(customGroup)}
-				{:else}
-					<div class="group">
-						<div class="group-head">
-							<div class="group-toggle static">
-								<span class="group-label">Custom</span>
-								<span class="pill group-count tabular">0</span>
-							</div>
-							<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
-						</div>
-					</div>
-				{/if}
-				{#if otherGroups.length}
-					<ShowAll
-						label="Show all tags"
-						count={otherGroups.reduce((n, g) => n + g.kinds.length, 0)}
-						badge={hiddenRequired ? `${hiddenRequired} required` : undefined}
+		<div class="rule card-body">
+			<div class="rule-head">
+				<span class="rule-icon"><Tags size={17} /></span>
+				<div class="rule-text">
+					<h3>Require tags</h3>
+				</div>
+				<div class="rule-actions">
+					<button class="btn sm" onclick={() => setup.setAll(setup.essentials, true)}>
+						<Sparkles size={14} /> Essentials
+					</button>
+					<button
+						class="btn sm"
+						onclick={() => setup.setAll([...setup.required], false)}
+						disabled={setup.required.size === 0}
 					>
-						{#each otherGroups as g (g.id)}
-							{@render tagGroup(g)}
-						{/each}
-					</ShowAll>
-				{/if}
+						<Eraser size={14} /> Clear
+					</button>
+				</div>
 			</div>
 
-			<div class="rule card-body art-rule">
-				<div class="rule-head">
-					<span class="rule-icon"><ImageIcon size={17} /></span>
-					<div class="rule-text">
-						<h3>Album art</h3>
-					</div>
-				</div>
+			<div class="impact" aria-live="polite">
+				{#if meeting === null}
+					<span class="impact-text muted">Checking Inbox…</span>
+				{:else}
+					<span class="impact-text">
+						<b class="tabular">{count(Math.round(shown.current))}</b>
+						of {count(setup.coverage?.albums ?? 0)} Inbox albums
+						{setup.required.size
+							? 'have all required tags (including autofill)'
+							: 'qualify (no tags required)'}
+					</span>
+					<span class="required tabular">{setup.required.size} required</span>
+				{/if}
+				<span class="meter"><span style:transform="scaleX({ratio})"></span></span>
+				{#if scanning}<span class="impact-note">
+						Scanning Inbox; counts will update when finished.
+					</span>{/if}
+			</div>
 
-				<Toggle
-					bind:checked={setup.art.required}
-					label="Require album art"
-					description={withoutArt || undefined}
-				/>
-
-				<div class="placements" role="radiogroup" aria-label="Where album art goes">
-					{#each placements as p (p.id)}
-						<label class={['choice', { on: setup.art.placement === p.id }]}>
+			{#snippet tagGroup(g: (typeof groups)[number])}
+				{const state = $derived(groupState(g.kinds))}
+				<div class={['group', { open: open[g.id] }]}>
+					<div class="group-head">
+						<button
+							class="group-toggle"
+							aria-expanded={open[g.id]}
+							aria-controls="group-{g.id}"
+							onclick={() => (open[g.id] = !open[g.id])}
+						>
+							<span class="chevron"><ChevronRight size={16} /></span>
+							<span class="group-label">{g.label}</span>
+							<span class={['pill group-count tabular', { active: state.on > 0 }]}>
+								{state.on ? `${state.on} of ${g.kinds.length}` : g.kinds.length}
+							</span>
+						</button>
+						<label
+							class="all"
+							title={state.all ? 'Require none in this group' : 'Require all in this group'}
+						>
 							<input
-								type="radio"
-								name="art-placement"
-								value={p.id}
-								bind:group={setup.art.placement}
+								type="checkbox"
+								checked={state.all}
+								{@attach (el: HTMLInputElement) => {
+									el.indeterminate = state.some;
+								}}
+								onchange={(e) =>
+									setup.setAll(
+										g.kinds.map((k) => k.id),
+										e.currentTarget.checked
+									)}
+								aria-label="Require every {g.label} tag"
 							/>
-							<span class="glyph" aria-hidden="true">
-								<span class="audio">
-									<FileMusic size={22} strokeWidth={1.6} />
-									{#if p.embedded}<span class="badge">
-											<ImageIcon size={11} strokeWidth={2.4} />
-										</span>{/if}
-								</span>
-								{#if p.file}<FileImage size={22} strokeWidth={1.6} />{/if}
-							</span>
-							<span class="choice-title">{p.label}</span>
-							<span class="choice-desc">{placementText(p.id)}</span>
 						</label>
-					{/each}
-				</div>
-
-				{#if setup.art.placement !== 'embedded'}
-					<div class="art-name" transition:slide={{ duration: 260, easing: cubicOut }}>
-						<label class="name-field">
-							<span class="name-label">File name</span>
-							<span class="name-input">
-								<input
-									bind:value={setup.art.file_name}
-									placeholder="cover"
-									spellcheck="false"
-									autocomplete="off"
-								/>
-								<span class="ext">.jpg</span>
-							</span>
-						</label>
-						<div class="name-suggestions" role="group" aria-label="Suggested file names">
-							{#each setup.artFileNames as n (n)}
-								<button
-									class={['suggestion', { on: artName === n }]}
-									onclick={() => (setup.art.file_name = n)}
-								>
-									{n}
-								</button>
-							{/each}
-						</div>
-						<p class="name-hint">
-							Saved as <code>{artName}.jpg</code> (or <code>.png</code> / <code>.webp</code>
-							matching the source format). Other image files are not copied.
-						</p>
 					</div>
-				{/if}
-			</div>
-		</section>
+					{#if open[g.id]}
+						<ul
+							id="group-{g.id}"
+							class="kinds"
+							transition:slide={{ duration: 280, easing: cubicOut }}
+						>
+							{#each g.kinds as k (k.id)}
+								{const p = $derived(share(k))}
+								<li>
+									<label class={['kind', { on: setup.required.has(k.id) }]}>
+										<input
+											type="checkbox"
+											checked={setup.required.has(k.id)}
+											onchange={(e) => setup.toggle(k.id, e.currentTarget.checked)}
+										/>
+										<span class="kind-label">{k.label}</span>
+										<span class="share" title={shareTitle(k)}>
+											<span class="share-bar"><i style:width="{p * 100}%"></i></span>
+											<span class={['share-pct tabular', { none: p === 0 }]}>
+												{shareLabel(p)}
+											</span>
+										</span>
+									</label>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
+			{/snippet}
 
-		<SaveBar
-			changes={setup.changes}
-			saving={setup.saving}
-			onrevert={() => setup.revert()}
-			onsave={() => setup.save()}
-		/>
-	{/if}
+			{#each groups.filter((g) => g.id === 'core') as g (g.id)}
+				{@render tagGroup(g)}
+			{/each}
+			{#if customGroup}
+				{@render tagGroup(customGroup)}
+			{:else}
+				<div class="group">
+					<div class="group-head">
+						<div class="group-toggle static">
+							<span class="group-label">Custom</span>
+							<span class="pill group-count tabular">0</span>
+						</div>
+						<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
+					</div>
+				</div>
+			{/if}
+			{#if otherGroups.length}
+				<ShowAll
+					label="Show all tags"
+					count={otherGroups.reduce((n, g) => n + g.kinds.length, 0)}
+					badge={hiddenRequired ? `${hiddenRequired} required` : undefined}
+				>
+					{#each otherGroups as g (g.id)}
+						{@render tagGroup(g)}
+					{/each}
+				</ShowAll>
+			{/if}
+		</div>
+
+		<div class="rule card-body art-rule">
+			<div class="rule-head">
+				<span class="rule-icon"><ImageIcon size={17} /></span>
+				<div class="rule-text">
+					<h3>Album art</h3>
+				</div>
+			</div>
+
+			<Toggle
+				bind:checked={setup.art.required}
+				label="Require album art"
+				description={withoutArt || undefined}
+			/>
+
+			<div class="placements" role="radiogroup" aria-label="Where album art goes">
+				{#each placements as p (p.id)}
+					<label class={['choice', { on: setup.art.placement === p.id }]}>
+						<input
+							type="radio"
+							name="art-placement"
+							value={p.id}
+							bind:group={setup.art.placement}
+						/>
+						<span class="glyph" aria-hidden="true">
+							<span class="audio">
+								<FileMusic size={22} strokeWidth={1.6} />
+								{#if p.embedded}<span class="badge">
+										<ImageIcon size={11} strokeWidth={2.4} />
+									</span>{/if}
+							</span>
+							{#if p.file}<FileImage size={22} strokeWidth={1.6} />{/if}
+						</span>
+						<span class="choice-title">{p.label}</span>
+						<span class="choice-desc">{placementText(p.id)}</span>
+					</label>
+				{/each}
+			</div>
+
+			{#if setup.art.placement !== 'embedded'}
+				<div class="art-name" transition:slide={{ duration: 260, easing: cubicOut }}>
+					<label class="name-field">
+						<span class="name-label">File name</span>
+						<span class="name-input">
+							<input
+								bind:value={setup.art.file_name}
+								placeholder="cover"
+								spellcheck="false"
+								autocomplete="off"
+							/>
+							<span class="ext">.jpg</span>
+						</span>
+					</label>
+					<div class="name-suggestions" role="group" aria-label="Suggested file names">
+						{#each setup.artFileNames as n (n)}
+							<button
+								class={['suggestion', { on: artName === n }]}
+								onclick={() => (setup.art.file_name = n)}
+							>
+								{n}
+							</button>
+						{/each}
+					</div>
+					<p class="name-hint">
+						Saved as <code>{artName}.jpg</code> (or <code>.png</code> / <code>.webp</code>
+						matching the source format). Other image files are not copied.
+					</p>
+				</div>
+			{/if}
+		</div>
+	</section>
 </SetupPane>
 
 <style>

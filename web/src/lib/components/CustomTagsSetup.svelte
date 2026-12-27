@@ -3,12 +3,10 @@
 	import Folders from '@lucide/svelte/icons/folders';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Tags from '@lucide/svelte/icons/tags';
-	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import type { CustomTag } from '#lib/api.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
-	import SaveBar from './SaveBar.svelte';
 	import Segmented from './Segmented.svelte';
 
 	let { back }: { back: Back } = $props();
@@ -76,141 +74,127 @@
 
 <SetupPane
 	{back}
+	store={setup}
 	title="Custom tags"
 	description="Collections and custom file tags for imports, filters, and folder structures."
+	name="Library setup"
 >
-	{#if setup.failed}
-		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load Library setup from coversyncd.
-			<button class="btn sm" onclick={() => setup.load()}>Retry</button>
-		</div>
-	{:else if !setup.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
-	{:else}
-		<section class="card" aria-labelledby="collections-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head">
-				<span class="card-icon"><Folders size={20} /></span>
-				<div>
-					<h2 id="collections-title">Collections</h2>
-					<p>Named album groups offered during import and stored in the Collection tag.</p>
+	<section class="card" aria-labelledby="collections-title" in:fly={{ y: 12, duration: 420 }}>
+		<header class="card-head">
+			<span class="card-icon"><Folders size={20} /></span>
+			<div>
+				<h2 id="collections-title">Collections</h2>
+				<p>Named album groups offered during import and stored in the Collection tag.</p>
+			</div>
+		</header>
+		<div class="card-body list">
+			{#each setup.collections as _, i}
+				<div class="row" in:slide={{ duration: 160 }}>
+					<input
+						class="input"
+						bind:value={setup.collections[i]}
+						placeholder="Name"
+						spellcheck="false"
+						autocomplete="off"
+						aria-label={`Collection ${i + 1}`}
+					/>
+					<button
+						class="icon-btn sm"
+						style:--size="30px"
+						aria-label={`Remove collection ${i + 1}`}
+						onclick={() => setup.collections.splice(i, 1)}
+					>
+						<X size={15} />
+					</button>
 				</div>
-			</header>
-			<div class="card-body list">
-				{#each setup.collections as _, i}
-					<div class="row" in:slide={{ duration: 160 }}>
+			{/each}
+			<div>
+				<button class="btn sm" onclick={() => setup.collections.push('')}>
+					<Plus size={14} /> Add collection
+				</button>
+			</div>
+			<p class="hint">
+				In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
+				collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
+				Renaming or removing a collection here doesn't update existing albums; edit those in the tag
+				editor.
+			</p>
+		</div>
+	</section>
+
+	<section
+		class="card"
+		aria-labelledby="custom-tags-title"
+		in:fly={{ y: 12, duration: 420, delay: 60 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><Tags size={20} /></span>
+			<div>
+				<h2 id="custom-tags-title">Custom tags</h2>
+				<p>
+					Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library
+					setup rules, the tag editor, filters, substitutions, and folder structures.
+				</p>
+			</div>
+		</header>
+		<div class="card-body list">
+			{#each setup.customTags as tag, i (tag.id || i)}
+				{const id = $derived(effectiveId(tag))}
+				{const err = $derived(tagError(tag, i))}
+				<div class="custom-row" in:slide={{ duration: 160 }}>
+					<div class="custom-main">
 						<input
-							class="input"
-							bind:value={setup.collections[i]}
-							placeholder="Name"
+							class={['input', { invalid: err }]}
+							bind:value={tag.label}
+							placeholder="Tag name (e.g. Series)"
 							spellcheck="false"
 							autocomplete="off"
-							aria-label={`Collection ${i + 1}`}
+							aria-label={`Custom tag ${i + 1} name`}
 						/>
+						<div class="scope">
+							<Segmented
+								label={`Custom tag ${i + 1} scope`}
+								options={[
+									{ value: 'album', label: 'Album' },
+									{ value: 'track', label: 'Track' }
+								]}
+								bind:value={tag.scope}
+							/>
+						</div>
 						<button
 							class="icon-btn sm"
 							style:--size="30px"
-							aria-label={`Remove collection ${i + 1}`}
-							onclick={() => setup.collections.splice(i, 1)}
+							aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
+							onclick={() => setup.removeCustomTag(i)}
 						>
 							<X size={15} />
 						</button>
 					</div>
-				{/each}
-				<div>
-					<button class="btn sm" onclick={() => setup.collections.push('')}>
-						<Plus size={14} /> Add collection
-					</button>
+					{#if err}
+						<p class="row-err" role="alert">{err}</p>
+					{:else if id}
+						<p class="row-meta">
+							Variable <code>{`{${id}}`}</code> · File tag <code>{id.toUpperCase()}</code> ·
+							{tag.scope === 'album' ? 'one value per album' : 'value per track'}
+						</p>
+					{/if}
 				</div>
-				<p class="hint">
-					In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
-					collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
-					Renaming or removing a collection here doesn't update existing albums; edit those in the
-					tag editor.
-				</p>
+			{/each}
+			<div>
+				<button
+					class="btn sm"
+					onclick={() => setup.customTags.push({ id: '', label: '', scope: 'album' })}
+				>
+					<Plus size={14} /> Add custom tag
+				</button>
 			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="custom-tags-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Tags size={20} /></span>
-				<div>
-					<h2 id="custom-tags-title">Custom tags</h2>
-					<p>
-						Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library
-						setup rules, the tag editor, filters, substitutions, and folder structures.
-					</p>
-				</div>
-			</header>
-			<div class="card-body list">
-				{#each setup.customTags as tag, i (tag.id || i)}
-					{const id = $derived(effectiveId(tag))}
-					{const err = $derived(tagError(tag, i))}
-					<div class="custom-row" in:slide={{ duration: 160 }}>
-						<div class="custom-main">
-							<input
-								class={['input', { invalid: err }]}
-								bind:value={tag.label}
-								placeholder="Tag name (e.g. Series)"
-								spellcheck="false"
-								autocomplete="off"
-								aria-label={`Custom tag ${i + 1} name`}
-							/>
-							<div class="scope">
-								<Segmented
-									label={`Custom tag ${i + 1} scope`}
-									options={[
-										{ value: 'album', label: 'Album' },
-										{ value: 'track', label: 'Track' }
-									]}
-									bind:value={tag.scope}
-								/>
-							</div>
-							<button
-								class="icon-btn sm"
-								style:--size="30px"
-								aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
-								onclick={() => setup.removeCustomTag(i)}
-							>
-								<X size={15} />
-							</button>
-						</div>
-						{#if err}
-							<p class="row-err" role="alert">{err}</p>
-						{:else if id}
-							<p class="row-meta">
-								Variable <code>{`{${id}}`}</code> · File tag <code>{id.toUpperCase()}</code> ·
-								{tag.scope === 'album' ? 'one value per album' : 'value per track'}
-							</p>
-						{/if}
-					</div>
-				{/each}
-				<div>
-					<button
-						class="btn sm"
-						onclick={() => setup.customTags.push({ id: '', label: '', scope: 'album' })}
-					>
-						<Plus size={14} /> Add custom tag
-					</button>
-				</div>
-				<p class="hint">
-					Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,
-					and freeform iTunes atoms in MP4/M4A. Adding or removing a custom tag rescans your files so
-					existing values show up right away.
-				</p>
-			</div>
-		</section>
-
-		<SaveBar
-			changes={setup.changes}
-			saving={setup.saving}
-			onrevert={() => setup.revert()}
-			onsave={() => setup.save()}
-		/>
-	{/if}
+			<p class="hint">
+				Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,
+				and freeform iTunes atoms in MP4/M4A. Adding or removing a custom tag rescans your files so existing
+				values show up right away.
+			</p>
+		</div>
+	</section>
 </SetupPane>
 
 <style>

@@ -143,18 +143,14 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 
 	save(): Promise<void> {
 		return this.write(async () => {
-			try {
-				this.#apply(
-					await api.saveAppearance({
-						sort_tabs: this.sorts.items,
-						filter_tags: this.filters.items,
-						cover_size: this.coverSize
-					})
-				);
-				toast('Appearance saved', 'success');
-			} catch (e) {
-				toast((e as Error).message, 'error', 6000);
-			}
+			this.#apply(
+				await api.saveAppearance({
+					sort_tabs: this.sorts.items,
+					filter_tags: this.filters.items,
+					cover_size: this.coverSize
+				})
+			);
+			toast('Appearance saved', 'success');
 		});
 	}
 }
