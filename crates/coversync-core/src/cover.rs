@@ -112,6 +112,21 @@ pub fn dominant_color(img: &DynamicImage) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+/// Writes a file of an image cache whole: another writer may be making the same
+/// one. It isn't flushed, since what a power cut takes is made again.
+pub fn write_cached(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", TEMP.fetch_add(1, Ordering::Relaxed)));
+    fs::write(&tmp, bytes)
+        .and_then(|()| fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+}
+
 impl CoverCache {
     pub fn new(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
@@ -125,15 +140,7 @@ impl CoverCache {
     }
 
     fn write(&self, path: &Path, img: &DynamicImage) -> Result<()> {
-        static TEMP: AtomicU64 = AtomicU64::new(0);
-        fs::create_dir_all(path.parent().unwrap_or(&self.dir))?;
-        let tmp = path.with_extension(format!("{}.tmp", TEMP.fetch_add(1, Ordering::Relaxed)));
-        let bytes = encode_jpeg(img, 84)?;
-        let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        Ok(written?)
+        Ok(write_cached(path, &encode_jpeg(img, 84)?)?)
     }
 
     /// Remove an album's thumbnails, except those of the `keep` version.

@@ -10,15 +10,12 @@ use coversync_cli::agent::{self, Settings, Shows, Stop};
 use coversync_cli::config::{self, Config};
 use coversync_cli::notify::Notifier;
 use coversync_cli::system::System;
-use coversync_desktop_core::APP_ID;
 use coversync_desktop_core::tokens::Keychain;
 use coversync_replica::CancellationToken;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The settings can't be used as they are: nothing a restart mends.
 const EXIT_SETUP: u8 = 2;
-/// This computer isn't paired with the server, or not any more.
-const EXIT_UNPAIRED: u8 = 3;
 
 /// Sync a coversync server's Library to a local folder.
 #[derive(Parser, Debug)]
@@ -122,7 +119,7 @@ async fn run(file: &Path) -> Done {
     let settings = Settings {
         server,
         root,
-        tokens: Arc::new(Keychain::new(APP_ID)),
+        tokens: Arc::new(Keychain),
         state_file: Some(config::state_file()),
         look_again: agent::LOOK_AGAIN,
     };
@@ -148,7 +145,7 @@ async fn run(file: &Path) -> Done {
         Err(stop) => {
             status.status(&stop.to_string());
             let code = match stop {
-                Stop::NotPaired | Stop::Refused => EXIT_UNPAIRED,
+                Stop::NotPaired | Stop::Refused => config::EXIT_UNPAIRED,
                 Stop::Setup(_) => EXIT_SETUP,
             };
             Err((code, stop.to_string()))
@@ -158,7 +155,7 @@ async fn run(file: &Path) -> Done {
 
 /// The server and the folder in the settings.
 fn resolve(config: Config) -> Result<(String, PathBuf), String> {
-    if let Some(file) = config.token_file() {
+    if let Some(file) = config.token_file {
         return Err(format!(
             "The settings name a token file ({file}), which is no longer supported. Pair this \
              computer in the coversync app and turn sync off and on again there, or remove \
