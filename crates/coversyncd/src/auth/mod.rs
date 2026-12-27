@@ -1,16 +1,13 @@
-//! Logging in: the password, browser sessions, app tokens, pairing devices,
-//! and the guard in front of the API.
+//! Logging in: the password, browser sessions, app tokens, pairing devices, and
+//! the guard in front of the API.
 //!
-//! The API is the boundary. Every `/api` route needs a session cookie or an
-//! app token, except the few [`OPEN`] lists: `/api/hello`, logging in and
-//! out, and pairing with a code. The UI's own files stay open (they are the
-//! app's source and hold no data); it shows its login view when the API
-//! answers 401. Covers and streams are loaded by `<img>` and `<audio>`, which
-//! send the cookie, being same-origin.
+//! The API is the boundary: every `/api` route but the few in [`OPEN`] needs a
+//! session cookie or an app token. The UI's own files are open (they hold no
+//! data); it shows its login view when the API answers 401. Covers and streams
+//! are loaded by `<img>` and `<audio>`, which send the cookie.
 //!
-//! The password is set on the server with `coversyncd set-password`, never
-//! from the web. Until it is, the API answers 401 with the code
-//! `no_password`.
+//! The password is set on the server with `coversyncd set-password`, never from
+//! the web.
 
 mod devices;
 mod limit;
@@ -42,7 +39,6 @@ use limit::Limiter;
 pub use store::{Access, Scope};
 use store::{Store, Via};
 
-/// The session cookie's name.
 pub const COOKIE: &str = "coversync_session";
 /// How long browsers keep the cookie (400 days, the most Chrome allows). The
 /// session itself ends sooner once idle ([`store::SESSION_IDLE`]).
@@ -135,7 +131,6 @@ impl Auth {
         *self.stopped.lock() = Some(Instant::now());
     }
 
-    /// Move the stopped clock on.
     #[cfg(test)]
     pub fn advance_clock(&self, by: std::time::Duration) {
         let mut stopped = self.stopped.lock();
@@ -146,11 +141,9 @@ impl Auth {
 /// Why a request was turned away; the API's `code` for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Denied {
-    /// No password has been set on the server yet.
     NoPassword,
     /// No session cookie or token.
     LoginRequired,
-    /// A session cookie that has expired or been ended.
     SessionExpired,
     /// A token that isn't valid, or whose device was removed.
     InvalidToken,
@@ -189,13 +182,10 @@ struct ErrorBody<'a> {
     retry_after: Option<u64>,
 }
 
-/// Refuse an API request that changes something when the browser says a
-/// page of another site or origin sent it (`Sec-Fetch-Site`, which a page
-/// can't set): a form or script elsewhere, another service on this host's
-/// other port say, would otherwise act with the browser's session cookie.
-/// The browser's own pages (`same-origin`), what's typed or bookmarked
-/// (`none`) and clients that aren't browsers (no header) pass; so does
-/// reading. Browsers send the header only to https (or loopback) addresses.
+/// Refuse a change that the browser says another site's page sent
+/// (`Sec-Fetch-Site`, which a page can't set): it would act with the session
+/// cookie. Clients that aren't browsers send no header and pass. Browsers send
+/// it only to https (or loopback) addresses.
 pub async fn refuse_cross_site(req: Request, next: Next) -> Response {
     let checked = req.uri().path().starts_with("/api/");
     let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -318,7 +308,6 @@ fn no_store(res: &mut Response) {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
-/// Whether `path` needs a login: all of `/api` but the [`OPEN`] routes.
 fn guarded(path: &str) -> bool {
     (path == "/api" || path.starts_with("/api/")) && !OPEN.contains(&path)
 }
@@ -521,7 +510,6 @@ fn keep_private(res: &mut Response) {
     }
 }
 
-/// Where a request came from.
 pub struct ClientAddr {
     /// The connecting peer: on this machine, a proxy (or a local client).
     peer: Option<IpAddr>,

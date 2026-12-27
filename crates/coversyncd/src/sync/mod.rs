@@ -1,12 +1,9 @@
-//! Syncing devices: the sync API (`/api/sync/v1/`, described with its types
-//! in [`coversync_protocol`]).
+//! Syncing devices: the sync API (`/api/sync/v1/`, see [`coversync_protocol`]).
 //!
-//! The server plans every sync. For each device it works out a target
-//! ([`target`]): every file the device should hold, at its path, with its
-//! content's hash. It keeps what the device holds, its inventory
-//! ([`store`]), current from the device's reports. A plan ([`plan`]) is the
-//! difference, in the order the device carries it out. Devices make
-//! outgoing requests only; nothing here reaches out to them.
+//! For each device the server works out a target ([`target`]): every file it
+//! should hold, at its path, with its content's hash. Its inventory ([`store`])
+//! is what it holds, kept current from its reports. A plan ([`plan`]) is the
+//! difference. Nothing here reaches out to devices: they make the requests.
 
 #[cfg(test)]
 mod agent_tests;
@@ -76,9 +73,7 @@ pub struct SyncState {
     /// Cover files being made, and when others couldn't be.
     making: Mutex<HashSet<(String, u32)>>,
     failed_covers: Mutex<HashMap<(String, u32), Instant>>,
-    /// The making of Opus files.
     opus: opus::Opus,
-    /// Sessions under way.
     pub sessions: Sessions,
     /// Goes up whenever devices' targets may have moved on: event streams
     /// watch it.
@@ -101,10 +96,8 @@ struct Cached {
     target: Arc<Target>,
 }
 
-/// Why there's no target to sync to.
 #[derive(Debug)]
 pub enum NoTarget {
-    /// The device was removed.
     NoDevice,
     /// There's no Library folder, or it's unavailable. Devices keep what
     /// they have rather than being emptied.
@@ -156,7 +149,6 @@ impl SyncState {
         }
     }
 
-    /// Let a removed device's state go.
     pub fn forget(&self, device: i64) {
         self.targets.lock().remove(&device);
     }
@@ -172,11 +164,9 @@ pub fn preparing_now(state: &Shared) -> bool {
         || state.sync.opus.running()
 }
 
-/// A device's target as things are now, worked out again only when the
-/// Library (or where it is) or its rules, the device's settings or
-/// capabilities, albums' art or the cover or Opus files made have changed.
-/// The watcher relies on that: it takes another target for a change. Files
-/// it lacks start being made. Blocking.
+/// A device's target, worked out again only when something it depends on has
+/// changed. The watcher relies on that: it takes another target for a change.
+/// Files it lacks start being made. Blocking.
 pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     let sync = state
         .auth
@@ -217,8 +207,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .ok_or_else(no_library)?;
     let paths = device_paths(catalog, &sync, template);
     let art = state.lib.cover_versions()?;
-    // The cache folder can be cleared, or moved: a cover file that isn't
-    // there any more is made again.
+    // The cache folder can be cleared, or moved.
     let mut covers = state.sync.store.covers()?;
     covers.retain(|_, c| {
         std::fs::metadata(state.sync.cover_dir.join(format!("{}.{}", c.hash, c.ext)))
@@ -270,9 +259,8 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     Ok(target)
 }
 
-/// Make cover files for devices, on every core, off the async runtime.
-/// Each is made once per art version and width, however many devices or
-/// requests want it. A target doesn't ask for those that couldn't be made.
+/// Make cover files on every core, each once per art version and width. A
+/// target doesn't ask for those that couldn't be made.
 fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
     let wanted: Vec<CoverWanted> = {
         let mut making = state.sync.making.lock();

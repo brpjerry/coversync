@@ -1,24 +1,13 @@
 //! The upload API: albums sent into the Inbox in resumable chunks.
 //!
-//! - `POST /api/uploads` starts one, from its folder name and each file's
-//!   path and size, and answers with its id.
-//! - `PUT /api/uploads/{id}/files/{index}?offset=N` writes the request body
-//!   into file `index` from byte `N`. Chunks of any size, in any order,
-//!   several at once.
-//! - `GET /api/uploads/{id}` tells how far each file got, as the byte ranges
-//!   written so far, to send the rest after a dropped connection. A chunk
-//!   cut short keeps the bytes that arrived. An upload doesn't outlive a
-//!   restart of coversyncd: it answers 404 then.
-//! - `POST /api/uploads/{id}/finish` moves the files into the uploads folder
-//!   and starts a scan, so the album shows up in the Inbox.
-//!   `DELETE /api/uploads/{id}` cancels.
-//! - `GET /api/uploads/albums?path=PATH` names the Inbox albums with files
-//!   in the folder a finished upload went into, once a scan has found them:
-//!   the albums it became.
+//! Chunks may be of any size, in any order, several at once.
+//! `GET /api/uploads/{id}` gives the byte ranges written so far, to send the
+//! rest after a dropped connection; a chunk cut short keeps the bytes that
+//! arrived. An upload doesn't outlive a restart of coversyncd: it answers 404
+//! then. `finish` moves the files into the uploads folder and starts a scan.
 //!
-//! Uploads take no lock that other uploads, scans or imports wait on, and
-//! never the jobs lock: chunks stream from the network to their file at
-//! their offset, the disk writes overlapping the network reads.
+//! Uploads never take the jobs lock, or another that uploads, scans or imports
+//! wait on.
 
 use std::path::PathBuf;
 use std::time::Duration;

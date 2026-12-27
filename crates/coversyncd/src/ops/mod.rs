@@ -1,5 +1,4 @@
-//! Shared library management operations used by both HTTP REST handlers
-//! (`api`) and the MCP server (`mcp`).
+//! Library operations behind the MCP tools, some shared with the web handlers.
 
 pub mod albums;
 pub mod identify;

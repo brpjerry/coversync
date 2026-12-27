@@ -1,5 +1,4 @@
-//! Awaitable wrappers for Smart suggestions identification and library rescans
-//! with streaming progress callbacks.
+//! Smart suggestions and rescans that wait for the result and report progress.
 
 use std::future::Future;
 use std::time::Duration;

@@ -124,7 +124,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(counts.inbox_albums, 3);
     assert_eq!(counts.inbox_needs_attention, 1);
 
-    // Search by track title including Unicode.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -202,7 +201,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Daybreak");
 
-    // Filter by __none__ on collection.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -215,7 +213,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     .unwrap();
     assert_eq!(res.total, 2);
 
-    // Only the incomplete ones.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -230,7 +227,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Moonbeam");
 
-    // Sort by year descending + paginate.
     let page1 = list_albums(
         &state,
         ListAlbumsParams {

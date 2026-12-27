@@ -96,13 +96,9 @@ pub(crate) struct AppState {
     pub rescan: AtomicBool,
     /// Smart suggestion lookups, by album.
     pub identify: suggest::Jobs,
-    /// The password, sessions and app tokens.
     pub auth: auth::Auth,
-    /// Uploads under way into the Inbox.
     pub uploads: Uploads,
-    /// Change notices for clients listening on `/api/events`.
     pub events: events::Events,
-    /// Devices' syncs: their targets, inventories and sessions.
     pub sync: sync::SyncState,
 }
 
@@ -210,11 +206,9 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
         .join("coversync")
 }
 
-/// Run a full scan on a blocking thread, once whatever holds `jobs` (a
-/// scan, import, tag write, setup save or unhide) is done: the scan
-/// waits its turn for the lock, so none asked for is lost. Scans asked for
-/// while one waits join it; one asked for while a scan runs runs after it,
-/// as the files may have changed since it read them.
+/// Run a full scan when whatever holds `jobs` is done. Scans asked for while
+/// one waits join it; one asked for while a scan runs runs after it, as the
+/// files may have changed since it read them.
 pub(crate) fn spawn_scan(state: Shared) {
     if state.rescan.swap(true, Ordering::SeqCst) {
         return;
@@ -228,11 +222,9 @@ pub(crate) fn spawn_scan(state: Shared) {
         let result = tokio::task::spawn_blocking(move || {
             // The Library folder may have appeared (or gone) since the last scan.
             s.lib.refresh_library()?;
-            // Files a save moved and never indexed (coversyncd stopped
-            // meanwhile, say) go back to where the index has them, before
-            // the scan would miss them under the names they waited under.
-            // Any not back would be forgotten (their ids, dates and history
-            // with them), so then there's no scan until they are.
+            // Files a save moved and never indexed go back to where the index
+            // has them. While any can't, there's no scan: it would forget their
+            // tracks, dates and history.
             let moving = s.moving.blocking_write();
             let stuck = coversync_core::relocate::recover(&s.lib)?;
             drop(moving);

@@ -135,8 +135,7 @@ pub struct LibrarySetupPatch {
     pub hide_tracks: Option<HideTracksPatch>,
 }
 
-/// Atomically read, patch, validate, and save Library setup under the jobs lock.
-/// Returns `(SetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was started.
 pub async fn patch_library_setup(
     state: &Shared,
     patch: LibrarySetupPatch,
@@ -298,8 +297,7 @@ pub struct InboxSetupPatch {
     pub trash_days: Option<u32>,
 }
 
-/// Atomically read, patch, validate, and save Inbox setup under the jobs lock.
-/// Returns `(InboxSetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was started.
 pub async fn patch_inbox_setup(
     state: &Shared,
     patch: InboxSetupPatch,
