@@ -88,6 +88,8 @@ async fn the_engine_follows_the_library() {
     let addr = serve(&d).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(addr, &token, storage, options());
+    let old = root.join(".coversync-replica/partial/old");
+    std::fs::write(old, b"of a file that's gone").unwrap();
 
     // A full sync: a reconcile of the empty folder, then every file.
     let r = sync(&e).await;

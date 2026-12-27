@@ -558,10 +558,11 @@ mod tests {
         s.replace_journal(b"two\n").unwrap();
         s.append_journal(b"three\n").unwrap();
         assert_eq!(s.read_journal().unwrap(), b"two\nthree\n");
-        // One sync in a folder at a time.
+        // One program at a time, where the storage has locks.
         let held = s.lock().unwrap();
         assert!(held.is_some());
         let other = FsStorage::open(dir).unwrap();
+        #[cfg(not(target_os = "android"))]
         assert!(other.lock().is_err());
         drop(held);
         assert!(other.lock().unwrap().is_some());
