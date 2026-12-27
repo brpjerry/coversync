@@ -1037,8 +1037,9 @@ modified locally without changing its size plays as modified until **Check
 files** in Sync setup catches it. A track changed on the server plays as it was
 until the next sync. Fetching the device inventory requires pairing the app with
 the server rather than signing in with a password. Disabling sync or changing
-its folder stops local playback from the old folder at once when you do it on
-the settings page, and within about 5 minutes when you do it in a terminal.
+its folder on the settings page stops local playback from the old folder at
+once. Done in a terminal, it takes effect when the list is next refreshed, which
+the first track played after those 5 minutes starts.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
 app implements scroll momentum directly (`cpp/momentum.h` documents the
