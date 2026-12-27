@@ -554,7 +554,8 @@ def tour(d, out, tag, save):
     if save:
         d.click_xpath("//div[contains(@class,'editor')]//button[normalize-space(.)='Save']")
         d.wait_toast("Saved")
-    d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    # A real key: the browser's own Escape would close the new question right away.
+    d.press(ESCAPE)
     if not save:
         d.wait(ASKED)
         d.shot(out / f"6b-discard-{tag}.png")

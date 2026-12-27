@@ -7,14 +7,19 @@
 	import { asking } from '#lib/ask.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 
+	let dialog = $state<HTMLDialogElement>();
+	/** Close it, for no unless it says yes. The answer follows from its close event, when
+	    what the answer opens can have the focus. */
+	const close = (answer?: 'yes') => dialog?.close(answer);
+
 	$effect(() => {
 		const q = asking.question;
-		if (q && (session.state === 'out' || q.still?.() === false)) q.answer(false);
+		if (q && (session.state === 'out' || q.still?.() === false)) close();
 	});
 	// Leaving what it was asked on, with the browser's Back, say.
 	$effect(() => {
 		void [page.url, page.state];
-		return () => asking.question?.answer(false);
+		return () => close();
 	});
 </script>
 
@@ -25,23 +30,18 @@
 		role="alertdialog"
 		aria-labelledby="ask-title"
 		aria-describedby="ask-text"
+		bind:this={dialog}
 		{@attach (el) => el.showModal()}
-		onclick={(e) => e.target === e.currentTarget && q.answer(false)}
-		oncancel={(e) => {
-			// It closes once it has faded.
-			e.preventDefault();
-			q.answer(false);
-		}}
-		onclose={() => q.answer(false)}
-		onoutroend={(e) => e.currentTarget.close()}
+		onclick={(e) => e.target === e.currentTarget && close()}
+		onclose={(e) => q.answer(e.currentTarget.returnValue === 'yes')}
 		transition:fade={{ duration: 200 }}
 	>
 		<div class="box" transition:fly={{ y: 24, duration: 360, easing: cubicOut }}>
 			<h2 id="ask-title">{q.title}</h2>
 			<p id="ask-text">{q.text}</p>
 			<div class="buttons">
-				<button class="btn" onclick={() => q.answer(false)}>Cancel</button>
-				<button class={['btn', q.danger ? 'danger' : 'primary']} onclick={() => q.answer(true)}>
+				<button class="btn" onclick={() => close()}>Cancel</button>
+				<button class={['btn', q.danger ? 'danger' : 'primary']} onclick={() => close('yes')}>
 					{q.action}
 				</button>
 			</div>
@@ -50,7 +50,11 @@
 {/each}
 
 <style>
+	/* Closed and no longer modal while it fades: it stays in place then. */
 	.ask {
+		position: fixed;
+		inset: 0;
+		z-index: 1000;
 		display: grid;
 		place-items: center;
 		width: 100%;
