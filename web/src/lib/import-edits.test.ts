@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { ImportPlan } from './api';
-import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from './import-edits';
+import {
+	buildImportEdits,
+	sharedTrackValue,
+	tracksAgreeOn,
+	type ImportEditsInput
+} from './import-edits';
 
 type PlanTrack = ImportPlan['tracks'][number];
 
@@ -18,6 +23,21 @@ function makeTrack(id: number, values: Record<string, string>): PlanTrack {
 	};
 }
 
+/** What an import writes; `series` (album) and `mood` (track) are the custom tags. */
+const written = (input: Partial<ImportEditsInput> & Pick<ImportEditsInput, 'tracks'>) =>
+	buildImportEdits({
+		base: {},
+		accepted: {},
+		albumCols: ['series'],
+		trackCols: ['mood'],
+		custom: new Set(['series', 'mood']),
+		required: [],
+		albumValues: {},
+		trackValues: {},
+		collection: '',
+		...input
+	});
+
 describe('import-edits', () => {
 	// Bugs caught: 0, False positives: 0
 	it('computes agreement and shared values across tracks', () => {
@@ -31,92 +51,71 @@ describe('import-edits', () => {
 	});
 
 	// Bugs caught: 0, False positives: 0
-	it('handles optional album custom tags: set, clear shared, keep mixed when blank', () => {
-		const agreed = [makeTrack(1, { series: 'Nichijou' }), makeTrack(2, { series: 'Nichijou' })];
-		// Clearing an agreed optional album custom tag sends '' to every track.
-		expect(
-			buildImportEdits({
-				tracks: agreed,
-				base: {},
-				accepted: {},
-				failing: [],
-				disagree: [],
-				albumCols: ['series'],
-				albumCustomIds: ['series'],
-				trackCustomIds: [],
-				customIdSet: new Set(['series']),
-				albumValues: { series: '' },
-				trackValues: {},
-				collection: ''
-			})
-		).toEqual({ 1: { series: '' }, 2: { series: '' } });
-
-		// Leaving a mixed optional album custom tag blank keeps each track's value.
-		const mixed = [makeTrack(1, { series: 'A' }), makeTrack(2, { series: 'B' })];
-		expect(
-			buildImportEdits({
-				tracks: mixed,
-				base: {},
-				accepted: {},
-				failing: [],
-				disagree: [],
-				albumCols: ['series'],
-				albumCustomIds: ['series'],
-				trackCustomIds: [],
-				customIdSet: new Set(['series']),
-				albumValues: { series: '' },
-				trackValues: {},
-				collection: ''
-			})
-		).toEqual({});
-
-		// Typing a value over a mixed optional album custom tag updates every differing track.
-		expect(
-			buildImportEdits({
-				tracks: mixed,
-				base: {},
-				accepted: {},
-				failing: [],
-				disagree: [],
-				albumCols: ['series'],
-				albumCustomIds: ['series'],
-				trackCustomIds: [],
-				customIdSet: new Set(['series']),
-				albumValues: { series: 'A' },
-				trackValues: {},
-				collection: ''
-			})
-		).toEqual({ 2: { series: 'A' } });
+	it('writes an album value to the tracks that differ from it', () => {
+		const tracks = [makeTrack(1, { series: 'A' }), makeTrack(2, { series: 'B' })];
+		expect(written({ tracks, albumValues: { series: ' A ' } })).toEqual({ 2: { series: 'A' } });
 	});
 
 	// Bugs caught: 0, False positives: 0
-	it('handles track-scoped custom tags and required/disagreeing custom tags', () => {
-		const tracks = [
-			makeTrack(1, { mood_note: 'Calm', series: 'A' }),
-			makeTrack(2, { mood_note: '', series: 'B' })
+	it('clears only an optional custom tag that every track shares for a blank album field', () => {
+		const shared = [
+			makeTrack(1, { series: 'A', album: 'X' }),
+			makeTrack(2, { series: 'A', album: 'X' })
 		];
-		// Track-scoped custom cells send '' when cleared and the trimmed value when set.
-		expect(
-			buildImportEdits({
-				tracks,
-				base: {},
-				accepted: {},
-				failing: [],
-				disagree: ['series'],
-				albumCols: ['series'],
-				albumCustomIds: ['series'],
-				trackCustomIds: ['mood_note'],
-				customIdSet: new Set(['series', 'mood_note']),
-				albumValues: { series: '' },
-				trackValues: {
-					1: { mood_note: '' },
-					2: { mood_note: '  Upbeat  ' }
-				},
-				collection: 'Anime'
-			})
-		).toEqual({
-			1: { mood_note: '', collection: 'Anime' },
-			2: { mood_note: 'Upbeat', collection: 'Anime' }
+		const blank = { series: '', album: '' };
+		expect(written({ tracks: shared, albumValues: blank })).toEqual({
+			1: { series: '' },
+			2: { series: '' }
 		});
+		expect(written({ tracks: shared, albumValues: blank, required: ['series'] })).toEqual({});
+		expect(
+			written({ tracks: shared, albumValues: blank, albumCols: ['album'], required: ['album'] })
+		).toEqual({});
+
+		const mixed = [makeTrack(1, { series: 'A' }), makeTrack(2, { series: 'B' })];
+		expect(written({ tracks: mixed, albumValues: blank })).toEqual({});
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('clears any custom tag for a blank track cell, a required one too, but no other tag', () => {
+		const tracks = [
+			makeTrack(1, { mood: 'Calm', title: 'One' }),
+			makeTrack(2, { mood: '', title: 'Two' })
+		];
+		const input = {
+			tracks,
+			trackCols: ['title', 'mood'],
+			trackValues: { 1: { mood: '', title: '' }, 2: { mood: '  Upbeat  ', title: 'Second' } }
+		};
+		const out = { 1: { mood: '' }, 2: { mood: 'Upbeat', title: 'Second' } };
+		expect(written({ ...input, required: ['title'] })).toEqual(out);
+		expect(written({ ...input, required: ['title', 'mood'] })).toEqual(out);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('keeps accepted suggestions unless something else is typed, for a required tag too', () => {
+		const tracks = [makeTrack(1, { date: '' }), makeTrack(2, { date: '1999' })];
+		const input = {
+			tracks,
+			albumCols: ['date'],
+			required: ['date'],
+			base: { 1: { title: 'Typed before' } },
+			accepted: { 1: { date: '2001', genre: 'Jazz' }, 2: { date: '2001' } }
+		};
+		expect(written({ ...input, albumValues: { date: '' } })).toEqual({
+			1: { title: 'Typed before', date: '2001', genre: 'Jazz' },
+			2: { date: '2001' }
+		});
+		expect(written({ ...input, albumValues: { date: '2002' } })).toEqual({
+			1: { title: 'Typed before', date: '2002', genre: 'Jazz' },
+			2: { date: '2002' }
+		});
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('writes the collection to the tracks that have another', () => {
+		const tracks = [makeTrack(1, { collection: 'Anime' }), makeTrack(2, {})];
+		expect(written({ tracks, collection: 'Anime' })).toEqual({ 2: { collection: 'Anime' } });
+		expect(written({ tracks })).toEqual({ 1: { collection: '' } });
 	});
 });

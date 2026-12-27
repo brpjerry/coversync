@@ -24,7 +24,7 @@
 		/** Where to open, without an `anchor`. */
 		x?: number;
 		y?: number;
-		title?: string;
+		title: string;
 		items: MenuEntry[];
 		/** The button that opened the menu, which it opens beside: clicking it again isn't clicking away, and picking an item or dismissing with the keyboard returns to it. */
 		anchor?: HTMLElement;
@@ -110,7 +110,7 @@
 		in:scale={{ start: 0.92, duration: 160, easing: cubicOut }}
 		out:fade={{ duration: 100 }}
 	>
-		{#if title}<div class="title">{title}</div>{/if}
+		<div class="title">{title}</div>
 		{#each items as item, i (i)}
 			{#if item === 'separator'}
 				<div class="sep" role="separator"></div>

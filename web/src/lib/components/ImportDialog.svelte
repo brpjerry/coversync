@@ -94,7 +94,7 @@
 	const tracks = initial.tracks;
 	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
-	let disagree = $state(initial.disagree.filter((k) => !initial.failing.includes(k)));
+	let disagree = $state([...initial.disagree]);
 	let customTags = $derived(setup.saved.custom_tags);
 	let albumCustomIds = $derived(customTags.filter((c) => c.scope === 'album').map((c) => c.id));
 	let trackCustomIds = $derived(customTags.filter((c) => c.scope === 'track').map((c) => c.id));
@@ -244,34 +244,24 @@
 			tracks,
 			base,
 			accepted,
-			failing,
-			disagree,
 			albumCols,
-			albumCustomIds,
-			trackCustomIds,
-			customIdSet,
+			trackCols,
+			custom: customIdSet,
+			required: requiredAlbumCols,
 			albumValues,
 			trackValues,
 			collection
 		})
 	);
 
-	/** Bumped each time a batch shows it again. */
-	let shown = $state(0);
-	let wasHidden = untrack(() => hidden);
-	$effect(() => {
-		if (wasHidden && !hidden) untrack(() => shown++);
-		wasHidden = hidden;
-	});
-
 	let planAttempt = $state(0);
 	// Planned again as values change, for the destination preview and the
 	// server's checks, and when a batch comes back to it (the setup may have
-	// changed meanwhile; hiding it leaves a check under way be).
+	// changed meanwhile).
 	const planned = new LiveAnswer(() => {
-		void [shown, planAttempt];
+		void planAttempt;
 		// Imported, or on its way: there's nothing left to check.
-		if (done) return;
+		if (done || hidden) return;
 		const e = $state.snapshot(edits);
 		return () => api.importPlan(album.id, e);
 	});
@@ -279,9 +269,7 @@
 	let live = $derived(planned.value ?? initial);
 	let liveTrackById = $derived(new Map(live.tracks.map((t) => [t.id, t])));
 	/** Library setup or the active folder-structure branch requires a collection. */
-	let collectionRequired = $derived(
-		live.kinds.includes('collection') || live.failing.includes('collection')
-	);
+	let collectionRequired = $derived(live.kinds.includes('collection'));
 	const lacking = (k: string) => (unreadable(k) ? "missing or can't be read" : 'missing');
 	const missingOnTracks = (k: string) => live.tracks.filter((t) => t.missing.includes(k)).length;
 
@@ -424,9 +412,7 @@
 	// preserving values already typed.
 	$effect(() => {
 		const newFailing = live.failing.filter((k) => !failing.includes(k));
-		const newDisagree = live.disagree.filter(
-			(k) => !failing.includes(k) && !newFailing.includes(k) && !disagree.includes(k)
-		);
+		const newDisagree = live.disagree.filter((k) => !failing.includes(k) && !disagree.includes(k));
 		if (!newFailing.length && !newDisagree.length) return;
 		untrack(() => {
 			for (const k of newFailing) {
@@ -528,7 +514,7 @@
 
 	// The batch's strip says what this album still needs, as it's edited here.
 	$effect(() => {
-		if (batch)
+		if (batch && !hidden)
 			batch.item.needs = outstanding ? statusText() : (planned.error ?? live.problems[0] ?? null);
 	});
 
@@ -569,12 +555,6 @@
 			onclose();
 		} else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
 			submit();
-		} else if (batch && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-			// Another album of the batch, without importing or skipping this one.
-			e.preventDefault();
-			e.stopPropagation();
-			const to = batch.batch.index + (e.key === 'ArrowRight' ? 1 : -1);
-			if (to >= 0 && to < batch.batch.items.length) batch.onjump(to);
 		}
 	}
 	/** The next album of the batch still to decide on, after an imported one. */
@@ -869,24 +849,14 @@
 												Tracks differ. Enter one value for the album.{#if existing}
 													{' '}Existing value: “{existing}”.{/if}
 											{:else if empty}
-												{const failed = $derived(
-													new Set(
-														live.tracks
-															.filter((t) => t.missing.includes(k))
-															.map((t) => t.values[k])
-															.filter(Boolean)
-													)
-												)}
 												{const existing = $derived(
-													live.tracks.find(
-														(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
-													)?.values[k]
+													live.tracks.find((t) => t.values[k] && !t.missing.includes(k))?.values[k]
 												)}
 												{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}
 											{:else if differs && albumValues[k] === consensus(k)}
 												differs across tracks; most tracks have this
-											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
+											{:else if prefilled.has(k)}
 												prefilled from other tracks
 											{:else if !isOptionalCustom && !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
 												not needed for this branch

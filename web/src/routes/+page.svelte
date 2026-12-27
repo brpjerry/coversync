@@ -1161,7 +1161,7 @@
 				primary: true,
 				run: () => startImport(a)
 			});
-		} else if (batchReady) {
+		} else if (setup.loaded) {
 			items.push('separator', {
 				label: `Import ${selected.size} selected`,
 				icon: FolderInput,
@@ -1313,12 +1313,8 @@
 	/** The batch, or its summary, is up: the page under it waits (its bar is outside it). */
 	let batchShown = $derived(!!batch && (batch.ended ? !batch.dismissed : true));
 
-	/** Its dialogs need the tag catalog, and whether Smart suggestions are on. */
-	let batchReady = $derived(setup.loaded && inboxSetup.loaded);
-
 	function importSelected() {
-		batch?.close();
-		batch = new ImportBatch(selectedAlbums(), inboxSetup.saved.suggestions.enabled);
+		batch = new ImportBatch(selectedAlbums());
 		stopSelecting();
 		void batch.loadPlans();
 		void showBatchItem(0);
@@ -1436,10 +1432,7 @@
 		const b = batch;
 		if (!b) return;
 		if (b.count('importing')) b.dismissed = true;
-		else {
-			b.close();
-			batch = null;
-		}
+		else batch = null;
 	}
 
 	/**
@@ -1467,7 +1460,6 @@
 			7000,
 			{ label: 'Show', run: () => setView('library') }
 		);
-		b.close();
 		if (batch === b) batch = null;
 	}
 
@@ -1846,7 +1838,6 @@
 			e.altKey &&
 			(e.key === 'ArrowLeft' || e.key === 'ArrowRight')
 		) {
-			// Its dialog moves on its own keys; while one waits for its plan, the batch does.
 			e.preventDefault();
 			jumpBatch(batch.index + (e.key === 'ArrowRight' ? 1 : -1));
 		} else if (e.key === 'Escape' && selecting && gridShown && !overlay && !typing(e)) {
@@ -2178,7 +2169,11 @@
 		onclear={() => selected.clear()}
 	>
 		{#if view === 'inbox'}
-			<button class="btn primary" onclick={importSelected} disabled={!selected.size || !batchReady}>
+			<button
+				class="btn primary"
+				onclick={importSelected}
+				disabled={!selected.size || !setup.loaded}
+			>
 				<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
 			</button>
 		{:else}

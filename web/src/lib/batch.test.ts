@@ -46,7 +46,7 @@ const noWait = () => Promise.resolve();
 
 describe('a batch', () => {
 	it('goes to the next album waiting, coming round to skipped-over ones', () => {
-		const b = new ImportBatch(albums('a', 'b', 'c', 'd'), true);
+		const b = new ImportBatch(albums('a', 'b', 'c', 'd'));
 		b.skip();
 		expect(b.nextWaiting()).toBe(1);
 		// Jumping ahead leaves b waiting: it comes round again after d.
@@ -64,26 +64,18 @@ describe('a batch', () => {
 		expect([b.count('skipped'), b.count('imported'), b.count('importing')]).toEqual([2, 1, 1]);
 	});
 
-	it('asks for an album’s first plan once, and keeps a newer one', async () => {
+	it('asks for an album’s first plan once', async () => {
 		planned.length = 0;
-		const b = new ImportBatch(albums('a'), true);
+		const b = new ImportBatch(albums('a'));
 		const [a] = b.items;
-		const [one, two] = [b.firstPlan(a), b.firstPlan(a)];
-		await Promise.all([one, two]);
+		await Promise.all([b.firstPlan(a), b.firstPlan(a)]);
 		expect(planned).toEqual(['a']);
-		// A plan with edits, made while another first plan was on its way, stays.
-		a.plan = null;
-		const first = b.firstPlan(a);
-		const edited = { id: 'a', failing: ['date'] } as never;
-		a.plan = edited;
-		await first;
-		expect(a.plan).toBe(edited);
 	});
 
 	it('looks albums up one at a time, the current first, once their plans say they use it', async () => {
 		asked.length = 0;
 		noSuggest.add('d');
-		const b = new ImportBatch(albums('a', 'b', 'c', 'd', 'e'), true);
+		const b = new ImportBatch(albums('a', 'b', 'c', 'd', 'e'));
 		b.index = 2;
 		b.items[4].status = 'skipped';
 		await Promise.all(b.items.map((i) => b.firstPlan(i)));
@@ -91,17 +83,11 @@ describe('a batch', () => {
 		expect(asked).toEqual(['c', 'a', 'b']);
 		expect(b.items.map((i) => i.lookup)).toEqual(['done', 'done', 'done', 'idle', 'idle']);
 		noSuggest.clear();
-		// With Smart suggestions off there's nothing to look up.
-		asked.length = 0;
-		const off = new ImportBatch(albums('x'), false);
-		await off.firstPlan(off.items[0]);
-		await off.prefetch(noWait);
-		expect(asked).toEqual([]);
 	});
 
 	it('waits for the current album’s plan rather than looking up a later one first', async () => {
 		asked.length = 0;
-		const b = new ImportBatch(albums('a', 'b'), true);
+		const b = new ImportBatch(albums('a', 'b'));
 		await b.firstPlan(b.items[1]);
 		await b.prefetch(noWait);
 		expect(asked).toEqual([]);
@@ -112,26 +98,17 @@ describe('a batch', () => {
 
 	it('leaves an album whose dialog is open to look itself up', async () => {
 		asked.length = 0;
-		const b = new ImportBatch(albums('a', 'b'), true);
+		const b = new ImportBatch(albums('a', 'b'));
 		await Promise.all(b.items.map((i) => b.firstPlan(i)));
 		b.items[0].opened = true;
 		await b.prefetch(noWait);
 		expect(asked).toEqual(['b']);
 	});
 
-	it('plans with one set of workers, however often it’s asked', async () => {
-		// Without suggestions, so no lookups start meanwhile.
-		const b = new ImportBatch(albums('a', 'b', 'c'), false);
-		const visits = vi.spyOn(b, 'firstPlan');
-		await Promise.all([b.loadPlans(1), b.loadPlans(1)]);
-		// A second set of workers would go through the albums again.
-		expect(visits).toHaveBeenCalledTimes(3);
-	});
-
 	it('stops planning and looking up once it ends', async () => {
 		asked.length = 0;
 		planned.length = 0;
-		const b = new ImportBatch(albums('a', 'b', 'c'), true);
+		const b = new ImportBatch(albums('a', 'b', 'c'));
 		await b.firstPlan(b.items[0]);
 		const fetching = b.prefetch(noWait);
 		b.ended = true;
@@ -143,7 +120,7 @@ describe('a batch', () => {
 
 	it('records where an import went, or why it failed', async () => {
 		imports.push({ id: 'b', fail: 'The folder is already there' });
-		const b = new ImportBatch(albums('a', 'b'), true);
+		const b = new ImportBatch(albums('a', 'b'));
 		const [a, bad] = b.items;
 		await Promise.all([b.import(a, {}), b.import(bad, {})]);
 		expect([a.status, a.dest, a.libraryId]).toEqual(['imported', '/lib/a', 'lib-a']);
@@ -157,7 +134,7 @@ describe('a batch', () => {
 	// Bugs caught: 0, False positives: 0
 	it('says why an import that worked had to keep the originals', async () => {
 		imports.push({ id: 'k', kept: 'The disk said no.' }, { id: 'f', fail: 'No room' });
-		const b = new ImportBatch(albums('k', 'f'), true);
+		const b = new ImportBatch(albums('k', 'f'));
 		const [kept, failed] = b.items;
 		expect((await b.import(kept, {}))?.not_moved).toBe('The disk said no.');
 		expect(kept.status).toBe('imported');
