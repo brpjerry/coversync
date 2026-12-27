@@ -54,15 +54,8 @@ pub struct TrackTags {
     pub values: HashMap<String, String>,
 }
 
-/// The tag reader's version, kept with each index: bumped when what reading
-/// a file gives changes, so the next scan reads every file again. 1: ID3v2
-/// comments and lyrics with a description (`iTunNORM`) aren't the comment,
-/// or the lyrics. 2: the same for FLACs with an ID3v2 tag. 4: a FLAC or Ogg
-/// file's vendor string isn't its encoder. 5: the collection, in any format.
-/// 6: a date's year is its first four digits in a row ("05/2003" is 2003).
-/// 7: in every date tag, not lofty's reading of the first ("05 2024" isn't
-/// 52). 8: an ID3v2.3 year frame that holds a whole date (TYER=2010-08-25)
-/// is the date, which lofty dropped before 0.26.
+/// Raise this when reading a file gives something else, so that the next scan
+/// reads every file again.
 pub const READER: u32 = 8;
 
 /// What an index is filled by: this reader, looking for these custom tags.
@@ -624,9 +617,9 @@ fn native_of(tag: Tag, aside: &[Unread]) -> Result<Native> {
                 frame.set_flags(flags);
                 true
             });
-            // Header flags as lofty writes them by default, as before: it
-            // can't write CRC or restrictions back readably, and
-            // unsynchronisation would decode its frames twice.
+            // Header flags as lofty writes them by default: it can't write CRC
+            // or restrictions back readably, and unsynchronisation would decode
+            // its frames twice.
             id3.set_flags(lofty::id3::v2::Id3v2TagFlags::default());
             Native::Id3v2(id3)
         }
@@ -985,9 +978,7 @@ pub fn write(path: &Path, kinds: &[(&str, String)], custom: &[rules::CustomTag])
 /// Dropped uncommitted, the copy goes and the file stays as it was.
 #[derive(Debug)]
 pub struct Prepared {
-    /// The file the edit is for.
     pub path: PathBuf,
-    /// The edited copy.
     pub copy: PathBuf,
     done: bool,
 }
@@ -1860,8 +1851,8 @@ mod tests {
             artists.rewrite("artists", &read.values["artists"]).unwrap(),
             "A;C;A"
         );
-        // Other tags are read by their first value, as before: identifiers
-        // stay whole, and a date beside a YEAR alias is the date.
+        // Other tags are read by their first value: identifiers stay whole, and
+        // a date beside a YEAR alias is the date.
         let isrc = rename("s/-//g", "isrc");
         flac(&path, &["ISRC=JP-AB1-23-00001", "ISRC=JP-AB1-23-00002"]);
         let read = read_kinds_split(&path, false, &isrc, &[]).unwrap();
@@ -2470,7 +2461,7 @@ mod tests {
                 &["TRACKTOTAL=09", "TRACKNUMBER=01", "TOTALTRACKS= 9"],
                 [&["1"], &["09"], &[], &[]],
             ),
-            // Two different totals: both stay, as before.
+            // Two different totals: both stay.
             (
                 "differ",
                 &["TRACKTOTAL=8", "TRACKNUMBER=1", "TOTALTRACKS=9"],
