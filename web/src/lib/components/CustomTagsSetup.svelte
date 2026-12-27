@@ -99,6 +99,7 @@
 				{#each setup.collections as _, i}
 					<div class="row" in:slide={{ duration: 160 }}>
 						<input
+							class="input"
 							bind:value={setup.collections[i]}
 							placeholder="Name"
 							spellcheck="false"
@@ -150,7 +151,7 @@
 					<div class="custom-row" in:slide={{ duration: 160 }}>
 						<div class="custom-main">
 							<input
-								class={{ bad: !!err }}
+								class={['input', { invalid: err }]}
 								bind:value={tag.label}
 								placeholder="Tag name (e.g. Series)"
 								spellcheck="false"
@@ -230,26 +231,6 @@
 		grid-template-columns: minmax(0, 1fr) auto auto;
 		gap: 8px;
 		align-items: center;
-	}
-	input {
-		height: 40px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		outline: 0;
-		transition:
-			border-color 160ms,
-			box-shadow 200ms;
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	input.bad {
-		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 	}
 	.row-meta,
 	.row-err {

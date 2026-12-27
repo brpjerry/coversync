@@ -244,6 +244,7 @@
 										}}
 									>
 										<input
+											class="input inset"
 											bind:value={draftName}
 											aria-label="Name"
 											maxlength="64"
@@ -418,6 +419,7 @@
 											<label class="inline-field" transition:slide={{ duration: 180 }}>
 												<span class="field-label">File name</span>
 												<input
+													class="input inset"
 													bind:value={syncDraft.coverName}
 													placeholder="cover"
 													maxlength="64"
@@ -431,6 +433,7 @@
 											<label class="inline-field">
 												<span class="field-label"><ImageIcon size={15} /> Max cover art width</span>
 												<input
+													class="input inset"
 													type="number"
 													min="16"
 													max="16384"
@@ -457,6 +460,7 @@
 												<label class="inline-field">
 													<span class="field-label">Wait after changes</span>
 													<input
+														class="input inset"
 														type="number"
 														min="0"
 														max="3600"
@@ -656,21 +660,9 @@
 		align-items: center;
 		gap: 10px;
 	}
-	.edit input:not([type='radio']) {
+	.edit .input {
 		flex: 1 1 200px;
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
-		font-size: 14px;
-		outline: 0;
-	}
-	.edit input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+		width: auto;
 	}
 
 	.sync-summary {
@@ -702,21 +694,8 @@
 		align-items: center;
 		gap: 8px 10px;
 	}
-	.inline-field input {
+	.inline-field .input {
 		width: 160px;
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
-		font-size: 14px;
-		outline: 0;
-	}
-	.inline-field input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	.inline-field .muted,
 	.choices .muted {

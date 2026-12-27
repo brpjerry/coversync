@@ -1284,7 +1284,7 @@
 		display: grid;
 		gap: 2px;
 		/* Under the tag's name, past the checkbox. */
-		margin: 0 0 4px 33px;
+		margin: 0 0 4px 36px;
 		padding-left: 10px;
 		border-left: 1px solid var(--border);
 	}
