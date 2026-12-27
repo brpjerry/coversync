@@ -1327,11 +1327,11 @@
 		await Promise.all([setup.load(), inboxSetup.load()]);
 		if (!selecting) return;
 		const list = sorted(albums, activeSort).filter((a) => selected.has(a.id));
-		if (list.length && (await startBatch(list))) stopSelecting();
+		if (list.length && startBatch(list)) stopSelecting();
 	}
 
 	/** Returns whether the batch started. */
-	async function startBatch(list: Album[]): Promise<boolean> {
+	function startBatch(list: Album[]): boolean {
 		// Setup was read first (see importSelected): the catalog for the
 		// labels and fields, and whether Smart suggestions are on.
 		if (batch && !batch.ended) return false;
@@ -1409,22 +1409,22 @@
 			batchProgress(b);
 		});
 		batchProgress(b);
-		void advanceBatch();
+		advanceBatch();
 		return Promise.resolve(null);
 	}
 
-	async function advanceBatch(): Promise<void> {
+	function advanceBatch() {
 		const b = batch;
 		if (!b || b.ended) return;
 		const next = b.nextWaiting();
-		if (next !== null) return showBatchItem(next);
+		if (next !== null) return void showBatchItem(next);
 		++visit;
 		b.ended = true;
 	}
 
 	function skipBatchItem() {
 		batch?.skip();
-		void advanceBatch();
+		advanceBatch();
 	}
 
 	async function stopBatch() {

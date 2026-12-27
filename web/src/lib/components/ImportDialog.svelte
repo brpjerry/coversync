@@ -32,7 +32,7 @@
 		type ImportPlan
 	} from '#lib/api.ts';
 	import { readPref, writePref } from '#lib/browse.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
 	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
 	import { NUMERIC } from '#lib/tag-form.ts';
@@ -109,7 +109,7 @@
 	// new ones a later plan finds (e.g. switching collection into a branch
 	// that needs another tag). Fields stay once shown so typing never makes
 	// an input vanish under the cursor.
-	const initial = untrack(() => $state.snapshot(plan)) as ImportPlan;
+	const initial = untrack(() => $state.snapshot(plan));
 	const tracks = initial.tracks;
 	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
@@ -252,7 +252,7 @@
 	}
 
 	// The plan's values already include the base edits; what's typed here goes on top.
-	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
+	const base = untrack(() => $state.snapshot(baseEdits));
 	let edits = $derived(
 		buildImportEdits({
 			tracks,
@@ -270,8 +270,27 @@
 		})
 	);
 
-	/** The latest plan from the server (updated as edits and collection change). */
-	let live = $state<ImportPlan>(initial);
+	/** Bumped each time a batch shows it again. */
+	let shown = $state(0);
+	let wasHidden = untrack(() => hidden);
+	$effect(() => {
+		if (wasHidden && !hidden) untrack(() => shown++);
+		wasHidden = hidden;
+	});
+
+	let planAttempt = $state(0);
+	// Planned again as values change, for the destination preview and the
+	// server's checks, and when a batch comes back to it (the setup may have
+	// changed meanwhile; hiding it leaves a check under way be).
+	const planned = new LiveAnswer(() => {
+		void [shown, planAttempt];
+		// Imported, or on its way: there's nothing left to check.
+		if (done) return;
+		const e = $state.snapshot(edits);
+		return () => api.importPlan(album.id, e);
+	});
+	/** The latest plan from the server. */
+	let live = $derived(planned.value ?? initial);
 	let liveTrackById = $derived(new Map(live.tracks.map((t) => [t.id, t])));
 	/** Library setup or the active folder-structure branch requires a collection. */
 	let collectionRequired = $derived(
@@ -297,7 +316,7 @@
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
-		const pending = edits[id]?.[k]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? '';
+		const pending = edits[id]?.[k]?.trim() ?? '';
 		return !pending || pending === (t.values[k] ?? '');
 	}
 
@@ -414,50 +433,6 @@
 		return did ? `${what} will be ${did}.` : `${what} will be kept unchanged.`;
 	});
 
-	/** Bumped each time a batch shows it again. */
-	let shown = $state(0);
-	let wasHidden = untrack(() => hidden);
-	$effect(() => {
-		if (wasHidden && !hidden) untrack(() => shown++);
-		wasHidden = hidden;
-	});
-
-	// Re-plan as values change, for the destination preview and server-side
-	// checks, again after signing back in (a plan asked for meanwhile failed),
-	// and when a batch comes back to it (the setup may have changed meanwhile).
-	let planning = $state(false);
-	let planError = $state<string | null>(null);
-	let planAttempt = $state(0);
-	let seq = 0;
-	$effect(() => {
-		void session.generation;
-		// Shown again, it checks afresh (hiding leaves a check under way be).
-		void shown;
-		void planAttempt;
-		// Imported, or on its way: there's nothing left to check.
-		if (done) return;
-		const e = $state.snapshot(edits) as ImportEdits;
-		const mine = ++seq;
-		planning = true;
-		planError = null;
-		const timer = setTimeout(async () => {
-			try {
-				const p = await api.importPlan(album.id, e);
-				if (mine === seq) {
-					live = p;
-					planError = null;
-				}
-			} catch (err) {
-				if (mine === seq) {
-					planError = (err as Error).message;
-				}
-			} finally {
-				if (mine === seq) planning = false;
-			}
-		}, 350);
-		return () => clearTimeout(timer);
-	});
-
 	// Add fields for tags a later plan finds newly failing (e.g. switching
 	// collection into a branch that needs another tag) or newly differing,
 	// preserving values already typed.
@@ -556,8 +531,8 @@
 		)
 	);
 	let ready = $derived(
-		!planning &&
-			!planError &&
+		!planned.busy &&
+			!planned.error &&
 			outstanding === 0 &&
 			live.failing.length === 0 &&
 			live.disagree.length === 0 &&
@@ -568,7 +543,7 @@
 	// The batch's strip says what this album still needs, as it's edited here.
 	$effect(() => {
 		if (batch)
-			batch.item.needs = outstanding ? statusText() : (planError ?? live.problems[0] ?? null);
+			batch.item.needs = outstanding ? statusText() : (planned.error ?? live.problems[0] ?? null);
 	});
 
 	function statusText() {
@@ -584,7 +559,7 @@
 		busy = true;
 		error = null;
 		error = await onimport(
-			$state.snapshot(edits) as ImportEdits,
+			$state.snapshot(edits),
 			upload?.data,
 			suggested,
 			upload ? undefined : mbArt?.release
@@ -1022,13 +997,13 @@
 							/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
 					</span>
 					<span class="dest-path" data-tip>
-						{#if planning}<span class="spin"><LoaderCircle size={13} /></span>{/if}
+						{#if planned.busy}<span class="spin"><LoaderCircle size={13} /></span>{/if}
 						{destDir ?? 'Destination appears once required folder-structure tags are filled in'}
 					</span>
 					{#if error}<span class="error" transition:fade>{error}</span>{/if}
-					{#if planError}
+					{#if planned.error}
 						<span class="error" transition:fade>
-							{planError}
+							{planned.error}
 							<button type="button" class="mini" onclick={() => planAttempt++}>Retry</button>
 						</span>
 					{/if}

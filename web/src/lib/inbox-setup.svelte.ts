@@ -151,17 +151,6 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 		this.keyRemoved = false;
 	}
 
-	/**
-	 * The days typed, as a whole number the daemon reads: out of range, empty
-	 * or not a number, it says what it takes rather than failing to read it.
-	 */
-	#days() {
-		const d = this.trashDays;
-		return typeof d === 'number' && Number.isFinite(d)
-			? Math.min(0xffffffff, Math.max(0, Math.round(d)))
-			: 0;
-	}
-
 	save(): Promise<void> {
 		return this.write(async () => {
 			this.#apply(
@@ -178,7 +167,8 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse> {
 						},
 						keep_added: this.keepAdded,
 						trash: this.trash.trim() || null,
-						trash_days: this.#days()
+						// Whole, for the daemon to read; it says itself which it takes.
+						trash_days: Math.max(0, Math.round(this.trashDays ?? 0))
 					},
 					this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
 				)

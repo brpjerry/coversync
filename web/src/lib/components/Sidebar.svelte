@@ -485,7 +485,6 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font: inherit;
 		padding: 0 34px 0 36px;
 		font-size: 13.5px;
 	}
