@@ -1,8 +1,4 @@
-//! Album art rules, and the cover image an import writes.
-//!
-//! Imported albums keep their art the way Library setup says: as a cover
-//! file beside the tracks (named by the rule, whatever the source was
-//! called), embedded in every audio file, or both.
+//! Library setup's album art rules, and the cover image an import writes.
 
 #[cfg(feature = "server")]
 use std::io::Cursor;
@@ -135,7 +131,6 @@ const FILE_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png, Imag
 #[cfg(feature = "server")]
 const EMBED_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png];
 
-/// The media type of image data, for serving it.
 #[cfg(feature = "server")]
 pub fn media_type(data: &[u8]) -> &'static str {
     image::guess_format(data).map_or("application/octet-stream", |f| f.to_mime_type())

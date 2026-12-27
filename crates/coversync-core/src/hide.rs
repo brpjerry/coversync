@@ -1,10 +1,6 @@
-//! Library setup's hide-tracks rules: case-insensitive regular expressions
-//! matched against Library track titles (for example, off-vocal or
-//! instrumental versions).
-//!
-//! Matching tracks stay on disk and in the Library index, but are hidden from
-//! Library tracklists, playback, and device sync unless every track on an
-//! album matches (so purely instrumental albums remain visible).
+//! Library setup's hide-tracks rules: case-insensitive regular expressions on
+//! track titles. A match stays on disk and in the index, but is hidden from
+//! Library tracklists, playback and sync, unless every track on its album matches.
 
 use std::collections::HashSet;
 
@@ -94,19 +90,16 @@ impl HideTracks {
     }
 }
 
-/// Compiled case-insensitive title matcher for hiding Library tracks.
 #[derive(Debug, Clone, Default)]
 pub struct TrackHider {
     patterns: Vec<Regex>,
 }
 
 impl TrackHider {
-    /// Whether any pattern is active.
     pub fn is_active(&self) -> bool {
         !self.patterns.is_empty()
     }
 
-    /// Whether a track title matches any configured hide pattern.
     pub fn matches_title(&self, title: &str) -> bool {
         self.patterns.iter().any(|re| re.is_match(title))
     }
