@@ -228,7 +228,7 @@ impl Engine {
 
     /// Listen for the server's word that there's something to sync.
     pub fn watch(&self) -> Watch {
-        Watch::new(self.api.clone())
+        Watch::with(self.api.clone())
     }
 }
 

@@ -14,8 +14,8 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use tokio::time::Instant;
 
-use crate::Error;
 use crate::http::{Api, IDLE_TIMEOUT, next_chunk, parse, read_all, refusal};
+use crate::{Error, Server};
 
 /// Check the status this often too.
 const STATUS_EVERY: Duration = Duration::from_secs(3600);
@@ -54,7 +54,13 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn new(api: Arc<Api>) -> Self {
+    /// Listens to `server`, without a folder yet.
+    pub fn new(server: &Server) -> Result<Self, Error> {
+        let api = Api::new(server, env!("CARGO_PKG_VERSION"), 1)?;
+        Ok(Self::with(Arc::new(api)))
+    }
+
+    pub(crate) fn with(api: Arc<Api>) -> Self {
         let now = Instant::now();
         Self {
             api,
@@ -379,14 +385,13 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Server;
 
     fn watch(url: &str) -> Watch {
         let server = Server {
             url: url.into(),
             authorization: HeaderValue::from_static("Bearer cst_test"),
         };
-        Watch::new(Arc::new(Api::new(&server, "0.0.0", 1).unwrap()))
+        Watch::new(&server).unwrap()
     }
 
     fn target(w: &mut Watch, t: &str) {

@@ -10,26 +10,26 @@
 //!   until they do, and one under way stops when they stop holding. Sync
 //!   now is someone asking, and goes ahead whatever they say.
 //! - **Sleep.** Waking starts a new watch, which checks the server at once.
-//! - **The folder.** One that isn't there (a disk not mounted) is waited
-//!   for, and opened again when it's another folder than before. One that
-//!   held coversync's marker before and has lost it is likelier a disk
-//!   that isn't mounted than a wish for a second copy, so only Sync now
-//!   fills it.
+//! - **The folder.** It's opened for each sync, so it's always the one there
+//!   now, and a disk it's on can be unmounted in between. One that isn't
+//!   there is waited for. One that held coversync's marker before and has
+//!   lost it is likelier a disk that isn't mounted than a wish for a second
+//!   copy, so only Sync now fills it.
 //! - **Failures.** A sync that failed is tried again, at growing
 //!   intervals. A refused token ends the agent, unless the keychain holds
 //!   a newer one (the app paired again).
 
 use std::fmt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use coversync_proxy::Token;
 use coversync_replica::{
-    AutoSync, CLIENT_DIR, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome,
-    Phase, Progress, Reason, Report, Server, Storage, Watch,
+    AutoSync, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome, Phase,
+    Progress, Reason, Report, Server, Storage, Watch,
 };
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
@@ -89,23 +89,26 @@ pub trait Shows: Send + Sync {
 }
 
 /// Why a sync that's wanted waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hold {
     /// Auto sync is off for this device. What was wanted stays wanted
     /// until it's on again.
     Off,
     Metered,
     Battery,
+    /// The folder isn't there, or can't be used: in words.
+    Folder(String),
     /// The folder was synced before and has lost coversync's marker.
     Emptied,
 }
 
 impl Hold {
-    fn text(self) -> &'static str {
+    fn text(&self) -> &str {
         match self {
             Hold::Off => "Auto sync is off for this device.",
             Hold::Metered => "Waiting for an unmetered network.",
             Hold::Battery => "Waiting for this device to be plugged in.",
+            Hold::Folder(why) => why,
             Hold::Emptied => {
                 "The sync folder lost its coversync files. Make sure the drive is mounted, or \
                  use Sync now in Sync setup to sync again."
@@ -114,14 +117,9 @@ impl Hold {
     }
 }
 
-/// Whether a sync for `reason` may run now. `auto` is the device's
-/// settings as last heard, `emptied` whether the folder lost its marker.
-pub fn may_sync(
-    reason: Reason,
-    auto: Option<AutoSync>,
-    now: Conditions,
-    emptied: bool,
-) -> Result<(), Hold> {
+/// Whether a sync for `reason` may run now, as far as the device's settings
+/// go. `auto` is those as last heard.
+pub fn may_sync(reason: Reason, auto: Option<AutoSync>, now: Conditions) -> Result<(), Hold> {
     // Someone asked: that's not auto sync.
     if reason == Reason::User {
         return Ok(());
@@ -129,8 +127,6 @@ pub fn may_sync(
     let auto = auto.unwrap_or_default();
     if !auto.enabled {
         Err(Hold::Off)
-    } else if emptied {
-        Err(Hold::Emptied)
     } else if auto.wifi_only && now.metered {
         Err(Hold::Metered)
     } else if auto.charging_only && now.on_battery {
@@ -148,7 +144,7 @@ pub fn must_stop(reason: Reason, auto: Option<AutoSync>, now: Conditions) -> Opt
         enabled: true,
         ..auto
     });
-    may_sync(reason, running, now, false).err()
+    may_sync(reason, running, now).err()
 }
 
 /// The sync that's wanted, and when it may next be tried.
@@ -279,48 +275,6 @@ fn wait_text(wait: Duration) -> String {
     }
 }
 
-/// The sync folder, open.
-struct Folder {
-    root: PathBuf,
-    storage: Arc<FsStorage>,
-    /// The device and inode, when it was opened, of the folder and of the
-    /// engine's own folders in it, which the storage keeps open too.
-    identity: [(u64, u64); 3],
-}
-
-/// The folder at `root` and the engine's own two in it, by device and
-/// inode.
-fn identity(root: &Path) -> std::io::Result<[(u64, u64); 3]> {
-    let own = root.join(CLIENT_DIR);
-    let of = |path: &Path| {
-        let meta = std::fs::symlink_metadata(path)?;
-        Ok::<_, std::io::Error>((meta.dev(), meta.ino()))
-    };
-    let folder = std::fs::metadata(root)?;
-    Ok([
-        (folder.dev(), folder.ino()),
-        of(&own)?,
-        of(&own.join("partial"))?,
-    ])
-}
-
-impl Folder {
-    /// Whether the path still leads to the folder that was opened, with
-    /// the engine's own folders in it. A disk mounted or unmounted there
-    /// since makes it another one; so does emptying it, which takes the
-    /// folders the storage holds open away from under it.
-    fn still_there(&self) -> bool {
-        identity(&self.root).is_ok_and(|now| now == self.identity)
-    }
-
-    async fn has_marker(&self) -> bool {
-        let storage = self.storage.clone();
-        tokio::task::spawn_blocking(move || matches!(storage.read_marker(), Ok(Some(_))))
-            .await
-            .unwrap_or(false)
-    }
-}
-
 /// What the agent remembers between runs: the folder it has seen
 /// coversync's marker in, which a sync puts there as it starts.
 #[derive(Default, Serialize, Deserialize)]
@@ -389,7 +343,7 @@ impl Memory {
         // Whole and on the disk before it counts: the next run may be
         // after a power cut, with the folder's disk not there.
         let written = serde_json::to_vec(&state)
-            .map_err(std::io::Error::other)
+            .map_err(io::Error::other)
             .and_then(|state| crate::config::write_whole(file, &state, 0o666));
         match written {
             Ok(()) => self.saved = true,
@@ -436,13 +390,10 @@ impl Observer for Progressing {
     }
 }
 
-/// How one stretch with the folder and the token ended.
+/// How one stretch with the token ended.
 enum Ended {
     /// The agent was told to stop.
     Stopped,
-    /// The folder is another one now, or gone: open it again. With the
-    /// sync that was wanted, if one was.
-    Reopen(Option<Reason>),
     /// The server refused the token.
     Refused,
 }
@@ -456,7 +407,6 @@ pub async fn run(
 ) -> Result<(), Stop> {
     let mut memory = Memory::open(&settings);
     let mut refused: Option<Token> = None;
-    let mut carried: Option<Reason> = None;
     loop {
         let Some(token) = load_token(&settings, &*shows, &shutdown).await? else {
             return Ok(());
@@ -464,33 +414,32 @@ pub async fn run(
         if refused.as_ref() == Some(&token) {
             return Err(Stop::Refused);
         }
-        let Some(folder) = open_folder(&settings, &*shows, &shutdown).await else {
-            return Ok(());
-        };
         let server = Server {
             url: settings.server.clone(),
             authorization: token.authorization(),
         };
-        let engine = Engine::new(&server, folder.storage.clone(), Options::default())
-            .map_err(|e| Stop::Setup(format!("Failed to start sync agent: {e}.")))?;
+        let watch = Watch::new(&server).map_err(cant_start)?;
         let mut session = Session {
             settings: &settings,
-            engine: &engine,
-            folder: &folder,
+            server,
             system: &mut system,
             shows: &shows,
             shutdown: &shutdown,
             memory: &mut memory,
-            watch: engine.watch(),
+            watch,
         };
-        match session.run(carried.take()).await {
+        match session.run().await? {
             Ended::Stopped => return Ok(()),
-            Ended::Reopen(wanted) => carried = wanted,
             // Looked up again: a newer token (the app paired again) carries
             // on, the same one ends it.
             Ended::Refused => refused = Some(token),
         }
     }
+}
+
+/// The HTTP client couldn't be set up.
+fn cant_start(e: Error) -> Stop {
+    Stop::Setup(format!("Failed to start sync agent: {e}."))
 }
 
 /// The token, once the keychain gives an answer; None when told to stop
@@ -524,54 +473,9 @@ async fn load_token(
     }
 }
 
-/// The folder, once it's there; None when told to stop first.
-async fn open_folder(
-    settings: &Settings,
-    shows: &dyn Shows,
-    shutdown: &CancellationToken,
-) -> Option<Folder> {
-    let root = settings.root.as_path();
-    let mut said = None;
-    loop {
-        let path = root.to_owned();
-        let opened = tokio::task::spawn_blocking(move || {
-            // Opening makes the engine's own folders, which are part of
-            // what's told apart later.
-            let storage = FsStorage::open(&path)?;
-            Ok::<_, std::io::Error>((storage, identity(&path)?))
-        })
-        .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
-        let why = match opened {
-            Ok((storage, identity)) => {
-                return Some(Folder {
-                    root: root.to_owned(),
-                    storage: Arc::new(storage),
-                    identity,
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => format!(
-                "Waiting for the folder {}: not found. Make sure the drive is mounted.",
-                root.display()
-            ),
-            Err(e) => format!("Can't use folder {}: {e}.", root.display()),
-        };
-        if said.as_ref() != Some(&why) {
-            tracing::warn!("{why}");
-            shows.status(&why);
-            said = Some(why);
-        }
-        tokio::select! {
-            _ = shutdown.cancelled() => return None,
-            _ = tokio::time::sleep(settings.look_again) => {}
-        }
-    }
-}
-
 struct Session<'a> {
     settings: &'a Settings,
-    engine: &'a Engine,
-    folder: &'a Folder,
+    server: Server,
     system: &'a mut System,
     shows: &'a Arc<dyn Shows>,
     shutdown: &'a CancellationToken,
@@ -591,11 +495,8 @@ enum Next {
 }
 
 impl Session<'_> {
-    async fn run(&mut self, carried: Option<Reason>) -> Ended {
-        let mut pending = Pending {
-            reason: carried,
-            not_before: None,
-        };
+    async fn run(&mut self) -> Result<Ended, Stop> {
+        let mut pending = Pending::default();
         let mut failures = 0u32;
         // Why it waits, as last said.
         let mut held: Option<Hold> = None;
@@ -619,37 +520,35 @@ impl Session<'_> {
             self.memory.save();
             let now = Instant::now();
             // A sync the agent starts by itself keeps to the device's
-            // settings, so it waits for a new watch (after waking, or with
-            // the folder opened again) to have heard them: a server that
-            // can't say what they are can't be synced with either.
+            // settings, so it waits for a new watch to have heard them: a
+            // server that can't say what they are can't be synced with
+            // either.
             let settled = self.watch.auto().is_some();
-            // Nothing says when a folder's files are back.
+            // Nothing says when a folder, or what was in it, is back.
             let mut look = None;
             if let Some(reason) = pending.due(now)
                 && (reason == Reason::User || settled)
             {
-                if !self.folder.still_there() {
-                    tracing::info!("sync folder changed; reopening");
-                    return Ended::Reopen(pending.reason);
-                }
-                let marked = self.folder.has_marker().await;
-                if marked {
-                    self.memory.marked();
-                }
-                let emptied = self.memory.marked_before && !marked;
                 let conditions = *self.system.conditions.borrow();
-                match may_sync(reason, self.watch.auto(), conditions, emptied) {
-                    Ok(()) => {
+                let folder = match may_sync(reason, self.watch.auto(), conditions) {
+                    Ok(()) => self.open_folder(reason).await,
+                    Err(hold) => Err(hold),
+                };
+                match folder {
+                    Ok(storage) => {
                         held = None;
                         pending.clear();
-                        let (next, queued) = self.sync(reason, &mut failures).await;
+                        let engine = Engine::new(&self.server, storage.clone(), Options::default())
+                            .map_err(cant_start)?;
+                        let (next, queued) =
+                            self.sync(&engine, storage, reason, &mut failures).await;
                         match next {
                             Next::Rest => {}
                             Next::Retry(reason, wait) => {
                                 pending.retry(reason, wait, Instant::now());
                             }
                             Next::Wait(reason) => pending.want(reason),
-                            Next::End(ended) => return ended,
+                            Next::End(ended) => return Ok(ended),
                         }
                         // What the watch said meanwhile. Someone asking
                         // doesn't wait out a failure's interval.
@@ -666,8 +565,9 @@ impl Session<'_> {
                     // when it's turned on again. That it's off is said
                     // above, whether anything waits or not.
                     Err(hold) => {
-                        look = (hold == Hold::Emptied).then(|| now + self.settings.look_again);
-                        if held != Some(hold) {
+                        look = matches!(hold, Hold::Folder(_) | Hold::Emptied)
+                            .then(|| now + self.settings.look_again);
+                        if held.as_ref() != Some(&hold) {
                             if hold != Hold::Off {
                                 tracing::info!("{}", hold.text());
                                 self.shows.status(hold.text());
@@ -680,7 +580,7 @@ impl Session<'_> {
             // Wait for word: from the watch, the desktop, or the clock.
             let look = pending.not_before.or(look);
             tokio::select! {
-                _ = self.shutdown.cancelled() => return Ended::Stopped,
+                _ = self.shutdown.cancelled() => return Ok(Ended::Stopped),
                 due = self.watch.next() => match due {
                     Ok(Some(reason)) => {
                         tracing::debug!(?reason, "time to sync");
@@ -691,11 +591,11 @@ impl Session<'_> {
                     // The device's settings: looked at above.
                     Ok(None) => {}
                     // The one thing the watch doesn't wait out itself.
-                    Err(_) => return Ended::Refused,
+                    Err(_) => return Ok(Ended::Refused),
                 },
                 Ok(()) = self.system.conditions.changed() => {}
                 Some(()) = self.system.wakes.recv() => {
-                    self.woke();
+                    self.woke()?;
                     // Whatever kept a sync from working may be over.
                     pending.hurry();
                 }
@@ -706,22 +606,54 @@ impl Session<'_> {
 
     /// Whether the server has nothing more for this device and nobody has
     /// asked. False when it can't be told.
-    async fn nothing_left(&self) -> bool {
-        self.engine.status().await.is_ok_and(|status| {
+    async fn nothing_left(engine: &Engine) -> bool {
+        engine.status().await.is_ok_and(|status| {
             status.pending.files == 0 && status.preparing == 0 && !status.requested
         })
     }
 
     /// A new watch: its first check is the device waking, and its stream a
     /// new connection (the old one died in its sleep).
-    fn woke(&mut self) {
+    fn woke(&mut self) -> Result<(), Stop> {
         tracing::info!("woke from sleep: checking the server");
-        self.watch = self.engine.watch();
+        self.watch = Watch::new(&self.server).map_err(cant_start)?;
+        Ok(())
+    }
+
+    /// The folder, for a sync for `reason`.
+    async fn open_folder(&mut self, reason: Reason) -> Result<Arc<FsStorage>, Hold> {
+        let root = self.settings.root.clone();
+        let opened = tokio::task::spawn_blocking(move || {
+            let storage = FsStorage::open(&root)?;
+            let marked = matches!(storage.read_marker(), Ok(Some(_)));
+            Ok((Arc::new(storage), marked))
+        })
+        .await
+        .unwrap_or_else(|e| Err(io::Error::other(e)));
+        let root = self.settings.root.display();
+        match opened {
+            Ok((storage, true)) => {
+                self.memory.marked();
+                Ok(storage)
+            }
+            Ok(_) if self.memory.marked_before && reason != Reason::User => Err(Hold::Emptied),
+            Ok((storage, false)) => Ok(storage),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Hold::Folder(format!(
+                "Waiting for the folder {root}: not found. Make sure the drive is mounted."
+            ))),
+            Err(e) => Err(Hold::Folder(format!("Can't use folder {root}: {e}."))),
+        }
     }
 
     /// Runs one sync, listening on meanwhile. Returns what's next, and the
     /// reason for another sync if the watch gave one while this one ran.
-    async fn sync(&mut self, reason: Reason, failures: &mut u32) -> (Next, Option<Reason>) {
+    async fn sync(
+        &mut self,
+        engine: &Engine,
+        storage: Arc<FsStorage>,
+        reason: Reason,
+        failures: &mut u32,
+    ) -> (Next, Option<Reason>) {
         tracing::info!(?reason, "syncing");
         self.shows.status("Syncing.");
         let cancel = CancellationToken::new();
@@ -732,7 +664,7 @@ impl Session<'_> {
             last: AtomicU64::new(u64::MAX),
             marked: marked.clone(),
         });
-        let sync = self.engine.sync(reason, observer, cancel.clone());
+        let sync = engine.sync(reason, observer, cancel.clone());
         tokio::pin!(sync);
         let mut queued: Option<Reason> = None;
         let mut stopping = false;
@@ -791,7 +723,8 @@ impl Session<'_> {
         };
         // However the sync ended, even stopped part-way: a folder it put
         // its marker in is one to tell from an empty mount point later.
-        if self.folder.has_marker().await {
+        let marked = tokio::task::spawn_blocking(move || storage.read_marker()).await;
+        if matches!(marked, Ok(Ok(Some(_)))) {
             self.memory.marked();
         }
         let cancelled = match &result {
@@ -808,7 +741,7 @@ impl Session<'_> {
         if whole && !stopping && matches!(queued, Some(Reason::Event | Reason::Timer)) {
             tokio::select! {
                 _ = self.shutdown.cancelled() => stopping = true,
-                nothing = self.nothing_left() => {
+                nothing = Self::nothing_left(engine) => {
                     if nothing {
                         queued = None;
                     }
@@ -872,8 +805,8 @@ impl Session<'_> {
         // start: a watch made for a wake owes a look of its own, at the
         // folder as it is after the sleep, and this sync's end mustn't
         // settle that.
-        if woke {
-            self.woke();
+        if woke && let Err(stop) = self.woke() {
+            tracing::warn!("{stop}");
         }
         (next, queued)
     }
@@ -903,38 +836,28 @@ mod tests {
     #[test]
     fn auto_sync_keeps_to_the_devices_conditions() {
         for reason in [Reason::Event, Reason::Timer, Reason::Wake] {
-            assert_eq!(may_sync(reason, Some(AUTO), FINE, false), Ok(()));
-            assert_eq!(
-                may_sync(reason, Some(AUTO), METERED, false),
-                Err(Hold::Metered)
-            );
-            assert_eq!(
-                may_sync(reason, Some(AUTO), BATTERY, false),
-                Err(Hold::Battery)
-            );
-            assert_eq!(may_sync(reason, Some(AUTO), FINE, true), Err(Hold::Emptied));
+            assert_eq!(may_sync(reason, Some(AUTO), FINE), Ok(()));
+            assert_eq!(may_sync(reason, Some(AUTO), METERED), Err(Hold::Metered));
+            assert_eq!(may_sync(reason, Some(AUTO), BATTERY), Err(Hold::Battery));
             // Conditions the device doesn't set don't count.
             let any = AutoSync {
                 wifi_only: false,
                 charging_only: false,
                 ..AUTO
             };
-            assert_eq!(may_sync(reason, Some(any), METERED, false), Ok(()));
-            assert_eq!(may_sync(reason, Some(any), BATTERY, false), Ok(()));
+            assert_eq!(may_sync(reason, Some(any), METERED), Ok(()));
+            assert_eq!(may_sync(reason, Some(any), BATTERY), Ok(()));
             // Off is off, whatever else holds.
             let off = AutoSync {
                 enabled: false,
                 ..AUTO
             };
-            assert_eq!(may_sync(reason, Some(off), FINE, false), Err(Hold::Off));
-            assert_eq!(may_sync(reason, Some(off), METERED, true), Err(Hold::Off));
+            assert_eq!(may_sync(reason, Some(off), FINE), Err(Hold::Off));
+            assert_eq!(may_sync(reason, Some(off), METERED), Err(Hold::Off));
         }
         // Settings not heard yet are the server's defaults: unmetered only.
-        assert_eq!(
-            may_sync(Reason::Wake, None, METERED, false),
-            Err(Hold::Metered)
-        );
-        assert_eq!(may_sync(Reason::Wake, None, BATTERY, false), Ok(()));
+        assert_eq!(may_sync(Reason::Wake, None, METERED), Err(Hold::Metered));
+        assert_eq!(may_sync(Reason::Wake, None, BATTERY), Ok(()));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1035,9 +958,9 @@ mod tests {
             enabled: false,
             ..AUTO
         };
-        assert_eq!(may_sync(Reason::User, Some(AUTO), worst, true), Ok(()));
-        assert_eq!(may_sync(Reason::User, Some(off), worst, true), Ok(()));
-        assert_eq!(may_sync(Reason::User, None, worst, true), Ok(()));
+        assert_eq!(may_sync(Reason::User, Some(AUTO), worst), Ok(()));
+        assert_eq!(may_sync(Reason::User, Some(off), worst), Ok(()));
+        assert_eq!(may_sync(Reason::User, None, worst), Ok(()));
     }
 
     // Bugs caught: 0, False positives: 0
