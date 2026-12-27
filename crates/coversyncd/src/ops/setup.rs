@@ -33,8 +33,8 @@ pub(crate) fn apply_library_setup(
     {
         if let Some(sync) = s.auth.device_sync(dev.id)?
             && let Some(structure) = sync.settings.structure.as_deref()
-            && Template::parse_stored(structure, &before.rules.custom_tags).is_ok()
-            && let Err(e) = Template::parse_stored(structure, &setup.rules.custom_tags)
+            && Template::parse(structure, &before.rules.custom_tags).is_ok()
+            && let Err(e) = Template::parse(structure, &setup.rules.custom_tags)
         {
             return Err(coversync_core::Error::Invalid(format!(
                 "Device '{}' has a folder structure incompatible with these custom tags ({e}).",

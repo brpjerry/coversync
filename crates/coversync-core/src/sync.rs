@@ -111,7 +111,7 @@ impl DeviceSettings {
         let Some(structure) = &self.structure else {
             return Ok(None);
         };
-        let template = Template::parse_stored(structure, &rules.custom_tags)?;
+        let template = Template::parse(structure, &rules.custom_tags)?;
         Ok(Some(template.with_separator(&rules.separator)))
     }
 
@@ -332,7 +332,7 @@ fn numbered(path: &str, n: usize) -> String {
         Some((dir, name)) => (format!("{dir}/"), name),
         None => (String::new(), path),
     };
-    let (stem, ext) = template::split_extension(name);
+    let (stem, ext) = name.split_at(name.rfind('.').unwrap_or(name.len()));
     let suffix = format!(" ({n})");
     let stem = template::cut(stem, template::MAX_NAME - suffix.len() - ext.len()).trim_end();
     format!("{dir}{stem}{suffix}{ext}")

@@ -563,7 +563,7 @@ impl LibrarySetup {
     /// The folder structure, naming folders by the first of a tag's values.
     pub fn template(&self) -> Result<crate::template::Template> {
         Ok(
-            crate::template::Template::parse_stored(&self.structure, &self.rules.custom_tags)?
+            crate::template::Template::parse(&self.structure, &self.rules.custom_tags)?
                 .with_separator(&self.rules.separator),
         )
     }
