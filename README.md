@@ -1158,13 +1158,15 @@ server's web UI.
   listed in Sync setup.
 - **Syncing** that starts with the app open continues with the screen off or
   another app open. A notification has its progress and a Stop button; Android
-  asks whether to allow it the first time you choose **Sync now**. Stop lasts
-  until the next automatic sync. Android allows this for 6 hours a day; opening
-  the app resets the limit, and the next sync picks up where the last one
-  stopped. The button at the top right opens the **Sync** page: how far a running
-  sync is, its speed (the average of the last 20 seconds) and the files it's
-  copying, or else what's waiting and why. It also shows what the last sync
-  copied, what it couldn't, and how much room is left.
+  asks whether to allow it the first time you choose **Sync now**. A sync
+  you stop stays stopped until something changes in the Library or in what the
+  phone syncs of it, or until you choose **Sync now**. Android allows syncing in
+  the background for 6 hours a day; opening the app resets the limit, and the
+  next sync picks up where the last one stopped. The button at the top right
+  opens the **Sync** page: how far a running sync is, its speed (the average of
+  the last 20 seconds) and the files it's copying, or else what's waiting and
+  why. It also shows what the last sync copied, what it couldn't, and how much
+  room is left.
 - **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
   period, and whether it needs an unmetered network or charging. With the app
   open, a change arrives once the quiet period is over, and **Sync now** in
