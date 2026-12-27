@@ -1399,7 +1399,7 @@ pub fn suggest(
         || consensus(&evidence.tracks, "mb_release_id") == Some(release_id)
         || evidence.method != Method::Acoustid;
     let mapped = map_tracks(&evidence.tracks, displayed, original, vouched);
-    let other_artist = other_artist(&evidence.tracks, &release, &mapped, split);
+    let other_artist = other_artist(&evidence.tracks, &release, displayed, &mapped, split);
     let mut notes = evidence.notes.clone();
     if !chosen {
         notes.extend(evidence.swapped.clone());
@@ -1435,10 +1435,12 @@ pub fn suggest(
 
 /// The release's artist, when more of the paired tracks disagree with the
 /// release's credits (a name, sort name or alias, on the track or the release)
-/// than agree. On a compilation, the artist of the first that disagrees.
+/// than agree. On a compilation, the artist of the first that disagrees. The
+/// album's tags can also have the names as `displayed` (romanized) has them.
 fn other_artist(
     tracks: &[Local],
     release: &Release,
+    displayed: &Release,
     mapped: &[Option<(usize, usize, Via)>],
     split: &Splitter,
 ) -> Option<String> {
@@ -1460,12 +1462,14 @@ fn other_artist(
         names.extend(credit.iter().filter_map(|c| c.artist.sort_name.clone()));
         names
     };
-    let by_all = names(&release.artist_credit);
+    let by_all = [release, displayed]
+        .map(|r| names(&r.artist_credit))
+        .concat();
     let (mut agreed, mut disagreed) = (0, Vec::new());
     for (track, hit) in tracks.iter().zip(mapped) {
         let Some((m, t, _)) = hit else { continue };
-        let credit = &release.media[*m].tracks[*t].artist_credit;
-        let credited = [by_all.clone(), names(credit)].concat();
+        let on = |r: &Release| names(&r.media[*m].tracks[*t].artist_credit);
+        let credited = [by_all.clone(), on(release), on(displayed)].concat();
         let own = own_artists(track, split);
         if own.is_empty() || credited.is_empty() {
             continue;
@@ -1473,7 +1477,7 @@ fn other_artist(
         if credited_to(&own, &credited) {
             agreed += 1;
         } else {
-            disagreed.push(credit);
+            disagreed.push(&release.media[*m].tracks[*t].artist_credit);
         }
     }
     let by = if by_all.is_empty() {
@@ -3563,13 +3567,15 @@ mod tests {
     fn a_release_by_someone_else_is_flagged() {
         let release = release();
         let split = Splitter::new(";", &[]);
-        let flag = |release: &Release, values: &[(&'static str, &str)]| {
+        let shown_as = |release: &Release, shown: &Release, values: &[(&'static str, &str)]| {
             let mut track = local(1, values);
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
             let mapped = map_tracks(&tracks, release, None, false);
-            other_artist(&tracks, release, &mapped, &split)
+            other_artist(&tracks, release, shown, &mapped, &split)
         };
+        let flag =
+            |release: &Release, values: &[(&'static str, &str)]| shown_as(release, release, values);
         // As credited, or by its sort name: the album's own.
         assert_eq!(flag(&release, &[("artist", "4ikai")]), None);
         assert_eq!(flag(&release, &[("artist", "Aikai")]), None);
@@ -3579,6 +3585,22 @@ mod tests {
             Some("4ikai")
         );
         assert_eq!(flag(&release, &[]), None);
+
+        // A joint credit as the romanized release prints it is its own, too.
+        let by_two = |one: &str, other: &str| {
+            let mut r = release.clone();
+            r.artist_credit = serde_json::from_str(&format!(
+                r#"[{{"name": "{one}", "joinphrase": " & ", "artist": {{"id": "1"}}}},
+                    {{"name": "{other}", "artist": {{"id": "2"}}}}]"#
+            ))
+            .unwrap();
+            r.media[0].tracks[0].artist_credit = r.artist_credit.clone();
+            r
+        };
+        let (original, romanized) = (by_two("花譜", "理芽"), by_two("KAF", "RIM"));
+        let own = [("artist", "KAF & RIM")];
+        assert_eq!(shown_as(&original, &romanized, &own), None);
+        assert_eq!(flag(&original, &own).as_deref(), Some("花譜 & 理芽"));
 
         // A compilation: "Various Artists" on both sides says nothing; the
         // track's credit (an alias of its artist, here) decides.
@@ -3613,7 +3635,7 @@ mod tests {
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
             let mapped = map_tracks(&tracks, &kate, None, false);
-            other_artist(&tracks, &kate, &mapped, &commas)
+            other_artist(&tracks, &kate, &kate, &mapped, &commas)
         };
         assert_eq!(by("Bush").as_deref(), Some("Kate Bush"));
         assert_eq!(by("Kate Bush"), None);
@@ -4075,7 +4097,10 @@ mod tests {
             releases: Mutex::new(HashMap::from([(
                 "future-cake".into(),
                 mb::Answer {
-                    value: Arc::new(release()),
+                    value: Arc::new(Release {
+                        id: "future-cake".into(),
+                        ..release()
+                    }),
                     saved: None,
                 },
             )])),
@@ -4085,7 +4110,23 @@ mod tests {
         assert!(unmatched.release.is_none());
         assert_eq!(unmatched.candidates.len(), 2);
         let manual = suggest(&ev, &cache, "future-cake", true, None, &split, &|_| {}).unwrap();
-        assert!(manual.release.is_some());
+        // Its entry then says what the release does, not AcoustID's copy.
+        let (entry, picked) = (&manual.candidates[0], manual.release.unwrap());
+        assert_eq!((&entry.id, entry.matched), (&picked.id, 1));
+        assert_eq!(
+            (
+                &entry.date,
+                &entry.country,
+                &entry.format,
+                entry.track_count
+            ),
+            (
+                &picked.date,
+                &picked.country,
+                &picked.format,
+                Some(picked.track_count)
+            )
+        );
     }
 
     // Bugs caught: 0, False positives: 0
@@ -4396,14 +4437,14 @@ mod tests {
             ),
         ];
         assert_eq!(
-            other_artist(&tracks, &solo, &mapped, &split).as_deref(),
+            other_artist(&tracks, &solo, &solo, &mapped, &split).as_deref(),
             Some("YUC'e")
         );
 
         // Half agreeing (2 of 4) is not flagged.
         let mut half = tracks.clone();
         half[0].values.insert("artist".into(), "YUC'e".into());
-        assert_eq!(other_artist(&half, &solo, &mapped, &split), None);
+        assert_eq!(other_artist(&half, &solo, &solo, &mapped, &split), None);
     }
 
     // Bugs caught: 0, False positives: 1
