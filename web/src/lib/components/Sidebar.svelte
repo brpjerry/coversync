@@ -12,6 +12,7 @@
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import MonitorCog from '@lucide/svelte/icons/monitor-cog';
+	import { ask } from '#lib/ask.svelte.ts';
 	import type { Album } from '#lib/api.ts';
 	import { isSetup, readPref, writePref, type View } from '#lib/browse.ts';
 	import {
@@ -126,7 +127,16 @@
 	async function signOut() {
 		// Signing out starts the page afresh: ask before unsaved edits go with it.
 		const unsaved = Object.values(dirty).some(Boolean) || drafts.tags || drafts.saves;
-		if (unsaved && !confirm('Sign out? Your unsaved changes will be lost.')) return;
+		if (
+			unsaved &&
+			!(await ask({
+				title: 'Sign out?',
+				text: 'Your unsaved changes will be lost.',
+				action: 'Sign out',
+				danger: true
+			}))
+		)
+			return;
 		await session.logout().catch((e: Error) => toast(e.message, 'error'));
 	}
 </script>

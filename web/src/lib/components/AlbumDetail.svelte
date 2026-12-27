@@ -20,6 +20,7 @@
 		type ImportEdits,
 		type TagWriteResult
 	} from '#lib/api.ts';
+	import { discardTagEdits } from '#lib/ask.svelte.ts';
 	import { accent, shade } from '#lib/color.ts';
 	import { duration, longDuration, quality } from '#lib/format.ts';
 	import { describeIncomplete, withGaps } from '#lib/incomplete.ts';
@@ -303,7 +304,9 @@
 								role="tab"
 								aria-selected={mode === 'tracks'}
 								class={{ on: mode === 'tracks' }}
-								onclick={showTracks}
+								onclick={async () => {
+									if (editing !== 'draft' || (await discardTagEdits())) showTracks();
+								}}
 							>
 								<ListMusic size={15} /> Tracks
 							</button>

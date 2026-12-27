@@ -17,6 +17,7 @@
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import ImageIcon from '@lucide/svelte/icons/image';
 	import FileMusic from '@lucide/svelte/icons/file-music';
+	import { ask } from '#lib/ask.svelte.ts';
 	import { api, OPUS_BITRATES, type Device, type DeviceSettings, type Scope } from '#lib/api.ts';
 	import { ago, devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
@@ -46,15 +47,12 @@
 	let editing = $state<number | null>(null);
 	let draftName = $state('');
 	let draftScope = $state<Scope>('manage');
-	/** The device whose removal waits for its confirmation. */
-	let confirming = $state<number | null>(null);
 
 	/** Bumped each time an editor opens, the same device's again included. */
 	let opened = 0;
 
 	function edit(d: Device) {
 		opened++;
-		confirming = null;
 		syncing = null;
 		editing = d.id;
 		draftName = d.name;
@@ -96,7 +94,6 @@
 	function editSync(d: Device) {
 		if (!d.sync) return;
 		opened++;
-		confirming = null;
 		editing = null;
 		syncing = d.id;
 		const s = d.sync.settings;
@@ -166,8 +163,14 @@
 	}
 
 	async function remove(d: Device) {
-		// A question opened meanwhile, for another device, stays.
-		if ((await devices.remove(d.id)) && confirming === d.id) confirming = null;
+		const yes = await ask({
+			title: `Remove “${d.name}”?`,
+			text: "Its sync settings are removed too, and it can't connect again until it's paired.",
+			action: 'Remove',
+			danger: true,
+			still: () => devices.list.some((x) => x.id === d.id)
+		});
+		if (yes) await devices.remove(d.id);
 	}
 
 	function icon(d: Device) {
@@ -292,43 +295,27 @@
 										{/if}
 									</div>
 									{#if devices.canManage}
-										{#if confirming === d.id}
-											<div class="actions confirm" in:fade={{ duration: 150 }}>
-												<span>
-													Remove this device and its sync settings? It can't connect again until
-													it's paired.
-												</span>
-												<button class="btn sm" onclick={() => (confirming = null)}>Cancel</button>
+										<div class="actions">
+											{#if d.sync}
 												<button
-													class="btn sm danger"
-													onclick={() => remove(d)}
-													disabled={devices.busy[d.id]}
+													class="btn sm"
+													onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
+													aria-expanded={syncing === d.id}
 												>
-													{#if devices.busy[d.id]}<span class="spin">
-															<LoaderCircle size={14} />
-														</span>{/if}
-													Remove
+													<SlidersHorizontal size={14} /> Sync settings
 												</button>
-											</div>
-										{:else}
-											<div class="actions">
-												{#if d.sync}
-													<button
-														class="btn sm"
-														onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
-														aria-expanded={syncing === d.id}
-													>
-														<SlidersHorizontal size={14} /> Sync settings
-													</button>
-												{/if}
-												<button class="btn sm" onclick={() => edit(d)}>
-													<Pencil size={14} /> Edit
-												</button>
-												<button class="btn sm danger" onclick={() => (confirming = d.id)}>
-													<Trash2 size={14} /> Remove
-												</button>
-											</div>
-										{/if}
+											{/if}
+											<button class="btn sm" onclick={() => edit(d)}>
+												<Pencil size={14} /> Edit
+											</button>
+											<button
+												class="btn sm danger"
+												onclick={() => remove(d)}
+												disabled={devices.busy[d.id]}
+											>
+												<Trash2 size={14} /> Remove
+											</button>
+										</div>
 									{/if}
 								{/if}
 								{#if devices.syncStates[d.id]}
@@ -646,12 +633,6 @@
 		justify-content: flex-end;
 		flex-wrap: wrap;
 		gap: 8px;
-	}
-	/* Two lines, so the device's name and details keep their room. */
-	.confirm span {
-		max-width: 270px;
-		font-size: 13px;
-		color: var(--text-2);
 	}
 	.edit {
 		grid-column: 2 / -1;
