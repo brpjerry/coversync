@@ -31,7 +31,7 @@ use super::store::LastSession;
 use super::target::{Source, Target};
 use super::{NoTarget, ranges, target};
 use crate::Shared;
-use crate::auth::Access;
+use crate::auth::{Access, Answer, Refusal, blocking};
 use crate::events::Notice;
 
 /// Most files a reconcile's listing may name.
@@ -64,102 +64,48 @@ pub fn router() -> Router<Shared> {
         .layer(DefaultBodyLimit::max(64 << 20))
 }
 
-/// A request turned away: the status, the API's `code` and what to tell
-/// the user.
-#[derive(Debug)]
-pub(super) struct Problem(pub StatusCode, pub &'static str, pub String);
-
-impl Problem {
-    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Problem(status, code, message.into())
-    }
-
-    pub fn failed(e: impl std::fmt::Display) -> Self {
-        tracing::error!("sync: {e}");
-        Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string())
-    }
-
-    fn bad(message: impl Into<String>) -> Self {
-        Problem::new(StatusCode::BAD_REQUEST, "bad_request", message)
-    }
-
-    fn no_session() -> Self {
-        Problem::new(
-            StatusCode::NOT_FOUND,
-            "no_session",
-            "Sync session not found. Start a new session.",
-        )
-    }
+fn bad(message: impl Into<String>) -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, "bad_request", message)
 }
 
-impl IntoResponse for Problem {
-    fn into_response(self) -> Response {
-        #[derive(Serialize)]
-        struct Body<'a> {
-            error: &'a str,
-            code: &'a str,
-        }
-        let mut res = (
-            self.0,
-            Json(Body {
-                error: &self.2,
-                code: self.1,
-            }),
-        )
-            .into_response();
-        res.headers_mut()
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        res
-    }
+fn no_session() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "no_session",
+        "Sync session not found. Start a new session.",
+    )
 }
 
-impl From<NoTarget> for Problem {
+impl From<NoTarget> for Refusal {
     fn from(e: NoTarget) -> Self {
         match e {
-            NoTarget::NoDevice => Problem::new(
+            NoTarget::NoDevice => Refusal::new(
                 StatusCode::NOT_FOUND,
                 "no_device",
                 "This device has been removed.",
             ),
-            NoTarget::NoLibrary => Problem::new(
+            NoTarget::NoLibrary => Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "no_library",
                 "The Library folder isn't available for syncing.",
             ),
             NoTarget::BadStructure(e) => {
-                Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "bad_settings", e)
+                Refusal::new(StatusCode::UNPROCESSABLE_ENTITY, "bad_settings", e)
             }
-            NoTarget::Failed(e) => Problem::failed(e),
+            NoTarget::Failed(e) => Refusal::failed(e),
         }
     }
 }
 
-impl From<rusqlite::Error> for Problem {
-    fn from(e: rusqlite::Error) -> Self {
-        Problem::failed(e)
-    }
-}
-
-pub(super) type Answer<T = Response> = Result<T, Problem>;
-
 /// The device a request is from.
 pub(super) fn device(access: &Access) -> Answer<i64> {
     access.device.ok_or_else(|| {
-        Problem::new(
+        Refusal::new(
             StatusCode::FORBIDDEN,
             "not_a_device",
             "Only paired devices can sync; browser sessions can't.",
         )
     })
-}
-
-/// Run blocking work off the async runtime.
-pub(super) async fn blocking<T: Send + 'static>(
-    f: impl FnOnce() -> Answer<T> + Send + 'static,
-) -> Answer<T> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(Problem::failed)?
 }
 
 pub(super) use coversync_protocol::valid_path;
@@ -175,9 +121,7 @@ fn ndjson(body: String) -> Response {
 fn lines<T: serde::de::DeserializeOwned>(body: &[u8]) -> Answer<Vec<T>> {
     body.split(|&b| b == b'\n')
         .filter(|l| !l.trim_ascii().is_empty())
-        .map(|l| {
-            serde_json::from_slice(l).map_err(|e| Problem::bad(format!("Invalid JSON line: {e}")))
-        })
+        .map(|l| serde_json::from_slice(l).map_err(|e| bad(format!("Invalid JSON line: {e}"))))
         .collect()
 }
 
@@ -250,7 +194,7 @@ impl Sessions {
         let session = sessions
             .get_mut(id)
             .filter(|s| s.device == device)
-            .ok_or_else(Problem::no_session)?;
+            .ok_or_else(no_session)?;
         session.touched = Instant::now();
         Ok(f(session))
     }
@@ -370,17 +314,17 @@ async fn reconcile(
     let last = part.last == Some(1);
     state.sync.sessions.with(&id, device, |s| {
         let r = s.reconcile.as_mut().ok_or_else(|| {
-            Problem::new(
+            Refusal::new(
                 StatusCode::CONFLICT,
                 "no_reconcile",
                 "This session doesn't require reconciliation.",
             )
         })?;
         if r.listed {
-            return Err(Problem::bad("File listing was already completed."));
+            return Err(bad("File listing was already completed."));
         }
         if r.listing.len() + listed.len() > MAX_LISTED {
-            return Err(Problem::new(
+            return Err(Refusal::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "too_many_files",
                 format!("Sync folder exceeds the limit of {MAX_LISTED} files."),
@@ -417,7 +361,7 @@ async fn reconcile(
                 .iter()
                 .any(|l| target.might_be_waiting(&l.path, l.size))
         {
-            return Err(Problem::new(
+            return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "preparing",
                 "Server is still preparing files. Try again shortly.",
@@ -533,11 +477,11 @@ async fn samples(
             .reconcile
             .as_ref()
             .filter(|r| r.listed)
-            .ok_or_else(|| Problem::bad("Complete the file listing first."))?;
+            .ok_or_else(|| bad("Complete the file listing first."))?;
         let target = r
             .target
             .clone()
-            .ok_or_else(|| Problem::bad("No file listing received yet."))?;
+            .ok_or_else(|| bad("No file listing received yet."))?;
         let work: Vec<(Sampled, Arc<Wanted>)> = sampled
             .into_iter()
             .filter_map(|x| {
@@ -545,7 +489,7 @@ async fn samples(
                 Some((x, w))
             })
             .collect();
-        Ok::<_, Problem>((target, work, r.samples.clone()))
+        Ok::<_, Refusal>((target, work, r.samples.clone()))
     })??;
     // Read while no save moves files (see `AppState::moving`).
     let moving = state.moving.read().await;
@@ -727,7 +671,7 @@ async fn plan_page(
         (s.reconcile.is_some(), s.plan.clone(), s.free_bytes)
     })?;
     if pending_reconcile {
-        return Err(Problem::new(
+        return Err(Refusal::new(
             StatusCode::CONFLICT,
             "reconcile_first",
             "Send the folder listing first.",
@@ -738,11 +682,11 @@ async fn plan_page(
         Some(c) => c
             .strip_prefix('c')
             .and_then(|n| n.parse::<usize>().ok())
-            .ok_or_else(|| Problem::bad("Invalid plan cursor."))?,
+            .ok_or_else(|| bad("Invalid plan cursor."))?,
     };
     let snapshot = match (cursor.after, snapshot) {
         (Some(_), Some(snapshot)) => snapshot,
-        (Some(_), None) => return Err(Problem::no_session()),
+        (Some(_), None) => return Err(no_session()),
         (None, _) => {
             let s = state.clone();
             let snapshot = blocking(move || {
@@ -777,14 +721,10 @@ async fn plan_page(
 pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> Answer<Snapshot> {
     // Asked before the target is worked out: a scan that ends in between
     // completes the target too.
-    let partly_indexed = state.lib.partly_indexed().map_err(Problem::failed)?;
+    let partly_indexed = state.lib.partly_indexed()?;
     let target = target(state, device)?;
     let mut files = state.sync.store.files(device)?;
     let holds_files = !files.inventory.is_empty();
-    // Paths an earlier build took that the rules now refuse: left alone,
-    // as the device couldn't report doing anything with them.
-    files.inventory.retain(|path, _| valid_path(path));
-    files.other.retain(|path, _| valid_path(path));
     let st = state.sync.store.device(device)?;
     // A file already where it should be takes the owner the target gives
     // it now: an album retagged keeps its cover's path and bytes, but not
@@ -861,9 +801,7 @@ async fn facts(
         coversync_protocol::Fact::Move { from, path, .. } => valid_path(from) && valid_path(path),
     });
     if !paths_ok {
-        return Err(Problem::bad(
-            "Sync fact references a path outside the sync folder.",
-        ));
+        return Err(bad("Sync fact references a path outside the sync folder."));
     }
     let planned = state
         .sync
@@ -928,7 +866,7 @@ async fn end(
             _ => None,
         }
     }
-    .ok_or_else(Problem::no_session)?;
+    .ok_or_else(no_session)?;
     let last = LastSession {
         started_at: session.started_at,
         ended_at: now(),
@@ -957,6 +895,7 @@ async fn status(
         let st = s.sync.store.device(device)?;
         let auto = s
             .auth
+            .store
             .device_sync(device)?
             .map(|d| d.settings.auto)
             .unwrap_or_default();
@@ -1095,7 +1034,7 @@ async fn events(
             let found = tokio::task::spawn_blocking(move || {
                 let target = target(&s, device).ok()?;
                 let changed_at = s.sync.store.device(device).ok()?.changed_at;
-                let auto = s.auth.device_sync(device).ok()??.settings.auto;
+                let auto = s.auth.store.device_sync(device).ok()??.settings.auto;
                 Some((
                     TargetEvent {
                         target: target.version.clone(),
@@ -1178,7 +1117,7 @@ async fn content(
     .await?;
     drop(moving);
     let Some((mut file, size)) = opened else {
-        return Err(Problem::new(
+        return Err(Refusal::new(
             StatusCode::GONE,
             "gone",
             "Content is no longer part of this device's target. Request a new sync plan.",
@@ -1208,7 +1147,7 @@ async fn content(
         None => None,
     };
     let (start, end) = range.unwrap_or((0, size));
-    file.seek(SeekFrom::Start(start)).map_err(Problem::failed)?;
+    file.seek(SeekFrom::Start(start))?;
     let file = tokio::fs::File::from_std(file);
     let body = Body::from_stream(stream::unfold(
         (file, end - start),
@@ -1243,10 +1182,7 @@ async fn content(
     );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(
-        header::ETAG,
-        HeaderValue::from_str(&etag).map_err(Problem::failed)?,
-    );
+    h.insert(header::ETAG, HeaderValue::from_str(&etag)?);
     h.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=31536000, immutable"),

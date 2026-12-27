@@ -14,8 +14,8 @@ use tower_http::CompressionLevel;
 use tower_http::compression::CompressionLayer;
 
 use super::NoTarget;
-use super::api::{Answer, Problem, blocking, device, json_or_unchanged};
-use crate::auth::Access;
+use super::api::{device, json_or_unchanged};
+use crate::auth::{Access, Answer, blocking};
 use crate::{AppState, Shared};
 
 pub fn router() -> Router<Shared> {
@@ -134,17 +134,12 @@ async fn catalog(
 ) -> Answer {
     device(&access)?;
     let body = blocking(move || {
-        let catalog = read(&state).map_err(Problem::failed)?;
+        let catalog = read(&state)?;
         // Checked last: a folder that went away meanwhile reads as empty.
-        if state
-            .lib
-            .sync_location()
-            .map_err(Problem::failed)?
-            .is_none()
-        {
+        if state.lib.sync_location()?.is_none() {
             return Err(NoTarget::NoLibrary.into());
         }
-        serde_json::to_vec(&catalog).map_err(Problem::failed)
+        Ok(serde_json::to_vec(&catalog)?)
     })
     .await?;
     Ok(json_or_unchanged(&headers, body))

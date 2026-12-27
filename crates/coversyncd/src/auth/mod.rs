@@ -17,12 +17,12 @@ mod limit;
 mod pairing;
 pub mod store;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::io::{BufRead, IsTerminal};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
@@ -33,7 +33,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use coversync_core::now;
-use coversync_core::sync::DeviceSync;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
@@ -65,12 +64,13 @@ const OPEN: &[&str] = &["/api/hello", "/api/login", "/api/logout", "/api/pair"];
 const SYNC_OPEN: &[&str] = &["/api/session"];
 
 pub struct Auth {
-    store: Store,
-    limiter: Mutex<Limiter>,
+    pub(crate) store: Store,
+    /// Failed logins.
+    logins: Mutex<Limiter>,
     /// Pairing codes waiting for their device.
     pairings: Mutex<pairing::Pairings>,
     /// Failed pairing attempts, limited like logins but counted apart.
-    pair_limiter: Mutex<Limiter>,
+    pair_tries: Mutex<Limiter>,
     /// Slots for password checks. A check holds its slot until argon2 is
     /// done, even if its client has given up.
     hashing: Arc<Semaphore>,
@@ -88,29 +88,14 @@ impl Auth {
     pub fn open(state_dir: &Path) -> anyhow::Result<Self> {
         Ok(Auth {
             store: Store::open(&state_dir.join(coversync_core::db::LOCAL_DB))?,
-            limiter: Mutex::new(Limiter::new(Instant::now())),
+            logins: Mutex::new(Limiter::new(Instant::now())),
             pairings: Mutex::new(pairing::Pairings::default()),
-            pair_limiter: Mutex::new(Limiter::new(Instant::now())),
+            pair_tries: Mutex::new(Limiter::new(Instant::now())),
             hashing: Arc::new(Semaphore::new(HASHING)),
             touching: Mutex::new(HashSet::new()),
             #[cfg(test)]
             stopped: Mutex::new(None),
         })
-    }
-
-    /// Every device: those in use, then the revoked ones.
-    pub fn devices(&self) -> rusqlite::Result<Vec<store::DeviceInfo>> {
-        self.store.devices()
-    }
-
-    /// A device's sync settings, if there is such a device.
-    pub fn device_sync(&self, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
-        self.store.device_sync(id)
-    }
-
-    /// Every device's sync settings, by device.
-    pub fn device_syncs(&self) -> rusqlite::Result<HashMap<i64, DeviceSync>> {
-        self.store.device_syncs()
     }
 
     /// The time the rate limits count by.
@@ -122,57 +107,28 @@ impl Auth {
         Instant::now()
     }
 
-    fn limiter(&self) -> std::sync::MutexGuard<'_, Limiter> {
-        self.limiter.lock().unwrap_or_else(|e| e.into_inner())
+    fn pairings(&self) -> MutexGuard<'_, pairing::Pairings> {
+        lock(&self.pairings)
     }
 
-    /// Take a login attempt for `client`, or say how long until it may try again.
-    fn take_try(&self, client: limit::Client) -> Result<(), std::time::Duration> {
-        let now = self.instant();
-        self.limiter().take(client, now)
+    /// Take one of `client`'s tries (`logins` or `pair_tries`), or say how
+    /// long until it may try again.
+    fn take_try(
+        &self,
+        tries: &Mutex<Limiter>,
+        client: limit::Client,
+    ) -> Result<(), std::time::Duration> {
+        lock(tries).take(client, self.instant())
     }
 
-    /// Give back the attempt of a login that succeeded.
-    fn give_back(&self, client: limit::Client) {
-        let now = self.instant();
-        self.limiter().refund(client, now);
+    /// Give back a try that succeeded.
+    fn give_back(&self, tries: &Mutex<Limiter>, client: limit::Client) {
+        lock(tries).refund(client, self.instant());
     }
 
-    /// Count a login that failed against the overall limit.
-    fn failed(&self, client: limit::Client) {
-        let now = self.instant();
-        self.limiter().failed(client, now);
-    }
-
-    fn pairings(&self) -> std::sync::MutexGuard<'_, pairing::Pairings> {
-        self.pairings.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn pair_limiter(&self) -> std::sync::MutexGuard<'_, Limiter> {
-        self.pair_limiter.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Take a pairing attempt for `client`, or say how long until it may try again.
-    fn pair_try(&self, client: limit::Client) -> Result<(), std::time::Duration> {
-        let now = self.instant();
-        self.pair_limiter().take(client, now)
-    }
-
-    /// Give back the attempt of a pairing that succeeded.
-    fn pair_give_back(&self, client: limit::Client) {
-        let now = self.instant();
-        self.pair_limiter().refund(client, now);
-    }
-
-    /// Count a pairing attempt that failed against the overall limit.
-    fn pair_failed(&self, client: limit::Client) {
-        let now = self.instant();
-        self.pair_limiter().failed(client, now);
-    }
-
-    #[cfg(test)]
-    pub fn store(&self) -> &Store {
-        &self.store
+    /// Count a try that failed against the overall limit.
+    fn failed(&self, tries: &Mutex<Limiter>, client: limit::Client) {
+        lock(tries).failed(client, self.instant());
     }
 
     /// Stop the clock that rate limits and pairing codes count by: no bucket
@@ -188,6 +144,10 @@ impl Auth {
         let mut stopped = self.stopped.lock().unwrap();
         *stopped = Some(stopped.expect("the clock is stopped first") + by);
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Why a request was turned away; the API's `code` for it.
@@ -268,6 +228,70 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
     res
 }
 
+/// A request turned away: the status, the API's `code` and what to tell
+/// the user.
+#[derive(Debug)]
+pub(crate) struct Refusal(pub StatusCode, pub &'static str, pub String);
+
+pub(crate) type Answer<T = Response> = Result<T, Refusal>;
+
+impl Refusal {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Refusal(status, code, message.into())
+    }
+
+    /// Something went wrong on the server; the log says what.
+    pub fn failed(e: impl std::fmt::Display) -> Self {
+        tracing::error!("{e}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "Server error. Check coversyncd logs.",
+        )
+    }
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        error(self.0, self.1, &self.2)
+    }
+}
+
+/// An error no handler answers itself is the server's.
+impl<E: std::error::Error> From<E> for Refusal {
+    fn from(e: E) -> Self {
+        Refusal::failed(e)
+    }
+}
+
+/// Run blocking work off the async runtime.
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Answer<T> + Send + 'static,
+) -> Answer<T> {
+    tokio::task::spawn_blocking(f).await?
+}
+
+/// Run `f` on the login store, off the async runtime.
+async fn db<T: Send + 'static>(
+    state: &Shared,
+    f: impl FnOnce(&Store) -> rusqlite::Result<T> + Send + 'static,
+) -> Answer<T> {
+    let s = state.clone();
+    blocking(move || Ok(f(&s.auth.store)?)).await
+}
+
+/// Only a password login may change devices, how they pair and what they sync.
+pub(crate) fn password_only(access: &Access) -> Answer<()> {
+    if access.password_login() {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        StatusCode::FORBIDDEN,
+        "password_required",
+        "Managing devices requires a password login. App tokens can't add, edit, or remove devices.",
+    ))
+}
+
 fn denied(why: Denied) -> Response {
     let mut res = error(StatusCode::UNAUTHORIZED, why.code(), why.message());
     // The apps take the error for a device that was removed.
@@ -280,15 +304,6 @@ fn denied(why: Denied) -> Response {
         HeaderValue::from_static(challenge),
     );
     res
-}
-
-fn internal(e: impl std::fmt::Display) -> Response {
-    tracing::error!("login check failed: {e}");
-    error(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "internal",
-        "Authentication check failed. Check coversyncd logs.",
-    )
 }
 
 fn too_many(wait: std::time::Duration) -> Response {
@@ -423,13 +438,7 @@ impl Seen {
 /// Note a use in the background: a request never waits for the write, which
 /// can queue behind a scan's.
 fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
-    if !state
-        .auth
-        .touching
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(touch)
-    {
+    if !lock(&state.auth.touching).insert(touch) {
         return;
     }
     let state = state.clone();
@@ -444,12 +453,7 @@ fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
         if let Err(e) = result {
             tracing::debug!("couldn't note a login's use: {e}");
         }
-        state
-            .auth
-            .touching
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&touch);
+        lock(&state.auth.touching).remove(&touch);
     });
 }
 
@@ -457,26 +461,20 @@ fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
 /// on only with a valid session cookie or a token with the `manage` scope
 /// (a `sync` one, for the few [`SYNC_OPEN`] routes), and carries its
 /// [`Access`] as an extension.
-pub async fn guard(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
+pub async fn guard(
+    State(state): State<Shared>,
+    ClientAddr { client, .. }: ClientAddr,
+    mut req: Request,
+    next: Next,
+) -> Answer {
     if !guarded(req.uri().path()) {
-        return next.run(req).await;
+        return Ok(next.run(req).await);
     }
     let found = credentials(req.headers());
     let now = now();
-    let s = state.clone();
-    let checked = match tokio::task::spawn_blocking(move || check(&s.auth.store, found, now)).await
-    {
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => return internal(e),
-        Err(e) => return internal(e),
-    };
+    let checked = db(&state, move |s| check(s, found, now)).await?;
     if let Some(used) = checked.touch {
-        let peer = req
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|c| c.0.ip());
-        let seen = Seen::of(client_ip(peer, req.headers()), req.headers());
-        touch(&state, used, now, seen);
+        touch(&state, used, now, Seen::of(client, req.headers()));
     }
     match checked.access {
         Ok(access)
@@ -485,46 +483,44 @@ pub async fn guard(State(state): State<Shared>, mut req: Request, next: Next) ->
                 && !req.uri().path().starts_with(crate::sync::DEVICE_ROUTES)
                 && !devices::sync_readable(req.method(), req.uri().path()) =>
         {
-            error(
+            Err(Refusal::new(
                 StatusCode::FORBIDDEN,
                 "sync_only",
                 "This device only has sync permissions and can't access this endpoint.",
-            )
+            ))
         }
         Ok(access) => {
             req.extensions_mut().insert(access);
             let mut res = next.run(req).await;
             keep_private(&mut res);
-            res
+            Ok(res)
         }
-        Err(why) => denied(why),
+        Err(why) => Ok(denied(why)),
     }
 }
 
 /// Whether the credentials a request came with would still get it past the
 /// guard. A long request, such as an event stream, ends once they don't: its
-/// browser signed out, the password was reset, the device was removed. When
-/// that can't be told (the database is busy, say), they're taken as good.
+/// browser signed out, the password was reset, the device was removed.
 pub async fn still_valid(state: &Shared, headers: &HeaderMap) -> bool {
-    let found = credentials(headers);
-    let s = state.clone();
-    let now = now();
-    match tokio::task::spawn_blocking(move || check(&s.auth.store, found, now)).await {
-        Ok(Ok(checked)) => checked.access.is_ok_and(|a| a.scope != Scope::Sync),
-        _ => true,
-    }
+    still(state, headers, |a| a.scope != Scope::Sync).await
 }
 
 /// Whether a device's sync event stream may go on: its credentials still
 /// name `device`, any scope. Removing the device, or pairing it again with
 /// a new token, ends it.
 pub async fn still_device(state: &Shared, headers: &HeaderMap, device: i64) -> bool {
-    let found = credentials(headers);
-    let s = state.clone();
-    let now = now();
-    match tokio::task::spawn_blocking(move || check(&s.auth.store, found, now)).await {
-        Ok(Ok(checked)) => checked.access.is_ok_and(|a| a.device == Some(device)),
-        _ => true,
+    still(state, headers, |a| a.device == Some(device)).await
+}
+
+/// Whether the credentials in `headers` are good for access that `suits`.
+/// When that can't be told (the database is busy, say), they're taken as
+/// good.
+async fn still(state: &Shared, headers: &HeaderMap, suits: impl FnOnce(Access) -> bool) -> bool {
+    let (found, now) = (credentials(headers), now());
+    match db(state, move |s| check(s, found, now)).await {
+        Ok(checked) => checked.access.is_ok_and(suits),
+        Err(_) => true,
     }
 }
 
@@ -532,31 +528,17 @@ pub async fn still_device(state: &Shared, headers: &HeaderMap, device: i64) -> b
 /// shared cache, which would hand it to requests without one. A response
 /// with no policy of its own is checked every time.
 fn keep_private(res: &mut Response) {
-    let own = res
-        .headers()
-        .get(header::CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let directives: Vec<&str> = own
-        .split(',')
-        .map(str::trim)
-        .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("public"))
-        .collect();
-    let private =
-        |d: &&str| d.eq_ignore_ascii_case("private") || d.eq_ignore_ascii_case("no-store");
-    let policy = if directives.is_empty() {
-        "private, no-cache".to_owned()
-    } else if directives.iter().any(private) {
-        directives.join(", ")
-    } else {
-        format!("private, {}", directives.join(", "))
-    };
-    let policy = HeaderValue::from_str(&policy).unwrap_or(HeaderValue::from_static("no-store"));
-    res.headers_mut().insert(header::CACHE_CONTROL, policy);
+    let own = res.headers().get(header::CACHE_CONTROL);
+    if own.is_none_or(|v| v == "no-cache") {
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+    }
 }
 
 /// Where a request came from.
-struct ClientAddr {
+pub struct ClientAddr {
     /// The connecting peer: on this machine, a proxy (or a local client).
     peer: Option<IpAddr>,
     /// The client: the peer's address, or, when that is a proxy on this
@@ -585,29 +567,22 @@ fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
     if !peer.is_some_and(|ip| ip.is_loopback()) {
         return peer;
     }
-    // The address the nearest proxy saw is the last one it added.
-    let forwarded = headers
-        .get_all("x-forwarded-for")
-        .iter()
-        .next_back()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .and_then(|ip| ip.trim().parse::<IpAddr>().ok());
+    let forwarded = last_forwarded(headers, "x-forwarded-for").and_then(|ip| ip.parse().ok());
     forwarded.or(peer)
 }
 
 /// The request reached the proxy over HTTPS, so the cookie can be Secure,
-/// and pairing may hand out a token (from a proxy on this machine). The
-/// nearest proxy's value is the last one, as for `X-Forwarded-For`: a proxy
-/// that adds its own rather than replacing it leaves the client's before it.
+/// and pairing may hand out a token (from a proxy on this machine).
 fn over_https(headers: &HeaderMap) -> bool {
-    headers
-        .get_all("x-forwarded-proto")
-        .iter()
-        .next_back()
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit(',').next())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+    last_forwarded(headers, "x-forwarded-proto").is_some_and(|v| v.eq_ignore_ascii_case("https"))
+}
+
+/// The nearest proxy's value of an `X-Forwarded-` header: the last one. A
+/// proxy that adds its own rather than replacing it leaves the client's
+/// before it.
+fn last_forwarded<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let last = headers.get_all(name).iter().next_back()?.to_str().ok()?;
+    last.rsplit(',').next().map(str::trim)
 }
 
 /// The UI's base path, which the cookie is limited to so that other sites
@@ -631,8 +606,8 @@ fn set_cookie(value: &str, path: &str, max_age: u64, secure: bool) -> HeaderValu
     HeaderValue::from_str(&cookie).expect("cookie is a valid header value")
 }
 
-fn bad_path() -> Response {
-    error(
+fn bad_path() -> Refusal {
+    Refusal::new(
         StatusCode::BAD_REQUEST,
         "bad_path",
         "Cookie path must start with / and can't contain ';', ',', spaces, or control characters.",
@@ -662,8 +637,6 @@ pub fn router() -> Router<Shared> {
 #[derive(Serialize)]
 struct Hello {
     app: &'static str,
-    /// The server's host name.
-    name: String,
     version: &'static str,
     api: &'static [&'static str],
     /// The sync API's versions (`/api/sync/v1/`).
@@ -675,22 +648,10 @@ struct Hello {
 async fn hello() -> Json<Hello> {
     Json(Hello {
         app: "coversync",
-        name: host_name(),
         version: env!("CARGO_PKG_VERSION"),
         api: API_VERSIONS,
         sync: &["1"],
     })
-}
-
-fn host_name() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most buf.len() bytes into the buffer.
-    let ok = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0;
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    match ok {
-        true => String::from_utf8_lossy(&buf[..end]).into_owned(),
-        false => String::new(),
-    }
 }
 
 /// How this request is signed in. Guarded, so a 401 says it isn't.
@@ -710,28 +671,19 @@ async fn login(
     ClientAddr { client: ip, .. }: ClientAddr,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
-) -> Response {
-    let Some(path) = cookie_path(&body.path).map(str::to_owned) else {
-        return bad_path();
+) -> Answer {
+    let path = cookie_path(&body.path).ok_or_else(bad_path)?;
+    let Some(stored) = db(&state, |s| s.password_hash()).await? else {
+        return Ok(denied(Denied::NoPassword));
     };
-    let s = state.clone();
-    let stored = match tokio::task::spawn_blocking(move || s.auth.store.password_hash()).await {
-        Ok(Ok(Some(hash))) => hash,
-        Ok(Ok(None)) => return denied(Denied::NoPassword),
-        Ok(Err(e)) => return internal(e),
-        Err(e) => return internal(e),
-    };
-    let client = limit::Client::new(ip);
-    if let Err(wait) = state.auth.take_try(client) {
+    let (auth, client) = (&state.auth, limit::Client::new(ip));
+    if let Err(wait) = auth.take_try(&auth.logins, client) {
         tracing::info!(client = ?ip, "login refused: too many failed attempts");
-        return too_many(wait);
+        return Ok(too_many(wait));
     }
     let checked = stored.clone();
     let right = body.password.len() <= MAX_PASSWORD && {
-        let slot = match state.auth.hashing.clone().acquire_owned().await {
-            Ok(slot) => slot,
-            Err(e) => return internal(e),
-        };
+        let slot = auth.hashing.clone().acquire_owned().await?;
         let password = body.password;
         tokio::task::spawn_blocking(move || {
             // The slot goes with the check: a client that gives up can't
@@ -742,31 +694,21 @@ async fn login(
         .await
         .unwrap_or(false)
     };
-    let s = state.clone();
     let now = now();
     // Only while the hash checked is still the stored one: a reset that
     // committed meanwhile makes this password wrong.
-    let created = match right {
-        true => {
-            tokio::task::spawn_blocking(move || s.auth.store.create_password_session(&checked, now))
-                .await
-        }
-        false => Ok(Ok(None)),
+    let session = match right {
+        true => db(&state, move |s| s.create_password_session(&checked, now)).await?,
+        false => None,
     };
-    match created {
-        Ok(Ok(Some(id))) => {
-            state.auth.give_back(client);
-            tracing::info!(client = ?ip, "signed in");
-            signed_in(&id, &path, &headers)
-        }
-        Ok(Ok(None)) => {
-            state.auth.failed(client);
-            tracing::warn!(client = ?ip, "failed login: wrong password");
-            denied(Denied::WrongPassword)
-        }
-        Ok(Err(e)) => internal(e),
-        Err(e) => internal(e),
-    }
+    let Some(id) = session else {
+        auth.failed(&auth.logins, client);
+        tracing::warn!(client = ?ip, "failed login: wrong password");
+        return Ok(denied(Denied::WrongPassword));
+    };
+    auth.give_back(&auth.logins, client);
+    tracing::info!(client = ?ip, "signed in");
+    Ok(signed_in(&id, path, &headers))
 }
 
 #[derive(Deserialize)]
@@ -781,34 +723,27 @@ async fn logout(
     State(state): State<Shared>,
     headers: HeaderMap,
     body: Option<Json<PathRequest>>,
-) -> Response {
+) -> Answer {
     let path = body.and_then(|Json(b)| b.path);
-    let path = match path.as_deref().map(cookie_path) {
-        Some(None) => return bad_path(),
-        Some(Some(p)) => Some(p.to_owned()),
-        None => None,
-    };
+    let path = path
+        .as_deref()
+        .map(|p| cookie_path(p).ok_or_else(bad_path))
+        .transpose()?;
     if let Credentials::Sessions(ids) = credentials(&headers) {
-        let s = state.clone();
-        let ended = tokio::task::spawn_blocking(move || {
-            ids.iter().try_for_each(|id| s.auth.store.end_session(id))
+        db(&state, move |s| {
+            ids.iter().try_for_each(|id| s.end_session(id))
         })
-        .await;
-        match ended {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return internal(e),
-            Err(e) => return internal(e),
-        }
+        .await?;
     }
     let mut res = StatusCode::NO_CONTENT.into_response();
     if let Some(path) = path {
         res.headers_mut().insert(
             header::SET_COOKIE,
-            set_cookie("", &path, 0, over_https(&headers)),
+            set_cookie("", path, 0, over_https(&headers)),
         );
     }
     no_store(&mut res);
-    res
+    Ok(res)
 }
 
 /// `coversyncd set-password`: set or reset the password, in the local

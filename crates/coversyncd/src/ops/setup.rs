@@ -27,11 +27,12 @@ pub(crate) fn apply_library_setup(
     // with `before`'s custom tags.
     for dev in s
         .auth
+        .store
         .devices()?
         .into_iter()
         .filter(|d| d.revoked_at.is_none())
     {
-        if let Some(sync) = s.auth.device_sync(dev.id)?
+        if let Some(sync) = s.auth.store.device_sync(dev.id)?
             && let Some(structure) = sync.settings.structure.as_deref()
             && Template::parse(structure, &before.rules.custom_tags).is_ok()
             && let Err(e) = Template::parse(structure, &setup.rules.custom_tags)

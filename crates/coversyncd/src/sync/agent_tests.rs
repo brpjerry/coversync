@@ -363,7 +363,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     // refused, the new one is found, and the agent carries on.
     let (second, newer) = quick(&d, Scope::Manage);
     std::fs::write(&a.token_file, &newer).unwrap();
-    let store = d.state.auth.store();
+    let store = &d.state.auth.store;
     assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
     // The server tells a removed device nothing more, and closes its stream

@@ -421,7 +421,7 @@ fn tidy(state: &Shared) -> anyhow::Result<()> {
     // Read before the targets: a FLAC that changes after is in here still.
     let library = state.lib.content_hashes()?.filter(|h| !h.is_empty());
     let mut kinds = HashSet::new();
-    for (device, sync) in state.auth.device_syncs()? {
+    for (device, sync) in state.auth.store.device_syncs()? {
         if sync.settings.audio.format == AudioFormat::Opus {
             kinds.insert(kind(&sync.settings));
             match target(state, device) {

@@ -27,8 +27,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::pairing::{self, Refused};
-use super::store::{DeviceInfo, NewDevice, PairingSetup, Store};
-use super::{Access, ClientAddr, Scope, error, limit, no_store};
+use super::store::{DeviceInfo, NewDevice, PairingSetup};
+use super::{
+    Access, Answer, ClientAddr, Refusal, Scope, blocking, db, limit, no_store, password_only,
+};
 use crate::Shared;
 use crate::events::{self, Notice};
 
@@ -56,64 +58,12 @@ pub fn router() -> Router<Shared> {
         )
 }
 
-/// A request turned away: the status, the API's `code` and what to tell
-/// the user.
-struct Refusal(StatusCode, &'static str, String);
-
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        error(self.0, self.1, &self.2)
-    }
-}
-
-impl Refusal {
-    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Refusal(status, code, message.into())
-    }
-
-    fn bad(code: &'static str, message: impl Into<String>) -> Self {
-        Refusal::new(StatusCode::BAD_REQUEST, code, message)
-    }
-
-    /// Something went wrong on the server; the log says what.
-    fn failed(e: impl std::fmt::Display) -> Self {
-        tracing::error!("devices: {e}");
-        Refusal::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal",
-            "Server error. Check coversyncd logs.",
-        )
-    }
-
-    fn no_device() -> Self {
-        Refusal::new(
-            StatusCode::NOT_FOUND,
-            "no_device",
-            "Device not found; it may have been removed.",
-        )
-    }
-}
-
-type Answer = Result<Response, Refusal>;
-
-/// Run `f` on the login store, off the async runtime.
-async fn db<T: Send + 'static>(
-    state: &Shared,
-    f: impl FnOnce(&Store) -> rusqlite::Result<T> + Send + 'static,
-) -> Result<T, Refusal> {
-    let s = state.clone();
-    match tokio::task::spawn_blocking(move || f(&s.auth.store)).await {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(Refusal::failed(e)),
-        Err(e) => Err(Refusal::failed(e)),
-    }
-}
-
-/// Run `f` off the async runtime.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, Refusal> {
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(Refusal::failed)
+fn no_device() -> Refusal {
+    Refusal::new(
+        StatusCode::NOT_FOUND,
+        "no_device",
+        "Device not found; it may have been removed.",
+    )
 }
 
 /// A response that holds a secret (a code or a token): never kept anywhere.
@@ -121,18 +71,6 @@ fn secret(body: impl Serialize) -> Response {
     let mut res = Json(body).into_response();
     no_store(&mut res);
     res
-}
-
-/// Only a password login may change devices or how they pair.
-fn password_only(access: &Access) -> Result<(), Refusal> {
-    if access.password_login() {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        StatusCode::FORBIDDEN,
-        "password_required",
-        "Managing devices requires a password login. App tokens can't add, edit, or remove devices.",
-    ))
 }
 
 /// A device's name, as the browser typed it.
@@ -147,7 +85,7 @@ fn device_name(name: &str) -> Result<String, Refusal> {
     } else {
         return Ok(name.to_owned());
     };
-    Err(Refusal::bad("bad_name", wrong))
+    Err(Refusal::new(StatusCode::BAD_REQUEST, "bad_name", wrong))
 }
 
 /// Something a device says about itself: trimmed, or left out when empty.
@@ -242,7 +180,7 @@ async fn sync_settings(
     own_device_only(&access, id)?;
     let sync = db(&state, move |s| s.device_sync(id))
         .await?
-        .ok_or_else(Refusal::no_device)?;
+        .ok_or_else(no_device)?;
     Ok(Json(sync).into_response())
 }
 
@@ -256,9 +194,7 @@ async fn save_sync_settings(
 ) -> Answer {
     password_only(&access)?;
     let s = state.clone();
-    let custom = blocking(move || s.lib.library_setup().map(|l| l.rules.custom_tags))
-        .await?
-        .map_err(Refusal::failed)?;
+    let custom = blocking(move || Ok(s.lib.library_setup()?.rules.custom_tags)).await?;
     let settings = settings.normalize(&custom).map_err(bad_settings)?;
     let s = state.clone();
     let sync = blocking(move || {
@@ -271,11 +207,10 @@ async fn save_sync_settings(
             });
             s.sync.changed();
         }
-        Ok::<_, rusqlite::Error>(saved)
+        Ok(saved)
     })
     .await?
-    .map_err(Refusal::failed)?
-    .ok_or_else(Refusal::no_device)?;
+    .ok_or_else(no_device)?;
     tracing::info!(
         device = id,
         version = sync.version,
@@ -298,19 +233,11 @@ async fn sync_paths(
 ) -> Answer {
     own_device_only(&access, id)?;
     let s = state.clone();
-    let body = blocking(move || -> Result<Vec<u8>, Refusal> {
-        let sync = s
-            .auth
-            .store
-            .device_sync(id)
-            .map_err(Refusal::failed)?
-            .ok_or_else(Refusal::no_device)?;
-        let rules = s.lib.library_setup().map_err(Refusal::failed)?.rules;
+    let body = blocking(move || {
+        let sync = s.auth.store.device_sync(id)?.ok_or_else(no_device)?;
+        let rules = s.lib.library_setup()?.rules;
         let template = sync.settings.template(&rules).map_err(bad_settings)?;
-        let catalog = s
-            .lib
-            .sync_catalog(template.is_some())
-            .map_err(Refusal::failed)?;
+        let catalog = s.lib.sync_catalog(template.is_some())?;
         let body = match catalog {
             Some(catalog) => serde_json::to_vec(&device_paths(catalog, &sync, template)),
             // No Library folder: nothing to sync.
@@ -322,9 +249,9 @@ async fn sync_paths(
                 "files": [],
             })),
         };
-        body.map_err(Refusal::failed)
+        Ok(body?)
     })
-    .await??;
+    .await?;
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
 
@@ -351,7 +278,7 @@ async fn update(
         }
     })
     .await?
-    .ok_or_else(Refusal::no_device)?;
+    .ok_or_else(no_device)?;
     tracing::info!(
         device = id,
         scope = device.scope.as_str(),
@@ -368,7 +295,7 @@ async fn remove(
 ) -> Answer {
     password_only(&access)?;
     if !db(&state, move |s| s.remove_device(id)).await? {
-        return Err(Refusal::no_device());
+        return Err(no_device());
     }
     state.sync.forget(id);
     tracing::info!(device = id, "removed a device");
@@ -411,7 +338,7 @@ async fn create(
     })
     .await?;
     if !there {
-        return Err(Refusal::no_device());
+        return Err(no_device());
     }
     let at = state.auth.instant();
     let (id, code) = state.auth.pairings().create(name, req.scope, replace, at);
@@ -430,8 +357,7 @@ async fn status(
     Path(id): Path<String>,
 ) -> Answer {
     password_only(&access)?;
-    let at = state.auth.instant();
-    let status = state.auth.pairings().status(&id, at);
+    let status = state.auth.pairings().status(&id, state.auth.instant());
     let status = status.ok_or_else(|| {
         Refusal::new(
             StatusCode::NOT_FOUND,
@@ -482,10 +408,9 @@ async fn save_setup(
         s.events.publish(Notice::SetupSaved {
             setup: events::Setup::Sync,
         });
-        Ok::<_, rusqlite::Error>(())
+        Ok(())
     })
-    .await?
-    .map_err(Refusal::failed)?;
+    .await?;
     tracing::info!(allow_http = setup.allow_http, "saved the pairing setup");
     Ok(Json(SetupResponse { setup }).into_response())
 }
@@ -527,27 +452,18 @@ struct PairRequest {
 }
 
 #[derive(Serialize)]
-struct Server {
-    /// The server's host name.
-    name: String,
-    version: &'static str,
-}
-
-#[derive(Serialize)]
 struct Paired {
     device_id: i64,
     token: String,
     name: String,
     scope: Scope,
-    server: Server,
-    /// The Library's id; null while there's no Library folder.
-    library_id: Option<String>,
 }
 
 impl From<Refused> for Refusal {
     fn from(why: Refused) -> Self {
         match why {
-            Refused::Wrong => Refusal::bad(
+            Refused::Wrong => Refusal::new(
+                StatusCode::BAD_REQUEST,
                 "wrong_code",
                 "Incorrect pairing code. Check the code or generate a new one in Add device.",
             ),
@@ -574,7 +490,8 @@ async fn pair(
     Json(req): Json<PairRequest>,
 ) -> Answer {
     let code = pairing::normalize(&req.code).ok_or_else(|| {
-        Refusal::bad(
+        Refusal::new(
+            StatusCode::BAD_REQUEST,
             "bad_code",
             "Invalid pairing code format. Expected 8 letters and digits (for example, K7QM-4ZTD).",
         )
@@ -592,15 +509,14 @@ async fn pair(
              in Sync setup if the network is already encrypted.",
         ));
     }
-    let limited = limit::Client::new(client);
-    if let Err(wait) = state.auth.pair_try(limited) {
+    let (auth, limited) = (&state.auth, limit::Client::new(client));
+    if let Err(wait) = auth.take_try(&auth.pair_tries, limited) {
         tracing::info!(client = ?client, "pairing refused: too many failed attempts");
         return Ok(super::too_many(wait));
     }
-    let at = state.auth.instant();
-    let redeemed = state.auth.pairings().redeem(&code, at);
+    let redeemed = auth.pairings().redeem(&code, auth.instant());
     let claim = redeemed.inspect_err(|why| {
-        state.auth.pair_failed(limited);
+        auth.failed(&auth.pair_tries, limited);
         tracing::warn!(client = ?client, "failed pairing: {why:?}");
     })?;
     let ip = client.map(|ip| ip.to_canonical().to_string());
@@ -626,12 +542,11 @@ async fn pair(
             _ => pairing::State::Failed,
         };
         s.auth.pairings().set_state(&id, state);
-        issued
+        Ok(issued?)
     })
-    .await?
-    .map_err(Refusal::failed)?;
+    .await?;
+    auth.give_back(&auth.pair_tries, limited);
     let Some((device, token)) = issued else {
-        state.auth.pair_give_back(limited);
         tracing::warn!(client = ?client, replace, "pairing refused: the device to replace was removed");
         return Err(Refusal::new(
             StatusCode::NOT_FOUND,
@@ -639,24 +554,11 @@ async fn pair(
             "The device this code would replace was removed. Make a new code in Add device.",
         ));
     };
-    state.auth.pair_give_back(limited);
-    let s = state.clone();
-    let library_id = blocking(move || s.lib.library_version())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .map(|l| l.id);
     tracing::info!(client = ?client, device, replaced = replace.is_some(), "paired a device");
     Ok(secret(Paired {
         device_id: device,
         token,
         name: claim.name,
         scope,
-        server: Server {
-            name: super::host_name(),
-            version: env!("CARGO_PKG_VERSION"),
-        },
-        library_id,
     }))
 }

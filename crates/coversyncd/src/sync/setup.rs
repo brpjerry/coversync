@@ -12,11 +12,12 @@ use axum::{Extension, Json, Router};
 use coversync_protocol::Count;
 use serde::{Deserialize, Serialize};
 
-use super::api::{Problem, Running, work_out};
+use super::NoTarget;
+use super::api::{Running, work_out};
 use super::opus::Progress;
 use super::store::{FailedPut, Flag, LastSession};
 use crate::Shared;
-use crate::auth::Access;
+use crate::auth::{Access, Answer, Refusal, blocking, password_only};
 use crate::events::Notice;
 
 /// Failed files Sync setup lists, at most.
@@ -65,11 +66,11 @@ struct Failed {
     files: Vec<FailedPut>,
 }
 
-fn may_read(access: &Access, id: i64) -> Result<(), Problem> {
+fn may_read(access: &Access, id: i64) -> Answer<()> {
     if access.password_login() || access.device == Some(id) {
         return Ok(());
     }
-    Err(Problem::new(
+    Err(Refusal::new(
         StatusCode::FORBIDDEN,
         "other_device",
         "An app can only read its own sync state.",
@@ -80,19 +81,15 @@ async fn state(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Path(id): Path<i64>,
-) -> Result<Json<DeviceSyncState>, Problem> {
+) -> Answer<Json<DeviceSyncState>> {
     may_read(&access, id)?;
-    if state.auth.device_sync(id)?.is_none() {
-        return Err(Problem::new(
-            StatusCode::NOT_FOUND,
-            "no_device",
-            "Device not found.",
-        ));
+    if state.auth.store.device_sync(id)?.is_none() {
+        return Err(NoTarget::NoDevice.into());
     }
     let running = state.sync.sessions.running(id);
     let free = state.sync.sessions.free_bytes(id);
     let s = state.clone();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let st = s.sync.store.device(id)?;
         let free = free.or(st.last.as_ref().and_then(|l| l.report.free_bytes));
         let files = s.sync.store.files(id)?;
@@ -101,7 +98,7 @@ async fn state(
             Ok(worked) => Some(worked),
             // Without a Library there's nothing to sync to, which Sync setup
             // says; anything else is an error, not an empty state.
-            Err(Problem(StatusCode::SERVICE_UNAVAILABLE, ..)) => None,
+            Err(Refusal(StatusCode::SERVICE_UNAVAILABLE, ..)) => None,
             Err(e) => return Err(e),
         };
         let no_library = worked.is_none();
@@ -159,7 +156,6 @@ async fn state(
         }))
     })
     .await
-    .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?
 }
 
 #[derive(Serialize)]
@@ -170,10 +166,8 @@ struct OpusSupport {
 
 /// Whether the server can make Opus files. Asked of ffmpeg each time, which
 /// may have been installed since.
-async fn opus() -> Result<Json<OpusSupport>, Problem> {
-    let unavailable = tokio::task::spawn_blocking(coversync_core::opus::unavailable)
-        .await
-        .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))?;
+async fn opus() -> Answer<Json<OpusSupport>> {
+    let unavailable = tokio::task::spawn_blocking(coversync_core::opus::unavailable).await?;
     Ok(Json(OpusSupport { unavailable }))
 }
 
@@ -203,24 +197,14 @@ async fn action(
     Extension(access): Extension<Access>,
     Path(id): Path<i64>,
     Json(asked): Json<Asked>,
-) -> Result<StatusCode, Problem> {
-    if !access.password_login() {
-        return Err(Problem::new(
-            StatusCode::FORBIDDEN,
-            "password_only",
-            "Changing a device's sync state requires a password login.",
-        ));
-    }
-    if state.auth.device_sync(id)?.is_none() {
-        return Err(Problem::new(
-            StatusCode::NOT_FOUND,
-            "no_device",
-            "Device not found.",
-        ));
+) -> Answer<StatusCode> {
+    password_only(&access)?;
+    if state.auth.store.device_sync(id)?.is_none() {
+        return Err(NoTarget::NoDevice.into());
     }
     let s = state.clone();
     let action = asked.action;
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         match action {
             Action::Sync | Action::KeepOther => {}
             Action::Check => s.sync.store.set_flag(id, Flag::Check, true)?,
@@ -228,16 +212,16 @@ async fn action(
             Action::RemoveOther => s.sync.store.set_flag(id, Flag::RemoveOther, true)?,
         }
         if let Action::KeepOther = action {
-            s.sync.store.set_flag(id, Flag::RemoveOther, false)
+            s.sync.store.set_flag(id, Flag::RemoveOther, false)?;
         } else {
             // Each of these is done at the device's next sync: ask for one,
             // so a device checking its status, rather than listening, starts
             // it too.
-            s.sync.store.set_flag(id, Flag::Sync, true)
+            s.sync.store.set_flag(id, Flag::Sync, true)?;
         }
+        Ok(())
     })
-    .await
-    .map_err(|e| Problem::new(StatusCode::INTERNAL_SERVER_ERROR, "failed", e.to_string()))??;
+    .await?;
     // A device listening hears of it at once; the others at their next
     // status check.
     if !matches!(action, Action::KeepOther) {

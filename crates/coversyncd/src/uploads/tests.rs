@@ -40,7 +40,7 @@ fn app() -> App {
     let state = crate::test_state(&dir);
     state.auth.stop_clock();
     let hash = store::hash_password(PASSWORD).unwrap();
-    state.auth.store().set_password_hash(&hash, now()).unwrap();
+    state.auth.store.set_password_hash(&hash, now()).unwrap();
     state
         .lib
         .set_inbox_setup(InboxSetup {
@@ -51,7 +51,7 @@ fn app() -> App {
     super::follow_folder(&state);
     let (_, token) = state
         .auth
-        .store()
+        .store
         .add_device("Desktop", Scope::Manage, now())
         .unwrap();
     App {
@@ -212,7 +212,7 @@ async fn uploads_need_a_login_that_may_manage() {
     let (_, sync) = app
         .state
         .auth
-        .store()
+        .store
         .add_device("Phone", Scope::Sync, now())
         .unwrap();
     for (method, path) in &routes {
