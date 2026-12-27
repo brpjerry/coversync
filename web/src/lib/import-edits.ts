@@ -44,17 +44,17 @@ export function buildImportEdits(input: ImportEditsInput): ImportEdits {
 		Object.assign((out[id] ??= {}), values);
 	for (const [id, values] of Object.entries(input.accepted)) set(+id, values);
 
-	const clearable = new Set(
-		input.albumCols.filter(
-			(k) => custom.has(k) && !required.includes(k) && tracksAgreeOn(tracks, k)
-		)
-	);
+	const album = input.albumCols.map((k) => ({
+		k,
+		value: input.value(null, k),
+		clears: custom.has(k) && !required.includes(k) && tracksAgreeOn(tracks, k)
+	}));
 	for (const t of tracks) {
 		const write = (k: string, value: string, clears: boolean) => {
 			const typed = value.trim();
 			if ((typed || clears) && typed !== (t.values[k] ?? '')) set(t.id, { [k]: typed });
 		};
-		for (const k of input.albumCols) write(k, input.value(null, k), clearable.has(k));
+		for (const { k, value, clears } of album) write(k, value, clears);
 		for (const k of input.trackCols) write(k, input.value(t.id, k), custom.has(k));
 		write('collection', collection, true);
 	}

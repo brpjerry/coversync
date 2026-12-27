@@ -65,7 +65,7 @@
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		/** What was typed in a field; undefined while it has what it started with. */
+		/** What was typed or accepted in a field; undefined while it's untouched. */
 		getTyped: (id: number | null, kind: string) => string | undefined;
 		/** Undefined puts back what the field started with. */
 		setField: (id: number | null, kind: string, value: string | undefined) => void;

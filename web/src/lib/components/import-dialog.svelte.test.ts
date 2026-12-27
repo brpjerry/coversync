@@ -172,6 +172,12 @@ it('puts back what a field had when a suggestion is taken back', async () => {
 	expect(asked.at(-1)).toEqual({ 1: { album: 'MB' }, 2: { album: 'MB' }, 3: { album: 'MB' } });
 	await tick();
 	expect(field('album').value).toBe('A');
+	await tick();
+	await pickCollection('Live');
+	expect(field('album').value).toBe('MB');
+	await tick();
+	expect(field('album').value).toBe('');
+	await pickCollection('Main');
 
 	await type(field('album'), 'Typed');
 	await tick();
