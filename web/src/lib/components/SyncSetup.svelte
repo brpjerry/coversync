@@ -272,7 +272,9 @@
 									transition:slide={{ duration: 220, easing: cubicOut }}
 									onsubmit={(e) => {
 										e.preventDefault();
-										if (e.currentTarget.checkValidity()) saveSync(d);
+										const wrong = e.currentTarget.querySelector<HTMLInputElement>('input:invalid');
+										if (wrong) wrong.focus();
+										else saveSync(d);
 									}}
 								>
 									<fieldset>

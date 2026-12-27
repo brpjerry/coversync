@@ -542,7 +542,7 @@
 			size="1"
 			placeholder={row.suggested[ids[0]]}
 			aria-label={name}
-			data-tip
+			data-tip={row.original ? `${value} (${row.original})` : ''}
 			spellcheck="false"
 			oninput={(e) => update(row, typed(ids, e.currentTarget.value), true)}
 			onchange={(e) => {

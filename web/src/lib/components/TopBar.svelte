@@ -170,7 +170,7 @@
 			class="icon-btn"
 			onclick={onrescan}
 			aria-label={label || 'Rescan Inbox and Library'}
-			data-tip="Rescan Inbox and Library"
+			data-tip={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
 			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->
