@@ -438,7 +438,6 @@ fn identify_reply_moves_shared_suggestions_to_the_album() {
             },
         ],
         missing: vec![],
-        missing_discs: vec![],
         notes: vec![],
         romanization: None,
         saved: None,

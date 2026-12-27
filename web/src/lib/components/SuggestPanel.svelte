@@ -432,43 +432,27 @@
 	 * The release's tracks the album has none paired with, whole discs as one
 	 * row each, in release order.
 	 */
-	let missingRows = $derived.by(() => {
-		if (!result?.release) return [];
-		const order = (position: string) => position.split('-').map(Number);
-		const rows = [
-			...result.missing.map((m) => ({
-				key: m.position,
-				tracks: 1,
-				at: order(m.position),
-				position: m.position,
-				title: m.title,
-				detail: m.length_ms ? duration(m.length_ms) : ''
-			})),
-			...result.missing_discs.map((d) => ({
-				key: `disc ${d.position}`,
-				tracks: d.tracks,
-				at: [d.position, 0],
-				position: `Disc ${d.position}`,
-				title: [d.format, d.title].filter(Boolean).join(' · ') || 'Disc',
-				detail: `${d.tracks} ${d.tracks === 1 ? 'track' : 'tracks'}`
-			}))
-		];
-		// One-disc positions ("3") sort as disc 1.
-		const key = (at: number[]) => (at.length === 1 ? [1, at[0]] : at);
-		return rows.sort((a, b) => {
-			const [x, y] = [key(a.at), key(b.at)];
-			return x[0] - y[0] || x[1] - y[1];
-		});
-	});
-	let missingCount = $derived(
-		(result?.missing.length ?? 0) + (result?.missing_discs.reduce((n, d) => n + d.tracks, 0) ?? 0)
+	let missingRows = $derived(
+		(result?.missing ?? []).map((m) =>
+			'disc' in m
+				? {
+						tracks: m.tracks,
+						position: `Disc ${m.disc}`,
+						title: [m.format, m.title].filter(Boolean).join(' · ') || 'Disc',
+						detail: `${m.tracks} ${m.tracks === 1 ? 'track' : 'tracks'}`
+					}
+				: {
+						tracks: 1,
+						position: m.position,
+						title: m.title,
+						detail: m.length_ms ? duration(m.length_ms) : ''
+					}
+		)
 	);
+	/** A whole disc's row counts its tracks. */
+	const trackCount = (rows: typeof missingRows) => rows.reduce((n, row) => n + row.tracks, 0);
 	/** Missing rows shown before "Show all". */
 	const MISSING_SHOWN = 5;
-	/** Tracks behind "Show all": a whole disc's row counts its tracks. */
-	let missingHidden = $derived(
-		missingRows.slice(MISSING_SHOWN).reduce((n, row) => n + row.tracks, 0)
-	);
 
 	/** Identifiers read better in a fixed-width face. */
 	const ID_KINDS = /^(mb_|acoustid|isrc|barcode)/;
@@ -836,18 +820,22 @@
 				<p class="note">
 					<ListX size={14} />
 					<span>
-						Release tracks not found in this album: {missingCount} of {result.release.track_count}
+						Release tracks not found in this album: {trackCount(missingRows)} of {result.release
+							.track_count}
 					</span>
 				</p>
 				<ol class="missing-list">
-					{#each missingRows.slice(0, MISSING_SHOWN) as m (m.key)}
+					{#each missingRows.slice(0, MISSING_SHOWN) as m (m.position)}
 						{@render missingRow(m)}
 					{/each}
 				</ol>
 				{#if missingRows.length > MISSING_SHOWN}
-					<ShowAll label="Show all missing tracks" count={missingHidden}>
+					<ShowAll
+						label="Show all missing tracks"
+						count={trackCount(missingRows.slice(MISSING_SHOWN))}
+					>
 						<ol class="missing-list">
-							{#each missingRows.slice(MISSING_SHOWN) as m (m.key)}
+							{#each missingRows.slice(MISSING_SHOWN) as m (m.position)}
 								{@render missingRow(m)}
 							{/each}
 						</ol>

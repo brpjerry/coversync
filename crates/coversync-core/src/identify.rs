@@ -175,24 +175,24 @@ pub struct TrackSuggestions {
     pub suggestions: Vec<Suggestion>,
 }
 
-/// One of the release's tracks that none of the album's was paired with.
+/// What the release has that none of the album's tracks was paired with.
 #[derive(Debug, Clone, Serialize)]
-pub struct ReleaseTrack {
-    /// As a paired track's is given, e.g. "3" or "2-3" (disc 2).
-    pub position: String,
-    pub title: String,
-    pub length_ms: Option<u64>,
-}
-
-/// One of the release's discs that none of the album's tracks were paired
-/// with: a disc the album doesn't have, or a DVD it couldn't.
-#[derive(Debug, Clone, Serialize)]
-pub struct ReleaseDisc {
-    pub position: u32,
-    /// e.g. "CD" or "DVD-Video".
-    pub format: Option<String>,
-    pub title: Option<String>,
-    pub tracks: u32,
+#[serde(untagged)]
+pub enum Missing {
+    /// A whole disc: one the album doesn't have, or a DVD it couldn't.
+    Disc {
+        disc: u32,
+        /// e.g. "CD" or "DVD-Video".
+        format: Option<String>,
+        title: Option<String>,
+        tracks: u32,
+    },
+    Track {
+        /// As a paired track's is given, e.g. "3" or "2-3" (disc 2).
+        position: String,
+        title: String,
+        length_ms: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,12 +206,11 @@ pub struct Identification {
     pub fingerprinted: u32,
     pub recognized: u32,
     pub tracks: Vec<TrackSuggestions>,
-    /// The release's tracks that none of the album's were paired with: what
-    /// the album lacks if it's this release (or tracks it has that weren't
-    /// recognized). A disc with none paired is in `missing_discs` instead.
-    /// Both are empty when no track was paired at all.
-    pub missing: Vec<ReleaseTrack>,
-    pub missing_discs: Vec<ReleaseDisc>,
+    /// The release's tracks and discs that none of the album's tracks were
+    /// paired with, in its order: what the album lacks if it's this release
+    /// (or tracks it has that weren't recognized). Empty when no track was
+    /// paired at all.
+    pub missing: Vec<Missing>,
     /// Worth knowing, e.g. why it fell back to tags.
     pub notes: Vec<String>,
     /// Present when the release doesn't sort A–Z, romanized or not.
@@ -278,7 +277,6 @@ impl Evidence {
             recognized: self.recognized,
             tracks: Vec::new(),
             missing: Vec::new(),
-            missing_discs: Vec::new(),
             notes: self.notes.clone(),
             romanization: None,
             saved: self.saved,
@@ -367,7 +365,7 @@ impl Evidence {
         };
         let entry = match self.candidates.iter().position(|c| c.id == official.id) {
             Some(at) => self.candidates.remove(at),
-            None => summary_candidate(&official),
+            None => candidate(&official),
         };
         self.candidates.insert(0, entry);
         self.candidates.truncate(MAX_CANDIDATES);
@@ -650,14 +648,11 @@ enum ReleaseSlot<'a> {
 /// A release AcoustID's recordings appear on, with the tracks found there.
 struct Tally<'a> {
     release: &'a mb::AcoustRelease,
-    /// Local track index -> best match score, in track order so equal
-    /// releases' scores add up to exactly the same total.
-    scores: BTreeMap<usize, f64>,
+    /// Local track index -> its best recording's match score here, a recording
+    /// credited to the track's own artist counting [`SAME_ARTIST`] more.
+    scores: HashMap<usize, f64>,
     /// As AcoustID credits the first recording found on it.
     credit: Option<String>,
-    /// The best score of a local track's recordings on it credited to its
-    /// own artist, by track.
-    same: BTreeMap<usize, f64>,
     /// Distinct release track slots (or recordings when AcoustID omits
     /// positions) hit on this release, to keep local tracks colliding on one
     /// recording from each counting as a matched track.
@@ -676,60 +671,32 @@ impl Tally<'_> {
         }
     }
 
-    /// `recognized`: tracks AcoustID linked to recordings at all.
-    fn rank(&self, tracks: &[Local], recognized: usize) -> f64 {
+    /// `recognized`: tracks AcoustID linked to recordings at all. What else
+    /// fits the album counts for each of them. In millionths, so that equal
+    /// releases rank exactly alike.
+    fn rank(&self, tracks: &[Local], recognized: usize) -> i64 {
+        let mut scores: Vec<f64> = self.scores.values().copied().collect();
+        scores.sort_by(|a, b| b.total_cmp(a));
+        let mut score: f64 = scores.iter().take(self.matched_count()).sum();
         let n = tracks.len() as f64;
-        let cap = self.matched_count();
-        // A recording here credited to its track's own artist counts more
-        // (see [`SAME_ARTIST`]); on a release holding at least half the
-        // recognized tracks, in the track count bonus's units, so however
-        // few were recognized, agreeing ones outweigh an exact count.
-        let bonus = if cap * 2 >= recognized {
-            SAME_ARTIST * n / recognized.max(1) as f64
-        } else {
-            SAME_ARTIST
-        };
-        // Each track by its best recording here, counting the bonus; the
-        // bonuses added after, so equal releases still add up exactly alike.
-        let mut contributions: Vec<(f64, bool)> = self
-            .scores
-            .iter()
-            .map(|(i, best)| match self.same.get(i) {
-                Some(s) if s + bonus > *best => (*s, true),
-                _ => (*best, false),
-            })
-            .collect();
-        if contributions.len() > cap {
-            let total = |&(s, eq): &(f64, bool)| s + if eq { bonus } else { 0.0 };
-            contributions.sort_by(|a, b| total(b).total_cmp(&total(a)));
-            contributions.truncate(cap);
-        }
-        let mut agreeing = 0;
-        let mut score = 0.0;
-        for (s, eq) in contributions {
-            score += s;
-            if eq {
-                agreeing += 1;
-            }
-        }
-        score += bonus * agreeing as f64;
+        let recognized = recognized as f64;
         match self.release.track_count {
-            Some(c) if c as f64 == n => score += 0.5 * n,
-            Some(c) => score -= (c as f64 - n).abs().min(n) * 0.1,
+            Some(c) if c as f64 == n => score += 0.5 * recognized,
+            Some(c) => score -= (c as f64 - n).abs().min(recognized) * 0.1,
             None => {}
         }
         let album = consensus(tracks, "album").map(title_key);
         if album.is_some() && album == self.release.title.as_deref().map(title_key) {
-            score += 0.2 * n;
+            score += 0.2 * recognized;
         }
         let year_now = consensus(tracks, "date").and_then(year);
         if year_now.is_some() && year_now == self.release.date.as_ref().and_then(|d| d.year) {
-            score += 0.1 * n;
+            score += 0.1 * recognized;
         }
         if consensus(tracks, "mb_release_id") == Some(self.release.id.as_str()) {
-            score += n;
+            score += recognized;
         }
-        score
+        (score * 1e6).round() as i64
     }
 
     fn candidate(&self) -> Candidate {
@@ -781,9 +748,8 @@ fn audio_candidates(
                 for release in &rec.releases {
                     let tally = tallies.entry(release.id.as_str()).or_insert(Tally {
                         release,
-                        scores: BTreeMap::new(),
+                        scores: HashMap::new(),
                         credit: None,
-                        same: BTreeMap::new(),
                         slots: HashSet::new(),
                     });
                     let mut had_pos = false;
@@ -799,10 +765,6 @@ fn audio_candidates(
                     if !had_pos {
                         tally.slots.insert(ReleaseSlot::Recording(rec.id.as_str()));
                     }
-                    if same {
-                        let best = tally.same.entry(i).or_default();
-                        *best = best.max(result.score);
-                    }
                     // The release's own artists when AcoustID gives them (a
                     // compilation's), else its recording's.
                     let label = if release.artists.is_empty() {
@@ -814,17 +776,17 @@ fn audio_candidates(
                         tally.credit = Some(label);
                     }
                     let best = tally.scores.entry(i).or_default();
-                    *best = best.max(result.score);
+                    *best = best.max(result.score + if same { SAME_ARTIST } else { 0.0 });
                 }
             }
         }
     }
-    let mut ranked: Vec<(f64, &Tally)> = tallies
+    let mut ranked: Vec<(i64, &Tally)> = tallies
         .values()
         .map(|t| (t.rank(tracks, recognized), t))
         .collect();
     ranked.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
+        b.0.cmp(&a.0)
             // Equal releases: the earliest dated one (undated ones are often
             // transliterated pseudo-releases), then a stable order.
             .then_with(|| {
@@ -889,16 +851,19 @@ struct Searched {
     found: Vec<(u32, Candidate)>,
 }
 
-fn search_candidate(r: Release) -> Candidate {
+/// A release as listed: as a search found it, or as fetched.
+fn candidate(r: &Release) -> Candidate {
     Candidate {
+        id: r.id.clone(),
+        title: r.title.clone(),
         artist: Some(mb::credit_name(&r.artist_credit)).filter(|a| !a.is_empty()),
+        date: r.date.clone().filter(|d| !d.is_empty()),
+        country: r.country.clone(),
         format: format_summary(r.media.iter().map(|m| m.format.as_deref())),
-        date: r.date.filter(|d| !d.is_empty()),
-        country: r.country,
-        track_count: r.track_count,
+        track_count: r
+            .track_count
+            .or_else(|| Some(r.media.iter().map(Medium::size).sum())),
         matched: 0,
-        title: r.title,
-        id: r.id,
     }
 }
 
@@ -921,7 +886,7 @@ fn rank_found(
             if year_now.is_some() && r.date.as_deref().and_then(year) == year_now {
                 rank += 10;
             }
-            (rank, (score, search_candidate(r)))
+            (rank, (score, candidate(&r)))
         })
         .collect();
     ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -1398,27 +1363,29 @@ pub fn suggest(
         (None, Some(info))
     };
     let mut candidates = evidence.candidates.clone();
-    if candidates.iter().all(|c| c.id != release.id) {
-        candidates.insert(0, summary_candidate(&release));
-    }
-    // The picked release's entry as fetched, and suggested: AcoustID's or a
-    // search's title and credit can be older, or missing. Romanizing, a
-    // Latin title stays when the fetched release has none.
-    if let Some(c) = candidates.iter_mut().find(|c| c.id == release.id) {
-        let display = shown.as_ref().unwrap_or(&release);
-        let latin = !c.title.trim().is_empty() && sorts_az(&c.title);
-        if !(shown.is_some() && latin && !sorts_az(&display.title)) {
-            c.title = display.title.clone();
+    // The picked release as fetched, and suggested: AcoustID's or a search's
+    // copy can be older, or lack something.
+    let mut picked = candidate(shown.as_ref().unwrap_or(&release));
+    match candidates.iter_mut().find(|c| c.id == release.id) {
+        Some(c) => {
+            picked.matched = c.matched;
+            *c = picked;
         }
-        c.artist = Some(mb::credit_name(&display.artist_credit));
+        None => candidates.insert(0, picked),
     }
     // Romanized, the other releases listed are too, as far as they share
     // this one's titles and names: they aren't each looked up.
     if let Some(romanized) = &shown {
-        let latin = Latin::new(&release, romanized);
+        let (titles, credits) = readings(&release, romanized);
         for c in candidates.iter_mut().filter(|c| c.id != release.id) {
-            c.title = latin.title(&c.title);
-            c.artist = c.artist.as_deref().map(|a| latin.artist(a));
+            if let Some(title) = titles.get(&title_key(&c.title)) {
+                c.title = title.clone();
+            }
+            if let Some(by) = c.artist.as_mut()
+                && let Some(credit) = credits.get(&title_key(by))
+            {
+                *by = credit.clone();
+            }
         }
     }
     // Suggestions come from the romanized release when there is one, its
@@ -1432,8 +1399,7 @@ pub fn suggest(
         || consensus(&evidence.tracks, "mb_release_id") == Some(release_id)
         || evidence.method != Method::Acoustid;
     let mapped = map_tracks(&evidence.tracks, displayed, original, vouched);
-    let (missing, missing_discs) = unpaired(displayed, &mapped);
-    let other_artist = other_artist(&evidence.tracks, &release, &shown, &mapped, split);
+    let other_artist = other_artist(&evidence.tracks, &release, &mapped, split);
     let mut notes = evidence.notes.clone();
     if !chosen {
         notes.extend(evidence.swapped.clone());
@@ -1459,8 +1425,7 @@ pub fn suggest(
         fingerprinted: evidence.fingerprinted,
         recognized: evidence.recognized,
         tracks: track_suggestions(&evidence.tracks, displayed, original, &mapped, split),
-        missing,
-        missing_discs,
+        missing: missing(displayed, &mapped),
         notes,
         romanization,
         saved,
@@ -1468,90 +1433,55 @@ pub fn suggest(
     })
 }
 
-/// The release's artist, when more comparable paired tracks disagree with the
-/// release's credits (as credited, its own name, sort name or an alias, on the
-/// track or the release) than agree; None when at least half agree, or nothing
-/// could be compared. `shown` is its romanized copy, if any, laid out the same.
+/// The release's artist, when more of the paired tracks disagree with the
+/// release's credits (a name, sort name or alias, on the track or the release)
+/// than agree. On a compilation, the artist of the first that disagrees.
 fn other_artist(
     tracks: &[Local],
     release: &Release,
-    shown: &Option<Release>,
     mapped: &[Option<(usize, usize, Via)>],
     split: &Splitter,
 ) -> Option<String> {
-    // The names a credit gives, and whether it credits the Various Artists
-    // entity, which gives none, however it's printed ("VA"): it agrees with
-    // no album's names, but a compilation credited to it alone is flagged. A sort name ("Bush, Kate") is taken whole: its comma
-    // doesn't part names.
-    let names = |all: &[mb::Credit], out: &mut Vec<String>| -> bool {
-        let credits: Vec<&mb::Credit> = all
+    // "Various Artists" names nobody.
+    let names = |credit: &[mb::Credit]| -> Vec<String> {
+        let credit: Vec<mb::Credit> = credit
             .iter()
             .filter(|c| c.artist.id != mb::VARIOUS_ARTISTS)
+            .cloned()
             .collect();
-        let each = credits.iter().flat_map(|c| {
-            std::iter::once(c.name.as_str())
-                .chain(c.artist.name.as_deref())
-                .chain(c.artist.aliases.iter().map(|a| a.name.as_str()))
+        let each = credit.iter().flat_map(|c| {
+            std::iter::once(&c.name)
+                .chain(&c.artist.name)
+                .chain(c.artist.aliases.iter().map(|a| &a.name))
+                .map(String::as_str)
         });
-        // A joint credit as printed, unless that's partly the entity's, or
-        // just its join phrases.
-        let named = credits.iter().any(|c| !c.name.trim().is_empty());
-        let printed = if credits.len() == all.len() && named {
-            mb::credit_name(all)
-        } else {
-            String::new()
-        };
-        out.extend(credited_names(each, &printed, split));
-        out.extend(credits.iter().filter_map(|c| c.artist.sort_name.clone()));
-        credits.len() < all.len()
+        let mut names = credited_names(each, &mb::credit_name(&credit), split);
+        // Whole: the comma in "Bush, Kate" doesn't part names.
+        names.extend(credit.iter().filter_map(|c| c.artist.sort_name.clone()));
+        names
     };
-    let releases: Vec<&Release> = std::iter::once(release).chain(shown.as_ref()).collect();
-    // Who the release credits, for the note: its artist, else (for a
-    // compilation) a paired track's.
-    let mut by = mb::credit_name(&release.artist_credit);
-    let mut agreed = 0usize;
-    let mut disagreed = 0usize;
+    let by_all = names(&release.artist_credit);
+    let (mut agreed, mut disagreed) = (0, Vec::new());
     for (track, hit) in tracks.iter().zip(mapped) {
         let Some((m, t, _)) = hit else { continue };
+        let credit = &release.media[*m].tracks[*t].artist_credit;
+        let credited = [by_all.clone(), names(credit)].concat();
         let own = own_artists(track, split);
-        let mut credited = Vec::new();
-        let mut generic = false;
-        for r in &releases {
-            generic |= names(&r.artist_credit, &mut credited);
-            if let Some(track) = r.media.get(*m).and_then(|m| m.tracks.get(*t)) {
-                generic |= names(&track.artist_credit, &mut credited);
-            }
-        }
-        credited.retain(|n| !n.trim().is_empty());
-        // Nothing to compare on this track: no artist tag, or no credit.
-        if own.is_empty() || credited.is_empty() && !generic {
+        if own.is_empty() || credited.is_empty() {
             continue;
         }
         if credited_to(&own, &credited) {
             agreed += 1;
-            continue;
-        }
-        if by.trim().is_empty() || various(&by) {
-            let track = release.media.get(*m).and_then(|m| m.tracks.get(*t));
-            let performer = track.map(|t| mb::credit_name(&t.artist_credit));
-            if let Some(performer) = performer.filter(|p| !p.trim().is_empty()) {
-                by = performer;
-            }
-        }
-        if by.trim().is_empty()
-            && let Some(name) = credited.first()
-        {
-            by = name.clone();
-        }
-        disagreed += 1;
-    }
-    (disagreed > 0 && agreed < disagreed).then(|| {
-        if by.trim().is_empty() {
-            "another artist".into()
         } else {
-            by
+            disagreed.push(credit);
         }
-    })
+    }
+    let by = if by_all.is_empty() {
+        disagreed.first()?
+    } else {
+        &release.artist_credit
+    };
+    (disagreed.len() > agreed).then(|| mb::credit_name(by))
 }
 
 fn summary(r: &Release) -> ReleaseSummary {
@@ -1569,110 +1499,41 @@ fn summary(r: &Release) -> ReleaseSummary {
     }
 }
 
-/// The titles and names a release has in another script, as its romanized
-/// copy writes them: for the other releases listed, which share them, whole.
-/// Text read two ways (two tracks titled 明日, Ashita and Asu) is left be.
-struct Latin {
-    titles: HashMap<String, Option<String>>,
-    /// Credits as printed, and each credited name alone, by [`credit_key`].
-    credits: HashMap<String, Option<String>>,
-}
-
-impl Latin {
-    fn new(release: &Release, romanized: &Release) -> Self {
-        let mut latin = Latin {
-            titles: HashMap::new(),
-            credits: HashMap::new(),
-        };
-        let tracks = release
-            .media
-            .iter()
-            .zip(&romanized.media)
-            .flat_map(|(m, n)| m.tracks.iter().zip(&n.tracks));
-        let pairs = std::iter::once((
-            (&release.title, &release.artist_credit),
-            (&romanized.title, &romanized.artist_credit),
-        ))
-        .chain(tracks.map(|(t, u)| ((&t.title, &t.artist_credit), (&u.title, &u.artist_credit))));
-        for ((title, credit), (latin_title, latin_credit)) in pairs {
-            Self::add(&mut latin.titles, title, title.clone(), latin_title);
-            let printed = mb::credit_name(credit);
-            let key = credit_key(&printed);
-            Self::add(
-                &mut latin.credits,
-                &printed,
-                key,
-                &mb::credit_name(latin_credit),
-            );
-            for (c, d) in credit.iter().zip(latin_credit) {
-                Self::add(&mut latin.credits, &c.name, credit_key(&c.name), &d.name);
-            }
+/// How the romanized copy of a release writes the titles, and the credits (as
+/// printed, and each name alone), it has in another script, by [`title_key`].
+/// Of a title with several readings (明日: Ashita, Asu), the first counts.
+fn readings(
+    release: &Release,
+    romanized: &Release,
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    let add = |map: &mut HashMap<String, String>, from: &str, to: &str| {
+        if from != to && !sorts_az(from) {
+            map.entry(title_key(from)).or_insert_with(|| to.to_string());
         }
-        latin
-    }
-
-    /// `from` reads as `to`, filed under `key`.
-    fn add(map: &mut HashMap<String, Option<String>>, from: &str, key: String, to: &str) {
-        if from.trim().is_empty() || from == to || sorts_az(from) {
-            return;
-        }
-        map.entry(key)
-            .and_modify(|v| {
-                if v.as_deref() != Some(to) {
-                    *v = None;
-                }
-            })
-            .or_insert_with(|| Some(to.to_string()));
-    }
-
-    fn title(&self, title: &str) -> String {
-        self.titles
-            .get(title)
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| title.to_string())
-    }
-
-    fn artist(&self, credit: &str) -> String {
-        self.credits
-            .get(&credit_key(credit))
-            .cloned()
-            .flatten()
-            .unwrap_or_else(|| credit.to_string())
-    }
-}
-
-/// A credit as compared: without spaces, but between Latin letters or digits,
-/// fullwidth ones too ("A B" isn't "AB"), as AcoustID prints some credits
-/// without them ("鈴木雅之feat.伊原六花").
-fn credit_key(credit: &str) -> String {
-    let latin = |c: char| {
-        c.is_alphabetic() && romanize::latin(c) || c.is_ascii_digit() || ('０'..='９').contains(&c)
     };
-    // An accent may follow its letter as a mark of its own.
-    let accent = |c: char| ('\u{300}'..='\u{36f}').contains(&c);
-    let mut out = String::new();
-    for word in credit.split_whitespace() {
-        if out.trim_end_matches(accent).ends_with(latin) && word.starts_with(latin) {
-            out.push(' ');
+    let (mut titles, mut credits) = (HashMap::new(), HashMap::new());
+    let tracks = release
+        .media
+        .iter()
+        .zip(&romanized.media)
+        .flat_map(|(m, n)| m.tracks.iter().zip(&n.tracks))
+        .map(|(t, u)| ((&t.title, &t.artist_credit), (&u.title, &u.artist_credit)));
+    let whole = (
+        (&release.title, &release.artist_credit),
+        (&romanized.title, &romanized.artist_credit),
+    );
+    for ((title, credit), (latin_title, latin_credit)) in std::iter::once(whole).chain(tracks) {
+        add(&mut titles, title, latin_title);
+        add(
+            &mut credits,
+            &mb::credit_name(credit),
+            &mb::credit_name(latin_credit),
+        );
+        for (c, d) in credit.iter().zip(latin_credit) {
+            add(&mut credits, &c.name, &d.name);
         }
-        out.push_str(word);
     }
-    out
-}
-
-fn summary_candidate(r: &Release) -> Candidate {
-    let s = summary(r);
-    Candidate {
-        id: s.id,
-        title: s.title,
-        artist: Some(s.artist),
-        date: s.date,
-        country: s.country,
-        format: s.format,
-        track_count: Some(s.track_count),
-        matched: 0,
-    }
+    (titles, credits)
 }
 
 /// Pair each local track with a release track: by fingerprint, then by
@@ -1983,25 +1844,21 @@ fn position(multi_disc: bool, disc: u32, track: u32) -> String {
 }
 
 /// The release's tracks no track was paired with (`mapped`, as `map_tracks`
-/// pairs them), and its discs with none paired, apart. Nothing when no track
-/// was paired: then the release's tracklist says nothing about the album's.
-fn unpaired(
-    release: &Release,
-    mapped: &[Option<(usize, usize, Via)>],
-) -> (Vec<ReleaseTrack>, Vec<ReleaseDisc>) {
+/// pairs them), a disc with none paired as one. Nothing when no track was
+/// paired: then the release's tracklist says nothing about the album's.
+fn missing(release: &Release, mapped: &[Option<(usize, usize, Via)>]) -> Vec<Missing> {
     let taken: HashSet<(usize, usize)> = mapped.iter().flatten().map(|&(m, t, _)| (m, t)).collect();
     let mut missing = Vec::new();
-    let mut discs = Vec::new();
     if taken.is_empty() {
-        return (missing, discs);
+        return missing;
     }
     let multi_disc = release.media.len() > 1;
     for (m, medium) in release.media.iter().enumerate() {
         let disc = medium.position.unwrap_or(m as u32 + 1);
         let none_paired = (0..medium.tracks.len()).all(|t| !taken.contains(&(m, t)));
         if multi_disc && none_paired && medium.size() > 0 {
-            discs.push(ReleaseDisc {
-                position: disc,
+            missing.push(Missing::Disc {
+                disc,
                 format: medium.format.clone(),
                 title: medium.title.clone().filter(|t| !t.is_empty()),
                 tracks: medium.size(),
@@ -2010,7 +1867,7 @@ fn unpaired(
         }
         for (t, track) in medium.tracks.iter().enumerate() {
             if !taken.contains(&(m, t)) {
-                missing.push(ReleaseTrack {
+                missing.push(Missing::Track {
                     position: position(multi_disc, disc, track.position.unwrap_or(t as u32 + 1)),
                     title: track.title.clone(),
                     length_ms: track.length,
@@ -2018,7 +1875,7 @@ fn unpaired(
             }
         }
     }
-    (missing, discs)
+    missing
 }
 
 /// The values in order, without repeats or blanks, joined by `separator`;
@@ -3535,15 +3392,17 @@ mod tests {
     fn releases_alike_but_for_which_track_agrees_tie() {
         let release: mb::AcoustRelease =
             serde_json::from_str(r#"{"id": "r", "track_count": 2}"#).unwrap();
-        let tally = |agrees: usize| Tally {
+        let tally = |scores: [f64; 2]| Tally {
             release: &release,
-            scores: BTreeMap::from([(0, 0.9), (1, 0.95)]),
+            scores: scores.into_iter().enumerate().collect(),
             credit: None,
-            same: BTreeMap::from([(agrees, [0.9, 0.95][agrees])]),
             slots: HashSet::from([ReleaseSlot::Position(1, 1), ReleaseSlot::Position(1, 2)]),
         };
         let tracks = [local(1, &[]), local(2, &[])];
-        assert_eq!(tally(0).rank(&tracks, 2), tally(1).rank(&tracks, 2));
+        assert_eq!(
+            tally([1.9, 0.95]).rank(&tracks, 2),
+            tally([0.9, 1.95]).rank(&tracks, 2)
+        );
     }
 
     #[test]
@@ -3669,55 +3528,35 @@ mod tests {
         romanized.artist_credit[0].name = "Suzuki Masayuki".into();
         romanized.artist_credit[1].name = "Ihara Rikka".into();
         romanized.media[0].tracks[1].title = "Love Dramatic (Instrumental)".into();
-        let latin = Latin::new(&original, &romanized);
+        // Two tracks titled alike: the first reading counts.
+        for (r, readings) in [
+            (&mut original, ["明日", "明日"]),
+            (&mut romanized, ["Ashita", "Asu"]),
+        ] {
+            for reading in readings {
+                let mut track = r.media[0].tracks[0].clone();
+                track.title = reading.into();
+                r.media[0].tracks.push(track);
+            }
+        }
+        let (titles, credits) = readings(&original, &romanized);
+        let title = |t: &str| titles.get(&title_key(t)).map(String::as_str);
+        let artist = |a: &str| credits.get(&title_key(a)).map(String::as_str);
 
-        assert_eq!(latin.title("ラブ・ドラマティック"), "Love Dramatic");
-        let instrumental = latin.title("ラブ・ドラマティック (Instrumental)");
-        assert_eq!(instrumental, "Love Dramatic (Instrumental)");
-        assert_eq!(latin.title("Funky Flag"), "Funky Flag");
-        assert_eq!(latin.title("かぐや様"), "かぐや様");
-        let both = "Suzuki Masayuki feat. Ihara Rikka";
-        assert_eq!(latin.artist("鈴木雅之 feat. 伊原六花"), both);
-        assert_eq!(latin.artist("鈴木雅之feat.伊原六花"), both);
+        assert_eq!(title("ラブ・ドラマティック"), Some("Love Dramatic"));
+        let instrumental = title("ラブ・ドラマティック (Instrumental)");
+        assert_eq!(instrumental, Some("Love Dramatic (Instrumental)"));
+        assert_eq!(title("明日"), Some("Ashita"));
+        assert_eq!(title("Funky Flag"), None);
+        assert_eq!(title("かぐや様"), None);
+        // AcoustID prints some credits without their spaces.
+        let both = Some("Suzuki Masayuki feat. Ihara Rikka");
+        assert_eq!(artist("鈴木雅之 feat. 伊原六花"), both);
+        assert_eq!(artist("鈴木雅之feat.伊原六花"), both);
         // One of its artists alone, but not within another name or credit.
-        assert_eq!(latin.artist("鈴木雅之"), "Suzuki Masayuki");
-        assert_eq!(latin.artist("鈴木 雅之"), "Suzuki Masayuki");
-        assert_eq!(latin.artist("鈴木雅之とその仲間"), "鈴木雅之とその仲間");
-        assert_eq!(latin.artist("鈴木雅之 & 藤澤慶昌"), "鈴木雅之 & 藤澤慶昌");
-        assert_eq!(latin.artist("Various Artists"), "Various Artists");
-
-        // A title read two ways is left as it is.
-        original.media[0].tracks[0].title = "明日".into();
-        original.media[0].tracks[1].title = "明日".into();
-        romanized.media[0].tracks[0].title = "Ashita".into();
-        romanized.media[0].tracks[1].title = "Asu".into();
-        let latin = Latin::new(&original, &romanized);
-        assert_eq!(latin.title("明日"), "明日");
-        assert_eq!(latin.title("ラブ・ドラマティック"), "Love Dramatic");
-
-        // Spaces count between Latin words; and a credit with no reading
-        // has none, however spaced.
-        original.artist_credit = serde_json::from_str(
-            r#"[{"name": "雪", "joinphrase": " feat. ", "artist": {"id": "y"}},
-                {"name": "A B", "artist": {"id": "a"}}]"#,
-        )
-        .unwrap();
-        romanized.artist_credit = original.artist_credit.clone();
-        romanized.artist_credit[0].name = "Yuki".into();
-        original.media[0].tracks[0].artist_credit =
-            serde_json::from_str(r#"[{"name": "山田 太郎", "artist": {"id": "t"}}]"#).unwrap();
-        romanized.media[0].tracks[0].artist_credit =
-            original.media[0].tracks[0].artist_credit.clone();
-        let latin = Latin::new(&original, &romanized);
-        assert_eq!(latin.artist("雪 feat. A B"), "Yuki feat. A B");
-        assert_eq!(latin.artist("雪feat.A B"), "Yuki feat. A B");
-        assert_eq!(latin.artist("雪 feat. AB"), "雪 feat. AB");
-        assert_eq!(credit_key("雪 feat. Ａ Ｂ"), "雪feat.Ａ Ｂ");
-        assert_eq!(credit_key("雪 feat. Mỹ Tâm"), "雪feat.Mỹ Tâm");
-        let decomposed = "雪 feat. My\u{303} Tâm";
-        assert_eq!(credit_key(decomposed), "雪feat.My\u{303} Tâm");
-        assert_eq!(credit_key("雪 \u{a789} A"), "雪\u{a789}A");
-        assert_eq!(latin.artist("山田太郎"), "山田太郎");
+        assert_eq!(artist("鈴木 雅之"), Some("Suzuki Masayuki"));
+        assert_eq!(artist("鈴木雅之とその仲間"), None);
+        assert_eq!(artist("鈴木雅之 & 藤澤慶昌"), None);
     }
 
     #[test]
@@ -3729,7 +3568,7 @@ mod tests {
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
             let mapped = map_tracks(&tracks, release, None, false);
-            other_artist(&tracks, release, &None, &mapped, &split)
+            other_artist(&tracks, release, &mapped, &split)
         };
         // As credited, or by its sort name: the album's own.
         assert_eq!(flag(&release, &[("artist", "4ikai")]), None);
@@ -3759,41 +3598,6 @@ mod tests {
             Some("汐れいら")
         );
         assert_eq!(flag(&various, &va), None);
-        // Credited to "Various Artists" alone, whose aliases ("VA") aren't
-        // the album's: a performer the files name isn't credited.
-        various.artist_credit[0].artist.aliases =
-            serde_json::from_str(r#"[{"name": "VA"}]"#).unwrap();
-        various.media[0].tracks[0].artist_credit.clear();
-        let alone = Some("Various Artists");
-        assert_eq!(flag(&various, &[("album_artist", "VA")]).as_deref(), alone);
-        assert_eq!(
-            flag(&various, &[va[0], ("artist", "AmaLee")]).as_deref(),
-            alone
-        );
-        // Nor is it printed as "VA" when the files say "VA" too.
-        various.artist_credit[0].name = "VA".into();
-        let vs = [("album_artist", "VA"), ("artist", "AmaLee")];
-        assert_eq!(flag(&various, &vs).as_deref(), Some("VA"));
-        let reordered = [("album_artist", "Artists, Various"), ("artist", "AmaLee")];
-        assert_eq!(flag(&various, &reordered).as_deref(), Some("VA"));
-        let unspaced = [("album_artist", "Artists,Various"), ("artist", "AmaLee")];
-        assert_eq!(flag(&various, &unspaced).as_deref(), Some("VA"));
-        assert_eq!(flag(&various, &unspaced[..1]), None);
-        // Printed blank, it's still a credit.
-        various.artist_credit[0].name.clear();
-        let other = Some("another artist");
-        assert_eq!(flag(&various, &[("artist", "AmaLee")]).as_deref(), other);
-        // Between two others, it doesn't join them into a third.
-        various.artist_credit = serde_json::from_str(&format!(
-            r#"[{{"name": "Black", "joinphrase": " & ", "artist": {{"id": "b"}}}},
-                {{"name": "Various Artists", "joinphrase": " & ", "artist": {{"id": "{}"}}}},
-                {{"name": "Pink", "artist": {{"id": "p"}}}}]"#,
-            mb::VARIOUS_ARTISTS
-        ))
-        .unwrap();
-        let black = Some("Black & Various Artists & Pink");
-        assert_eq!(flag(&various, &[("artist", "BLACKPINK")]).as_deref(), black);
-
         // A sort name is one name, whatever parts names: "Bush, Kate" isn't
         // the band "Bush".
         let mut kate = release.clone();
@@ -3809,59 +3613,57 @@ mod tests {
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
             let mapped = map_tracks(&tracks, &kate, None, false);
-            other_artist(&tracks, &kate, &None, &mapped, &commas)
+            other_artist(&tracks, &kate, &mapped, &commas)
         };
         assert_eq!(by("Bush").as_deref(), Some("Kate Bush"));
         assert_eq!(by("Kate Bush"), None);
-
-        // No credit on either the release or the track: nothing to compare.
-        let mut bare = release.clone();
-        bare.artist_credit.clear();
-        bare.media[0].tracks[0].artist_credit.clear();
-        assert_eq!(flag(&bare, &[("artist", "4ikai")]), None);
-        // Nor with artists credited by no name at all.
-        bare.artist_credit =
-            serde_json::from_str(r#"[{"name": "", "artist": {"id": "x"}}]"#).unwrap();
-        assert_eq!(flag(&bare, &[("artist", "4ikai")]), None);
-        bare.artist_credit = serde_json::from_str(
-            r#"[{"name": "", "joinphrase": " & ", "artist": {"id": "x"}}, {"name": "", "artist": {"id": "y"}}]"#,
-        )
-        .unwrap();
-        assert_eq!(flag(&bare, &[("artist", "4ikai")]), None);
     }
 
-    /// The release's tracks and discs `tracks` lack, paired as identify pairs them.
-    fn lacking(
-        tracks: &[Local],
-        release: &Release,
-        original: Option<&Release>,
-    ) -> (Vec<ReleaseTrack>, Vec<ReleaseDisc>) {
-        unpaired(release, &map_tracks(tracks, release, original, false))
+    /// What `tracks` lack of the release, paired as identify pairs them: a
+    /// track as "2 Title", a disc as "Disc 2, DVD-Video, 5 tracks".
+    fn lacking(tracks: &[Local], release: &Release, original: Option<&Release>) -> Vec<String> {
+        listed(&missing(
+            release,
+            &map_tracks(tracks, release, original, false),
+        ))
+    }
+
+    fn listed(missing: &[Missing]) -> Vec<String> {
+        missing
+            .iter()
+            .map(|m| match m {
+                Missing::Track {
+                    position, title, ..
+                } => format!("{position} {title}"),
+                Missing::Disc {
+                    disc,
+                    format,
+                    tracks,
+                    ..
+                } => format!(
+                    "Disc {disc}, {}, {tracks} tracks",
+                    format.as_deref().unwrap_or("?")
+                ),
+            })
+            .collect()
     }
 
     #[test]
     fn the_releases_tracks_the_album_lacks_are_listed() {
         let tracks = [local(1, &[("title", "Thaw"), ("track_number", "1")])];
-        let (missing, discs) = lacking(&tracks, &release(), None);
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0].position, "2");
-        assert_eq!(missing[0].title, "Don’t Look Back");
-        assert_eq!(missing[0].length_ms, Some(200000));
-        assert!(discs.is_empty());
+        assert_eq!(lacking(&tracks, &release(), None), ["2 Don’t Look Back"]);
         // Every track there: nothing.
         let tracks = [
             local(1, &[("title", "Thaw"), ("track_number", "1")]),
             local(2, &[("title", "Don't Look Back"), ("track_number", "2")]),
         ];
-        let (missing, discs) = lacking(&tracks, &release(), None);
-        assert!(missing.is_empty() && discs.is_empty());
+        assert!(lacking(&tracks, &release(), None).is_empty());
     }
 
     #[test]
     fn nothing_paired_says_nothing_about_what_the_album_lacks() {
         let tracks = [local(1, &[("title", "Something else")])];
-        let (missing, discs) = lacking(&tracks, &release(), None);
-        assert!(missing.is_empty() && discs.is_empty());
+        assert!(lacking(&tracks, &release(), None).is_empty());
     }
 
     #[test]
@@ -3900,13 +3702,10 @@ mod tests {
                 ],
             ),
         ];
-        let (missing, discs) = lacking(&tracks, &r, None);
-        let positions: Vec<&str> = missing.iter().map(|m| m.position.as_str()).collect();
-        assert_eq!(positions, ["1-2"]);
-        assert_eq!(discs.len(), 1);
-        assert_eq!(discs[0].position, 2);
-        assert_eq!(discs[0].format.as_deref(), Some("DVD-Video"));
-        assert_eq!(discs[0].tracks, 2);
+        assert_eq!(
+            lacking(&tracks, &r, None),
+            ["1-2 Don’t Look Back", "Disc 2, DVD-Video, 2 tracks"]
+        );
     }
 
     #[test]
@@ -3916,12 +3715,12 @@ mod tests {
         romanized.media[0].tracks[1].title = "Romanized".into();
         // Paired by the original's title.
         let tracks = [local(1, &[("title", "Don’t Look Back")])];
-        let (missing, _) = lacking(&tracks, &romanized, Some(&original));
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0].title, "Thaw");
+        assert_eq!(lacking(&tracks, &romanized, Some(&original)), ["1 Thaw"]);
         let tracks = [local(1, &[("title", "Thaw")])];
-        let (missing, _) = lacking(&tracks, &romanized, Some(&original));
-        assert_eq!(missing[0].title, "Romanized");
+        assert_eq!(
+            lacking(&tracks, &romanized, Some(&original)),
+            ["2 Romanized"]
+        );
     }
 
     /// `release()` with a second disc copying the first, titled the same.
@@ -3950,11 +3749,10 @@ mod tests {
         )];
         let mapped = map_tracks(&tracks, &r, None, false);
         assert_eq!(mapped[0], Some((1, 0, Via::Title)));
-        let (missing, discs) = unpaired(&r, &mapped);
-        let positions: Vec<&str> = missing.iter().map(|m| m.position.as_str()).collect();
-        assert_eq!(positions, ["2-2"]);
-        assert_eq!(discs.len(), 1);
-        assert_eq!(discs[0].position, 1);
+        assert_eq!(
+            listed(&missing(&r, &mapped)),
+            ["Disc 1, Digital Media, 2 tracks", "2-2 Don’t Look Back"]
+        );
         // Without a disc number, the first.
         let tracks = [local(1, &[("title", "Thaw")])];
         assert_eq!(
@@ -3975,10 +3773,7 @@ mod tests {
             local(1, &[("title", "Thaw"), ("track_number", "1")]),
             local(2, &[("title", "Don't Look Back"), ("track_number", "2")]),
         ];
-        let (missing, discs) = lacking(&tracks, &r, None);
-        assert!(missing.is_empty());
-        assert_eq!(discs.len(), 1);
-        assert_eq!((discs[0].position, discs[0].tracks), (2, 5));
+        assert_eq!(lacking(&tracks, &r, None), ["Disc 2, DVD-Video, 5 tracks"]);
         // A disc it doesn't list makes the release bigger than the tracks it
         // lists, so numbers alone don't pair; with an empty disc they do.
         let numbered = [
@@ -4046,7 +3841,7 @@ mod tests {
 
         let cand = |r: &Release| Candidate {
             matched: romanize::recordings(r).len() as u32,
-            ..summary_candidate(r)
+            ..candidate(r)
         };
         // An album whose best match is the first of `listed`.
         let evidence = |listed: &[&Release], others: &[&Release], tagged: Option<&str>| {
@@ -4601,14 +4396,14 @@ mod tests {
             ),
         ];
         assert_eq!(
-            other_artist(&tracks, &solo, &None, &mapped, &split).as_deref(),
+            other_artist(&tracks, &solo, &mapped, &split).as_deref(),
             Some("YUC'e")
         );
 
         // Half agreeing (2 of 4) is not flagged.
         let mut half = tracks.clone();
         half[0].values.insert("artist".into(), "YUC'e".into());
-        assert_eq!(other_artist(&half, &solo, &None, &mapped, &split), None);
+        assert_eq!(other_artist(&half, &solo, &mapped, &split), None);
     }
 
     // Bugs caught: 0, False positives: 1
