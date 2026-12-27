@@ -60,11 +60,11 @@
 		if (!/^[a-z][a-z0-9_]*$/.test(id)) return 'Variable name must start with a letter.';
 		if (RESERVED.has(id) || builtInIds.has(id)) return `Conflicts with built-in tag "${id}".`;
 		if (builtInLabels.has(label.toLowerCase())) return `Conflicts with built-in tag "${label}".`;
-		const dupId = setup.customTags.some(
+		const dupId = setup.draft.custom_tags.some(
 			(other, i) => i !== index && effectiveId(other) === id && (other.label.trim() || other.id)
 		);
 		if (dupId) return `Duplicate variable {${id}}.`;
-		const dupLabel = setup.customTags.some(
+		const dupLabel = setup.draft.custom_tags.some(
 			(other, i) => i !== index && other.label.trim().toLowerCase() === label.toLowerCase()
 		);
 		if (dupLabel) return `Duplicate name "${label}".`;
@@ -88,11 +88,11 @@
 			</div>
 		</header>
 		<div class="card-body list">
-			{#each setup.collections as _, i}
+			{#each setup.draft.collections as _, i}
 				<div class="row" in:slide={{ duration: 160 }}>
 					<input
 						class="input"
-						bind:value={setup.collections[i]}
+						bind:value={setup.draft.collections[i]}
 						placeholder="Name"
 						spellcheck="false"
 						autocomplete="off"
@@ -102,14 +102,14 @@
 						class="icon-btn sm"
 						style:--size="30px"
 						aria-label={`Remove collection ${i + 1}`}
-						onclick={() => setup.collections.splice(i, 1)}
+						onclick={() => setup.draft.collections.splice(i, 1)}
 					>
 						<X size={15} />
 					</button>
 				</div>
 			{/each}
 			<div>
-				<button class="btn sm" onclick={() => setup.collections.push('')}>
+				<button class="btn sm" onclick={() => setup.draft.collections.push('')}>
 					<Plus size={14} /> Add collection
 				</button>
 			</div>
@@ -138,7 +138,7 @@
 			</div>
 		</header>
 		<div class="card-body list">
-			{#each setup.customTags as tag, i (tag.id || i)}
+			{#each setup.draft.custom_tags as tag, i (tag.id || i)}
 				{const id = $derived(effectiveId(tag))}
 				{const err = $derived(tagError(tag, i))}
 				<div class="custom-row" in:slide={{ duration: 160 }}>
@@ -183,7 +183,7 @@
 			<div>
 				<button
 					class="btn sm"
-					onclick={() => setup.customTags.push({ id: '', label: '', scope: 'album' })}
+					onclick={() => setup.draft.custom_tags.push({ id: '', label: '', scope: 'album' })}
 				>
 					<Plus size={14} /> Add custom tag
 				</button>

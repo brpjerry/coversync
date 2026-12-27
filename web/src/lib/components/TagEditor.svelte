@@ -154,10 +154,10 @@
 	 */
 	const COLLECTION = 'collection';
 	let albumCustom = $derived(
-		setup.saved.customTags.filter((c) => c.scope === 'album').map((c) => c.id)
+		setup.saved.custom_tags.filter((c) => c.scope === 'album').map((c) => c.id)
 	);
 	let trackCustom = $derived(
-		setup.saved.customTags.filter((c) => c.scope === 'track').map((c) => c.id)
+		setup.saved.custom_tags.filter((c) => c.scope === 'track').map((c) => c.id)
 	);
 	let upfrontAlbum = $derived([...ALBUM_CORE, ...albumCustom]);
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
@@ -231,7 +231,7 @@
 			}
 			// Another, newer album came while these were read: it's read next.
 			if (shown !== detail) return;
-			const upfront = [...CORE, ...setup.saved.customTags.map((c) => c.id)];
+			const upfront = [...CORE, ...setup.saved.custom_tags.map((c) => c.id)];
 			const values: Values = {};
 			for (const t of shown.tracks) {
 				const read = tags.tracks.find((x) => x.id === t.id)?.values ?? {};

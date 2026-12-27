@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SetupStore } from './setup-store.svelte';
+import { setup } from './setup.svelte';
 
 vi.mock('./toast.svelte', () => ({ toast: () => {} }));
 
@@ -151,5 +152,14 @@ describe('a setup store', () => {
 		reads[1].answer({ ...saved, folder: '/new', tags: ['album', 'title'] });
 		await saving;
 		expect(store.changes).toBe(1);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('compares Library setup as it is saved: no outer spaces, but the separator as typed', () => {
+		setup.draft.folder = ' ';
+		setup.draft.art.file_name = ' '; // Saved as "cover".
+		expect(setup.changes).toBe(0);
+		setup.draft.separator = '; ';
+		expect(setup.changes).toBe(1);
 	});
 });

@@ -10,7 +10,6 @@
 	import type { Snippet } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-	import type { OldSetupStore } from '#lib/old-setup-store.svelte.ts';
 	import type { SetupStore } from '#lib/setup-store.svelte.ts';
 	import SaveBar from './SaveBar.svelte';
 
@@ -19,7 +18,7 @@
 		description?: string;
 		back: Back;
 		/** What the page edits. */
-		store: SetupStore<unknown, object> | OldSetupStore<unknown>;
+		store: SetupStore<unknown, object>;
 		/** What couldn't be loaded, for the notice. */
 		name?: string;
 		/** The cards, once the setup has loaded. */
