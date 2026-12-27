@@ -36,7 +36,6 @@ fun AlbumActions(player: PlayerModel, album: Album, current: Boolean, playing: B
         Pill({ player.add(album, album.tracks) }) { PillText("Add to queue") }
     }
 
-/** What else can be done with a track. */
 @Composable
 fun TrackMenu(player: PlayerModel, album: Album, track: Track) {
     var open by remember { mutableStateOf(false) }

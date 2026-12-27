@@ -150,7 +150,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     /** Goes there within the track. By its index, as it works before the track is opened, too. */
     fun seekTo(position: Long) = use { seekTo(currentMediaItemIndex, position) }
 
-    /** Plays the track at [index]. */
     fun jumpTo(index: Int) = use {
         seekToDefaultPosition(index)
         prepare()

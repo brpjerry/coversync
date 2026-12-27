@@ -77,7 +77,6 @@ private fun FolderSection(model: MainModel, enabled: Boolean) = Section {
     FolderButton(model, enabled)
 }
 
-/** Picks another folder to sync into. */
 @Composable
 fun FolderButton(model: MainModel, enabled: Boolean = true) {
     var problem by remember { mutableStateOf<String?>(null) }

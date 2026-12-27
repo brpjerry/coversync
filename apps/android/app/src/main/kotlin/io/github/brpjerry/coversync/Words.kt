@@ -21,7 +21,6 @@ fun autoSyncWords(status: Status): String = when {
         if (status.chargingOnly) ", while charging" else ""
 }
 
-/** What a sync is doing now. */
 fun Running.doing(): String = if (stopping) "Stopping" else when (val now = phase) {
     Phase.Starting -> "Starting"
     Phase.Checking -> "Checking the folder"
@@ -53,7 +52,6 @@ fun waitWords(status: Status, phone: Phone, last: LastSync?, now: Long, clock: (
     }
 }
 
-/** Why a file couldn't be put in the folder. */
 fun LastSync.Failure.words(): String = when (error) {
     "no_space" -> "No space left"
     "path_too_long" -> "Its path is too long for this phone"

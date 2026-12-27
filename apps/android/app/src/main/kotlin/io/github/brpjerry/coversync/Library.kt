@@ -38,7 +38,6 @@ import kotlinx.serialization.SerializationException
 data class Files(
     val tracks: Map<Long, String> = emptyMap(),
     val covers: Map<String, String> = emptyMap(),
-    /** Their size in all. */
     val bytes: Long = 0,
 )
 

@@ -11,7 +11,6 @@ private val SPACE = Regex("\\s+")
 /** Lowercased text without accents, for searching. */
 fun fold(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFKD).replace(MARKS, "").lowercase()
 
-/** What a search looks through. */
 fun Album.haystack(): String = fold("$title $artist ${genre ?: ""} ${year ?: ""}")
 
 /** A search for all words of [query], in [fold]ed text. None without words. */

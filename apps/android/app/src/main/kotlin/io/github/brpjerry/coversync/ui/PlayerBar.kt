@@ -181,7 +181,6 @@ fun PlayingMark(color: Color, modifier: Modifier = Modifier) = Row(
     }
 }
 
-/** [PlayingMark] on a cover. */
 @Composable
 fun PlayingBadge(size: Dp, modifier: Modifier = Modifier) =
     Box(modifier.size(size).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)), Alignment.Center) { PlayingMark(Color.White) }

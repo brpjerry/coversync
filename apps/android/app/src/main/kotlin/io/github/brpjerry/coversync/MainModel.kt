@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** How the pairing under way is doing. */
 data class PairAttempt(val working: Boolean = false, val problem: String? = null)
 
 class MainModel(app: Application) : AndroidViewModel(app) {
@@ -108,7 +107,6 @@ class MainModel(app: Application) : AndroidViewModel(app) {
         syncer.check()
     }
 
-    /** Syncs as the server tells of changes, while the app is in sight. */
     suspend fun follow() = syncer.follow()
 
     fun sync() = SyncService.start(getApplication())
@@ -119,7 +117,6 @@ class MainModel(app: Application) : AndroidViewModel(app) {
         getSystemService<PowerManager>()!!.isIgnoringBatteryOptimizations(packageName)
     }
 
-    /** The name the user gave the phone, or its model. */
     private fun phoneName(): String =
         Settings.Global.getString(getApplication<App>().contentResolver, Settings.Global.DEVICE_NAME)
             ?: Build.MODEL

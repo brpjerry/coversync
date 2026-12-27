@@ -26,7 +26,6 @@ data class Shown(val catalog: Catalog, val sort: Choice?, val albums: List<Album
 /** What there is to pick of a filter's tag. */
 data class Values(val tag: Choice, val values: List<TagValue>)
 
-/** Browses the phone's copy of the Library. */
 class LibraryModel(app: Application) : AndroidViewModel(app) {
     private val library = (app as App).library
     private val prefs = app.getSharedPreferences("browse", Context.MODE_PRIVATE)
@@ -120,7 +119,6 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         _filters.value = emptyMap()
     }
 
-    /** Follows the server's changes, while the app is in sight. */
     suspend fun follow() = library.follow()
 
     private fun <T> Flow<T?>.kept(): StateFlow<T?> =

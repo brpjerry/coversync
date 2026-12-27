@@ -80,7 +80,6 @@ val edge: BorderStroke
 val Int.withText: Dp
     @Composable get() = with(LocalDensity.current) { sp.toDp() }
 
-/** A round button with an icon. */
 @Composable
 fun RoundButton(
     @DrawableRes icon: Int,
@@ -115,14 +114,12 @@ fun Pill(onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false
     )
 }
 
-/** A [Pill]'s words. */
 @Composable
 fun PillText(text: String, modifier: Modifier = Modifier) = Text(
     text, modifier,
     fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
-/** A button's icon and words. */
 @Composable
 fun IconText(@DrawableRes icon: Int, text: String) {
     Icon(painterResource(icon), null, Modifier.size(20.dp))
@@ -130,7 +127,6 @@ fun IconText(@DrawableRes icon: Int, text: String) {
     Text(text)
 }
 
-/** Asks before something is done. */
 @Composable
 fun Confirm(title: String, text: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
@@ -250,7 +246,6 @@ fun HereMark(here: Int, of: Int, color: Color, modifier: Modifier = Modifier) {
 /** In words, for the album's page and for who can't see the mark. */
 fun hereWords(here: Int, of: Int): String = if (here == 0) "Not on this phone yet" else "$here of $of tracks on this phone"
 
-/** [HereMark] on a cover. */
 @Composable
 fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier, size: Dp) = Box(
     modifier.size(size).background(Color.Black.copy(alpha = 0.75f), CircleShape)
