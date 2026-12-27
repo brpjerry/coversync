@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::extract::State;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 use coversync_core::rules::CustomTag;
 use coversync_core::sync::DeviceSettings;
 use coversync_protocol::{Capabilities, Client, Fact, Listed};
@@ -702,6 +705,52 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     assert_eq!(finished(&[&data[..], b"more"].concat()).await, size);
 }
 
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_file_that_grew_on_the_server_doesnt_hold_up_the_others() {
+    let mut d = Daemon::new();
+    // One other download can pass its space check during each attempt.
+    for n in 3..=4 {
+        write_track(
+            &d.library
+                .join(format!("Artist A/Album One/{n:02} - Track {n}.flac")),
+            &tags(&format!("Track {n}"), "A", "Album One", n),
+            40_000,
+        );
+    }
+    d.rescan();
+    let (_, token) = d.device(Scope::Sync);
+    let path = "Artist A/Album One/01 - One.flac";
+    let mut files = d.files();
+    let hash = blake3::hash(&files.remove(path).unwrap()).to_hex();
+    // The extra bytes exceed what any other download can still owe.
+    d.router = d.router.layer(axum::middleware::map_response_with_state(
+        format!("\"{hash}\""),
+        async |State(etag): State<String>, res: Response| {
+            if res.headers().get(header::ETAG).is_none_or(|e| *e != *etag) {
+                return res;
+            }
+            vec![0u8; 256 << 10].into_response()
+        },
+    ));
+    let addr = ready(&d, &token).await;
+    let root = d.dir.join("laptop");
+    let e = engine(
+        addr,
+        &token,
+        Arc::new(Tight::new(&root, 1 << 40)),
+        Options {
+            downloads: 1,
+            ..options()
+        },
+    );
+    let r = sync(&e).await;
+    let failed: Vec<_> = r.failed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(failed, [path], "{r:?}");
+    assert_eq!(tree(&root), files);
+}
+
+// Bugs caught: 1, False positives: 0
 #[tokio::test]
 async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     let d = Daemon::new();
