@@ -160,6 +160,9 @@ pub struct Report {
     /// Room the device would still need.
     pub short_bytes: u64,
     pub reconciled: Option<ReconcileDone>,
+    /// The server learned what was in the folder before this sync: it was
+    /// checked, or an earlier sync's facts were still to be sent.
+    pub caught_up: bool,
     /// The target the sync worked to.
     pub target: Option<String>,
     pub seconds: f64,

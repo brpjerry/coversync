@@ -182,6 +182,7 @@ class Syncer(private val context: Context, private val store: Store) {
         val (pairing, folder) = store.pairing.value to store.folder.value
         _emptied.value = false
         begun++
+        val filesRead = store.filesRead
         store.filesRead = false
         // However this one ends, the wait after a stop is over.
         store.last.value?.takeIf { it.stopped }?.let { store.setLast(it.copy(stopped = false)) }
@@ -203,8 +204,12 @@ class Syncer(private val context: Context, private val store: Store) {
             val ran = _running.value!!
             val stopped = ran.stopped.takeIf { report?.outcome != Outcome.COMPLETE }
             stop = null
-            _running.value = null
             val left = pairing != store.pairing.value || folder != store.folder.value
+            // The phone holds what it held. The Library asks for the list as soon as nothing runs.
+            // Sync now always has it read: files can belong to new tracks, as after an album came back from the trash.
+            val same = report?.outcome == Outcome.COMPLETE && report.changedNothing() && !report.caughtUp
+            if (same && !left && reason != Reason.USER) store.filesRead = filesRead
+            _running.value = null
             // Other apps see new, changed and removed files only after this.
             // Without a report, there's no telling whether there are any.
             if (report?.changedNothing() != true) {
