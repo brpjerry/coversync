@@ -68,11 +68,9 @@ impl Default for ArtRules {
     }
 }
 
-/// A cover file name as typed, without its extension: "cover.jpg" means
-/// "cover", as the extension follows the image, and nothing means "cover".
-/// Every image extension at the end goes, so a name taken once stays.
-/// With `used` (a cover file is written), a name no file can have is
-/// refused; one kept while it's off is only tidied.
+/// A cover file name as typed, without image extensions ("cover.jpg" means
+/// "cover"); empty means "cover". With `used` (a cover file is written), a name
+/// no file can have is refused.
 pub fn cover_file_name(typed: &str, used: bool) -> Result<String> {
     let mut name = typed.trim();
     while let Some((stem, ext)) = name.rsplit_once('.')

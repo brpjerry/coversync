@@ -213,21 +213,16 @@ pub struct DevicePaths {
 }
 
 /// Where each Library track in `catalog` goes on a device with the settings
-/// `sync` and their `template`, in one pass, without touching the files or
-/// the database.
+/// `sync` and their `template`, without touching the files or the database.
 ///
-/// - Following the Library's folder structure, a track keeps its path in the
-///   Library.
-/// - With its own, the path comes from the track's tags. A variable the
-///   track has no value for is left empty, and a name left empty is `_`, so
-///   every track still goes to the device.
-/// - A name that a folder structure or an import made is one a FAT32 or
-///   exFAT card can hold (see [`template`]). Other names in the Library go
-///   as they are, and how long a whole path may be is up to the device.
-/// - A FLAC goes as `.opus` to a device that takes Opus.
-/// - Tracks that would share a path, case aside (FAT, exFAT and Android's
-///   shared storage ignore it), are kept apart: in order of their Library
-///   paths, the first keeps it and the next get " (2)", " (3)" and so on.
+/// With the Library's folder structure a track keeps its path there. With the
+/// device's own, the path comes from its tags: a missing value is left empty,
+/// and a name left empty is `_`, so every track still goes. Names that a
+/// structure or an import made are ones a FAT32 or exFAT card can hold (see
+/// [`template`]); others go as they are. A FLAC goes as `.opus` to a device
+/// that takes Opus. Tracks that would share a path, case aside (FAT, exFAT and
+/// Android's shared storage ignore it), are numbered " (2)", " (3)" and so on
+/// in order of their Library paths.
 pub fn device_paths(
     catalog: Catalog,
     sync: &DeviceSync,

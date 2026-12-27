@@ -143,10 +143,9 @@ pub struct AlbumDetail {
     pub album: Album,
     pub dir: String,
     pub tracks: Vec<Track>,
-    /// Changes whenever any of the album's tracks is written, or a track
-    /// joins or leaves it: a digest of its tracks' ids and change counters
-    /// (excluding hash publication), and for a Library album, the Library's id. A tag save
-    /// sends it, to be told when the album has changed since.
+    /// Changes whenever any of the album's tracks is written, joins or leaves,
+    /// but not when a file's hash is published. A tag save sends it, to be told
+    /// when the album has changed since.
     pub version: String,
     /// A Library album whose import can be undone (see
     /// [`Library::import_links`](crate::Library::import_links)).
@@ -171,15 +170,11 @@ pub struct Save {
 /// Which Library an index is of, and how far its changes go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LibraryVersion {
-    /// A random UUID, made with the Library's database. Another id is
-    /// another Library, whose counter says nothing about this one's. A
-    /// Library restored from an older copy gets a new one from an
-    /// installation that saw its counter get further.
+    /// A random UUID. Another id is another Library, or this one restored from
+    /// an older copy, whose counter says nothing about the one before.
     pub id: String,
-    /// The change counter, which goes up with every change to the Library's
-    /// tracks. Lower than a client saw before, under the same id, means the
-    /// Library was restored from an older copy somewhere that didn't know
-    /// the later state.
+    /// Goes up with every change to the Library's tracks. Lower than a client
+    /// saw before, under the same id: restored from an older copy.
     pub generation: i64,
 }
 

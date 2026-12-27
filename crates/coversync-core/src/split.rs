@@ -207,10 +207,9 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// How Library setup splits tags that hold several values: at the
-/// separator, and in tags that name people, at its phrases too. The
-/// import and MusicBrainz's suggestions then run its substitutions. The
-/// default splits nothing.
+/// How Library setup splits tags that hold several values: at the separator,
+/// and names at its phrases too, before its substitutions. The default splits
+/// nothing.
 #[derive(Debug, Clone, Default)]
 pub struct Splitter {
     separator: String,
@@ -245,10 +244,9 @@ impl Splitter {
         &self.separator
     }
 
-    /// The names in `value` of `kind`: split at the separator (but a
-    /// collection, one name like "Steins;Gate"), and at the phrases if
-    /// `kind` names people (and there is a separator to put in their
-    /// place). Trimmed, without blanks or repeats.
+    /// The names in `value` of `kind`, trimmed, without blanks or repeats:
+    /// split at the separator, and at the phrases if `kind` names people. A
+    /// collection is one name ("Steins;Gate").
     pub fn parts(&self, kind: &str, value: &str) -> Vec<String> {
         let cuts = if PEOPLE.contains(&kind) {
             self.cuts(value)
@@ -362,10 +360,9 @@ impl Splitter {
         (values != before).then(|| values.join(&self.separator))
     }
 
-    /// Byte ranges of `value` to cut out: each phrase joining two names
-    /// (with a `:` or `.` right after it, as in "(CV:" and "(CV."), and,
-    /// where the phrase opens a bracket or follows one, that bracket and
-    /// the one closing it.
+    /// Byte ranges of `value` to cut out: each phrase joining two names, a `:`
+    /// or `.` right after it ("(CV:"), and the bracket it opens or follows,
+    /// both ends.
     fn cuts(&self, value: &str) -> Vec<Range<usize>> {
         if self.phrases.is_empty() || self.separator.trim().is_empty() {
             return Vec::new();

@@ -60,13 +60,10 @@ struct Plan {
     files: Vec<PathBuf>,
 }
 
-/// Whether `folder` holds only the album's: it's a folder of its own (not
-/// a link) under `root`, isn't and doesn't hold any of `keep`, and every
-/// audio file in it, at any depth, is one of `tracks`, with nothing of
-/// coversync's own beside them (but a trash folder's [`MARKER`], which an
-/// album moved back from there keeps), and no link to a folder (which the
-/// scan follows, to albums of its own). One that can't be read through
-/// isn't.
+/// Whether `folder` is the album's alone: a folder of its own (not a link)
+/// under `root`, not in `keep` and holding none of it, no audio but `tracks`, no
+/// link to a folder (which the scan follows), and nothing of coversync's own but
+/// a trashed album's [`MARKER`]. One that can't be read through isn't.
 fn only_album(folder: &Path, root: &Path, tracks: &HashSet<&Path>, keep: &[PathBuf]) -> bool {
     if folder == root || !folder.starts_with(root) || keep.iter().any(|k| k.starts_with(folder)) {
         return false;
@@ -95,10 +92,9 @@ fn only_album(folder: &Path, root: &Path, tracks: &HashSet<&Path>, keep: &[PathB
     true
 }
 
-/// The folders of `album_dir`'s, under `root`, that go whole with the
-/// album's `tracks`: the album's folder itself, if it holds only the
-/// album's, or else for each track the highest folder between it and the
-/// album's folder that does. Tracks in none of them go on their own.
+/// The folders under `root` that go whole with the album's `tracks`: its own,
+/// if it holds only the album's, or else for each track the highest below it
+/// that does. Tracks in none of them go on their own.
 fn plan(album_dir: &Path, root: &Path, tracks: &[PathBuf], keep: &[PathBuf]) -> Plan {
     let set: HashSet<&Path> = tracks.iter().map(PathBuf::as_path).collect();
     let mut known: HashMap<PathBuf, bool> = HashMap::new();
@@ -172,11 +168,9 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Move a file, link or folder to `to`, which isn't there yet: renamed, or
-/// copied and then removed when `to` is on another file system (only if the
-/// folder it's in can be written to, so one on a read-only disk isn't copied
-/// for nothing). A copy that fails is taken back, and `from` stays as it was;
-/// a file whose copy is made but which can't be removed loses the copy.
-/// One already gone counts as moved.
+/// copied and then removed on another file system (not from a folder that can't
+/// be written to). A copy that fails, or whose original can't be removed, is
+/// taken back. One already gone counts as moved.
 fn move_to(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == ErrorKind::CrossesDevices => {
@@ -404,11 +398,9 @@ pub fn tidy(trashed: &[PathBuf]) {
     }
 }
 
-/// Delete album `album_id`, as the module says: into `trash`, if given,
-/// or outright. `keep` are folders never taken with an album, nor left
-/// out once empty: the Inbox, uploads, Library and trash folders. The
-/// index forgets each track that has left its folder, even when something
-/// stops the rest, which are then left where they are, with the error.
+/// Delete album `album_id`: into `trash`, if given, or outright. `keep` are
+/// folders never taken with an album, nor removed once empty. The index forgets
+/// each track that has left its folder, even when an error stops the rest.
 pub fn delete_album(
     lib: &Library,
     album_id: &str,
