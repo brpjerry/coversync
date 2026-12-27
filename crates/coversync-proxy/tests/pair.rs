@@ -12,10 +12,9 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, LOCATION, WWW_AUTHEN
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{any, post};
-use common::{Log, Window, echo, serve, text, upstream};
+use common::{Log, Window, closed, echo, serve, text, upstream};
 use coversync_proxy::{AboutApp, Options, Token, Upstream, pair};
 use serde_json::{Value, json};
-use tokio::net::TcpSocket;
 
 const TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -175,11 +174,7 @@ async fn a_code_goes_only_to_the_address_named() {
 // Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_server_that_cant_be_reached_says_why() {
-    // Nothing listens there, and no other test's server can start to.
-    let held = TcpSocket::new_v4().unwrap();
-    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let closed = held.local_addr().unwrap();
-    let err = pair(&upstream(closed, "/"), "K7QM4ZTD", &about(), TIMEOUT)
+    let err = pair(&upstream(closed(), "/"), "K7QM4ZTD", &about(), TIMEOUT)
         .await
         .unwrap_err();
     assert!(err.message.contains("refused"), "{}", err.message);

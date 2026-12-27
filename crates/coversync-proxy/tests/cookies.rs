@@ -73,24 +73,28 @@ async fn the_proxy_keeps_the_servers_session() {
 
 #[tokio::test]
 async fn servers_never_see_each_others_sessions() {
-    // Two servers on one host, told apart by their ports, as browsers don't.
+    // The app runs a proxy for each server, all with one jar. The servers
+    // are on one host, told apart by their ports, as browsers don't.
     let (log_a, log_b) = (Log::default(), Log::default());
-    let a = serve(login_server(log_a.clone())).await;
-    let b = serve(login_server(log_b.clone())).await;
-    let window = Window::open(a, "/coversync/").await;
+    let jar = Cookies::default();
+    let open = async |log: &Log| {
+        let addr = serve(login_server(log.clone())).await;
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: jar.clone(),
+            ..Options::default()
+        })
+        .await
+    };
+    let (a, b) = (open(&log_a).await, open(&log_b).await);
 
-    window.get("/coversync/login/a").await;
-    window.proxy.set_upstream(Some(upstream(b, "/coversync/")));
-    window.get("/coversync/api/status").await;
+    a.get("/coversync/login/a").await;
+    b.get("/coversync/api/status").await;
     assert_eq!(last_cookies(&log_b), None, "B never gets A's session");
-
-    window.get("/coversync/login/b").await;
-    window.proxy.set_upstream(Some(upstream(a, "/coversync/")));
-    window.get("/coversync/api/status").await;
+    b.get("/coversync/login/b").await;
+    a.get("/coversync/api/status").await;
     assert_eq!(last_cookies(&log_a).as_deref(), Some("coversync_session=a"));
-
-    window.proxy.set_upstream(Some(upstream(b, "/coversync/")));
-    window.get("/coversync/api/status").await;
+    b.get("/coversync/api/status").await;
     assert_eq!(last_cookies(&log_b).as_deref(), Some("coversync_session=b"));
 }
 

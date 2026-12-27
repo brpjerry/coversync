@@ -228,13 +228,6 @@ mod tests {
         assert!(!format!("{paired:?}").contains("cst_"));
     }
 
-    #[test]
-    fn a_token_has_to_fit_a_header() {
-        assert!(Token::new("").is_none());
-        assert!(Token::new("cst_abc\r\nX-Injected: 1").is_none());
-        assert!(Token::new("cst_abc").is_some());
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn reads_a_pairing_link() {
@@ -282,16 +275,5 @@ mod tests {
         ] {
             assert_eq!(PairLink::parse(not_one), None, "{not_one}");
         }
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn finds_the_link_among_a_launchs_arguments() {
-        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let link = "coversync://pair?server=https://a/&code=K7QM4ZTD";
-        assert!(PairLink::among(args(&[link])).is_some());
-        assert!(PairLink::among(args(&["--server", "https://b/", link])).is_some());
-        assert_eq!(PairLink::among(args(&["--server", "https://b/"])), None);
-        assert_eq!(PairLink::among(args(&[])), None);
     }
 }

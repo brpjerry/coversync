@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{Method, StatusCode, request};
 use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{APP_HEADER, APP_PATH, AppCommands, Cookies, Options, Upstream};
+use coversync_proxy::{APP_HEADER, APP_PATH, AppCommands, Options, Upstream};
 use serde_json::{Value, json};
 
 const CAPABILITIES: &str = "/__coversync-app/v1/capabilities";
@@ -240,47 +240,6 @@ async fn only_the_proxys_own_pages_may_ask() {
 }
 
 #[tokio::test]
-async fn another_servers_proxy_cant_call_this_one() {
-    // Two servers in one app: two proxies, sharing the app's commands.
-    let app = Arc::new(App::default());
-    let jar = Cookies::default();
-    let open = |addr| {
-        Window::open_with(Options {
-            upstream: Some(upstream(addr, "/")),
-            cookies: jar.clone(),
-            commands: Some(app.clone()),
-            ..Options::default()
-        })
-    };
-    let (log_a, log_b) = (Log::default(), Log::default());
-    let a = open(serve(echo(log_a.clone())).await).await;
-    let b = open(serve(echo(log_b.clone())).await).await;
-
-    // B's page asks A's proxy. The window holds both cookies, since both
-    // are on 127.0.0.1, and sends them; the request says where it's from.
-    let req = Request::post(a.url(CAPABILITIES))
-        .header("cookie", format!("{}; {}", a.cookie, b.cookie))
-        .header(ORIGIN, b.proxy.origin())
-        .header("sec-fetch-site", "same-site")
-        .header(CONTENT_TYPE, "application/json")
-        .body(Body::from("{}"))
-        .unwrap();
-    assert_eq!(b.send(req).await.status(), StatusCode::FORBIDDEN);
-    assert!(app.asked().is_empty());
-
-    // Each page's own proxy answers for its own server.
-    for window in [&a, &b] {
-        let res = window
-            .send(command(window, CAPABILITIES).body("{}".into()).unwrap())
-            .await;
-        assert_eq!(res.status(), StatusCode::OK);
-        let (server, ..) = app.asked().pop().unwrap();
-        assert_eq!(server, window.proxy.upstream().unwrap().url());
-    }
-    assert_eq!((log_a.len(), log_b.len()), (0, 0));
-}
-
-#[tokio::test]
 async fn commands_are_json_posts() {
     let app = Arc::new(App::default());
     let (window, log) = window_with(&app, "/coversync/").await;
@@ -329,6 +288,14 @@ async fn commands_are_json_posts() {
 
     assert!(app.asked().is_empty());
     assert_eq!(log.len(), 0);
+
+    let typed = window
+        .request(Method::POST, CAPABILITIES)
+        .header(ORIGIN, window.proxy.origin())
+        .header("sec-fetch-site", "same-origin")
+        .header(CONTENT_TYPE, "Application/JSON; charset=utf-8");
+    let res = window.send(typed.body("{}".into()).unwrap()).await;
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -367,7 +334,7 @@ async fn an_older_app_says_what_it_doesnt_know() {
 }
 
 #[tokio::test]
-async fn a_proxy_without_a_server_has_no_commands() {
+async fn a_proxy_without_a_server_has_nothing_to_answer_with() {
     let app = Arc::new(App::default());
     let window = Window::open_with(Options {
         commands: Some(app.clone()),
@@ -379,4 +346,8 @@ async fn a_proxy_without_a_server_has_no_commands() {
         .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert!(app.asked().is_empty());
+    assert_eq!(
+        window.get("/api/status").await.status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }

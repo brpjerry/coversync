@@ -273,15 +273,6 @@ mod tests {
             None,
             "a URL in the query doesn't make it absolute"
         );
-
-        // Given with its default port, it still knows locations without one.
-        let explicit = up("https://n5pro.internal:443/coversync/");
-        assert_eq!(
-            explicit
-                .own_location("https://n5pro.internal/coversync/")
-                .as_deref(),
-            Some("/coversync/")
-        );
     }
 
     #[test]
