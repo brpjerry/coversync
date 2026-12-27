@@ -1039,7 +1039,7 @@ fn compound_conditions_name_only_the_tags_that_split_the_album() {
         [&[("album", "Record US")], &[("album", "Record UK")]],
         Err(&["album"]),
     );
-    // Even when track 1 hides the optional part as a single.
+    // Totals that differ are named even when track 1 hides the optional part as a single.
     setup("{album}/<{track_number} of {track_total} - >{title}").check(
         [&totals("1", "1"), &totals("1", "2")],
         Err(&["track_total"]),
