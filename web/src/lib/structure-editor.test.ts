@@ -99,9 +99,9 @@ describe('structure-editor', () => {
 		expect(out.start).toBe(0);
 		expect(out.end).toBe(12);
 
-		// Outdenting when selection ends inside the last line's leading spaces moves it as far as the line shrank
+		// Outdenting when the selection ends inside the last line's leading spaces leaves it at that line's start
 		const clamped = tab('  a\n  b', 0, 5, true);
-		expect(clamped).toEqual({ value: 'a\nb', start: 0, end: 1 });
+		expect(clamped).toEqual({ value: 'a\nb', start: 0, end: 2 });
 
 		// Shift+Tab at offset 0 on a leading blank line leaves the newline intact
 		const blankFirst = tab('\n{title}', 0, 0, true);
