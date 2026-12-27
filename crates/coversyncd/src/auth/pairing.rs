@@ -244,6 +244,17 @@ mod tests {
         }
     }
 
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_code_works_once_even_before_its_device_has_the_token() {
+        let t0 = Instant::now();
+        let mut p = Pairings::default();
+        let (id, code) = waiting(&mut p, t0);
+        p.redeem(&code, t0).unwrap();
+        assert!(matches!(p.status(&id, t0), Some(Status::Waiting { .. })));
+        assert_eq!(p.redeem(&code, t0), Err(Refused::Used));
+    }
+
     #[test]
     fn an_expired_code_is_forgotten_a_while_later() {
         let t0 = Instant::now();

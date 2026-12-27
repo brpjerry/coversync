@@ -330,6 +330,10 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
     assert_eq!(body(res).await["setup"]["allow_http"], true);
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(app.send_from("100.64.0.7:5000", pair(&code)).await).await;
+    app.pairing_setup(&cookie, false).await;
+    let (_, code) = app.new_code(&cookie, phone()).await;
+    let res = app.send_from(LAN, pair(&code)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
 /// JSON that nests far past serde_json's depth limit by hiding each layer in
@@ -463,7 +467,7 @@ async fn replacing_a_device_keeps_its_id() {
     let (id, code) = app
         .new_code(
             &cookie,
-            json!({ "name": "Pixel 8", "scope": "manage", "replace": device }),
+            json!({ "name": "Pixel 9", "scope": "sync", "replace": device }),
         )
         .await;
     let (same, new) = paired(app.send_from(LOCAL, pair(&code)).await).await;
@@ -471,12 +475,14 @@ async fn replacing_a_device_keeps_its_id() {
     assert_eq!(app.pairing(&cookie, &id).await["device"]["id"], device);
     let res = app.get("/api/status", Some(&old)).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app.get("/api/session", Some(&new)).await;
     assert_eq!(
-        app.get("/api/status", Some(&new)).await.status(),
-        StatusCode::OK
+        body(res).await,
+        json!({ "via": "token", "scope": "sync", "device": device })
     );
     let list = app.devices(&cookie).await;
     assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["name"], "Pixel 9");
     assert_eq!(list["devices"][0]["created_at"], created);
 
     // There's nothing to replace.
@@ -578,7 +584,6 @@ async fn devices_can_be_renamed_and_rescoped() {
 async fn using_a_token_notes_where_from_and_the_app_version() {
     let app = App::with_password();
     let (device, token) = app.device(Scope::Manage);
-    app.state.auth.store.forget_last_seen(device).unwrap();
     let mut req = request("GET", "/api/status", Some(&token), None);
     req.headers_mut()
         .insert("coversync-app-version", "0.2.0".parse().unwrap());

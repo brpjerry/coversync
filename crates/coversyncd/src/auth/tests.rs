@@ -234,10 +234,11 @@ async fn every_api_route_needs_a_login() {
             );
         }
     }
-    // Only the open ones are, and they're all registered.
-    for open in OPEN {
-        assert!(registered.iter().any(|p| p == open), "{open}");
-    }
+    // Only these are open.
+    assert_eq!(
+        OPEN,
+        ["/api/hello", "/api/login", "/api/logout", "/api/pair"]
+    );
     // The UI's own files are open: it shows its login view on a 401.
     for path in ["/", "/index.html", "/?view=library"] {
         let status = app.get(path, None).await.status();
@@ -426,8 +427,9 @@ async fn app_tokens_open_the_api_by_scope() {
     assert_eq!(res.status(), StatusCode::OK);
 
     // A sync-only one opens the sync API, and little else.
-    let (id, sync) = app.device(Scope::Sync);
-    let res = app.get("/api/session", Some(&sync)).await;
+    let store = &app.state.auth.store;
+    store.update_device(id, None, Some(Scope::Sync)).unwrap();
+    let res = app.get("/api/session", Some(&token)).await;
     assert_eq!(
         body(res).await,
         json!({ "via": "token", "scope": "sync", "device": id })
@@ -443,12 +445,15 @@ async fn app_tokens_open_the_api_by_scope() {
         .filter(|p| !OPEN.contains(&p.as_str()))
     {
         for method in ["GET", "POST", "PUT", "DELETE"] {
-            let res = app.call(method, path, &sync, Some(json!({}))).await;
-            let refused = res.status() == StatusCode::FORBIDDEN && code(res).await.1 == "sync_only";
+            let res = app.call(method, path, &token, Some(json!({}))).await;
+            let refused = res.status() == StatusCode::FORBIDDEN;
             let open = path == "/api/session"
                 || path.starts_with("/api/sync/v1/")
                 || (method == "GET" && readable.contains(&path.as_str()));
             assert_eq!(refused, !open, "{method} {path}");
+            if refused {
+                assert_eq!(code(res).await.1, "sync_only", "{method} {path}");
+            }
         }
     }
 

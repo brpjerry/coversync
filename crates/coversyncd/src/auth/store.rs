@@ -600,15 +600,9 @@ impl Store {
             ip: None,
         };
         let (id, token) = self.pair_device(&new, now)?.expect("a new device is added");
-        self.forget_last_seen(id)?;
-        Ok((id, token))
-    }
-
-    #[cfg(test)]
-    pub fn forget_last_seen(&self, id: i64) -> rusqlite::Result<()> {
         self.conn()
             .execute("UPDATE devices SET last_seen_at = NULL WHERE id = ?1", [id])?;
-        Ok(())
+        Ok((id, token))
     }
 }
 
