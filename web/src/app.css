@@ -216,6 +216,27 @@ button {
 	color: var(--accent);
 	background: color-mix(in oklab, var(--accent) 14%, transparent);
 }
+/* A line of text with an icon in front. */
+.icon-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	margin: 0;
+}
+.icon-line svg {
+	flex: none;
+	margin-top: 2px;
+}
+/* A small round label: a state or a count. */
+.pill {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-3);
+	background: var(--surface-hover);
+}
 /* A progress bar: its span is filled up to --p, from 0 to 1. */
 .progress-bar {
 	height: 6px;
@@ -518,6 +539,13 @@ input[type='number'] {
 		background 160ms,
 		color 160ms,
 		transform 160ms var(--ease-out);
+}
+/* A small one, --size wide: the x that clears or removes something. */
+.icon-btn.sm {
+	flex: none;
+	width: var(--size, 28px);
+	height: var(--size, 28px);
+	color: var(--text-3);
 }
 .icon-btn:hover {
 	background: var(--surface-hover);

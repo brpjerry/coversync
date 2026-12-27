@@ -140,7 +140,7 @@
 							<span class="choice-title mode-title">
 								<m.icon size={16} />
 								{m.label}
-								{#if m.id === 'copy'}<span class="default">Default</span>{/if}
+								{#if m.id === 'copy'}<span class="pill">Default</span>{/if}
 							</span>
 							<span class="choice-desc">{m.description}</span>
 						</label>
@@ -408,14 +408,6 @@
 	}
 	.on .mode-title :global(svg) {
 		color: var(--accent);
-	}
-	.default {
-		padding: 1px 8px;
-		border-radius: 999px;
-		font-size: 11px;
-		font-weight: 600;
-		color: var(--text-3);
-		background: var(--surface-hover);
 	}
 
 	.blocked {

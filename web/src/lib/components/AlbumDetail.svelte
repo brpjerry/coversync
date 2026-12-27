@@ -397,7 +397,7 @@
 												<span class="title">
 													<span class="name-line">
 														<span class="name">{t.title}</span>
-														{#if t.hidden}<span class="hidden-pill">Hidden</span>{/if}
+														{#if t.hidden}<span class="pill">Hidden</span>{/if}
 													</span>
 													{#if t.artist !== album.artist}<span class="sub">{t.artist}</span>{/if}
 												</span>
@@ -809,16 +809,6 @@
 	.row.hidden-track:hover,
 	.row.hidden-track.current {
 		opacity: 1;
-	}
-	.hidden-pill {
-		flex: none;
-		padding: 1px 7px;
-		border-radius: 999px;
-		font-size: 11px;
-		font-weight: 560;
-		color: var(--text-3);
-		background: var(--surface);
-		border: 1px solid var(--border);
 	}
 	.hidden-bar {
 		margin: 14px 16px 0;

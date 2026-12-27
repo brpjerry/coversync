@@ -52,7 +52,7 @@
 						<span class="tab-label">{appearance.label(id)}</span>
 						<span class="tab-actions">
 							<button
-								class="mini"
+								class="icon-btn sm"
 								onclick={() => list.move(id, -1)}
 								disabled={i === 0}
 								aria-label="Move {appearance.label(id)} up"
@@ -60,7 +60,7 @@
 								<ChevronUp size={16} />
 							</button>
 							<button
-								class="mini"
+								class="icon-btn sm"
 								onclick={() => list.move(id, 1)}
 								disabled={i === list.items.length - 1}
 								aria-label="Move {appearance.label(id)} down"
@@ -68,7 +68,7 @@
 								<ChevronDown size={16} />
 							</button>
 							<button
-								class="mini remove"
+								class="icon-btn sm remove"
 								onclick={() => list.remove(id)}
 								disabled={!list.removable(id)}
 								title={list.removable(id) ? undefined : 'Keep at least one'}
@@ -176,25 +176,12 @@
 		display: flex;
 		gap: 2px;
 	}
-	.mini {
-		display: grid;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		border-radius: 8px;
-		color: var(--text-3);
-		transition:
-			background 140ms,
-			color 140ms;
-	}
-	.mini:hover:not(:disabled) {
-		background: var(--surface-hover);
-		color: var(--text);
-	}
-	.mini.remove:hover:not(:disabled) {
+	.remove:hover {
 		color: var(--danger);
 	}
-	.mini:disabled {
+	.icon-btn:disabled {
+		background: none;
+		color: var(--text-3);
 		opacity: 0.3;
 		cursor: default;
 	}

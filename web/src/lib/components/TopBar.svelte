@@ -119,7 +119,7 @@
 		/>
 		{#if query}
 			<button
-				class="clear"
+				class="icon-btn sm clear"
 				onclick={() => (query = '')}
 				aria-label="Clear search"
 				transition:fade={{ duration: 120 }}
@@ -148,7 +148,7 @@
 				<v.icon size={15} strokeWidth={1.9} />
 				{v.label}
 				{#if counts[v.id] !== null}
-					<span class="badge tabular" in:fade={{ duration: 200 }}>{count(counts[v.id]!)}</span>
+					<span class="pill badge tabular" in:fade={{ duration: 200 }}>{count(counts[v.id]!)}</span>
 				{/if}
 			</button>
 		{/each}
@@ -319,11 +319,7 @@
 		color: var(--text-3);
 	}
 	.clear {
-		display: grid;
-		place-items: center;
-		width: 22px;
-		height: 22px;
-		border-radius: 999px;
+		--size: 22px;
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}
@@ -361,12 +357,6 @@
 	}
 	.badge {
 		min-width: 20px;
-		padding: 1px 7px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
-		background: var(--surface-hover);
-		color: var(--text-3);
 		transition:
 			background 240ms,
 			color 240ms;
