@@ -1098,7 +1098,7 @@ systemctl --user status coversync-agent    # what it's doing, in a line
   device's auto sync settings change, it syncs at once if something is waiting.
 - **Sync conditions** configured in Sync setup apply to auto sync:
   unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). A sync it started stops
+  (detected via UPower, i.e., not on battery). An active auto sync stops
   when the network becomes metered or the charger is unplugged, and resumes once
   the conditions are met again. A condition switched on in Sync setup during a
   sync applies from the next one. **Sync now** always runs immediately
