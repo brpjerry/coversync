@@ -18,7 +18,7 @@
 {#if changes > 0 || saving}
 	<div class="savebar" transition:fly={{ y: 24, duration: 320, easing: cubicOut }}>
 		<span class="summary tabular">
-			{#key changes}<b in:fly={{ y: 6, duration: 200 }}>{changes}</b>{/key}
+			<b>{changes}</b>
 			unsaved {changes === 1 ? 'change' : 'changes'}
 		</span>
 		<div class="buttons">

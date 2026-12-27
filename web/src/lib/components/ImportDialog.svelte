@@ -709,7 +709,7 @@
 					{#if outstanding === 0}
 						{artNeeded ? 'All required tags and album art are set.' : 'All required tags are set.'}
 					{:else}
-						{#key outstanding}<b in:fly={{ y: -6, duration: 200 }}>{statusText()}</b>{/key}
+						<b>{statusText()}</b>
 						Required by Library rules{requiredAlbumCols.length ||
 						failing.some((k) => !albumKinds.includes(k))
 							? ' and folder structure'
