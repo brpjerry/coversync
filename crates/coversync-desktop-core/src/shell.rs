@@ -1365,6 +1365,7 @@ mod tests {
         );
         assert!(fixture.settings().paired.is_empty());
         assert_eq!(fixture.settings().server, None);
+        assert!(shell.remembered().is_empty());
     }
 
     #[test]

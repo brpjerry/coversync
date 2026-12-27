@@ -116,7 +116,6 @@ mod tests {
         let read = |json: &str| Request::read(json.as_bytes());
         for sent in [
             r#"{"cmd":"status","args":{}}"#,
-            r#"{"cmd":"connect","args":{"server":"https://a/","without_token":true}}"#,
             r#"{"cmd":"check","args":{"server":"https://a/"}}"#,
             r#"{"cmd":"pair","args":{"server":"https://a/","code":"K7QM-4ZTD"}}"#,
             r#"{"cmd":"forget","args":{"server":"https://a/"}}"#,
@@ -127,6 +126,10 @@ mod tests {
         ] {
             assert!(read(sent).is_ok(), "{sent}");
         }
+        assert!(matches!(
+            read(r#"{"cmd":"connect","args":{"server":"https://a/","without_token":true}}"#),
+            Ok(Request::Connect { server: Some(s), without_token: true }) if s == "https://a/"
+        ));
         // The server in use again, with its token.
         assert!(matches!(
             read(r#"{"cmd":"connect","args":{"server":null}}"#),

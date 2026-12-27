@@ -87,7 +87,6 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn has_every_file_the_pages_load() {
-        let mut loaded = 0;
         for page in PAGES
             .iter()
             .filter(|page| page.content_type.starts_with("text/"))
@@ -102,14 +101,14 @@ mod tests {
                 for rest in text.split(before).skip(1) {
                     let name = rest.split(quote).next().unwrap();
                     assert!(find(&format!("/{name}")).is_some(), "{}: {name}", page.path);
-                    loaded += 1;
                 }
             }
         }
-        assert!(loaded > 0);
-        for url in [FALLBACK, SETTINGS] {
+        for (url, script) in [(FALLBACK, "fallback.js"), (SETTINGS, "settings.js")] {
             assert!(is_app_page(url), "{url}");
-            assert!(find(url.strip_prefix(ORIGIN).unwrap()).is_some(), "{url}");
+            let page = find(url.strip_prefix(ORIGIN).unwrap()).unwrap();
+            let html = std::str::from_utf8(page.body).unwrap();
+            assert!(html.contains(&format!("src=\"{script}\"")), "{url}");
         }
     }
 }
