@@ -209,7 +209,7 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 14px;
 	}
 	.verdict {

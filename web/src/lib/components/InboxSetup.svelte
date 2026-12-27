@@ -129,20 +129,24 @@
 			<div class="card-body">
 				<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
 					{#each modes as m (m.id)}
-						<label class={['mode', { on: inboxSetup.ingest === m.id }]}>
+						<label class={['choice', { on: inboxSetup.ingest === m.id }]}>
 							<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
-							<span class="mode-title">
+							<span class="choice-title mode-title">
 								<m.icon size={16} />
 								{m.label}
 								{#if m.id === 'copy'}<span class="default">Default</span>{/if}
 							</span>
-							<span class="mode-desc">{m.description}</span>
+							<span class="choice-desc">{m.description}</span>
 						</label>
 					{/each}
 				</div>
 
 				{#if inboxSetup.ingest === 'move' && moveBlocked}
-					<div class="warn" role="note" transition:slide={{ duration: 260, easing: cubicOut }}>
+					<div
+						class="warn-box blocked"
+						role="note"
+						transition:slide={{ duration: 260, easing: cubicOut }}
+					>
 						<TriangleAlert size={18} />
 						<p>
 							<strong>Move isn't available here.</strong> coversyncd doesn't have write access to
@@ -398,59 +402,10 @@
 		grid-template-columns: 1fr 1fr;
 		gap: 14px;
 	}
-	.mode {
-		position: relative;
-		display: grid;
-		align-content: start;
-		gap: 6px;
-		padding: 16px 18px 18px;
-		border-radius: 16px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		cursor: pointer;
-		transition:
-			border-color 200ms,
-			background 200ms,
-			box-shadow 260ms,
-			transform 200ms var(--ease-out);
-	}
-	.mode:hover:not(.on) {
-		border-color: var(--border-strong);
-		transform: translateY(-1px);
-	}
-	.mode.on {
-		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 12%, transparent);
-	}
-	/* The radio stays native (keyboard and screen readers) but sits in the corner. */
-	.mode input {
-		position: absolute;
-		top: 16px;
-		right: 16px;
-		appearance: none;
-		margin: 0;
-		width: 18px;
-		height: 18px;
-		border-radius: 999px;
-		border: 1.5px solid var(--border-strong);
-		background: var(--bg);
-		cursor: pointer;
-		transition:
-			border-color 160ms,
-			box-shadow 220ms var(--ease-spring);
-	}
-	.mode input:checked {
-		border-color: var(--accent);
-		box-shadow: inset 0 0 0 4px var(--bg-raised);
-		background: var(--accent);
-	}
 	.mode-title {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-weight: 620;
-		font-size: 15px;
 	}
 	.on .mode-title :global(svg) {
 		color: var(--accent);
@@ -463,30 +418,9 @@
 		color: var(--text-3);
 		background: var(--surface-hover);
 	}
-	.mode-desc {
-		font-size: 13.5px;
-		color: var(--text-2);
-	}
 
-	.warn {
-		display: flex;
-		gap: 12px;
-		align-items: flex-start;
+	.blocked {
 		margin-top: 14px;
-		padding: 12px 16px;
-		border-radius: 12px;
-		background: var(--warn-surface);
-		border: 1px solid var(--warn-border);
-		color: var(--warn-text);
-		font-size: 13.5px;
-	}
-	.warn :global(svg) {
-		flex: none;
-		margin-top: 1px;
-		color: var(--warn);
-	}
-	.warn p {
-		margin: 0;
 	}
 
 	.folders {
@@ -566,7 +500,7 @@
 		border-radius: 10px;
 		border: 1px solid var(--border-strong);
 		background: var(--surface);
-		font-family: var(--mono, ui-monospace, monospace);
+		font-family: var(--mono);
 		font-size: 13px;
 		color: var(--text);
 	}

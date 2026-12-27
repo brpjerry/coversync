@@ -9,6 +9,7 @@
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import SaveBar from './SaveBar.svelte';
+	import Segmented from './Segmented.svelte';
 
 	let { back }: { back: Back } = $props();
 
@@ -156,23 +157,15 @@
 								autocomplete="off"
 								aria-label={`Custom tag ${i + 1} name`}
 							/>
-							<div class="scope" role="group" aria-label={`Custom tag ${i + 1} scope`}>
-								<button
-									type="button"
-									class="scope-btn"
-									aria-pressed={tag.scope === 'album'}
-									onclick={() => (tag.scope = 'album')}
-								>
-									Album
-								</button>
-								<button
-									type="button"
-									class="scope-btn"
-									aria-pressed={tag.scope === 'track'}
-									onclick={() => (tag.scope = 'track')}
-								>
-									Track
-								</button>
+							<div class="scope">
+								<Segmented
+									label={`Custom tag ${i + 1} scope`}
+									options={[
+										{ value: 'album', label: 'Album' },
+										{ value: 'track', label: 'Track' }
+									]}
+									bind:value={tag.scope}
+								/>
 							</div>
 							<button
 								class="remove"
@@ -258,33 +251,6 @@
 	input.bad {
 		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 	}
-	.scope {
-		display: inline-grid;
-		grid-auto-flow: column;
-		padding: 3px;
-		border-radius: 10px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		gap: 2px;
-	}
-	.scope-btn {
-		height: 32px;
-		padding: 0 11px;
-		border-radius: 7px;
-		font-size: 13px;
-		font-weight: 520;
-		color: var(--text-2);
-		transition:
-			background 140ms,
-			color 140ms;
-	}
-	.scope-btn:hover:not([aria-pressed='true']) {
-		color: var(--text);
-	}
-	.scope-btn[aria-pressed='true'] {
-		background: var(--accent);
-		color: var(--accent-ink);
-	}
 	.row-meta,
 	.row-err {
 		margin: 0;
@@ -326,7 +292,6 @@
 		}
 		.scope {
 			grid-column: 1 / -1;
-			justify-self: start;
 		}
 	}
 </style>

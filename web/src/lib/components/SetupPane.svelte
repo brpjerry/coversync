@@ -120,6 +120,32 @@
 	.setup :global(.card-body) {
 		padding: 20px 24px 24px;
 	}
+	.setup :global(.suggestion) {
+		max-width: 100%;
+		padding: 5px 10px;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		font-family: var(--mono);
+		font-size: 12px;
+		text-align: left;
+		/* A structure with no spaces would otherwise widen the whole screen on phones. */
+		overflow-wrap: anywhere;
+		color: var(--text-2);
+		transition:
+			border-color 160ms,
+			color 160ms,
+			background 160ms;
+	}
+	.setup :global(.suggestion:hover) {
+		border-color: var(--border-strong);
+		color: var(--text);
+	}
+	.setup :global(.suggestion.on) {
+		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
+		color: var(--text);
+	}
 	.setup :global(.notice) {
 		display: flex;
 		align-items: center;
