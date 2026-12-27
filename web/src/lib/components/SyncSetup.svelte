@@ -444,12 +444,12 @@
 		</header>
 		<div class="card-body pairing">
 			<Toggle
-				bind:checked={syncSetup.allowHttp}
+				bind:checked={syncSetup.draft.allow_http}
 				label="Allow pairing over plain HTTP"
 				description="Only for already-encrypted networks such as Tailscale or WireGuard. Not needed for HTTPS or local pairing."
 				disabled={!devices.canManage}
 			/>
-			{#if syncSetup.allowHttp}
+			{#if syncSetup.draft.allow_http}
 				<div class="warn-box" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
 					<TriangleAlert size={17} />
 					<p>
