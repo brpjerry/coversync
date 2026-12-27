@@ -1,9 +1,5 @@
-//! Splitting tags that name people into one name each.
-//!
-//! A tag can join several names with a phrase, "Ado feat. Eve" or
-//! "Hoshizora Rin (CV. Iida Riho)". Library setup lists such phrases; the
-//! import and MusicBrainz's suggestions put the separator in their place, and
-//! filters offer each name on its own.
+//! Splitting tags that name people ("Ado feat. Eve") into one name each, at the
+//! phrases Library setup lists.
 
 use std::collections::HashMap;
 use std::ops::Range;

@@ -1,15 +1,11 @@
-//! Keeping a Library album where the folder structure says: after its tags
-//! are saved, each file goes to the path its tags now give, and the album's
-//! other files (its cover file, say) follow it out of a folder it leaves.
+//! Keeping a Library album where the folder structure says: after a save, each
+//! track goes to the path its tags now give. Covers follow when the tracks leave
+//! a folder together and no other audio stays in it.
 //!
-//! Every path is opened one name at a time from the Library folder, never
-//! following a link (`O_NOFOLLOW`), and no move replaces anything
-//! (`RENAME_NOREPLACE`): a link in the Library can't send a file outside it,
-//! or take one from there. A save records its moves in the Library's
-//! database before it makes any, and the index takes the new paths and
-//! forgets the record in one transaction (see [`Library::upsert_moving`]);
-//! moves left unindexed, by a failure or by coversyncd stopping, are put
-//! back by [`recover`].
+//! Paths are opened one name at a time, never following a link, and no move
+//! replaces anything. A save records its moves in the Library's database first,
+//! and the index clears the record as it takes the new paths (see
+//! [`Library::upsert_moving`]); [`recover`] puts back moves left unindexed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -30,7 +26,6 @@ use crate::inbox::own;
 use crate::template::{self, Template};
 use crate::{Error, Result, cover, random_id, rules, scan, tags};
 
-/// A file to move, or moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {
     pub from: PathBuf,

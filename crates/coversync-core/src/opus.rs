@@ -1,9 +1,6 @@
-//! FLACs made into Opus files, for devices that take those. ffmpeg encodes
-//! the audio, and lofty puts the FLAC's comments and pictures beside it.
-//!
-//! With the same ffmpeg, what comes out depends on the FLAC, the bitrate and
-//! the art width alone.
-//! A FLAC whose tags changed takes its audio from the file made before
+//! FLACs made into Opus files, for devices that take those. With the same
+//! ffmpeg, what comes out depends on the FLAC, the bitrate and the art width
+//! alone. A FLAC whose tags changed takes its audio from the file made before
 //! ([`Flac::retag`]), and comes out as encoding it again would have.
 
 use std::fs::{self, File};
