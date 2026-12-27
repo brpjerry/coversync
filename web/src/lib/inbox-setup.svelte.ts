@@ -9,10 +9,10 @@ import {
 	type IngestMode,
 	type InboxSetupResponse
 } from './api';
-import { SetupStore } from './setup-store.svelte';
+import { OldSetupStore } from './old-setup-store.svelte';
 import { toast } from './toast.svelte';
 
-class InboxSetupStore extends SetupStore<InboxSetupResponse> {
+class InboxSetupStore extends OldSetupStore<InboxSetupResponse> {
 	unhiding = $state(false);
 	/** As last saved on the daemon. */
 	saved = $state({

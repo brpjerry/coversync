@@ -2,10 +2,10 @@
 // The devices themselves are in devices.svelte.ts.
 
 import { api, type PairingSetupResponse } from './api';
-import { SetupStore } from './setup-store.svelte';
+import { OldSetupStore } from './old-setup-store.svelte';
 import { toast } from './toast.svelte';
 
-class SyncSetupStore extends SetupStore<PairingSetupResponse> {
+class SyncSetupStore extends OldSetupStore<PairingSetupResponse> {
 	/** As last saved on the daemon. */
 	savedAllowHttp = $state(false);
 	/** Being edited. */
