@@ -793,11 +793,8 @@ by `/api/status`. The counter increments once for each committed batch of
 changes: an import, a tag edit, or a scan that detects added, modified, or
 removed files (large scans and imports commit in multiple batches). Devices
 detect updates from the sync API's `target`, a hash of the files they should
-hold. If a Library's counter is ever lower than the highest value this
-installation previously recorded (for example, after restoring an older backup),
-`coversyncd` assigns a new Library ID so clients start fresh rather than trusting
-stale state. Moving a Library to another installation keeps its existing ID.
-Older `coversyncd` versions, back to v0.1.0, can still open the database.
+hold. A Library moved to another installation or restored from a backup keeps its
+ID. Older `coversyncd` versions, back to v0.1.0, can still open the database.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
