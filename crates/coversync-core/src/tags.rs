@@ -1550,6 +1550,15 @@ pub fn check_kinds(
     }
     let mut values = values_of(&tag);
     read_unmapped_kinds(&tag, custom, &mut values);
+    // What a frame set aside gives (the day of a date with a time, say)
+    // stays unless it's edited.
+    if aside.iter().any(|frame| !frame.replaced) {
+        for (id, value) in read_kinds(path, false, custom)?.values {
+            if !kinds.iter().any(|(kind, _)| *kind == id) {
+                values.entry(id).or_insert(value);
+            }
+        }
+    }
     // Vorbis comments get those lofty has no key for only as they're written.
     for (id, value) in kinds {
         if *id == rules::COLLECTION || rules::custom_tag(id, custom).is_some() {
@@ -1945,7 +1954,6 @@ mod tests {
         assert_eq!(vorbis(&src).1.len(), comments.len());
     }
 
-    // Bugs caught: 0, False positives: 0
     // A preview of a save shows what the check gives.
     // Bugs caught: 0, False positives: 0
     #[test]
@@ -1997,6 +2005,7 @@ mod tests {
             }
         }
     }
+    // Bugs caught: 0, False positives: 0
 
     #[test]
     fn the_collection_and_custom_tags_are_held_in_each_formats_own_way() {
@@ -3027,7 +3036,7 @@ mod tests {
         file[3] == 4 && file.windows(frame.len()).any(|w| w == frame)
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 1, False positives: 0
     #[test]
     fn an_mp3s_unreadable_fields_are_left_out_but_kept_by_edits() {
         let dir = tempfile::tempdir().unwrap();
@@ -3120,10 +3129,12 @@ mod tests {
             // As an import copies it, then edited twice: the second edit
             // reads what the first wrote.
             let genre = [("genre", "Rock".to_string())];
-            check_kinds(&path, &genre, &[]).unwrap();
+            let checked = check_kinds(&path, &genre, &[]).unwrap();
             let _ = fs::remove_file(&copy);
             copy_with_tags(&path, &copy, &genre, None, false).unwrap();
             check_saved(&copy);
+            let saved = read_kinds(&copy, false, &[]).unwrap().values;
+            assert_eq!(checked, saved, "{unread:?}");
             for album in ["One", "Two"] {
                 let edit = [("album", album.into())];
                 write(&path, &edit, &[]).unwrap();
