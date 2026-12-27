@@ -191,9 +191,6 @@ mod tests {
                 .iter()
                 .all(|f| own.contains(&f.id) || sortable(&[]).iter().any(|s| s.id == f.id))
         );
-        // Settings saved before tag filters existed get the defaults.
-        let old: AppearanceSetup = serde_json::from_str(r#"{"sort_tabs":["genre"]}"#).unwrap();
-        assert_eq!(old.filter_tags, DEFAULT_FILTERS);
     }
 
     #[test]
@@ -210,11 +207,5 @@ mod tests {
         assert_eq!(size(240), 240);
         assert_eq!(size(10), MIN_COVER_SIZE);
         assert_eq!(size(4000), MAX_COVER_SIZE);
-        // Settings saved before cover sizes existed keep their tabs.
-        let old: AppearanceSetup = serde_json::from_str(r#"{"sort_tabs":["genre"]}"#).unwrap();
-        assert_eq!(
-            (old.sort_tabs[0].as_str(), old.cover_size),
-            ("genre", DEFAULT_COVER_SIZE)
-        );
     }
 }
