@@ -1578,6 +1578,7 @@ mod tests {
     use super::*;
     use crate::samples::{self, flac, flac_with};
     use crate::scan_now as rescan_now;
+    use crate::suggest::Snapshot;
 
     /// A daemon's state over an Inbox holding one album and an empty Library
     /// folder, scanned; the Inbox album's id; and the folder, removed with it.
@@ -2769,7 +2770,8 @@ mod tests {
     async fn suggestions_are_forgotten_when_names_would_split_or_join_otherwise() {
         let (state, _, _dir) = daemon();
         let library = state.lib.library_setup().unwrap();
-        state.identify.finished("a");
+        let failed = || Snapshot::Failed { error: "x".into() };
+        state.identify.stand_in("a", failed());
         // Saved as it was: kept.
         let _ = save_library_setup(State(state.clone()), Json(library.clone()))
             .await
@@ -2782,7 +2784,7 @@ mod tests {
             .unwrap();
         assert_eq!(state.identify.count(), 0);
         // The separator alone, from the setup as saved now.
-        state.identify.finished("a");
+        state.identify.stand_in("a", failed());
         let mut separator = state.lib.library_setup().unwrap();
         separator.rules.separator = " / ".into();
         let _ = save_library_setup(State(state.clone()), Json(separator))
@@ -2790,7 +2792,7 @@ mod tests {
             .unwrap();
         assert_eq!(state.identify.count(), 0);
         // And the substitutions.
-        state.identify.finished("a");
+        state.identify.stand_in("a", failed());
         let mut substitutions = state.lib.library_setup().unwrap();
         substitutions.rules.substitutions = vec![coversync_core::substitute::Substitution {
             expression: "s/a/b/".into(),

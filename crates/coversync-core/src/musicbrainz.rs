@@ -366,11 +366,7 @@ impl Client<'_> {
 
     /// A release with its tracks, credits, labels and genres.
     pub fn release(&self, id: &str) -> Result<Answer<Release>> {
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         self.get(
             &format!("{MUSICBRAINZ_URL}/release/{id}"),
             RELEASE_QUERY,
@@ -518,6 +514,11 @@ fn mb_request(url: &str, query: &[(&str, &str)]) -> String {
         "{url} {}",
         serde_json::to_string(query).expect("a query serializes")
     )
+}
+
+/// What a release's answer is saved under.
+pub fn release_request(id: &str) -> String {
+    mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY)
 }
 
 /// Each fingerprint's matches, as AcoustID sent them.
@@ -823,6 +824,17 @@ pub fn is_mbid(id: &str) -> bool {
         })
 }
 
+/// An error unless `id` is a MusicBrainz id.
+pub fn check_mbid(id: &str) -> Result<()> {
+    if is_mbid(id) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "'{id}' isn't a valid MusicBrainz ID."
+        )))
+    }
+}
+
 /// The body of MusicBrainz's answer to a request.
 fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
     if cfg!(test) {
@@ -935,11 +947,7 @@ pub fn front_cover(
     ];
     for (path, id, from) in places {
         let Some(id) = id else { continue };
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         for size in ["front", "front-1200"] {
             match fetch_image(
                 &format!("{COVER_ART_URL}/{path}/{id}/{size}"),
@@ -979,7 +987,7 @@ mod tests {
         let id = "00000000-0000-4000-8000-00000000c0de";
         cache.put(
             Service::MusicBrainz,
-            &mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY),
+            &release_request(id),
             &format!(r#"{{"id": "{id}", "title": "Saved", "new-field": 1}}"#),
         );
         let found = client.release(id).unwrap();

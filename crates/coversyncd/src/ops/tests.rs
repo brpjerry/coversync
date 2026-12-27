@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use coversync_core::Collection;
+use coversync_core::identify::{Stage, Step};
 use coversync_core::rules::{CustomTag, CustomTagScope};
 
 use super::albums::{
@@ -19,7 +20,7 @@ use crate::Shared;
 use crate::events::Notice;
 use crate::samples::flac;
 use crate::scan_now;
-use crate::suggest::IdentifyRequest;
+use crate::suggest::{IdentifyRequest, Snapshot};
 
 fn setup_state(dir: &Path) -> Shared {
     let inbox = dir.join("inbox");
@@ -595,29 +596,27 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
     let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let album_id = "album-replaced".to_string();
-    state.identify.running(&album_id);
+    let step = Step {
+        stage: Stage::Reading,
+        done: 0,
+        total: 1,
+    };
+    state.identify.stand_in(&album_id, Snapshot::Running(step));
 
-    let s = state.clone();
-    let id_c = album_id.clone();
-    let waiter = tokio::spawn(async move {
-        identify_and_wait(
-            &s,
-            IdentifyRequest {
-                album_id: id_c,
-                release_id: None,
-                romanize: None,
-                refresh: false,
-                fresh: false,
-            },
-            Duration::from_secs(5),
-            |_, _, _| async {},
-        )
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    state.identify.forget(&album_id);
-
-    let err = waiter.await.unwrap().expect_err("must fail when forgotten");
+    let err = identify_and_wait(
+        &state,
+        IdentifyRequest {
+            album_id: album_id.clone(),
+            release_id: None,
+            romanize: None,
+            refresh: false,
+            fresh: false,
+        },
+        Duration::from_secs(5),
+        |_, _, _| async { state.identify.forget(&album_id) },
+    )
+    .await
+    .expect_err("must fail when forgotten");
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
 
