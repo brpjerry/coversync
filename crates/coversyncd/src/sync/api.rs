@@ -2,7 +2,7 @@
 //! token made the request; a `sync` token may use all of them. A browser's
 //! login isn't a device and is turned away.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::fs::File;
 use std::sync::{Arc, Mutex};
@@ -144,22 +144,20 @@ struct Reconcile {
     /// The folder is the one the server knows, by its marker.
     known: bool,
     listing: Vec<Listed>,
-    listed: bool,
-    /// Files to sample: the ranges asked for, and the contents of their
-    /// size they could be, shared by every file of that size.
-    wanted: HashMap<String, Arc<Wanted>>,
+    /// What the listing is compared with, once it's complete.
     target: Option<Arc<Target>>,
+    /// Files to sample, each with the contents of its size.
+    wanted: HashMap<String, Arc<Wanted>>,
     /// Files found to hold a content, by path.
     matched: HashMap<String, String>,
-    /// Candidates' own samples, read once for every part of the samples.
-    samples: Arc<Mutex<HashMap<String, String>>>,
 }
 
-/// Contents of one size: the ranges whose sample tells them apart, and
-/// which contents they are.
+/// The contents of one size.
 struct Wanted {
+    /// The ranges whose sample tells them apart.
     ranges: Vec<[u64; 2]>,
-    candidates: Vec<String>,
+    /// Each one's hash, by its sample.
+    contents: HashMap<String, String>,
 }
 
 /// What Sync setup shows of a session under way.
@@ -286,28 +284,20 @@ async fn reconcile(
     let device = device(&access)?;
     let mut listed: Vec<Listed> = lines(&body)?;
     listed.retain(|l| valid_path(&l.path));
-    let last = part.last == Some(1);
-    state.sync.sessions.with(&id, device, |s| {
+    let Some((listing, known)) = state.sync.sessions.with(&id, device, |s| {
         let r = s
             .reconcile
             .as_mut()
             .ok_or_else(|| bad("This session doesn't require reconciliation."))?;
-        if r.listed {
+        if r.target.is_some() {
             return Err(bad("File listing was already completed."));
         }
         r.listing.extend(listed);
-        r.listed = last;
-        Ok(())
-    })??;
-    if !last {
+        Ok((part.last == Some(1)).then(|| (r.listing.clone(), r.known)))
+    })??
+    else {
         return Ok(ndjson(String::new()));
-    }
-    let (listing, known) = state.sync.sessions.with(&id, device, |s| {
-        s.reconcile
-            .as_ref()
-            .map(|r| (r.listing.clone(), r.known))
-            .unwrap_or_default()
-    })?;
+    };
     let s = state.clone();
     // Read while no save moves files (see `AppState::moving`).
     let moving = state.moving.read().await;
@@ -361,37 +351,30 @@ async fn reconcile(
 /// areas and ends, so the sample tells the file apart from any of them.
 fn to_sample(target: &Target, listing: &[Listed]) -> Vec<(String, Arc<Wanted>)> {
     use rayon::prelude::*;
-    let mut by_size: HashMap<u64, Vec<&str>> = HashMap::new();
-    for e in &target.entries {
-        by_size.entry(e.size).or_default().push(&e.hash);
+    let listed: HashSet<u64> = listing.iter().map(|l| l.size).collect();
+    let mut by_size: HashMap<u64, BTreeSet<&str>> = HashMap::new();
+    for e in target.entries.iter().filter(|e| listed.contains(&e.size)) {
+        by_size.entry(e.size).or_default().insert(&e.hash);
     }
-    for hashes in by_size.values_mut() {
-        hashes.sort_unstable();
-        hashes.dedup();
-    }
-    let sizes: std::collections::HashSet<u64> = listing
-        .iter()
-        .map(|l| l.size)
-        .filter(|s| by_size.contains_key(s))
-        .collect();
-    // For each size, the union of its contents' ranges, and the contents
-    // those cover: one whose file couldn't be read isn't a candidate.
-    let by_size: HashMap<u64, Arc<Wanted>> = sizes
+    let by_size: HashMap<u64, Arc<Wanted>> = by_size
         .into_par_iter()
-        .filter_map(|size| {
-            let (mut all, mut candidates) = (Vec::new(), Vec::new());
-            for hash in &by_size[&size] {
-                if let Some(found) =
-                    source_file(target, hash).and_then(|(mut f, s)| ranges::ranges(&mut f, s).ok())
-                {
-                    all.extend(found);
-                    candidates.push(hash.to_string());
-                }
-            }
-            (!all.is_empty()).then(|| {
-                let ranges = ranges::merge(all, size);
-                (size, Arc::new(Wanted { ranges, candidates }))
-            })
+        .filter_map(|(size, hashes)| {
+            let areas = hashes.iter().filter_map(|hash| {
+                let mut file = source_file(target, hash)?;
+                ranges::ranges(&mut file, size).ok()
+            });
+            let ranges = ranges::merge(areas.flatten().collect(), size);
+            // The first of two contents with one sample wins.
+            let contents: HashMap<_, _> = hashes
+                .iter()
+                .rev()
+                .filter_map(|hash| {
+                    let mut file = source_file(target, hash)?;
+                    let sample = coversync_protocol::sample(&mut file, size, &ranges).ok()?;
+                    Some((sample, hash.to_string()))
+                })
+                .collect();
+            (!contents.is_empty()).then(|| (size, Arc::new(Wanted { ranges, contents })))
         })
         .collect();
     // Every file of a size shares its size's contents: a folder of many
@@ -404,24 +387,19 @@ fn to_sample(target: &Target, listing: &[Listed]) -> Vec<(String, Arc<Wanted>)> 
     out
 }
 
-/// A content's file, open, with its size, while it still holds the content.
-fn source_file(target: &Target, hash: &str) -> Option<(File, u64)> {
-    match target.source(hash)? {
-        Source::Library {
-            path,
-            size,
-            mtime_ns,
-        } => {
-            let f = File::open(path).ok()?;
-            let meta = f.metadata().ok()?;
-            (meta.len() == *size && coversync_core::hashes::mtime_ns(&meta).ok() == Some(*mtime_ns))
-                .then_some((f, *size))
+/// A content's file, open, while it still holds the content.
+fn source_file(target: &Target, hash: &str) -> Option<File> {
+    let source = target.source(hash)?;
+    let (Source::Library { path, size, .. } | Source::Made { path, size }) = source;
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let same = match source {
+        Source::Library { mtime_ns, .. } => {
+            coversync_core::hashes::mtime_ns(&meta).ok() == Some(*mtime_ns)
         }
-        Source::Made { path, size } => {
-            let f = File::open(path).ok()?;
-            (f.metadata().ok()?.len() == *size).then_some((f, *size))
-        }
-    }
+        Source::Made { .. } => true,
+    };
+    (meta.len() == *size && same).then_some(file)
 }
 
 /// `POST sessions/{s}/reconcile/samples`: the samples, in one request or
@@ -436,114 +414,29 @@ async fn samples(
 ) -> Answer {
     let device = device(&access)?;
     let sampled: Vec<Sampled> = lines(&body)?;
-    // The work to do: each sample with its ranges and candidates.
-    let (target, work, cache) = state.sync.sessions.with(&id, device, |s| {
-        let r = s
-            .reconcile
-            .as_ref()
-            .filter(|r| r.listed)
-            .ok_or_else(|| bad("Complete the file listing first."))?;
-        let target = r
-            .target
-            .clone()
-            .ok_or_else(|| bad("No file listing received yet."))?;
-        let work: Vec<(Sampled, Arc<Wanted>)> = sampled
-            .into_iter()
-            .filter_map(|x| {
-                let w = r.wanted.get(&x.path)?.clone();
-                Some((x, w))
-            })
-            .collect();
-        Ok::<_, Refusal>((target, work, r.samples.clone()))
-    })??;
-    // Read while no save moves files (see `AppState::moving`).
-    let moving = state.moving.read().await;
-    let matched = blocking(move || {
-        use rayon::prelude::*;
-        // Each size's contents once, however many listed files share it,
-        // and which sizes a file was sampled in (rather than hashed).
-        let mut groups: HashMap<*const Wanted, &Wanted> = HashMap::new();
-        let mut sampled_groups = std::collections::HashSet::new();
-        for (x, w) in &work {
-            groups.entry(Arc::as_ptr(w)).or_insert(w);
-            if x.hash.is_none() {
-                sampled_groups.insert(Arc::as_ptr(w));
-            }
-        }
-        // Each candidate's own sample, read once however many listed files
-        // it might be (a content's size, and so its ranges, are one), and
-        // only for sizes some file was sampled in.
-        let mut wanted: HashMap<&str, &Vec<[u64; 2]>> = HashMap::new();
-        for (key, w) in &groups {
-            if !sampled_groups.contains(key) {
-                continue;
-            }
-            for c in &w.candidates {
-                wanted.entry(c.as_str()).or_insert(&w.ranges);
-            }
-        }
-        let known = cache.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let read: Vec<(String, String)> = wanted
-            .into_par_iter()
-            .filter(|(hash, _)| !known.contains_key(*hash))
-            .filter_map(|(hash, ranges)| {
-                let (mut f, size) = source_file(&target, hash)?;
-                Some((
-                    hash.to_string(),
-                    coversync_protocol::sample(&mut f, size, ranges).ok()?,
-                ))
-            })
-            .collect();
-        let samples = {
-            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-            cache.extend(read);
-            cache.clone()
-        };
-        // Each size's contents by sample, and by hash, looked up rather
-        // than searched for every file. The first of two contents with one
-        // sample wins, as the candidates are in order.
-        let index: HashMap<*const Wanted, (HashMap<&str, &str>, std::collections::HashSet<&str>)> =
-            groups
-                .iter()
-                .map(|(key, w)| {
-                    let mut by_sample = HashMap::new();
-                    for c in &w.candidates {
-                        if let Some(sample) = samples.get(c.as_str()) {
-                            by_sample.entry(sample.as_str()).or_insert(c.as_str());
-                        }
-                    }
-                    let hashes = w.candidates.iter().map(String::as_str).collect();
-                    (*key, (by_sample, hashes))
-                })
-                .collect();
-        Ok(work
-            .iter()
-            .filter_map(|(x, w)| {
-                let (by_sample, hashes) = &index[&Arc::as_ptr(w)];
-                let hash = match (&x.hash, &x.sample) {
-                    (Some(hash), _) => *hashes.get(hash.as_str())?,
-                    (None, Some(sample)) => *by_sample.get(sample.as_str())?,
-                    (None, None) => return None,
-                };
-                Some((x.path.clone(), hash.to_string()))
-            })
-            .collect::<Vec<_>>())
-    })
-    .await?;
-    drop(moving);
     let finished = state.sync.sessions.with(&id, device, |s| {
-        let r = s.reconcile.as_mut()?;
-        r.matched.extend(matched);
-        if part.last != Some(1) {
-            return None;
+        let incomplete = || bad("Complete the file listing first.");
+        let r = s.reconcile.as_mut().ok_or_else(incomplete)?;
+        let target = r.target.clone().ok_or_else(incomplete)?;
+        for x in sampled {
+            let Some(wanted) = r.wanted.get(&x.path) else {
+                continue;
+            };
+            let found = match (x.hash, x.sample) {
+                (Some(hash), _) => target.source(&hash).map(|_| hash),
+                (None, Some(sample)) => wanted.contents.get(&sample).cloned(),
+                (None, None) => None,
+            };
+            if let Some(hash) = found {
+                r.matched.insert(x.path, hash);
+            }
         }
-        let r = s.reconcile.take()?;
-        Some(r)
-    })?;
-    let Some(r) = finished else {
+        let last = part.last == Some(1);
+        Ok::<_, Refusal>(s.reconcile.take_if(|_| last).map(|r| (r, target)))
+    })??;
+    let Some((r, target)) = finished else {
         return Ok(ndjson(String::new()));
     };
-    let target = r.target.clone().unwrap_or_default();
     let epoch = format!("e_{}", random_id());
     let mut before = HashMap::new();
     if r.known {
@@ -561,15 +454,13 @@ async fn samples(
     for l in r.listing {
         match r.matched.get(&l.path) {
             Some(hash) => {
-                let owner = target
-                    .at(&l.path)
-                    .filter(|e| &e.hash == hash)
-                    .or_else(|| owners.get(hash.as_str()).copied());
-                if target.at(&l.path).is_some_and(|e| &e.hash == hash) {
+                let here = target.at(&l.path).filter(|e| &e.hash == hash);
+                if here.is_some() {
                     adopted += 1;
                 } else {
                     moves += 1;
                 }
+                let owner = here.or_else(|| owners.get(hash.as_str()).copied());
                 inventory.insert(
                     l.path,
                     HeldFile {

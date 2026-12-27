@@ -853,6 +853,29 @@ async fn a_copied_folder_is_adopted_by_samples() {
     assert!(!d.state.sync.store.device(id).unwrap().remove_other);
 }
 
+// A client may send a file's whole hash instead of its sample.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_folder_check_takes_whole_hashes() {
+    let d = Daemon::new();
+    let (_, token) = d.device(Scope::Sync);
+    let phone = Client::new(&d, token, "phone");
+    let path = "Artist A/Album One/01 - One.flac";
+    let data = std::fs::read(d.library.join(path)).unwrap();
+    let start = SessionStart::default();
+    let started: SessionStarted = json(phone.post("/api/sync/v1/sessions", &start).await).await;
+    let check = format!("/api/sync/v1/sessions/{}/reconcile", started.session);
+    let listed = serde_json::json!({ "path": path, "size": data.len() }).to_string();
+    let url = format!("{check}?last=1");
+    let res = phone.post_lines(&url, vec![listed]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let hash = blake3::hash(&data).to_hex().to_string();
+    let hashed = serde_json::json!({ "path": path, "hash": hash }).to_string();
+    let url = format!("{check}/samples?last=1");
+    let done: ReconcileDone = json(phone.post_lines(&url, vec![hashed]).await).await;
+    assert_eq!((done.adopted, done.moves, done.other.files), (1, 0, 0));
+}
+
 #[tokio::test]
 async fn downloads_resume_and_changed_files_are_gone() {
     let d = Daemon::new();
