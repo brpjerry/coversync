@@ -1394,11 +1394,7 @@ pub fn suggest(
         Some(romanized) => (romanized, Some(&release)),
         None => (&release, None),
     };
-    // Picked by hand, named by the album's tags or found by them.
-    let vouched = chosen
-        || consensus(&evidence.tracks, "mb_release_id") == Some(release_id)
-        || evidence.method != Method::Acoustid;
-    let mapped = map_tracks(&evidence.tracks, displayed, original, vouched);
+    let mapped = map_tracks(&evidence.tracks, displayed, original);
     let other_artist = other_artist(&evidence.tracks, &release, displayed, &mapped, split);
     let mut notes = evidence.notes.clone();
     if !chosen {
@@ -1548,7 +1544,6 @@ fn map_tracks(
     tracks: &[Local],
     release: &Release,
     original: Option<&Release>,
-    vouched: bool,
 ) -> Vec<Option<(usize, usize, Via)>> {
     let positions: Vec<(usize, usize, u32, u32)> = release
         .media
@@ -1681,10 +1676,8 @@ fn map_tracks(
         }
     }
     // Numbers only mean the same thing when the release is laid out like the
-    // album, positioned audio/ISRC hits mostly agree with track numbering, and
-    // a lone unvouched audio/ISRC hit on a 3+ track album has corroboration;
+    // album, and positioned audio/ISRC hits mostly agree with track numbering;
     // otherwise track 3 is some other song.
-    let verified = out.iter().filter(|m| m.is_some()).count();
     let mut aligned_hits = 0usize;
     let mut misaligned_hits = 0usize;
     for (local, hit) in tracks.iter().zip(&out) {
@@ -1705,20 +1698,12 @@ fn map_tracks(
         }
     }
     let aligned = misaligned_hits == 0 || aligned_hits > misaligned_hits;
-    let corroborated = vouched
-        || verified == 0
-        || verified >= 2
-        || verified * 2 >= tracks.len()
-        || consensus(tracks, "mb_release_id") == Some(release.id.as_str())
-        || album_title_matches(tracks, release, original)
-        || has_title_match(tracks, &out, &taken, &positions, release, original);
     let same_shape = positions.len() == tracks.len()
         && release
             .media
             .iter()
             .all(|m| m.size() as usize == m.tracks.len())
-        && aligned
-        && corroborated;
+        && aligned;
     for (i, local) in tracks.iter().enumerate() {
         let Some(pos) = local.track.filter(|_| same_shape && out[i].is_none()) else {
             continue;
@@ -1791,50 +1776,6 @@ fn map_tracks(
         }
     }
     out
-}
-
-fn album_title_matches(tracks: &[Local], release: &Release, original: Option<&Release>) -> bool {
-    let Some(album) = consensus(tracks, "album")
-        .map(title_key)
-        .filter(|t| !t.is_empty())
-    else {
-        return false;
-    };
-    title_key(&release.title) == album || original.is_some_and(|o| title_key(&o.title) == album)
-}
-
-fn has_title_match(
-    tracks: &[Local],
-    out: &[Option<(usize, usize, Via)>],
-    taken: &HashSet<(usize, usize)>,
-    positions: &[(usize, usize, u32, u32)],
-    release: &Release,
-    original: Option<&Release>,
-) -> bool {
-    let mut free_titles: HashSet<String> = HashSet::new();
-    for &(m, t, _, _) in positions {
-        if taken.contains(&(m, t)) {
-            continue;
-        }
-        let k = fold(&release.media[m].tracks[t].title).to_lowercase();
-        if !k.is_empty() {
-            free_titles.insert(k);
-        }
-        if let Some(orig) = original {
-            let ok = fold(&orig.media[m].tracks[t].title).to_lowercase();
-            if !ok.is_empty() {
-                free_titles.insert(ok);
-            }
-        }
-    }
-    tracks.iter().zip(out).any(|(local, hit)| {
-        hit.is_none()
-            && local
-                .values
-                .get("title")
-                .map(|t| fold(t).to_lowercase())
-                .is_some_and(|k| !k.is_empty() && free_titles.contains(&k))
-    })
 }
 
 /// A release track's position as tracks are shown: "3", or "2-3" for disc 2
@@ -2083,7 +2024,7 @@ fn suggestions(
     original: Option<&Release>,
     split: &Splitter,
 ) -> Vec<TrackSuggestions> {
-    let mapped = map_tracks(tracks, release, original, false);
+    let mapped = map_tracks(tracks, release, original);
     track_suggestions(tracks, release, original, &mapped, split)
 }
 
@@ -3571,7 +3512,7 @@ mod tests {
             let mut track = local(1, values);
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
-            let mapped = map_tracks(&tracks, release, None, false);
+            let mapped = map_tracks(&tracks, release, None);
             other_artist(&tracks, release, shown, &mapped, &split)
         };
         let flag =
@@ -3634,7 +3575,7 @@ mod tests {
             let mut track = local(1, &[("artist", artist)]);
             track.recordings = vec![("rec-1".into(), "a1".into(), 1.0)];
             let tracks = [track];
-            let mapped = map_tracks(&tracks, &kate, None, false);
+            let mapped = map_tracks(&tracks, &kate, None);
             other_artist(&tracks, &kate, &kate, &mapped, &commas)
         };
         assert_eq!(by("Bush").as_deref(), Some("Kate Bush"));
@@ -3644,10 +3585,7 @@ mod tests {
     /// What `tracks` lack of the release, paired as identify pairs them: a
     /// track as "2 Title", a disc as "Disc 2, DVD-Video, 5 tracks".
     fn lacking(tracks: &[Local], release: &Release, original: Option<&Release>) -> Vec<String> {
-        listed(&missing(
-            release,
-            &map_tracks(tracks, release, original, false),
-        ))
+        listed(&missing(release, &map_tracks(tracks, release, original)))
     }
 
     fn listed(missing: &[Missing]) -> Vec<String> {
@@ -3769,7 +3707,7 @@ mod tests {
                 ("disc_number", "2"),
             ],
         )];
-        let mapped = map_tracks(&tracks, &r, None, false);
+        let mapped = map_tracks(&tracks, &r, None);
         assert_eq!(mapped[0], Some((1, 0, Via::Title)));
         assert_eq!(
             listed(&missing(&r, &mapped)),
@@ -3777,10 +3715,7 @@ mod tests {
         );
         // Without a disc number, the first.
         let tracks = [local(1, &[("title", "Thaw")])];
-        assert_eq!(
-            map_tracks(&tracks, &r, None, false)[0],
-            Some((0, 0, Via::Title))
-        );
+        assert_eq!(map_tracks(&tracks, &r, None)[0], Some((0, 0, Via::Title)));
     }
 
     #[test]
@@ -3805,7 +3740,7 @@ mod tests {
         let with_disc = |json: &str| {
             let mut r = release();
             r.media.push(serde_json::from_str(json).unwrap());
-            map_tracks(&numbered, &r, None, false)
+            map_tracks(&numbered, &r, None)
         };
         let unlisted = with_disc(r#"{"position": 2, "track-count": 1}"#);
         assert!(unlisted.iter().all(|m| m.is_none()));
@@ -4131,8 +4066,7 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn map_tracks_skips_position_pairing_when_unaligned_or_uncorroborated() {
-        let cache = LookupCache::in_memory();
+    fn map_tracks_pairs_by_number_unless_a_match_contradicts_it() {
         let four_track: Release = serde_json::from_str(
             r#"{
                 "id": "rel-4",
@@ -4191,23 +4125,15 @@ mod tests {
         contradicted[1]
             .recordings
             .push(("r4".into(), "a2".into(), 0.99));
-        let mapped = map_tracks(&contradicted, &four_track, None, false);
+        let mapped = map_tracks(&contradicted, &four_track, None);
         assert_eq!(mapped[0], None);
         assert_eq!(mapped[1], Some((0, 3, Via::Acoustid)));
         // Exact title match still works via Via::Title, never Via::Position.
         assert_eq!(mapped[2], Some((0, 2, Via::Title)));
         assert_eq!(mapped[3], None);
-        // Even when vouched (e.g. manual pick), an unaligned hit never pairs by position.
-        let mapped_vouched = map_tracks(&contradicted, &four_track, None, true);
-        assert_eq!(mapped_vouched[0], None);
-        assert_eq!(mapped_vouched[1], Some((0, 3, Via::Acoustid)));
-        assert_eq!(mapped_vouched[2], Some((0, 2, Via::Title)));
-        assert_eq!(mapped_vouched[3], None);
-
-        // 2. Same position (local track 4 -> release track 4), but lone 1-of-4
-        // hit with unrelated album title and no other matching track titles ->
-        // still no blind Via::Position pairing when unvouched.
-        let mut uncorroborated = vec![
+        // 2. A lone hit in its place (local track 4 -> release track 4): the
+        // rest pair by position, whatever their titles.
+        let mut lone_hit = vec![
             local(
                 1,
                 &[
@@ -4241,48 +4167,21 @@ mod tests {
                 ],
             ),
         ];
-        uncorroborated[3]
+        lone_hit[3]
             .recordings
             .push(("r4".into(), "a4".into(), 0.99));
-        let mapped = map_tracks(&uncorroborated, &four_track, None, false);
-        assert_eq!(mapped[0], None);
-        assert_eq!(mapped[1], None);
-        assert_eq!(mapped[2], None);
-        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
-
-        // 2b. When vouched (manual pick or barcode/ISRC/tag match) with an
-        // aligned lone hit, remaining tracks DO pair by position.
-        let mapped = map_tracks(&uncorroborated, &four_track, None, true);
+        let mapped = map_tracks(&lone_hit, &four_track, None);
         assert_eq!(mapped[0], Some((0, 0, Via::Position)));
         assert_eq!(mapped[1], Some((0, 1, Via::Position)));
         assert_eq!(mapped[2], Some((0, 2, Via::Position)));
         assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
 
-        // 3. Same lone aligned hit WITH matching album title -> Via::Position works.
-        let mut same_album = uncorroborated.clone();
-        for t in &mut same_album {
-            t.values.insert("album".into(), "Future Cαke".into());
-        }
-        let mapped = map_tracks(&same_album, &four_track, None, false);
-        assert_eq!(mapped[0], Some((0, 0, Via::Position)));
-        assert_eq!(mapped[1], Some((0, 1, Via::Position)));
-        assert_eq!(mapped[2], Some((0, 2, Via::Position)));
-        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
-
-        // 4. Two aligned AcoustID hits -> corroborated, so remaining tracks pair by position.
-        let mut two_aligned = uncorroborated.clone();
-        two_aligned[0]
+        // 3. Two aligned hits plus one reprise/silence collision (2 aligned > 1
+        // misaligned) still allows position pairing for the remaining track.
+        let mut with_reprise_free = lone_hit.clone();
+        with_reprise_free[0]
             .recordings
             .push(("r1".into(), "a1".into(), 0.99));
-        let mapped = map_tracks(&two_aligned, &four_track, None, false);
-        assert_eq!(mapped[0], Some((0, 0, Via::Acoustid)));
-        assert_eq!(mapped[1], Some((0, 1, Via::Position)));
-        assert_eq!(mapped[2], Some((0, 2, Via::Position)));
-        assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
-
-        // 5. Two aligned hits plus one reprise/silence collision (2 aligned > 1
-        // misaligned) still allows position pairing for the remaining track.
-        let mut with_reprise_free = two_aligned.clone();
         with_reprise_free[1]
             .recordings
             .push(("r3".into(), "a2".into(), 0.99));
@@ -4290,13 +4189,13 @@ mod tests {
             .values
             .insert("track_number".into(), "2".into());
         with_reprise_free[2].track = Some(2);
-        let mapped = map_tracks(&with_reprise_free, &four_track, None, false);
+        let mapped = map_tracks(&with_reprise_free, &four_track, None);
         assert_eq!(mapped[0], Some((0, 0, Via::Acoustid)));
         assert_eq!(mapped[1], Some((0, 2, Via::Acoustid)));
         assert_eq!(mapped[2], Some((0, 1, Via::Position)));
         assert_eq!(mapped[3], Some((0, 3, Via::Acoustid)));
 
-        // 6. Multi-disc alignment check: disc mismatch disables position pairing,
+        // 4. Multi-disc alignment check: disc mismatch disables position pairing,
         // while matching disc+track keeps it.
         let multi: Release = serde_json::from_str(
             r#"{
@@ -4328,62 +4227,17 @@ mod tests {
             ts
         };
         // Disc 1 track 1 matches disc 2 track 1 -> disc mismatch -> no position pairing.
-        let wrong_disc = map_tracks(&make_multi("r3"), &multi, None, true);
+        let wrong_disc = map_tracks(&make_multi("r3"), &multi, None);
         assert_eq!(wrong_disc[0], Some((1, 0, Via::Acoustid)));
         assert_eq!(wrong_disc[1], None);
         assert_eq!(wrong_disc[2], None);
         assert_eq!(wrong_disc[3], None);
-        // Disc 1 track 1 matches disc 1 track 1 -> aligned + vouched -> rest pair by position.
-        let right_disc = map_tracks(&make_multi("r1"), &multi, None, true);
+        // Disc 1 track 1 matches disc 1 track 1 -> aligned -> rest pair by position.
+        let right_disc = map_tracks(&make_multi("r1"), &multi, None);
         assert_eq!(right_disc[0], Some((0, 0, Via::Acoustid)));
         assert_eq!(right_disc[1], Some((0, 1, Via::Position)));
         assert_eq!(right_disc[2], Some((1, 0, Via::Position)));
         assert_eq!(right_disc[3], Some((1, 1, Via::Position)));
-
-        // 7. Manual suggest(..., chosen = true) on a lone aligned hit with
-        // mismatched titles vouches for the release so remaining tracks pair by position.
-        let ev_manual = Evidence {
-            tracks: uncorroborated.clone(),
-            candidates: vec![Candidate {
-                id: "rel-4".into(),
-                title: "Future Cαke".into(),
-                artist: Some("YUC'e".into()),
-                date: None,
-                country: None,
-                format: None,
-                track_count: Some(4),
-                matched: 1,
-            }],
-            auto_release: None,
-            swapped: None,
-            method: Method::Acoustid,
-            fingerprinted: 4,
-            recognized: 1,
-            notes: Vec::new(),
-            fresh: false,
-            saved: None,
-            releases: Mutex::new(HashMap::from([(
-                "rel-4".into(),
-                mb::Answer {
-                    value: Arc::new(four_track.clone()),
-                    saved: None,
-                },
-            )])),
-        };
-        let manual = suggest(
-            &ev_manual,
-            &cache,
-            "rel-4",
-            true,
-            None,
-            &Splitter::default(),
-            &|_| {},
-        )
-        .unwrap();
-        assert_eq!(manual.tracks[0].via, Some(Via::Position));
-        assert_eq!(manual.tracks[1].via, Some(Via::Position));
-        assert_eq!(manual.tracks[2].via, Some(Via::Position));
-        assert_eq!(manual.tracks[3].via, Some(Via::Acoustid));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -4511,14 +4365,14 @@ mod tests {
         let tracks = [ac1, t1, t2, t3];
 
         // 1. On the 2-disc release, ac1 must take d2t1 and t3 must keep d1t3.
-        let paired_2cd = map_tracks(&tracks, &two_disc, None, true);
+        let paired_2cd = map_tracks(&tracks, &two_disc, None);
         assert_eq!(paired_2cd[0], Some((1, 0, Via::Acoustid)));
         assert_eq!(paired_2cd[1], Some((0, 0, Via::Acoustid)));
         assert_eq!(paired_2cd[2], Some((0, 1, Via::Acoustid)));
         assert_eq!(paired_2cd[3], Some((0, 2, Via::Acoustid)));
 
         // 2. On the 1-disc release, t3 still keeps d1t3 and ac1 stays unpaired.
-        let paired_1cd = map_tracks(&tracks, &one_disc, None, true);
+        let paired_1cd = map_tracks(&tracks, &one_disc, None);
         assert_eq!(paired_1cd[0], None);
         assert_eq!(paired_1cd[1], Some((0, 0, Via::Acoustid)));
         assert_eq!(paired_1cd[2], Some((0, 1, Via::Acoustid)));
@@ -4530,7 +4384,7 @@ mod tests {
         ambig.recordings.push(("rec-2".into(), "a".into(), 1.0));
         let mut exact = local(11, &[]);
         exact.recordings.push(("rec-1".into(), "b".into(), 1.0));
-        let paired_untagged = map_tracks(&[ambig, exact], &one_disc, None, true);
+        let paired_untagged = map_tracks(&[ambig, exact], &one_disc, None);
         assert_eq!(paired_untagged[0], Some((0, 1, Via::Acoustid)));
         assert_eq!(paired_untagged[1], Some((0, 0, Via::Acoustid)));
 
@@ -4542,7 +4396,7 @@ mod tests {
         weighted
             .recordings
             .push(("rec-2".into(), "w2".into(), 0.98));
-        let paired_weighted = map_tracks(&[weighted], &one_disc, None, true);
+        let paired_weighted = map_tracks(&[weighted], &one_disc, None);
         assert_eq!(paired_weighted[0], Some((0, 1, Via::Acoustid)));
 
         let mut sim_a = local(13, &[]);
@@ -4551,7 +4405,7 @@ mod tests {
         let mut sim_b = local(14, &[]);
         sim_b.recordings.push(("rec-1".into(), "sb".into(), 0.99));
         sim_b.recordings.push(("rec-2".into(), "sb".into(), 0.99));
-        let paired_similar = map_tracks(&[sim_a, sim_b], &one_disc, None, true);
+        let paired_similar = map_tracks(&[sim_a, sim_b], &one_disc, None);
         assert_eq!(paired_similar[0], Some((0, 0, Via::Acoustid)));
         assert_eq!(paired_similar[1], Some((0, 1, Via::Acoustid)));
 
@@ -4587,7 +4441,7 @@ mod tests {
                 ("isrc", "JPXX00000002"),
             ],
         );
-        let paired_isrc = map_tracks(&[wrong_isrc, right_isrc], &isrc_release, None, true);
+        let paired_isrc = map_tracks(&[wrong_isrc, right_isrc], &isrc_release, None);
         assert_eq!(paired_isrc[0], Some((0, 0, Via::Position)));
         assert_eq!(paired_isrc[1], Some((0, 1, Via::Isrc)));
     }
