@@ -14,7 +14,7 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use tokio::time::Instant;
 
-use crate::http::{Api, IDLE_TIMEOUT, next_chunk, parse, read_all, refusal};
+use crate::http::{Api, next_chunk, parse, read_all, refusal};
 use crate::{Error, Server};
 
 /// Check the status this often too.
@@ -315,7 +315,7 @@ impl Events {
             .await?;
         let status = res.status();
         if !status.is_success() {
-            let body = read_all(res.into_body(), IDLE_TIMEOUT).await?;
+            let body = read_all(res.into_body()).await?;
             return Err(refusal(status, &body));
         }
         Ok(Self {
