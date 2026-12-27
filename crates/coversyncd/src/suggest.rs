@@ -514,18 +514,11 @@ mod tests {
         setup.folder = Some(dir.join("inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
         crate::scan_now(&state);
-        let albums = state
+        let album_id = state
             .lib
-            .albums(
-                coversync_core::Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        let album_id = albums[0].id.clone();
+            .album_ids(coversync_core::Collection::Inbox, None)
+            .unwrap()
+            .remove(0);
 
         let client = musicbrainz::Client {
             cache: &state.lookups,

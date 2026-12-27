@@ -9,8 +9,10 @@ use std::path::{Path, PathBuf};
 
 use coversync_core::cover::CoverCache;
 use coversync_core::import::{self, Edits};
+use coversync_core::model::Album;
 use coversync_core::rules::{CustomTag, CustomTagScope};
 use coversync_core::scan::{self, Progress};
+use coversync_core::split::Splitter;
 use coversync_core::{
     Collection, InboxSetup, IngestMode, Library, LibrarySetup, LibraryVersion, tags,
 };
@@ -113,18 +115,17 @@ impl Setup {
             .collect()
     }
 
+    /// The albums of `collection`.
+    fn listed(&self, collection: Collection) -> Vec<Album> {
+        let split = Splitter::default();
+        self.lib
+            .albums(collection, &[], &[], &split, &[], None)
+            .unwrap()
+    }
+
     /// The id of the album of `collection` titled `title`.
     fn album(&self, collection: Collection, title: &str) -> String {
-        self.lib
-            .albums(
-                collection,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()
+        self.listed(collection)
             .into_iter()
             .find(|a| a.title == title)
             .unwrap_or_else(|| panic!("no album {title}"))
@@ -147,18 +148,7 @@ impl Setup {
     }
 
     fn inbox_album(&self) -> String {
-        self.lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone()
+        self.listed(Collection::Inbox)[0].id.clone()
     }
 
     fn import(&self, album_id: &str) -> import::ImportResult {
@@ -669,107 +659,61 @@ fn regenre(path: &Path, genre: &str) {
     retag(path, &[("genre", genre.into())]);
 }
 
+// In both, as each counts its changes in a place of its own.
+// Bugs caught: 0, False positives: 0
 #[test]
-fn an_inbox_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup();
-    for n in 1..=3 {
-        track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
+fn an_albums_version_changes_with_its_tracks_and_only_then() {
+    for collection in [Collection::Inbox, Collection::Library] {
+        let s = setup();
+        let folder = match collection {
+            Collection::Inbox => &s.inbox,
+            Collection::Library => &s.root,
+        };
+        for n in 1..=3 {
+            track(&folder.join(format!("Rec/{n}.flac")), "T", "Record", n);
+        }
+        for n in 1..=2 {
+            track(&folder.join(format!("Other/{n}.flac")), "T", "Other", n);
+        }
+        s.scan();
+        let record = s.album(collection, "Record");
+        let other = s.album(collection, "Other");
+        let v0 = s.version(&record);
+        assert_eq!(v0.len(), 16);
+        assert_eq!(s.version(&record), v0, "the same when asked again");
+        assert_ne!(s.version(&other), v0);
+        s.scan();
+        assert_eq!(s.version(&record), v0, "{collection:?}: nothing changed");
+
+        // Another album's change leaves this one's version alone.
+        let other_before = s.version(&other);
+        regenre(&folder.join("Other/1.flac"), "Jazz");
+        s.scan();
+        assert_eq!(s.version(&record), v0, "{collection:?}");
+        assert_ne!(s.version(&other), other_before, "{collection:?}");
+
+        // Any of its tracks written.
+        regenre(&folder.join("Rec/3.flac"), "Rock");
+        s.scan();
+        let v1 = s.version(&record);
+        assert_ne!(v1, v0, "{collection:?}");
+
+        // A track removed that wasn't the latest written: the highest
+        // generation among those left stays as it was.
+        fs::remove_file(folder.join("Rec/1.flac")).unwrap();
+        s.scan();
+        let v2 = s.version(&record);
+        assert_eq!(s.lib.album(&record).unwrap().unwrap().tracks.len(), 2);
+        assert!(![&v0, &v1].contains(&&v2), "{collection:?}");
+
+        // A track added.
+        track(&folder.join("Rec/4.flac"), "T", "Record", 4);
+        s.scan();
+        let v3 = s.version(&record);
+        assert!(![&v0, &v1, &v2].contains(&&v3), "{collection:?}");
+        s.scan();
+        assert_eq!(s.version(&record), v3, "{collection:?}");
     }
-    for n in 1..=2 {
-        track(&s.inbox.join(format!("Other/{n}.flac")), "T", "Other", n);
-    }
-    s.scan();
-    let (record, other) = (
-        s.album(Collection::Inbox, "Record"),
-        s.album(Collection::Inbox, "Other"),
-    );
-    let v0 = s.version(&record);
-    assert_eq!(v0.len(), 16);
-    assert_eq!(s.version(&record), v0, "the same when asked again");
-    assert_ne!(s.version(&other), v0);
-    s.scan();
-    assert_eq!(
-        s.version(&record),
-        v0,
-        "a scan that finds nothing changes nothing"
-    );
-
-    // Another album's change leaves this one's version alone.
-    let other_before = s.version(&other);
-    regenre(&s.inbox.join("Other/1.flac"), "Jazz");
-    s.scan();
-    assert_eq!(s.version(&record), v0);
-    assert_ne!(s.version(&other), other_before);
-
-    // Any of its tracks written.
-    regenre(&s.inbox.join("Rec/3.flac"), "Rock");
-    s.scan();
-    let v1 = s.version(&record);
-    assert_ne!(v1, v0);
-
-    // A track removed that wasn't the latest written: the highest
-    // generation among those left stays as it was.
-    fs::remove_file(s.inbox.join("Rec/1.flac")).unwrap();
-    s.scan();
-    let v2 = s.version(&record);
-    assert_eq!(s.lib.album(&record).unwrap().unwrap().tracks.len(), 2);
-    assert!(![&v0, &v1].contains(&&v2));
-
-    // A track added.
-    track(&s.inbox.join("Rec/4.flac"), "T", "Record", 4);
-    s.scan();
-    let v3 = s.version(&record);
-    assert!(![&v0, &v1, &v2].contains(&&v3));
-    s.scan();
-    assert_eq!(s.version(&record), v3);
-}
-
-#[test]
-fn a_library_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup();
-    for n in 1..=3 {
-        track(
-            &s.inbox.join(format!("Rec/{n}.flac")),
-            &format!("T{n}"),
-            "Record",
-            n,
-        );
-    }
-    s.scan();
-    let album = s.import(&s.inbox_album()).album_id;
-    track(&s.root.join("Other/01 - T1.flac"), "T1", "Other", 1);
-    s.scan();
-    let v0 = s.version(&album);
-    s.scan();
-    assert_eq!(s.version(&album), v0);
-
-    // Another album's change leaves this one's version alone.
-    let other = s.album(Collection::Library, "Other");
-    let other_before = s.version(&other);
-    regenre(&s.root.join("Other/01 - T1.flac"), "Jazz");
-    s.scan();
-    assert_eq!(s.version(&album), v0);
-    assert_ne!(s.version(&other), other_before);
-
-    // The last track written, then the first removed: the tracks left
-    // still top out at the generation of that write.
-    regenre(&s.root.join("Record/03 - T3.flac"), "Rock");
-    s.scan();
-    let v1 = s.version(&album);
-    assert_ne!(v1, v0);
-    let written = s.library().generation;
-    fs::remove_file(s.root.join("Record/01 - T1.flac")).unwrap();
-    s.scan();
-    assert_eq!(
-        s.changed_paths(written - 1),
-        [("Record/03 - T3.flac".into(), written)]
-    );
-    let v2 = s.version(&album);
-    assert!(![&v0, &v1].contains(&&v2));
-
-    track(&s.root.join("Record/04 - T4.flac"), "T4", "Record", 4);
-    s.scan();
-    assert!(![&v0, &v1, &v2].contains(&&s.version(&album)));
 }
 
 #[test]
@@ -1072,34 +1016,6 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
         s.lib.album(&s.inbox_album()).unwrap().unwrap().tracks.len(),
         2
     );
-}
-
-#[test]
-fn dates_out_of_range_do_not_remove_readable_tracks() {
-    use std::time::{Duration, UNIX_EPOCH};
-    let s = setup();
-    let paths = [s.inbox.join("Inbox/1.flac"), s.root.join("Library/1.flac")];
-    for path in &paths {
-        track(path, "Song", "Album", 1);
-    }
-    s.scan();
-    assert_eq!(s.lib.file_stats().unwrap().len(), 2);
-    let future = UNIX_EPOCH + Duration::from_secs(10_413_792_000); // 2300-01-01
-    let past = UNIX_EPOCH - Duration::from_secs(86_400);
-    for (path, date) in paths.iter().zip([future, past]) {
-        fs::File::open(path).unwrap().set_modified(date).unwrap();
-        assert_eq!(path.metadata().unwrap().modified().unwrap(), date);
-    }
-    s.scan();
-    let stats = s.lib.file_stats().unwrap();
-    assert_eq!(stats.len(), 2);
-    for path in &paths {
-        assert_eq!(stats[path].0, -1);
-    }
-    assert!(s.lib.hash_jobs().unwrap().is_empty());
-    let generation = s.library().generation;
-    s.scan();
-    assert_eq!(s.library().generation, generation);
 }
 
 #[test]

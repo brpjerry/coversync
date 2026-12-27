@@ -60,7 +60,6 @@ pub struct Applied {
     /// (see [`Library::upsert_moving`]); empty when nothing moved.
     pub batch: String,
     pub tracks: Vec<Move>,
-    pub companions: Vec<Move>,
     /// The files moved: tracks and covers.
     pub files: usize,
 }
@@ -675,7 +674,6 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     Ok(Applied {
         batch,
         tracks: plan.tracks.clone(),
-        companions: followed,
         files,
     })
 }
@@ -872,7 +870,6 @@ mod tests {
         assert_eq!(read(&new.join("cover.jpg")), "art");
         assert!(!old.exists(), "the folder left empty goes");
         assert!(s.root.join("Artist").exists());
-        assert_eq!(done.companions.len(), 1);
         assert_eq!(done.files, 3);
         // Recorded until the index takes them.
         assert_eq!(s.lib.recorded_moves().unwrap().len(), 1);
@@ -1083,7 +1080,7 @@ mod tests {
         assert_eq!(p.companions.len(), 1);
         fs::remove_file(old.join("cover.jpg")).unwrap();
         let done = apply(&s.lib, &p).unwrap();
-        assert!(done.companions.is_empty());
+        assert_eq!(done.files, 1);
         assert_eq!(read(&s.root.join("A/New/01 - X.flac")), "x");
     }
 
