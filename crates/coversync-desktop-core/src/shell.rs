@@ -180,7 +180,7 @@ impl Shell {
     }
 
     /// The proxy for `upstream`'s server: the one already running, or a new
-    /// one on the port kept for that server.
+    /// one, on the port kept for that server if there is one and it's free.
     pub async fn proxy_for(&self, upstream: &Upstream) -> std::io::Result<Proxy> {
         let url = upstream.url();
         if let Some(proxy) = self.proxies.lock().expect("proxies lock").get(&url) {
@@ -444,9 +444,10 @@ impl Shell {
         })
     }
 
-    /// Forgets all the app keeps of `server`; if the window shows it, it shows
-    /// no server from now on. Everything that can be removed is, even if the
-    /// keychain can't be reached; that is then the error.
+    /// Forgets `server`'s token, session, port and place as the saved server.
+    /// If the window shows it, it shows no server from now on. All that can be
+    /// removed is, even if the keychain can't be reached; that is then the
+    /// error.
     pub async fn forget_server(&self, server: &str) -> Result<(), Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();

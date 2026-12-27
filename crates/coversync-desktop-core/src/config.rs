@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The URL of the server a launch opens if it names no other.
+    /// The URL of the server the app starts with if the launch names no other.
     pub server: Option<String>,
     /// The last proxy port used for each server URL, preferred on the next
     /// run to keep the webview's cache and local storage.
