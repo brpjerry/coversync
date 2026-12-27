@@ -1040,17 +1040,6 @@ fn isrc_candidates(
     ranked
 }
 
-/// An extra search that failed finds nothing; the title search still runs.
-fn or_nothing<T>(what: &str, res: Result<mb::Answer<Vec<T>>>) -> mb::Answer<Vec<T>> {
-    res.unwrap_or_else(|e| {
-        tracing::warn!("{what}: {e}");
-        mb::Answer {
-            value: Vec::new(),
-            saved: None,
-        }
-    })
-}
-
 /// Whether MusicBrainz knows `artist` as `name`: by its name, sort name
 /// ("Ushio, Reira") or an alias, ignoring case and punctuation.
 fn known_as(artist: &mb::FoundArtist, name: &str) -> bool {
@@ -1071,8 +1060,6 @@ fn tag_candidates(
     barcode: Option<&str>,
     split: &Splitter,
 ) -> Result<mb::Answer<Searched>> {
-    let n = tracks.len() as u32;
-    let laid_out = |found: &[(u32, Candidate)]| found.iter().any(|(_, c)| c.track_count == Some(n));
     let mut saved = None;
     let done = |method, found, saved| {
         Ok(mb::Answer {
@@ -1080,44 +1067,29 @@ fn tag_candidates(
             saved,
         })
     };
-    // The barcode's releases with fewer tracks than the album: perhaps
-    // another edition sharing it, so the title search has a say.
-    let mut by_barcode = Vec::new();
     if let Some(code) = barcode {
-        let res = or_nothing("barcode search", client.search_barcode(code));
+        let res = client.search_barcode(code)?;
         saved = oldest(saved, res.saved);
-        let mut found = well_matched(tracks, res.value);
-        // The product the files came from, even with tracks missing here
-        // (one disc of two, say).
-        let holds_all = |c: &Candidate| c.track_count.is_none_or(|t| t >= n);
-        if found.iter().any(|(_, c)| holds_all(c)) {
-            // Ahead of an edition sharing the barcode with fewer tracks.
-            found.sort_by_key(|(_, c)| !holds_all(c));
+        let found = well_matched(tracks, res.value);
+        if !found.is_empty() {
             return done(Method::Barcode, found, saved);
         }
-        by_barcode = found;
     }
     // The first few place an album; releases are scored by those sent.
     let isrcs: BTreeMap<String, Vec<usize>> = isrcs(tracks).into_iter().take(MAX_ISRCS).collect();
     if !isrcs.is_empty() {
         let codes: Vec<&str> = isrcs.keys().map(String::as_str).collect();
-        let res = or_nothing("ISRC search", client.search_isrcs(&codes));
+        let res = client.search_isrcs(&codes)?;
         saved = oldest(saved, res.saved);
-        let mut found = isrc_candidates(tracks, &isrcs, res.value);
+        let found = isrc_candidates(tracks, &isrcs, res.value);
         if !found.is_empty() {
-            found.append(&mut by_barcode);
             return done(Method::Isrc, found, saved);
         }
     }
     let mut found = Vec::new();
     if let Some(album) = consensus(tracks, "album") {
         let artist = consensus(tracks, "album_artist").or_else(|| consensus(tracks, "artist"));
-        let search = match client.search_releases(album, artist) {
-            Ok(search) => search,
-            // With something found already, a failed search finds nothing.
-            Err(e) if !by_barcode.is_empty() => or_nothing("title search", Err(e)),
-            Err(e) => return Err(e),
-        };
+        let search = client.search_releases(album, artist)?;
         saved = oldest(saved, search.saved);
         found = well_matched(tracks, search.value);
         if let (true, Some(artist)) = (found.is_empty(), artist) {
@@ -1141,7 +1113,7 @@ fn tag_candidates(
             let mut alias_ids: Vec<String> = Vec::new();
             let mut all_ids: Vec<String> = Vec::new();
             for query in queries {
-                let artists = or_nothing("artist search", client.search_artists(query));
+                let artists = client.search_artists(query)?;
                 saved = oldest(saved, artists.saved);
                 for a in artists.value {
                     if !known_as(&a, query) || !mb::is_mbid(&a.id) || all_ids.contains(&a.id) {
@@ -1156,8 +1128,7 @@ fn tag_candidates(
             }
             if !alias_ids.is_empty() {
                 let id_refs: Vec<&str> = alias_ids.iter().map(String::as_str).collect();
-                let search = client.search_releases_by(album, &id_refs);
-                let search = or_nothing("release search by artist", search);
+                let search = client.search_releases_by(album, &id_refs)?;
                 saved = oldest(saved, search.saved);
                 found = well_matched(tracks, search.value);
             }
@@ -1165,8 +1136,7 @@ fn tag_candidates(
             all_ids.retain(|id| id != mb::VARIOUS_ARTISTS);
             if found.is_empty() && !all_ids.is_empty() {
                 let id_refs: Vec<&str> = all_ids.iter().map(String::as_str).collect();
-                let search = client.search_releases_by_terms(album, &id_refs);
-                let mut search = or_nothing("release term search by artist", search);
+                let mut search = client.search_releases_by_terms(album, &id_refs)?;
                 saved = oldest(saved, search.saved);
                 // One shared word is enough to be returned, so keep only titles
                 // whose words are a subset of the album's or vice versa.
@@ -1183,17 +1153,7 @@ fn tag_candidates(
             }
         }
     }
-    // The title search's releases first if one is laid out like the album,
-    // else the barcode's.
-    let method = if !by_barcode.is_empty() && !laid_out(&found) {
-        by_barcode.append(&mut found);
-        found = by_barcode;
-        Method::Barcode
-    } else {
-        found.append(&mut by_barcode);
-        Method::Tags
-    };
-    done(method, found, saved)
+    done(Method::Tags, found, saved)
 }
 
 /// Read, fingerprint and look up `album_id`, then suggest tags from the
@@ -2603,45 +2563,8 @@ mod tests {
         assert_eq!(titles, ["Clover", "Clover (CD)"]);
         assert!(s.saved.is_some());
 
-        // Only on a release with more tracks: the product the files came
-        // from, with tracks missing here. It settles it all the same.
-        let cd = serde_json::json!({"releases": [
-            found("a1111111-1111-4111-8111-111111111111", "Clover (CD)", 100, 3, "2026-09-02"),
-        ]});
-        mb::save_search(
-            &cache,
-            "release",
-            "barcode:(454736682784 OR 0454736682784)",
-            &cd.to_string(),
-        );
-        let s = tag_candidates(searching(&cache), &tracks, Some("454736682784"), &split).unwrap();
-        assert_eq!(s.value.method, Method::Barcode);
-        // Shared with an edition with fewer tracks, listed first: that one
-        // goes after.
-        let both = serde_json::json!({"releases": [
-            found("c3333333-3333-4333-8333-333333333333", "Clover (Single)", 100, 1, "2026-07-11"),
-            found("a1111111-1111-4111-8111-111111111111", "Clover (CD)", 100, 3, "2026-09-02"),
-        ]});
-        mb::save_search(
-            &cache,
-            "release",
-            "barcode:(454736682785 OR 0454736682785)",
-            &both.to_string(),
-        );
-        let s = tag_candidates(searching(&cache), &tracks, Some("454736682785"), &split).unwrap();
-        assert_eq!(s.value.method, Method::Barcode);
-        let titles: Vec<&str> = s
-            .value
-            .found
-            .iter()
-            .map(|(_, c)| c.title.as_str())
-            .collect();
-        assert_eq!(titles, ["Clover (CD)", "Clover (Single)"]);
-
-        // A 13-digit EAN with a leading 0 is asked for as the UPC too. Found
-        // only on a release with fewer tracks, perhaps another edition with
-        // the same barcode, it doesn't settle it: the title search's release
-        // laid out like the album comes first.
+        // A 13-digit EAN with a leading 0 is asked for as the UPC too. A
+        // release with fewer tracks than the album settles it as well.
         let single = serde_json::json!({"releases": [
             found("c3333333-3333-4333-8333-333333333333", "Clover (Single)", 100, 1, "2026-07-11"),
         ]});
@@ -2651,35 +2574,57 @@ mod tests {
             "barcode:(0454736682783 OR 454736682783)",
             &single.to_string(),
         );
-        let title = r#"release:"Clover" AND (artist:"Ushio Reira" OR artistname:"Ushio Reira")"#;
-        let titled = serde_json::json!({"releases": [
-            found("b2222222-2222-4222-8222-222222222222", "Clover", 100, 2, "2026-08-29"),
-        ]});
-        mb::save_search(&cache, "release", title, &titled.to_string());
-        let s = tag_candidates(searching(&cache), &tracks, Some("0454736682783"), &split).unwrap();
-        assert_eq!(s.value.method, Method::Tags);
-        let titles: Vec<&str> = s
-            .value
-            .found
-            .iter()
-            .map(|(_, c)| c.title.as_str())
-            .collect();
-        assert_eq!(titles, ["Clover", "Clover (Single)"]);
+        assert!(tag_candidates(searching(&cache), &tracks, Some("0454736682783"), &split).is_ok());
+    }
 
-        // Not laid out like the album either: the barcode's comes first.
-        let other = serde_json::json!({"releases": [
-            found("d4444444-4444-4444-8444-444444444444", "Clover", 100, 5, "2026-08-29"),
-        ]});
-        mb::save_search(&cache, "release", title, &other.to_string());
-        let s = tag_candidates(searching(&cache), &tracks, Some("0454736682783"), &split).unwrap();
-        assert_eq!(s.value.method, Method::Barcode);
-        let titles: Vec<&str> = s
-            .value
-            .found
-            .iter()
-            .map(|(_, c)| c.title.as_str())
-            .collect();
-        assert_eq!(titles, ["Clover (Single)", "Clover"]);
+    // A failed search says nothing about what's on MusicBrainz: going on to
+    // the next one could pick another edition without a word.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_failed_search_is_an_error_not_a_worse_match() {
+        let cache = LookupCache::in_memory();
+        let split = Splitter::default();
+        let tracks = [local(
+            1,
+            &[
+                ("album", "Clover"),
+                ("artist", "Ushio Reira"),
+                ("isrc", "JPU902604206"),
+            ],
+        )];
+        // What isn't saved fails.
+        let search = || {
+            tag_candidates(searching(&cache), &tracks, Some("4547366860535"), &split)
+                .map(|s| s.value.found.len())
+                .map_err(|e| e.to_string())
+        };
+        let save = |entity, query, body: serde_json::Value| {
+            mb::save_search(&cache, entity, query, &body.to_string());
+        };
+        let title = r#"release:"Clover" AND (artist:"Ushio Reira" OR artistname:"Ushio Reira")"#;
+        let id = "b2222222-2222-4222-8222-222222222222";
+        let good = serde_json::json!({"releases": [found(id, "Clover", 100, 1, "2026-08-29")]});
+        let poor = serde_json::json!({"releases": [found(id, "Field", 40, 1, "")]});
+        save("release", title, good);
+        assert!(search().unwrap_err().contains("barcode:"));
+        save("release", "barcode:(4547366860535)", poor.clone());
+        assert!(search().unwrap_err().contains("isrc:"));
+        save(
+            "recording",
+            "isrc:(JPU902604206)",
+            serde_json::json!({"recordings": [{"id": "r1"}]}),
+        );
+        assert_eq!(search(), Ok(1));
+        // Nothing good by title: the artist is looked up.
+        save("release", title, poor);
+        assert!(search().unwrap_err().contains("sortname:"));
+        save(
+            "artist",
+            r#"artist:"Ushio Reira" OR sortname:"Ushio Reira" OR alias:"Ushio Reira""#,
+            serde_json::json!({"artists": [{"id": "c9c4b066-7ac7-455a-aff5-b4684f769876",
+                "name": "汐れいら", "sort-name": "Ushio Reira"}]}),
+        );
+        assert!(search().unwrap_err().contains("arid:"));
     }
 
     #[test]
@@ -2768,9 +2713,8 @@ mod tests {
     }
 
     // A release holding under half of the album's ISRCs is likely a
-    // compilation: it isn't listed, let alone picked, even when nothing else
-    // is found.
-    // Bugs caught: 0, False positives: 0
+    // compilation: it isn't listed, let alone picked.
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn a_few_isrcs_leave_the_title_search_to_decide() {
         let cache = LookupCache::in_memory();
@@ -2802,40 +2746,19 @@ mod tests {
             "isrc:(JPB602601771 OR JPB602601772 OR JPB602601773)",
             &body.to_string(),
         );
-        let search = |cache: &LookupCache| {
-            tag_candidates(
-                searching(cache),
-                &tracks,
-                Some("4571694792695"),
-                &Splitter::default(),
-            )
-            .map(|s| {
-                let found: Vec<(u32, String)> = s
-                    .value
-                    .found
-                    .iter()
-                    .map(|(score, c)| (*score, c.title.clone()))
-                    .collect();
-                (s.value.method, found)
-            })
-        };
-        // Nothing is saved for the title search, so asking fails: whether
-        // the album is on MusicBrainz isn't known.
-        assert!(search(&cache).is_err());
-
-        // Nothing good by title.
-        let title = r#"release:"Soramimi" AND (artist:"Nanatsukaze" OR artistname:"Nanatsukaze")"#;
-        let poor = serde_json::json!({"releases": [found("e5555555-5555-4555-8555-555555555555", "Sora", 40, 1, "")]});
-        mb::save_search(&cache, "release", title, &poor.to_string());
-        assert_eq!(search(&cache).unwrap(), (Method::Tags, vec![]));
-
         // Found by title with a fourth track, which isn't here.
+        let title = r#"release:"Soramimi" AND (artist:"Nanatsukaze" OR artistname:"Nanatsukaze")"#;
         let ep = serde_json::json!({"releases": [found("f6666666-6666-4666-8666-666666666666", "Soramimi", 100, 4, "2026-02-01")]});
         mb::save_search(&cache, "release", title, &ep.to_string());
-        assert_eq!(
-            search(&cache).unwrap(),
-            (Method::Tags, vec![(100, "Soramimi".to_string())])
-        );
+        let s = tag_candidates(searching(&cache), &tracks, None, &Splitter::default()).unwrap();
+        assert_eq!(s.value.method, Method::Tags);
+        let titles: Vec<&str> = s
+            .value
+            .found
+            .iter()
+            .map(|(_, c)| c.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Soramimi"]);
     }
 
     #[test]
