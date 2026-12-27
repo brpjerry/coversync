@@ -90,7 +90,7 @@ export function editTab(value: string, start: number, end: number, shift: boolea
 		text,
 		select: [
 			Math.max(from, start + moved[0].length - lines[0].length),
-			Math.max(from, end + text.length - (to - from))
+			Math.max(from + text.lastIndexOf('\n') + 1, end + text.length - (to - from))
 		]
 	};
 }
