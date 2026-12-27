@@ -27,8 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use coversync_protocol::{
-    AutoSync, CLIENT_DIR, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status,
-    Totals,
+    AutoSync, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status, Totals,
 };
 pub use fs::FsStorage;
 pub use http::Server;
@@ -228,7 +227,7 @@ impl Engine {
 
     /// Listen for the server's word that there's something to sync.
     pub fn watch(&self) -> Watch {
-        Watch::new(self.api.clone())
+        Watch::with(self.api.clone())
     }
 }
 

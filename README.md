@@ -1093,9 +1093,10 @@ device**.
   changes, it reconnects within about two minutes.
 - **Sync conditions** configured in Sync setup apply to automatic syncs:
   unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). An active automatic sync stops if
-  these conditions stop being met—due to network, power, or settings changes—and
-  resumes once they are met again. **Sync now** always runs immediately
+  (detected via UPower, i.e., not on battery). An active automatic sync stops
+  when the network becomes metered or the charger is unplugged, and resumes once
+  the conditions are met again. A condition switched on in Sync setup during a
+  sync applies from the next one. **Sync now** always runs immediately
   regardless of conditions. Without NetworkManager, the network counts as
   unmetered, and without UPower, the computer as on AC power. The same goes for
   a service that takes over 10 seconds to respond when the agent starts.

@@ -411,7 +411,9 @@ impl Watch {
         on_runtime(async move {
             let mut watch = watch.lock().await;
             loop {
-                let reason = watch.next().await?;
+                let Some(reason) = watch.next().await? else {
+                    continue;
+                };
                 let auto = match watch.auto() {
                     Some(auto) => auto,
                     None if reason == Reason::User => Default::default(),

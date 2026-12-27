@@ -879,11 +879,19 @@ async fn a_stopped_sync_reports_what_it_finished() {
     assert_eq!(tree(&root), d.files());
 }
 
+/// The watch's next reason to sync.
+async fn due(w: &mut coversync_replica::Watch) -> Reason {
+    loop {
+        if let Some(reason) = w.next().await.unwrap() {
+            return reason;
+        }
+    }
+}
+
 async fn next(w: &mut coversync_replica::Watch) -> Reason {
-    tokio::time::timeout(Duration::from_secs(20), w.next())
+    tokio::time::timeout(Duration::from_secs(20), due(w))
         .await
         .expect("the watch speaks up")
-        .unwrap()
 }
 
 #[tokio::test]
@@ -917,7 +925,7 @@ async fn the_watch_says_when_to_sync() {
     assert_eq!(tree(&root), d.files());
     // Listening now (the stream opened, and the status read again finds
     // nothing new).
-    let quiet = tokio::time::timeout(Duration::from_millis(500), w.next()).await;
+    let quiet = tokio::time::timeout(Duration::from_millis(500), due(&mut w)).await;
     assert!(quiet.is_err(), "{quiet:?}");
 
     // A change in the Library: once it's been quiet a second.
@@ -950,12 +958,12 @@ async fn the_watch_says_when_to_sync() {
     d.rescan();
     // What the server's watcher, polling every 2 s, does.
     d.state.sync.changed();
-    let heard = tokio::time::timeout(Duration::from_millis(300), w.next()).await;
+    let heard = tokio::time::timeout(Duration::from_millis(300), due(&mut w)).await;
     assert!(heard.is_err(), "{heard:?}");
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
     w.synced(r.target.as_deref());
-    let again = tokio::time::timeout(Duration::from_millis(1500), w.next()).await;
+    let again = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
     assert!(again.is_err(), "{again:?}");
 
     // Auto sync off: a change waits. Turned back on, it's synced without
@@ -975,7 +983,7 @@ async fn the_watch_says_when_to_sync() {
     d.rescan();
     // What the server's watcher, polling every 2 s, does.
     d.state.sync.changed();
-    let off = tokio::time::timeout(Duration::from_millis(1500), w.next()).await;
+    let off = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
     assert!(off.is_err(), "{off:?}");
     d.settings(id, auto(true));
     assert_eq!(next(&mut w).await, Reason::Timer);
@@ -999,7 +1007,7 @@ async fn the_watch_says_when_to_sync() {
     let (root3, storage3) = folder(&d, "laptop-3");
     let e3 = engine(addr, &token, storage3, options());
     let mut w3 = e3.watch();
-    let off = tokio::time::timeout(Duration::from_secs(2), w3.next()).await;
+    let off = tokio::time::timeout(Duration::from_secs(2), due(&mut w3)).await;
     assert!(off.is_err(), "{off:?}");
     d.settings(id, auto(true));
     assert_eq!(next(&mut w3).await, Reason::Wake);
