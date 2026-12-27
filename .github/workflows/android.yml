@@ -54,9 +54,6 @@ jobs:
         with:
           # As in CI, only main saves it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Get Gradle's wrapper
-        working-directory: apps/android
-        run: ./bootstrap-wrapper.sh
       # A change to the build files starts from main's last cache, too.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gradle
