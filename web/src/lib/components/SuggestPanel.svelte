@@ -650,7 +650,7 @@
 					<span class="pos tabular">
 						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
 					</span>
-					<span class="track-title" title={name}>{name}</span>
+					<span class="track-title truncate" title={name}>{name}</span>
 					<span class="diff">{@render editor(row, [id], `${label(row.kind)}, ${name}`)}</span>
 				</div>
 			{/each}
@@ -668,7 +668,7 @@
 			<Sparkles size={16} />
 		</span>
 		<div class="head-main">
-			<h3 id="suggest-title-{uid}">MusicBrainz suggestions</h3>
+			<h3 class="eyebrow" id="suggest-title-{uid}">MusicBrainz suggestions</h3>
 			{#if !lookup || lookup.state === 'running'}
 				{const s = $derived(lookup?.state === 'running' ? lookup : null)}
 				<p class="stage">
@@ -865,7 +865,7 @@
 
 			{#if albumRows.length || artRow}
 				<div class="group">
-					<h4>Album-wide</h4>
+					<h4 class="eyebrow">Album-wide</h4>
 					{#if artRow}{@render artSuggestion()}{/if}
 					{#each albumRows as row (row.key)}
 						{@render suggestion(row, scopeText(row))}
@@ -875,12 +875,12 @@
 
 			{#if trackGroups.length}
 				<div class="group">
-					<h4>Tracks</h4>
+					<h4 class="eyebrow">Tracks</h4>
 					{#each trackGroups as g (g.track.id)}
 						<div class="track">
 							<span class="track-head">
 								<span class="pos tabular">{g.match?.position ?? '–'}</span>
-								<span class="track-title">{g.track.title || g.track.file_name}</span>
+								<span class="track-title truncate">{g.track.title || g.track.file_name}</span>
 								{#if g.match?.via === 'position'}<span class="via">
 										matched by track number
 									</span>{:else if g.match?.via === 'title'}<span class="via">
@@ -961,13 +961,6 @@
 		display: grid;
 		gap: 2px;
 	}
-	h3 {
-		margin: 0;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
-	}
 	.stage,
 	.match,
 	.facts {
@@ -1045,17 +1038,11 @@
 		gap: 6px;
 	}
 	.head-actions .btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 30px;
-		padding: 0 11px;
-		font-size: 12.5px;
 		text-decoration: none;
 	}
 	.head-actions .btn.square {
 		justify-content: center;
-		width: 30px;
+		width: 32px;
 		padding: 0;
 	}
 	.pick {
@@ -1151,9 +1138,6 @@
 	h4 {
 		margin: 6px 0 4px;
 		font-size: 11.5px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
 	}
 	.track {
 		display: grid;
@@ -1177,11 +1161,6 @@
 		min-width: 22px;
 		color: var(--text-3);
 		font-weight: 500;
-	}
-	.track-title {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.via {
 		flex: none;
@@ -1436,15 +1415,6 @@
 	.art-error {
 		font-size: 12.5px;
 		color: var(--danger);
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	.chev {
 		display: grid;

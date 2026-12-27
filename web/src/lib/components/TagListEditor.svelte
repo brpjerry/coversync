@@ -42,7 +42,7 @@
 
 <div class="layout">
 	<div class="chosen">
-		<h3>In {place}</h3>
+		<h3 class="eyebrow">In {place}</h3>
 		{#if list.items.length}
 			<ol>
 				{#each list.items as id, i (id)}
@@ -89,7 +89,7 @@
 	</div>
 
 	<div class="available">
-		<h3>Available</h3>
+		<h3 class="eyebrow">Available</h3>
 		{#snippet chipGroup(g: (typeof groups)[number])}
 			<div class="group" transition:fade={{ duration: 150 }}>
 				<span class="group-label">{g.label}</span>
@@ -135,11 +135,7 @@
 		align-items: start;
 	}
 	h3 {
-		margin: 0 0 10px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
+		margin-bottom: 10px;
 	}
 
 	.chosen {

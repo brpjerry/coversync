@@ -268,7 +268,7 @@
 				{/if}
 			</div>
 			<div class="hero-text">
-				<span class="kicker">{first ? quality(first) : album.format}</span>
+				<span class="eyebrow kicker">{first ? quality(first) : album.format}</span>
 				<h2 id="album-title">{album.title}</h2>
 				<p class="artist">{album.artist}</p>
 				<p class="facts tabular">
@@ -361,7 +361,7 @@
 			{:else if mode === 'tracks'}
 				<div in:fade={{ duration: 200 }}>
 					{#each rows as { key, label, rows: items } (key)}
-						{#if rows.length > 1}<h3 class="disc">{label}</h3>{/if}
+						{#if rows.length > 1}<h3 class="eyebrow disc">{label}</h3>{/if}
 						<ol class="tracks">
 							{#if !items}
 								<li class="missing" style:--i={0}>
@@ -588,10 +588,7 @@
 		}
 	}
 	.kicker {
-		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
 		color: var(--accent);
 	}
 	h2 {
@@ -729,10 +726,6 @@
 	}
 	.disc {
 		margin: 18px 16px 6px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
 	}
 	.tracks {
 		list-style: none;
@@ -918,20 +911,7 @@
 	.skeleton span {
 		height: 36px;
 		border-radius: 10px;
-		background: linear-gradient(
-				90deg,
-				var(--surface) 0%,
-				var(--surface-hover) 50%,
-				var(--surface) 100%
-			)
-			0 0 / 200% 100%;
-		animation: shimmer 1.4s linear infinite;
 		animation-delay: calc(var(--i) * 60ms);
-	}
-	@keyframes shimmer {
-		to {
-			background-position: -200% 0;
-		}
 	}
 
 	@media (max-width: 760px) {

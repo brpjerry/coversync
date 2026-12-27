@@ -844,15 +844,6 @@
 		font-size: 13.5px;
 		color: var(--text-2);
 	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 	.rule {
 		display: grid;
 		gap: 14px;

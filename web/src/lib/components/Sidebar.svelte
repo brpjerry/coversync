@@ -140,7 +140,7 @@
 	<div class={['inner', { playing: !!player.current }]}>
 		<div class={['filter', { idle }]} inert={idle}>
 			<div class="head">
-				<h2 class="section">Filter</h2>
+				<h2 class="eyebrow section">Filter</h2>
 				{#if active.length}
 					<button
 						class="clear-all"
@@ -169,7 +169,7 @@
 								aria-label="Remove {full}"
 								onclick={() => pick(p.kind, p.value)}
 							>
-								<span class="chip-text">{p.value === NONE ? name : p.value}</span>
+								<span class="truncate">{p.value === NONE ? name : p.value}</span>
 								<X size={12} strokeWidth={2.4} />
 							</button>
 						</li>
@@ -232,7 +232,7 @@
 										<Check size={12} strokeWidth={3} />
 									</span>{/if}
 							</span>
-							<span class={['name', { blank: t.value === NONE }]} title={valueLabel(t.value)}>
+							<span class={['truncate', { blank: t.value === NONE }]} title={valueLabel(t.value)}>
 								{valueLabel(t.value)}
 							</span>
 							{#if t.value === NONE}<span class="sr-only">(no value)</span>{/if}
@@ -254,7 +254,7 @@
 		</div>
 
 		<section class="sync" aria-labelledby="sidebar-sync-title">
-			<h2 class="section" id="sidebar-sync-title">Sync</h2>
+			<h2 class="eyebrow section" id="sidebar-sync-title">Sync</h2>
 			{#if devices.list.length}
 				<ul class="paired">
 					{#each devices.list as d (d.id)}
@@ -267,7 +267,7 @@
 								<span class="icon" aria-hidden="true">
 									<MonitorSmartphone size={16} strokeWidth={1.8} />
 								</span>
-								<span class="device-name">{d.name}</span>
+								<span class="truncate">{d.name}</span>
 								{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
 							</button>
 						</li>
@@ -289,7 +289,7 @@
 
 		<div class="setup">
 			<nav aria-label="Setup">
-				<h2 class="section">Setup</h2>
+				<h2 class="eyebrow section">Setup</h2>
 				{#each setups as item (item.id)}
 					<button
 						class={['nav-item', { under: 'under' in item, on: view === item.id }]}
@@ -378,12 +378,8 @@
 		padding: 0 4px 0 12px;
 	}
 	.section {
-		margin: 0;
 		font-size: 11.5px;
 		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--text-3);
 	}
 	.clear-all {
 		padding: 2px 8px;
@@ -429,11 +425,6 @@
 	}
 	.chip:hover :global(svg) {
 		color: var(--text);
-	}
-	.chip-text {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.picked li {
 		max-width: 100%;
@@ -567,11 +558,6 @@
 	.tick {
 		display: grid;
 	}
-	.name {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	/* Not a value of the tag: albums without one. */
 	.blank {
 		font-style: italic;
@@ -605,10 +591,7 @@
 		gap: 8px;
 	}
 	.none .btn {
-		height: 32px;
 		margin-left: 8px;
-		padding: 0 12px;
-		font-size: 13px;
 	}
 
 	.sync {
@@ -671,11 +654,6 @@
 	.device:hover {
 		background: var(--surface);
 		color: var(--text);
-	}
-	.device-name {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.setup {

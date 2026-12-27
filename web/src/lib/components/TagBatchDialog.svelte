@@ -383,13 +383,6 @@
 	header {
 		padding: 22px 24px 8px;
 	}
-	.eyebrow {
-		margin: 0;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
-	}
 	h2 {
 		margin: 2px 0 0;
 		font-size: 22px;
@@ -537,15 +530,6 @@
 		gap: 8px;
 		margin-left: auto;
 		flex: none;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	@media (max-width: 760px) {
 		.scrim {

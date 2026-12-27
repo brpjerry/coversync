@@ -157,21 +157,9 @@
 		font-size: 17px;
 		letter-spacing: -0.02em;
 	}
-	/* The top bar's mark. */
 	.logo {
+		--hole: var(--bg-raised);
 		width: 26px;
-		height: 26px;
-		border-radius: 8px;
-		background:
-			radial-gradient(circle at 50% 50%, var(--bg-raised) 0 3.5px, transparent 4px),
-			conic-gradient(
-				from 200deg,
-				hsl(252 85% 74%),
-				hsl(320 80% 70%),
-				hsl(30 90% 66%),
-				hsl(252 85% 74%)
-			);
-		box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
 	}
 	h1 {
 		margin: 0 0 6px;
@@ -268,14 +256,5 @@
 	}
 	.card > .wide {
 		margin-top: 20px;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 </style>

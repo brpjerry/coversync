@@ -331,7 +331,7 @@
 		transition:fly={{ y: 24, duration: 360, easing: cubicOut }}
 	>
 		<header class="head">
-			<span class="badge"><Smartphone size={20} /></span>
+			<span class="card-icon"><Smartphone size={20} /></span>
 			<div>
 				<h2 id="add-device-title">Add device</h2>
 			</div>
@@ -553,16 +553,6 @@
 		gap: 14px;
 		padding: 18px 22px 16px;
 		border-bottom: 1px solid var(--border);
-	}
-	.badge {
-		display: grid;
-		place-items: center;
-		flex: none;
-		width: 40px;
-		height: 40px;
-		border-radius: 12px;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
 	}
 	.head div {
 		flex: 1;
@@ -867,24 +857,6 @@
 		align-items: center;
 		gap: 10px;
 		margin-top: 10px !important;
-	}
-	.btn.sm {
-		height: 32px;
-		padding: 0 12px;
-		font-size: 13px;
-	}
-	.danger {
-		color: var(--danger);
-		border-color: color-mix(in oklab, var(--danger) 40%, transparent);
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 
 	@media (max-width: 640px) {
