@@ -6,7 +6,7 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
-	import { api, type StructurePreview } from '#lib/api.ts';
+	import { api, type StructurePreview, type TagKind } from '#lib/api.ts';
 	import { fold } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import {
@@ -28,7 +28,7 @@
 		/** The library folder, shown in front of the previewed paths. */
 		folder: string;
 		suggestions: string[];
-		variables: { id: string; label: string; group: string }[];
+		variables: TagKind[];
 		label: (id: string) => string;
 		/** Configured collections (offered in the scenario preview and condition helper). */
 		collections?: string[];

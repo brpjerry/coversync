@@ -7,7 +7,7 @@
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import Image from '@lucide/svelte/icons/image';
 	import type { Album } from '#lib/api.ts';
-	import { appearance } from '#lib/appearance.svelte.ts';
+	import { appearance, COVER_SIZES } from '#lib/appearance.svelte.ts';
 	import { gridLayout } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
@@ -27,10 +27,11 @@
 
 	appearance.refresh();
 
-	let sizes = $derived(appearance.coverSizes);
 	let grid = $derived(gridLayout(gridWidth, appearance.coverSize));
 	/** How far along the slider the size is, 0 to 1, for its filled track. */
-	let fraction = $derived((appearance.coverSize - sizes.min) / (sizes.max - sizes.min));
+	let fraction = $derived(
+		(appearance.coverSize - COVER_SIZES.min) / (COVER_SIZES.max - COVER_SIZES.min)
+	);
 	let perRow = $derived(`${grid.cols} per row`);
 	const noop = () => {};
 </script>
@@ -58,8 +59,8 @@
 					<input
 						class="slider"
 						type="range"
-						min={sizes.min}
-						max={sizes.max}
+						min={COVER_SIZES.min}
+						max={COVER_SIZES.max}
 						step="4"
 						bind:value={appearance.coverSize}
 						style:--v={fraction}
@@ -75,8 +76,8 @@
 					</output>
 					<button
 						class="btn sm"
-						onclick={() => (appearance.coverSize = sizes.default)}
-						disabled={appearance.coverSize === sizes.default}
+						onclick={() => (appearance.coverSize = COVER_SIZES.default)}
+						disabled={appearance.coverSize === COVER_SIZES.default}
 					>
 						<RotateCcw size={14} /> Default
 					</button>

@@ -6,7 +6,8 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Extension, Router};
-use coversync_core::appearance::{self, Sortable};
+use coversync_core::appearance;
+use coversync_core::rules::KindInfo;
 use coversync_core::{Album, Collection, Track};
 use serde::Serialize;
 use tower_http::CompressionLevel;
@@ -88,7 +89,7 @@ impl From<Track> for CatalogTrack {
 }
 
 /// What was picked of `offered`, in the order Appearance has it.
-fn choices(picked: &[String], offered: Vec<Sortable>) -> Vec<Choice> {
+fn choices(picked: &[String], offered: Vec<KindInfo>) -> Vec<Choice> {
     picked
         .iter()
         .filter_map(|id| offered.iter().find(|o| o.id == *id))

@@ -67,10 +67,7 @@ it('keeps the chosen sort over a reload', async () => {
 		setup: { sort_tabs: ['album', 'artist'], filter_tags: [], cover_size: 176 },
 		sortable: [{ id: 'artist', label: 'Artist', group: 'core' }],
 		filterable: [],
-		groups: [],
-		defaults: [],
-		filter_defaults: [],
-		cover_sizes: { min: 120, max: 320, default: 176 }
+		groups: []
 	};
 	localStorage.setItem('coversync.sort', 'artist');
 	const page = await shown();

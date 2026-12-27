@@ -49,16 +49,8 @@ pub fn holds_several(kind: &str) -> bool {
     PEOPLE.contains(&kind) || LISTS.contains(&kind)
 }
 
-/// Longer than this, a substitution's result is dropped, so rules feeding
-/// each other can't grow a tag without bound.
-const SUBSTITUTED_BYTES: usize = 1 << 20;
-
 /// Phrases Library setup starts with.
 pub const DEFAULT_PHRASES: &[&str] = &["feat.", "ft.", "featuring", "(CV"];
-
-/// At most this many phrases, of at most `PHRASE_CHARS` characters each.
-const MAX_PHRASES: usize = 32;
-const PHRASE_CHARS: usize = 32;
 
 /// Opening brackets, as folded, and the brackets that close them.
 const BRACKETS: &[(char, char)] = &[('(', ')'), ('[', ']'), ('{', '}'), ('【', '】')];
@@ -220,7 +212,7 @@ fn trim_list_end(mut text: &str) -> &str {
 }
 
 /// Library setup's phrases as saved: trimmed, without blanks or repeats
-/// (as matched), and within limits.
+/// (as matched).
 pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for p in phrases {
@@ -228,10 +220,10 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
         if p.is_empty() {
             continue;
         }
-        if p.chars().count() > PHRASE_CHARS || p.chars().any(char::is_control) {
-            return Err(Error::Invalid(format!(
-                "Split phrases can be at most {PHRASE_CHARS} characters and can't contain control characters."
-            )));
+        if p.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "Split phrases can't contain control characters.".into(),
+            ));
         }
         let folded: String = p.chars().map(fold).collect();
         if !out
@@ -240,11 +232,6 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
         {
             out.push(p.to_string());
         }
-    }
-    if out.len() > MAX_PHRASES {
-        return Err(Error::Invalid(format!(
-            "At most {MAX_PHRASES} split phrases are allowed."
-        )));
     }
     Ok(out)
 }
@@ -396,8 +383,7 @@ impl Splitter {
 
     /// `value` of `kind` with the substitutions for `kind` run in turn, on
     /// each of its values if it [holds several](holds_several), trimmed.
-    /// One that would leave nothing is skipped. None when nothing changed,
-    /// or the result grew past [`SUBSTITUTED_BYTES`].
+    /// One that would leave nothing is skipped. None when nothing changed.
     fn substitute(&self, kind: &str, value: &str) -> Option<String> {
         let mut subs = self
             .substitutions
@@ -418,9 +404,6 @@ impl Splitter {
                 .map(|v| sub.apply(v).trim().to_string())
                 .filter(|v| !v.is_empty())
                 .collect();
-            if next.iter().map(String::len).sum::<usize>() > SUBSTITUTED_BYTES && next != values {
-                return None;
-            }
             if !next.is_empty() {
                 values = next;
             }
@@ -973,17 +956,6 @@ mod tests {
             Some("https://new/a")
         );
         assert_eq!(slash.rewrite("title", "AC/DC"), None);
-        // Rules feeding each other don't grow a tag without bound.
-        let double = |n| Splitter::new(";", &[]).substituting(vec![sub("s/.+/&&/", "title"); n]);
-        assert_eq!(double(21).rewrite("title", "a"), None);
-        // A tag that was that long already can still be shortened.
-        let big = "a".repeat(SUBSTITUTED_BYTES + 1);
-        let shorten = Splitter::new(";", &[]).substituting(vec![
-            sub("s/^b$/c/", "title"),
-            sub("s/^a+$/short/", "title"),
-        ]);
-        assert_eq!(shorten.rewrite("title", &big).as_deref(), Some("short"));
-        assert_eq!(double(3).rewrite("title", "a").as_deref(), Some("aaaaaaaa"));
         let mut values: HashMap<String, String> = HashMap::from([
             ("artist".into(), "The A feat. B".to_string()),
             ("title".into(), "Song (Remaster)".to_string()),
@@ -1023,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn phrases_are_saved_trimmed_once_each_and_within_limits() {
+    fn phrases_are_saved_trimmed_and_once_each() {
         let typed = vec![
             " feat. ".to_string(),
             "FEAT.".into(),
@@ -1032,7 +1004,5 @@ mod tests {
         ];
         assert_eq!(normalize_phrases(typed).unwrap(), ["feat.", "(CV"]);
         assert!(normalize_phrases(vec!["a\u{7}".into()]).is_err());
-        assert!(normalize_phrases(vec!["x".repeat(33)]).is_err());
-        assert!(normalize_phrases((0..33).map(|i| format!("p{i}")).collect()).is_err());
     }
 }

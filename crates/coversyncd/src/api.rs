@@ -211,14 +211,6 @@ async fn album(
     .map(Json)
 }
 
-#[derive(Serialize)]
-pub(crate) struct Variable {
-    pub id: String,
-    pub label: String,
-    /// Tag group, as in the rule catalog; `{year}` counts as core.
-    pub group: String,
-}
-
 /// What a configured folder looks like on disk, as coversyncd sees it.
 #[derive(Serialize)]
 pub(crate) struct FolderStatus {
@@ -269,7 +261,7 @@ pub(crate) struct SetupResponse {
     pub album_kinds: Vec<String>,
     pub not_editable: &'static [&'static str],
     pub suggestions: &'static [&'static str],
-    pub variables: Vec<Variable>,
+    pub variables: Vec<rules::KindInfo>,
     pub art_file_names: &'static [&'static str],
     /// Default regular expressions for hiding tracks (off-vocal, instrumental).
     pub hide_track_defaults: &'static [&'static str],
@@ -288,22 +280,17 @@ pub(crate) fn setup_response(
     let groups = rules::all_groups(custom);
     let kinds = rules::all_kinds(custom);
     let album_kinds = rules::all_album_kinds(custom);
-    let mut variables = vec![Variable {
+    let mut variables = vec![rules::KindInfo {
         id: template::YEAR.to_string(),
         label: "Year (from date)".to_string(),
         group: "core".to_string(),
     }];
-    variables.extend(kinds.iter().map(|k| Variable {
-        id: k.id.clone(),
-        // The date tag is "Year" everywhere else; here {year} is the four digits and
-        // {date} the tag as written, which may be a full date.
-        label: if k.id == "date" {
-            "Date, as tagged".to_string()
-        } else {
-            k.label.clone()
-        },
-        group: k.group.clone(),
-    }));
+    variables.extend(kinds.iter().cloned());
+    // The date tag is "Year" everywhere else; here {year} is the four digits and
+    // {date} the tag as written, which may be a full date.
+    for date in variables.iter_mut().filter(|v| v.id == "date") {
+        date.label = "Date, as tagged".to_string();
+    }
     let parsed = setup
         .template()
         .unwrap_or_else(|_| Template::parse(template::DEFAULT, &[]).expect("default parses"));
@@ -506,12 +493,9 @@ async fn unhide_all(State(state): State<Shared>) -> ApiResult<Json<UnhideResult>
 #[derive(Serialize)]
 struct AppearanceResponse {
     setup: AppearanceSetup,
-    defaults: &'static [&'static str],
-    filter_defaults: &'static [&'static str],
-    sortable: Vec<appearance::Sortable>,
-    filterable: Vec<appearance::Sortable>,
-    groups: Vec<appearance::SortGroup>,
-    cover_sizes: appearance::CoverSizes,
+    sortable: Vec<rules::KindInfo>,
+    filterable: Vec<rules::KindInfo>,
+    groups: Vec<rules::GroupInfo>,
 }
 
 fn appearance_response(
@@ -520,12 +504,9 @@ fn appearance_response(
 ) -> Json<AppearanceResponse> {
     Json(AppearanceResponse {
         setup,
-        defaults: appearance::DEFAULT_TABS,
-        filter_defaults: appearance::DEFAULT_FILTERS,
         sortable: appearance::sortable(custom),
         filterable: appearance::filterable(custom),
         groups: appearance::groups(custom),
-        cover_sizes: appearance::COVER_SIZES,
     })
 }
 
