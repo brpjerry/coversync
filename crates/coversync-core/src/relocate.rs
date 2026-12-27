@@ -620,15 +620,23 @@ fn remove_copy(root: BorrowedFd<'_>, r: &MoveRecord) -> io::Result<bool> {
     Ok(one == other)
 }
 
-/// Make the moves [`plan`] gave, after recording them (see the module's
-/// documentation). Tracks go aside first, under names no file has, so one
-/// can take another's place; one that can't reach its own puts them all
-/// back. Then the album's other files follow, each on its own: one gone or
-/// that can't stays where it was, but for a second copy of a cover (an import
-/// puts one in every disc folder), which goes. Folders the album left empty go.
+/// Make the moves [`plan`] gave, after putting back any left unindexed and
+/// recording these (see the module's documentation). Tracks go aside first,
+/// under names no file has, so one can take another's place; one that can't
+/// reach its own puts them all back. Then the album's other files follow, each
+/// on its own: one gone or that can't stays where it was, but for a second copy
+/// of a cover (an import puts one in every disc folder), which goes. Folders
+/// the album left empty go.
 pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     if plan.is_empty() {
         return Ok(Applied::default());
+    }
+    // A record left behind can fit the moves made now, which the next scan
+    // would then take back.
+    if recover(lib)?.stuck > 0 {
+        return Err(Error::Invalid(
+            "files from an earlier move couldn't all be put back (check coversyncd logs)".into(),
+        ));
     }
     let root = &plan.root;
     let root_fd = open_root(root)?;
@@ -925,6 +933,18 @@ mod tests {
         .unwrap();
         let root = root.canonicalize().unwrap();
         Scratch { dir, root, lib }
+    }
+
+    /// [`apply`], and the index taking the moves, which forgets their record.
+    fn apply_indexed(lib: &Library, plan: &Plan) -> Applied {
+        let done = apply(lib, plan).unwrap();
+        let pairs: Vec<_> = done
+            .tracks
+            .iter()
+            .map(|m| (m.from.clone(), m.to.clone()))
+            .collect();
+        lib.upsert_moving(&[], &pairs, Some(&done.batch)).unwrap();
+        done
     }
 
     fn touch(p: &Path, text: &str) {
@@ -1384,6 +1404,7 @@ mod tests {
         assert_eq!(read(&from), "x");
     }
 
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn covers_go_where_an_album_goes_and_stay_when_it_splits() {
         let s = scratch();
@@ -1436,7 +1457,7 @@ mod tests {
             (old.join("Disc 2/01 - Y.flac"), disc("C", "New", "2", "Y")),
         ];
         let p = plan(&t, &s.root, &files, &[], false).unwrap();
-        apply(&s.lib, &p).unwrap();
+        apply_indexed(&s.lib, &p);
         let new = s.root.join("C/New");
         assert_eq!(read(&new.join("cover.jpg")), "art");
         assert_eq!(read(&new.join("Disc 1/disc.jpg")), "d1");
@@ -1481,7 +1502,7 @@ mod tests {
         assert!(p.companions.is_empty(), "{p:?}");
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1
     #[test]
     fn merged_disc_folders_leave_one_copy_of_their_cover() {
         let s = scratch();
@@ -1511,7 +1532,7 @@ mod tests {
 
         // Merged again and undone, the tracks are back, too.
         let p = plan(&flat, &s.root, &files, &[], true).unwrap();
-        let done = apply(&s.lib, &p).unwrap();
+        let done = apply_indexed(&s.lib, &p);
         let back: Vec<_> = done
             .tracks
             .iter()

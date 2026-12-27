@@ -74,7 +74,8 @@ This is an early-stage project designed for a single user with a password (see
   folder structure does not move existing files automatically; **Move files to
   match** below it in Library setup (`POST /api/library/restructure` with `{}`)
   moves every non-conforming album the same way saving each album would, and
-  lists any albums that couldn't be moved along with the reason. When all tracks
+  lists any albums that couldn't be moved along with the reason (one whose new
+  folder another album was still in moves when you run it again). When all tracks
   in a folder move to the same destination folder, cover images move with them
   unless the filename already exists there or other audio files remain behind.
   Disc folders that merge into one folder leave one copy of identical covers.
@@ -91,7 +92,9 @@ This is an early-stage project designed for a single user with a password (see
   because the disk doesn't support it), all moved files are rolled back and an
   error is reported. Moves are recorded in the Library database before
   execution, and any moves not yet re-indexed if `coversyncd` stops unexpectedly
-  are rolled back on the next scan.
+  are rolled back by the next scan or move. While a file can't be put back
+  (another one is in its place, say), scans and moves wait for it; saves without
+  a move, imports, and deletes don't.
   A save is rejected before writing anything if the album changed after the
   editor loaded it—whether saved from another browser or app, or modified,
   added, or removed on disk and detected by a scan. The editor displays a notice
