@@ -11,6 +11,8 @@ use std::sync::Mutex;
 
 use coversync_proxy::Token;
 
+use crate::APP_ID;
+
 /// What a keychain call comes to: its answer, or why it has none, in words
 /// for people.
 pub type Answer<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
@@ -32,27 +34,16 @@ pub trait Tokens: Send + Sync {
 
 /// The desktop's keychain, through the Secret Service (or, in a sandbox,
 /// the portal's keyring file).
-pub struct Keychain {
-    /// The app's ID, kept with each token so the keychain's own tools show
-    /// whose it is.
-    app_id: String,
-}
+pub struct Keychain;
 
-impl Keychain {
-    pub fn new(app_id: &str) -> Self {
-        Self {
-            app_id: app_id.to_owned(),
-        }
-    }
-
-    /// What a token is filed under.
-    fn attributes(&self, server: &str) -> [(&'static str, String); 3] {
-        [
-            ("application", self.app_id.clone()),
-            ("type", "device-token".to_owned()),
-            ("server", server.to_owned()),
-        ]
-    }
+/// What a server's token is filed under. The app's ID is there so the
+/// keychain's own tools show whose it is.
+fn attributes(server: &str) -> [(&'static str, String); 3] {
+    [
+        ("application", APP_ID.to_owned()),
+        ("type", "device-token".to_owned()),
+        ("server", server.to_owned()),
+    ]
 }
 
 /// The keychain, unlocked.
@@ -97,7 +88,7 @@ impl Tokens for Keychain {
     }
 
     fn load(&self, server: &str) -> Answer<Option<Token>> {
-        let attributes = self.attributes(server);
+        let attributes = attributes(server);
         Box::pin(async move {
             let keyring = open().await?;
             let items = keyring.search_items(&attributes).await.map_err(explain)?;
@@ -112,7 +103,7 @@ impl Tokens for Keychain {
     }
 
     fn save(&self, server: &str, token: &Token) -> Answer<()> {
-        let attributes = self.attributes(server);
+        let attributes = attributes(server);
         let label = format!("coversync: device token for {server}");
         let secret = oo7::Secret::text(token.expose());
         Box::pin(async move {
@@ -125,7 +116,7 @@ impl Tokens for Keychain {
     }
 
     fn forget(&self, server: &str) -> Answer<()> {
-        let attributes = self.attributes(server);
+        let attributes = attributes(server);
         Box::pin(async move {
             let keyring = open().await?;
             keyring.delete(&attributes).await.map_err(explain)
@@ -213,10 +204,8 @@ mod tests {
 
     #[test]
     fn files_a_token_under_its_server_and_the_app() {
-        let keychain = Keychain::new("io.github.brpjerry.coversync");
-        let attributes = keychain.attributes("https://music.example/coversync/");
         assert_eq!(
-            attributes,
+            attributes("https://music.example/coversync/"),
             [
                 ("application", "io.github.brpjerry.coversync".to_owned()),
                 ("type", "device-token".to_owned()),
