@@ -238,13 +238,4 @@
 	.muted {
 		color: var(--text-3);
 	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 </style>

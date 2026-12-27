@@ -142,7 +142,7 @@
 				}}
 			>
 				{#if item.icon}<item.icon size={16} />{/if}
-				<span class="label">{item.label}</span>
+				<span class="truncate">{item.label}</span>
 				{#if item.checked !== undefined}
 					<span class="check">
 						{#if item.checked}<Check size={15} strokeWidth={2.4} />{/if}
@@ -200,11 +200,6 @@
 	button :global(svg) {
 		color: var(--text-2);
 		flex: none;
-	}
-	.label {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	button:hover,
 	button:focus-visible {

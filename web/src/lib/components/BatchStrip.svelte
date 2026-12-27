@@ -227,14 +227,6 @@
 		color: var(--accent-ink);
 		background: var(--accent);
 	}
-	.spin :global(svg) {
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 	/* Phones: the list under "2 of 7" stands in for the covers. */
 	@media (max-width: 600px) {
 		.covers {

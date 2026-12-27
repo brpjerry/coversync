@@ -174,6 +174,63 @@ button {
 .tabular {
 	font-variant-numeric: tabular-nums;
 }
+.truncate {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* A small heading over a group. */
+.eyebrow {
+	margin: 0;
+	font-size: 12px;
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	color: var(--text-3);
+}
+
+.logo {
+	--hole: var(--bg);
+	width: 22px;
+	aspect-ratio: 1;
+	border-radius: 32%;
+	background:
+		radial-gradient(closest-side, var(--hole) 0 27%, transparent 32%),
+		conic-gradient(
+			from 200deg,
+			hsl(252 85% 74%),
+			hsl(320 80% 70%),
+			hsl(30 90% 66%),
+			hsl(252 85% 74%)
+		);
+	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
+}
+/* The tinted square with an icon at the head of a card or dialog. */
+.card-icon {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 40px;
+	height: 40px;
+	border-radius: 12px;
+	color: var(--accent);
+	background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+/* A progress bar: its span is filled up to --p, from 0 to 1. */
+.progress-bar {
+	height: 6px;
+	border-radius: 999px;
+	background: var(--surface-hover);
+	overflow: hidden;
+}
+.progress-bar span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+	transform-origin: left;
+	transform: scaleX(var(--p));
+	transition: transform 260ms linear;
+}
 
 /* Shared buttons */
 .btn {
@@ -212,6 +269,29 @@ button {
 .btn.primary:hover:not(:disabled) {
 	background: color-mix(in oklab, var(--accent) 88%, white);
 }
+.btn.sm {
+	height: 32px;
+	padding: 0 12px;
+	font-size: 13px;
+}
+.btn.danger {
+	color: var(--danger);
+	border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+}
+/* What a notice or an upload offers to do. */
+.act {
+	flex: none;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--accent);
+	background: color-mix(in oklab, var(--accent) 14%, transparent);
+	white-space: nowrap;
+}
+.act:hover {
+	background: color-mix(in oklab, var(--accent) 22%, transparent);
+}
 .icon-btn {
 	display: inline-grid;
 	place-items: center;
@@ -230,6 +310,55 @@ button {
 }
 .icon-btn:active {
 	transform: scale(0.92);
+}
+
+/* A pill floating over the page for what is unsaved, selected or being imported.
+   On phones, a sheet along the bottom edge. */
+.float-bar {
+	display: flex;
+	align-items: center;
+	border-radius: 999px;
+	background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
+	backdrop-filter: blur(18px);
+	border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
+	box-shadow:
+		var(--shadow),
+		0 0 0 4px color-mix(in oklab, var(--accent) 10%, transparent);
+}
+@media (max-width: 600px) {
+	.float-bar {
+		left: 0;
+		right: 0;
+		border-radius: 0;
+		border-width: 1px 0 0;
+		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
+	}
+}
+
+/* Shared loading motion: .spin around a spinner's icon, .skeleton around placeholders. */
+.spin {
+	display: inline-grid;
+	animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+	to {
+		rotate: 360deg;
+	}
+}
+.skeleton > * {
+	background: linear-gradient(
+			90deg,
+			var(--surface) 0%,
+			var(--surface-hover) 50%,
+			var(--surface) 100%
+		)
+		0 0 / 200% 100%;
+	animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer {
+	to {
+		background-position: -200% 0;
+	}
 }
 
 /* Album cover morph between grid and detail. The two snapshots cross-fade as

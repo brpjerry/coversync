@@ -83,7 +83,7 @@
 							/>{:else}<Disc3 size={18} strokeWidth={1.4} />{/if}
 					</span>
 					<span class="what">
-						<b>{item.album.title}</b>
+						<b class="truncate">{item.album.title}</b>
 						<span class="how">
 							{#if item.status === 'imported'}
 								<Check size={13} /> {item.dest}
@@ -184,11 +184,6 @@
 		display: grid;
 		min-width: 0;
 	}
-	.what b {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	.how {
 		display: flex;
 		align-items: flex-start;
@@ -210,15 +205,6 @@
 	.skipped,
 	.waiting {
 		opacity: 0.7;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	footer {
 		display: flex;

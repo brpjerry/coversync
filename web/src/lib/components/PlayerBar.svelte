@@ -282,14 +282,6 @@
 	.nudge {
 		padding-left: 2px;
 	}
-	.spin {
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 
 	.timeline {
 		display: grid;

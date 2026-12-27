@@ -16,7 +16,7 @@
 
 <!-- Only there while something is unsaved; a toast confirms the save. -->
 {#if changes > 0 || saving}
-	<div class="savebar" transition:fly={{ y: 24, duration: 320, easing: cubicOut }}>
+	<div class="float-bar savebar" transition:fly={{ y: 24, duration: 320, easing: cubicOut }}>
 		<span class="summary tabular">
 			<b>{changes}</b>
 			unsaved {changes === 1 ? 'change' : 'changes'}
@@ -42,18 +42,9 @@
 		position: sticky;
 		/* Just above the player while it's showing (--dock), else near the bottom. */
 		bottom: calc(var(--dock, 0px) + 24px);
-		display: flex;
-		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
 		padding: 10px 10px 10px 18px;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--bg-raised) 85%, transparent);
-		backdrop-filter: blur(18px);
-		border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
-		box-shadow:
-			var(--shadow),
-			0 0 0 4px color-mix(in oklab, var(--accent) 10%, transparent);
 	}
 	.summary {
 		font-size: 13.5px;
@@ -67,15 +58,6 @@
 		display: flex;
 		gap: 8px;
 	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 	.dock-space {
 		display: none;
 	}
@@ -83,14 +65,9 @@
 	@media (max-width: 600px) {
 		.savebar {
 			position: fixed;
-			left: 0;
-			right: 0;
 			bottom: var(--dock, 0px);
 			z-index: 24;
 			padding: 10px 16px;
-			border-radius: 0;
-			border-width: 1px 0 0;
-			box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
 		}
 		.dock-space {
 			display: block;

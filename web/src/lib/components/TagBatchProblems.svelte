@@ -61,7 +61,7 @@
 							/>{:else}<Disc3 size={18} strokeWidth={1.4} />{/if}
 					</span>
 					<span class="what">
-						<b>{item.album.title}</b>
+						<b class="truncate">{item.album.title}</b>
 						<span class="how"><TriangleAlert size={13} /> {item.problem}</span>
 					</span>
 				</li>
@@ -142,11 +142,6 @@
 	.what {
 		display: grid;
 		min-width: 0;
-	}
-	.what b {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.how {
 		display: flex;

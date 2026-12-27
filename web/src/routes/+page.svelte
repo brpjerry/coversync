@@ -2051,7 +2051,7 @@
 					{:else if !loaded || !appearance.settled}
 						<div class="grid" aria-busy="true" style:--cover-min="{ghostWidth}px">
 							{#each { length: 18 } as _, i (i)}
-								<div class="ghost" style:--i={i}><span></span><b></b><b></b></div>
+								<div class="ghost skeleton" style:--i={i}><span></span><b></b><b></b></div>
 							{/each}
 						</div>
 					{:else if view === 'library' && library.length === 0}
@@ -2467,19 +2467,8 @@
 		animation: fade-in 400ms both;
 		animation-delay: calc(var(--i) * 30ms);
 	}
-	.ghost span,
-	.ghost b {
-		border-radius: var(--radius);
-		background: linear-gradient(
-				90deg,
-				var(--surface) 0%,
-				var(--surface-hover) 50%,
-				var(--surface) 100%
-			)
-			0 0 / 200% 100%;
-		animation: shimmer 1.4s linear infinite;
-	}
 	.ghost span {
+		border-radius: var(--radius);
 		aspect-ratio: 1;
 	}
 	.ghost b {
@@ -2489,11 +2478,6 @@
 	}
 	.ghost b:last-child {
 		width: 55%;
-	}
-	@keyframes shimmer {
-		to {
-			background-position: -200% 0;
-		}
 	}
 	@keyframes fade-in {
 		from {

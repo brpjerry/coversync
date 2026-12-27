@@ -107,16 +107,6 @@
 	.setup :global(.card-head:not(:has(p))) {
 		align-items: center;
 	}
-	.setup :global(.card-icon) {
-		display: grid;
-		place-items: center;
-		width: 40px;
-		height: 40px;
-		border-radius: 12px;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
-		flex: none;
-	}
 	.setup :global(.card-head h2) {
 		margin: 0;
 		font-size: 18px;
@@ -129,11 +119,6 @@
 	}
 	.setup :global(.card-body) {
 		padding: 20px 24px 24px;
-	}
-	.setup :global(.btn.sm) {
-		height: 32px;
-		padding: 0 12px;
-		font-size: 13px;
 	}
 	.setup :global(.notice) {
 		display: flex;
@@ -152,22 +137,9 @@
 	.setup :global(.skeleton span) {
 		height: 22px;
 		border-radius: 8px;
-		background: linear-gradient(
-				90deg,
-				var(--surface) 0%,
-				var(--surface-hover) 50%,
-				var(--surface) 100%
-			)
-			0 0 / 200% 100%;
-		animation: shimmer 1.4s linear infinite;
 	}
 	.setup :global(.skeleton span:first-child) {
 		width: 40%;
-	}
-	@keyframes shimmer {
-		to {
-			background-position: -200% 0;
-		}
 	}
 
 	@media (max-width: 760px) {

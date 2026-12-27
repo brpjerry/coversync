@@ -158,7 +158,7 @@
 		{#if scan?.running}
 			<div class="scan" transition:fly={{ y: -6, duration: 240 }} title={label}>
 				<span class="ring" style:--p={pct}></span>
-				<span class="scan-label tabular">{label}</span>
+				<span class="scan-label tabular truncate">{label}</span>
 			</div>
 		{:else if !setup && counts.inbox !== null}
 			<span class="stats tabular" in:fade>
@@ -274,21 +274,6 @@
 		font-weight: 680;
 		letter-spacing: -0.02em;
 		font-size: 17px;
-	}
-	.logo {
-		width: 22px;
-		height: 22px;
-		border-radius: 7px;
-		background:
-			radial-gradient(circle at 50% 50%, var(--bg) 0 3px, transparent 3.5px),
-			conic-gradient(
-				from 200deg,
-				hsl(252 85% 74%),
-				hsl(320 80% 70%),
-				hsl(30 90% 66%),
-				hsl(252 85% 74%)
-			);
-		box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
 	}
 
 	.search {
@@ -436,11 +421,6 @@
 		min-width: 0;
 		max-width: 220px;
 	}
-	.scan-label {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 	.ring {
 		flex: none;
 		width: 16px;
@@ -451,13 +431,7 @@
 			conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--border-strong) 0);
 	}
 	.spin {
-		display: inline-grid;
-		animation: spin 1.1s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
+		animation-duration: 1.1s;
 	}
 
 	@media (max-width: 1040px) {
