@@ -12,6 +12,7 @@
 	import AlbumCard from './AlbumCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import SaveBar from './SaveBar.svelte';
+	import Slider from './Slider.svelte';
 	import TagListEditor from './TagListEditor.svelte';
 
 	interface Props {
@@ -25,11 +26,10 @@
 
 	appearance.refresh();
 
+	/** Cover sizes go in steps of this many pixels. */
+	const STEP = 4;
+
 	let grid = $derived(gridLayout(gridWidth, appearance.coverSize));
-	/** How far along the slider the size is, 0 to 1, for its filled track. */
-	let fraction = $derived(
-		(appearance.coverSize - COVER_SIZES.min) / (COVER_SIZES.max - COVER_SIZES.min)
-	);
 	let perRow = $derived(`${grid.cols} per row`);
 	const noop = () => {};
 </script>
@@ -54,17 +54,18 @@
 			<div class="card-body sizing">
 				<div class="size-row">
 					<span class="end" aria-hidden="true"><Image size={14} /></span>
-					<input
-						class="slider"
-						type="range"
-						min={COVER_SIZES.min}
-						max={COVER_SIZES.max}
-						step="4"
-						bind:value={appearance.coverSize}
-						style:--v={fraction}
-						aria-label="Cover art size"
-						aria-valuetext="{appearance.coverSize} pixels, {perRow}"
-					/>
+					<div class="slider">
+						<Slider
+							large
+							label="Cover art size"
+							value={appearance.coverSize}
+							min={COVER_SIZES.min}
+							max={COVER_SIZES.max}
+							step={STEP}
+							text="{appearance.coverSize} pixels, {perRow}"
+							oninput={(to) => (appearance.coverSize = Math.round(to / STEP) * STEP)}
+						/>
+					</div>
 					<span class="end" aria-hidden="true"><Image size={22} /></span>
 					<output class="readout" aria-live="polite">
 						<b>{perRow}</b>
@@ -168,63 +169,6 @@
 		flex: 1 1 220px;
 		min-width: 160px;
 		max-width: 420px;
-		height: 24px;
-		appearance: none;
-		background: transparent;
-		cursor: pointer;
-	}
-	.slider:focus-visible {
-		outline: none;
-	}
-	.slider::-moz-range-track {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--border-strong);
-	}
-	.slider::-moz-range-progress {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--accent);
-	}
-	.slider::-moz-range-thumb {
-		width: 18px;
-		height: 18px;
-		border: 0;
-		border-radius: 999px;
-		background: var(--text);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
-		transition: transform 200ms var(--ease-spring);
-	}
-	.slider::-webkit-slider-runnable-track {
-		height: 6px;
-		border-radius: 999px;
-		background: linear-gradient(
-			to right,
-			var(--accent) calc(var(--v) * 100%),
-			var(--border-strong) 0
-		);
-	}
-	.slider::-webkit-slider-thumb {
-		appearance: none;
-		width: 18px;
-		height: 18px;
-		margin-top: -6px;
-		border-radius: 999px;
-		background: var(--text);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
-		transition: transform 200ms var(--ease-spring);
-	}
-	.slider:active::-moz-range-thumb {
-		transform: scale(1.15);
-	}
-	.slider:active::-webkit-slider-thumb {
-		transform: scale(1.15);
-	}
-	.slider:focus-visible::-moz-range-thumb {
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 40%, transparent);
-	}
-	.slider:focus-visible::-webkit-slider-thumb {
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 40%, transparent);
 	}
 	.readout {
 		display: grid;

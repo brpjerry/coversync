@@ -493,10 +493,10 @@ def auth_flow(d, out, tag):
 
     # Signing out asks first while a setup screen has unsaved changes.
     d.open_setup("Appearance")
-    d.wait("return !!document.querySelector('.slider')")
-    d.js("const s = document.querySelector('.slider');"
-         "s.value = +s.value === +s.min ? s.max : s.min;"
-         "s.dispatchEvent(new Event('input', {bubbles: true}))")
+    d.wait("return !!document.querySelector('main [role=slider]')")
+    d.js("const s = document.querySelector('main [role=slider]');"
+         "const key = s.ariaValueNow === s.ariaValueMin ? 'End' : 'Home';"
+         "s.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}))")
     d.settle()
     before = d.text(".savebar .summary")
     check(before is not None, f"an unsaved Appearance change: {before!r}")
