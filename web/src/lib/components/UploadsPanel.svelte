@@ -137,7 +137,7 @@
 						{#if item.active}
 							<div
 								class={[
-									'bar',
+									'progress-bar',
 									{
 										pulse: item.phase === 'finishing' || item.phase === 'starting',
 										paused: item.phase === 'retrying'
@@ -287,26 +287,10 @@
 		white-space: nowrap;
 		font-weight: 560;
 	}
-	.bar {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--surface-hover);
-		overflow: hidden;
-	}
-	.bar span {
-		display: block;
-		height: 100%;
-		width: 100%;
-		border-radius: inherit;
-		background: var(--accent);
-		transform-origin: left;
-		transform: scaleX(var(--p));
-		transition: transform 260ms linear;
-	}
-	.bar.paused span {
+	.progress-bar.paused span {
 		background: var(--text-3);
 	}
-	.bar.pulse span {
+	.progress-bar.pulse span {
 		animation: pulse 1.2s ease-in-out infinite alternate;
 	}
 	@keyframes pulse {
@@ -331,19 +315,6 @@
 	}
 	.failed .text {
 		color: var(--danger);
-	}
-	.act {
-		flex: none;
-		padding: 3px 10px;
-		border-radius: 999px;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
-		white-space: nowrap;
-	}
-	.act:hover {
-		background: color-mix(in oklab, var(--accent) 22%, transparent);
 	}
 	.skipped {
 		width: fit-content;

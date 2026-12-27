@@ -659,10 +659,6 @@
 		font-size: 13px;
 		color: var(--text-2);
 	}
-	.danger {
-		color: var(--danger);
-		border-color: color-mix(in oklab, var(--danger) 40%, transparent);
-	}
 	.edit {
 		grid-column: 2 / -1;
 		display: flex;
@@ -820,15 +816,6 @@
 	.warn p {
 		margin: 0;
 		font-size: 13.5px;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 
 	@media (max-width: 760px) {

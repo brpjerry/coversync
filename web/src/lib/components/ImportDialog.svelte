@@ -831,7 +831,7 @@
 
 				{#if artNeeded}
 					<section>
-						<h3>Album art</h3>
+						<h3 class="eyebrow">Album art</h3>
 						<div
 							class={['art-drop', { missing: artMissing, over: dragging }]}
 							role="group"
@@ -861,7 +861,7 @@
 								{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
 							</span>
 							<span class="art-actions">
-								<button class="btn art-choose" onclick={() => picker?.click()}>
+								<button class="btn sm art-choose" onclick={() => picker?.click()}>
 									<ImagePlus size={14} />
 									{chosen ? 'Choose another' : 'Choose image'}
 								</button>
@@ -891,7 +891,7 @@
 
 				{#if albumCols.length}
 					<section>
-						<h3>Album</h3>
+						<h3 class="eyebrow">Album</h3>
 						<div class="album-fields">
 							{#each albumCols as k (k)}
 								{const differs = $derived(live.disagree.includes(k))}
@@ -966,7 +966,7 @@
 
 				{#if trackCols.length}
 					<section>
-						<h3>Tracks</h3>
+						<h3 class="eyebrow">Tracks</h3>
 						<div class="table" style:--cols={trackCols.length}>
 							<div class="thead">
 								<span class="file-col">File</span>
@@ -1179,14 +1179,11 @@
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
-	.eyebrow {
+	header .eyebrow {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
 		color: var(--accent);
 	}
 	h2 {
@@ -1262,11 +1259,7 @@
 		align-content: start;
 	}
 	h3 {
-		margin: 0 0 10px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
+		margin-bottom: 10px;
 	}
 	.autofilled {
 		display: flex;
@@ -1342,11 +1335,6 @@
 		align-items: center;
 		gap: 6px;
 		flex: none;
-	}
-	.art-choose {
-		height: 32px;
-		padding: 0 12px;
-		font-size: 13px;
 	}
 	/* Phones: the buttons go under the text instead of squeezing it. */
 	@media (max-width: 600px) {
@@ -1556,15 +1544,6 @@
 		display: flex;
 		gap: 8px;
 		flex: none;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 
 	@media (max-width: 760px) {

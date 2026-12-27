@@ -165,7 +165,7 @@
 
 	{#if progress?.share != null}
 		<div
-			class="bar"
+			class="progress-bar"
 			role="progressbar"
 			aria-label="Syncing"
 			aria-valuemin={0}
@@ -207,7 +207,7 @@
 				Making Opus files: {count(opus.done)} of {count(opus.total)}
 			</p>
 			<div
-				class="bar"
+				class="progress-bar"
 				role="progressbar"
 				aria-label="Making Opus files"
 				aria-valuemin={0}
@@ -420,10 +420,6 @@
 	.muted {
 		color: var(--text-3);
 	}
-	.danger {
-		color: var(--danger);
-		border-color: color-mix(in oklab, var(--danger) 40%, transparent);
-	}
 	.group {
 		display: grid;
 		gap: 4px;
@@ -442,30 +438,8 @@
 	.path {
 		color: var(--text-2);
 	}
-	.bar {
+	.progress-bar {
 		height: 4px;
-		border-radius: 999px;
-		background: var(--surface-hover);
-		overflow: hidden;
-	}
-	.bar span {
-		display: block;
-		height: 100%;
-		width: 100%;
-		border-radius: inherit;
-		background: var(--accent);
-		transform-origin: left;
-		transform: scaleX(var(--p));
-		transition: transform 260ms linear;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	@media (max-width: 760px) {
 		.sync {

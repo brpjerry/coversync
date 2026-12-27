@@ -311,11 +311,6 @@
 	.saving :global(svg) {
 		animation: spin 900ms linear infinite;
 	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 	.selecting .flag {
 		left: 40px;
 		max-width: calc(100% - 48px);

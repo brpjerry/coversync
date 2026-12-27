@@ -641,7 +641,7 @@
 		</p>
 	{:else}
 		<section>
-			<h3>Album</h3>
+			<h3 class="eyebrow">Album</h3>
 			<div class="album-grid">
 				{#each ALBUM_CORE as kind (kind)}
 					<div
@@ -723,7 +723,7 @@
 
 		{#if trackCustom.length}
 			<section>
-				<h3>Custom track tags</h3>
+				<h3 class="eyebrow">Custom track tags</h3>
 				{#each trackCustom as kind (kind)}
 					<div class="per-track-block">
 						<h4>
@@ -739,7 +739,7 @@
 
 		<section>
 			<div class="tracks-head">
-				<h3>Tracks</h3>
+				<h3 class="eyebrow">Tracks</h3>
 				{#if hiddenCount > 0 && ontogglehidden}
 					<button
 						type="button"
@@ -879,7 +879,7 @@
 		</ShowAll>
 	{/if}
 
-	<div class={['savebar', { dirty: changes > 0 }]}>
+	<div class={['float-bar savebar', { dirty: changes > 0 }]}>
 		<span class="summary tabular">
 			{#if changes > 0}
 				<b>{changes}</b>
@@ -926,11 +926,7 @@
 		padding: 4px 16px 0;
 	}
 	h3 {
-		margin: 0 0 12px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
+		margin-bottom: 12px;
 	}
 
 	.album-grid {
@@ -1081,25 +1077,16 @@
 	.savebar {
 		position: sticky;
 		bottom: 16px;
-		display: flex;
-		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
 		padding: 10px 10px 10px 18px;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--bg-raised) 85%, transparent);
-		backdrop-filter: blur(18px);
-		border: 1px solid var(--border);
-		box-shadow: var(--shadow);
 		transition:
 			border-color 240ms,
 			box-shadow 240ms;
 	}
-	.savebar.dirty {
-		border-color: color-mix(in oklab, var(--accent) 45%, transparent);
-		box-shadow:
-			var(--shadow),
-			0 0 0 4px color-mix(in oklab, var(--accent) 10%, transparent);
+	.savebar:not(.dirty) {
+		border-color: var(--border);
+		box-shadow: var(--shadow);
 	}
 	.summary {
 		font-size: 13.5px;
@@ -1115,15 +1102,6 @@
 	.buttons {
 		display: flex;
 		gap: 8px;
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 
 	/* Each track's value of a field. */
@@ -1324,9 +1302,6 @@
 			/* Bleed past .editor's 16px and AlbumDetail's phone .body 4px to the sheet's edges. */
 			margin: 0 -20px;
 			padding: 10px 16px;
-			border-radius: 0;
-			border-width: 1px 0 0;
-			box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
 		}
 		.summary {
 			flex: 1 1 100%;
