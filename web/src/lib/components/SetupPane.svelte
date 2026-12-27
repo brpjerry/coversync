@@ -18,7 +18,7 @@
 		description?: string;
 		back: Back;
 		/** What the page edits. */
-		store: SetupStore<unknown>;
+		store: SetupStore<unknown, object>;
 		/** What couldn't be loaded, for the notice. */
 		name?: string;
 		/** The cards, once the setup has loaded. */

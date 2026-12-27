@@ -49,12 +49,14 @@
 
 	/** Whether there will be an AcoustID key once this is saved. */
 	let hasKey = $derived(
-		!!inboxSetup.keyDraft.trim() || (!!inboxSetup.keyHint && !inboxSetup.keyRemoved)
+		!!inboxSetup.draft.key.trim() || (!!inboxSetup.keyHint && !inboxSetup.draft.remove_key)
 	);
 
 	/** Where uploads go when no uploads folder is set. */
 	let uploadsDefault = $derived(
-		inboxSetup.folder.trim() ? `${inboxSetup.folder.trim().replace(/\/+$/, '')}/Uploads` : ''
+		inboxSetup.draft.folder.trim()
+			? `${inboxSetup.draft.folder.trim().replace(/\/+$/, '')}/Uploads`
+			: ''
 	);
 
 	/** Move deletes originals; a read-only Inbox folder can't allow that. */
@@ -92,7 +94,7 @@
 				label="Folder"
 				placeholder="/data/Music"
 				purpose="inbox"
-				bind:value={inboxSetup.folder}
+				bind:value={inboxSetup.draft.folder}
 			/>
 			<FolderField
 				id="uploads-folder"
@@ -100,7 +102,7 @@
 				placeholder={uploadsDefault || 'Uploads (inside Inbox folder)'}
 				purpose="uploads"
 				fallback={uploadsDefault}
-				bind:value={inboxSetup.uploads}
+				bind:value={inboxSetup.draft.uploads}
 			/>
 			<p class="field-help">
 				Uploaded albums are saved here (one folder per upload) and scanned into the Inbox. Leave
@@ -122,8 +124,8 @@
 		<div class="card-body">
 			<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
 				{#each modes as m (m.id)}
-					<label class={['choice', { on: inboxSetup.ingest === m.id }]}>
-						<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
+					<label class={['choice', { on: inboxSetup.draft.ingest === m.id }]}>
+						<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.draft.ingest} />
 						<span class="choice-title mode-title">
 							<m.icon size={16} />
 							{m.label}
@@ -134,7 +136,7 @@
 				{/each}
 			</div>
 
-			{#if inboxSetup.ingest === 'move' && moveBlocked}
+			{#if inboxSetup.draft.ingest === 'move' && moveBlocked}
 				<div
 					class="warn-box blocked"
 					role="note"
@@ -149,7 +151,7 @@
 			{/if}
 			<div class="keep-added">
 				<Toggle
-					bind:checked={inboxSetup.keepAdded}
+					bind:checked={inboxSetup.draft.keep_added}
 					label="Preserve modification date"
 					description="Use the newest file's modification time from the Inbox as the album's date added. When off, the import time is used instead."
 				/>
@@ -157,51 +159,49 @@
 		</div>
 	</section>
 
-	{#if inboxSetup.autofill}
-		<section
-			class="card"
-			aria-labelledby="autofill-title"
-			in:fly={{ y: 12, duration: 420, delay: 90 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><WandSparkles size={20} /></span>
-				<div>
-					<h2 id="autofill-title">Autofill empty tags</h2>
-					<p>
-						Fill empty tags on import using safe defaults. Existing tags are never overwritten, and
-						manual edits take precedence.
-					</p>
-				</div>
-			</header>
-			<div class="card-body toggles">
-				<Toggle
-					bind:checked={inboxSetup.autofill.artists_from_each_other}
-					label="Artist and album artist from each other"
-					description="The album artist is “Various Artists” when the tracks' artists differ."
-				/>
-				<Toggle
-					bind:checked={inboxSetup.autofill.album_tags_from_tracks}
-					label="Album tags from other tracks"
-					description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
-				/>
-				<Toggle
-					bind:checked={inboxSetup.autofill.numbers_and_totals}
-					label="Track and disc numbers and totals"
-					description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
-				/>
-				<Toggle
-					bind:checked={inboxSetup.autofill.number_and_title_from_file_name}
-					label="Track number and title from filename"
-					description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
-				/>
-				<Toggle
-					bind:checked={inboxSetup.autofill.album_and_year_from_folder}
-					label="Album and year from folder name"
-					description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
-				/>
+	<section
+		class="card"
+		aria-labelledby="autofill-title"
+		in:fly={{ y: 12, duration: 420, delay: 90 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><WandSparkles size={20} /></span>
+			<div>
+				<h2 id="autofill-title">Autofill empty tags</h2>
+				<p>
+					Fill empty tags on import using safe defaults. Existing tags are never overwritten, and
+					manual edits take precedence.
+				</p>
 			</div>
-		</section>
-	{/if}
+		</header>
+		<div class="card-body toggles">
+			<Toggle
+				bind:checked={inboxSetup.draft.autofill.artists_from_each_other}
+				label="Artist and album artist from each other"
+				description="The album artist is “Various Artists” when the tracks' artists differ."
+			/>
+			<Toggle
+				bind:checked={inboxSetup.draft.autofill.album_tags_from_tracks}
+				label="Album tags from other tracks"
+				description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
+			/>
+			<Toggle
+				bind:checked={inboxSetup.draft.autofill.numbers_and_totals}
+				label="Track and disc numbers and totals"
+				description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
+			/>
+			<Toggle
+				bind:checked={inboxSetup.draft.autofill.number_and_title_from_file_name}
+				label="Track number and title from filename"
+				description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
+			/>
+			<Toggle
+				bind:checked={inboxSetup.draft.autofill.album_and_year_from_folder}
+				label="Album and year from folder name"
+				description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
+			/>
+		</div>
+	</section>
 
 	<section
 		class="card"
@@ -220,23 +220,23 @@
 		</header>
 		<div class="card-body toggles">
 			<Toggle
-				bind:checked={inboxSetup.suggestions}
+				bind:checked={inboxSetup.draft.suggestions.enabled}
 				label="Suggest tags from MusicBrainz"
 				description="Opens the import dialog for every album so you can review suggestions."
 			/>
-			{#if inboxSetup.suggestions}
+			{#if inboxSetup.draft.suggestions.enabled}
 				<div transition:slide={{ duration: 260, easing: cubicOut }}>
 					<Toggle
-						bind:checked={inboxSetup.preferEnglish}
+						bind:checked={inboxSetup.draft.suggestions.prefer_english}
 						label="Prefer English"
 						description="For non-Latin scripts (such as Japanese, Korean, or Cyrillic), suggest romanized or English titles and artist names. Already-Latin tags are kept."
 						nested
 					/>
 					<Toggle
-						bind:checked={inboxSetup.familyNameFirst}
+						bind:checked={inboxSetup.draft.suggestions.family_name_first}
 						label="Reverse first and last names"
 						description="Format romanized Japanese, Chinese, and Korean personal names with family name first (e.g. “Nishikino Maki”). Uses MusicBrainz sort names; groups and single names are unchanged."
-						disabled={!inboxSetup.preferEnglish}
+						disabled={!inboxSetup.draft.suggestions.prefer_english}
 						nested
 					/>
 				</div>
@@ -248,8 +248,8 @@
 						<input
 							id="acoustid-key"
 							class="input inset key-input"
-							bind:value={inboxSetup.keyDraft}
-							placeholder={inboxSetup.keyRemoved
+							bind:value={inboxSetup.draft.key}
+							placeholder={inboxSetup.draft.remove_key
 								? 'Removed when you save'
 								: inboxSetup.keyHint
 									? `Saved key ending in ${inboxSetup.keyHint}`
@@ -257,12 +257,12 @@
 							autocomplete="off"
 							spellcheck="false"
 						/>
-						{#if inboxSetup.keyHint && !inboxSetup.keyRemoved}
+						{#if inboxSetup.keyHint && !inboxSetup.draft.remove_key}
 							<button
 								class="btn sm"
 								onclick={() => {
-									inboxSetup.keyDraft = '';
-									inboxSetup.keyRemoved = true;
+									inboxSetup.draft.key = '';
+									inboxSetup.draft.remove_key = true;
 								}}
 							>
 								Remove
@@ -306,7 +306,7 @@
 				label="Trash folder"
 				placeholder="Not set (delete permanently)"
 				purpose="trash"
-				bind:value={inboxSetup.trash}
+				bind:value={inboxSetup.draft.trash}
 			/>
 			<label class="days">
 				<span class="days-label">Keep for</span>
@@ -318,9 +318,9 @@
 					step="1"
 					inputmode="numeric"
 					placeholder="30"
-					bind:value={inboxSetup.trashDays}
+					bind:value={inboxSetup.draft.trash_days}
 				/>
-				<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
+				<span class="unit">{inboxSetup.draft.trash_days === 1 ? 'day' : 'days'}</span>
 			</label>
 			<p class="field-help">
 				Each album is stored in its own folder; move it back to restore. Leave the trash folder

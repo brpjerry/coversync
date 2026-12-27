@@ -6,7 +6,12 @@
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import Image from '@lucide/svelte/icons/image';
 	import type { Album } from '#lib/api.ts';
-	import { appearance, COVER_SIZES } from '#lib/appearance.svelte.ts';
+	import {
+		appearance,
+		COVER_SIZES,
+		DEFAULT_FILTERS,
+		DEFAULT_SORTS
+	} from '#lib/appearance.svelte.ts';
 	import { gridLayout } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
@@ -23,10 +28,10 @@
 
 	appearance.refresh();
 
-	let grid = $derived(gridLayout(gridWidth, appearance.coverSize));
+	let grid = $derived(gridLayout(gridWidth, appearance.draft.cover_size));
 	/** How far along the slider the size is, 0 to 1, for its filled track. */
 	let fraction = $derived(
-		(appearance.coverSize - COVER_SIZES.min) / (COVER_SIZES.max - COVER_SIZES.min)
+		(appearance.draft.cover_size - COVER_SIZES.min) / (COVER_SIZES.max - COVER_SIZES.min)
 	);
 	let perRow = $derived(`${grid.cols} per row`);
 	const noop = () => {};
@@ -50,10 +55,10 @@
 					min={COVER_SIZES.min}
 					max={COVER_SIZES.max}
 					step="4"
-					bind:value={appearance.coverSize}
+					bind:value={appearance.draft.cover_size}
 					style:--v={fraction}
 					aria-label="Cover art size"
-					aria-valuetext="{appearance.coverSize} pixels, {perRow}"
+					aria-valuetext="{appearance.draft.cover_size} pixels, {perRow}"
 				/>
 				<span class="end" aria-hidden="true"><Image size={22} /></span>
 				<output class="readout" aria-live="polite">
@@ -62,8 +67,8 @@
 				</output>
 				<button
 					class="btn sm"
-					onclick={() => (appearance.coverSize = COVER_SIZES.default)}
-					disabled={appearance.coverSize === COVER_SIZES.default}
+					onclick={() => (appearance.draft.cover_size = COVER_SIZES.default)}
+					disabled={appearance.draft.cover_size === COVER_SIZES.default}
 				>
 					<RotateCcw size={14} /> Default
 				</button>
@@ -89,7 +94,13 @@
 			</div>
 		</header>
 		<div class="card-body">
-			<TagListEditor list={appearance.sorts} choices={appearance.sortable} place="the sort menu" />
+			<TagListEditor
+				bind:items={appearance.draft.sort_tabs}
+				defaults={DEFAULT_SORTS}
+				min={1}
+				choices={appearance.sortable}
+				place="the sort menu"
+			/>
 		</div>
 	</section>
 
@@ -110,7 +121,8 @@
 		</header>
 		<div class="card-body">
 			<TagListEditor
-				list={appearance.filters}
+				bind:items={appearance.draft.filter_tags}
+				defaults={DEFAULT_FILTERS}
 				choices={appearance.filterable}
 				place="the sidebar"
 				empty="No filter tags selected."
