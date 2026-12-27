@@ -31,13 +31,24 @@
 	let dragging = $state(false);
 	let share = $derived(max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0);
 
+	/** How far from the knob's middle it was grabbed: it doesn't jump there. */
+	let off = 0;
+
+	function move(to: number) {
+		const next = Math.min(max, Math.max(min, to));
+		if (next !== value) oninput(next);
+		return next;
+	}
 	function drag(e: PointerEvent & { currentTarget: HTMLElement }) {
 		const { left, width } = e.currentTarget.getBoundingClientRect();
-		oninput(min + Math.min(1, Math.max(0, (e.clientX - left) / width)) * (max - min));
+		move(min + ((e.clientX - off - left) / width) * (max - min));
 	}
 	function onpointerdown(e: PointerEvent & { currentTarget: HTMLElement }) {
 		if (e.button) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
+		const target = e.target as Element;
+		const { left, width } = target.getBoundingClientRect();
+		off = target.matches('.knob') ? e.clientX - left - width / 2 : 0;
 		dragging = true;
 		drag(e);
 	}
@@ -59,9 +70,7 @@
 		}[e.key];
 		if (to === undefined) return;
 		e.preventDefault();
-		const next = Math.min(max, Math.max(min, to));
-		oninput(next);
-		onchange?.(next);
+		onchange?.(move(to));
 	}
 </script>
 

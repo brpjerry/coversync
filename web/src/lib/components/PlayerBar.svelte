@@ -117,7 +117,7 @@
 					max={1}
 					step={0.01}
 					text="{Math.round(volume * 100)}%"
-					oninput={(to) => player.setVolume(to)}
+					oninput={(to) => player.setVolume(Math.round(to * 100) / 100)}
 				/>
 			</div>
 		</div>
