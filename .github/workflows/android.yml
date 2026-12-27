@@ -32,6 +32,8 @@ jobs:
     # Nobody runs what this builds, so the Rust library is built fast, not
     # optimized for size and speed.
     env:
+      # Only this job sees the warnings of the code just Android builds.
+      CARGO_BUILD_WARNINGS: deny
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_RELEASE_LTO: "off"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16

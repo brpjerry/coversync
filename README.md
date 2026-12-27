@@ -1223,9 +1223,10 @@ On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 `packaging/arch/PKGBUILD` match, runs `pnpm lint`,
 `pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
 errors (with and without `server`), workspace tests (with `cargo-nextest`) and
-cross-platform client builds. Everywhere but on pull requests, where it would
-take longer than all the rest, it also builds and verifies the Arch packages
-(`packaging/arch/check.sh`) via `brpjerry/workflows`.
+builds of the core library without `server` for Android and ARM Linux.
+Everywhere but on pull requests, where it would take longer than all the rest,
+it also builds and verifies the Arch packages (`packaging/arch/check.sh`) via
+`brpjerry/workflows`.
 
 Changes to the desktop app or its proxy also run
 `.github/workflows/desktop.yml`, which runs rustfmt, Clippy, and the app's tests

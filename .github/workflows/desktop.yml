@@ -7,19 +7,14 @@ name: Desktop app
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - Cargo.toml
       - apps/desktop-linux/**
       - crates/coversync-desktop-core/**
       - crates/coversync-proxy/**
       - .github/workflows/desktop.yml
   pull_request:
-    paths:
-      - Cargo.toml
-      - apps/desktop-linux/**
-      - crates/coversync-desktop-core/**
-      - crates/coversync-proxy/**
-      - .github/workflows/desktop.yml
+    paths: *paths
 
 permissions:
   contents: read

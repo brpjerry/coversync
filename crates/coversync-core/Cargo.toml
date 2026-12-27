@@ -5,13 +5,12 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# Clients (the sync engine, Android) build without default features: the
-# index and its queries, file hashes and the settings types, and nothing
-# that decodes images or calls MusicBrainz. `server` adds what only
-# coversyncd runs: imports, identifying albums online, uploads into the
-# Inbox, and the cover pass with its thumbnails. CI builds the client set
-# for Android, ARM Linux and Windows. `schemars` describes the settings types
-# to the clients of coversyncd's MCP server.
+# Without default features this is the index and its queries, file hashes and
+# the settings types, and nothing that decodes images or calls MusicBrainz.
+# `server` adds what only coversyncd runs: imports, identifying albums online,
+# uploads into the Inbox, and the cover pass with its thumbnails. CI builds
+# the crate without it for Android and ARM Linux. `schemars` describes the
+# settings types to the clients of coversyncd's MCP server.
 [features]
 default = ["server"]
 server = ["dep:data-encoding", "dep:flate2", "dep:getrandom", "dep:image", "dep:ogg_pager", "dep:rustix", "dep:ureq", "dep:walkdir"]

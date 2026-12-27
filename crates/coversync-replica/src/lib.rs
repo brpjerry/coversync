@@ -14,22 +14,6 @@
 //! other, the network never waits for the disk, flushes happen per file on
 //! their own threads, and nothing already on the device is read back
 //! outside a reconcile.
-//!
-//! ```no_run
-//! # async fn run() -> Result<(), coversync_replica::Error> {
-//! use std::sync::Arc;
-//! use coversync_replica::{Engine, FsStorage, Options, Reason, Server};
-//!
-//! let storage = Arc::new(FsStorage::open("/home/me/Music".as_ref()).unwrap());
-//! let server = Server {
-//!     url: "https://n5pro.internal/coversync".into(),
-//!     authorization: "Bearer cst_…".parse().unwrap(),
-//! };
-//! let engine = Engine::new(&server, storage, Options::default())?;
-//! let report = engine.sync(Reason::User, Arc::new(()), Default::default()).await?;
-//! println!("{report:?}");
-//! # Ok(()) }
-//! ```
 
 mod facts;
 mod fs;

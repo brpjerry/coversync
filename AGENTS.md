@@ -4,7 +4,7 @@
 - Before working, read `AGENTS.local.md` at the repository root if it exists for local deployment and development workflow rules.
 
 ## Repository layout
-- `crates/coversync-core`: Core library (scanning, tagging, MusicBrainz/AcoustID identification, import planning, art, sync logic). Built with `--no-default-features` for client/cross-compilation targets in CI (Android, Linux musl, armv7, Windows GNU).
+- `crates/coversync-core`: Core library (scanning, tagging, MusicBrainz/AcoustID identification, import planning, art, sync logic). Built with `--no-default-features` for client/cross-compilation targets in CI (Android, Linux musl, armv7).
 - `crates/coversync-protocol`: Shared sync API request/reply types.
 - `crates/coversync-replica`: Client sync engine.
 - `crates/coversync-desktop-core`, `crates/coversync-proxy`: Shared desktop client library and local webview proxy.
