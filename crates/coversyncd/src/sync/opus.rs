@@ -28,9 +28,8 @@ use coversync_core::scan::is_gone;
 use coversync_core::sync::{AudioFormat, DeviceSettings};
 
 use super::store::Store;
-use super::{NoTarget, target};
+use super::target;
 use crate::Shared;
-use crate::events::Notice;
 
 /// How often files made so far are shown to every device. Longer than the
 /// quiet period devices wait after a change, unless set otherwise, so one
@@ -329,32 +328,16 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
             .add_opus(&job.source, job.kbps, job.width, &audio, &made)
             .map_err(failed)
     })();
-    let Err(e) = made else { return Ok(()) };
-    if matches!(e, Error::Changed) {
-        return Err(e);
-    }
-    if let Some(why) = unavailable() {
-        return Err(Error::Server(why.into()));
-    }
-    // Devices get the original of one that can't be Opus, so it has to be
-    // the FLAC and not, say, a disk that went away.
-    let hash = format!("blake3:{}", job.source);
-    if matches!(e, Error::File(_)) && !hashes::file(&job.path).is_ok_and(|f| f.hash == hash) {
-        return Err(Error::Changed);
-    }
-    Err(e)
+    made.map_err(|e| match unavailable() {
+        Some(why) if !matches!(e, Error::Changed) => Error::Server(why.into()),
+        _ => e,
+    })
 }
 
 fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
     let opus = &state.sync.opus;
     let mut jobs = opus.jobs();
     jobs.making.retain(|m| !m.same(job));
-    let devices: Vec<i64> = jobs.wanted.keys().copied().collect();
-    let tell = || {
-        for &device in &devices {
-            state.events.publish(Notice::DeviceSync { device });
-        }
-    };
     match made {
         Ok(()) => {}
         Err(Error::File(e)) => {
@@ -380,7 +363,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
             jobs.problem = Some(e);
             jobs.retry = Some(Instant::now() + RETRY);
             drop(jobs);
-            return tell();
+            return super::tell_browsers(state);
         }
     }
     let lacking = jobs.wanted.len();
@@ -395,7 +378,7 @@ fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
     let due = Jobs::due(&mut jobs.showed, SHOW);
     drop(jobs);
     if notice {
-        tell();
+        super::tell_browsers(state);
     }
     if due || complete {
         show(state);
@@ -414,31 +397,19 @@ fn show(state: &Shared) {
 }
 
 /// Remove the files no device takes: those at a bitrate or art width none
-/// has, and those of FLACs that aren't in the Library any more. While a
-/// device lacks files, which may be made from them, only those at another
-/// bitrate go, unless there's a problem: the disk may be full of them.
+/// has, and those of FLACs that aren't in the Library any more.
 fn tidy(state: &Shared) -> anyhow::Result<()> {
-    // Read before the targets: a FLAC that changes after is in here still.
     let library = state.lib.content_hashes()?.filter(|h| !h.is_empty());
-    let mut kinds = HashSet::new();
-    for (device, sync) in state.auth.store.device_syncs()? {
-        if sync.settings.audio.format == AudioFormat::Opus {
-            kinds.insert(kind(&sync.settings));
-            match target(state, device) {
-                Ok(_) | Err(NoTarget::BadStructure(_)) => {}
-                Err(_) => return Ok(()),
-            }
-        }
-    }
+    let kinds: HashSet<_> = state
+        .auth
+        .store
+        .device_syncs()?
+        .into_values()
+        .filter(|sync| sync.settings.audio.format == AudioFormat::Opus)
+        .map(|sync| kind(&sync.settings))
+        .collect();
     let opus = &state.sync.opus;
-    let lacking = {
-        let jobs = opus.jobs();
-        jobs.problem.is_none() && !jobs.wanted.is_empty()
-    };
     let kept = state.sync.store.tidy_opus(|source, kbps, width| {
-        if lacking {
-            return kinds.iter().any(|k| k.0 == kbps);
-        }
         kinds.contains(&(kbps, width)) && library.as_ref().is_none_or(|l| l.contains(source))
     })?;
     let Ok(files) = std::fs::read_dir(&opus.dir) else {

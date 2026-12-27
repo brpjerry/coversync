@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use coversync_core::db::CoverSource;
 use coversync_core::opus::Made;
-use coversync_core::sync::{DevicePaths, DeviceSettings, with_extension};
+use coversync_core::sync::{DevicePaths, DeviceSettings, case_key, with_extension};
 use coversync_core::template::extension;
 use coversync_protocol::Capabilities;
 
@@ -124,12 +124,6 @@ impl Target {
             .filter(|e| e.hash == hash)
             .map(|e| (e.track, e.album.clone()))
     }
-}
-
-/// A path as storage that ignores case compares it, as device paths are
-/// kept apart (see `coversync_core::sync`).
-fn case_key(path: &str) -> String {
-    path.to_uppercase()
 }
 
 /// A cover file a target needs, not made yet.
