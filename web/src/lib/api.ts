@@ -94,7 +94,7 @@ export interface Status {
 	version: string;
 	scan: ScanProgress;
 	hashes: { running: boolean };
-	/** null while no Library folder is set up. */
+	/** null while there's no Library. */
 	library: { id: string; generation: number } | null;
 }
 
@@ -215,7 +215,7 @@ export interface FolderStatus {
 	exists: boolean;
 	dir: boolean;
 	writable: boolean;
-	/** A missing folder can be created (on first import or upload). */
+	/** A missing folder can be made: the one above it is there and can be written to. */
 	creatable: boolean;
 	/** Tracks in the coversync library this folder already holds, if it holds one. */
 	library: number | null;
@@ -225,7 +225,7 @@ export interface SetupResponse {
 	setup: LibrarySetup;
 	/** Saving opened a library that has its own rules, which replaced the ones sent. */
 	adopted: boolean;
-	/** Why the library folder can't hold its database, if it can't. */
+	/** Why the library folder isn't available, if one is set and it isn't. */
 	library_problem: string | null;
 	groups: TagGroup[];
 	kinds: TagKind[];
@@ -966,11 +966,8 @@ export const api = {
 	},
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	customTagValues: () => request<Record<string, string[]>>('/api/library/custom-tag-values'),
-	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */
-	checkFolder: (path: string, uploads = false) =>
-		request<FolderStatus | null>(
-			`/api/fs/check?path=${encodeURIComponent(path)}${uploads ? '&uploads=true' : ''}`
-		),
+	checkFolder: (path: string) =>
+		request<FolderStatus | null>(`/api/fs/check?path=${encodeURIComponent(path)}`),
 	importPlan: (album_id: string, edits: ImportEdits = {}) =>
 		request<ImportPlan>('/api/import/plan', {
 			method: 'POST',

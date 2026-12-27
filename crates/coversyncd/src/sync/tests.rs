@@ -91,11 +91,20 @@ impl Daemon {
         d
     }
 
-    /// Start the daemon over. The Library has no database until an import,
-    /// so its index is made anew.
+    /// Start the daemon over, with a new index: the Library's database was
+    /// deleted, and the folder chosen again.
     fn restart(&mut self) {
+        std::fs::remove_dir_all(self.library.join(".coversync")).unwrap();
         self.state = crate::test_state(&self.dir);
         self.router = crate::app(self.state.clone());
+        let lib = &self.state.lib;
+        let setup = lib.library_setup().unwrap();
+        let cleared = LibrarySetup {
+            folder: None,
+            ..setup.clone()
+        };
+        lib.set_library_setup(cleared).unwrap();
+        lib.set_library_setup(setup).unwrap();
     }
 
     /// Index and hash the Library as it is now.
@@ -714,7 +723,7 @@ async fn cover_files_no_device_takes_are_removed() {
 
 // The first scan of a new index stores the tracks a batch at a time: those
 // it hasn't got to yet haven't left the Library.
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[test]
 fn a_sync_amid_the_first_scan_deletes_nothing() {
     let rt = tokio::runtime::Runtime::new().unwrap();

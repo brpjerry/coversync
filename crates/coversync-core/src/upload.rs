@@ -965,13 +965,13 @@ fn remove_staged(dir: &Path) -> Result<()> {
     }
 }
 
-/// Whether uploads can go into `uploads`: it can be written to, or, if it
-/// isn't there yet, the folder holding it can.
-pub fn can_write(uploads: &Path) -> bool {
-    if uploads.exists() {
-        return crate::import::writable(uploads);
+/// Whether files can go into `folder`: it can be written to, or, if it isn't
+/// there yet, the folder holding it can.
+pub fn can_write(folder: &Path) -> bool {
+    if folder.exists() {
+        return crate::import::writable(folder);
     }
-    uploads
+    folder
         .parent()
         .is_some_and(|p| p.is_dir() && crate::import::writable(p))
 }

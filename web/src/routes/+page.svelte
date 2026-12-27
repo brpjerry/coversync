@@ -1052,8 +1052,9 @@
 			scan = now;
 			scanEnded(now);
 			dataGeneration++;
-			// The Inbox folder may have come or gone; the empty Inbox's message says which.
+			// The folders may have come or gone; the messages of an empty Inbox and Library say which.
 			inboxSetup.refresh();
+			setup.refresh();
 			// The Library may have changed, and with it what devices have left to sync.
 			devices.readSyncAll();
 			loadAlbums();
@@ -2059,16 +2060,29 @@
 							<div class="fan" aria-hidden="true">
 								<span></span><span></span><span><LibraryBig size={30} strokeWidth={1.4} /></span>
 							</div>
-							<h2>Your library is empty</h2>
-							<p>Import albums from the Inbox to organize and manage them here.</p>
-							<div class="empty-actions">
-								<button class="btn primary" onclick={() => setView('library-setup')}>
-									<Settings2 size={16} /> Set up rules
-								</button>
-								<button class="btn" onclick={() => setView('inbox')}>
-									<Inbox size={16} /> Browse Inbox
-								</button>
-							</div>
+							{#if setup.libraryProblem}
+								<h2>Library not available</h2>
+								<p>{setup.libraryProblem}</p>
+								<div class="empty-actions">
+									<button class="btn primary" onclick={rescan}>
+										<RefreshCw size={16} /> Rescan
+									</button>
+									<button class="btn" onclick={() => setView('library-setup')}>
+										<Settings2 size={16} /> Library setup
+									</button>
+								</div>
+							{:else}
+								<h2>Your library is empty</h2>
+								<p>Import albums from the Inbox to organize and manage them here.</p>
+								<div class="empty-actions">
+									<button class="btn primary" onclick={() => setView('library-setup')}>
+										<Settings2 size={16} /> Set up rules
+									</button>
+									<button class="btn" onclick={() => setView('inbox')}>
+										<Inbox size={16} /> Browse Inbox
+									</button>
+								</div>
+							{/if}
 						</div>
 					{:else if source.length === 0}
 						<div class="empty">

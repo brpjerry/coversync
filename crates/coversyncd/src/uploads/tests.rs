@@ -603,12 +603,9 @@ async fn setup_with_uploads(app: &App, uploads: &FsPath) -> Value {
 async fn an_uploads_folder_is_promised_only_where_an_upload_can_make_it() {
     let app = app();
     let away = app.dir.join("Unmounted/Uploads");
-    let check = |uploads: bool| format!("/api/fs/check?path={}&uploads={uploads}", away.display());
-    // The Library is made with the folders above it, an uploads folder not.
-    let (_, library) = app.call(Method::GET, &check(false), None).await;
-    assert_eq!(library["creatable"], true);
-    let (_, uploads) = app.call(Method::GET, &check(true), None).await;
-    assert_eq!(uploads["creatable"], false);
+    let check = format!("/api/fs/check?path={}", away.display());
+    let (_, checked) = app.call(Method::GET, &check, None).await;
+    assert_eq!(checked["creatable"], false);
     // Inbox setup won't take it either.
     let body = setup_with_uploads(&app, &away).await;
     let (status, err) = app.call(Method::PUT, "/api/inbox/setup", Some(body)).await;

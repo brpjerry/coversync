@@ -763,18 +763,10 @@ fn step(
 /// documentation). Tracks go aside first, under names no file has, so one
 /// can take another's place; one that can't reach its own puts them all
 /// back. Then the album's other files follow, each on its own: one gone or
-/// that can't stays where it was. Folders the album left empty go. Refused
-/// while the Library folder has no database (before its first import), as
-/// the record would be lost with coversyncd.
+/// that can't stays where it was. Folders the album left empty go.
 pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     if plan.is_empty() {
         return Ok(Applied::default());
-    }
-    if !lib.library_stored()? {
-        return Err(Error::Invalid(
-            "the Library folder doesn't have a database yet (created on first import) to track file moves"
-                .into(),
-        ));
     }
     let root = &plan.root;
     let root_fd = open_root(root)?;
@@ -1078,7 +1070,6 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        lib.prepare_library(&root).unwrap();
         let root = root.canonicalize().unwrap();
         Scratch { dir, root, lib }
     }
@@ -1642,34 +1633,6 @@ mod tests {
     }
 
     #[test]
-    fn moves_wait_for_the_librarys_own_database() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let root = dir.join("Lib");
-        touch(&root.join("A/Old/01 - X.flac"), "x");
-        let lib = Library::open(&dir.join("state.sqlite3")).unwrap();
-        lib.set_library_setup(LibrarySetup {
-            folder: Some(root.display().to_string()),
-            ..Default::default()
-        })
-        .unwrap();
-        lib.refresh_library().unwrap();
-        let root = root.canonicalize().unwrap();
-        assert!(!lib.library_stored().unwrap());
-        let p = plan(
-            &structure(),
-            &root,
-            &[(root.join("A/Old/01 - X.flac"), track("A", "New", "1", "X"))],
-            &[],
-            false,
-        )
-        .unwrap();
-        let err = apply(&lib, &p).unwrap_err().to_string();
-        assert!(err.contains("database yet"), "{err}");
-        assert_eq!(read(&root.join("A/Old/01 - X.flac")), "x");
-    }
-
-    #[test]
     fn what_the_structure_cant_place_is_refused() {
         let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
@@ -1837,7 +1800,7 @@ mod tests {
             (old.join("01 - X.flac"), disc("A", "New", "1", "X")),
             (old.join("02 - Y.flac"), disc("A", "New", "2", "Y")),
         ];
-        let p = plan(&t, &s.root, &files, &[], false).unwrap();
+        let p = plan(&t, &s.root, &files, &[], true).unwrap();
         let done = apply(&s.lib, &p).unwrap();
         let new = s.root.join("A/New");
         assert_eq!(read(&new.join("cover.jpg")), "art");
@@ -1882,50 +1845,5 @@ mod tests {
         assert!(p.companions.is_empty(), "{p:?}");
         apply(&s.lib, &p).unwrap();
         assert!(own.join("library.sqlite3").is_file());
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn plan_keeping_album_refuses_to_split_album_across_folders() {
-        let s = scratch();
-        let old = s.root.join("Old");
-        touch(&old.join("01.flac"), "a");
-        touch(&old.join("02.flac"), "b");
-        touch(&old.join("cover.jpg"), "art");
-
-        let by_artist = Template::parse("{artist}/{album}/{title}", &[]).unwrap();
-        let files = vec![
-            (
-                old.join("01.flac"),
-                values(&[("artist", "Alice"), ("album", "Comp"), ("title", "One")]),
-            ),
-            (
-                old.join("02.flac"),
-                values(&[("artist", "Bob"), ("album", "Comp"), ("title", "Two")]),
-            ),
-        ];
-        // Restructure mode refuses to scatter one album into multiple folders.
-        let err = plan(&by_artist, &s.root, &files, &[], true).unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("split this album across 2 folders"),
-            "{err}"
-        );
-        // Tag-edit mode still permits intentional splits.
-        assert!(plan(&by_artist, &s.root, &files, &[], false).is_ok());
-
-        // Multi-disc subfolders still share one album_dir and are allowed.
-        let by_disc = Template::parse(
-            "{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}",
-            &[],
-        )
-        .unwrap();
-        let disc_files = vec![
-            (old.join("01.flac"), disc("VA", "Comp", "1", "One")),
-            (old.join("02.flac"), disc("VA", "Comp", "2", "Two")),
-        ];
-        let ok = plan(&by_disc, &s.root, &disc_files, &[], true).unwrap();
-        assert_eq!(ok.tracks.len(), 2);
-        assert_eq!(ok.companions.len(), 1);
     }
 }

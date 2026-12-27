@@ -172,14 +172,10 @@ fn an_import_counts_one_change() {
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
-    // The Library folder is indexed in memory until the first import.
-    let before = s.library();
-    assert_eq!(before.generation, 0);
+    assert_eq!(s.library().generation, 0);
 
     let result = s.import(&s.inbox_album());
-    let after = s.library();
-    assert_eq!(after.id, before.id, "the database carries the index on");
-    assert_eq!(after.generation, 1);
+    assert_eq!(s.library().generation, 1);
     assert_eq!(
         s.changed(0),
         [
@@ -288,7 +284,6 @@ fn a_move_whose_flush_fails_leaves_the_originals() {
 fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
@@ -369,7 +364,6 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
 #[test]
 fn a_scan_counts_new_changed_removed_and_moved_files() {
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("A/2.flac"), "Two", "A", 2);
     s.scan();
@@ -512,7 +506,6 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
 #[test]
 fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("B/1.flac"), "One", "B", 1);
     s.scan();
@@ -539,7 +532,6 @@ fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
 fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     use std::os::unix::fs::symlink;
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     let disk = s.root.with_file_name("Disk");
     track(&disk.join("1.flac"), "One", "A", 1);
     symlink(&disk, s.root.join("A")).unwrap();
@@ -570,7 +562,6 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
 fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     use std::os::unix::fs::PermissionsExt;
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     s.scan();
     let album = s.album(Collection::Library, "A");
@@ -590,7 +581,6 @@ fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
 #[test]
 fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
     let s = setup();
-    s.lib.prepare_library(&s.root).unwrap();
     let (cd1, cd2) = (s.root.join("A/CD1"), s.root.join("A/CD2"));
     track(&cd1.join("1.flac"), "One", "A", 1);
     track(&cd2.join("1.flac"), "Two", "A", 1);
@@ -1024,22 +1014,6 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
 }
 
 #[test]
-fn hashes_survive_persisting_the_library() {
-    use coversync_core::hashes;
-    let s = setup();
-    let path = s.root.join("A/1.flac");
-    track(&path, "One", "A", 1);
-    s.scan();
-    hashes::run(&s.lib, &Default::default()).unwrap();
-    let hashes = s.lib.library_hashes().unwrap();
-    assert_eq!(hashes.len(), 1);
-    s.lib.prepare_library(&s.root).unwrap();
-    assert_eq!(s.lib.library_hashes().unwrap(), hashes);
-    s.lib.refresh_library().unwrap();
-    assert_eq!(s.lib.library_hashes().unwrap(), hashes);
-}
-
-#[test]
 fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     use coversync_core::hashes;
     use std::sync::atomic::AtomicBool;
@@ -1047,7 +1021,6 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
-    s.lib.prepare_library(&s.root).unwrap();
     let progress = Default::default();
     hashes::run_cancellable(&s.lib, &progress, &AtomicBool::new(true)).unwrap();
     assert!(s.lib.library_hashes().unwrap().is_empty());

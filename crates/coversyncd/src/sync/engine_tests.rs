@@ -220,6 +220,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_copied_folder_is_adopted_where_it_lies() {
     let d = Daemon::new();
@@ -240,6 +241,7 @@ async fn a_copied_folder_is_adopted_where_it_lies() {
     // The Library copied in by hand, one album reorganised, and a file
     // of the user's own.
     copy_dir(&d.library, &root);
+    std::fs::remove_dir_all(root.join(".coversync")).unwrap();
     std::fs::create_dir_all(root.join("Elsewhere")).unwrap();
     std::fs::rename(
         root.join("Artist B/Album Two/01 - Three.flac"),

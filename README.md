@@ -87,9 +87,8 @@ This is an early-stage project designed for a single user with a password (see
   case folding applies. A save is rejected before any file is written if the
   folder structure can't produce valid paths: an empty title, two tracks mapping
   to the same path, an existing file at the target path or blocking a directory,
-  a symlinked folder, a target on another filesystem, any of the constraints
-  above, or a move attempted before the Library database exists (created on
-  first import). If some files fail to move after tags are
+  a symlinked folder, a target on another filesystem, or any of the constraints
+  above. If some files fail to move after tags are
   written (for example, due to a file appearing concurrently), all moved files
   are rolled back and an error is reported. Moves are recorded in the Library
   database before execution, and any moves not yet re-indexed if `coversyncd`
@@ -774,13 +773,14 @@ the Inbox:
    detects the existing Library database and loads its rules in place of the
    on-screen defaults when you save.
 
-The database is created on the first import (along with the folder if needed).
-Until then, rules are saved in the local database and any existing folder is
-indexed in memory so selecting a folder by mistake writes nothing into it. A
-folder `coversyncd` can't write to is indexed the same way, and Library setup
-notes that imports are disabled. Rules saved while the Library folder is
-unavailable (for example, on an unmounted disk) overwrite the Library's stored
-rules once it becomes available again.
+Saving Library setup with a new folder creates the database, and the folder
+itself if the one above it exists. A folder `coversyncd` can't write to is
+refused. While the folder holds no database (for example, because its disk isn't
+mounted) or the database can't be opened, there is no Library: Library setup
+says why, its rules can't be changed, imports are refused, and nothing is
+written into the folder. The next scan after it's back opens it again. If the
+database is gone for good, clear the folder in Library setup, save, and choose
+it again to start a new one.
 
 Stopping `coversyncd` before copying ensures no import or scan is writing to the
 database. The database uses a rollback journal rather than a write-ahead log, so
@@ -834,9 +834,7 @@ be read are in the log. Switching Libraries stops the previous pass at its next
 batch boundary. Publishing a batch of hashes advances the Library's change
 counter while leaving album tag-edit versions unchanged. Inbox files are not
 hashed. Files with modification times outside the supported nanosecond range
-remain indexed without a digest until their timestamp is representable. A
-Library indexed only in memory keeps its hashes in memory too; the first import
-persists both the index and existing hashes.
+remain indexed without a digest until their timestamp is representable.
 
 ### As a systemd user service
 

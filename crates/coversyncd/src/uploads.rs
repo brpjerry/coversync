@@ -35,7 +35,7 @@ use coversync_core::upload::{self, FileStatus, Finished, NewUpload, UploadStatus
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::api::{ApiError, ApiResult, FolderStatus, blocking, uploads_folder_status};
+use crate::api::{ApiError, ApiResult, FolderStatus, blocking, folder_status};
 use crate::{Shared, spawn_scan};
 
 /// Bytes handed to the disk at a time.
@@ -75,7 +75,7 @@ async fn info(State(state): State<Shared>) -> ApiResult<Json<UploadsInfo>> {
             folder: s
                 .uploads
                 .folder()
-                .map(|f| uploads_folder_status(&f.display().to_string())),
+                .map(|f| folder_status(&f.display().to_string())),
             chunk_size: upload::CHUNK_SIZE,
             extensions: upload::extensions(),
         })
