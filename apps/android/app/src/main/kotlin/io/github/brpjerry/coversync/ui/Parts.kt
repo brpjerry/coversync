@@ -55,12 +55,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Size as ImageSize
 import io.github.brpjerry.coversync.Album
+import io.github.brpjerry.coversync.App
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.cover
+import io.github.brpjerry.coversync.largeCover
 
 /** The web UI's outline of what can be pressed. */
 val edge: BorderStroke
@@ -164,7 +167,10 @@ fun CoverImage(album: Album, modifier: Modifier = Modifier, corner: Dp = 14.dp, 
             AsyncImage(small, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onError = { missing = true })
         }
         if (large) {
-            album.cover(large = true)?.let {
+            val library = (LocalContext.current.applicationContext as App).library
+            // Read again after a sync that brought something.
+            val files by library.files.collectAsStateWithLifecycle()
+            remember(album, files) { album.largeCover(library) }?.let {
                 // Over the small one, which is there at once.
                 AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, onSuccess = { missing = false })
             }

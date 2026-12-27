@@ -47,7 +47,7 @@ class Store(context: Context) {
         get() = prefs.getInt(WEB_PORT, 0).takeIf { it != 0 }?.toUShort()
         set(port) = prefs.edit { putInt(WEB_PORT, port?.toInt() ?: 0) }
 
-    /** Whether the server was asked which files the phone holds since the last sync began. */
+    /** Whether the server was asked which files the phone holds since a sync last changed them. */
     var filesRead: Boolean
         get() = prefs.getBoolean(FILES_READ, false)
         set(read) = prefs.edit { putBoolean(FILES_READ, read) }
@@ -83,6 +83,8 @@ class Store(context: Context) {
         prefs.edit {
             putString(FOLDER, folder.path)
             remove(FILLED)
+            // It may hold files already.
+            remove(FILES_READ)
             remove(LAST)
         }
         _last.value = null

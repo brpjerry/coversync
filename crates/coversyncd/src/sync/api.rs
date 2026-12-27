@@ -59,7 +59,6 @@ pub fn router() -> Router<Shared> {
         .route("/api/sync/v1/sessions/{s}/facts", post(facts))
         .route("/api/sync/v1/sessions/{s}/end", post(end))
         .route("/api/sync/v1/content/{hash}", get(content))
-        .route("/api/sync/v1/inventory", get(inventory))
         // A reconcile's listing of a large folder.
         .layer(DefaultBodyLimit::max(64 << 20))
 }
@@ -654,7 +653,7 @@ async fn samples(
 }
 
 #[derive(Deserialize)]
-struct Cursor {
+pub(super) struct Cursor {
     after: Option<String>,
 }
 
@@ -1221,7 +1220,7 @@ fn byte_range(header: &str, size: u64) -> Option<(u64, u64)> {
 
 /// `GET inventory`: what the server believes the device holds, in pages of
 /// NDJSON, the last line a [`PlanEnd`] with the next cursor.
-async fn inventory(
+pub(super) async fn inventory(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Query(cursor): Query<Cursor>,

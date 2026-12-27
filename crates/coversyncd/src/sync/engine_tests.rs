@@ -94,7 +94,7 @@ async fn the_engine_follows_the_library() {
     // A full sync: a reconcile of the empty folder, then every file.
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete));
-    assert!(r.reconciled.is_some());
+    assert!(r.reconciled.is_some() && r.caught_up);
     assert_eq!(r.files, 4);
     assert_eq!(tree(&root), d.files());
     let marker: coversync_protocol::Marker = serde_json::from_slice(
@@ -116,7 +116,7 @@ async fn the_engine_follows_the_library() {
 
     // Nothing changed: no reconcile, nothing done.
     let r = sync(&e).await;
-    assert!(r.reconciled.is_none());
+    assert!(r.reconciled.is_none() && !r.caught_up);
     assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0));
 
     // A tag edit: that file again, in place.
@@ -615,7 +615,7 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     line.push(b'\n');
     std::fs::write(root.join(".coversync-replica/facts"), line).unwrap();
     let r = sync(&e).await;
-    assert_eq!((r.files, r.bytes), (0, 0), "{r:?}");
+    assert_eq!((r.files, r.bytes, r.caught_up), (0, 0, true), "{r:?}");
 
     // Renamed into place, its fact lost: downloaded once more, in place.
     forget();

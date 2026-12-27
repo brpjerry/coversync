@@ -51,7 +51,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 
@@ -170,13 +169,6 @@ class PlaybackService : MediaLibraryService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             followed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
             patience.always = false
-            scope.launch {
-                // The queue is restored before it's known which files are here.
-                library.loaded.first { it }
-                // Only a stream needs the Wi-Fi awake.
-                val here = player.currentMediaItem?.let { library.file(it.mediaId.toLong()) } != null
-                player.setWakeMode(if (here) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
-            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {

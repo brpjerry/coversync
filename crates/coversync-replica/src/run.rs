@@ -617,7 +617,9 @@ async fn run_plans(
             .map_err(|e| Error::Storage(format!("couldn't write device marker: {e}")))?;
         ctx.observer.phase(Phase::Marked);
         report.reconciled = Some(done);
+        report.caught_up = true;
     } else if ctx.facts.waiting() > 0 {
+        report.caught_up = true;
         // Facts an earlier sync couldn't send go first, so this plan
         // doesn't repeat their work.
         ctx.send(true, &ctx.cancel).await?;
