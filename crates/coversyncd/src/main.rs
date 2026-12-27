@@ -17,7 +17,7 @@ mod web;
 
 use axum::serve::ListenerExt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -26,6 +26,7 @@ use anyhow::Context;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use coversync_core::cover::CoverCache;
+use coversync_core::hashes::HashProgress;
 use coversync_core::inbox::resolved;
 use coversync_core::lookups::{self, LookupCache};
 use coversync_core::scan::{self, Progress};
@@ -41,7 +42,7 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
     /// Default Inbox folder to use until one is configured in Inbox setup.
-    #[arg(long, alias = "library")]
+    #[arg(long)]
     inbox: Option<PathBuf>,
     /// Address to listen on.
     #[arg(long, default_value = "127.0.0.1:8770")]
@@ -69,7 +70,7 @@ enum Command {
     SetPassword,
 }
 
-pub struct AppState {
+pub(crate) struct AppState {
     pub lib: Library,
     pub covers: CoverCache,
     /// MusicBrainz's cover images, downloaded for suggestions.
@@ -111,8 +112,47 @@ pub struct AppState {
 }
 
 impl AppState {
+    fn open(state_dir: &Path, cache_dir: &Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            lib: Library::open_in(state_dir)?,
+            covers: CoverCache::new(cache_dir.join("covers"))?,
+            mb_art: cache_dir.join("musicbrainz"),
+            lookups: LookupCache::open_or_memory(&cache_dir.join(lookups::FILE)),
+            progress: Default::default(),
+            hashes: Default::default(),
+            hash_jobs: Mutex::new(()),
+            hash_pending: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            jobs: Mutex::new(()),
+            tag_files: RwLock::new(()),
+            moving: tokio::sync::RwLock::new(()),
+            rescan: AtomicBool::new(false),
+            identify: suggest::Jobs::default(),
+            auth: auth::Auth::open(state_dir)?,
+            uploads: Uploads::default(),
+            events: events::Events::default(),
+            sync: sync::SyncState::open(state_dir, cache_dir)?,
+        })
+    }
+
+    /// The running scan's progress, or the last one's.
+    pub(crate) fn scan_progress(&self) -> ScanProgress {
+        self.progress
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The running hash pass's progress, or the last one's.
+    pub(crate) fn hash_progress(&self) -> HashProgress {
+        self.hashes
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The folders to index, from the Inbox and Library settings.
-    pub fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
+    pub(crate) fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
         let setup = self.lib.inbox_setup()?;
         let library = self.lib.library_setup()?.folder;
         Ok(index_roots(setup.folder, setup.uploads, library))
@@ -162,7 +202,7 @@ fn index_roots(
     roots
 }
 
-pub type Shared = Arc<AppState>;
+pub(crate) type Shared = Arc<AppState>;
 
 /// The API, the login routes and the UI, behind the login guard.
 fn app(state: Shared) -> Router {
@@ -196,7 +236,7 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
 /// waits its turn for the lock, so none asked for is lost. Scans asked for
 /// while one waits join it; one asked for while a scan runs runs after it,
 /// as the files may have changed since it read them.
-pub fn spawn_scan(state: Shared) {
+pub(crate) fn spawn_scan(state: Shared) {
     if state.rescan.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -256,8 +296,13 @@ pub fn spawn_scan(state: Shared) {
 
 /// Hashing has its own queue, independent of scans and interactive writes.
 /// A request during a pass queues another pass; later requests join that one.
-pub fn spawn_hashes(state: Shared) {
-    queue_hashes(state, |state| async move {
+pub(crate) fn spawn_hashes(state: Shared) {
+    if state.closing.load(Ordering::Relaxed) || state.hash_pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let _guard = state.hash_jobs.lock().await;
+        state.hash_pending.store(false, Ordering::SeqCst);
         let s = state.clone();
         match tokio::task::spawn_blocking(move || {
             coversync_core::hashes::run_cancellable(&s.lib, &s.hashes, &s.closing)
@@ -268,28 +313,6 @@ pub fn spawn_hashes(state: Shared) {
             Ok(Err(e)) => tracing::error!("hash pass failed: {e}"),
             Err(e) => tracing::error!("hash pass panicked: {e}"),
         }
-    });
-}
-
-/// Keep scheduling separate from file I/O, so a pass remains serialized even
-/// when its caller leaves, and requests during it queue one subsequent pass.
-fn queue_hashes<F, Work>(state: Shared, pass: F)
-where
-    F: FnOnce(Shared) -> Work + Send + 'static,
-    Work: std::future::Future<Output = ()> + Send,
-{
-    if state.closing.load(Ordering::Relaxed) || state.hash_pending.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    tokio::spawn(async move {
-        let _guard = state.hash_jobs.lock().await;
-        state.hash_pending.store(false, Ordering::SeqCst);
-        pass(state.clone()).await;
-        state
-            .hashes
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .running = false;
     });
 }
 
@@ -305,7 +328,7 @@ fn tune_allocator() {
 }
 
 /// Return freed heap pages to the OS after a scan or write.
-pub fn release_memory() {
+pub(crate) fn release_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only releases free heap pages; it has no preconditions.
     unsafe {
@@ -336,42 +359,18 @@ async fn run() -> anyhow::Result<()> {
     let cache_dir = args
         .cache_dir
         .unwrap_or_else(|| xdg("XDG_CACHE_HOME", ".cache"));
-    let lib = Library::open_in(&state_dir)?;
+    let state = Arc::new(AppState::open(&state_dir, &cache_dir)?);
     // The command-line folder only seeds the setting; Inbox setup owns it after.
     if let Some(inbox) = &args.inbox {
-        let mut setup = lib.inbox_setup()?;
+        let mut setup = state.lib.inbox_setup()?;
         if setup.folder.is_none() {
             let path = inbox
                 .canonicalize()
                 .with_context(|| format!("inbox {}", inbox.display()))?;
             setup.folder = Some(path.display().to_string());
-            lib.set_inbox_setup(setup)?;
+            state.lib.set_inbox_setup(setup)?;
         }
     }
-    let covers = CoverCache::new(cache_dir.join("covers"))?;
-    let auth = auth::Auth::open(&state_dir)?;
-    let sync = sync::SyncState::open(&state_dir, &cache_dir)?;
-
-    let state = Arc::new(AppState {
-        lib,
-        covers,
-        mb_art: cache_dir.join("musicbrainz"),
-        lookups: LookupCache::open_or_memory(&cache_dir.join(lookups::FILE)),
-        progress: Arc::new(RwLock::new(ScanProgress::default())),
-        hashes: Default::default(),
-        hash_jobs: Mutex::new(()),
-        hash_pending: AtomicBool::new(false),
-        closing: AtomicBool::new(false),
-        jobs: Mutex::new(()),
-        tag_files: RwLock::new(()),
-        moving: tokio::sync::RwLock::new(()),
-        rescan: AtomicBool::new(false),
-        identify: suggest::Jobs::default(),
-        auth,
-        uploads: Uploads::default(),
-        events: events::Events::default(),
-        sync,
-    });
     tracing::info!(roots = ?state.roots()?, "starting");
     uploads::follow_folder(&state);
     sync::spawn_watcher(state.clone());
@@ -432,28 +431,8 @@ async fn serve(
 
 /// A daemon's state in a scratch directory, for tests of the whole app.
 #[cfg(test)]
-pub(crate) fn test_state(dir: &std::path::Path) -> Shared {
-    let state_dir = dir.join("state");
-    Arc::new(AppState {
-        lib: Library::open_in(&state_dir).unwrap(),
-        covers: CoverCache::new(dir.join("covers")).unwrap(),
-        mb_art: dir.join("musicbrainz"),
-        lookups: LookupCache::open_or_memory(&dir.join(lookups::FILE)),
-        progress: Arc::new(RwLock::new(ScanProgress::default())),
-        hashes: Default::default(),
-        hash_jobs: Mutex::new(()),
-        hash_pending: AtomicBool::new(false),
-        closing: AtomicBool::new(false),
-        jobs: Mutex::new(()),
-        tag_files: RwLock::new(()),
-        moving: tokio::sync::RwLock::new(()),
-        rescan: AtomicBool::new(false),
-        identify: suggest::Jobs::default(),
-        auth: auth::Auth::open(&state_dir).unwrap(),
-        uploads: Uploads::default(),
-        events: events::Events::default(),
-        sync: sync::SyncState::open(&state_dir, &dir.join("cache")).unwrap(),
-    })
+pub(crate) fn test_state(dir: &Path) -> Shared {
+    Arc::new(AppState::open(&dir.join("state"), &dir.join("cache")).unwrap())
 }
 
 /// Index the Inbox and the Library as they are now, for tests.
@@ -589,7 +568,6 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 0
-    #[cfg(unix)]
     #[test]
     fn a_folder_that_cant_be_looked_at_is_still_scanned() {
         use std::os::unix::fs::PermissionsExt;

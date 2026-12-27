@@ -22,8 +22,8 @@ pub const MAX_TAG_VALUE_LIMIT: usize = 500;
 pub fn load_albums(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<Album>> {
     let albums = load_albums_and_tracks(s, collection, sort_keys, filter_keys)?;
     Ok(albums.into_iter().map(|(album, _)| album).collect())
@@ -33,8 +33,8 @@ pub fn load_albums(
 pub fn load_albums_and_tracks(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<(Album, Vec<Track>)>> {
     let setup = s.lib.library_setup()?;
     let template = setup.template().ok();
@@ -47,12 +47,10 @@ pub fn load_albums_and_tracks(
     let autofill = (collection == Collection::Inbox)
         .then(|| s.lib.inbox_setup().map(|i| i.autofill))
         .transpose()?;
-    let sort_refs: Vec<&str> = sort_keys.iter().map(String::as_str).collect();
-    let filter_refs: Vec<&str> = filter_keys.iter().map(String::as_str).collect();
     s.lib.albums_and_tracks(
         collection,
-        &sort_refs,
-        &filter_refs,
+        sort_keys,
+        filter_keys,
         &setup.rules.splitter(),
         &required_refs,
         autofill.as_ref(),
@@ -195,7 +193,7 @@ fn list_albums_sync(
     let setup = s.lib.library_setup()?;
     let custom = &setup.rules.custom_tags;
 
-    let mut filter_keys: Vec<String> = vec![rules::COLLECTION.to_string()];
+    let mut filter_keys = vec![rules::COLLECTION];
     for raw_key in params.filters.keys() {
         let key = normalize_filter_key(raw_key);
         if key != appearance::ATTENTION && !rules::is_known(key, custom) {
@@ -203,8 +201,8 @@ fn list_albums_sync(
                 "Unknown filter tag kind '{raw_key}'."
             )));
         }
-        if !filter_keys.iter().any(|k| k == key) {
-            filter_keys.push(key.to_string());
+        if !filter_keys.contains(&key) {
+            filter_keys.push(key);
         }
     }
 
@@ -217,7 +215,7 @@ fn list_albums_sync(
         sort_key,
         "album_artist" | "album" | "date" | "genre" | "added"
     );
-    let mut sort_keys: Vec<String> = Vec::new();
+    let mut sort_keys = Vec::new();
     if !built_in_sort {
         if !rules::is_known(sort_key, custom) {
             return Err(coversync_core::Error::Invalid(format!(
@@ -225,7 +223,7 @@ fn list_albums_sync(
                 params.sort.as_deref().unwrap_or(sort_key)
             )));
         }
-        sort_keys.push(sort_key.to_string());
+        sort_keys.push(sort_key);
     }
 
     let query_hits = params
@@ -365,7 +363,7 @@ pub async fn list_tag_values(
         let limit = limit
             .unwrap_or(DEFAULT_TAG_VALUE_LIMIT)
             .clamp(1, MAX_TAG_VALUE_LIMIT);
-        let albums = load_albums(s, collection, &[], &[normalized.to_string()])?;
+        let albums = load_albums(s, collection, &[], &[normalized])?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut none_count = 0usize;
         for album in &albums {
@@ -455,10 +453,7 @@ pub async fn get_album_view(
                 .ok_or(coversync_core::Error::NotFound)?;
             let mut raw_tracks = Vec::with_capacity(detail.tracks.len());
             for t in &detail.tracks {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
+                let path = s.lib.track_file(t.id)?;
                 let ft = tags::file_tags(&path, separator, custom)?;
                 raw_tracks.push((t.id, ft));
             }

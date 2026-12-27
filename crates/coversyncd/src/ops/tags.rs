@@ -5,14 +5,13 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::Path as FsPath;
 
-use axum::http::StatusCode;
-use coversync_core::{Collection, relocate, rules, scan, tags};
+use coversync_core::{Collection, relocate, rules, scan, tags, template};
 use serde::Serialize;
 
 use crate::Shared;
 use crate::api::{
-    ApiError, ApiResult, TagConflict, TagWrite, TagWriteError, TagWriteResult, blocking,
-    exclusively, write_tags_inner,
+    ApiResult, TagConflict, TagWrite, TagWriteError, TagWriteResult, blocking, exclusively, named,
+    write_tags_inner,
 };
 
 pub const MAX_BATCH_ALBUMS: usize = 50;
@@ -97,11 +96,9 @@ pub async fn dry_run_album_tags(
             .as_ref()
             .is_some_and(|d| d.album.collection == Collection::Inbox)
         {
-            return Ok(Err(ApiError(
-                StatusCode::FORBIDDEN,
+            return Err(coversync_core::Error::ReadOnly(
                 "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-            )
-            .into()));
+            ));
         }
         if current.as_ref().map(|d| d.version.as_str()) != Some(version.as_str()) {
             return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
@@ -137,16 +134,10 @@ pub async fn dry_run_album_tags(
 
         let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
         for (track_id, pairs) in &edits {
-            let (path, _) = s
-                .lib
-                .track_root(*track_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
+            let path = s.lib.track_file(*track_id)?;
             let refs: Vec<(&str, String)> =
                 pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            tags::check_kinds(&path, &refs, custom).map_err(|e| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                coversync_core::Error::Invalid(format!("{name}: {e}"))
-            })?;
+            tags::check_kinds(&path, &refs, custom).map_err(|e| named(&path, e))?;
         }
 
         let template = lib_setup.template()?;
@@ -155,16 +146,10 @@ pub async fn dry_run_album_tags(
             let mut placed = Vec::new();
             let mut pre_edit_dirs = BTreeSet::new();
             for &track_id in &ids {
-                let (path, _) = s
-                    .lib
-                    .track_root(track_id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let path = s.lib.track_file(track_id)?;
+                let ext = template::extension(&path);
                 let mut values = tags::read_kinds(&path, false, custom)?.values;
-                if let Ok(dest) = template.render(&values, &ext) {
+                if let Ok(dest) = template.render(&values, ext) {
                     pre_edit_dirs.insert(scan::album_dir(&dest));
                 }
                 if let Some(kmap) = kinds_map.get(&track_id) {
@@ -372,10 +357,7 @@ async fn update_batch_album(
         }
         let rules = s.lib.library_setup()?.rules;
         for t in &detail.tracks {
-            let (path, _) = s
-                .lib
-                .track_root(t.id)?
-                .ok_or(coversync_core::Error::NotFound)?;
+            let path = s.lib.track_file(t.id)?;
             let has = tags::file_tags(&path, &rules.separator, &rules.custom_tags)?;
             let differs = |(kind, value): (&String, &String)| {
                 has.values.get(kind).map_or("", |v| v.trim()) != value.trim()

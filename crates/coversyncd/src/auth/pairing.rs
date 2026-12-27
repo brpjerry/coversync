@@ -150,7 +150,7 @@ impl Pairings {
                 break code;
             }
         };
-        let id = super::store::random_secret()?;
+        let id = super::store::random_secret();
         self.codes.insert(
             id.clone(),
             Pairing {

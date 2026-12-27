@@ -3,9 +3,7 @@
 //! The UI comes from the server, so it has to ask the app around it what
 //! that app can do. It asks the proxy it was loaded from, at a path the proxy
 //! answers itself and never forwards: `POST /__coversync-app/v1/<command>`
-//! with a JSON body ([`RESERVED`]). The path is outside every server's
-//! prefix; a server at the root of its domain never serves it either
-//! (`coversyncd`'s router refuses it).
+//! with a JSON body ([`RESERVED`]).
 //!
 //! The UI finds the app by the [`HEADER`] the proxy adds to `/api/hello`
 //! answers, so in a browser, where the path would reach the server, it never

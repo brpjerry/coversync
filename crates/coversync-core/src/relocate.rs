@@ -28,7 +28,7 @@ use rustix::io::Errno;
 
 use crate::db::{Library, MoveRecord};
 use crate::inbox::own;
-use crate::template::Template;
+use crate::template::{self, Template};
 use crate::{Error, Result, cover, random_id, rules, scan, tags};
 
 /// A file to move, or moved.
@@ -277,11 +277,7 @@ pub fn plan(
     for (path, values) in files {
         let from = path.strip_prefix(root).map_err(|_| not_in_library(path))?;
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let extension = path
-            .extension()
-            .map(|e| e.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match template.render(values, &extension) {
+        match template.render(values, template::extension(path)) {
             Ok(to) => placed.push((from.to_path_buf(), to)),
             Err(missing) => {
                 let names: Vec<String> = missing

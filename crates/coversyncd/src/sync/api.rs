@@ -288,9 +288,7 @@ async fn start(
     let device = device(&access)?;
     let s = state.clone();
     let (target, check) = blocking(move || {
-        s.sync
-            .store
-            .session_started(device, &req.client, &req.capabilities)?;
+        s.sync.store.session_started(device, &req.capabilities)?;
         s.sync.take_made(device);
         let target = target(&s, device)?;
         // A sync asked for in Sync setup is under way now, with a target to

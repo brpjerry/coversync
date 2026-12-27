@@ -257,7 +257,11 @@ pub fn device_paths(
             Some(template) => {
                 let values: HashMap<String, String> =
                     serde_json::from_str(&track.values).unwrap_or_default();
-                let ext = if opus { "opus" } else { extension(&track.path) };
+                let ext = if opus {
+                    "opus"
+                } else {
+                    template::extension(&track.path)
+                };
                 let (path, missing) = template.render_partial(&values, ext);
                 incomplete += usize::from(!missing.is_empty());
                 path.to_string_lossy().into_owned()
@@ -281,14 +285,6 @@ pub fn device_paths(
         renamed,
         files,
     }
-}
-
-/// A path's extension, or nothing.
-pub fn extension(path: &str) -> &str {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
 }
 
 /// `path` with another extension.

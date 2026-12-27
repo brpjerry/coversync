@@ -1,12 +1,10 @@
-//! Shared maintenance operations: restructure preview/apply and guarded album
-//! deletion.
+//! Shared maintenance operations: restructure preview and apply.
 
 use serde::Serialize;
 
 use crate::Shared;
 use crate::api::{ApiResult, Restructured, Unmoved, exclusively, misplaced, restructure_all};
 use crate::ops::tags::{PlannedMove, format_plan_moves};
-use crate::trash::{self, DeleteOutcome};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MisplacedAlbumPreview {
@@ -55,20 +53,4 @@ pub async fn preview_restructure(state: &Shared) -> ApiResult<RestructurePreview
 /// Apply library restructuring (relocate all misplaced Library albums).
 pub async fn apply_restructure(state: &Shared) -> ApiResult<Restructured> {
     tokio::spawn(restructure_all(state.clone())).await?
-}
-
-/// Delete albums using trash if configured; refuses permanent deletion unless
-/// `confirm_permanent` is true.
-pub async fn delete_albums(
-    state: &Shared,
-    album_ids: Vec<String>,
-    confirm_permanent: bool,
-) -> ApiResult<DeleteOutcome> {
-    if album_ids.is_empty() {
-        return Err(coversync_core::Error::Invalid(
-            "Provide at least one album_id in album_ids.".into(),
-        )
-        .into());
-    }
-    trash::delete_albums(state, album_ids, confirm_permanent).await
 }

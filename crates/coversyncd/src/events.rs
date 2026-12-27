@@ -224,11 +224,7 @@ pub async fn report_scan(state: Shared) {
     let mut last: Option<ScanProgress> = None;
     loop {
         tick.tick().await;
-        let progress = state
-            .progress
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let progress = state.scan_progress();
         // Until the scan has started, the progress is the last scan's.
         if progress.running && last.as_ref() != Some(&progress) {
             state.events.publish(Notice::Scan(progress.clone()));

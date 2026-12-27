@@ -108,11 +108,7 @@ where
             Ok(Ok(_)) => continue,
             // Some notices were missed, maybe the end of the scan.
             Ok(Err(_)) => {
-                let current = state
-                    .progress
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let current = state.scan_progress();
                 if !current.running {
                     return Ok(current);
                 }

@@ -223,7 +223,7 @@ pub fn read_album(
     let mut infos = Vec::new();
     let mut extra = Vec::new();
     for track in &detail.tracks {
-        let (path, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
+        let path = lib.track_file(track.id)?;
         let read = tags::read_kinds_split(&path, pictures, split, &custom)?;
         infos.push(autofill::TrackInfo {
             stem: path
@@ -412,13 +412,10 @@ pub fn plan(
             .cloned()
             .collect();
         let extension = match to_flac {
-            true => "flac".to_string(),
-            false => path
-                .extension()
-                .map(|e| e.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            true => "flac",
+            false => template::extension(&path),
         };
-        let dest = match template.render(&values, &extension) {
+        let dest = match template.render(&values, extension) {
             Ok(rel) => folder.as_ref().map(|f| Path::new(f).join(rel)),
             // Tags a taken branch needs that aren't in the static `kinds` list,
             // or a date with no year for {year}: editable fields. Not ready,
@@ -643,7 +640,7 @@ pub fn execute(
             .tracks
             .par_iter()
             .map(|track| -> Result<_> {
-                let (src, _) = lib.track_root(track.id)?.ok_or(Error::NotFound)?;
+                let src = lib.track_file(track.id)?;
                 let dest = PathBuf::from(
                     track
                         .dest

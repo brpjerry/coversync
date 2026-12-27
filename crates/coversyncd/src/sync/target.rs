@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use coversync_core::db::CoverSource;
 use coversync_core::opus::Made;
-use coversync_core::sync::{DevicePaths, DeviceSettings, extension, with_extension};
+use coversync_core::sync::{DevicePaths, DeviceSettings, with_extension};
+use coversync_core::template::extension;
 use coversync_protocol::Capabilities;
 
 use super::opus::Job;

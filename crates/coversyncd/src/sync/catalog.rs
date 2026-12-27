@@ -103,12 +103,11 @@ fn choices(picked: &[String], offered: Vec<KindInfo>) -> Vec<Choice> {
 fn read(s: &AppState) -> coversync_core::Result<Catalog> {
     let setup = s.lib.appearance()?;
     let custom = s.lib.library_setup()?.rules.custom_tags;
-    let owned = |keys: Vec<&str>| keys.into_iter().map(String::from).collect::<Vec<_>>();
     let albums = crate::ops::albums::load_albums_and_tracks(
         s,
         Collection::Library,
-        &owned(setup.extra_sort_keys()),
-        &owned(setup.filter_keys()),
+        &setup.extra_sort_keys(),
+        &setup.filter_keys(),
     )?;
     Ok(Catalog {
         appearance: Appearance {
