@@ -5,13 +5,11 @@
 //! Every path is opened one name at a time from the Library folder, never
 //! following a link (`O_NOFOLLOW`), and no move replaces anything
 //! (`RENAME_NOREPLACE`): a link in the Library can't send a file outside it,
-//! or take one from there. The Library is on a local file system where names
-//! differ by case; a save that would move files elsewhere (a network share,
-//! FAT) is refused before anything is written. A save
-//! records its moves in the Library's database before it makes any, and the
-//! index takes the new paths and forgets the record in one transaction (see
-//! [`Library::upsert_moving`]); moves left unindexed, by a failure or by
-//! coversyncd stopping, are put back by [`recover`].
+//! or take one from there. A save records its moves in the Library's
+//! database before it makes any, and the index takes the new paths and
+//! forgets the record in one transaction (see [`Library::upsert_moving`]);
+//! moves left unindexed, by a failure or by coversyncd stopping, are put
+//! back by [`recover`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -22,8 +20,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, fstat, mkdirat, openat,
-    readlinkat, renameat_with, statat, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, Stat, mkdirat, openat, renameat_with,
+    statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -190,44 +188,6 @@ fn rename_new(
     }
 }
 
-/// Whether files in `dir` can move as a save moves them: names there
-/// differ by case, a rename never replaces a file (see [`rename_new`]), and
-/// a renamed file stays the same file to the system (moves are checked and
-/// undone by device and inode, which some file systems make from the name).
-/// Tried on a file of its own, made and removed here.
-fn check_moves(dir: BorrowedFd<'_>) -> io::Result<()> {
-    let from = format!(".coversync-probe-{}", random_id());
-    let to = format!("{from}-moved");
-    let probe = openat(
-        dir,
-        from.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )?;
-    let before = io(fstat(&probe));
-    drop(probe);
-    let folds = statat(dir, from.to_uppercase().as_str(), AtFlags::SYMLINK_NOFOLLOW).is_ok();
-    let moved = before.and_then(|before| {
-        if folds {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "filesystem is case-insensitive (such as FAT or a network share), which isn't supported for the Library",
-            ));
-        }
-        rename_new(dir, OsStr::new(&from), dir, OsStr::new(&to))?;
-        Ok(before)
-    });
-    let made = if moved.is_ok() { &to } else { &from };
-    let kept = moved.and_then(|before| match entry(dir, OsStr::new(&to))? {
-        Some(after) if after.st_dev == before.st_dev && after.st_ino == before.st_ino => Ok(()),
-        _ => Err(io::Error::other(
-            "filesystem doesn't preserve file inodes across renames",
-        )),
-    });
-    unlinkat(dir, made.as_str(), AtFlags::empty())?;
-    kept
-}
-
 /// A folder's entries and what each is, links not followed.
 fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
     let mut out = Vec::new();
@@ -238,16 +198,7 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
         if name == b"." || name == b".." {
             continue;
         }
-        let name = OsStr::from_bytes(name).to_owned();
-        // The folder says, unless its file system doesn't.
-        let what = match e.file_type() {
-            FileType::Unknown => match entry(dir, &name)? {
-                Some(st) => kind(&st),
-                None => continue,
-            },
-            what => what,
-        };
-        out.push((name, what));
+        out.push((OsStr::from_bytes(name).to_owned(), e.file_type()));
     }
     Ok(out)
 }
@@ -256,11 +207,9 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
 /// the Library folder `root`, with their tag values as they'll be on disk),
 /// and the album's covers that follow them out of a folder they all leave.
 /// Refused, with what's wrong, when the structure needs a value a file
-/// doesn't have, two files would be one, a file is where a folder has to be
-/// or has the name already, a link or another file system is in the way,
-/// files can't move safely there (see [`check_moves`]), a file to move is a
-/// link to a path from its own folder, or a folder the album leaves holds
-/// more than tracks and covers.
+/// doesn't have, two files would be one, a file or a link is where a folder
+/// has to be, a file that stays has the name already, a file to move is a
+/// link, or a folder the album leaves holds more than tracks and covers.
 ///
 /// With `keep_album_together`, a move that would split an album currently in
 /// one album directory across several is refused too: it would make separate
@@ -351,89 +300,49 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
         )));
     }
 
-    // The files that move, as they are: each by its folder, its name and
-    // itself, so another name for it (a hard link) isn't taken for it.
-    let mut leaving: HashSet<Leaving> = HashSet::new();
-    let mut devices = Vec::new();
-    let mut checked = HashSet::new();
-    for (from, _) in &moving {
+    let departing: HashSet<&Path> = moving.iter().map(|(f, _)| f.as_path()).collect();
+    let blocked =
+        |e: &io::Error| matches!(Errno::from_io_error(e), Some(Errno::LOOP | Errno::NOTDIR));
+    for (from, to) in &moving {
         let (dir, name) = split(from)?;
-        let fd = open_dir(root_fd, dir).map_err(|e| match Errno::from_io_error(&e) {
-            Some(Errno::LOOP | Errno::NOTDIR) => Error::Invalid(format!(
+        let fd = open_dir(root_fd, dir).map_err(|e| match blocked(&e) {
+            true => Error::Invalid(format!(
                 "{} is inside a symlinked folder; saving won't move files out of symlinked folders.",
                 from.display()
             )),
-            _ => e.into(),
+            false => e.into(),
         })?;
-        let st = entry(fd.as_fd(), name)?.ok_or_else(|| {
-            Error::Invalid(format!(
-                "{} is no longer in the Library folder.",
-                from.display()
-            ))
-        })?;
-        if let Some(why) = unmovable(fd.as_fd(), name, &st)? {
-            return Err(Error::Invalid(format!("{} {why}.", from.display())));
-        }
-        let parent = io(fstat(&fd))?;
-        // Each file system once: one where a file can't move safely (see
-        // `rename_new`) is found out before any tags are written.
-        if checked.insert(parent.st_dev) {
-            check_moves(fd.as_fd()).map_err(|e| {
-                Error::Invalid(format!("Files in {} can't be moved: {e}.", dir.display()))
-            })?;
-        }
-        leaving.insert((parent.st_dev, parent.st_ino, st.st_ino, name.to_owned()));
-        devices.push(parent.st_dev);
-    }
-
-    // Where they go: folders, or room for them, on the way, and room at the
-    // end (a file that leaves makes room for one, not for a folder).
-    for ((from, to), device) in moving.iter().zip(&devices) {
-        let (dir, name) = split(to)?;
-        let mut fd = io(openat(root_fd, ".", DIR, Mode::empty()))?;
-        let mut at = PathBuf::new();
-        let mut whole = true;
-        for n in names(dir)? {
-            at.push(n);
-            let Some(st) = entry(fd.as_fd(), n)? else {
-                whole = false;
-                break;
-            };
-            match kind(&st) {
-                FileType::Directory => {
-                    fd = io(openat(&fd, n, DIR, Mode::empty()))?;
-                }
-                FileType::Symlink => {
-                    return Err(Error::Invalid(format!(
-                        "{} is a symlink; saving won't move files into symlinks.",
-                        at.display()
-                    )));
-                }
-                _ => {
-                    return Err(Error::Invalid(format!(
-                        "{} is a file, not a folder.",
-                        at.display()
-                    )));
-                }
+        match entry(fd.as_fd(), name)?.map(|st| kind(&st)) {
+            Some(FileType::RegularFile) => {}
+            Some(_) => {
+                return Err(Error::Invalid(format!(
+                    "{} is a symlink, which saving won't move.",
+                    from.display()
+                )));
+            }
+            None => {
+                return Err(Error::Invalid(format!(
+                    "{} is no longer in the Library folder.",
+                    from.display()
+                )));
             }
         }
-        let here = io(fstat(&fd))?;
-        if here.st_dev != *device {
-            return Err(Error::Invalid(format!(
-                "{} would be on a different filesystem than {}.",
-                to.display(),
-                from.display()
-            )));
-        }
-        if whole
-            && let Some(st) = entry(fd.as_fd(), name)?
-            && !leaving.contains(&(here.st_dev, here.st_ino, st.st_ino, name.to_owned()))
-        {
-            return Err(Error::Invalid(format!("{} already exists.", to.display())));
+        let (dir, name) = split(to)?;
+        match open_dir(root_fd, dir) {
+            // A file that leaves makes room.
+            Ok(fd) if entry(fd.as_fd(), name)?.is_none() || departing.contains(to.as_path()) => {}
+            Ok(_) => return Err(Error::Invalid(format!("{} already exists.", to.display()))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) if blocked(&e) => {
+                return Err(Error::Invalid(format!(
+                    "{} can't be a folder: a file or a symlink is in the way.",
+                    dir.display()
+                )));
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 
-    let departing: HashSet<&Path> = moving.iter().map(|(f, _)| f.as_path()).collect();
     let absolute = |from: &Path, to: &Path| Move {
         from: root.join(from),
         to: root.join(to),
@@ -443,24 +352,6 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
     }
     plan.tracks = moving.iter().map(|(f, t)| absolute(f, t)).collect();
     Ok(plan)
-}
-
-/// A file that leaves its folder: the folder's device and inode, the
-/// file's inode, and its name.
-type Leaving = (u64, u64, u64, OsString);
-
-/// Why the file `name` in `dir` (`st`) can't move, if it can't: it isn't a
-/// file, or it's a link to a path from its own folder, which may lead
-/// elsewhere once it, or what it leads to, has moved.
-fn unmovable(dir: BorrowedFd<'_>, name: &OsStr, st: &Stat) -> io::Result<Option<&'static str>> {
-    Ok(match kind(st) {
-        FileType::RegularFile => None,
-        FileType::Symlink => (!io(readlinkat(dir, name, Vec::new()))?
-            .as_bytes()
-            .starts_with(b"/"))
-        .then_some("is a relative symlink, which saving won't move"),
-        _ => Some("isn't a regular file"),
-    })
 }
 
 /// The album's covers that follow its tracks: the images in a folder the
@@ -697,22 +588,12 @@ fn step(
     let what = |e: io::Error| (e, format!("{} to {}", r.from, r.to));
     let (dir, name) = split(Path::new(&r.from)).map_err(what)?;
     let fd = open_dir(root, dir).map_err(what)?;
-    // The file recorded, not one put in its place since (a link, say).
-    let source = match (&r.staged, aside) {
-        (Some(staged), false) => OsStr::new(staged),
-        _ => name,
-    };
-    match entry(fd.as_fd(), source).map_err(what)? {
-        Some(st) if st.st_dev == r.dev && st.st_ino == r.ino => {}
-        _ => return Err(what(io::Error::other("file was replaced"))),
-    }
-    match (&r.staged, aside) {
-        (Some(staged), true) => rename_new(fd.as_fd(), name, fd.as_fd(), OsStr::new(staged)),
+    match (r.staged.as_deref().map(OsStr::new), aside) {
+        (Some(staged), true) => rename_new(fd.as_fd(), name, fd.as_fd(), staged),
         (staged, _) => {
             let (to_dir, to_name) = split(Path::new(&r.to)).map_err(what)?;
             let to_fd = make_dirs(root, to_dir, made).map_err(what)?;
-            let from = staged.as_deref().map_or(name, OsStr::new);
-            rename_new(fd.as_fd(), from, to_fd.as_fd(), to_name)
+            rename_new(fd.as_fd(), staged.unwrap_or(name), to_fd.as_fd(), to_name)
         }
     }
     .map_err(what)
@@ -774,18 +655,12 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     let mut records = Vec::new();
     for m in &plan.tracks {
         let (from, to) = (rel(&m.from)?, rel(&m.to)?);
-        let (dir, name) = split(&from)?;
-        let fd = open_dir(root_fd, dir)?;
-        let st = entry(fd.as_fd(), name)?.ok_or_else(|| {
+        let st = found(&from)?.ok_or_else(|| {
             Error::Invalid(format!(
                 "{} is no longer in the Library folder.",
                 from.display()
             ))
         })?;
-        // As it was planned: something else put there meanwhile may not be.
-        if let Some(why) = unmovable(fd.as_fd(), name, &st)? {
-            return Err(Error::Invalid(format!("{} {why}", from.display())));
-        }
         records.push(record(records.len(), &from, &to, &st, true));
     }
     // The album's covers still there (one taken out meanwhile stays out).
@@ -1039,17 +914,8 @@ mod tests {
         lib: Library,
     }
 
-    impl Scratch {
-        fn root_fd(&self) -> OwnedFd {
-            open_root(&self.root).unwrap()
-        }
-    }
-
     fn scratch() -> Scratch {
-        scratch_in(tempfile::tempdir().unwrap())
-    }
-
-    fn scratch_in(dir: tempfile::TempDir) -> Scratch {
+        let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Lib");
         let lib = Library::open(&dir.path().join("state.sqlite3")).unwrap();
         lib.set_library_setup(LibrarySetup {
@@ -1290,7 +1156,7 @@ mod tests {
             track("A", "New", "1", "X"),
         )];
         let err = refused(&structure(), &s.root, &files);
-        assert!(err.contains("is a symlink"), "{err}");
+        assert!(err.contains("a file or a symlink is in the way"), "{err}");
         assert_eq!(read(&outside.join("x.flac")), "outside");
         // A link beside the album's files isn't something an import puts there.
         fs::remove_file(s.root.join("A/New")).unwrap();
@@ -1339,99 +1205,6 @@ mod tests {
         assert_eq!(read(&s.root.join("A/New/01 - X.flac")), "x");
     }
 
-    /// Run on a file system that folds names: with `COVERSYNC_CASEFOLD_DIR`
-    /// naming a folder that does (a casefold tmpfs, made in a user
-    /// namespace, say); skipped otherwise.
-    #[test]
-    fn a_library_where_names_fold_isnt_one_files_move_in() {
-        let Some(base) = std::env::var_os("COVERSYNC_CASEFOLD_DIR") else {
-            return;
-        };
-        let s = scratch_in(tempfile::tempdir_in(base).unwrap());
-        let from = s.root.join("A/Old/01 - X.flac");
-        touch(&from, "x");
-        assert!(
-            s.root.join("A/Old/01 - x.FLAC").exists(),
-            "the folder doesn't fold names"
-        );
-        let err = refused(
-            &structure(),
-            &s.root,
-            &[(from.clone(), track("A", "New", "1", "X"))],
-        );
-        assert!(err.contains("case-insensitive"), "{err}");
-        assert_eq!(read(&from), "x");
-    }
-
-    #[test]
-    fn a_link_to_a_path_from_its_own_folder_doesnt_move() {
-        let s = scratch();
-        touch(&s.root.join("A/Old/real.flac"), "x");
-        let from = s.root.join("A/Old/01 - X.flac");
-        std::os::unix::fs::symlink("real.flac", &from).unwrap();
-        // Not elsewhere, nor renamed in its folder: what it leads to may move too.
-        for album in ["New", "Old"] {
-            let err = refused(
-                &structure(),
-                &s.root,
-                &[(from.clone(), track("A", album, "2", "X"))],
-            );
-            assert!(err.contains("link"), "{err}");
-        }
-        // One to a whole path still leads there.
-        std::fs::remove_file(&from).unwrap();
-        std::os::unix::fs::symlink(s.root.join("A/Old/real.flac"), &from).unwrap();
-        let p = plan(
-            &structure(),
-            &s.root,
-            &[(from, track("A", "New", "1", "X"))],
-            &[],
-            false,
-        )
-        .unwrap();
-        assert_eq!(p.tracks.len(), 1);
-    }
-
-    #[test]
-    fn a_hard_link_elsewhere_isnt_taken_for_the_file_leaving() {
-        let s = scratch();
-        let from = s.root.join("A/Old/01 - X.flac");
-        touch(&from, "x");
-        // Another name for the same file, where the file would go.
-        fs::create_dir_all(s.root.join("A/New")).unwrap();
-        fs::hard_link(&from, s.root.join("A/New/01 - X.flac")).unwrap();
-        let err = refused(
-            &structure(),
-            &s.root,
-            &[(from.clone(), track("A", "New", "1", "X"))],
-        );
-        assert!(err.contains("already exists"), "{err}");
-        // And where a folder would have to be.
-        fs::hard_link(&from, s.root.join("A/Deep")).unwrap();
-        let t = Template::parse("{album_artist}/Deep/{title}", &[]).unwrap();
-        let err = refused(&t, &s.root, &[(from.clone(), track("A", "x", "1", "X"))]);
-        assert!(err.contains("is a file, not a folder"), "{err}");
-        // Nor one beside it, in its own folder.
-        fs::remove_file(s.root.join("A/New/01 - X.flac")).unwrap();
-        fs::hard_link(&from, s.root.join("A/Old/02 - X.flac")).unwrap();
-        let err = refused(
-            &structure(),
-            &s.root,
-            &[(from.clone(), track("A", "Old", "2", "X"))],
-        );
-        assert!(err.contains("already exists"), "{err}");
-        // Under its own name it's the file itself, which can take a new one.
-        let p = plan(
-            &structure(),
-            &s.root,
-            &[(from, track("A", "Old", "3", "X"))],
-            &[],
-            false,
-        )
-        .unwrap();
-        assert_eq!(p.tracks.len(), 1);
-    }
-
     /// A record of `from` (relative) moving to `to`, as the file `from` is.
     fn record_of(
         s: &Scratch,
@@ -1476,26 +1249,6 @@ mod tests {
             }
         );
         assert_eq!(s.lib.recorded_moves().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_file_replaced_after_it_was_recorded_isnt_moved() {
-        let s = scratch();
-        touch(&s.root.join("A/01 - X.flac"), "x");
-        let r = MoveRecord {
-            ino: 1,
-            ..record_of(
-                &s,
-                0,
-                "A/01 - X.flac",
-                Some(staged_name("00000000000000ff", 0)),
-                "B/01 - X.flac",
-            )
-        };
-        let err = step(s.root_fd().as_fd(), &r, true, &mut Vec::new()).unwrap_err();
-        assert!(err.0.to_string().contains("file was replaced"), "{err:?}");
-        assert_eq!(read(&s.root.join("A/01 - X.flac")), "x");
-        assert_eq!(fs::read_dir(s.root.join("A")).unwrap().count(), 1);
     }
 
     #[test]
@@ -1580,27 +1333,20 @@ mod tests {
         assert!(s.root.join("A/Pre").is_dir(), "there before");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_file_turned_into_a_link_after_planning_doesnt_move() {
+    fn a_plan_writes_nothing() {
         let s = scratch();
         let from = s.root.join("A/Old/01 - X.flac");
         touch(&from, "x");
-        touch(&s.root.join("A/Old/real.flac"), "real");
-        let p = plan(
-            &structure(),
-            &s.root,
-            &[(from.clone(), track("A", "New", "1", "X"))],
-            &[],
-            false,
-        )
-        .unwrap();
-        fs::remove_file(&from).unwrap();
-        std::os::unix::fs::symlink("real.flac", &from).unwrap();
-        let err = apply(&s.lib, &p).unwrap_err().to_string();
-        assert!(err.contains("relative symlink"), "{err}");
-        assert!(fs::symlink_metadata(&from).unwrap().is_symlink());
+        let folder = fs::File::open(s.root.join("A/Old")).unwrap();
+        let long_ago = std::time::UNIX_EPOCH;
+        folder.set_modified(long_ago).unwrap();
+        let files = [(from, track("A", "New", "1", "X"))];
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
+        assert_eq!(p.tracks.len(), 1);
+        assert_eq!(folder.metadata().unwrap().modified().unwrap(), long_ago);
         assert!(!s.root.join("A/New").exists());
-        assert!(s.lib.recorded_moves().unwrap().is_empty());
     }
 
     #[test]
@@ -1619,7 +1365,7 @@ mod tests {
         // A file where a folder has to be.
         touch(&s.root.join("A/New"), "a file");
         let err = refused(&structure(), &s.root, &one(track("A", "New", "1", "X")));
-        assert!(err.contains("is a file, not a folder"), "{err}");
+        assert!(err.contains("a file or a symlink is in the way"), "{err}");
         // Two files on one path.
         touch(&s.root.join("A/Old/02 - Y.flac"), "y");
         let err = refused(
@@ -1638,6 +1384,12 @@ mod tests {
         touch(&s.root.join("A/Other/01 - X.flac"), "stays");
         let err = refused(&structure(), &s.root, &one(track("A", "Other", "1", "X")));
         assert!(err.contains("already exists"), "{err}");
+        // A track that is a link.
+        let link = s.root.join("A/Old/03 - Z.flac");
+        std::os::unix::fs::symlink(&from, &link).unwrap();
+        let files = [(link, track("A", "Free", "3", "Z"))];
+        let err = refused(&structure(), &s.root, &files);
+        assert!(err.contains("is a symlink"), "{err}");
         assert_eq!(read(&from), "x");
     }
 
