@@ -99,13 +99,8 @@ CREATE TABLE IF NOT EXISTS covers (
     signature TEXT NOT NULL,
     version   TEXT
 );
--- The highest change counter this installation has seen for each Library
--- database it attached, so that one restored from an older copy is noticed.
-CREATE TABLE IF NOT EXISTS seen_libraries (
-    id         TEXT PRIMARY KEY,
-    generation INTEGER NOT NULL
-);
 -- Releases up to v0.2.3 made these; nothing needs them.
+DROP TABLE IF EXISTS main.seen_libraries;
 DROP TRIGGER IF EXISTS main.tracks_stamp_insert;
 DROP TRIGGER IF EXISTS main.tracks_stamp_update;
 DROP TRIGGER IF EXISTS main.tracks_pending_delete;
@@ -156,9 +151,8 @@ const DATA_COLUMNS: &[&str] = &[
 const GENERATION: &str = "generation";
 const INBOX_GENERATION: &str = "inbox_generation";
 
-/// The Library database's own id, a random UUID. Under a different id the
-/// counter means nothing to a client that knew another. (The track id prefix,
-/// see [`ID_SPAN`], is too short to be unique everywhere.)
+/// The Library database's own id, a random UUID. (The track id prefix, see
+/// [`ID_SPAN`], is too short to be unique everywhere.)
 const LIBRARY_ID: &str = "library_id";
 
 /// A random (version 4) UUID, from SQLite's generator, which the operating
@@ -386,7 +380,6 @@ fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
     conn.execute("ATTACH DATABASE ?1 AS lib_new", [db.to_string_lossy()])?;
     let prepared = (|| -> Result<i64> {
         create_library(conn, "lib_new")?;
-        renew_if_restored(conn, "lib_new")?;
         // SQLite opens a file it can't write read-only without saying so;
         // writing the prefix (again) checks the file and its folder, which
         // holds the journal, take writes.
@@ -406,57 +399,7 @@ fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
         "INSERT INTO temp.lib_root (root, prefix) VALUES (?1, ?2)",
         params![dir.to_string_lossy(), prefix],
     )?;
-    remember_library(conn);
     Ok(())
-}
-
-/// Give the Library in `schema` a new id if its counter is lower than this
-/// installation has seen: it was restored from an older copy, and generations
-/// clients saw will be used again for other changes. Raising the counter
-/// instead wouldn't do: those between would still name changes this copy lacks.
-fn renew_if_restored(conn: &Connection, schema: &str) -> Result<()> {
-    let Some(id) = get_setting::<String>(conn, schema, LIBRARY_ID)? else {
-        return Ok(());
-    };
-    let seen: Option<i64> = conn
-        .query_row(
-            "SELECT generation FROM main.seen_libraries WHERE id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let now = generation(conn, schema, GENERATION)?;
-    if let Some(seen) = seen
-        && seen > now
-    {
-        let new = new_library_id(conn)?;
-        tracing::warn!(
-            old = %id, new = %new, generation = now, seen,
-            "the Library's change counter is behind what this installation saw, as after a restore from an older copy; it gets a new id, so clients start over"
-        );
-        put_setting(conn, schema, LIBRARY_ID, &new)?;
-    }
-    Ok(())
-}
-
-/// Note how far the attached Library's counter has got (see
-/// [`renew_if_restored`]). Run after the Library's writes commit, so it never
-/// notes more than the database holds. A failure only costs noticing a
-/// restore, so it is logged rather than returned.
-fn remember_library(conn: &Connection) {
-    let noted = (|| -> Result<()> {
-        if let Some(v) = library_version(conn)? {
-            conn.execute(
-                "INSERT INTO main.seen_libraries (id, generation) VALUES (?1, ?2)
-                 ON CONFLICT (id) DO UPDATE SET generation = MAX(generation, excluded.generation)",
-                params![v.id, v.generation],
-            )?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = noted {
-        tracing::warn!("couldn't note the Library's change counter: {e}");
-    }
 }
 
 /// The Library's trigger that drops a track's digest when its file changes.
@@ -471,12 +414,12 @@ fn hash_trigger(schema: &str) -> String {
     )
 }
 
-/// What a save that moves files needs (see `relocate`): `moved_from` keeps the
-/// paths a moved track had, for clients that still know one; `moves` records a
-/// save's moves before it makes them, so ones left half done can be put back.
+/// What a save that moves files needs (see `relocate`): `moves` records its
+/// moves before it makes them, so ones left half done can be put back.
 fn moves_schema(schema: &str) -> String {
     format!(
-        "CREATE TABLE IF NOT EXISTS {schema}.moved_from (
+        "-- Unused, but releases up to v0.2.3 read and write it.
+         CREATE TABLE IF NOT EXISTS {schema}.moved_from (
              track_id INTEGER NOT NULL,
              path     TEXT NOT NULL,
              PRIMARY KEY (track_id, path)
@@ -827,7 +770,6 @@ fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String, i64)> {
         channels: row.get(19)?,
         bitrate: row.get(20)?,
         format: row.get(21)?,
-        moved_from: Vec::new(),
         hidden: false,
     };
     Ok((track, row.get(3)?, row.get(22)?))
@@ -961,16 +903,11 @@ fn needs(album: &Album, custom: &[rules::CustomTag]) -> Vec<String> {
 /// An album's version (see [`AlbumDetail::version`]), from its tracks' ids and
 /// content generations, which publishing a file's hash doesn't change. The
 /// highest generation alone wouldn't do: removing another track leaves it as it
-/// was. A Library album's takes in the Library's id (`library`), as one
-/// restored from an older copy goes over the same generations again.
-fn album_version(mut tracks: Vec<(i64, i64)>, library: Option<&str>) -> String {
+/// was.
+fn album_version(mut tracks: Vec<(i64, i64)>) -> String {
     use sha2::{Digest, Sha256};
     tracks.sort_unstable();
     let mut h = Sha256::new();
-    if let Some(id) = library {
-        h.update(id.as_bytes());
-        h.update([0]);
-    }
     for (id, generation) in tracks {
         h.update(id.to_le_bytes());
         h.update(generation.to_le_bytes());
@@ -1427,9 +1364,6 @@ impl Library {
             bump(&tx)?;
         }
         tx.commit()?;
-        if count > 0 {
-            remember_library(&conn);
-        }
         Ok(true)
     }
 
@@ -1526,31 +1460,20 @@ impl Library {
             let mut aside = Vec::new();
             for (i, (from, _)) in pairs.iter().enumerate() {
                 let tmp = format!("\0moving\0{i}");
-                let id: Option<i64> = tx
-                    .query_row(
-                        "UPDATE lib.tracks SET path = ?1 WHERE path = ?2 RETURNING id",
-                        params![tmp, from],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                aside.push(id.map(|id| (id, tmp)));
+                let found = tx.execute(
+                    "UPDATE lib.tracks SET path = ?1 WHERE path = ?2",
+                    params![tmp, from],
+                )?;
+                aside.push((found > 0).then_some(tmp));
             }
-            for ((from, to), aside) in pairs.iter().zip(aside) {
+            for ((_, to), aside) in pairs.iter().zip(aside) {
                 if !leaving.contains(to.as_str()) {
                     tx.execute("DELETE FROM lib.tracks WHERE path = ?1", [to])?;
                 }
-                let Some((id, tmp)) = aside else { continue };
+                let Some(tmp) = aside else { continue };
                 tx.execute(
                     "UPDATE lib.tracks SET path = ?1, generation = ?2 WHERE path = ?3",
                     params![to, lib_next, tmp],
-                )?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO lib.moved_from (track_id, path) VALUES (?1, ?2)",
-                    params![id, from],
-                )?;
-                tx.execute(
-                    "DELETE FROM lib.moved_from WHERE track_id = ?1 AND path = ?2",
-                    params![id, to],
                 )?;
                 lib_wrote = true;
             }
@@ -1669,9 +1592,6 @@ impl Library {
             put_setting(&tx, "lib", GENERATION, &lib_next)?;
         }
         tx.commit()?;
-        if lib_wrote {
-            remember_library(&conn);
-        }
         Ok(())
     }
 
@@ -1719,9 +1639,6 @@ impl Library {
             bump(&tx)?;
         }
         tx.commit()?;
-        if lib_gone > 0 {
-            remember_library(&conn);
-        }
         Ok(())
     }
 
@@ -1980,32 +1897,11 @@ impl Library {
                 generations.push((t.id, r.get(23)?));
                 tracks.push(t);
             }
-            // Read with the tracks, so a Library attached meanwhile can't
-            // pair its id with another's tracks.
-            let library: Option<String> = match tracks.first() {
-                Some(t) if t.collection == Collection::Library => {
-                    get_setting(&conn, "lib", LIBRARY_ID)?
-                }
-                _ => None,
-            };
-            let version = album_version(generations, library.as_deref());
-            (tracks, dir, added, version)
+            (tracks, dir, added, album_version(generations))
         };
         let Some(collection) = tracks.first().map(|t| t.collection) else {
             return Ok(None);
         };
-        if collection == Collection::Library {
-            let conn = self.conn.lock();
-            let mut moved = conn.prepare_cached(
-                "SELECT m.path FROM lib.moved_from m JOIN temp.lib_root r
-                 WHERE r.prefix = ?1 AND m.track_id = ?2 ORDER BY m.path",
-            )?;
-            for t in &mut tracks {
-                t.moved_from = moved
-                    .query_map(library_row(t.id), |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-            }
-        }
         tracks.sort_by(|a, b| track_order(a).cmp(&track_order(b)));
         if collection == Collection::Library {
             let hider = self.library_setup()?.rules.hide_tracks.matcher();
@@ -2234,65 +2130,13 @@ impl Library {
         Ok(())
     }
 
-    /// The album most of `tracks` (ids, with their `rel_path`s) are in now, of
-    /// those still shown, the earliest listed on a tie: how to find one that an
-    /// edit elsewhere, such as a new title, gave a new id. The path has to
-    /// match too (now, or before a save moved it), as a database restored from
-    /// an older copy can give a removed track's id to a new file.
-    pub fn album_of_tracks(&self, tracks: &[(i64, String)]) -> Result<Option<String>> {
-        let conn = self.conn.lock();
-        let mut inbox = conn.prepare_cached(&format!(
-            "SELECT album_id, path, root FROM main.tracks WHERE id = ?1 AND {VISIBLE}"
-        ))?;
-        // A Library id names its prefix and row (see ID_SPAN), as in
-        // track_root; its path is already relative to the Library folder.
-        let mut lib = conn.prepare_cached(
-            "SELECT t.album_id, t.path FROM lib.tracks t JOIN temp.lib_root r
-             WHERE r.prefix = ?1 AND t.id = ?2",
-        )?;
-        // A save that moved a Library track kept its id (see moves_schema).
-        let mut moved = conn.prepare_cached(
-            "SELECT 1 FROM lib.moved_from m JOIN temp.lib_root r
-             WHERE r.prefix = ?1 AND m.track_id = ?2 AND m.path = ?3",
-        )?;
-        let mut counts: Vec<(String, usize)> = Vec::new();
-        for (id, path) in tracks {
-            let found: Option<(String, String)> = if *id >= 0 {
-                inbox
-                    .query_row([id], |r| {
-                        Ok((
-                            r.get(0)?,
-                            rel_path(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?),
-                        ))
-                    })
-                    .optional()?
-            } else {
-                let (prefix, row) = library_row(*id);
-                let found: Option<(String, String)> = lib
-                    .query_row((prefix, row), |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
-                match found {
-                    Some((album, at))
-                        if at != *path && moved.exists(params![prefix, row, path])? =>
-                    {
-                        Some((album, path.clone()))
-                    }
-                    found => found,
-                }
-            };
-            let Some((album, _)) = found.filter(|(_, at)| at == path) else {
-                continue;
-            };
-            match counts.iter_mut().find(|(a, _)| *a == album) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((album, 1)),
-            }
-        }
-        Ok(counts
-            .iter()
-            .enumerate()
-            .max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i)))
-            .map(|(_, (album, _))| album.clone()))
+    /// The album most of the Library tracks `ids` are in now, the earliest
+    /// listed on a tie: how to find one that an edit elsewhere, such as a new
+    /// title, gave a new id.
+    pub fn album_of_tracks(&self, ids: &[i64]) -> Result<Option<String>> {
+        let albums = ids.iter().map(|id| self.track_album(*id));
+        let albums = albums.collect::<Result<Vec<_>>>()?;
+        Ok(consensus(albums.iter().flatten().map(String::as_str)).map(str::to_string))
     }
 
     /// Record the moves a save is about to make, as one batch (see
@@ -3549,6 +3393,11 @@ mod tests {
                 .unwrap()
         };
         let all = objects(&lib);
+        // Unused here, but v0.2.3 needs them, and doesn't make them in a
+        // Library this new.
+        for kept in ["removed", "moved_from", "tracks_moved_from_removed"] {
+            assert!(all.iter().any(|name| name == kept), "{kept}");
+        }
         drop(lib);
         // As v0.2.3 left it.
         let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
@@ -3567,7 +3416,8 @@ mod tests {
         let local = Connection::open(dir.join("state").join(LOCAL_DB)).unwrap();
         local
             .execute_batch(
-                "CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
+                "CREATE TABLE seen_libraries (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+                 CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER tracks_stamp_update AFTER UPDATE ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER tracks_pending_delete AFTER DELETE ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER hidden_pending_insert AFTER INSERT ON hidden BEGIN SELECT 1; END;
@@ -3685,113 +3535,6 @@ mod tests {
         assert_eq!(library_version(&lib).generation, 3);
 
         assert_eq!(library_version(&lib).id, start.id);
-    }
-
-    #[test]
-    fn a_restored_library_gets_a_new_id_where_it_was_further_on() {
-        let (_temp, dir, root, lib) = new_library();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "B/1.flac", "B", 1)])
-            .unwrap();
-        // What a client saw last.
-        let seen = library_version(&lib);
-        assert_eq!(seen.generation, 2);
-        drop(lib);
-
-        // The folder, restored from the backup, moved to a fresh server: it
-        // is the same Library, and keeps its id.
-        let moved = dir.join("Moved");
-        std::fs::create_dir_all(moved.join(".coversync")).unwrap();
-        std::fs::copy(&backup, moved.join(LIBRARY_DB)).unwrap();
-        let fresh = Library::open_in(&dir.join("fresh")).unwrap();
-        fresh.set_library_setup(with_folder(&moved, &[])).unwrap();
-        assert_eq!(library_version(&fresh).id, seen.id);
-        assert_eq!(library_version(&fresh).generation, 1);
-        drop(fresh);
-
-        // Restored where it had got further: the generations a client saw
-        // past its counter will name other changes, so it gets a new id.
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let now = library_version(&lib);
-        assert_ne!(now.id, seen.id);
-        assert_eq!((now.id.len(), now.generation), (36, 1));
-        drop(lib);
-        // For good: it is that Library from now on.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib), now);
-        lib.upsert(&[library_file(&root, "C/1.flac", "C", 1)])
-            .unwrap();
-        drop(lib);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib).id, now.id);
-        assert_eq!(library_version(&lib).generation, 2);
-    }
-
-    #[test]
-    fn a_restored_librarys_albums_get_new_versions_though_generations_come_round_again() {
-        let (_temp, dir, root, lib) = new_library();
-        let album = library_file(&root, "A/1.flac", "A", 1).1;
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-
-        // What a client saw last: the track written again, at generation 2.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 2)])
-            .unwrap();
-        let seen = lib.album(&album).unwrap().unwrap();
-        let pairs = |lib: &Library| (track_id(lib, root.join("A/1.flac")), changed(lib, 0));
-        let seen_pairs = pairs(&lib);
-        assert_eq!(seen_pairs.1, [("A/1.flac".into(), 2)]);
-        drop(lib);
-
-        // Restored from the backup, then written again (other contents):
-        // the same track id at the same generation.
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 3)])
-            .unwrap();
-        assert_eq!(pairs(&lib), seen_pairs);
-        let now = lib.album(&album).unwrap().unwrap();
-        assert_ne!(
-            now.version, seen.version,
-            "the Library's new id tells them apart"
-        );
-        assert_eq!(lib.album(&album).unwrap().unwrap().version, now.version);
-    }
-
-    #[test]
-    fn a_restore_from_before_a_removal_gets_a_new_id() {
-        let (_temp, dir, root, lib) = new_library();
-        lib.upsert(&[
-            library_file(&root, "A/1.flac", "A", 1),
-            library_file(&root, "A/2.flac", "A", 1),
-        ])
-        .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-        // The counter last rises through a removal, with no attach after it.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
-        let seen = library_version(&lib);
-        assert_eq!(seen.generation, 2);
-        drop(lib);
-
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let now = library_version(&lib);
-        assert_eq!(now.generation, 1);
-        assert_ne!(now.id, seen.id);
     }
 
     #[test]
@@ -3986,7 +3729,6 @@ mod tests {
         assert_eq!(album.tracks.len(), 1);
         assert_eq!(album.tracks[0].id, id);
         assert_eq!(album.tracks[0].rel_path, "A/0.flac");
-        assert_eq!(album.tracks[0].moved_from, ["A/1.flac"]);
         // The cover named the old file: looked at again.
         let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
