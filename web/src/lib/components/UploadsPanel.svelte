@@ -167,7 +167,7 @@
 							<div
 								class="skipped"
 								data-tip="Hidden files and unsupported file types are skipped:
-{item.picked.skipped.slice(0, 30).join('\n')}{item.picked.skipped.length > 30 ? '\n…' : ''}"
+{item.picked.skipped.slice(0, 15).join('\n')}{item.picked.skipped.length > 15 ? '\n…' : ''}"
 							>
 								{count(item.picked.skipped.length)}
 								{item.picked.skipped.length === 1 ? 'file' : 'files'} skipped

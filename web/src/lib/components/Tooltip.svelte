@@ -7,6 +7,8 @@
 
 	let bubble: HTMLElement;
 	let text = $state('');
+	/** Where what it's about is. Hidden before that can move. */
+	let spot = $state.raw(new DOMRect());
 	let target: HTMLElement | null = null;
 	let timer: ReturnType<typeof setTimeout>;
 	/** The last key or press was Tab: focus that moves otherwise, as when a dialog closes, shows nothing. */
@@ -25,7 +27,7 @@
 		const cut = on.scrollWidth > on.clientWidth;
 		text = on.dataset.tip || (cut && ((on as HTMLInputElement).value ?? on.innerText)) || '';
 		if (!text) return;
-		on.style.setProperty('anchor-name', '--tip');
+		spot = on.getBoundingClientRect();
 		on.setAttribute('aria-describedby', 'tooltip');
 		bubble.showPopover();
 	}
@@ -33,7 +35,6 @@
 	/** Until the pointer or the focus goes elsewhere. */
 	function hide() {
 		clearTimeout(timer);
-		target?.style.removeProperty('anchor-name');
 		target?.removeAttribute('aria-describedby');
 		bubble.hidePopover();
 	}
@@ -42,11 +43,11 @@
 <svelte:window
 	onpointerover={(e) => e.pointerType === 'mouse' && rest(e.target)}
 	onpointerout={(e) => !e.relatedTarget && rest(null)}
-	onpointerdown={() => {
+	onpointerdowncapture={() => {
 		tabbed = false;
 		hide();
 	}}
-	onkeydown={(e) => {
+	onkeydowncapture={(e) => {
 		tabbed = e.key === 'Tab';
 		hide();
 	}}
@@ -54,11 +55,26 @@
 	onscrollcapture={hide}
 />
 
+<div
+	class="spot"
+	style:left="{spot.left}px"
+	style:top="{spot.top}px"
+	style:width="{spot.width}px"
+	style:height="{spot.height}px"
+></div>
 <!-- A popover, to show over open dialogs too. -->
-<div bind:this={bubble} id="tooltip" role="tooltip" popover="manual">{text.trim()}</div>
+<div bind:this={bubble} class="bubble" id="tooltip" role="tooltip" popover="manual">
+	{text.trim()}
+</div>
 
 <style>
-	div {
+	.spot {
+		position: fixed;
+		visibility: hidden;
+		pointer-events: none;
+		anchor-name: --tip;
+	}
+	.bubble {
 		position-anchor: --tip;
 		position-area: bottom;
 		position-try-fallbacks: flip-block;
@@ -77,7 +93,7 @@
 		overflow-wrap: anywhere;
 		pointer-events: none;
 	}
-	div:popover-open {
+	.bubble:popover-open {
 		animation: appear 120ms;
 	}
 	@keyframes appear {
