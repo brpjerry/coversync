@@ -2808,8 +2808,10 @@ impl Library {
                 })?;
             }
             attach_library(&conn, &dir.canonicalize()?).map_err(|e| {
+                let e = e.to_string();
+                let why = e.trim_start_matches("io: ");
                 refused(format!(
-                    "The Library folder {folder} can't hold its database: {e}"
+                    "The Library folder {folder} can't hold its database: {why}"
                 ))
             })?;
             self.set_problem(None);
@@ -4561,6 +4563,7 @@ mod tests {
         }
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn a_database_that_cant_be_written_is_retried_once_fixed() {
         use std::os::unix::fs::PermissionsExt;

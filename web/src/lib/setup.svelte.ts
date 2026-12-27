@@ -78,7 +78,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	customTags = $state<CustomTag[]>([]);
 	/** Rules for automatically hiding matching tracks in the Library. */
 	hideTracks = $state<HideTracks>({ enabled: false, patterns: [] });
-	/** Why the saved folder can't hold the library's database, if it can't. */
+	/** Why the saved folder's Library isn't available, if it isn't. */
 	libraryProblem = $state<string | null>(null);
 	/** Moving every album to fit the folder structure (see `moveAll`). */
 	moving = $state(false);

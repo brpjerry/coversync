@@ -4,15 +4,16 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use coversync_core::sync::{AudioFormat, DeviceSettings};
-use coversync_replica::Outcome;
+use coversync_replica::{CancellationToken, Outcome, Reason};
 
 use super::engine_tests::{engine, folder, options, serve, sync};
 use super::tests::{Daemon, tree};
-use super::{NoTarget, Seen, look, opus, target};
+use super::{NoTarget, Seen, look, opus, target, tidy_covers};
 use crate::auth::store::Scope;
 
 /// A FLAC of a tone this high, with these tags.
@@ -219,6 +220,76 @@ async fn a_restart_carries_on() {
     d.rescan();
     assert_eq!(made(&d, id).await, 1);
     assert_eq!(files(), all);
+}
+
+// The Library's disk goes away, with coversyncd running and over a restart: a
+// device keeps its files, and the server what it made for it. Once the disk
+// is back, nothing is made or sent again.
+// Bugs caught: 0, False positives: 0
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_whose_disk_is_away_costs_a_device_nothing() {
+    if coversync_core::opus::unavailable().is_some() {
+        eprintln!("ffmpeg can't make Opus: skipped");
+        return;
+    }
+    let mut d = Daemon::new();
+    tone(&d.library.join("Artist C/1.flac"), 300, &["TITLE=One"]);
+    d.rescan();
+    let (id, token) = d.device(Scope::Sync);
+    d.settings(id, takes_opus(128));
+    assert_eq!(made(&d, id).await, 1);
+    let (root, storage) = folder(&d, "phone");
+    let e = engine(serve(&d).await, &token, storage.clone(), options());
+    assert_eq!(sync(&e).await.files, 5);
+    let on_device = tree(&root);
+    let stored = |d: &Daemon| {
+        let files = d.state.sync.store.files(id).unwrap().inventory;
+        let mut held: Vec<_> = files.into_iter().map(|(path, f)| (path, f.hash)).collect();
+        held.sort();
+        let made = |dir| tree(&d.dir.join("cache").join(dir));
+        (held, made("sync-opus"), made("sync-covers"))
+    };
+    let on_server = stored(&d);
+    assert_eq!((on_server.1.len(), on_server.2.len()), (1, 1));
+
+    let elsewhere = d.dir.join("elsewhere");
+    std::fs::rename(&d.library, &elsewhere).unwrap();
+    std::fs::create_dir(&d.library).unwrap();
+    for restarted in [false, true] {
+        if restarted {
+            d.state = crate::test_state(&d.dir);
+            d.router = crate::app(d.state.clone());
+        }
+        // Before the scan that finds it away, and after.
+        for scanned in [false, true] {
+            if scanned {
+                d.rescan();
+            }
+            let e = engine(serve(&d).await, &token, storage.clone(), options());
+            let sync = e.sync(Reason::User, Arc::new(()), CancellationToken::new());
+            eprintln!("restarted {restarted}, scanned {scanned}: {:?}", sync.await);
+            let state = d.state.clone();
+            let tidied = tokio::task::spawn_blocking(move || {
+                look(&state, &mut Seen::default());
+                opus::keep_devices(&state, [id].into());
+                tidy_covers(&state)
+            });
+            tidied.await.unwrap().unwrap();
+            assert_eq!(tree(&root), on_device);
+            assert_eq!(stored(&d), on_server);
+        }
+    }
+
+    std::fs::remove_dir(&d.library).unwrap();
+    std::fs::rename(&elsewhere, &d.library).unwrap();
+    d.rescan();
+    assert_eq!(made(&d, id).await, 0);
+    let e = engine(serve(&d).await, &token, storage, options());
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+    assert_eq!(tree(&root), on_device);
+    assert_eq!(stored(&d), on_server);
 }
 
 // A sync killed while it changes a device to Opus has the next one check

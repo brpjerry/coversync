@@ -43,10 +43,11 @@
 	let checking = $state(false);
 	let seq = 0;
 
-	// Ask the daemon about the folder as it's typed, after a short pause, and
-	// again after signing back in (an answer while signed out was a 401).
+	// Ask the daemon about the folder as it's typed, after a short pause. Again
+	// after a save, which can create it, once it's back, and after signing back
+	// in (an answer while signed out was a 401).
 	$effect(() => {
-		void session.generation;
+		void [session.generation, saved, problem];
 		const path = value.trim() || fallback.trim();
 		const mine = ++seq;
 		error = null;
