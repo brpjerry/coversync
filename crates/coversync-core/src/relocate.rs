@@ -1,6 +1,6 @@
 //! Keeping a Library album where the folder structure says: after a save, each
-//! file goes to the path its tags now give, and the album's other files follow
-//! it.
+//! track goes to the path its tags now give. Covers follow when the tracks leave
+//! a folder together and no other audio stays in it.
 //!
 //! Paths are opened one name at a time, never following a link, and no move
 //! replaces anything. A save records its moves in the Library's database first,

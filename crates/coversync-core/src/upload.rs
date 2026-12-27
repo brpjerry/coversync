@@ -6,8 +6,8 @@
 //! scanner doesn't look. What has arrived is known in memory only, so an upload
 //! starts over after a restart. Only finishing flushes the filesystem (until
 //! then the sender still has the album), then renames the staged folder to the
-//! upload's name, or `Name (2)` when that's taken: nothing is overwritten, and
-//! the album appears whole or not at all.
+//! upload's name, or `Name (2)`, `Name (3)`… when that's taken: nothing is
+//! overwritten, and the album appears whole or not at all.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
