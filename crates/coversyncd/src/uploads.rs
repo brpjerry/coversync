@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
@@ -37,10 +37,10 @@ use tokio::sync::mpsc;
 use crate::api::{ApiError, ApiResult, FolderStatus, blocking, folder_status};
 use crate::{Shared, spawn_scan};
 
-/// Bytes handed to the disk at a time.
+/// A chunk goes to the disk in pieces of about this many bytes.
 const BUFFER: usize = 1 << 20;
-/// Pieces of a chunk read from the network that may wait for the disk.
-const QUEUED: usize = 16;
+/// How many of them may wait for the disk.
+const QUEUED: usize = 2;
 /// How often abandoned uploads are looked for.
 const EXPIRE_EVERY: Duration = Duration::from_secs(60);
 
@@ -149,44 +149,41 @@ async fn chunk(
     body: Body,
 ) -> ApiResult<Json<FileStatus>> {
     let upload = state.uploads.get(&id)?;
-    let (pieces, mut arrived) = mpsc::channel::<Bytes>(QUEUED);
+    let (full, mut arrived) = mpsc::channel::<Vec<u8>>(QUEUED);
     let writer = tokio::task::spawn_blocking(move || {
         let mut w = upload.writer(index, q.offset)?;
-        let mut buf = Vec::with_capacity(BUFFER);
-        while let Some(piece) = arrived.blocking_recv() {
-            let mut piece = &piece[..];
-            while !piece.is_empty() {
-                let n = (BUFFER - buf.len()).min(piece.len());
-                buf.extend_from_slice(&piece[..n]);
-                piece = &piece[n..];
-                if buf.len() == BUFFER {
-                    w.write(&buf)?;
-                    buf.clear();
-                }
-            }
-        }
-        if !buf.is_empty() {
+        while let Some(buf) = arrived.blocking_recv() {
             w.write(&buf)?;
         }
         w.close()
     });
     let mut cut = None;
     let mut body = body.into_data_stream();
+    // With room for the piece that fills it.
+    let empty = || Vec::with_capacity(2 * BUFFER);
+    let mut buf = empty();
     while let Some(piece) = body.next().await {
         match piece {
-            Ok(piece) => {
-                if pieces.send(piece).await.is_err() {
-                    // The writer stopped; its error says why.
-                    break;
-                }
-            }
+            Ok(piece) => buf.extend_from_slice(&piece),
             Err(e) => {
                 cut = Some(e);
                 break;
             }
         }
+        if buf.len() >= BUFFER
+            && full
+                .send(std::mem::replace(&mut buf, empty()))
+                .await
+                .is_err()
+        {
+            // The writer stopped; its error says why.
+            break;
+        }
     }
-    drop(pieces);
+    if !buf.is_empty() {
+        let _ = full.send(buf).await;
+    }
+    drop(full);
     let written = writer.await??;
     if let Some(e) = cut {
         // Nobody is left to read this.
