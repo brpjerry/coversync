@@ -5,10 +5,13 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use coversync_protocol::{Fact, Failure, RESERVE_BYTES};
+use coversync_protocol::{Fact, Failure};
 
 /// Most facts in one batch.
 const BATCH: usize = 5000;
+/// The room to leave for what a cut sync was still downloading, which the
+/// next plan may put first, and for the server's reserve.
+const ROOM: u64 = 1 << 30;
 
 #[derive(Default)]
 pub(crate) struct Facts(Mutex<Inner>);
@@ -50,7 +53,7 @@ impl Facts {
                 _ => return true,
             }
         }
-        again > 0 && free.is_some_and(|free| free < again.saturating_add(RESERVE_BYTES))
+        again > 0 && free.is_some_and(|free| free < again.saturating_add(ROOM))
     }
 
     /// Something done: sent with the next batch.
@@ -104,9 +107,9 @@ mod tests {
         assert!(!facts.check_owed(Some(0)));
         // A put is downloaded again, if there's room for that.
         facts.done(put);
-        assert!(!facts.check_owed(Some(RESERVE_BYTES + 1_000)));
+        assert!(!facts.check_owed(Some(ROOM + 1_000)));
         assert!(!facts.check_owed(None));
-        assert!(facts.check_owed(Some(RESERVE_BYTES + 999)));
+        assert!(facts.check_owed(Some(ROOM + 999)));
         // The server knows of it: nothing to check.
         facts.confirmed(1);
         assert!(!facts.check_owed(Some(0)));
