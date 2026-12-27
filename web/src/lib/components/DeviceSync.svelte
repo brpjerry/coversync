@@ -60,7 +60,7 @@
 	};
 
 	function why(f: SyncFailure) {
-		const known = Object.hasOwn(WHY, f.error) ? WHY[f.error] : null;
+		const known = WHY[f.error];
 		if (!known) return f.detail ?? f.error;
 		return f.detail ? `${known}: ${f.detail}` : known;
 	}

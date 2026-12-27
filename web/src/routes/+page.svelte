@@ -74,6 +74,7 @@
 	import AppearanceSetup from '#lib/components/AppearanceSetup.svelte';
 	import SyncSetup from '#lib/components/SyncSetup.svelte';
 	import AlbumGrid from '#lib/components/AlbumGrid.svelte';
+	import AddDevice from '#lib/components/AddDevice.svelte';
 	import AlbumDetail from '#lib/components/AlbumDetail.svelte';
 	import PlayerBar from '#lib/components/PlayerBar.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
@@ -389,9 +390,7 @@
 
 	$effect(() => {
 		document.documentElement.style.overflow =
-			sheetAlbum || importing || batchShown || tagDialog || listed || asking.question
-				? 'hidden'
-				: '';
+			sheetAlbum || importing || overlay || asking.question ? 'hidden' : '';
 	});
 
 	// Room the player takes at the bottom of the window, for bars that float above it.
@@ -1517,12 +1516,13 @@
 	let savesToast: number | null = null;
 	/** The Edit tags dialog, for these albums. */
 	let tagDialog = $state<{ albums: Album[] } | null>(null);
+	let addingDevice = $state(false);
 	/** The albums of the last run that weren't saved as asked, once Show asked for them. */
 	let problems = $state<SaveItem[] | null>(null);
 	/** Those in the list on screen: it waits until no other dialog is open. */
 	let listed = $derived(sheetAlbum || importing || batchShown || tagDialog ? null : problems);
-	/** A dialog over the grid: the import batch, or Edit tags of several albums, or its problems. */
-	let overlay = $derived(batchShown || !!tagDialog || !!listed);
+	/** A dialog over the page: the import batch, Edit tags of several albums, its problems, or Add device. */
+	let overlay = $derived(batchShown || !!tagDialog || !!listed || addingDevice);
 	// Signing out asks first while saves are left.
 	$effect(() => {
 		drafts.saves = tagSaves.running;
@@ -1920,8 +1920,8 @@
 		// The login view is up: keys are its own, and Escape mustn't close the
 		// album (and its unsaved edits) under it.
 		if (session.state === 'out') return;
-		// A question is up, or Edit tags of several albums, or its problems: keys are its own.
-		if (asking.question || tagDialog || listed) return;
+		// A question is up, or Edit tags of several albums, its problems, or Add device: keys are its own.
+		if (asking.question || tagDialog || listed || addingDevice) return;
 		if (e.key === 'Escape' && importing) {
 			// Before the album it was opened from, which would lose its edits.
 			importing = null;
@@ -2080,7 +2080,7 @@
 					{:else if view === 'inbox-setup'}
 						<InboxSetup back={setupBack} />
 					{:else if view === 'sync-setup'}
-						<SyncSetup back={setupBack} />
+						<SyncSetup back={setupBack} onadd={() => (addingDevice = true)} />
 					{:else if !loaded || !appearance.settled}
 						<div class="grid" aria-busy="true" style:--cover-min="{ghostWidth}px">
 							{#each { length: 18 } as _, i (i)}
@@ -2318,6 +2318,9 @@
 		onclose={() => (tagDialog = null)}
 	/>
 {/each}
+{#if addingDevice}
+	<AddDevice onclose={() => (addingDevice = false)} />
+{/if}
 {#each listed ? [listed] : [] as items (items)}
 	<TagBatchProblems
 		{items}

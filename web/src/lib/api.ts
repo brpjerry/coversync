@@ -975,7 +975,7 @@ export const api = {
 		}),
 	devices: () => request<DevicesResponse>('/api/devices'),
 	/** Rename or re-scope a device (needs a password login). */
-	updateDevice: (id: number, change: { name?: string; scope?: Scope }) =>
+	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
@@ -991,8 +991,8 @@ export const api = {
 		request<NewPairing>('/api/pairings', json('POST', { name, scope, replace })),
 	pairing: (id: string) => request<PairingStatus>(`/api/pairings/${encodeURIComponent(id)}`),
 	/** The dialog closed: its code stops working. */
-	closePairing: (id: string, keepalive = false) =>
-		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	closePairing: (id: string) =>
+		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }),
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
 	savePairingSetup: (setup: PairingSetup) =>
 		request<PairingSetupResponse>('/api/pairing/setup', json('PUT', setup)),
