@@ -1,12 +1,7 @@
-//! SQLite index of tracks and cover metadata, in two databases.
-//!
-//! The local one, in coversyncd's state directory, holds the Inbox: its
-//! index, the files hidden from it, its setup, plus cover data and the
-//! settings that belong to this installation. The Library's own one lives in
-//! the Library folder (see [`LIBRARY_DB`]) and travels with it: the Library's
-//! rules and its index, with paths relative to the folder. It is attached to
-//! the same connection as `lib`, and temporary views give both collections'
-//! tracks the same shape.
+//! SQLite index of tracks and covers, in two databases: the local one, in
+//! coversyncd's state directory, for the Inbox and this installation's
+//! settings, and the Library's own (see [`LIBRARY_DB`]), which travels with its
+//! folder and is attached as `lib`. Temporary views give both the same shape.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -753,7 +748,6 @@ pub struct Trashed {
     pub root: PathBuf,
 }
 
-/// Where an album's cover comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoverSource {
     File(PathBuf),
@@ -1226,7 +1220,6 @@ impl Library {
         *self.problem.lock() = problem;
     }
 
-    /// The Library folder attached, if one is.
     pub fn library_folder(&self) -> Result<Option<PathBuf>> {
         library_root(&self.conn.lock())
     }
@@ -2224,7 +2217,6 @@ impl Library {
         Ok(files)
     }
 
-    /// Forget a save, undone.
     pub fn forget_save(&self, id: i64) -> Result<()> {
         self.conn
             .lock()
@@ -2668,7 +2660,6 @@ impl Library {
         Ok(self.setting("inbox_setup")?.unwrap_or_default())
     }
 
-    /// The AcoustID application API key smart suggestions use, if one is set.
     pub fn acoustid_key(&self) -> Result<Option<String>> {
         self.setting("acoustid_key")
     }

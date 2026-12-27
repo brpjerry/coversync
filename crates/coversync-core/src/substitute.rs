@@ -1,12 +1,8 @@
-//! Library setup's substitutions: vim's `s/pattern/replacement/flags` on
-//! the tags each names, on import and in MusicBrainz's suggestions, after
-//! names are split at phrases (see [`crate::split::Splitter`]).
-//!
-//! Patterns are the `regex` crate's (Perl-style, as vim's `\v`). Any ASCII
-//! punctuation but `\` can stand for `/`. Flags: `g`, every match rather
-//! than the first; `i`, ignoring case. In the replacement, `&` and `\0`
-//! are the match, `\1`–`\9` its groups, `\u` and `\l` change the case of
-//! the next character, `\U` and `\L` of what follows up to `\E` (or `\e`).
+//! Library setup's substitutions: vim's `s/pattern/replacement/flags`, run
+//! after names are split. Patterns are the `regex` crate's; any ASCII
+//! punctuation but `\` can stand for `/`. Flags: `g`, `i`. In the replacement,
+//! `&`, `\0`–`\9`, `\u`, `\l`, `\U`, `\L` and `\E` (or `\e`) mean what they do
+//! in vim.
 
 use std::borrow::Cow;
 

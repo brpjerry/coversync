@@ -1,20 +1,12 @@
-//! Deleting albums, from the Inbox or the Library, and the originals of
-//! albums a Move import took from the Inbox.
+//! Deleting albums, and the originals of albums a Move import took.
 //!
-//! An album's tracks go, and with them every folder of the album's that
-//! holds nothing else's: no audio file of another album (nor one hidden
-//! from the Inbox), and none of coversync's own files. Such a folder goes
-//! whole, with its booklet scans, logs and cover files. A folder another
-//! album's tracks share keeps everything but this album's tracks.
+//! A folder with nothing of another album's (nor a track hidden from the Inbox,
+//! nor coversync's own files) goes whole, booklet scans and logs included. From
+//! any other, and of a Move import's originals, only the tracks go.
 //!
-//! With a trash folder set in Inbox setup, what goes is moved into it, one
-//! folder an album (named as the album's folder was), marked as coversync's
-//! with a [`MARKER`] file that says when it was deleted. [`empty`] deletes
-//! those kept their number of days, and nothing else in the trash folder.
-//! Without one, the files are deleted outright.
-//!
-//! A Move import's originals go there the same way ([`put`]), but only the
-//! tracks, and come back out when it's undone ([`take_back`]).
+//! With a trash folder set, they're moved into it, one folder an album, marked
+//! with a [`MARKER`] file that says when. [`empty`] deletes marked ones past
+//! their days, and nothing else there. Without one, they're deleted outright.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -40,7 +32,6 @@ struct Marker {
     from: String,
 }
 
-/// What deleting an album did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Deleted {
     pub album_id: String,
@@ -256,7 +247,6 @@ fn entry_name(album_dir: &Path, root: &Path, title: &str) -> String {
     }
 }
 
-/// An error changing files where the album is.
 fn album_error(e: io::Error, dir: &Path) -> Error {
     match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
@@ -721,7 +711,7 @@ mod tests {
         }
         touch(&root.join("A/scan.jpg"));
 
-        // The second one's name is taken by a folder that can't be moved over.
+        // The second one doesn't exist: its folder is a file.
         let missing = [tracks[0].clone(), root.join("A/CD1/01.flac/no.flac")];
         assert!(put(&missing, &root, "A", &trash, 5).is_err());
         assert!(tracks[0].exists());

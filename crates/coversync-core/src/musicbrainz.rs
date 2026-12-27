@@ -1,9 +1,6 @@
-//! Clients for the AcoustID and MusicBrainz web services, each kept to the
-//! request rate the service asks for (AcoustID 3 a second, MusicBrainz 1),
-//! and for MusicBrainz's cover images on the Cover Art Archive (paced at 1 a
-//! second on its own throttle so covers don't queue behind lookups). Answers
-//! from AcoustID and MusicBrainz are saved in a [`LookupCache`] and used
-//! instead of asking again (see [`Client`]).
+//! Clients for AcoustID, MusicBrainz and the Cover Art Archive, each kept to
+//! its own request rate, so covers don't queue behind lookups. Answers from the
+//! first two are saved in a [`LookupCache`] (see [`Client`]).
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -49,7 +46,6 @@ impl Throttle {
         }
     }
 
-    /// Wait for the next request slot.
     fn wait(&self) {
         let mut next = self.next.lock();
         if let Some(at) = *next {
@@ -651,7 +647,6 @@ pub struct ReleaseGroup {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoverArtArchive {
-    /// There is a front cover image.
     #[serde(default)]
     pub front: bool,
 }
@@ -844,7 +839,6 @@ fn phrase(value: &str) -> String {
 
 const COVER_ART_URL: &str = "https://coverartarchive.org";
 
-/// Where a front cover came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverFrom {

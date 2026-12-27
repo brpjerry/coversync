@@ -1,22 +1,13 @@
-//! Uploads into the Inbox: albums sent in chunks, staged where the scanner
-//! doesn't look, then moved into the uploads folder whole.
+//! Uploads into the Inbox. Each becomes one new folder in the uploads folder:
+//! `Uploads` in the Inbox folder, unless Inbox setup names another one, which
+//! lets an Inbox that coversyncd can't write to take uploads.
 //!
-//! Each upload becomes one new folder in the uploads folder: `Uploads` in
-//! the Inbox folder, unless Inbox setup names another one (which lets an
-//! Inbox coversyncd can't write to take uploads; the scan covers that folder
-//! as part of the Inbox). An upload's files are staged at their paths in
-//! `<uploads folder>/.coversync-uploads/<id>/`, on the same filesystem. Chunks
-//! are written in place at their offsets, in any order and several at once.
-//!
-//! What has arrived is known in memory only: an upload carries on after a
-//! dropped connection, and starts over after coversyncd restarts, which
-//! removes what was staged before.
-//!
-//! Finishing flushes the filesystem, then renames the staged folder into the
-//! uploads folder under the upload's folder name, or `Name (2)`, `Name (3)`…
-//! when that is taken. Nothing is ever overwritten, and the album appears
-//! whole or not at all. Until then nothing is flushed: whoever sends an
-//! album still has it.
+//! Files are staged in `<uploads folder>/.coversync-uploads/<id>/`, where the
+//! scanner doesn't look. What has arrived is known in memory only, so an upload
+//! starts over after a restart. Only finishing flushes the filesystem (until
+//! then the sender still has the album), then renames the staged folder to the
+//! upload's name, or `Name (2)` when that's taken: nothing is overwritten, and
+//! the album appears whole or not at all.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -205,7 +196,6 @@ struct Staged {
     ranges: Mutex<Ranges>,
 }
 
-/// One upload under way.
 pub struct Upload {
     id: String,
     /// `<uploads folder>/.coversync-uploads/<id>`.
@@ -301,7 +291,6 @@ impl Upload {
         self.dir.join(&self.files[index].path)
     }
 
-    /// The uploads folder it goes into.
     fn uploads_folder(&self) -> &Path {
         self.dir
             .parent()
@@ -980,9 +969,7 @@ mod tests {
     #[test]
     fn a_folder_coversyncd_cant_write_to_is_refused_clearly() {
         use std::os::unix::fs::PermissionsExt;
-        // Root writes anywhere, so no folder is read-only to it.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if root() {
             return;
         }
         let (_dir, folder, u) = uploads();

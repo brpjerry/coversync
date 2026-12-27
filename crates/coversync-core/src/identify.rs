@@ -1,13 +1,9 @@
 //! Smart suggestions: identify an Inbox album on MusicBrainz, by its audio
-//! (Chromaprint fingerprints looked up on AcoustID) where possible and by its
-//! tags otherwise, then propose MusicBrainz's values for its tags: changes
-//! where a tag differs, and values for tags that are empty.
+//! (fingerprints looked up on AcoustID) or its tags, and propose MusicBrainz's
+//! values.
 //!
-//! `identify` does the slow part once (reading, fingerprinting, lookups) and
-//! keeps it as `Evidence`, so `suggest` can switch to another release with a
-//! single MusicBrainz request. Lookups are answered from the
-//! [`LookupCache`] where they were made before, so an album identified once
-//! is identified again without asking either service.
+//! `identify` does the slow part once and keeps it as `Evidence`, so `suggest`
+//! can switch to another release with a single request.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -251,7 +247,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    /// The release chosen automatically for this evidence, if any.
     pub fn auto_release(&self) -> Option<&str> {
         self.auto_release.as_deref()
     }

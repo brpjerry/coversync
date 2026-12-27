@@ -120,27 +120,32 @@ This is an early-stage project designed for a single user with a password (see
   (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
   `collection != "Live"`), membership (`collection in ("Anime", "Games")`, `not
   in`), boolean operators (`and`, `or`, `not`, `(…)`), and the album flags
-  `multi_disc` and `single`. For multi-value tags, `==` and `in` match if any
-  split value matches, and an absent tag satisfies `!=` and `not in`. Newlines
-  and indentation around line breaks are ignored, while inline spaces are
-  preserved. Reusable segments can be declared at the top with `{% set name = …
-  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. `< >` marks
-  optional segments: a segment inside `< >` is omitted when any
-  contained variable is empty, when it contains `{disc_number}` on a single-disc
-  album, or when it contains `{track_number}` on a single. A folder segment
-  containing only omitted parts and whitespace is dropped (earlier versions
-  turned whitespace between two omitted parts into `_`, so re-applying the
-  structure to existing files can move them up one folder). The default
-  template, `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`,
-  names files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
+  `multi_disc` and `single` (one track on one disc), which read the totals from
+  their own tags or from a number like `2/3`. A quoted value ends at the next
+  quote of the same kind and can't contain `%}`. For multi-value tags, `==` and
+  `in` match if any split value matches, and an absent tag satisfies `!=` and
+  `not in`. Newlines and indentation around line breaks are ignored, while
+  inline spaces are preserved. Reusable segments can be declared at the top with
+  `{% set name = … %}` or `{% set name %}…{% endset %}` and referenced as
+  `{name}`, which wins over a tag of that name; they take no length limit and
+  can't be used in conditions or inside `< >`. `< >` marks optional segments: a
+  segment inside `< >` is omitted when any contained variable is empty, when it
+  contains `{disc_number}` on a single-disc album, or when it contains
+  `{track_number}` on a single. A folder segment containing only omitted parts
+  and whitespace is dropped (earlier versions turned whitespace between two
+  omitted parts into `_`, so re-applying the structure to existing files can
+  move them up one folder). The default template,
+  `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
+  files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
   creates disc subfolders only for multi-disc albums. Generated paths are safe
   for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
   replaced in tag values and disallowed in template text, Windows reserved names
   (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
-  skip) get a leading `_`, and trailing dots and spaces are stripped. Tags
-  referenced on the template branch an album takes (outside
-  `< >`, other than `{collection}`) are automatically required on import. Rules
-  and the Library index are stored inside the Library folder itself (see
+  skip) get a leading `_`, trailing dots and spaces are stripped, and names are
+  cut to 180 bytes (a file's without its extension). Tags referenced on the
+  template branch an album takes (outside `< >`, other than `{collection}`) are
+  automatically required on import. Rules and the Library index are stored
+  inside the Library folder itself (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): configures the separator joining multiple
   values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,

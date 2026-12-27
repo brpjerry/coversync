@@ -1,10 +1,7 @@
-//! Bringing an Inbox album into the Library.
-//!
-//! `plan` reports what an import would do and what stands in its way: tags
-//! the rules or the folder structure need but the files lack, and problems
-//! such as a missing library folder. `execute` re-plans with the user's edits
-//! and, if nothing is missing, copies each file into place with the new tags,
-//! then places the album art as Library setup's art rule says.
+//! Bringing an Inbox album into the Library. `plan` reports what an import
+//! would do and what stands in its way; `execute` plans again with the user's
+//! edits and, if nothing is missing, copies the files with their new tags and
+//! places the album art.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
