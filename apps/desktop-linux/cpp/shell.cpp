@@ -13,7 +13,6 @@
 #include <QtGui/QGuiApplication>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
-#include <QtQml/QQmlError>
 #include <QtCore/QSet>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
@@ -32,18 +31,13 @@ QCoreApplication *g_app = nullptr;
 // quit() came before there was an application to tell.
 bool g_quitAsked = false;
 
-// The main thread's alone.
-QPointer<QQuickWindow> g_window;
-QPointer<QObject> g_view;
-QPointer<AppPages> g_pages;
-QPointer<Backend> g_backend;
+// The main thread's alone. Set before any work can be handed over, and there until the event loop has ended.
+QQuickWindow *g_window = nullptr;
+QObject *g_view = nullptr;
+AppPages *g_pages = nullptr;
+Backend *g_backend = nullptr;
 
 QString qstring(rust::Str text)
-{
-    return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
-}
-
-QString qstring(const rust::String &text)
 {
     return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
 }
@@ -66,8 +60,6 @@ void onMainThread(Work &&work)
 // empty.
 void raiseWindow(const QByteArray &token)
 {
-    if (!g_window)
-        return;
     // Qt's Wayland plugin activates the window with the token it finds here, and removes it.
     if (!token.isEmpty())
         qputenv("XDG_ACTIVATION_TOKEN", token);
@@ -77,15 +69,6 @@ void raiseWindow(const QByteArray &token)
         g_window->show();
     g_window->raise();
     g_window->requestActivate();
-}
-
-// QML's complaints go to stderr, whatever Qt's own logging is set to (the journal, under systemd).
-void printWarnings(QQmlEngine &engine)
-{
-    QObject::connect(&engine, &QQmlEngine::warnings, &engine, [](const QList<QQmlError> &warnings) {
-        for (const QQmlError &warning : warnings)
-            std::fprintf(stderr, "coversync: %s\n", qUtf8Printable(warning.toString()));
-    });
 }
 
 // Qt stops drawing a window that can't be seen (on another workspace, say), and tells its items so. Qt WebEngine
@@ -202,61 +185,6 @@ struct Arguments {
     int argc = 3;
 };
 
-const char *const kErrorQml = R"qml(
-import QtQuick
-import QtQuick.Window
-
-Window {
-    id: window
-    width: 460
-    height: Math.max(160, text.implicitHeight + 104)
-    minimumWidth: width
-    maximumWidth: width
-    visible: true
-    title: "coversync"
-    color: palette.window
-
-    SystemPalette { id: palette }
-
-    Text {
-        id: text
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 24 }
-        text: errorMessage
-        color: palette.windowText
-        wrapMode: Text.Wrap
-        font.pixelSize: 14
-    }
-
-    Rectangle {
-        id: close
-        anchors { right: parent.right; bottom: parent.bottom; margins: 20 }
-        width: label.implicitWidth + 36
-        height: 34
-        radius: 6
-        color: area.pressed ? palette.mid : palette.button
-        border.color: palette.mid
-        focus: true
-        Keys.onPressed: function (event) {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Escape)
-                window.close();
-        }
-
-        Text {
-            id: label
-            anchors.centerIn: parent
-            text: "Close"
-            color: palette.buttonText
-            font.pixelSize: 14
-        }
-        MouseArea {
-            id: area
-            anchors.fill: parent
-            onClicked: window.close()
-        }
-    }
-}
-)qml";
-
 } // namespace
 
 int run(const Options &options)
@@ -275,9 +203,8 @@ int run(const Options &options)
     QCoreApplication::setOrganizationName(qstring(options.app_id));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("coversync"));
 
-    Backend backend(options.console);
+    Backend backend;
     QQmlApplicationEngine engine;
-    printWarnings(engine);
     QQmlContext *context = engine.rootContext();
     context->setContextProperty(QStringLiteral("backend"), &backend);
     context->setContextProperty(QStringLiteral("appStoragePath"), qstring(options.storage_dir));
@@ -305,11 +232,9 @@ int run(const Options &options)
     // The page a command is taken to come from: the settings page while it's up (it is over whatever the
     // window shows, and has the keyboard), the view's own otherwise.
     auto *pages = new AppPages(bytes(options.csp), bytes(options.origin), QUrl(qstring(options.bridge_url)),
-                               [view = QPointer<QObject>(view), window = QPointer<QQuickWindow>(window)] {
-                                   const QUrl settings = window ? window->property("settingsPage").toUrl() : QUrl();
-                                   if (!settings.isEmpty())
-                                       return settings;
-                                   return view ? view->property("url").toUrl() : QUrl();
+                               [view, window] {
+                                   const QUrl settings = window->property("settingsPage").toUrl();
+                                   return settings.isEmpty() ? view->property("url").toUrl() : settings;
                                },
                                &app);
     profile->installUrlSchemeHandler(bytes(options.scheme), pages);
@@ -360,9 +285,8 @@ void show_error(rust::Str appId, rust::Str message)
     QGuiApplication app(arguments.argc, arguments.argv);
     QGuiApplication::setDesktopFileName(qstring(appId));
     QQmlApplicationEngine engine;
-    printWarnings(engine);
     engine.rootContext()->setContextProperty(QStringLiteral("errorMessage"), qstring(message));
-    engine.loadData(kErrorQml);
+    engine.load(QUrl(QStringLiteral("qrc:/app/src/error.qml")));
     // Without a window to show it in, the message is on stderr already.
     if (!engine.rootObjects().isEmpty())
         app.exec();
@@ -370,10 +294,7 @@ void show_error(rust::Str appId, rust::Str message)
 
 void load(rust::Str url)
 {
-    onMainThread([url = QUrl(qstring(url))] {
-        if (g_view)
-            g_view->setProperty("url", url);
-    });
+    onMainThread([url = QUrl(qstring(url))] { g_view->setProperty("url", url); });
 }
 
 void raise(rust::Str activationToken)
@@ -384,47 +305,32 @@ void raise(rust::Str activationToken)
 void bridge_reply(std::uint64_t id, rust::Slice<const std::uint8_t> body)
 {
     onMainThread([id, body = QByteArray(reinterpret_cast<const char *>(body.data()), static_cast<qsizetype>(body.size()))] {
-        if (g_pages)
-            g_pages->reply(id, body);
+        g_pages->reply(id, body);
     });
 }
 
 void ask(std::uint64_t id, rust::Str message, rust::Str accept, rust::Str cancel)
 {
     onMainThread([id, message = qstring(message), accept = qstring(accept), cancel = qstring(cancel)] {
-        // The window's QML draws it, and tells the backend the answer. Without a window there is no one to ask.
-        const bool asked = g_window
-            && QMetaObject::invokeMethod(g_window, "askForApp", Q_ARG(QVariant, QString::number(id)), Q_ARG(QVariant, message),
-                                         Q_ARG(QVariant, accept), Q_ARG(QVariant, cancel));
-        if (!asked)
-            answered(id, false);
+        // The window's QML draws it, and tells the backend the answer.
+        QMetaObject::invokeMethod(g_window, "askForApp", Q_ARG(QVariant, QString::number(id)), Q_ARG(QVariant, message),
+                                  Q_ARG(QVariant, accept), Q_ARG(QVariant, cancel));
     });
 }
 
 void open_settings()
 {
-    onMainThread([] {
-        if (g_window)
-            QMetaObject::invokeMethod(g_window, "openSettings");
-    });
+    onMainThread([] { QMetaObject::invokeMethod(g_window, "openSettings"); });
 }
 
 void close_settings()
 {
-    onMainThread([] {
-        if (g_window)
-            QMetaObject::invokeMethod(g_window, "closeSettings");
-    });
+    onMainThread([] { QMetaObject::invokeMethod(g_window, "closeSettings"); });
 }
 
 void choose_folder(std::uint64_t id)
 {
-    onMainThread([id] {
-        if (g_backend)
-            g_backend->chooseFolder(id);
-        else
-            folder_chosen(id, rust::Str(), false);
-    });
+    onMainThread([id] { g_backend->chooseFolder(id); });
 }
 
 void quit()
@@ -434,8 +340,7 @@ void quit()
         QMetaObject::invokeMethod(g_app, [] {
             // Qt asks the window to close first, which would ask the page (window.qml): the session is ending,
             // and a question would only hold it up.
-            if (g_window)
-                g_window->setProperty("leaving", true);
+            g_window->setProperty("leaving", true);
             QCoreApplication::quit();
         }, Qt::QueuedConnection);
     else

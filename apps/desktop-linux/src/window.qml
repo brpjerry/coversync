@@ -1,5 +1,5 @@
 // The app's window: one web view, the app's settings page in a view of its own over it, and the little the
-// window draws itself: a page's alert, confirm and prompt and the app's own questions (PageDialog.qml), a page's
+// window draws itself: a page's alert and confirm and the app's own questions (PageDialog.qml), a page's
 // tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
 // cpp/shell.cpp loads this, with these names set:
 //   backend         what the view's signals are passed to, and the desktop's file chooser (cpp/backend.h)
@@ -57,7 +57,6 @@ Window {
             "fromApp": true,
             "type": cancel === "" ? JavaScriptDialogRequest.DialogTypeAlert : JavaScriptDialogRequest.DialogTypeConfirm,
             "message": message,
-            "defaultText": "",
             "acceptLabel": accept,
             "cancelLabel": cancel,
             "dialogAccept": function () {
@@ -175,13 +174,14 @@ Window {
             onRenderProcessTerminated: function (terminationStatus, exitCode) {
                 backend.renderTerminated(terminationStatus, exitCode);
             }
-            onJavaScriptConsoleMessage: function (level, message, lineNumber, sourceID) {
-                backend.consoleMessage(level, message, lineNumber, sourceID);
-            }
-            // A page's alert(), confirm() and prompt(): drawn here, so Enter and Escape answer them.
+            // A page's alert() and confirm(): drawn here, so Enter and Escape answer them. No page of ours calls
+            // prompt(): it gets no answer, rather than Qt's own dialog.
             onJavaScriptDialogRequested: function (request) {
                 request.accepted = true;
-                window.showDialog(request);
+                if (request.type === JavaScriptDialogRequest.DialogTypePrompt)
+                    request.dialogReject();
+                else
+                    window.showDialog(request);
             }
             // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
             onFileDialogRequested: function (request) {
@@ -351,9 +351,6 @@ Window {
             // The same profile, set before anything else of the view's (see the view above).
             profile: prototype.instance()
 
-            onJavaScriptConsoleMessage: function (level, message, lineNumber, sourceID) {
-                backend.consoleMessage(level, message, lineNumber, sourceID);
-            }
             onContextMenuRequested: function (request) {
                 window.showMenu(request, this, parent.x + settingsLoader.parent.x, parent.y + settingsLoader.parent.y);
             }
