@@ -101,13 +101,18 @@ impl App {
         offset: usize,
         bytes: &[u8],
     ) -> (StatusCode, Value) {
+        // In pieces, as from a network.
+        let pieces: Vec<_> = bytes
+            .chunks(100_000)
+            .map(|piece| Ok::<_, std::io::Error>(piece.to_vec()))
+            .collect();
         let req = self
             .request(
                 Method::PUT,
                 &format!("/api/uploads/{id}/files/{index}?offset={offset}"),
             )
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(Body::from(bytes.to_vec()))
+            .body(Body::from_stream(futures_util::stream::iter(pieces)))
             .unwrap();
         reply(self.send(req).await).await
     }
@@ -197,6 +202,8 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
     let one = wav(&src, "One", "Two Discs", 1);
     let two = wav(&src, "Two", "Two Discs", 2);
     let three = wav(&src, "Three", "Two Discs", 1);
+    // More than the server writes at a time, and not a multiple of it.
+    let long: Vec<u8> = (0..2_500_000u32).map(|n| (n % 251) as u8).collect();
     let (status, up) = app
         .start(
             "Two Discs",
@@ -205,6 +212,7 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
                 ("CD1/02 Two.wav", &two),
                 ("CD2/01 Three.wav", &three),
                 ("rip.log", b""),
+                ("long.log", &long),
             ],
         )
         .await;
@@ -222,6 +230,7 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
     let (_, file) = app.put(&id, 0, 0, &one[..half]).await;
     assert_eq!(file["complete"], true);
     assert_eq!(app.put(&id, 1, 0, &two).await.0, StatusCode::OK);
+    assert_eq!(app.put(&id, 4, 0, &long).await.0, StatusCode::OK);
 
     // File 2's connection is cut part way through its chunk.
     let addr = app.serve().await;
@@ -248,7 +257,7 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(got["files"][2]["ranges"], json!([[0, cut]]), "{got}");
-    assert_eq!(got["received"], one.len() + two.len() + cut);
+    assert_eq!(got["received"], one.len() + two.len() + long.len() + cut);
 
     // Half-finished uploads stay out of the Inbox, and can't be finished.
     app.scan().await;
@@ -270,6 +279,7 @@ async fn an_album_uploads_in_chunks_resumes_and_appears_in_the_inbox() {
     assert_eq!(done["path"], folder.display().to_string());
     assert_eq!(fs::read(folder.join("CD2/01 Three.wav")).unwrap(), three);
     assert!(folder.join("rip.log").is_file());
+    assert!(fs::read(folder.join("long.log")).unwrap() == long);
     assert!(staged(&app).is_empty());
 
     // Both discs make one album.
@@ -375,7 +385,7 @@ async fn bad_paths_and_chunks_are_refused() {
 
     let (_, up) = app.start("A", &[("a.flac", b"0123456789")]).await;
     let id = up["id"].as_str().unwrap();
-    // Past the end, by its offset or by the length it says it has.
+    // Past the end, by its offset or by what it brings.
     assert_eq!(
         app.put(id, 0, 11, b"").await.0,
         StatusCode::UNPROCESSABLE_ENTITY

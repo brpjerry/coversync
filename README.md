@@ -624,11 +624,11 @@ into the new uploads folder or import them before changing the setting.
 
 While in progress, uploads are staged in `.coversync-uploads` inside the uploads
 folder, which scans ignore. Chunks are written directly to their target offsets
-and finishing is a directory rename, so data is never copied twice. Each
-filename is flushed to disk when the upload starts, its contents are flushed
-when complete, and finishing flushes any remaining data before the rename.
-Uploads that receive no chunks for 24 hours are removed, as are in-progress
-uploads if the uploads folder setting changes or `coversyncd` restarts.
+and finishing is a directory rename, so data is never copied twice. Finishing
+flushes the whole album to disk before the rename; after a power cut in the
+middle of an upload, the album has to be sent again. Uploads that receive no
+chunks for 24 hours are removed, as are in-progress uploads if the uploads
+folder setting changes or `coversyncd` restarts.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
 click the top bar's Upload button (**Folder…** or **Files…**). Each folder
