@@ -516,6 +516,11 @@ fn mb_request(url: &str, query: &[(&str, &str)]) -> String {
     )
 }
 
+/// What a release's answer is saved under.
+pub fn release_request(id: &str) -> String {
+    mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY)
+}
+
 /// Each fingerprint's matches, as AcoustID sent them.
 fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Value>> {
     if cfg!(test) {
@@ -982,7 +987,7 @@ mod tests {
         let id = "00000000-0000-4000-8000-00000000c0de";
         cache.put(
             Service::MusicBrainz,
-            &mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY),
+            &release_request(id),
             &format!(r#"{{"id": "{id}", "title": "Saved", "new-field": 1}}"#),
         );
         let found = client.release(id).unwrap();

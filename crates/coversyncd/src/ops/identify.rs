@@ -30,7 +30,7 @@ where
     F: FnMut(Stage, u32, u32) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let mut rx = suggest::start_job(state, req)?;
+    let mut rx = suggest::start_job(state, req).await?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let current = rx.borrow_and_update().clone();

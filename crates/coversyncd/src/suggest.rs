@@ -71,6 +71,9 @@ struct Job {
     /// Started under settings since changed: neither its result nor its
     /// evidence is reused.
     stale: bool,
+    /// The album's version when it started: with other files since, neither
+    /// is reused.
+    version: Option<String>,
     /// Kept from the first identification so other releases come quickly.
     evidence: Option<Arc<Evidence>>,
     /// How it stands, for everyone waiting on it.
@@ -85,6 +88,7 @@ impl Job {
             romanize: None,
             generation: 3,
             stale: false,
+            version: None,
             evidence: None,
             state: watch::channel(state).0,
         }
@@ -118,14 +122,19 @@ pub struct IdentifyRequest {
 /// Start identifying an album, or reuse its running or finished job. The
 /// receiver has the job's current snapshot, and yields every update through
 /// completion.
-pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Receiver<Snapshot>> {
+pub async fn start_job(
+    state: &Shared,
+    req: IdentifyRequest,
+) -> ApiResult<watch::Receiver<Snapshot>> {
     if let Some(id) = &req.release_id {
         check_mbid(id)?;
     }
     let refresh = req.refresh || req.fresh;
+    let album = req.album_id.clone();
+    let version = blocking(state, move |s| Ok(s.lib.album(&album)?.map(|a| a.version))).await?;
     let mut jobs = state.identify.lock();
     let previous = jobs.get(&req.album_id);
-    let reusable = previous.filter(|j| !refresh && !j.stale);
+    let reusable = previous.filter(|j| !refresh && !j.stale && j.version == version);
     if let Some(job) = reusable.filter(|j| {
         j.release == req.release_id
             && j.romanize == req.romanize
@@ -146,6 +155,7 @@ pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Recei
         romanize: req.romanize,
         generation,
         stale: false,
+        version,
         evidence: evidence.clone(),
         state: tx,
     };
@@ -247,7 +257,7 @@ pub async fn start(
     State(state): State<Shared>,
     Json(req): Json<IdentifyRequest>,
 ) -> ApiResult<Json<Snapshot>> {
-    let rx = start_job(&state, req)?;
+    let rx = start_job(&state, req).await?;
     let snapshot = rx.borrow().clone();
     Ok(Json(snapshot))
 }
@@ -439,6 +449,66 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
+    async fn a_finished_lookup_is_reused_until_the_albums_files_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let album = dir.join("inbox/album");
+        crate::samples::flac(&album.join("01.flac"), &[]);
+        let state = crate::test_state(dir);
+        let mut setup = state.lib.inbox_setup().unwrap();
+        setup.folder = Some(dir.join("inbox").display().to_string());
+        state.lib.set_inbox_setup(setup).unwrap();
+        crate::scan_now(&state);
+        let id = "00000000-0000-4000-8000-00000000c0de";
+        state.lookups.put(
+            coversync_core::lookups::Service::MusicBrainz,
+            &musicbrainz::release_request(id),
+            &format!(r#"{{"id": "{id}", "title": "Saved"}}"#),
+        );
+        let album_id = state
+            .lib
+            .album_ids(coversync_core::Collection::Inbox, None)
+            .unwrap()
+            .remove(0);
+        let look_up = || async {
+            let req = serde_json::json!({ "album_id": album_id, "release_id": id });
+            let req = serde_json::from_value(req).unwrap();
+            start(State(state.clone()), Json(req)).await.unwrap().0
+        };
+        let current = || status(State(state.clone()), Path(album_id.clone()));
+        // How many tracks the result has, once it's there.
+        let tracks = || async {
+            loop {
+                match current().await.unwrap().0 {
+                    Snapshot::Done { result } => return result.tracks.len(),
+                    Snapshot::Failed { error } => panic!("{error}"),
+                    Snapshot::Running(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await
+                    }
+                }
+            }
+        };
+
+        look_up().await;
+        assert_eq!(tracks().await, 1);
+        crate::scan_now(&state);
+        assert!(matches!(look_up().await, Snapshot::Done { .. }));
+
+        crate::samples::flac(&album.join("02.flac"), &[]);
+        crate::scan_now(&state);
+        // Still there for a dialog that is only now told of it.
+        assert!(matches!(current().await.unwrap().0, Snapshot::Done { .. }));
+        look_up().await;
+        assert_eq!(tracks().await, 2);
+
+        std::fs::remove_file(album.join("01.flac")).unwrap();
+        crate::scan_now(&state);
+        look_up().await;
+        assert_eq!(tracks().await, 1);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
     async fn cached_weak_evidence_stays_unmatched_on_followup_request() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
@@ -487,6 +557,7 @@ mod tests {
             result: Box::new(ev.unmatched()),
         });
         cached.evidence = Some(Arc::new(ev));
+        cached.version = Some(state.lib.album(&album_id).unwrap().unwrap().version);
         state.identify.lock().insert(album_id.clone(), cached);
 
         // Follow-up non-manual request (different romanize option, release_id: None)
