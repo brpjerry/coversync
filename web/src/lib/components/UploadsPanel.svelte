@@ -84,7 +84,7 @@
 			<h2>Uploads</h2>
 			<span class="summary tabular" aria-live="polite">{summary}</span>
 			<button
-				class={['icon-btn small', { turned: collapsed }]}
+				class={['icon-btn sm', { turned: collapsed }]}
 				onclick={() => (collapsed = !collapsed)}
 				aria-expanded={!collapsed}
 				aria-label={collapsed ? 'Show uploads' : 'Hide uploads'}
@@ -94,7 +94,7 @@
 			</button>
 			{#if !uploads.busy}
 				<button
-					class="icon-btn small"
+					class="icon-btn sm"
 					onclick={() => uploads.clear()}
 					aria-label="Close uploads"
 					title="Close"
@@ -116,7 +116,7 @@
 							<span class="name" title={name(item)}>{name(item)}</span>
 							{#if item.cancellable}
 								<button
-									class="icon-btn small"
+									class="icon-btn sm"
 									onclick={() => uploads.cancel(item)}
 									aria-label="Cancel uploading {name(item)}"
 									title="Cancel"
@@ -125,7 +125,7 @@
 								</button>
 							{:else if !item.active}
 								<button
-									class="icon-btn small"
+									class="icon-btn sm"
 									onclick={() => uploads.dismiss(item)}
 									aria-label="Dismiss {name(item)}"
 									title="Dismiss"
@@ -233,16 +233,7 @@
 		color: var(--text-3);
 		font-size: 12.5px;
 	}
-	.icon-btn.small {
-		flex: none;
-		width: 28px;
-		height: 28px;
-		color: var(--text-3);
-	}
-	.icon-btn.small:hover {
-		color: var(--text);
-	}
-	.icon-btn.small :global(svg) {
+	.icon-btn :global(svg) {
 		transition: rotate 220ms var(--ease-out);
 	}
 	.turned :global(svg) {

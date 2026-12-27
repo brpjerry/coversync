@@ -639,7 +639,7 @@
 </script>
 
 {#snippet info(Icon: Component<{ size?: number }>, text: string)}
-	<p class="autofilled"><Icon size={14} /> <span>{text}</span></p>
+	<p class="autofilled icon-line"><Icon size={14} /> <span>{text}</span></p>
 {/snippet}
 
 <div
@@ -805,7 +805,10 @@
 				{/if}
 				{#if live.problems.length}
 					<ul class="problems" transition:fly={{ y: -6, duration: 200 }}>
-						{#each live.problems as p (p)}<li><TriangleAlert size={15} /> {p}</li>{/each}
+						{#each live.problems as p (p)}<li class="icon-line">
+								<TriangleAlert size={15} />
+								{p}
+							</li>{/each}
 					</ul>
 				{/if}
 
@@ -1234,16 +1237,10 @@
 		margin-bottom: 10px;
 	}
 	.autofilled {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin: 0;
 		font-size: 13px;
 		color: var(--text-2);
 	}
 	.autofilled :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--accent);
 	}
 	.art-drop {
@@ -1333,14 +1330,7 @@
 		color: var(--warn-text);
 		font-size: 13.5px;
 	}
-	.problems li {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-	}
 	.problems :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--warn);
 	}
 

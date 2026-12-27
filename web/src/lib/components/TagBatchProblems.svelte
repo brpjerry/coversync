@@ -62,7 +62,7 @@
 					</span>
 					<span class="what">
 						<b class="truncate">{item.album.title}</b>
-						<span class="how"><TriangleAlert size={13} /> {item.problem}</span>
+						<span class="how icon-line"><TriangleAlert size={13} /> {item.problem}</span>
 					</span>
 				</li>
 			{/each}
@@ -144,16 +144,9 @@
 		min-width: 0;
 	}
 	.how {
-		display: flex;
-		align-items: flex-start;
-		gap: 5px;
 		font-size: 12.5px;
 		color: var(--danger);
 		overflow-wrap: anywhere;
-	}
-	.how :global(svg) {
-		flex: none;
-		margin-top: 2px;
 	}
 	footer {
 		display: flex;

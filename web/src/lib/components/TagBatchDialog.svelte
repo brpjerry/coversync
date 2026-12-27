@@ -305,7 +305,7 @@
 		</div>
 
 		<footer>
-			<p class="moves">
+			<p class="moves icon-line">
 				{#if moving.length}
 					<FolderTree size={14} />
 					<span>
@@ -456,16 +456,8 @@
 		border-top: 1px solid var(--border);
 	}
 	.moves {
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		margin: 0;
 		font-size: 12.5px;
 		color: var(--text-2);
-	}
-	.moves :global(svg) {
-		flex: none;
-		margin-top: 2px;
 	}
 	.buttons {
 		display: flex;

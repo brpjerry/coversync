@@ -333,7 +333,8 @@
 							<li class="phrase" transition:fly={{ y: -4, duration: 160 }}>
 								<span class="joined">{p}</span>
 								<button
-									class="phrase-remove"
+									class="icon-btn sm"
+									style:--size="22px"
 									aria-label={`Don't split at ${p}`}
 									onclick={() => removePhrase(p)}
 								>
@@ -411,7 +412,8 @@
 							aria-label={`Substitution ${i + 1}`}
 						/>
 						<button
-							class="phrase-remove"
+							class="icon-btn sm"
+							style:--size="22px"
 							aria-label={`Remove substitution ${i + 1}`}
 							onclick={() => setup.substitutions.splice(i, 1)}
 						>
@@ -422,7 +424,8 @@
 								<li class="phrase tag">
 									{setup.label(t)}
 									<button
-										class="phrase-remove"
+										class="icon-btn sm"
+										style:--size="22px"
 										aria-label={`Don't change ${setup.label(t)}`}
 										onclick={() => (sub.tags = sub.tags.filter((x) => x !== t))}
 									>
@@ -518,7 +521,8 @@
 								aria-label={`Hide pattern ${i + 1}`}
 							/>
 							<button
-								class="phrase-remove"
+								class="icon-btn sm"
+								style:--size="22px"
 								aria-label={`Remove hide pattern ${i + 1}`}
 								onclick={() => setup.hideTracks.patterns.splice(i, 1)}
 							>
@@ -612,7 +616,7 @@
 							>
 								<span class="chevron"><ChevronRight size={16} /></span>
 								<span class="group-label">{g.label}</span>
-								<span class={['group-count tabular', { active: state.on > 0 }]}>
+								<span class={['pill group-count tabular', { active: state.on > 0 }]}>
 									{state.on ? `${state.on} of ${g.kinds.length}` : g.kinds.length}
 								</span>
 							</button>
@@ -675,7 +679,7 @@
 						<div class="group-head">
 							<div class="group-toggle static">
 								<span class="group-label">Custom</span>
-								<span class="group-count tabular">0</span>
+								<span class="pill group-count tabular">0</span>
 							</div>
 							<button class="btn sm" onclick={oncustomtags}>Add custom tags</button>
 						</div>
@@ -985,21 +989,6 @@
 		font-size: 12.5px;
 		color: var(--text);
 	}
-	.phrase-remove {
-		display: grid;
-		place-items: center;
-		width: 22px;
-		height: 22px;
-		border-radius: 6px;
-		color: var(--text-3);
-		transition:
-			color 160ms,
-			background 160ms;
-	}
-	.phrase-remove:hover {
-		color: var(--text);
-		background: color-mix(in oklab, var(--text) 8%, transparent);
-	}
 	.new-phrase {
 		height: 30px;
 		width: calc(9ch + 22px);
@@ -1149,12 +1138,6 @@
 
 	.group-count {
 		margin-left: 4px;
-		padding: 1px 8px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
-		color: var(--text-3);
-		background: var(--surface-hover);
 		transition:
 			background 200ms,
 			color 200ms;

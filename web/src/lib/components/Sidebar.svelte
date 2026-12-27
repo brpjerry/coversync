@@ -223,7 +223,7 @@
 					/>
 					{#if find}
 						<button
-							class="clear"
+							class="icon-btn sm clear"
 							onclick={() => (find = '')}
 							aria-label="Clear search"
 							transition:fade={{ duration: 120 }}
@@ -496,13 +496,9 @@
 		display: none;
 	}
 	.clear {
+		--size: 20px;
 		position: absolute;
 		right: 8px;
-		display: grid;
-		place-items: center;
-		width: 20px;
-		height: 20px;
-		border-radius: 999px;
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}
