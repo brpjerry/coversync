@@ -1470,9 +1470,10 @@ impl Library {
 
     /// [`upsert`](Self::upsert), after moving the Library tracks at each
     /// `moved` pair's first path to its second (both absolute): they keep their
-    /// row and id (see [`moves_schema`]), and can trade paths. A row already at
-    /// a path a track moves to goes. The record of the moves (`batch_id`, see
-    /// [`Self::record_moves`]) goes in the same transaction.
+    /// row and id (see [`moves_schema`]), and can trade paths. A row left at a
+    /// path a track moves to, for a file gone meanwhile, goes. The record of
+    /// the moves (`batch_id`, see [`Self::record_moves`]) goes in the same
+    /// transaction.
     pub fn upsert_moving(
         &self,
         batch: &[IndexedFile],
@@ -2055,8 +2056,8 @@ impl Library {
 
     /// The Inbox originals of Library album `album_id`'s tracks, when its
     /// import can be undone: every track is a copy whose original is still
-    /// hidden in the Inbox, or went into the trash folder (which may be emptied
-    /// by now).
+    /// indexed and hidden in the Inbox, or went into the trash folder (which
+    /// may be emptied by now).
     pub fn import_links(&self, album_id: &str) -> Result<Option<Vec<ImportLink>>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(

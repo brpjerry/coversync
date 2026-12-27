@@ -1462,8 +1462,8 @@ struct Slot<'a> {
 }
 
 /// Pair each local track with a release track: by fingerprint, ISRC, disc and
-/// track number (when the release is laid out like the album and more of the
-/// pairs so far agree than differ), then title. Returns (medium, track, how).
+/// track number (when the release is laid out like the album, unless the pairs
+/// so far contradict it), then title. Returns (medium, track, how).
 fn map_tracks(
     tracks: &[Local],
     release: &Release,

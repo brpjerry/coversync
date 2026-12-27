@@ -855,10 +855,10 @@ pub struct Undone {
 }
 
 /// Undo the import of Library album `album_id`: delete its files, with any
-/// edits (and its cover file, from a folder left with nothing else), and show
-/// the Inbox files they were copied from again (a Move import's come back from
-/// the trash folder first). Refused, with nothing changed, unless every track
-/// has its original (see [`Library::import_links`]).
+/// edits (and the art rule's cover file, from a folder left with nothing else),
+/// and show the Inbox files they were copied from again (a Move import's come
+/// back from the trash folder first). Refused, with nothing changed, unless
+/// every track has its original (see [`Library::import_links`]).
 pub fn undo(lib: &Library, covers: &CoverCache, album_id: &str) -> Result<Undone> {
     let progress = &Progress::default();
     let links = lib.import_links(album_id)?.ok_or_else(|| {
