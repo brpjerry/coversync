@@ -345,7 +345,7 @@
 		/* It is dark in both themes, so it takes the dark one's accent. */
 		color-scheme: dark;
 		color: var(--glow);
-		background: rgb(0 0 0 / 0.55);
+		background: rgb(0 0 0 / 0.75);
 		backdrop-filter: blur(8px);
 	}
 
