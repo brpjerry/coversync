@@ -405,19 +405,21 @@ mod tests {
                 ext: "png".into(),
             },
         )]);
-        let settings = DeviceSettings::default();
-        let (target, wanted) = build(Inputs {
-            paths: &paths,
-            settings: &settings,
-            capabilities: &Capabilities::default(),
-            art: &art,
-            covers: &covers,
-            cover_dir: Path::new("/cache"),
-            failed: &HashSet::new(),
-            opus: &HashMap::new(),
-            opus_dir: Path::new("/opus"),
-            not_opus: &HashSet::new(),
-        });
+        let build = |capabilities: Capabilities| {
+            build(Inputs {
+                paths: &paths,
+                settings: &DeviceSettings::default(),
+                capabilities: &capabilities,
+                art: &art,
+                covers: &covers,
+                cover_dir: Path::new("/cache"),
+                failed: &HashSet::new(),
+                opus: &HashMap::new(),
+                opus_dir: Path::new("/opus"),
+                not_opus: &HashSet::new(),
+            })
+        };
+        let (target, wanted) = build(Capabilities::default());
         let got: Vec<&str> = target.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(
             got,
@@ -450,21 +452,9 @@ mod tests {
             })
         );
         // A path too long for the device is left out and counted.
-        let short = Capabilities {
+        let (limited, _) = build(Capabilities {
             max_path_bytes: Some(11),
             ..Default::default()
-        };
-        let (limited, _) = build(Inputs {
-            paths: &paths,
-            settings: &settings,
-            capabilities: &short,
-            art: &art,
-            covers: &covers,
-            cover_dir: Path::new("/cache"),
-            failed: &HashSet::new(),
-            opus: &HashMap::new(),
-            opus_dir: Path::new("/opus"),
-            not_opus: &HashSet::new(),
         });
         assert_eq!(limited.too_long, 3);
         assert_ne!(limited.version, target.version);
