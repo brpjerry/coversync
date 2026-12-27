@@ -59,7 +59,7 @@ pub enum Error {
     Db(#[from] rusqlite::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    #[error("tags: {0}")]
+    #[error("{0}")]
     Tags(String),
     #[cfg(feature = "server")]
     #[error("image: {0}")]
