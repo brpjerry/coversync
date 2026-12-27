@@ -542,8 +542,7 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   `X-Forwarded-Proto: https`). It is scoped to the UI's path prefix and expires
   after 90 days of inactivity or via **Sign out** in the sidebar. Cover art and
   audio streams authenticate with the cookie alone. State-changing API requests
-  (except `POST /api/pair`, which authenticates via its pairing code) are
-  rejected with 403 `cross_site` when the browser reports a cross-site or
+  are rejected with 403 `cross_site` when the browser reports a cross-site or
   same-site origin (`Sec-Fetch-Site: cross-site` or `same-site`), such as
   another service on a different port of the same host. Browsers only send
   `Sec-Fetch-Site` over HTTPS or localhost, so always serve coversync over
@@ -674,8 +673,7 @@ without affecting other devices, and only the browser ever handles the password.
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping
   its ID and associated settings; its previous token stops working immediately.
-  Removing the device while a pairing code is pending cancels the code. Removed
-  device IDs are never reused.
+  Removed device IDs are never reused.
 - Sync setup lists all devices along with when and where each was last seen and
   its app version (from pairing or sent in a `Coversync-App-Version` header).
   Devices can be renamed, re-scoped, and removed. Scope changes take effect
@@ -686,9 +684,7 @@ without affecting other devices, and only the browser ever handles the password.
   `password_required` for all modifications, so a lost phone can't add devices
   or lock out other devices.
 - **Invalid pairing codes are rate-limited** like logins (5 tries per client,
-  then 1 per minute, tracked separately from logins). After 10 failed pairing
-  attempts overall, all pending codes are canceled. Retrying an already-used
-  code (for example, when a device lost the response) doesn't count as a guess.
+  then 1 per minute, tracked separately from logins).
 - **Tokens never travel over the network in plain text.** `/api/pair` accepts
   only requests that reached a local reverse proxy over HTTPS
   (`X-Forwarded-Proto: https`, trusted from loopback only) or came directly from
@@ -699,13 +695,11 @@ without affecting other devices, and only the browser ever handles the password.
   TCP-level forwarder on the same machine in front of `coversyncd` (such as
   `socat`, `ssh -R`, or certain container port forwarders): because it adds no
   HTTP headers, LAN clients appear local and would pair over plain HTTP.
-  Rejected requests return 403 `https_required` and immediately cancel any code
-  in the request—both the JSON `code` field and any code-shaped token in the
-  first 4 KiB, regardless of formatting or client attempt count—since it may
-  have been exposed in transit. Rejected requests also count against the invalid
-  code rate limit. A request over 4 KiB, far longer than any app sends, gets 413
-  unread; close the dialog to cancel a code sent in one. Sync setup includes an option to allow plain HTTP on networks
-  that are already encrypted (such as Tailscale or WireGuard).
+  A pairing request rejected for that returns 403 `https_required` and cancels
+  its code, since it may have been exposed in transit. One that isn't valid JSON
+  or is over 4 KiB is refused without canceling anything. Sync setup includes an
+  option to allow plain HTTP on networks that are already encrypted (such as
+  Tailscale or WireGuard).
 
 ### MCP server
 
