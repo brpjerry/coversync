@@ -932,10 +932,10 @@ cargo build --release        # builds target/release/coversync-desktop
 The window is implemented in C++ and QML (`cpp/`, `src/*.qml`) and the rest
 in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
 Wayland. Single-instance launches forward their arguments to the running process
-over a socket and exit. The fallback page is served from `coversync://app/` and
-communicates with the app through an isolated script world invisible to server
-pages, with origin verification on every command. Debug builds forward web page
-console output to stdout.
+over a socket and exit. The fallback page and the settings page
+are served from `coversync://app/`, which server pages can't reach, and send
+their commands there, with origin verification on every command. Debug builds
+forward web page console output to stdout.
 
 Desktop integration—light/dark theme preference and the file chooser behind
 "Choose image"—uses `xdg-desktop-portal`, matching GTK apps and browsers. The

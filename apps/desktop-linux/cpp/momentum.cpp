@@ -43,7 +43,7 @@ Momentum::Momentum(QQuickWindow *window) : QObject(window), m_window(window)
     connect(window, &QQuickWindow::frameSwapped, this, [this] { tick(); }, Qt::QueuedConnection);
 }
 
-bool Momentum::eventFilter(QObject *object, QEvent *event)
+bool Momentum::eventFilter(QObject *, QEvent *event)
 {
     switch (event->type()) {
     case QEvent::Wheel: {
@@ -63,7 +63,6 @@ bool Momentum::eventFilter(QObject *object, QEvent *event)
         if (wheel->phase() == Qt::ScrollBegin)
             m_samples.clear();
         if (wheel->phase() == Qt::ScrollUpdate && !delta.isNull()) {
-            m_target = object;
             m_position = wheel->position();
             m_globalPosition = wheel->globalPosition();
             m_buttons = wheel->buttons();
@@ -96,14 +95,11 @@ bool Momentum::eventFilter(QObject *object, QEvent *event)
     case QEvent::TouchBegin:
         stop();
         break;
-    // The window is no longer drawn (another workspace, minimised) or shown: frames stop, and a coast would
+    // The window is no longer drawn (another workspace, minimised): frames stop, and a coast would
     // otherwise wait, and carry on when the window is back, long after the fingers lifted.
     case QEvent::Expose:
         if (!m_window->isExposed())
             forget();
-        break;
-    case QEvent::Hide:
-        forget();
         break;
     default:
         break;
@@ -146,12 +142,10 @@ bool Momentum::startCoast(double now)
 // that arrive just after a gesture's end, which is what a coast sent as Qt::ScrollMomentum turns into.
 void Momentum::send(int dx, int dy, Qt::ScrollPhase phase)
 {
-    if (!m_target)
-        return;
     QWheelEvent event(m_position, m_globalPosition, QPoint(qRound(dx / 2.0), qRound(dy / 2.0)), QPoint(dx, dy), m_buttons,
                       m_modifiers, phase, m_inverted, Qt::MouseEventSynthesizedByApplication, m_device);
     m_sending = true;
-    QCoreApplication::sendEvent(m_target, &event);
+    QCoreApplication::sendEvent(m_window, &event);
     m_sending = false;
 }
 
