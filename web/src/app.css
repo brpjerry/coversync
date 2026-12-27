@@ -560,6 +560,33 @@ input[type='number'] {
 	transform: scale(0.92);
 }
 
+/* A list or menu by its anchor: under it from its left edge, over it or from
+   its right edge where only that has room, in the middle of the window where
+   it is too wide for both. Too tall for both sides, it takes the roomier one
+   and scrolls: min-height rules the other out. --tallest: see anchored.ts.
+   Chromium tries no more than five fallbacks. */
+.anchored {
+	position: fixed;
+	position-area: bottom span-right;
+	position-try-fallbacks:
+		flip-block,
+		flip-inline,
+		flip-block flip-inline,
+		--middle,
+		flip-block --middle;
+	margin: 6px 0;
+	min-height: min(var(--tallest), 50dvh - anchor-size(height) / 2 - 13px);
+	max-height: min(var(--tallest), 100% - 12px);
+	overflow-y: auto;
+}
+/* `justify-self`: before Chromium 144 (the desktop app), what is centered on
+   its anchor isn't moved in from the window's edge. */
+@position-try --middle {
+	position-area: bottom span-all;
+	justify-self: center;
+	margin: 6px 8px;
+}
+
 /* A pill floating over the page for what is unsaved, selected or being imported.
    On phones, a sheet along the window's edge. */
 .float-bar {
