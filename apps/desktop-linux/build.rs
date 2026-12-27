@@ -31,6 +31,7 @@ fn main() {
                 "src/PageMenu.qml",
                 "src/PageTooltip.qml",
                 "src/PillButton.qml",
+                "src/error.qml",
                 "src/window.qml",
                 "ui/fonts/inter-latin-wght-normal.woff2",
             ])),

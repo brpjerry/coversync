@@ -905,11 +905,10 @@ app's config directory
 one instance runs at a time: launching the app again focuses the existing window
 and switches to the server given by `--server` or `COVERSYNC_SERVER` if set (a
 server that is already open isn't reloaded). Links that open a new window, such
-as MusicBrainz links, open in your default browser. A lockfile in the config
-directory prevents a second process from modifying settings even when the
-single-instance handoff (over a socket in `$XDG_RUNTIME_DIR`) isn't available;
-on filesystems that don't support locking, the app logs a warning and continues
-without a lock.
+as MusicBrainz links, open in your default browser. A lock in the config
+directory tells a launch that the app is running, and a socket beside it hands
+the launch over. If the config directory can't be written, the app says so and
+doesn't start.
 
 On Arch Linux, install the `coversync-desktop` package from a
 [release](https://github.com/brpjerry/coversync/releases):
@@ -934,8 +933,9 @@ in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
 Wayland. Single-instance launches forward their arguments to the running process
 over a socket and exit. The fallback page and the settings page
 are served from `coversync://app/`, which server pages can't reach, and send
-their commands there, with origin verification on every command. Debug builds
-forward web page console output to stdout.
+their commands there, with origin verification on every command. Qt logs web
+pages' warnings and errors; run with `QT_LOGGING_RULES="js=true"` to see all
+their console messages.
 
 Desktop integration—light/dark theme preference and the file chooser behind
 "Choose image"—uses `xdg-desktop-portal`, matching GTK apps and browsers. The
@@ -1036,8 +1036,8 @@ once. Done in a terminal, it takes effect when the list is next refreshed, which
 the first track played after those 5 minutes starts.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
-app implements scroll momentum directly (`cpp/momentum.h` documents the
-environment variables for tuning it; set `COVERSYNC_MOMENTUM=0` to disable it).
+app implements scroll momentum directly. Set `COVERSYNC_MOMENTUM=0` to disable
+it.
 
 Qt WebEngine does not report the display's refresh rate to Chromium
 (QTBUG-123640), so stock Qt packages cap rendering at 60 FPS regardless of the
@@ -1045,10 +1045,10 @@ monitor. `patches/qt6-webengine-use-the-screens-refresh-rate.patch` forwards the
 real refresh rate; it was written for Qt WebEngine 6.11.3 (apply it in
 `prepare()` of Arch's `qt6-webengine` PKGBUILD). On a 120 Hz laptop, two-finger
 drags across the album grid ran at 55 FPS on Arch's stock package and 111 FPS
-with the patch. Without the patch, `COVERSYNC_FRAME_RATE=unlimited` removes
-Chromium's cap so scrolling matches the display, but it is for testing only:
-view transitions (such as opening an album) then fail to complete and stop page
-repaints.
+with the patch. Without the patch,
+`QTWEBENGINE_CHROMIUM_FLAGS=--disable-frame-rate-limit` removes Chromium's cap
+so scrolling matches the display, but it is for testing only: view transitions
+(such as opening an album) then fail to complete and stop page repaints.
 
 The desktop app uses its own Cargo workspace and lockfile, separate from the
 root repository, so building and testing the rest of the project doesn't require

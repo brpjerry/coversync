@@ -18,8 +18,6 @@ pub mod qt {
         storage_dir: String,
         /// Where it keeps its HTTP cache.
         cache_dir: String,
-        /// Print pages' console messages (debug builds).
-        console: bool,
         /// The Content-Security-Policy of the app's own pages.
         csp: String,
         /// The scheme of the app's own pages.
@@ -42,32 +40,10 @@ pub mod qt {
         y: f64,
     }
 
-    /// Momentum's settings (`cpp/momentum.h`), in seconds.
-    struct Tuning {
-        /// The coast's speed falls to 1/e in this time.
-        tau: f64,
-        /// How far back the speed on screen is weighted.
-        recent: f64,
-        /// The movement a lift's last report is taken to hold; 0 ignores its
-        /// size.
-        lift_lag: f64,
-        /// How fast the coast moves from the speed on screen to the fingers'.
-        blend: f64,
-    }
-
-    /// Whether a coast starts, from which speed on screen, towards which
-    /// speed of the fingers'.
-    struct CoastStart {
-        starts: bool,
-        shown_x: f64,
-        shown_y: f64,
-        fingers_x: f64,
-        fingers_y: f64,
-    }
-
     /// A coast under way: the fingers' speed, slowing; what the speed on
     /// screen had over or under it, fading; and the fraction of an angle unit
     /// not sent yet.
+    #[derive(Clone, Copy)]
     struct CoastState {
         velocity_x: f64,
         velocity_y: f64,
@@ -163,17 +139,17 @@ pub mod qt {
         // Momentum's arithmetic: see `crate::momentum`.
 
         fn momentum_looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> bool;
-        /// `holding` says whether `(held_x, held_y)` is a report held back.
+        /// Whether a coast starts, which `state` then is. `holding` says
+        /// whether `(held_x, held_y)` is a report held back.
         fn momentum_coast_start(
             samples: &[Sample],
             holding: bool,
             held_x: f64,
             held_y: f64,
             now: f64,
-            tuning: &Tuning,
-        ) -> CoastStart;
-        fn momentum_coast_state(start: &CoastStart) -> CoastState;
-        fn momentum_coast_step(state: &mut CoastState, dt: f64, tuning: &Tuning) -> CoastStep;
+            state: &mut CoastState,
+        ) -> bool;
+        fn momentum_coast_step(state: &mut CoastState, dt: f64) -> CoastStep;
     }
 }
 
@@ -222,15 +198,15 @@ fn momentum_coast_start(
     held_x: f64,
     held_y: f64,
     now: f64,
-    tuning: &qt::Tuning,
-) -> qt::CoastStart {
-    momentum::coast_start(samples, holding.then_some((held_x, held_y)), now, tuning)
+    state: &mut qt::CoastState,
+) -> bool {
+    let start = momentum::coast_start(samples, holding.then_some((held_x, held_y)), now);
+    if let Some(start) = start {
+        *state = start;
+    }
+    start.is_some()
 }
 
-fn momentum_coast_state(start: &qt::CoastStart) -> qt::CoastState {
-    momentum::coast_state(start)
-}
-
-fn momentum_coast_step(state: &mut qt::CoastState, dt: f64, tuning: &qt::Tuning) -> qt::CoastStep {
-    momentum::coast_step(state, dt, tuning)
+fn momentum_coast_step(state: &mut qt::CoastState, dt: f64) -> qt::CoastStep {
+    momentum::coast_step(state, dt)
 }
