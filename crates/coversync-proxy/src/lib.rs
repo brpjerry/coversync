@@ -86,7 +86,6 @@ type RejectedHandler = Arc<dyn Fn(Upstream) + Send + Sync>;
 pub struct Builder {
     upstream: Option<Upstream>,
     port: Option<u16>,
-    avoid_ports: Vec<u16>,
     cookies: Option<Cookies>,
     page_timeout: Duration,
     on_unreachable: Option<UnreachableHandler>,
@@ -100,7 +99,6 @@ impl Default for Builder {
         Self {
             upstream: None,
             port: None,
-            avoid_ports: Vec::new(),
             cookies: None,
             page_timeout: PAGE_TIMEOUT,
             on_unreachable: None,
@@ -122,18 +120,9 @@ impl Builder {
     /// A port to try first: the one kept for this server, say. The
     /// webview's cache and the UI's settings in local storage (sort,
     /// sidebar) belong to the origin, port included, so a server keeps them
-    /// on its own port. A random port (see [`Builder::avoid_ports`]) is used
-    /// when this one is taken.
+    /// on its own port. A random port is used when this one is taken.
     pub fn preferred_port(mut self, port: Option<u16>) -> Self {
         self.port = port;
-        self
-    }
-
-    /// Ports a random port mustn't be: those kept for other servers, whose
-    /// origins (and with them the webview's cache and local storage) are
-    /// theirs alone.
-    pub fn avoid_ports(mut self, ports: impl IntoIterator<Item = u16>) -> Self {
-        self.avoid_ports = ports.into_iter().collect();
         self
     }
 
@@ -194,13 +183,10 @@ impl Builder {
     /// Listens on 127.0.0.1, on the preferred port or a random one, and
     /// serves for as long as the tokio runtime runs.
     pub async fn start(self) -> io::Result<Proxy> {
-        let preferred = match self.port {
-            Some(port) if port != 0 => TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.ok(),
-            _ => None,
-        };
-        let listener = match preferred {
-            Some(listener) => listener,
-            None => random_port(&self.avoid_ports).await?,
+        let bind = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        let listener = match bind(self.port.unwrap_or(0)).await {
+            Ok(listener) => listener,
+            Err(_) => bind(0).await?,
         };
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
@@ -383,19 +369,6 @@ impl Proxy {
 const MAX_REDIRECTS: usize = 5;
 /// More than `/api/hello` ever says.
 const HELLO_LIMIT: usize = 64 * 1024;
-
-/// A random free port on 127.0.0.1 that isn't one of `avoid`.
-async fn random_port(avoid: &[u16]) -> io::Result<TcpListener> {
-    for _ in 0..32 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        if !avoid.contains(&listener.local_addr()?.port()) {
-            return Ok(listener);
-        }
-    }
-    Err(io::Error::other(
-        "no available port outside reserved server ports",
-    ))
-}
 
 type HttpsClient = Client<HttpsConnector<HttpConnector>, Body>;
 

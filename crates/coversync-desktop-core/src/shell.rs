@@ -1,12 +1,11 @@
 //! The app's state, apart from the window: which server it shows, a proxy
 //! for each server it has used, and what went wrong.
 //!
-//! Each server gets a proxy of its own, on a port of its own that's kept
-//! between runs, so each has an origin of its own in the webview: its HTTP
-//! cache and the UI's local storage (sort, sidebar) aren't shared with
-//! another server's. The proxies share one cookie jar, which keeps each
-//! server's cookies apart, and the app's commands for the servers' pages
-//! ([`crate::bridge`]).
+//! Each server gets a proxy of its own. The app tries to reuse its port
+//! between runs, to keep the webview's HTTP cache and local storage (sort,
+//! sidebar). A random port can be one that another server had. The proxies
+//! share one cookie jar, which keeps each server's cookies apart, and the
+//! app's commands for the servers' pages ([`crate::bridge`]).
 //!
 //! A server the app has paired with gets the app's token with every request
 //! ([`Shell::pair`]), from the keychain ([`crate::tokens`]). One it hasn't is
@@ -183,14 +182,13 @@ impl Shell {
 
     /// The proxy for `upstream`'s server: the one already running, or a new
     /// one on the port kept for that server. A server without one, or whose
-    /// port is taken, gets a random port that's no other server's and was
-    /// never anyone's.
+    /// port is taken, gets a random port.
     pub async fn proxy_for(&self, upstream: &Upstream) -> std::io::Result<Proxy> {
         let url = upstream.url();
         if let Some(proxy) = self.proxies.lock().expect("proxies lock").get(&url) {
             return Ok(proxy.clone());
         }
-        let config = self.config.get();
+        let port = self.config.get().ports.get(&url).copied();
         let (current, on_unreachable) = (self.current.clone(), self.on_unreachable.clone());
         let on_rejected = self.pairing.on_rejected.clone();
         let proxy = Proxy::builder()
@@ -198,8 +196,7 @@ impl Shell {
             .local_files(self.local.clone())
             .on_rejected(move |upstream| on_rejected(upstream))
             .upstream(Some(upstream.clone()))
-            .preferred_port(config.ports.get(&url).copied())
-            .avoid_ports(config.taken_except(&url))
+            .preferred_port(port)
             .cookies(self.cookies.clone())
             .on_unreachable(move |unreachable| {
                 // A late failure from a server no longer shown stays quiet.
@@ -223,36 +220,34 @@ impl Shell {
             .clone())
     }
 
-    /// Shows `proxy`'s server from now on, and keeps its port for it. A
-    /// server that drops out of the kept ports loses its cookies too, unless
-    /// a kept server shares its origin.
+    /// Shows `proxy`'s server from now on, and keeps its port for it.
     pub fn show(&self, proxy: Proxy) {
         if let Some(upstream) = proxy.upstream() {
             let (url, port) = (upstream.url(), proxy.addr().port());
-            match self.config.update(|config| config.shown(&url, port)) {
-                Ok(dropped) => self.forget(&dropped),
-                Err(err) => tracing::warn!("couldn't save the server's port: {err}"),
+            if let Err(err) = self.config.update(|config| config.ports.insert(url, port)) {
+                tracing::warn!("couldn't save the server's port: {err}");
             }
         }
         *self.current.lock().expect("current lock") = Some(proxy);
     }
 
-    /// Forgets the cookies of `servers`, which have no port kept, unless a
-    /// kept server shares an origin with one.
-    fn forget(&self, servers: &[String]) {
-        let origin = |server: &String| {
-            Upstream::parse(server)
-                .ok()
-                .map(|up| up.origin().to_owned())
-        };
-        let kept: Vec<String> = self.config.get().ports.keys().filter_map(origin).collect();
-        for server in servers {
-            if let Some(origin) = origin(server)
-                && !kept.contains(&origin)
-            {
-                tracing::info!("forgetting {server}'s cookies: no port is kept for it");
-                self.cookies.forget(&origin);
-            }
+    /// Forgets the cookies of `server`'s origin, unless a port is kept for a
+    /// server there: a failed check mustn't sign the user out of the server
+    /// they use.
+    fn forget_cookies(&self, server: &Upstream) {
+        let origin = server.origin();
+        let kept = self
+            .config
+            .get()
+            .ports
+            .keys()
+            .any(|url| Upstream::parse(url).is_ok_and(|kept| kept.origin() == origin));
+        if !kept {
+            tracing::info!(
+                "forgetting {}'s cookies: no port is kept for it",
+                server.url()
+            );
+            self.cookies.forget(origin);
         }
     }
 
@@ -385,7 +380,7 @@ impl Shell {
             .await
             .map_err(|err| Problem::no_proxy(err, upstream))?;
         if let Err(unreachable) = proxy.check(upstream).await {
-            self.forget(&[upstream.url()]);
+            self.forget_cookies(upstream);
             return Err(Problem::unreachable(unreachable));
         }
         Ok(proxy)
@@ -523,7 +518,7 @@ impl Shell {
         if let Err(err) = self.config.update(|config| config.forget(&url)) {
             tracing::warn!("couldn't save the settings: {err}");
         }
-        self.forget(std::slice::from_ref(&url));
+        self.forget_cookies(&upstream);
         if let Some(proxy) = self.proxies.lock().expect("proxies lock").remove(&url) {
             proxy.set_upstream(None);
         }
@@ -599,7 +594,7 @@ impl Shell {
         };
         let proxy = self.started_proxy(&upstream).await?;
         if let Err(unreachable) = proxy.check(&upstream).await {
-            self.forget(&[upstream.url()]);
+            self.forget_cookies(&upstream);
             let problem = Problem::unreachable(unreachable);
             if !new {
                 self.set_problem(Some(problem.clone()));
@@ -690,11 +685,14 @@ mod tests {
                 } else {
                     ""
                 };
-                // Every server sets a cookie, so the jar has something of it.
+                let cookie = if status.starts_with('5') {
+                    ""
+                } else {
+                    "Set-Cookie: session=1; Path=/; Max-Age=3600\r\n"
+                };
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                     Set-Cookie: session=1; Path=/; Max-Age=3600\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                     {cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(answer.as_bytes());
@@ -929,29 +927,6 @@ mod tests {
         assert_eq!(invalid.server.as_deref(), Some("not a :// url"));
     }
 
-    // Bugs caught: 0, False positives: 1
-    // (It showed the servers without saving them, which the app can't do.)
-    #[test]
-    fn servers_long_unused_lose_their_ports_and_cookies() {
-        let fixture = Fixture::new(server("200 OK"));
-        let servers: Vec<SocketAddr> = (0..10).map(|_| server("200 OK")).collect();
-        for addr in &servers {
-            block(fixture.shell.switch(Some(url(*addr)), true)).unwrap();
-        }
-        let config = Store::open(fixture.dir.path().into()).get();
-        assert_eq!(config.ports.len(), 1 + crate::config::KEEP_RECENT);
-        let origin = |addr: SocketAddr| format!("http://{addr}");
-        let origins = fixture.shell.cookies.origins();
-        for dropped in &servers[..1] {
-            assert!(!config.ports.contains_key(&url(*dropped)));
-            assert!(!origins.contains(&origin(*dropped)), "its cookies go too");
-        }
-        for kept in &servers[1..] {
-            assert!(config.ports.contains_key(&url(*kept)));
-            assert!(origins.contains(&origin(*kept)));
-        }
-    }
-
     #[test]
     fn a_refused_address_leaves_no_cookies() {
         let fixture = Fixture::new(server("200 OK"));
@@ -963,6 +938,32 @@ mod tests {
             !origins.contains(&format!("http://{refused}")),
             "{origins:?}"
         );
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_failed_check_of_the_saved_server_leaves_its_cookies_alone() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let down = Arc::new(AtomicBool::new(false));
+        let seen = down.clone();
+        let addr = server_by_path(move |_| match seen.load(Ordering::Relaxed) {
+            true => "502 Bad Gateway",
+            false => "200 OK",
+        });
+        let fixture = Fixture::new(addr);
+        let shell = &fixture.shell;
+        block(shell.switch(None, true)).unwrap();
+        let signed_in = || shell.cookies.origins().contains(&format!("http://{addr}"));
+        assert!(signed_in());
+
+        down.store(true, Ordering::Relaxed);
+        block(shell.switch(None, true)).unwrap_err();
+        assert!(signed_in(), "after Retry");
+        block(shell.switch(Some(url(addr)), true)).unwrap_err();
+        assert!(signed_in(), "after Connect");
+        block(shell.probe(&url(addr))).unwrap_err();
+        assert!(signed_in(), "after the address was checked");
     }
 
     #[test]
@@ -1558,7 +1559,6 @@ mod tests {
         let shell = &pairing.fixture.shell;
         block(shell.pair(&b.url(), "K7QM4ZTD")).unwrap();
         let proxy = block(shell.pair(&a.url(), "K7QM4ZTD")).unwrap();
-        let port = proxy.addr().port();
         let origin = format!("http://{}", a.addr);
         assert!(
             shell.cookies.origins().contains(&origin),
@@ -1573,7 +1573,7 @@ mod tests {
         assert_eq!(settings.server, None);
         assert!(!settings.paired.contains_key(&a.url()));
         assert!(!settings.ports.contains_key(&a.url()));
-        assert!(settings.taken_except(&b.url()).contains(&port));
+        assert!(settings.ports.contains_key(&b.url()));
         assert!(!shell.cookies.origins().contains(&origin));
         assert!(shell.current().is_none(), "the window shows no server");
         assert!(proxy.upstream().is_none(), "its proxy serves nothing");

@@ -962,20 +962,6 @@ async fn an_answer_after_a_switch_keeps_its_cookies_with_its_server() {
 }
 
 #[tokio::test]
-async fn a_random_port_avoids_other_servers_ports() {
-    let first = Proxy::builder().start().await.unwrap();
-    let taken: Vec<u16> = (0..200)
-        .map(|i| first.addr().port().wrapping_add(i))
-        .collect();
-    let proxy = Proxy::builder()
-        .avoid_ports(taken.clone())
-        .start()
-        .await
-        .unwrap();
-    assert!(!taken.contains(&proxy.addr().port()));
-}
-
-#[tokio::test]
 async fn a_page_load_that_gets_no_answer_is_reported() {
     // A server that takes connections and never answers.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
