@@ -14,7 +14,7 @@ use coversync_replica::CancellationToken;
 use tokio::task::JoinHandle;
 
 use super::engine_tests::ready;
-use super::tests::{Daemon, edit, tree};
+use super::tests::{Daemon, edit, tree, write_tracks};
 use crate::auth::store::Scope;
 
 const METERED: Conditions = Conditions {
@@ -292,6 +292,46 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     d.state.sync.requests.send(id).unwrap();
     a.caught_up(&d, 2, "Sync now through the change").await;
     assert_eq!(a.lines.said("unmetered network"), said);
+    assert_eq!(a.stop().await, Ok(()));
+}
+
+// A sync that ends before the server has hashed what was edited meanwhile
+// isn't called up to date, and the edited files follow by themselves.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn files_edited_during_a_sync_follow_once_the_server_has_hashed_them() {
+    let d = Daemon::new();
+    let (id, token) = quick(&d, Scope::Sync);
+    let addr = ready(&d, &token).await;
+    super::spawn_watcher(d.state.clone());
+    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
+    let a = start(&d, addr, &token, "laptop");
+    a.caught_up(&d, 0, "the first sync").await;
+    a.at_rest().await;
+    let before = a.syncs();
+
+    // A sync has its plan before every track is edited, and gets no file
+    // until after.
+    let hashing = d.state.hash_jobs.lock().await;
+    let moving = d.state.moving.write().await;
+    edit(&d, 1);
+    until(&a.lines, "the sync's plan", || {
+        let sync = d.state.sync.sessions.running(id);
+        sync.is_some_and(|sync| sync.totals.is_some())
+    })
+    .await;
+    write_tracks(&d.library, &["GENRE=Edited"]);
+    d.scan();
+    crate::spawn_hashes(d.state.clone());
+    drop(moving);
+    until(&a.lines, "the sync ending without the edited files", || {
+        a.lines.said("still preparing files (3 left)") > 0
+    })
+    .await;
+    assert_eq!(a.syncs(), before);
+
+    drop(hashing);
+    a.caught_up(&d, before, "the edited files").await;
     assert_eq!(a.stop().await, Ok(()));
 }
 
