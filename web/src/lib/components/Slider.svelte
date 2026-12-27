@@ -57,6 +57,8 @@
 		dragging = false;
 	}
 	function onkeydown(e: KeyboardEvent) {
+		// The browser's own, such as Alt+Left to go back.
+		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		const page = (max - min) / 10;
 		const to = {
 			ArrowRight: value + step,
