@@ -23,7 +23,7 @@
 	let inputEl = $state<HTMLInputElement>();
 	let menuEl = $state<HTMLUListElement>();
 	let open = $state(false);
-	let active = $state(-1);
+	let highlighted = $state<string>();
 	let pos = $state<{ top: number; left: number; width: number; maxHeight: number; above: boolean }>(
 		{
 			top: 0,
@@ -38,6 +38,7 @@
 
 	const MAX_SHOWN = 100;
 	let filtered = $derived(filterSuggestions(options, value).slice(0, MAX_SHOWN));
+	let active = $derived(highlighted === undefined ? -1 : filtered.indexOf(highlighted));
 	let shown = $derived(open && !readonly && filtered.length > 0);
 
 	/** What makes it a combo box to a screen reader. */
@@ -95,7 +96,7 @@
 
 	function close() {
 		open = false;
-		active = -1;
+		highlighted = undefined;
 	}
 
 	function pick(option: string) {
@@ -106,7 +107,7 @@
 	function oninput(e: Event & { currentTarget: HTMLInputElement }) {
 		value = e.currentTarget.value;
 		open = true;
-		active = -1;
+		highlighted = undefined;
 	}
 
 	async function onkeydown(e: KeyboardEvent) {
@@ -116,8 +117,8 @@
 			e.preventDefault();
 			open = true;
 			const last = filtered.length - 1;
-			if (e.key === 'ArrowDown') active = active < last ? active + 1 : 0;
-			else active = active > 0 ? active - 1 : last;
+			if (e.key === 'ArrowDown') highlighted = filtered[active < last ? active + 1 : 0];
+			else highlighted = filtered[active > 0 ? active - 1 : last];
 			await tick();
 			menuEl?.children[active]?.scrollIntoView({ block: 'nearest' });
 		} else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && choice !== undefined) {
@@ -168,7 +169,7 @@
 				role="option"
 				aria-selected={idx === active}
 				onmousedown={() => pick(opt)}
-				onpointermove={() => (active = idx)}
+				onpointermove={() => (highlighted = opt)}
 			>
 				{opt}
 			</li>

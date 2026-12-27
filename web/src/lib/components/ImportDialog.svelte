@@ -36,6 +36,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
 	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
+	import { NUMERIC } from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
@@ -991,7 +992,7 @@
 										{const neededHere = $derived(!!liveTrackById.get(t.id)?.missing.includes(k))}
 										<AutocompleteInput
 											class={{ missing: trackNeedsValue(t.id, k) }}
-											bind:value={() => trackValues[t.id][k], (v) => setField(t.id, k, v)}
+											bind:value={() => getField(t.id, k), (v) => setField(t.id, k, v)}
 											options={customTagValues[k]}
 											disabled={notEditable.includes(k)}
 											placeholder={notEditable.includes(k)
@@ -1000,9 +1001,7 @@
 													? 'Required'
 													: 'Optional'}
 											aria-label="{label(k)}, {t.title}"
-											inputmode={k.endsWith('_number') || k.endsWith('_total')
-												? 'numeric'
-												: undefined}
+											inputmode={NUMERIC.has(k) ? 'numeric' : undefined}
 										/>
 									{/each}
 								</div>

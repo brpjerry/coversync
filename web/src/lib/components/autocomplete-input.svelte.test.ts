@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushSync, mount, tick, unmount } from 'svelte';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import AutocompleteInput from './AutocompleteInput.svelte';
 
 Element.prototype.scrollIntoView = () => {}; // Not in jsdom.
@@ -52,4 +52,21 @@ it('highlights one suggestion, by keys or by pointer, and Enter takes it', async
 	await press('Enter');
 	expect(props.value).toBe('Classical');
 	expect(options()).toHaveLength(0);
+});
+
+// Bugs caught: 0, False positives: 0
+it('Escape closes the suggestions first, and only then what is around the field', async () => {
+	const { input } = field(['Anime']);
+	const outside = vi.fn();
+	window.addEventListener('keydown', outside);
+	const escape = () => {
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		flushSync();
+	};
+	escape();
+	expect(document.querySelector('[role=option]')).toBeNull();
+	expect(outside).not.toHaveBeenCalled();
+	escape();
+	expect(outside).toHaveBeenCalledOnce();
+	window.removeEventListener('keydown', outside);
 });
