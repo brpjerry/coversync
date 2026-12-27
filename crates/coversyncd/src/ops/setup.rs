@@ -135,7 +135,7 @@ pub struct LibrarySetupPatch {
     pub hide_tracks: Option<HideTracksPatch>,
 }
 
-/// Also returns whether a rescan was started.
+/// Also returns whether a rescan was requested.
 pub async fn patch_library_setup(
     state: &Shared,
     patch: LibrarySetupPatch,
@@ -297,7 +297,7 @@ pub struct InboxSetupPatch {
     pub trash_days: Option<u32>,
 }
 
-/// Also returns whether a rescan was started.
+/// Also returns whether a rescan was requested.
 pub async fn patch_inbox_setup(
     state: &Shared,
     patch: InboxSetupPatch,
