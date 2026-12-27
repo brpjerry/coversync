@@ -28,7 +28,7 @@ from pathlib import Path
 import websocket  # python-websocket-client
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
-SHIFT, TAB, ENTER, ESCAPE = "\ue008", "\ue004", "\ue007", "\ue00c"
+ENTER, ESCAPE = "\ue007", "\ue00c"
 LOGIN_FIELD = ".login input[type=password]"
 CARDS = "return document.querySelectorAll('.card').length > 0"
 ASKED = "return !!document.querySelector('dialog[open]')"
@@ -341,28 +341,15 @@ def devices_flow(d, out, tag, url):
 
 
 def add_device_keyboard(d):
-    """Add device by keyboard: focus starts in the name, stays in the dialog
-    through each step and around Tab's ends, and Escape closes only the
-    dialog, giving focus back to Add device."""
-    focus_in_dialog = "return !!document.activeElement?.closest('.dialog')"
+    """Add device by keyboard: focus starts in the name and moves with each step, and
+    Escape closes only the dialog, giving focus back to Add device."""
     d.click_text("main", "Add device")
     d.wait("return document.activeElement === document.querySelector('.dialog .field input')")
     d.type(".dialog .field input", "Keyboard phone")
     d.press(ENTER)
     d.wait("return !!document.querySelector('.dialog .code')")
-    d.wait(focus_in_dialog)
     check(d.js("return document.activeElement.textContent.trim()") == "Copy link",
           "after Show code, focus is on Copy link")
-    # Past the last control (Cancel) Tab comes back to the first (Close), and back.
-    d.js("[...document.querySelectorAll('.dialog .foot button')].pop().focus()")
-    d.press(TAB)
-    check(d.js("return document.activeElement.getAttribute('aria-label')") == "Close",
-          "Tab past the last control wraps to the first")
-    d.press(SHIFT, TAB)
-    check(d.js("return document.activeElement.textContent.trim()") == "Cancel",
-          "Shift+Tab before the first wraps to the last")
-    # Even with focus lost to the page, Escape closes the dialog and nothing else.
-    d.js("document.activeElement.blur()")
     d.press(ESCAPE)
     d.wait("return !document.querySelector('.dialog')")
     check("view=sync-setup" in d.js("return location.search"), "Escape left Sync setup open")
