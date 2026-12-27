@@ -109,7 +109,7 @@
 	);
 	/** The sort in use: the chosen one, or the menu's first if it was removed in Appearance. */
 	let activeSort = $derived(
-		appearance.sorts.saved.includes(sort) ? sort : appearance.sorts.saved[0]
+		appearance.saved.sort_tabs.includes(sort) ? sort : appearance.saved.sort_tabs[0]
 	);
 	let search = $state<HTMLInputElement>();
 	let detail = $state<Detail | null>(null);
@@ -245,7 +245,7 @@
 	});
 	/** Tag values picked in the sidebar, kept per collection as their tags differ. */
 	let filters = $state<Record<'inbox' | 'library', Filters>>({ inbox: {}, library: {} });
-	let filterKinds = $derived(appearance.filters.saved);
+	let filterKinds = $derived(appearance.saved.filter_tags);
 	let filtered = $derived(picked(filters[browsing], filterKinds));
 	let visible = $derived(
 		filtered ? searched.filter(matcher(filters[browsing], filterKinds)) : searched
@@ -307,7 +307,7 @@
 	let mainBox = $state<DOMRectReadOnly>();
 	let gridWidth = $derived(Math.min(GRID_MAX_WIDTH, mainBox?.width ?? 0));
 	/** The skeleton grid's cards match the real ones'. */
-	let ghostWidth = $derived(gridLayout(gridWidth, appearance.savedCoverSize).minWidth);
+	let ghostWidth = $derived(gridLayout(gridWidth, appearance.saved.cover_size).minWidth);
 	/** The top of the grid last browsed, for previewing cover sizes with real covers. */
 	let previewAlbums = $derived.by(() => {
 		const list = browsing === 'library' && library.length ? library : albums;
@@ -2036,7 +2036,7 @@
 		{/snippet}
 		{#snippet sorts()}
 			<SortMenu
-				sorts={appearance.sorts.saved}
+				sorts={appearance.saved.sort_tabs}
 				active={activeSort}
 				label={(id) => appearance.label(id)}
 				onsort={(id) => (sort = id)}
@@ -2180,7 +2180,7 @@
 					{:else}
 						<AlbumGrid
 							albums={visible}
-							size={appearance.savedCoverSize}
+							size={appearance.saved.cover_size}
 							onopen={open}
 							onplay={playAlbum}
 							onmenu={(a, x, y) => (menu = { album: a, x, y })}

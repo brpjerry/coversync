@@ -16,7 +16,7 @@ import {
 	type TagKind
 } from './api';
 import { count } from './format';
-import { SetupStore } from './setup-store.svelte';
+import { OldSetupStore } from './old-setup-store.svelte';
 import { toast } from './toast.svelte';
 import { undoAction } from './undo-saves';
 
@@ -30,7 +30,7 @@ const copyHide = (h: HideTracks): HideTracks => ({ enabled: h.enabled, patterns:
 const sameHide = (a: HideTracks, b: HideTracks) =>
 	a.enabled === b.enabled && sameList(a.patterns, b.patterns);
 
-class LibrarySetupStore extends SetupStore<SetupResponse> {
+class LibrarySetupStore extends OldSetupStore<SetupResponse> {
 	groups = $state<TagGroup[]>([]);
 	kinds = $state<TagKind[]>([]);
 	essentials = $state<string[]>([]);

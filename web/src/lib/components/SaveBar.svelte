@@ -4,9 +4,10 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
+	import type { OldSetupStore } from '#lib/old-setup-store.svelte.ts';
 	import type { SetupStore } from '#lib/setup-store.svelte.ts';
 
-	let { store }: { store: SetupStore<unknown> } = $props();
+	let { store }: { store: SetupStore<unknown, object> | OldSetupStore<unknown> } = $props();
 	let { changes, saving } = $derived(store);
 </script>
 
