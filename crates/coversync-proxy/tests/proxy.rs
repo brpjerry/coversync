@@ -12,7 +12,7 @@ use axum::extract::Request;
 use axum::http::header::{
     ACCEPT, ACCEPT_RANGES, ALT_SVC, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH,
     CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, HOST, IF_NONE_MATCH, IF_RANGE, LOCATION, ORIGIN,
-    PROXY_AUTHORIZATION, RANGE, REFERER, SET_COOKIE, STRICT_TRANSPORT_SECURITY,
+    PROXY_AUTHORIZATION, RANGE, REFERER, SET_COOKIE,
 };
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
@@ -20,7 +20,7 @@ use bytes::Bytes;
 use common::{
     Log, WAIT, Window, bytes, channel_body, client, echo, pattern, serve, text, upstream,
 };
-use coversync_proxy::{Cookies, Proxy, SERVER_HEADER, Unreachable};
+use coversync_proxy::{Cookies, Options, Proxy, SERVER_HEADER, Unreachable};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use tokio::net::TcpListener;
@@ -50,11 +50,12 @@ async fn read_exactly(body: &mut Incoming, len: usize) -> Vec<u8> {
 async fn the_entry_url_sets_the_cookie_and_moves_on() {
     let log = Log::default();
     let addr = serve(echo(log.clone())).await;
-    let proxy = Proxy::builder()
-        .upstream(Some(upstream(addr, "/coversync/")))
-        .start()
-        .await
-        .unwrap();
+    let proxy = Proxy::start(Options {
+        upstream: Some(upstream(addr, "/coversync/")),
+        ..Options::default()
+    })
+    .await
+    .unwrap();
     let entry = proxy.entry_url();
     let secret = entry.split_once("/?k=").unwrap().1.to_owned();
     assert_eq!(entry, format!("{}/?k={secret}", proxy.origin()));
@@ -223,10 +224,7 @@ async fn rewrites_headers_for_the_server() {
     let seen = log.last().headers;
     assert_eq!(seen[HOST], addr.to_string());
     assert_eq!(seen[ORIGIN], format!("http://{addr}"));
-    assert_eq!(
-        seen[REFERER],
-        format!("http://{addr}/coversync/library?q=1")
-    );
+    assert!(!seen.contains_key(REFERER), "it names the proxy");
     assert!(
         !seen.contains_key(COOKIE),
         "the webview's cookies stay here; the server's come from the proxy's jar"
@@ -255,7 +253,11 @@ async fn adds_the_apps_authorization() {
     let addr = serve(echo(log.clone())).await;
     let token = HeaderValue::from_static("Bearer app-token");
     let up = upstream(addr, "/coversync/").with_authorization(Some(token));
-    let window = Window::open_with(Proxy::builder().upstream(Some(up))).await;
+    let window = Window::open_with(Options {
+        upstream: Some(up),
+        ..Options::default()
+    })
+    .await;
 
     window.get("/coversync/api/status").await;
     assert_eq!(log.last().headers[AUTHORIZATION], "Bearer app-token");
@@ -326,7 +328,6 @@ async fn redirects_stay_in_the_proxy() {
         Response::builder()
             .status(StatusCode::SEE_OTHER)
             .header(LOCATION, to)
-            .header(STRICT_TRANSPORT_SECURITY, "max-age=31536000")
             .header(ALT_SVC, "h3=\":443\"")
             .body(Body::empty())
             .unwrap()
@@ -337,7 +338,6 @@ async fn redirects_stay_in_the_proxy() {
     let res = window.get("/coversync/api/login").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(res.headers()[LOCATION], local("/coversync/?from=login"));
-    assert!(!res.headers().contains_key(STRICT_TRANSPORT_SECURITY));
     assert!(!res.headers().contains_key(ALT_SVC));
 
     let res = window.get("/coversync/scheme-relative").await;
@@ -584,10 +584,12 @@ async fn reports_a_server_that_cant_be_reached() {
         listener.local_addr().unwrap()
     };
     let (tx, mut reports) = mpsc::unbounded_channel::<Unreachable>();
-    let builder = Proxy::builder()
-        .upstream(Some(upstream(closed, "/coversync/")))
-        .on_unreachable(move |unreachable| tx.send(unreachable).unwrap());
-    let window = Window::open_with(builder).await;
+    let options = Options {
+        upstream: Some(upstream(closed, "/coversync/")),
+        on_unreachable: Some(Arc::new(move |unreachable| tx.send(unreachable).unwrap())),
+        ..Options::default()
+    };
+    let window = Window::open_with(options).await;
     let server = format!("http://{closed}/coversync/");
 
     // An API call gets an error shaped like the server's, which the UI shows.
@@ -606,20 +608,15 @@ async fn reports_a_server_that_cant_be_reached() {
     // A page load is reported, so the app can show its fallback page.
     let res = window.send(page_load(&window, "/coversync/")).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
-    assert!(text(res).await.contains("Can't reach the server"));
+    let line = text(res).await;
+    assert!(
+        line.starts_with(&format!("Can't reach {server}. Connection refused")),
+        "{line}"
+    );
     let report = reports.try_recv().unwrap();
     assert_eq!(report.server, server);
     assert!(report.reason.contains("refused"), "{report:?}");
     assert_eq!(report.detail, None, "the OS's words add nothing to it");
-
-    // Without Sec-Fetch-Dest, a GET that accepts HTML is a page load too.
-    let req = window
-        .request(Method::GET, "/coversync/library")
-        .header(ACCEPT, "text/html")
-        .body(Body::empty())
-        .unwrap();
-    window.send(req).await;
-    assert!(reports.try_recv().is_ok());
 
     let err = window.proxy.check(&upstream(closed, "/coversync/")).await;
     assert!(err.unwrap_err().reason.to_lowercase().contains("refused"));
@@ -645,10 +642,12 @@ async fn reports_a_server_down_behind_its_reverse_proxy() {
     let addr = serve(router).await;
     let (tx, mut reports) = mpsc::unbounded_channel::<Unreachable>();
     let up = upstream(addr, "/coversync/");
-    let builder = Proxy::builder()
-        .upstream(Some(up.clone()))
-        .on_unreachable(move |unreachable| tx.send(unreachable).unwrap());
-    let window = Window::open_with(builder).await;
+    let options = Options {
+        upstream: Some(up.clone()),
+        on_unreachable: Some(Arc::new(move |unreachable| tx.send(unreachable).unwrap())),
+        ..Options::default()
+    };
+    let window = Window::open_with(options).await;
 
     assert_eq!(
         window.get("/coversync/api/status").await.status(),
@@ -713,18 +712,20 @@ async fn keeps_its_port_when_it_can() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
     };
-    let first = Proxy::builder()
-        .preferred_port(Some(free))
-        .start()
-        .await
-        .unwrap();
+    let first = Proxy::start(Options {
+        port: Some(free),
+        ..Options::default()
+    })
+    .await
+    .unwrap();
     assert_eq!(first.addr().port(), free);
     // Taken now, so another proxy gets a port of its own.
-    let second = Proxy::builder()
-        .preferred_port(Some(free))
-        .start()
-        .await
-        .unwrap();
+    let second = Proxy::start(Options {
+        port: Some(free),
+        ..Options::default()
+    })
+    .await
+    .unwrap();
     assert_ne!(second.addr().port(), free);
 }
 
@@ -746,12 +747,9 @@ async fn check_wants_coversync() {
             "/spa/api/hello" => (StatusCode::OK, "<!doctype html>").into_response(),
             "/old/api/hello" => StatusCode::NOT_FOUND.into_response(),
             "/guarded/api/hello" => StatusCode::UNAUTHORIZED.into_response(),
-            // On its own origin, but outside the prefix the proxy serves.
             "/moved/api/hello" => Redirect::permanent("/coversync/api/hello").into_response(),
-            "/redirected/api/hello" => Redirect::permanent("/redirected/hello").into_response(),
-            "/redirected/hello" => hello().into_response(),
-            // Another app's page, too big to be a hello.
-            "/huge/api/hello" => (StatusCode::OK, vec![b' '; 100 * 1024]).into_response(),
+            // Another app's page, too big to be an answer.
+            "/huge/api/hello" => (StatusCode::OK, vec![b' '; 17 * 1024 * 1024]).into_response(),
             "/https/api/hello" => {
                 Redirect::permanent(&format!("https://{host}/https/api/hello")).into_response()
             }
@@ -759,7 +757,7 @@ async fn check_wants_coversync() {
         }
     });
     let addr = serve(router).await;
-    let proxy = Proxy::builder().start().await.unwrap();
+    let proxy = Proxy::start(Options::default()).await.unwrap();
     let check = |prefix: &'static str| {
         let proxy = proxy.clone();
         async move { proxy.check(&upstream(addr, prefix)).await }
@@ -767,17 +765,12 @@ async fn check_wants_coversync() {
     let reason = |prefix| async move { check(prefix).await.unwrap_err().reason };
 
     assert_eq!(check("/coversync/").await, Ok(()));
-    assert_eq!(
-        check("/redirected/").await,
-        Ok(()),
-        "a redirect under the prefix is followed"
-    );
     let moved = reason("/moved/").await;
     assert!(
-        moved.contains(&format!("redirected to http://{addr}/coversync/api/hello")),
-        "a redirect outside the prefix isn't: {moved}"
+        moved.contains(&format!("redirected to http://{addr}/coversync.")),
+        "{moved}"
     );
-    assert!(reason("/huge/").await.contains("isn't coversync"));
+    assert!(reason("/huge/").await.contains("Couldn't read"));
     assert!(reason("/spa/").await.contains("isn't coversync"));
     assert!(reason("/old/").await.contains("too old for this app"));
     assert!(reason("/coversycn/").await.contains("No /api/hello"));
@@ -788,7 +781,7 @@ async fn check_wants_coversync() {
     );
     let upgrade = reason("/https/").await;
     assert!(
-        upgrade.contains(&format!("redirected to https://{addr}/https/api/hello")),
+        upgrade.contains(&format!("redirected to https://{addr}/https.")),
         "{upgrade}"
     );
 }
@@ -813,7 +806,11 @@ async fn check_uses_the_servers_cookies() {
     });
     let addr = serve(router).await;
     let up = upstream(addr, "/coversync/");
-    let window = Window::open_with(Proxy::builder().upstream(Some(up.clone()))).await;
+    let window = Window::open_with(Options {
+        upstream: Some(up.clone()),
+        ..Options::default()
+    })
+    .await;
 
     window.get("/coversync/").await;
     assert!(window.proxy.check(&up).await.is_ok());
@@ -831,30 +828,6 @@ async fn check_uses_the_servers_cookies() {
 }
 
 #[tokio::test]
-async fn check_follows_five_redirects_and_no_more() {
-    // /coversync/hop/N redirects to N-1; hop 0 is the hello.
-    let router = Router::new().fallback(|req: Request| async move {
-        let path = req.uri().path().to_owned();
-        if path == "/five/api/hello" {
-            return Redirect::temporary("/five/hop/4").into_response();
-        }
-        if path == "/six/api/hello" {
-            return Redirect::temporary("/six/hop/5").into_response();
-        }
-        let (prefix, hop) = path.rsplit_once("/hop/").unwrap();
-        match hop.parse::<u32>().unwrap() {
-            0 => hello().into_response(),
-            n => Redirect::temporary(&format!("{prefix}/hop/{}", n - 1)).into_response(),
-        }
-    });
-    let addr = serve(router).await;
-    let proxy = Proxy::builder().start().await.unwrap();
-    assert_eq!(proxy.check(&upstream(addr, "/five/")).await, Ok(()));
-    let six = proxy.check(&upstream(addr, "/six/")).await.unwrap_err();
-    assert_eq!(six.reason, "Too many redirects.");
-}
-
-#[tokio::test]
 async fn another_proxys_page_cant_use_this_one() {
     // Two servers, a proxy each, in one window: B's page is the same site as
     // A's proxy, so the window would send A's cookie with B's requests.
@@ -863,11 +836,11 @@ async fn another_proxys_page_cant_use_this_one() {
     let b = serve(echo(Log::default())).await;
     let jar = Cookies::default();
     let open = |addr| {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(jar.clone()),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: jar.clone(),
+            ..Options::default()
+        })
     };
     let (window_a, window_b) = (open(a).await, open(b).await);
     let post = |origin: Option<&str>, site: Option<&str>| {
@@ -973,11 +946,13 @@ async fn a_page_load_that_gets_no_answer_is_reported() {
         }
     });
     let (tx, mut reports) = mpsc::unbounded_channel::<Unreachable>();
-    let builder = Proxy::builder()
-        .upstream(Some(upstream(addr, "/coversync/")))
-        .page_timeout(Duration::from_millis(300))
-        .on_unreachable(move |unreachable| tx.send(unreachable).unwrap());
-    let window = Window::open_with(builder).await;
+    let options = Options {
+        upstream: Some(upstream(addr, "/coversync/")),
+        page_timeout: Some(Duration::from_millis(300)),
+        on_unreachable: Some(Arc::new(move |unreachable| tx.send(unreachable).unwrap())),
+        ..Options::default()
+    };
+    let window = Window::open_with(options).await;
 
     // An API call, a download or an event stream isn't timed.
     let api = tokio::spawn({
@@ -1013,10 +988,12 @@ async fn a_page_load_sent_off_to_another_origin_is_reported() {
     });
     let addr = serve(router).await;
     let (tx, mut reports) = mpsc::unbounded_channel::<Unreachable>();
-    let builder = Proxy::builder()
-        .upstream(Some(upstream(addr, "/coversync/")))
-        .on_unreachable(move |unreachable| tx.send(unreachable).unwrap());
-    let window = Window::open_with(builder).await;
+    let options = Options {
+        upstream: Some(upstream(addr, "/coversync/")),
+        on_unreachable: Some(Arc::new(move |unreachable| tx.send(unreachable).unwrap())),
+        ..Options::default()
+    };
+    let window = Window::open_with(options).await;
 
     let res = window.send(page_load(&window, "/coversync/")).await;
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
@@ -1064,11 +1041,11 @@ async fn a_browser_cache_stays_with_its_server() {
     let b = serve(server("\"from-b\"", log_b.clone())).await;
     let jar = Cookies::default();
     let open = |addr| {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(jar.clone()),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: jar.clone(),
+            ..Options::default()
+        })
     };
     let mut cache = BrowserCache::default();
 

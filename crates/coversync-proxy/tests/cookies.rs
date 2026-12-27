@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{Method, Response};
 use common::{Log, Window, serve, upstream};
-use coversync_proxy::{Cookies, Proxy};
+use coversync_proxy::{Cookies, Options};
 
 /// A server that records each request, and sets the cookies its path asks
 /// for: `/coversync/set/<name>=<value>[;attributes]`.
@@ -108,11 +108,11 @@ async fn persistent_cookies_last_across_restarts() {
     let log = Log::default();
     let addr = serve(cookie_server(log.clone())).await;
     let open = || {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(Cookies::open(Some(file.clone()))),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: Cookies::open(Some(file.clone())),
+            ..Options::default()
+        })
     };
 
     let first = open().await;
@@ -139,11 +139,11 @@ async fn expired_cookies_are_not_sent() {
     let file = dir.path().join("cookies.json");
     let log = Log::default();
     let addr = serve(cookie_server(log.clone())).await;
-    let window = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.clone()))),
-    )
+    let window = Window::open_with(Options {
+        upstream: Some(upstream(addr, "/coversync/")),
+        cookies: Cookies::open(Some(file.clone())),
+        ..Options::default()
+    })
     .await;
 
     window
@@ -157,11 +157,11 @@ async fn expired_cookies_are_not_sent() {
     assert_eq!(last_cookies(&log), None, "expired in this run");
 
     // Nor after a restart, though it was saved while it was fresh.
-    let again = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.clone()))),
-    )
+    let again = Window::open_with(Options {
+        upstream: Some(upstream(addr, "/coversync/")),
+        cookies: Cookies::open(Some(file.clone())),
+        ..Options::default()
+    })
     .await;
     again.get("/coversync/api/status").await;
     assert_eq!(last_cookies(&log), None, "expired in the file");
@@ -174,11 +174,11 @@ async fn proxies_can_share_a_jar() {
     let addr = serve(cookie_server(log.clone())).await;
     let jar = Cookies::default();
     let open = || {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(jar.clone()),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: jar.clone(),
+            ..Options::default()
+        })
     };
     let (one, two) = (open().await, open().await);
     assert_ne!(one.proxy.addr(), two.proxy.addr());

@@ -23,14 +23,14 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
+use axum::http::header::{ALLOW, CONTENT_TYPE, ORIGIN};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use http_body_util::{BodyExt, Limited};
 use serde_json::{Value, json};
 
+use crate::pages;
 use crate::upstream::Upstream;
 
 /// On the proxy's `/api/hello` answers when the app takes commands: the
@@ -131,7 +131,7 @@ pub(crate) async fn answer(
         return error(StatusCode::BAD_REQUEST, "invalid", "Invalid JSON payload.");
     };
     match commands.call(upstream, &command, args) {
-        Some(value) => json_response(StatusCode::OK, &value),
+        Some(value) => pages::json(StatusCode::OK, &value),
         None => unknown(),
     }
 }
@@ -156,19 +156,7 @@ fn is_json(headers: &HeaderMap) -> bool {
 /// An error in the server's own shape (`{"error": …}`), with a `code` the
 /// UI can tell apart.
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
-    json_response(status, &json!({ "error": message, "code": code }))
-}
-
-fn json_response(status: StatusCode, value: &Value) -> Response {
-    (
-        status,
-        [
-            (CONTENT_TYPE, "application/json"),
-            (CACHE_CONTROL, "no-store"),
-        ],
-        Body::from(value.to_string()),
-    )
-        .into_response()
+    pages::json(status, &json!({ "error": message, "code": code }))
 }
 
 #[cfg(test)]

@@ -167,12 +167,12 @@ async fn a_synced_track_plays_from_this_computers_copy_while_sync_is_on() {
     let server = Upstream::parse(&url)
         .unwrap()
         .with_authorization(Some(format!("Bearer {token}").parse().unwrap()));
-    let proxy = Proxy::builder()
-        .upstream(Some(server))
-        .local_files(local.clone())
-        .start()
-        .await
-        .unwrap();
+    let options = coversync_proxy::Options {
+        upstream: Some(server),
+        local: Some(local.clone()),
+        ..coversync_proxy::Options::default()
+    };
+    let proxy = Proxy::start(options).await.unwrap();
     let window = Window::open(&proxy).await;
 
     // The first time, nothing is known of the copy: the server's own.

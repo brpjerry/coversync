@@ -13,7 +13,7 @@ use axum::extract::Request;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, Response, StatusCode, request};
 use bytes::Bytes;
-use coversync_proxy::{Builder, Proxy, Upstream};
+use coversync_proxy::{Options, Proxy, Upstream};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
@@ -102,11 +102,15 @@ pub struct Window {
 impl Window {
     /// Starts a proxy for the server at `addr` and `prefix`, and opens it.
     pub async fn open(addr: SocketAddr, prefix: &str) -> Self {
-        Self::open_with(Proxy::builder().upstream(Some(upstream(addr, prefix)))).await
+        Self::open_with(Options {
+            upstream: Some(upstream(addr, prefix)),
+            ..Options::default()
+        })
+        .await
     }
 
-    pub async fn open_with(builder: Builder) -> Self {
-        let proxy = builder.start().await.unwrap();
+    pub async fn open_with(options: Options) -> Self {
+        let proxy = Proxy::start(options).await.unwrap();
         let client = client();
         let res = client
             .get(proxy.entry_url().parse().unwrap())

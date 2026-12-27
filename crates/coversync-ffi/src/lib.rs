@@ -468,16 +468,17 @@ impl WebUi {
             reason: e.to_string(),
         })?;
         let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
-        let start = Proxy::builder()
-            .upstream(Some(
-                upstream.with_authorization(Some(token.authorization())),
-            ))
-            .preferred_port(port)
-            .on_rejected(move |_| listener.refused())
-            .start();
-        let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
-            reason: format!("Can't show the server's pages: {e}."),
-        })?;
+        let options = coversync_proxy::Options {
+            upstream: Some(upstream.with_authorization(Some(token.authorization()))),
+            port,
+            on_rejected: Some(Arc::new(move |_| listener.refused())),
+            ..coversync_proxy::Options::default()
+        };
+        let proxy = on_runtime(Proxy::start(options))
+            .await
+            .map_err(|e| SyncError::Failed {
+                reason: format!("Can't show the server's pages: {e}."),
+            })?;
         Ok(Arc::new(Self(proxy)))
     }
 

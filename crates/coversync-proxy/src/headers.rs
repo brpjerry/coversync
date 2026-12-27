@@ -1,8 +1,7 @@
 //! Header changes on the way to the server and back.
 
 use axum::http::header::{
-    ALT_SVC, AUTHORIZATION, CONNECTION, COOKIE, EXPECT, HOST, LOCATION, ORIGIN, REFERER,
-    STRICT_TRANSPORT_SECURITY,
+    ALT_SVC, AUTHORIZATION, CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, REFERER,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 
@@ -45,28 +44,16 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-/// What follows `origin` in `url`, if `url` is on that origin: `""` or a
-/// string starting with `/`, `?` or `#`.
-fn after_origin<'a>(url: &'a str, origin: &str) -> Option<&'a str> {
-    let rest = url.strip_prefix(origin)?;
-    (rest.is_empty() || rest.starts_with(['/', '?', '#'])).then_some(rest)
-}
-
 /// Prepares the webview's request for the server.
 pub(crate) fn to_upstream(headers: &mut HeaderMap, local_origin: &str, upstream: &Upstream) {
     strip_hop_by_hop(headers);
-    // hyper sends the body without waiting for 100 Continue.
-    headers.remove(EXPECT);
-    headers.insert(HOST, upstream.host().clone());
+    // The client puts in the server's.
+    headers.remove(HOST);
+    // The proxy's own address, which means nothing there.
+    headers.remove(REFERER);
     if headers.get(ORIGIN).is_some_and(|o| o == local_origin) {
         let origin = HeaderValue::from_str(upstream.origin()).expect("an origin is a valid header");
         headers.insert(ORIGIN, origin);
-    }
-    if let Some(referer) = headers.get(REFERER).and_then(|r| r.to_str().ok())
-        && let Some(rest) = after_origin(referer, local_origin)
-        && let Ok(value) = HeaderValue::from_str(&format!("{}{rest}", upstream.origin()))
-    {
-        headers.insert(REFERER, value);
     }
     if let Some(authorization) = upstream.authorization() {
         headers.insert(AUTHORIZATION, authorization.clone());
@@ -80,9 +67,9 @@ pub(crate) fn to_upstream(headers: &mut HeaderMap, local_origin: &str, upstream:
 /// plain HTTP at `local_origin`.
 pub(crate) fn from_upstream(headers: &mut HeaderMap, local_origin: &str, upstream: &Upstream) {
     strip_hop_by_hop(headers);
-    headers.remove(STRICT_TRANSPORT_SECURITY);
     headers.remove(ALT_SVC);
-    headers.insert(SERVER, upstream.named().clone());
+    let server = HeaderValue::from_str(&upstream.url()).expect("a URL is a valid header");
+    headers.insert(SERVER, server);
     // Only the proxy says the app is there (on `/api/hello`).
     headers.remove(crate::app::HEADER);
     // The server's own absolute URLs ("https://n5pro.internal/…" or
@@ -95,31 +82,16 @@ pub(crate) fn from_upstream(headers: &mut HeaderMap, local_origin: &str, upstrea
     }
 }
 
-/// `name=value` pairs of every `Cookie` header.
-fn cookie_pairs(headers: &HeaderMap) -> impl Iterator<Item = &[u8]> {
-    headers
-        .get_all(COOKIE)
-        .iter()
-        .flat_map(|value| value.as_bytes().split(|&b| b == b';'))
-        .map(<[u8]>::trim_ascii)
-        .filter(|pair| !pair.is_empty())
-}
-
-fn cookie_name(pair: &[u8]) -> &[u8] {
-    let name = pair.split(|&b| b == b'=').next().unwrap_or_default();
-    name.trim_ascii()
-}
-
 /// Whether the request carries the proxy's cookie, `name`, with this value:
 /// proof that it comes from the app's window.
 pub(crate) fn has_own_cookie(headers: &HeaderMap, name: &str, value: &str) -> bool {
-    cookie_pairs(headers).any(|pair| {
-        cookie_name(pair) == name.as_bytes()
-            && pair
-                .splitn(2, |&b| b == b'=')
-                .nth(1)
-                .is_some_and(|v| constant_time_eq(v.trim_ascii(), value.as_bytes()))
-    })
+    headers
+        .get_all(COOKIE)
+        .iter()
+        .filter_map(|cookies| cookies.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .any(|(n, v)| n == name && constant_time_eq(v.as_bytes(), value.as_bytes()))
 }
 
 /// Compares secrets without returning early on the first difference.
@@ -145,18 +117,6 @@ mod tests {
         assert!(has_own_cookie(&headers, "coversync-app-2", "k2"));
         assert!(!has_own_cookie(&headers, "coversync-app-1", "k2"));
         assert!(!has_own_cookie(&headers, "coversync-app-1", "k"));
-    }
-
-    #[test]
-    fn origins_match_whole() {
-        let origin = "http://127.0.0.1:1234";
-        assert_eq!(after_origin("http://127.0.0.1:1234", origin), Some(""));
-        assert_eq!(
-            after_origin("http://127.0.0.1:1234/coversync/", origin),
-            Some("/coversync/")
-        );
-        assert_eq!(after_origin("http://127.0.0.1:12345/", origin), None);
-        assert_eq!(after_origin("https://elsewhere/", origin), None);
     }
 
     #[test]

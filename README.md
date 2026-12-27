@@ -891,12 +891,12 @@ When no server is configured, the server is unreachable, or the web renderer
 process crashes, the window displays a bundled fallback page allowing you to
 retry or switch servers. A new server URL entered there is validated before
 being saved: its unauthenticated `/api/hello` endpoint must identify it as
-coversync. Outdated servers without `/api/hello`, HTTP errors, redirects outside
-the server's address, and servers behind external authentication (such as HTTP
-Basic Auth on a reverse proxy returning 401) fail this check. Passing `--server`
-or `COVERSYNC_SERVER` bypasses the check, whether starting a new instance or
-targeting a running one. The saved server address and port assignments are
-stored in `config.json` in the app's config directory
+coversync. Outdated servers without `/api/hello`, HTTP errors, redirects, and
+servers behind external authentication (such as HTTP Basic Auth on a reverse
+proxy returning 401) fail this check. Passing `--server` or `COVERSYNC_SERVER`
+bypasses the check, whether starting a new instance or targeting a running one.
+The saved server address and port assignments are stored in `config.json` in the
+app's config directory
 (`~/.config/io.github.brpjerry.coversync/`). `--server URL` or
 `COVERSYNC_SERVER=URL` selects a server for a single run without saving it. Only
 one instance runs at a time: launching the app again focuses the existing window

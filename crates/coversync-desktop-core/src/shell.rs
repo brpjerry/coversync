@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use coversync_proxy::{
-    AboutApp, AppCommands, Cookies, LocalFiles, PairError, Proxy, Unreachable, Upstream,
-    UpstreamError,
+    AboutApp, AppCommands, Cookies, LocalFiles, Options, PAIR_TIMEOUT, PairError, Proxy,
+    Unreachable, Upstream, UpstreamError,
 };
 use serde::Serialize;
 use url::Url;
@@ -200,15 +200,14 @@ impl Shell {
         }
         let port = self.config.get().ports.get(&url).copied();
         let (current, on_unreachable) = (self.current.clone(), self.on_unreachable.clone());
-        let on_rejected = self.pairing.on_rejected.clone();
-        let proxy = Proxy::builder()
-            .app_commands(self.commands.clone())
-            .local_files(self.local.clone())
-            .on_rejected(move |upstream| on_rejected(upstream))
-            .upstream(Some(upstream.clone()))
-            .preferred_port(port)
-            .cookies(self.cookies.clone())
-            .on_unreachable(move |unreachable| {
+        let proxy = Proxy::start(Options {
+            upstream: Some(upstream.clone()),
+            port,
+            cookies: self.cookies.clone(),
+            on_rejected: Some(self.pairing.on_rejected.clone()),
+            commands: Some(self.commands.clone()),
+            local: Some(self.local.clone()),
+            on_unreachable: Some(Arc::new(move |unreachable: Unreachable| {
                 // A late failure from a server no longer shown stays quiet.
                 let shown = current.lock().expect("current lock");
                 let is_shown = shown
@@ -218,9 +217,10 @@ impl Shell {
                 if is_shown {
                     on_unreachable(unreachable);
                 }
-            })
-            .start()
-            .await?;
+            })),
+            ..Options::default()
+        })
+        .await?;
         Ok(self
             .proxies
             .lock()
@@ -396,8 +396,8 @@ impl Shell {
             .ready()
             .await
             .map_err(|why| Problem::new("Can't store device token", why).about(&upstream))?;
-        let paired = proxy
-            .pair(&upstream, code.trim(), &self.pairing.about)
+        let about = &self.pairing.about;
+        let paired = coversync_proxy::pair(&upstream, code.trim(), about, PAIR_TIMEOUT)
             .await
             .map_err(|err| Problem::pairing(err).about(&upstream))?;
         if !paired.manages {

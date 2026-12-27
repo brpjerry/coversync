@@ -12,7 +12,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{Asker, LOCAL_HEADER, LocalFile, LocalFiles, Proxy};
+use coversync_proxy::{Asker, LOCAL_HEADER, LocalFile, LocalFiles, Options};
 
 const AUDIO: &[u8] = b"0123456789abcdefghij";
 
@@ -58,11 +58,11 @@ async fn window_with(copy: &Arc<Copy>, prefix: &str) -> (Window, Log) {
     let addr = serve(echo(log.clone())).await;
     let server = upstream(addr, prefix)
         .with_authorization(Some(HeaderValue::from_static("Bearer cst_example")));
-    let window = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(server))
-            .local_files(copy.clone()),
-    )
+    let window = Window::open_with(Options {
+        upstream: Some(server),
+        local: Some(copy.clone()),
+        ..Options::default()
+    })
     .await;
     (window, log)
 }
@@ -174,11 +174,11 @@ async fn the_app_asks_the_server_as_this_computers_device() {
     assert!(seen.headers.get(COOKIE).is_none());
 
     // A computer that isn't paired has nothing to ask with.
-    let unpaired = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(serve(echo(Log::default())).await, "/")))
-            .local_files(copy.clone()),
-    )
+    let unpaired = Window::open_with(Options {
+        upstream: Some(upstream(serve(echo(Log::default())).await, "/")),
+        local: Some(copy.clone()),
+        ..Options::default()
+    })
     .await;
     unpaired.get("/api/tracks/7/stream").await;
     let asker = copy.asker.lock().unwrap().clone().unwrap();
