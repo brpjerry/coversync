@@ -45,6 +45,7 @@
 		type MbArt
 	} from '#lib/api.ts';
 	import { duration } from '#lib/format.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
 	import {
 		buildSuggestionRows,
@@ -62,11 +63,6 @@
 		tracks: ImportTrack[];
 		/** Edits made before the dialog opened; they count as current values. */
 		base: ImportEdits;
-		label: (id: string) => string;
-		/** Every kind, in catalog order. */
-		order: string[];
-		albumKinds: string[];
-		coreKinds: string[];
 		/** Kinds the dialog has fields for, per track and once per album. */
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
@@ -98,10 +94,6 @@
 		albumId,
 		tracks,
 		base,
-		label,
-		order,
-		albumKinds,
-		coreKinds,
 		fields,
 		getField,
 		setField,
@@ -152,7 +144,14 @@
 		if (mine !== seq) return;
 		lookup = s;
 		if (s.state === 'done') {
-			rows = buildSuggestionRows(s.result, { tracks, base, order, albumKinds, coreKinds, fields });
+			rows = buildSuggestionRows(s.result, {
+				tracks,
+				base,
+				order: setup.kinds.map((k) => k.id),
+				albumKinds: setup.albumKinds,
+				coreKinds: setup.kinds.filter((k) => k.group === 'core').map((k) => k.id),
+				fields
+			});
 			applyDefaults(s.result);
 			loadCover(s.result, mine);
 		}
@@ -600,7 +599,7 @@
 	{const open = $derived(opened.has(row.key))}
 	<label class={['sugg', { on: checked, change: !row.fill }]}>
 		<input type="checkbox" {checked} onchange={(e) => toggle(row, e.currentTarget.checked)} />
-		<span class="kind">{label(row.kind)}</span>
+		<span class="kind">{setup.label(row.kind)}</span>
 		<span class="diff">
 			{#if row.scope === 'bundle'}
 				<span class={['was', { empty: row.fill }]}>{row.fill ? 'empty' : 'differs'}</span>
@@ -616,9 +615,9 @@
 					>
 						+{others} more <span class={['chev', { open }]}><ChevronDown size={11} /></span>
 					</button>
-					{@render reset(row, row.ids, `${label(row.kind)} for every track`)}
+					{@render reset(row, row.ids, `${setup.label(row.kind)} for every track`)}
 				{:else}
-					{@render editor(row, row.ids, label(row.kind))}
+					{@render editor(row, row.ids, setup.label(row.kind))}
 				{/if}
 			{:else}
 				{#if row.fill}
@@ -630,7 +629,7 @@
 				{#if row.original}<span class="roman" data-tip="Romanized from {row.original}">
 						<Languages size={12} />
 					</span>{/if}
-				{@render editor(row, row.ids, label(row.kind))}
+				{@render editor(row, row.ids, setup.label(row.kind))}
 			{/if}
 		</span>
 		{#if note}<span class="scope">{note}</span>{/if}
@@ -648,7 +647,7 @@
 						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
 					</span>
 					<span class="track-title truncate" data-tip>{name}</span>
-					<span class="diff">{@render editor(row, [id], `${label(row.kind)}, ${name}`)}</span>
+					<span class="diff">{@render editor(row, [id], `${setup.label(row.kind)}, ${name}`)}</span>
 				</div>
 			{/each}
 		</div>

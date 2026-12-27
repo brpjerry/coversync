@@ -27,12 +27,12 @@
 		fullCoverUrl,
 		musicbrainzArtUrl,
 		type Album,
-		type CustomTag,
 		type ImportEdits,
 		type ImportPlan
 	} from '#lib/api.ts';
 	import { readPref, writePref } from '#lib/browse.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
 	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
 	import { NUMERIC } from '#lib/tag-form.ts';
@@ -46,20 +46,8 @@
 		plan: ImportPlan;
 		/** Edits made before the dialog opened (e.g. in the album's tag editor). */
 		baseEdits?: ImportEdits;
-		label: (id: string) => string;
-		/** Kinds asked for once per album rather than per track. */
-		albumKinds: string[];
-		/** Library setup's collections, which the album can go in. */
-		collections: string[];
-		/** Custom tags configured in Library setup, always shown and editable here. */
-		customTags?: CustomTag[];
 		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
-		notEditable: string[];
-		/** Core tag kinds, shown up front among suggestions. */
-		coreKinds: string[];
-		/** Every tag kind, in catalog order. */
-		kindOrder: string[];
 		onclose: () => void;
 		/**
 		 * Runs the import (with album art chosen here, base64, how many
@@ -81,14 +69,7 @@
 		album,
 		plan,
 		baseEdits = {},
-		label,
-		albumKinds,
-		collections,
-		customTags = [],
 		customTagValues = {},
-		notEditable,
-		coreKinds,
-		kindOrder,
 		onclose,
 		onimport,
 		batch,
@@ -114,12 +95,13 @@
 	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
 	let disagree = $state(initial.disagree.filter((k) => !initial.failing.includes(k)));
+	let customTags = $derived(setup.saved.custom_tags);
 	let albumCustomIds = $derived(customTags.filter((c) => c.scope === 'album').map((c) => c.id));
 	let trackCustomIds = $derived(customTags.filter((c) => c.scope === 'track').map((c) => c.id));
 	let customIdSet = $derived(new Set(customTags.map((c) => c.id)));
 	/** Required/disagreeing album tags (excluding collection, which has its own select). */
 	let requiredAlbumCols = $derived(
-		[...failing.filter((k) => albumKinds.includes(k)), ...disagree].filter(
+		[...failing.filter((k) => setup.albumKinds.includes(k)), ...disagree].filter(
 			(k) => k !== 'collection'
 		)
 	);
@@ -129,7 +111,7 @@
 		...albumCustomIds.filter((id) => !requiredAlbumCols.includes(id))
 	]);
 	let trackCols = $derived([
-		...failing.filter((k) => !albumKinds.includes(k)),
+		...failing.filter((k) => !setup.albumKinds.includes(k)),
 		...trackCustomIds.filter((id) => !failing.includes(id))
 	]);
 	/** The date added an album keeps (Preserve modification date), as a date. */
@@ -155,8 +137,10 @@
 	/** The collection last picked, in this browser: the next dialog's. */
 	const COLLECTION_KEY = 'coversync.collection';
 	/** An album without one starts on the one picked last, if Library setup still has it. */
-	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
-	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
+	const last = readPref(COLLECTION_KEY, '');
+	const carried = untrack(
+		() => (!hadCollection && setup.saved.collections.includes(last) && last) || ''
+	);
 	/** A tag that can't be read is replaced only by what's typed or ticked here. */
 	const unreadable = (k: string) => tracks.some((t) => t.unreadable.includes(k));
 	/** Only prefill opening fields when every track already matches the opening collection choice. */
@@ -187,7 +171,9 @@
 	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
-		...new Set([...collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean))
+		...new Set(
+			[...setup.saved.collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean)
+		)
 	]);
 	let picked = $state(hadCollection || carried);
 	/** None if Library setup drops the one picked while the dialog is open. */
@@ -407,7 +393,7 @@
 		}
 	}
 
-	const labels = (kinds: string[]) => kinds.map((k) => label(k)).join(', ');
+	const labels = (kinds: string[]) => kinds.map((k) => setup.label(k)).join(', ');
 
 	/** What the import does with the album art, in a sentence. */
 	let artNote = $derived.by(() => {
@@ -445,7 +431,7 @@
 		untrack(() => {
 			for (const k of newFailing) {
 				if (k === 'collection') continue;
-				if (albumKinds.includes(k)) {
+				if (setup.albumKinds.includes(k)) {
 					if (!(k in albumValues)) {
 						albumValues[k] = '';
 						startAlbum[k] = '';
@@ -507,7 +493,7 @@
 		untrack(() =>
 			initial.tracks.flatMap((t) =>
 				t.missing
-					.filter((k) => k !== 'collection' && !albumKinds.includes(k))
+					.filter((k) => k !== 'collection' && !setup.albumKinds.includes(k))
 					.map((k) => `${t.id}:${k}`)
 			)
 		)
@@ -515,7 +501,7 @@
 	$effect(() => {
 		for (const t of live.tracks) {
 			for (const k of t.missing) {
-				if (k !== 'collection' && !albumKinds.includes(k)) {
+				if (k !== 'collection' && !setup.albumKinds.includes(k)) {
 					requestedTrackFields.add(`${t.id}:${k}`);
 				}
 			}
@@ -637,7 +623,7 @@
 	>
 		{#if batch && !hidden}
 			<div class="batch-row">
-				<BatchStrip batch={batch.batch} onjump={batch.onjump} {label} />
+				<BatchStrip batch={batch.batch} onjump={batch.onjump} />
 			</div>
 		{/if}
 		<header class="head">
@@ -686,7 +672,7 @@
 					{:else}
 						<b>{statusText()}</b>
 						Required by Library rules{requiredAlbumCols.length ||
-						failing.some((k) => !albumKinds.includes(k))
+						failing.some((k) => !setup.albumKinds.includes(k))
 							? ' and folder structure'
 							: ''} before importing.
 					{/if}
@@ -702,10 +688,6 @@
 						albumId={album.id}
 						{tracks}
 						{base}
-						{label}
-						order={kindOrder}
-						{albumKinds}
-						{coreKinds}
 						fields={{ track: trackCols, album: albumCols }}
 						{getField}
 						{setField}
@@ -880,7 +862,7 @@
 								)}
 								<label class="field">
 									<span class="field-label">
-										{label(k)}
+										{setup.label(k)}
 										<span class={['note', { bad: empty }]}>
 											{#if empty && differs}
 												{const existing = $derived(consensus(k, live.tracks))}
@@ -915,8 +897,8 @@
 										class={{ missing: empty }}
 										bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
 										options={customTagValues[k]}
-										disabled={notEditable.includes(k)}
-										placeholder={notEditable.includes(k)
+										disabled={setup.notEditable.includes(k)}
+										placeholder={setup.notEditable.includes(k)
 											? 'Read-only'
 											: isOptionalCustom && !tracksAgreeOn(tracks, k)
 												? 'Mixed (leave blank to keep)'
@@ -938,7 +920,7 @@
 								<span class="file-col">File</span>
 								{#each trackCols as k (k)}
 									<span class="col-head">
-										{label(k)}
+										{setup.label(k)}
 										{#if k === 'track_number'}
 											<button
 												class="mini"
@@ -971,13 +953,13 @@
 											class={{ missing: trackNeedsValue(t.id, k) }}
 											bind:value={() => getField(t.id, k), (v) => setField(t.id, k, v)}
 											options={customTagValues[k]}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
+											disabled={setup.notEditable.includes(k)}
+											placeholder={setup.notEditable.includes(k)
 												? 'Read-only'
 												: neededHere
 													? 'Required'
 													: 'Optional'}
-											aria-label="{label(k)}, {t.title}"
+											aria-label="{setup.label(k)}, {t.title}"
 											inputmode={NUMERIC.has(k) ? 'numeric' : undefined}
 										/>
 									{/each}

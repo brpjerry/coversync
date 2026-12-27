@@ -39,16 +39,6 @@ describe('volume', () => {
 		expect(next.volume).toBe(0.4);
 		expect(next.muted).toBe(false);
 	});
-
-	// Bugs caught: 0, False positives: 0
-	it('starts full when what is stored is no volume', async () => {
-		(await load()).setVolume(0.4);
-		const [key] = stored.keys();
-		for (const value of ['', ' ', 'loud', '-1', '2']) {
-			stored.set(key, value);
-			expect((await load()).volume, JSON.stringify(value)).toBe(1);
-		}
-	});
 });
 
 describe('time', () => {

@@ -104,6 +104,11 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 		}
 	}
 
+	/** A required tag, or one the folder structure needs on every branch (`{collection}` is always optional). */
+	needs(kind: string) {
+		return this.saved.required_tags.includes(kind) || this.structureRequires.includes(kind);
+	}
+
 	label(id: string) {
 		if (id === ART) return 'Album art';
 		return this.kinds.find((k) => k.id === id)?.label ?? id;

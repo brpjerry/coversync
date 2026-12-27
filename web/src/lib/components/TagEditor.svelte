@@ -41,7 +41,6 @@
 		type ImportEdits,
 		type TagWriteResult
 	} from '#lib/api.ts';
-	import { drafts } from '#lib/drafts.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import { undoAction } from '#lib/undo-saves.ts';
@@ -407,11 +406,6 @@
 
 	/** Kept edits not yet put back (still loading, or the load failed): still a draft. */
 	let pending = $derived(kept !== null && (loading || failed !== null));
-	// So that signing out asks before dropping them.
-	$effect(() => {
-		drafts.tags = changes > 0 || pending;
-		return () => (drafts.tags = false);
-	});
 	$effect(() => ondraft?.(saving ? 'saving' : changes > 0 || pending ? 'draft' : 'none'));
 	/** Whether this editor is still open: a refused save's edits are read from it, if so. */
 	let open = true;
