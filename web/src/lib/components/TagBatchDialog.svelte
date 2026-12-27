@@ -1,18 +1,17 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { fade, fly } from 'svelte/transition';
-	import { cubicOut } from 'svelte/easing';
 	import { SvelteMap } from 'svelte/reactivity';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
-	import { api, coverUrl, type Album, type AlbumTags } from '#lib/api.ts';
+	import { api, type Album, type AlbumTags } from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
 	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
+	import AlbumThumb from './AlbumThumb.svelte';
 	import AutocompleteInput from './AutocompleteInput.svelte';
+	import Dialog from './Dialog.svelte';
 	import Listbox from './Listbox.svelte';
 
 	interface Props {
@@ -171,179 +170,124 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		// Keys go to the dialog, not the page under it.
-		if (e.key === 'Escape') {
+		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
-			e.stopPropagation();
-			cancel();
-		} else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-			e.preventDefault();
-			e.stopPropagation();
 			save();
 		}
 	}
-
-	let dialog = $state<HTMLElement>();
-	$effect(() => dialog?.focus({ preventScroll: true }));
 </script>
 
-<div
-	class="scrim"
-	role="presentation"
-	onclick={(e) => e.target === e.currentTarget && cancel()}
-	{onkeydown}
-	transition:fade={{ duration: 200 }}
->
-	<div
-		class="dialog"
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="{uid}-title"
-		tabindex="-1"
-		bind:this={dialog}
-		transition:fly={{ y: 24, duration: 360, easing: cubicOut }}
-	>
-		<header>
-			<p class="eyebrow">Edit tags</p>
-			<h2 id="{uid}-title">
-				{count(albums.length)}
-				{albums.length === 1 ? 'album' : 'albums'}
-			</h2>
-			<div class="covers" aria-hidden="true">
-				{#each albums.slice(0, COVERS) as album (album.id)}
-					<span class="art" data-tip={album.title}>
-						{#if album.has_cover}<img
-								src={coverUrl(album, 256)}
-								alt=""
-								onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
-							/>{:else}<Disc3 size={16} strokeWidth={1.4} />{/if}
-					</span>
-				{/each}
-				{#if albums.length > COVERS}<span class="more tabular">
-						+{count(albums.length - COVERS)}
-					</span>{/if}
-			</div>
-		</header>
-
-		<div class="body">
-			{#if reading}
-				<p class="status">
-					<span class="spin"><LoaderCircle size={15} /></span>
-					Reading {count(albums.length)}
-					{albums.length === 1 ? 'album' : 'albums'}…
-				</p>
-			{:else}
-				{#if unread}
-					<p class="status warn">
-						{count(unread)}
-						{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They will be re-read
-						on save and are excluded from the counts below.
-					</p>
-				{/if}
-				<div class="fields">
-					{#each allKinds as kind (kind)}
-						{const sum = $derived(summary(kind))}
-						<div class="field">
-							<label class="label" for="{uid}-{kind}">
-								{labelOf(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
-							</label>
-							{#if kind === 'collection'}
-								<Listbox
-									id="{uid}-{kind}"
-									class={[changed(kind) && 'changed']}
-									label={labelOf(kind)}
-									value={values.collection}
-									options={[
-										...(mixed.collection ? [{ value: null, label: 'Keep existing' }] : []),
-										{ value: '', label: 'None' },
-										...choices.map((c) => ({ value: c, label: c }))
-									]}
-									onchoose={(v) => (values.collection = v)}
-									invalid={emptied(kind)}
-								/>
-							{:else}
-								<AutocompleteInput
-									id="{uid}-{kind}"
-									class={{ changed: changed(kind), invalid: emptied(kind) }}
-									bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
-									options={suggestions[kind]}
-									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
-								/>
-							{/if}
-							{#if emptied(kind)}
-								<span class="note error">
-									{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
-										? 'None'
-										: 'empty'}.
-								</span>
-							{:else if sum.more > 0}
-								<details class="note tabular">
-									<summary>
-										<ChevronRight size={13} />
-										{changed(kind) ? 'Was ' : ''}{sum.shown} · +{count(sum.more)} more
-									</summary>
-									{sum.rest}
-								</details>
-							{:else if sum.shown}
-								<span class="note tabular">{changed(kind) ? 'Was ' : ''}{sum.shown}</span>
-							{/if}
-						</div>
-					{/each}
-				</div>
-			{/if}
+<Dialog width={560} onclose={cancel} aria-labelledby="{uid}-title" {onkeydown}>
+	<header>
+		<p class="eyebrow">Edit tags</p>
+		<h2 id="{uid}-title">
+			{count(albums.length)}
+			{albums.length === 1 ? 'album' : 'albums'}
+		</h2>
+		<div class="covers" aria-hidden="true">
+			{#each albums.slice(0, COVERS) as album (album.id)}
+				<span data-tip={album.title}><AlbumThumb {album} size={36} /></span>
+			{/each}
+			{#if albums.length > COVERS}<span class="more tabular">
+					+{count(albums.length - COVERS)}
+				</span>{/if}
 		</div>
+	</header>
 
-		<footer>
-			<p class="moves icon-line">
-				{#if moving.length}
-					<FolderTree size={14} />
-					<span>
-						{moving.join(' and ')}
-						{moving.length === 1 ? 'is' : 'are'} used in the folder structure; saving may move albums.
-					</span>
-				{/if}
+	<div class="body">
+		{#if reading}
+			<p class="status">
+				<span class="spin"><LoaderCircle size={15} /></span>
+				Reading {count(albums.length)}
+				{albums.length === 1 ? 'album' : 'albums'}…
 			</p>
-			<div class="buttons">
-				<button class="btn" onclick={cancel}>Cancel</button>
-				<button
-					class="btn primary"
-					onclick={save}
-					disabled={reading || !edited.length || blocked}
-					data-tip="Ctrl+Enter"
-				>
-					Save {count(albums.length)}
-					{albums.length === 1 ? 'album' : 'albums'}
-				</button>
+		{:else}
+			{#if unread}
+				<p class="status warn">
+					{count(unread)}
+					{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They will be re-read
+					on save and are excluded from the counts below.
+				</p>
+			{/if}
+			<div class="fields">
+				{#each allKinds as kind (kind)}
+					{const sum = $derived(summary(kind))}
+					<div class="field">
+						<label class="label" for="{uid}-{kind}">
+							{labelOf(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
+						</label>
+						{#if kind === 'collection'}
+							<Listbox
+								id="{uid}-{kind}"
+								class={[changed(kind) && 'changed']}
+								label={labelOf(kind)}
+								value={values.collection}
+								options={[
+									...(mixed.collection ? [{ value: null, label: 'Keep existing' }] : []),
+									{ value: '', label: 'None' },
+									...choices.map((c) => ({ value: c, label: c }))
+								]}
+								onchoose={(v) => (values.collection = v)}
+								invalid={emptied(kind)}
+							/>
+						{:else}
+							<AutocompleteInput
+								id="{uid}-{kind}"
+								class={{ changed: changed(kind), invalid: emptied(kind) }}
+								bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
+								options={suggestions[kind]}
+								placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
+							/>
+						{/if}
+						{#if emptied(kind)}
+							<span class="note error">
+								{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
+									? 'None'
+									: 'empty'}.
+							</span>
+						{:else if sum.more > 0}
+							<details class="note tabular">
+								<summary>
+									<ChevronRight size={13} />
+									{changed(kind) ? 'Was ' : ''}{sum.shown} · +{count(sum.more)} more
+								</summary>
+								{sum.rest}
+							</details>
+						{:else if sum.shown}
+							<span class="note tabular">{changed(kind) ? 'Was ' : ''}{sum.shown}</span>
+						{/if}
+					</div>
+				{/each}
 			</div>
-		</footer>
+		{/if}
 	</div>
-</div>
+
+	<footer>
+		<p class="moves icon-line">
+			{#if moving.length}
+				<FolderTree size={14} />
+				<span>
+					{moving.join(' and ')}
+					{moving.length === 1 ? 'is' : 'are'} used in the folder structure; saving may move albums.
+				</span>
+			{/if}
+		</p>
+		<div class="buttons">
+			<button class="btn" onclick={cancel}>Cancel</button>
+			<button
+				class="btn primary"
+				onclick={save}
+				disabled={reading || !edited.length || blocked}
+				data-tip="Ctrl+Enter"
+			>
+				Save {count(albums.length)}
+				{albums.length === 1 ? 'album' : 'albums'}
+			</button>
+		</div>
+	</footer>
+</Dialog>
 
 <style>
-	.scrim {
-		position: fixed;
-		inset: 0;
-		z-index: 45;
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		place-items: center;
-		padding: 24px;
-		background: rgb(0 0 0 / 0.5);
-		backdrop-filter: blur(10px);
-	}
-	.dialog {
-		width: min(560px, 100%);
-		max-height: calc(100dvh - 48px);
-		display: grid;
-		/* A short window scrolls the dialog rather than squeeze its fields to nothing. */
-		grid-template-rows: auto minmax(6rem, 1fr) auto;
-		border-radius: 24px;
-		background: var(--bg-raised);
-		border: 1px solid var(--border-strong);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.75);
-		overflow: hidden auto;
-		outline: none;
-	}
 	header {
 		padding: 22px 24px 8px;
 	}
@@ -360,22 +304,6 @@
 		min-width: 0;
 		overflow: hidden;
 	}
-	.art {
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 36px;
-		height: 36px;
-		border-radius: 8px;
-		overflow: hidden;
-		color: var(--text-3);
-		background: var(--surface);
-	}
-	.art img {
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-	}
 	.more {
 		flex: none;
 		font-size: 12.5px;
@@ -384,7 +312,6 @@
 	}
 	.body {
 		padding: 12px 24px 18px;
-		overflow-y: auto;
 	}
 	.status {
 		display: flex;
@@ -452,15 +379,6 @@
 		flex: none;
 	}
 	@media (max-width: 760px) {
-		.scrim {
-			padding: 0;
-		}
-		.dialog {
-			width: 100%;
-			height: 100dvh;
-			max-height: 100dvh;
-			border-radius: 0;
-		}
 		footer {
 			flex-wrap: wrap;
 		}

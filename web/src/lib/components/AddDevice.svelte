@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { fade, fly } from 'svelte/transition';
-	import { cubicOut } from 'svelte/easing';
+	import { fade } from 'svelte/transition';
 	import X from '@lucide/svelte/icons/x';
 	import Smartphone from '@lucide/svelte/icons/smartphone';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
@@ -22,6 +21,7 @@
 	import { devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import Dialog, { focus } from './Dialog.svelte';
 	import Listbox from './Listbox.svelte';
 	import QrCode from './QrCode.svelte';
 
@@ -125,21 +125,13 @@
 		status = { state: 'removed' };
 	}
 
-	/** What had focus before the dialog opened (Add device), to give it back. */
-	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-	/** Each step moves focus to a control it has: the one it leaves is gone. */
-	const focus = (el: HTMLElement) => el.focus({ preventScroll: true });
-
 	// Leaving the page closes the dialog, so a page restored from the
 	// back-forward cache doesn't show a code that no longer works.
 	function onpagehide() {
 		drop();
 		onclose();
 	}
-	onDestroy(() => {
-		drop();
-		if (opener?.isConnected) focus(opener);
-	});
+	onDestroy(drop);
 
 	const ended: Record<string, string> = {
 		expired: 'This code has expired. Codes are valid for 10 minutes.',
@@ -160,218 +152,177 @@
 
 <svelte:window {onpagehide} />
 
-<div
-	class="scrim"
-	role="presentation"
-	onclick={(e) => e.target === e.currentTarget && onclose()}
-	onkeydown={(e) => {
-		if (e.key !== 'Escape') return;
-		// The page's own Escape leaves Sync setup.
-		e.stopPropagation();
-		onclose();
-	}}
-	transition:fade={{ duration: 200 }}
->
-	<div
-		class="dialog"
-		role="dialog"
-		tabindex="-1"
-		aria-modal="true"
-		aria-labelledby="add-device-title"
-		transition:fly={{ y: 24, duration: 360, easing: cubicOut }}
-	>
-		<header class="head">
-			<span class="card-icon"><Smartphone size={20} /></span>
-			<h2 id="add-device-title">Add device</h2>
-			<button class="icon-btn close" onclick={onclose} aria-label="Close">
-				<X size={19} />
-			</button>
-		</header>
+<Dialog width={620} phone={640} {onclose} aria-labelledby="add-device-title">
+	<header class="head">
+		<span class="card-icon"><Smartphone size={20} /></span>
+		<h2 id="add-device-title">Add device</h2>
+		<button class="icon-btn close" onclick={onclose} aria-label="Close">
+			<X size={19} />
+		</button>
+	</header>
 
-		{#if !status}
-			<form
-				class="body form"
-				onsubmit={(e) => {
-					e.preventDefault();
-					start();
-				}}
-			>
-				<label class="field">
-					<span class="label">Name</span>
-					<input
-						class="input"
-						{@attach focus}
-						bind:value={name}
-						placeholder="Pixel 8"
-						maxlength="64"
-						autocomplete="off"
-						spellcheck="false"
-					/>
-				</label>
+	{#if !status}
+		<form
+			class="body form"
+			onsubmit={(e) => {
+				e.preventDefault();
+				start();
+			}}
+		>
+			<label class="field">
+				<span class="label">Name</span>
+				<input
+					class="input"
+					{@attach focus}
+					bind:value={name}
+					placeholder="Pixel 8"
+					maxlength="64"
+					autocomplete="off"
+					spellcheck="false"
+				/>
+			</label>
 
-				<fieldset class="scopes">
-					<legend class="label">Permissions</legend>
-					{#each Object.entries(SCOPES) as [id, s] (id)}
-						<label class={['choice', { on: scope === id }]}>
-							<input type="radio" name="scope" value={id} bind:group={scope} />
-							<span class="choice-title">{s.label}</span>
-							<span class="choice-desc">{s.description}</span>
-						</label>
-					{/each}
-				</fieldset>
+			<fieldset class="scopes">
+				<legend class="label">Permissions</legend>
+				{#each Object.entries(SCOPES) as [id, s] (id)}
+					<label class={['choice', { on: scope === id }]}>
+						<input type="radio" name="scope" value={id} bind:group={scope} />
+						<span class="choice-title">{s.label}</span>
+						<span class="choice-desc">{s.description}</span>
+					</label>
+				{/each}
+			</fieldset>
 
-				{#if devices.list.length}
-					<div class="replace">
-						<label class="check">
-							<input
-								type="checkbox"
-								bind:checked={replacing}
-								onchange={() => !replacing && (replace = null)}
-							/>
-							Replace an existing device
-						</label>
-						<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
-						{#if replacing}
-							<div in:fade={{ duration: 150 }}>
-								<Listbox
-									label="Device to replace"
-									value={replace}
-									options={[
-										{ value: null, label: 'Choose a device', disabled: true },
-										...devices.list.map((d) => ({ value: d.id, label: d.name }))
-									]}
-									onchoose={pick}
-								/>
-							</div>
-						{/if}
-					</div>
-				{/if}
-
-				{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
-
-				<footer class="foot">
-					<button type="button" class="btn" onclick={onclose}>Cancel</button>
-					<button class="btn primary" disabled={!name.trim() || (replacing && replace === null)}>
-						{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{/if}
-						Show code
-					</button>
-				</footer>
-			</form>
-		{:else if status.state === 'waiting'}
-			<div class="body code-view" in:fade={{ duration: 200 }}>
-				<div class="qr-box">
-					<QrCode text={link} label="Pairing QR code for {name}" />
-				</div>
-				<div class="code-side">
-					<p class="label">Pairing code</p>
-					<p class="code tabular" aria-label="Pairing code {shown.split('').join(' ')}">
-						{shown}
-					</p>
-					<p class={['expires tabular', { soon: status.expires_in < 60 }]}>
-						Expires in {clock(status.expires_in)}
-					</p>
-					<ul class="steps">
-						<li><b>Phone:</b> scan the QR code.</li>
-						<li>
-							<b>Computer or CLI:</b> enter the server address and code.
-						</li>
-					</ul>
-					<div class="server">
-						<span class="label">Server address</span>
-						<code>{server}</code>
-					</div>
-					<p class="waiting">
-						<span class="spin"><LoaderCircle size={14} /></span>
-						Waiting for {name} to pair…
-					</p>
-				</div>
-				{#if insecure}
-					<div class="warn-box wide" role="note">
-						<TriangleAlert size={17} />
-						<p>
-							Devices can't pair over this <code>http://</code> address. Open coversync over
-							<code>https://</code>, or allow HTTP pairing in Sync setup (only for encrypted
-							networks).
-						</p>
-					</div>
-				{:else if loopback}
-					<div class="warn-box wide" role="note">
-						<TriangleAlert size={17} />
-						<p>
-							This loopback address only works on this computer. To pair another device, open
-							coversync using its network or <code>https://</code> address.
-						</p>
-					</div>
-				{/if}
-			</div>
-			<footer class="foot">
-				<button class="btn sm link-btn" onclick={copyLink} {@attach focus}>
-					<Copy size={14} /> Copy link
-				</button>
-				<button class="btn" onclick={onclose}>Cancel</button>
-			</footer>
-		{:else if status.state === 'paired'}
-			<div class="body result" in:fade={{ duration: 200 }}>
-				<span class="result-icon"><CircleCheck size={34} strokeWidth={1.6} /></span>
-				<h3>{paired?.name ?? name} is paired</h3>
-				{#if paired}
-					<p class="details">{describe(paired).join(' · ')}</p>
-					<p class="not-you">
-						Didn't request this?
-						<button class="btn sm danger" onclick={removePaired} disabled={devices.busy[paired.id]}>
-							Remove
-						</button>
-					</p>
+			{#if devices.list.length}
+				<div class="replace">
+					<label class="check">
+						<input
+							type="checkbox"
+							bind:checked={replacing}
+							onchange={() => !replacing && (replace = null)}
+						/>
+						Replace an existing device
+					</label>
+					<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
 					{#if replacing}
-						<p>This also deletes the sync settings it took over.</p>
+						<div in:fade={{ duration: 150 }}>
+							<Listbox
+								label="Device to replace"
+								value={replace}
+								options={[
+									{ value: null, label: 'Choose a device', disabled: true },
+									...devices.list.map((d) => ({ value: d.id, label: d.name }))
+								]}
+								onchoose={pick}
+							/>
+						</div>
 					{/if}
-				{/if}
-				{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
-			</div>
+				</div>
+			{/if}
+
+			{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
+
 			<footer class="foot">
-				<button class="btn primary" onclick={onclose} {@attach focus}>Done</button>
-			</footer>
-		{:else}
-			<div class="body result" in:fade={{ duration: 200 }}>
-				<span class="result-icon bad"><CircleAlert size={34} strokeWidth={1.6} /></span>
-				<h3>No device paired</h3>
-				<p>{endedWhy}</p>
-				{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
-			</div>
-			<footer class="foot">
-				<button class="btn" onclick={onclose}>Close</button>
-				<button class="btn primary new-code" onclick={start} {@attach focus}>
-					{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{:else}<RefreshCw
-							size={15}
-						/>{/if} New code
+				<button type="button" class="btn" onclick={onclose}>Cancel</button>
+				<button class="btn primary" disabled={!name.trim() || (replacing && replace === null)}>
+					{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{/if}
+					Show code
 				</button>
 			</footer>
-		{/if}
-	</div>
-</div>
+		</form>
+	{:else if status.state === 'waiting'}
+		<div class="body code-view" in:fade={{ duration: 200 }}>
+			<div class="qr-box">
+				<QrCode text={link} label="Pairing QR code for {name}" />
+			</div>
+			<div class="code-side">
+				<p class="label">Pairing code</p>
+				<p class="code tabular" aria-label="Pairing code {shown.split('').join(' ')}">
+					{shown}
+				</p>
+				<p class={['expires tabular', { soon: status.expires_in < 60 }]}>
+					Expires in {clock(status.expires_in)}
+				</p>
+				<ul class="steps">
+					<li><b>Phone:</b> scan the QR code.</li>
+					<li>
+						<b>Computer or CLI:</b> enter the server address and code.
+					</li>
+				</ul>
+				<div class="server">
+					<span class="label">Server address</span>
+					<code>{server}</code>
+				</div>
+				<p class="waiting">
+					<span class="spin"><LoaderCircle size={14} /></span>
+					Waiting for {name} to pair…
+				</p>
+			</div>
+			{#if insecure}
+				<div class="warn-box wide" role="note">
+					<TriangleAlert size={17} />
+					<p>
+						Devices can't pair over this <code>http://</code> address. Open coversync over
+						<code>https://</code>, or allow HTTP pairing in Sync setup (only for encrypted
+						networks).
+					</p>
+				</div>
+			{:else if loopback}
+				<div class="warn-box wide" role="note">
+					<TriangleAlert size={17} />
+					<p>
+						This loopback address only works on this computer. To pair another device, open
+						coversync using its network or <code>https://</code> address.
+					</p>
+				</div>
+			{/if}
+		</div>
+		<footer class="foot">
+			<button class="btn sm link-btn" onclick={copyLink} {@attach focus}>
+				<Copy size={14} /> Copy link
+			</button>
+			<button class="btn" onclick={onclose}>Cancel</button>
+		</footer>
+	{:else if status.state === 'paired'}
+		<div class="body result" in:fade={{ duration: 200 }}>
+			<span class="result-icon"><CircleCheck size={34} strokeWidth={1.6} /></span>
+			<h3>{paired?.name ?? name} is paired</h3>
+			{#if paired}
+				<p class="details">{describe(paired).join(' · ')}</p>
+				<p class="not-you">
+					Didn't request this?
+					<button class="btn sm danger" onclick={removePaired} disabled={devices.busy[paired.id]}>
+						Remove
+					</button>
+				</p>
+				{#if replacing}
+					<p>This also deletes the sync settings it took over.</p>
+				{/if}
+			{/if}
+			{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
+		</div>
+		<footer class="foot">
+			<button class="btn primary" onclick={onclose} {@attach focus}>Done</button>
+		</footer>
+	{:else}
+		<div class="body result" in:fade={{ duration: 200 }}>
+			<span class="result-icon bad"><CircleAlert size={34} strokeWidth={1.6} /></span>
+			<h3>No device paired</h3>
+			<p>{endedWhy}</p>
+			{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
+		</div>
+		<footer class="foot">
+			<button class="btn" onclick={onclose}>Close</button>
+			<button class="btn primary new-code" onclick={start} {@attach focus}>
+				{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{:else}<RefreshCw
+						size={15}
+					/>{/if} New code
+			</button>
+		</footer>
+	{/if}
+</Dialog>
 
 <style>
-	.scrim {
-		position: fixed;
-		inset: 0;
-		z-index: 45;
-		display: grid;
-		place-items: center;
-		padding: 24px;
-		background: rgb(0 0 0 / 0.5);
-		backdrop-filter: blur(10px);
-	}
-	.dialog {
-		width: min(620px, 100%);
-		max-height: calc(100dvh - 48px);
-		display: grid;
-		grid-template-rows: auto minmax(0, 1fr) auto;
-		border-radius: 24px;
-		background: var(--bg-raised);
-		border: 1px solid var(--border-strong);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.75);
-		overflow: hidden;
-	}
 	.head {
 		display: flex;
 		align-items: center;
@@ -390,7 +341,6 @@
 	}
 	.body {
 		padding: 20px 22px;
-		overflow: auto;
 	}
 	.form {
 		display: grid;
@@ -582,14 +532,6 @@
 	}
 
 	@media (max-width: 640px) {
-		.scrim {
-			padding: 0;
-		}
-		.dialog {
-			max-height: 100dvh;
-			height: 100dvh;
-			border-radius: 0;
-		}
 		.scopes,
 		.code-view {
 			grid-template-columns: 1fr;
