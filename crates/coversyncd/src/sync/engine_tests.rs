@@ -932,7 +932,7 @@ async fn the_watch_says_when_to_sync() {
     w.synced(r.target.as_deref());
     assert_eq!(tree(&root), d.files());
     // The stream's first event tells of what that sync reached.
-    let quiet = tokio::time::timeout(Duration::from_millis(500), due(&mut w)).await;
+    let quiet = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
     assert!(quiet.is_err(), "{quiet:?}");
 
     // A change in the Library: once it's been quiet a second.
@@ -1028,11 +1028,11 @@ async fn a_sync_stopped_by_hand_stays_stopped_when_the_events_reconnect() {
     // has read the status since.
     cut.cancel();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    d.auto_sync(id, |auto| auto.quiet_seconds = 2);
+    d.auto_sync(id, |auto| auto.quiet_seconds = 0);
     relay_until(&relay.to_string(), addr, CancellationToken::new()).await;
     let quiet = tokio::time::timeout(Duration::from_secs(4), due(&mut w)).await;
     assert!(quiet.is_err(), "{quiet:?}");
-    assert_eq!(w.auto().map(|a| a.quiet_seconds), Some(2));
+    assert_eq!(w.auto().map(|a| a.quiet_seconds), Some(0));
 
     // The next change starts one.
     edit(&d, 1);
