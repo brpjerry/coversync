@@ -1,9 +1,7 @@
-//! Sync setup's view of each device's sync, and what it can ask for:
-//! a sync now, a check of the device's folder, retrying failed files, and
-//! removing (or keeping) the files coversync didn't put there.
+//! Each device's sync as Sync setup shows it, and what can be asked for there.
 //!
-//! A password login reads any device's and asks for anything; an app may
-//! read only its own device's.
+//! A password login reads any device's and asks for anything; an app may read
+//! only its own device's.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -32,7 +30,6 @@ pub fn router() -> Router<Shared> {
 
 #[derive(Serialize)]
 struct DeviceSyncState {
-    /// A session under way.
     running: Option<Running>,
     last: Option<LastSession>,
     /// The device's folder has been reconciled once at least.
@@ -174,7 +171,6 @@ enum Action {
     Sync,
     /// Reconcile the device's folder at its next sync.
     Check,
-    /// Try the failed files again.
     Retry,
     /// Remove the files coversync didn't put in the device's folder.
     RemoveOther,

@@ -1,6 +1,7 @@
 //! The guard and the login routes, through the whole app as it is served.
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -504,29 +505,36 @@ async fn the_event_stream_needs_a_login_and_ends_with_it() {
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
     drop(res);
-    // What an open stream checks, every ping, to go on.
     let headers = |auth: &str| request("GET", "/", Some(auth), None).headers().clone();
-    assert!(still_valid(&app.state, &headers(&cookie)).await);
+    // Whether an open stream still goes on after a few pings, in no time.
+    tokio::time::pause();
+    let goes_on = async |headers: HeaderMap| {
+        let res = crate::events::stream(State(app.state.clone()), headers).await;
+        let end = axum::body::to_bytes(res.into_body(), usize::MAX);
+        let minute = Duration::from_secs(60);
+        tokio::time::timeout(minute, end).await.is_err()
+    };
+    assert!(goes_on(headers(&cookie)).await);
     let other = app.cookie().await;
     app.call("POST", "/api/logout", &cookie, None).await;
-    assert!(!still_valid(&app.state, &headers(&cookie)).await);
-    assert!(still_valid(&app.state, &headers(&other)).await);
+    assert!(!goes_on(headers(&cookie)).await);
+    assert!(goes_on(headers(&other)).await);
     let replacement = "a brand new password";
     app.set_password(replacement);
-    assert!(!still_valid(&app.state, &headers(&other)).await);
+    assert!(!goes_on(headers(&other)).await);
     let res = app.login_from(LAN, PASSWORD).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     let res = app.login_from(LAN, replacement).await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!still_valid(&app.state, &HeaderMap::new()).await);
+    assert!(!goes_on(HeaderMap::new()).await);
     // An app made sync-only may no longer listen.
     let (device, token) = app.device(Scope::Manage);
-    assert!(still_valid(&app.state, &headers(&token)).await);
+    assert!(goes_on(headers(&token)).await);
     let store = &app.state.auth.store;
     store
         .update_device(device, None, Some(Scope::Sync))
         .unwrap();
-    assert!(!still_valid(&app.state, &headers(&token)).await);
+    assert!(!goes_on(headers(&token)).await);
 }
 
 #[tokio::test]

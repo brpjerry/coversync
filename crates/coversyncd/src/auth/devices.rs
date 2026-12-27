@@ -1,18 +1,9 @@
 //! Pairing devices, and managing them.
 //!
-//! A logged-in browser's Add device makes a code (`POST /api/pairings`) and
-//! watches it (`GET /api/pairings/{id}`) while the device trades it for its
-//! own token at `POST /api/pair`, which is open without a login. Sync setup
-//! lists the devices, renames, re-scopes and removes them, and holds the
-//! pairing setup: whether plain http may carry a token.
-//!
 //! Only a password login may change any of it: an app's token can list the
 //! devices but not add, change or remove them, so a lost phone can't add
-//! devices or lock out the others.
-//!
-//! Each device also has sync settings, and the paths its Library
-//! files take under them. A password login reads and changes any device's;
-//! an app may only read its own, even with a `sync` token.
+//! devices or lock out the others. An app may read only its own sync settings
+//! and paths, even with a `sync` token.
 
 use std::net::IpAddr;
 
@@ -34,7 +25,6 @@ use super::{
 use crate::Shared;
 use crate::events::{self, Notice};
 
-/// Longest device name.
 const MAX_NAME: usize = 64;
 /// The longest pairing request read, in bytes: far more than any app sends.
 const MAX_PAIR_BODY: usize = 4 * 1024;
@@ -51,7 +41,6 @@ pub fn router() -> Router<Shared> {
         .route("/api/pairings", post(create))
         .route("/api/pairings/{id}", get(status).delete(close))
         .route("/api/pairing/setup", get(setup).put(save_setup))
-        // Open to all, so no more is read than a real request could need.
         .route(
             "/api/pair",
             post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
@@ -73,7 +62,6 @@ fn secret(body: impl Serialize) -> Response {
     res
 }
 
-/// A device's name, as the browser typed it.
 fn device_name(name: &str) -> Result<String, Refusal> {
     let name = name.trim();
     let wrong = if name.is_empty() {
@@ -171,7 +159,6 @@ pub(super) fn sync_readable(method: &Method, path: &str) -> bool {
         && matches!(what, "sync/settings" | "sync/paths" | "sync/state")
 }
 
-/// A device's sync settings and their version.
 async fn sync_settings(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -261,7 +248,6 @@ struct DeviceChange {
     scope: Option<Scope>,
 }
 
-/// Rename or re-scope a device.
 async fn update(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -316,7 +302,6 @@ struct Created {
     /// 8 characters, shown as two groups of four.
     code: String,
     expires_in: u64,
-    /// Pairing over plain http is allowed.
     allow_http: bool,
 }
 
@@ -341,7 +326,11 @@ async fn create(
         return Err(no_device());
     }
     let at = state.auth.instant();
-    let (id, code) = state.auth.pairings().create(name, req.scope, replace, at);
+    let (id, code) = state
+        .auth
+        .pairings
+        .lock()
+        .create(name, req.scope, replace, at);
     tracing::info!(scope = req.scope.as_str(), replace, "made a pairing code");
     Ok(secret(Created {
         id,
@@ -357,7 +346,7 @@ async fn status(
     Path(id): Path<String>,
 ) -> Answer {
     password_only(&access)?;
-    let status = state.auth.pairings().status(&id, state.auth.instant());
+    let status = state.auth.pairings.lock().status(&id, state.auth.instant());
     let status = status.ok_or_else(|| {
         Refusal::new(
             StatusCode::NOT_FOUND,
@@ -380,7 +369,7 @@ async fn close(
     Path(id): Path<String>,
 ) -> Answer {
     password_only(&access)?;
-    state.auth.pairings().close(&id);
+    state.auth.pairings.lock().close(&id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -415,15 +404,10 @@ async fn save_setup(
     Ok(Json(SetupResponse { setup }).into_response())
 }
 
-/// Whether a token handed over in answer to this request stays off the
-/// network unencrypted. Only two kinds of request qualify, both from a peer
-/// on this machine (coversyncd itself speaks plain http):
-///
-/// - one the proxy here received over HTTPS (`X-Forwarded-Proto: https`);
-/// - one that came straight from this machine, with no sign of a proxy.
-///
-/// A request a proxy forwarded over plain http is refused, whatever client
-/// it names: it came over a network.
+/// Whether a token sent in answer to this request stays off the network in the
+/// clear: it comes from this machine, and either a proxy here received it over
+/// HTTPS (`X-Forwarded-Proto`) or no proxy forwarded it. One a proxy forwarded
+/// over plain http came over a network, whatever client it names.
 fn private_transport(peer: Option<IpAddr>, headers: &HeaderMap) -> bool {
     if !peer.is_some_and(|ip| ip.to_canonical().is_loopback()) {
         return false;
@@ -499,7 +483,7 @@ async fn pair(
     let allow_http = db(&state, |s| s.pairing_setup()).await?.allow_http;
     if !allow_http && !private_transport(peer, &headers) {
         // Whoever saw the code on the way mustn't get to use it over HTTPS.
-        state.auth.pairings().cancel(&code);
+        state.auth.pairings.lock().cancel(&code);
         tracing::warn!(client = ?client, "pairing refused: plain http");
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
@@ -514,7 +498,7 @@ async fn pair(
         tracing::info!(client = ?client, "pairing refused: too many failed attempts");
         return Ok(super::too_many(wait));
     }
-    let redeemed = auth.pairings().redeem(&code, auth.instant());
+    let redeemed = auth.pairings.lock().redeem(&code, auth.instant());
     let claim = redeemed.inspect_err(|why| {
         auth.failed(&auth.pair_tries, limited);
         tracing::warn!(client = ?client, "failed pairing: {why:?}");
@@ -541,7 +525,7 @@ async fn pair(
             Ok(Some((device, _))) => pairing::State::Paired(*device),
             _ => pairing::State::Failed,
         };
-        s.auth.pairings().set_state(&id, state);
+        s.auth.pairings.lock().set_state(&id, state);
         Ok(issued?)
     })
     .await?;
