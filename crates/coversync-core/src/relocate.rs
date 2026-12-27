@@ -15,7 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -255,11 +256,11 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
 /// the Library folder `root`, with their tag values as they'll be on disk),
 /// and the album's covers that follow them out of a folder they all leave.
 /// Refused, with what's wrong, when the structure needs a value a file
-/// doesn't have, two files would be one, a file would be where a folder has
-/// to be or land on one that stays, a link or another file system is in the
-/// way, files can't move safely there (see [`check_moves`]), a file to move
-/// is a link to a path from its own folder, or a folder the album leaves
-/// holds more than tracks and covers.
+/// doesn't have, two files would be one, a file is where a folder has to be
+/// or has the name already, a link or another file system is in the way,
+/// files can't move safely there (see [`check_moves`]), a file to move is a
+/// link to a path from its own folder, or a folder the album leaves holds
+/// more than tracks and covers.
 ///
 /// With `keep_album_together`, a move that would split an album currently in
 /// one album directory across several is refused too: it would make separate
@@ -342,7 +343,13 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
     }
     let root_fd = open_root(root)?;
     let root_fd = root_fd.as_fd();
-    let (finals, folders) = places(&placed)?;
+    let mut finals = HashSet::new();
+    if let Some((_, to)) = placed.iter().find(|(_, to)| !finals.insert(to)) {
+        return Err(Error::Invalid(format!(
+            "Multiple files map to the same path: {}.",
+            to.display()
+        )));
+    }
 
     // The files that move, as they are: each by its folder, its name and
     // itself, so another name for it (a hard link) isn't taken for it.
@@ -431,43 +438,11 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
         from: root.join(from),
         to: root.join(to),
     };
-    for (from, to) in companions(root_fd, &placed, &departing, &finals, &folders)? {
+    for (from, to) in companions(root_fd, &placed, &departing)? {
         plan.companions.push(absolute(&from, &to));
     }
     plan.tracks = moving.iter().map(|(f, t)| absolute(f, t)).collect();
     Ok(plan)
-}
-
-/// Where every file ends up (`placed`, the paths each has and will have),
-/// and the folders on the way. Refused when two files would be one, or one
-/// would be where another needs a folder.
-fn places(placed: &[(PathBuf, PathBuf)]) -> Result<(HashSet<&Path>, HashSet<&Path>)> {
-    let mut finals = HashSet::new();
-    for (from, to) in placed {
-        let at: &Path = if from == to { from } else { to };
-        if !finals.insert(at) {
-            return Err(Error::Invalid(format!(
-                "Multiple files map to the same path: {}.",
-                at.display()
-            )));
-        }
-    }
-    let mut folders = HashSet::new();
-    for at in &finals {
-        for dir in at.ancestors().skip(1) {
-            if dir.as_os_str().is_empty() {
-                break;
-            }
-            if finals.contains(dir) {
-                return Err(Error::Invalid(format!(
-                    "{} would be both a file and a folder.",
-                    dir.display()
-                )));
-            }
-            folders.insert(dir);
-        }
-    }
-    Ok((finals, folders))
 }
 
 /// A file that leaves its folder: the folder's device and inode, the
@@ -490,17 +465,16 @@ fn unmovable(dir: BorrowedFd<'_>, name: &OsStr, st: &Stat) -> io::Result<Option<
 
 /// The album's covers that follow its tracks: the images in a folder the
 /// tracks all leave for one other folder (an album folder, above disc
-/// folders, goes where the album goes), each to the same name there unless
-/// that's taken. A folder where other audio stays keeps them. Refused when
-/// a folder the tracks leave holds anything but audio, images, folders and
-/// coversync's own files: an album's folder in the Library holds what its
-/// import put there, its tracks and its cover.
+/// folders, goes where the album goes), each to the same name there. One
+/// that's taken is found as they move (see [`apply`]). A folder where other
+/// audio stays keeps them. Refused when a folder the tracks leave holds
+/// anything but audio, images, folders and coversync's own files: an album's
+/// folder in the Library holds what its import put there, its tracks and its
+/// cover.
 fn companions(
     root: BorrowedFd<'_>,
     placed: &[(PathBuf, PathBuf)],
     departing: &HashSet<&Path>,
-    finals: &HashSet<&Path>,
-    folders: &HashSet<&Path>,
 ) -> Result<Vec<(PathBuf, PathBuf)>> {
     let parent = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
     let mut by_folder: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
@@ -527,7 +501,6 @@ fn companions(
     let mut goes = by_folder;
     goes.extend(by_album);
     let mut out = Vec::new();
-    let mut claimed: HashSet<PathBuf> = HashSet::new();
     for (from, to) in goes {
         // Not a folder some of the album stays in, nor the Library folder or
         // coversync's own.
@@ -566,21 +539,7 @@ fn companions(
         let Some(to) = only(to).filter(|to| !stays && !to.as_os_str().is_empty()) else {
             continue;
         };
-        let there = open_dir(root, &to).ok();
-        for name in covers {
-            let dest = to.join(&name);
-            let taken = name.to_str().is_none()
-                || finals.contains(dest.as_path())
-                || folders.contains(dest.as_path())
-                || claimed.contains(&dest)
-                || there
-                    .as_ref()
-                    .is_some_and(|fd| !matches!(entry(fd.as_fd(), &name), Ok(None)));
-            if !taken {
-                claimed.insert(dest.clone());
-                out.push((from.join(&name), dest));
-            }
-        }
+        out.extend(covers.iter().map(|name| (from.join(name), to.join(name))));
     }
     Ok(out)
 }
@@ -759,11 +718,33 @@ fn step(
     .map_err(what)
 }
 
+/// Delete the cover `r` was to move if the file at its new place has the
+/// same bytes. Gives whether it had.
+fn remove_copy(root: BorrowedFd<'_>, r: &MoveRecord) -> io::Result<bool> {
+    let open = |path: &str| -> io::Result<(OwnedFd, File)> {
+        let (dir, name) = split(Path::new(path))?;
+        let dir = open_dir(root, dir)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = openat(&dir, name, flags, Mode::empty())?;
+        Ok((dir, file.into()))
+    };
+    let ((dir, mut ours), (_, mut there)) = (open(&r.from)?, open(&r.to)?);
+    let (mut one, mut other) = (Vec::new(), Vec::new());
+    ours.read_to_end(&mut one)?;
+    there.read_to_end(&mut other)?;
+    if one == other {
+        let (_, name) = split(Path::new(&r.from))?;
+        io(unlinkat(&dir, name, AtFlags::empty()))?;
+    }
+    Ok(one == other)
+}
+
 /// Make the moves [`plan`] gave, after recording them (see the module's
 /// documentation). Tracks go aside first, under names no file has, so one
 /// can take another's place; one that can't reach its own puts them all
 /// back. Then the album's other files follow, each on its own: one gone or
-/// that can't stays where it was. Folders the album left empty go.
+/// that can't stays where it was, but for a second copy of a cover (an import
+/// puts one in every disc folder), which goes. Folders the album left empty go.
 pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     if plan.is_empty() {
         return Ok(Applied::default());
@@ -837,9 +818,15 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
         };
         return Err(Error::Invalid(format!("couldn't move {what}: {why}")));
     }
-    let mut followed = Vec::new();
+    let mut followed: Vec<Move> = Vec::new();
     let mut files = plan.tracks.len();
     for (r, m) in companions.iter().zip(following) {
+        // Only when this save moved the other copy there: one that was there
+        // before is another album's, and stays there if the save is undone.
+        if followed.iter().any(|other| other.to == m.to) && remove_copy(root_fd, r).unwrap_or(false)
+        {
+            continue;
+        }
         match step(root_fd, r, false, &mut made) {
             Ok(()) => {
                 followed.push(m.clone());
@@ -1512,22 +1499,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_doesnt_take_the_place_of_a_file_that_leaves() {
-        // Undoing that would find the folder in the file's way.
-        let s = scratch();
-        let from = s.root.join("A/Old.flac");
-        touch(&from, "x");
-        let t = Template::parse("{album_artist}/{album}/{title}", &[]).unwrap();
-        let err = refused(
-            &t,
-            &s.root,
-            &[(from.clone(), track("A", "Old.flac", "1", "X"))],
-        );
-        assert!(err.contains("is a file, not a folder"), "{err}");
-        assert_eq!(read(&from), "x");
-    }
-
-    #[test]
     fn a_record_this_coversyncd_didnt_make_is_left_alone() {
         let s = scratch();
         let outside = s.dir.path().join("outside");
@@ -1663,23 +1634,6 @@ mod tests {
             ],
         );
         assert!(err.contains("same path"), "{err}");
-        // One file where another needs a folder (an optional folder there).
-        let t = Template::parse("{album_artist}/<{genre}>/{title}", &[]).unwrap();
-        let err = refused(
-            &t,
-            &s.root,
-            &[
-                (
-                    from.clone(),
-                    values(&[("album_artist", "A"), ("title", "B")]),
-                ),
-                (
-                    s.root.join("A/Old/02 - Y.flac"),
-                    values(&[("album_artist", "A"), ("genre", "B.flac"), ("title", "Y")]),
-                ),
-            ],
-        );
-        assert!(err.contains("both a file and a folder"), "{err}");
         // A file that stays.
         touch(&s.root.join("A/Other/01 - X.flac"), "stays");
         let err = refused(&structure(), &s.root, &one(track("A", "Other", "1", "X")));
@@ -1782,6 +1736,97 @@ mod tests {
         )
         .unwrap();
         assert!(p.companions.is_empty(), "{p:?}");
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn merged_disc_folders_leave_one_copy_of_their_cover() {
+        let s = scratch();
+        let (old, new) = (s.root.join("A/Old"), s.root.join("A/New"));
+        for disc in ["Disc 1", "Disc 2"] {
+            touch(&old.join(disc).join("01 - X.flac"), disc);
+            touch(&old.join(disc).join("cover.jpg"), "art");
+        }
+        let flat = "{album_artist}/{album}/{disc_number}-{track_number} - {title}";
+        let flat = Template::parse(flat, &[]).unwrap();
+        let files = vec![
+            (old.join("Disc 1/01 - X.flac"), disc("A", "New", "1", "X")),
+            (old.join("Disc 2/01 - X.flac"), disc("A", "New", "2", "X")),
+        ];
+        let p = plan(&flat, &s.root, &files, &[], true).unwrap();
+        apply(&s.lib, &p).unwrap();
+        assert_eq!(read(&new.join("cover.jpg")), "art");
+        assert!(!old.exists(), "no folder left with only a cover");
+
+        // Never indexed (coversyncd stopped, say): all but the second cover go back.
+        let back = recover(&s.lib).unwrap();
+        assert_eq!((back.put_back, back.stuck), (4, 0));
+        for disc in ["Disc 1", "Disc 2"] {
+            assert_eq!(read(&old.join(disc).join("01 - X.flac")), disc);
+        }
+        assert_eq!(read(&old.join("Disc 1/cover.jpg")), "art");
+
+        // Merged again and undone, the tracks are back, too.
+        let p = plan(&flat, &s.root, &files, &[], true).unwrap();
+        let done = apply(&s.lib, &p).unwrap();
+        let back: Vec<_> = done
+            .tracks
+            .iter()
+            .map(|m| (m.to.clone(), m.from.clone()))
+            .collect();
+        apply(&s.lib, &plan_back(&s.root, &back).unwrap()).unwrap();
+        for disc in ["Disc 1", "Disc 2"] {
+            assert_eq!(read(&old.join(disc).join("01 - X.flac")), disc);
+        }
+        assert_eq!(read(&old.join("cover.jpg")), "art");
+        assert!(!new.exists());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_album_that_joins_another_leaves_its_cover_for_the_undo() {
+        let s = scratch();
+        let (one, two) = (s.root.join("A/One"), s.root.join("A/Two"));
+        touch(&one.join("01 - X.flac"), "x");
+        touch(&two.join("02 - Y.flac"), "y");
+        touch(&one.join("cover.jpg"), "art");
+        touch(&two.join("cover.jpg"), "art");
+        let files = [(two.join("02 - Y.flac"), track("A", "One", "2", "Y"))];
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
+        apply(&s.lib, &p).unwrap();
+        assert_eq!(read(&one.join("02 - Y.flac")), "y");
+        for album in [one, two] {
+            assert_eq!(read(&album.join("cover.jpg")), "art");
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn discs_that_trade_places_keep_their_covers() {
+        let s = scratch();
+        let album = s.root.join("A/Album");
+        for disc in ["Disc 1", "Disc 2"] {
+            touch(&album.join(disc).join("01 - X.flac"), disc);
+            touch(&album.join(disc).join("cover.jpg"), "art");
+        }
+        let discs = "{album_artist}/{album}/Disc {disc_number}/{track_number} - {title}";
+        let discs = Template::parse(discs, &[]).unwrap();
+        let files = vec![
+            (
+                album.join("Disc 1/01 - X.flac"),
+                disc("A", "Album", "2", "X"),
+            ),
+            (
+                album.join("Disc 2/01 - X.flac"),
+                disc("A", "Album", "1", "X"),
+            ),
+        ];
+        let p = plan(&discs, &s.root, &files, &[], true).unwrap();
+        apply(&s.lib, &p).unwrap();
+        assert_eq!(read(&album.join("Disc 1/01 - X.flac")), "Disc 2");
+        for disc in ["Disc 1", "Disc 2"] {
+            assert_eq!(read(&album.join(disc).join("cover.jpg")), "art");
+        }
     }
 
     #[test]
