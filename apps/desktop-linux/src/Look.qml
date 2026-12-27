@@ -2,8 +2,6 @@
 import QtQuick
 
 QtObject {
-    id: look
-
     // Dark only when the desktop says dark: with no preference (or no portal to ask) the page gets light, and
     // what the window draws goes with the page.
     property bool dark: Qt.styleHints.colorScheme === Qt.Dark

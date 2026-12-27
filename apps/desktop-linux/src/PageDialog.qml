@@ -1,4 +1,4 @@
-// A page's alert(), confirm() or prompt(), or a question of the app's own, over the page until it's answered.
+// A page's alert() or confirm(), or a question of the app's own, over the page until it's answered.
 // It looks as the web UI's dialogs do.
 import QtQuick
 import QtQuick.Effects
@@ -17,7 +17,6 @@ Item {
     readonly property bool fromApp: request !== null && request.fromApp === true
     readonly property int kind: request ? request.type : -1
     readonly property bool isAlert: kind === JavaScriptDialogRequest.DialogTypeAlert
-    readonly property bool isPrompt: kind === JavaScriptDialogRequest.DialogTypePrompt
     readonly property bool isLeave: kind === JavaScriptDialogRequest.DialogTypeBeforeUnload
 
     // It's answered, and the page behind can have the keyboard back.
@@ -33,8 +32,7 @@ Item {
             request.dialogReject();
         request = asked;
         shownAt = Date.now();
-        input.text = asked.defaultText;
-        (isPrompt ? input : card).forceActiveFocus();
+        card.forceActiveFocus();
     }
 
     function answer(accept) {
@@ -45,15 +43,15 @@ Item {
         if (!asked)
             return;
         if (accept)
-            asked.dialogAccept(input.text);
+            asked.dialogAccept();
         else
             asked.dialogReject();
         closed();
     }
 
-    // Tab goes round what the dialog has: a prompt's text, then its buttons.
+    // Tab goes round the dialog's buttons.
     function moveFocus(by) {
-        const stops = [input, cancelButton, acceptButton].filter(item => item.visible);
+        const stops = [cancelButton, acceptButton].filter(item => item.visible);
         const at = stops.findIndex(item => item.activeFocus);
         const to = at < 0 ? (by > 0 ? 0 : stops.length - 1) : (at + by + stops.length) % stops.length;
         stops[to].forceActiveFocus();
@@ -94,7 +92,7 @@ Item {
         border.color: dialog.look.borderStrong
         Accessible.role: Accessible.AlertMessage
         Accessible.name: message.text
-        // What the text and the buttons leave: Enter and Escape answer wherever the keyboard is.
+        // What the buttons leave: Enter and Escape answer wherever the keyboard is.
         Keys.onPressed: function (event) {
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
                 dialog.answer(true);
@@ -130,33 +128,6 @@ Item {
                 wrapMode: Text.Wrap
                 font.pixelSize: 15
                 lineHeight: 1.2
-            }
-
-            Rectangle {
-                visible: dialog.isPrompt
-                width: parent.width
-                height: 40
-                radius: 9
-                color: dialog.look.surface
-                border.color: input.activeFocus ? dialog.look.accent : dialog.look.border
-
-                TextInput {
-                    id: input
-
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    verticalAlignment: TextInput.AlignVCenter
-                    clip: true
-                    color: dialog.look.text
-                    selectionColor: dialog.look.accent
-                    selectedTextColor: dialog.look.accentText
-                    font.family: dialog.look.family
-                    font.pixelSize: 15
-                    selectByMouse: true
-                    Accessible.role: Accessible.EditableText
-                    Accessible.name: message.text
-                }
             }
 
             Row {

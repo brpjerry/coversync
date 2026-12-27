@@ -26,7 +26,6 @@ Item {
             asked = { multiple, folder };
             filesChosen(files);
         }
-        function consoleMessage(level, message, line, source) {}
         function renderTerminated(status, code) {}
         function openInBrowser(url) {}
         function answered(id, yes) {}
