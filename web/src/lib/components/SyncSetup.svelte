@@ -26,14 +26,15 @@
 	import SaveBar from './SaveBar.svelte';
 	import Segmented from './Segmented.svelte';
 	import Toggle from './Toggle.svelte';
-	import AddDevice from './AddDevice.svelte';
 	import DeviceSync from './DeviceSync.svelte';
 	import StructureField from './StructureField.svelte';
 
 	interface Props {
 		back: Back;
+		/** Opens Add device. */
+		onadd: () => void;
 	}
-	let { back }: Props = $props();
+	let { back, onadd }: Props = $props();
 
 	syncSetup.refresh();
 	devices.load();
@@ -42,17 +43,12 @@
 	// Each device's sync, read again as it moves on while this is open.
 	onMount(() => devices.watchSync());
 
-	let adding = $state(false);
 	/** The device being renamed or re-scoped, and its draft. */
 	let editing = $state<number | null>(null);
 	let draftName = $state('');
 	let draftScope = $state<Scope>('manage');
 
-	/** Bumped each time an editor opens, the same device's again included. */
-	let opened = 0;
-
 	function edit(d: Device) {
-		opened++;
 		syncing = null;
 		editing = d.id;
 		draftName = d.name;
@@ -60,56 +56,30 @@
 	}
 
 	async function saveEdit(d: Device) {
-		const mine = opened;
-		const [name, scope] = [draftName, draftScope];
-		const change: { name?: string; scope?: Scope } = {};
-		if (name.trim() !== d.name) change.name = name;
-		if (scope !== d.scope) change.scope = scope;
-		const saved = !Object.keys(change).length || (await devices.update(d.id, change));
-		// Only the editor that was saved closes, and only as it was saved: one
-		// opened since, or edited further meanwhile, stays.
-		const same = mine === opened && editing === d.id;
-		if (saved && same && draftName === name && draftScope === scope) editing = null;
+		const saved = await devices.update(d.id, draftName, draftScope);
+		// Another device's editor, opened meanwhile, stays.
+		if (saved && editing === d.id) editing = null;
 	}
 
 	/** The device whose sync settings are open, and their draft. */
 	let syncing = $state<number | null>(null);
-	let syncDraft = $state({
-		own: false,
-		structure: '',
-		opus: false,
-		bitrate: 192,
-		coverFile: true,
-		coverName: 'cover',
-		maxWidth: null as number | null,
-		auto: true,
-		quiet: 60 as number | null,
-		wifiOnly: true,
-		chargingOnly: false
-	});
+	let draft = $state<(DeviceSettings & { structure: string }) | null>(null);
+	/** It has a folder structure of its own, not the Library's. */
+	let own = $state(false);
 
 	/** Why Opus can't be chosen, if it can't. */
 	let noOpus = $state<string | null>(null);
 
 	function editSync(d: Device) {
 		if (!d.sync) return;
-		opened++;
 		editing = null;
 		syncing = d.id;
-		const s = d.sync.settings;
-		syncDraft = {
-			own: s.structure !== null,
-			// Its own starts from the Library's.
-			structure: s.structure ?? setup.saved.structure,
-			opus: s.audio.format === 'opus',
-			bitrate: s.audio.bitrate,
-			coverFile: s.art.cover_file,
-			coverName: s.art.cover_name,
-			maxWidth: s.art.max_width,
-			auto: s.auto.enabled,
-			quiet: s.auto.quiet_seconds,
-			wifiOnly: s.auto.wifi_only,
-			chargingOnly: s.auto.charging_only
+		const { settings } = d.sync;
+		own = settings.structure !== null;
+		// Its own starts from the Library's.
+		draft = {
+			...$state.snapshot(settings),
+			structure: settings.structure ?? setup.saved.structure
 		};
 		api.opusSupport().then(
 			(support) => (noOpus = support.unavailable),
@@ -118,32 +88,15 @@
 	}
 
 	async function saveSync(d: Device) {
-		const mine = opened;
-		const sent = JSON.stringify(syncDraft);
-		const width = syncDraft.maxWidth;
-		const quiet = syncDraft.quiet;
-		const settings: DeviceSettings = {
-			// Its own left blank is refused, not taken for the Library's.
-			structure: syncDraft.own ? syncDraft.structure : null,
-			audio: { format: syncDraft.opus ? 'opus' : 'original', bitrate: syncDraft.bitrate },
-			art: {
-				cover_file: syncDraft.coverFile,
-				cover_name: syncDraft.coverName,
-				max_width: width === null || Number.isNaN(width) ? null : Math.round(width)
-			},
-			auto: {
-				enabled: syncDraft.auto,
-				// Left empty: no wait.
-				// An emptied number field binds as undefined: no wait.
-				quiet_seconds: typeof quiet !== 'number' || Number.isNaN(quiet) ? 0 : Math.round(quiet),
-				wifi_only: syncDraft.wifiOnly,
-				charging_only: syncDraft.chargingOnly
-			}
-		};
-		const saved = await devices.saveSync(d.id, settings);
-		// As with renaming: only these settings as they were saved close.
-		const same = mine === opened && syncing === d.id && JSON.stringify(syncDraft) === sent;
-		if (saved && same) syncing = null;
+		if (!draft) return;
+		const { structure, auto } = draft;
+		const saved = await devices.saveSync(d.id, {
+			...draft,
+			structure: own ? structure : null,
+			// Left empty: no wait. A fraction may stay from before Automatic sync was turned off.
+			auto: { ...auto, quiet_seconds: Math.round(auto.quiet_seconds ?? 0) }
+		});
+		if (saved && syncing === d.id) syncing = null;
 	}
 
 	/** What a device's sync settings come to, in a line. */
@@ -208,7 +161,7 @@
 					<p>Paired apps and players. Each device has its own token.</p>
 				</div>
 				{#if devices.canManage}
-					<button class="btn primary add" onclick={() => (adding = true)}>
+					<button class="btn primary add" onclick={onadd}>
 						<Plus size={16} /> Add device
 					</button>
 				{/if}
@@ -325,7 +278,7 @@
 										manage={devices.canManage}
 									/>
 								{/if}
-								{#if syncing === d.id && d.sync && devices.canManage}
+								{#if draft && syncing === d.id && devices.canManage}
 									<form
 										class="sync-edit"
 										transition:slide={{ duration: 220, easing: cubicOut }}
@@ -342,11 +295,11 @@
 													{ value: false, label: 'Match Library' },
 													{ value: true, label: 'Custom' }
 												]}
-												bind:value={syncDraft.own}
+												bind:value={own}
 											/>
-											{#if syncDraft.own}
+											{#if own}
 												<StructureField
-													bind:value={syncDraft.structure}
+													bind:value={draft.structure}
 													separator={setup.saved.separator}
 													folder=""
 													suggestions={setup.suggestions}
@@ -370,19 +323,23 @@
 												<Segmented
 													label="Audio files"
 													options={[
-														{ value: false, label: 'Original files' },
-														{ value: true, label: 'Opus', disabled: !!noOpus && !syncDraft.opus }
+														{ value: 'original', label: 'Original files' },
+														{
+															value: 'opus',
+															label: 'Opus',
+															disabled: !!noOpus && draft.audio.format !== 'opus'
+														}
 													]}
-													bind:value={syncDraft.opus}
+													bind:value={draft.audio.format}
 												/>
-												{#if syncDraft.opus}
+												{#if draft.audio.format === 'opus'}
 													<Segmented
 														label="Opus bitrate"
 														options={OPUS_BITRATES.map((rate) => ({
 															value: rate,
 															label: `${rate}`
 														}))}
-														bind:value={syncDraft.bitrate}
+														bind:value={draft.audio.bitrate}
 													/>
 													<span class="muted">kbit/s</span>
 												{/if}
@@ -391,23 +348,23 @@
 												<p class="help">{noOpus}</p>
 											{:else}
 												<p class="help">
-													{syncDraft.opus
+													{draft.audio.format === 'opus'
 														? 'FLACs are converted to Opus on the server ahead of syncs. Lossy files, such as MP3s, are sent as they are.'
 														: 'Every file is sent as it is in the Library.'}
 												</p>
 											{/if}
 										</fieldset>
 										<Toggle
-											bind:checked={syncDraft.coverFile}
+											bind:checked={draft.art.cover_file}
 											label="Cover file"
 											description="Save album cover art as an image file alongside tracks."
 										/>
-										{#if syncDraft.coverFile}
+										{#if draft.art.cover_file}
 											<label class="inline-field" transition:slide={{ duration: 180 }}>
 												<span class="field-label">File name</span>
 												<input
 													class="input inset"
-													bind:value={syncDraft.coverName}
+													bind:value={draft.art.cover_name}
 													placeholder="cover"
 													maxlength="64"
 													spellcheck="false"
@@ -427,7 +384,7 @@
 													step="1"
 													inputmode="numeric"
 													placeholder="No limit"
-													bind:value={syncDraft.maxWidth}
+													bind:value={draft.art.max_width}
 												/>
 												<span class="muted">pixels</span>
 											</label>
@@ -438,11 +395,11 @@
 											</p>
 										</div>
 										<Toggle
-											bind:checked={syncDraft.auto}
+											bind:checked={draft.auto.enabled}
 											label="Automatic sync"
 											description="Sync automatically when the Library changes and on a schedule. When off, sync only runs manually."
 										/>
-										{#if syncDraft.auto}
+										{#if draft.auto.enabled}
 											<div class="auto" transition:slide={{ duration: 180 }}>
 												<label class="inline-field">
 													<span class="field-label">Wait after changes</span>
@@ -454,13 +411,13 @@
 														step="1"
 														inputmode="numeric"
 														placeholder="0"
-														bind:value={syncDraft.quiet}
+														bind:value={draft.auto.quiet_seconds}
 													/>
 													<span class="muted">seconds, to batch multiple edits into one sync</span>
 												</label>
-												<Toggle bind:checked={syncDraft.wifiOnly} label="Only on Wi-Fi" nested />
+												<Toggle bind:checked={draft.auto.wifi_only} label="Only on Wi-Fi" nested />
 												<Toggle
-													bind:checked={syncDraft.chargingOnly}
+													bind:checked={draft.auto.charging_only}
 													label="Only while charging"
 													nested
 												/>
@@ -524,10 +481,6 @@
 		/>
 	{/if}
 </SetupPane>
-
-{#if adding}
-	<AddDevice onclose={() => (adding = false)} />
-{/if}
 
 <style>
 	/* The button wraps under the text when there's no room beside it. */
