@@ -240,6 +240,7 @@ async fn a_copied_folder_is_adopted_where_it_lies() {
     // The Library copied in by hand, one album reorganised, and a file
     // of the user's own.
     copy_dir(&d.library, &root);
+    std::fs::remove_dir_all(root.join(".coversync")).unwrap();
     std::fs::create_dir_all(root.join("Elsewhere")).unwrap();
     std::fs::rename(
         root.join("Artist B/Album Two/01 - Three.flac"),

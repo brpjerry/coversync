@@ -328,12 +328,7 @@ fn temp_schema() -> String {
     format!(
         "CREATE TEMP TABLE lib_root (
             root    TEXT NOT NULL,
-            prefix  INTEGER NOT NULL,
-            -- 1 when the Library's own database is attached; 0 while its
-            -- folder is indexed in memory (no database yet, or none possible).
-            stored  INTEGER NOT NULL,
-            -- Why the folder can't hold its database, if it can't.
-            problem TEXT
+            prefix  INTEGER NOT NULL
          );
          CREATE TEMP VIEW library_tracks AS
             SELECT -(r.prefix * {ID_SPAN} + t.id) AS id, r.root || '/' || t.path AS path,
@@ -363,39 +358,19 @@ fn source(collection: Collection) -> &'static str {
     }
 }
 
-/// The Library folder attached, and how.
-struct Attached {
-    root: PathBuf,
-    prefix: i64,
-    stored: bool,
-    problem: Option<String>,
-}
-
-fn attached(conn: &Connection) -> Result<Option<Attached>> {
-    Ok(conn
-        .query_row(
-            "SELECT root, prefix, stored, problem FROM temp.lib_root",
-            [],
-            |r| {
-                Ok(Attached {
-                    root: PathBuf::from(r.get::<_, String>(0)?),
-                    prefix: r.get(1)?,
-                    stored: r.get(2)?,
-                    problem: r.get(3)?,
-                })
-            },
-        )
-        .optional()?)
-}
-
-/// The Library folder whose tracks are indexed, if one is.
+/// The Library folder attached, if one is.
 fn library_root(conn: &Connection) -> Result<Option<PathBuf>> {
-    Ok(attached(conn)?.map(|a| a.root))
+    Ok(conn
+        .query_row("SELECT root FROM temp.lib_root", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .map(PathBuf::from))
 }
 
 /// The attached Library's id and counter, if a Library folder is attached.
 fn library_version(conn: &Connection) -> Result<Option<LibraryVersion>> {
-    if attached(conn)?.is_none() {
+    if library_root(conn)?.is_none() {
         return Ok(None);
     }
     Ok(Some(LibraryVersion {
@@ -410,19 +385,10 @@ fn existing_dir(folder: Option<&str>) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// A random track id prefix for a new Library index (see [`ID_SPAN`]). An
-/// index rebuilt in memory gets a new one too: its rows are numbered afresh,
-/// so ids from before must not name its tracks.
+/// A random track id prefix for a new Library (see [`ID_SPAN`]).
 fn new_prefix() -> i64 {
     use std::hash::{BuildHasher, RandomState};
     1 + (RandomState::new().hash_one(()) % ((1 << 20) - 1)) as i64
-}
-
-/// A Library index started here (new, or in memory) is filled by this
-/// build's tag reader (see [`Library::tag_reader`]).
-fn start_reader(conn: &Connection, schema: &str) -> Result<()> {
-    let custom = library_setup_on(conn)?.rules.custom_tags;
-    put_setting(conn, schema, TAG_READER, &crate::tags::reader(&custom))
 }
 
 /// Where `collection`'s tag reader marker is kept.
@@ -433,94 +399,47 @@ fn reader_schema(collection: Collection) -> &'static str {
     }
 }
 
-/// Index `dir` (or nothing, with no `dir`) in an empty in-memory database.
-/// It gets a Library id of its own, like the track id prefix: its rows and
-/// counter start afresh, so what a client knew from before doesn't apply.
-fn attach_memory(conn: &Connection, dir: Option<&Path>, problem: Option<&str>) -> Result<()> {
+/// Attach an empty database in memory as `lib`, for while no Library is open.
+fn attach_none(conn: &Connection) -> Result<()> {
     let _ = conn.execute("DETACH DATABASE lib", []);
     conn.execute("ATTACH DATABASE ':memory:' AS lib", [])?;
     create_library(conn, "lib")?;
-    start_reader(conn, "lib")?;
     conn.execute("DELETE FROM temp.lib_root", [])?;
-    if let Some(dir) = dir {
-        conn.execute(
-            "INSERT INTO temp.lib_root (root, prefix, stored, problem) VALUES (?1, ?2, 0, ?3)",
-            params![dir.to_string_lossy(), new_prefix(), problem],
-        )?;
-    }
     Ok(())
 }
 
-/// Attach `dir`'s own database as `lib`, creating it if the folder has none.
-/// Tracks of `carry`, the same folder indexed in memory, move into a
-/// database created now. Returns whether the database is new. On failure the
-/// database attached before stays attached.
-fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool> {
+/// Attach `dir`'s own database as `lib`, making it if the folder has none. On
+/// failure the database attached before stays attached.
+fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
     let db = dir.join(LIBRARY_DB);
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent)?;
     }
     conn.execute("ATTACH DATABASE ?1 AS lib_new", [db.to_string_lossy()])?;
-    let prepared = (|| -> Result<(i64, bool)> {
+    let prepared = (|| -> Result<i64> {
         create_library(conn, "lib_new")?;
         renew_if_restored(conn, "lib_new")?;
         // SQLite opens a file it can't write read-only without saying so;
         // writing the prefix (again) checks the file and its folder, which
         // holds the journal, take writes.
-        if let Some(prefix) = get_setting::<i64>(conn, "lib_new", "track_id_prefix")? {
-            put_setting(conn, "lib_new", "track_id_prefix", &prefix)?;
-            return Ok((prefix, false));
-        }
-        let prefix = carry.unwrap_or_else(new_prefix);
+        let prefix = get_setting(conn, "lib_new", "track_id_prefix")?.unwrap_or_else(new_prefix);
         put_setting(conn, "lib_new", "track_id_prefix", &prefix)?;
-        start_reader(conn, "lib_new")?;
-        if carry.is_some() {
-            // The index carries on, as clients may have seen it: the same
-            // rows and generations, under the same id and counter, and no id
-            // it gave out, even to a track since removed, is given out again.
-            let cols = [
-                "id",
-                "path",
-                "album_dir",
-                "added_at",
-                "hash",
-                "hash_size",
-                "hash_mtime_ns",
-                "content_generation",
-            ]
-            .iter()
-            .chain(DATA_COLUMNS)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-            conn.execute_batch(&format!(
-                "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
-                 INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
-                 DELETE FROM lib_new.sqlite_sequence WHERE name = 'tracks';
-                 INSERT INTO lib_new.sqlite_sequence
-                    SELECT * FROM lib.sqlite_sequence WHERE name = 'tracks';
-                 INSERT OR REPLACE INTO lib_new.settings
-                    SELECT * FROM lib.settings
-                    WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}',
-                        '{TAG_READER}');"
-            ))?;
-        }
-        Ok((prefix, true))
+        Ok(prefix)
     })();
     let _ = conn.execute("DETACH DATABASE lib_new", []);
-    let (prefix, created) = prepared?;
+    let prefix = prepared?;
     conn.execute("DETACH DATABASE lib", [])?;
     if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS lib", [db.to_string_lossy()]) {
-        attach_memory(conn, Some(dir), Some(&e.to_string()))?;
+        attach_none(conn)?;
         return Err(e.into());
     }
     conn.execute("DELETE FROM temp.lib_root", [])?;
     conn.execute(
-        "INSERT INTO temp.lib_root (root, prefix, stored) VALUES (?1, ?2, 1)",
+        "INSERT INTO temp.lib_root (root, prefix) VALUES (?1, ?2)",
         params![dir.to_string_lossy(), prefix],
     )?;
     remember_library(conn);
-    Ok(created)
+    Ok(())
 }
 
 /// Give the Library database in `schema` a new id if its counter is lower
@@ -554,15 +473,12 @@ fn renew_if_restored(conn: &Connection, schema: &str) -> Result<()> {
     Ok(())
 }
 
-/// Note how far the attached Library's counter has got, if its database is
-/// kept in its folder (see [`renew_if_restored`]). Run after the Library's
-/// writes commit, so it never notes more than the database holds. A failure
-/// only costs noticing a restore, so it is logged rather than returned.
+/// Note how far the attached Library's counter has got (see
+/// [`renew_if_restored`]). Run after the Library's writes commit, so it never
+/// notes more than the database holds. A failure only costs noticing a
+/// restore, so it is logged rather than returned.
 fn remember_library(conn: &Connection) {
     let noted = (|| -> Result<()> {
-        if !attached(conn)?.is_some_and(|a| a.stored) {
-            return Ok(());
-        }
         if let Some(v) = library_version(conn)? {
             conn.execute(
                 "INSERT INTO main.seen_libraries (id, generation) VALUES (?1, ?2)
@@ -777,7 +693,7 @@ fn hidden_flags<'a, T>(
 /// Library setup as stored across the local and attached Library databases.
 fn library_setup_on(conn: &Connection) -> Result<LibrarySetup> {
     let mut setup: LibrarySetup = get_setting(conn, "main", "library_setup")?.unwrap_or_default();
-    if attached(conn)?.is_some_and(|a| a.stored)
+    if library_root(conn)?.is_some()
         && let Some(own) = get_setting::<LibrarySetup>(conn, "lib", "library_setup")?
     {
         setup = LibrarySetup {
@@ -906,6 +822,8 @@ pub struct CoverJob {
 
 pub struct Library {
     conn: Mutex<Connection>,
+    /// Why the folder in Library setup isn't open, if one is set and it isn't.
+    problem: Mutex<Option<String>>,
 }
 
 /// A track's path relative to the folder it was found in (`Track::rel_path`).
@@ -1275,13 +1193,10 @@ fn attention_with_structure(
 }
 
 /// Once a Library's own database is attached: take its setup over the copy
-/// kept locally, unless that copy holds edits saved while the database
-/// wasn't open; a new database starts from the local copy.
+/// kept locally. A new database starts from the local copy.
 fn adopt_or_store_setup(conn: &Connection, mirror: &LibrarySetup) -> Result<()> {
-    let pending = get_setting::<bool>(conn, "main", PENDING)?.unwrap_or(false);
-    let own = get_setting::<LibrarySetup>(conn, "lib", "library_setup")?;
-    match own {
-        Some(own) if !pending => {
+    match get_setting::<LibrarySetup>(conn, "lib", "library_setup")? {
+        Some(own) => {
             let setup = LibrarySetup {
                 folder: mirror.folder.clone(),
                 ..own
@@ -1292,18 +1207,11 @@ fn adopt_or_store_setup(conn: &Connection, mirror: &LibrarySetup) -> Result<()> 
             }
         }
         // One a newer build wrote is kept, even though this one can't read it.
-        None if !pending && raw_setting(conn, "lib", "library_setup")?.is_some() => {}
-        _ => put_setting(conn, "lib", "library_setup", &own_setup(mirror))?,
-    }
-    if pending {
-        conn.execute("DELETE FROM main.settings WHERE key = ?1", [PENDING])?;
+        None if raw_setting(conn, "lib", "library_setup")?.is_some() => {}
+        None => put_setting(conn, "lib", "library_setup", &own_setup(mirror))?,
     }
     Ok(())
 }
-
-/// Local setting: Library setup was saved for the same folder while its
-/// database wasn't open, so the local copy wins when it is.
-const PENDING: &str = "library_setup_pending";
 
 /// An upsert into `table` of the `head` columns, the data columns, then the
 /// `kept` columns, which an existing row only takes when the parameter after
@@ -1352,9 +1260,10 @@ impl Library {
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         create_tables(&conn, "main", LOCAL_DB, 9..=9, LOCAL_SCHEMA)?;
         conn.execute_batch(&temp_schema())?;
-        attach_memory(&conn, None, None)?;
+        attach_none(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            problem: Mutex::new(None),
         })
     }
 
@@ -1362,36 +1271,55 @@ impl Library {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Follow Library setup's folder: attach its own database if it has one,
-    /// or else index it in memory. The database is only created by an import
-    /// (see [`Library::prepare_library`]), so choosing a folder by mistake
-    /// leaves nothing behind in it. Run this exclusively with scans, imports
-    /// and tag writes, since it can switch the Library they work on.
+    /// Follow Library setup's folder: attach the database in it, or go without
+    /// a Library while there's none there. Only saving the setup makes one, so
+    /// nothing is written into the mount point of a disk that isn't mounted.
+    /// Run this exclusively with scans, imports and tag writes, since it can
+    /// switch the Library they work on.
     pub fn refresh_library(&self) -> Result<()> {
-        self.follow_library(false)
+        let conn = self.conn();
+        let mirror: LibrarySetup = get_setting(&conn, "main", "library_setup")?.unwrap_or_default();
+        let Some(folder) = &mirror.folder else {
+            return self.close_library(&conn, None);
+        };
+        // A database that can't be looked at just now is still there.
+        let Some(dir) = existing_dir(Some(folder))
+            .filter(|dir| dir.join(LIBRARY_DB).try_exists().unwrap_or(true))
+        else {
+            return self.close_library(&conn, Some(format!(
+                "The Library folder {folder} isn't available: there's no Library database in it. If its disk isn't mounted, mount it and rescan. To start a new Library there, clear the folder, save, then choose it again."
+            )));
+        };
+        if library_root(&conn)?.as_ref() == Some(&dir) {
+            return Ok(());
+        }
+        if let Err(e) = attach_library(&conn, &dir) {
+            return self.close_library(
+                &conn,
+                Some(format!(
+                    "The database in the Library folder {folder} can't be opened: {e}"
+                )),
+            );
+        }
+        tracing::info!(folder = %dir.display(), "Library database attached");
+        self.set_problem(None);
+        adopt_or_store_setup(&conn, &mirror)
     }
 
-    /// Before an import: create the Library folder and its database if need
-    /// be, and fail, before anything is copied, if the database can't be kept
-    /// there.
-    pub fn prepare_library(&self, folder: &Path) -> Result<()> {
-        std::fs::create_dir_all(folder)?;
-        self.follow_library(true)?;
-        let conn = self.conn();
-        let here = folder.canonicalize()?;
-        match attached(&conn)? {
-            Some(a) if a.stored && a.root == here => Ok(()),
-            Some(Attached {
-                problem: Some(p), ..
-            }) => Err(Error::Invalid(format!(
-                "Can't store the Library database in {}: {p}",
-                folder.display()
-            ))),
-            _ => Err(Error::Invalid(format!(
-                "{} doesn't match the Library folder configured in Library setup.",
-                folder.display()
-            ))),
+    /// Go without a Library, because of `problem` if a folder is set.
+    fn close_library(&self, conn: &Connection, problem: Option<String>) -> Result<()> {
+        if let Some(problem) = &problem {
+            tracing::warn!("{problem}");
         }
+        self.set_problem(problem);
+        if library_root(conn)?.is_some() {
+            attach_none(conn)?;
+        }
+        Ok(())
+    }
+
+    fn set_problem(&self, problem: Option<String>) {
+        *self.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem;
     }
 
     /// The Library folder attached, if one is.
@@ -1399,63 +1327,12 @@ impl Library {
         library_root(&self.conn())
     }
 
-    /// Whether the Library folder attached has its own database (rather
-    /// than being indexed in memory, before its first import).
-    pub fn library_stored(&self) -> Result<bool> {
-        Ok(attached(&self.conn())?.is_some_and(|a| a.stored))
-    }
-
-    /// Why the Library folder can't hold its database, if it can't: it is
-    /// then indexed for this session only, and imports are refused.
-    pub fn library_problem(&self) -> Result<Option<String>> {
-        Ok(attached(&self.conn())?.and_then(|a| a.problem))
-    }
-
-    fn follow_library(&self, create: bool) -> Result<()> {
-        let conn = self.conn();
-        let mirror: LibrarySetup = get_setting(&conn, "main", "library_setup")?.unwrap_or_default();
-        let target = existing_dir(mirror.folder.as_deref());
-        let current = attached(&conn)?;
-        let Some(dir) = target else {
-            if current.is_some() {
-                attach_memory(&conn, None, None)?;
-            }
-            return Ok(());
-        };
-        let has_db = dir.join(LIBRARY_DB).is_file();
-        let carry = match current {
-            Some(a) if a.root == dir => {
-                // Indexed in memory: move to the folder's database once there
-                // is one to open, or one is wanted. One that failed is tried
-                // again, in case it has been fixed.
-                if a.stored || !(create || has_db) {
-                    return Ok(());
-                }
-                Some(a.prefix)
-            }
-            _ => None,
-        };
-        if create || has_db {
-            match attach_file(&conn, &dir, carry) {
-                Ok(created) => {
-                    adopt_or_store_setup(&conn, &mirror)?;
-                    tracing::info!(folder = %dir.display(), created, "Library database attached");
-                    return Ok(());
-                }
-                Err(e) => {
-                    tracing::warn!(folder = %dir.display(), "Library database unavailable: {e}");
-                    let problem = e.to_string();
-                    if carry.is_some() {
-                        conn.execute("UPDATE temp.lib_root SET problem = ?1", [&problem])?;
-                    } else {
-                        attach_memory(&conn, Some(&dir), Some(&problem))?;
-                    }
-                    return Ok(());
-                }
-            }
-        }
-        attach_memory(&conn, Some(&dir), None)?;
-        Ok(())
+    /// Why the folder in Library setup isn't open, if one is set and it isn't.
+    pub fn library_problem(&self) -> Option<String> {
+        self.problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Tracks in a coversync Library database in `folder`, if it holds one.
@@ -1500,23 +1377,23 @@ impl Library {
     pub fn sync_catalog(&self, values: bool) -> Result<Option<Catalog>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let attached = attached(&tx)?.filter(|a| a.root.is_dir());
-        let (Some(library), Some(a)) = (library_version(&tx)?, attached) else {
+        let root = library_root(&tx)?.filter(|r| r.is_dir());
+        let (Some(library), Some(root)) = (library_version(&tx)?, root) else {
             return Ok(None);
         };
         let hider = library_setup_on(&tx)?.rules.hide_tracks.matcher();
         let rows: Vec<(CatalogTrack, String)> = tx
-            .prepare(
-                "SELECT id, path, album_id, CASE WHEN ?1 THEN tag_values ELSE '' END,
-                    size, mtime_ns, added_at,
+            .prepare(&format!(
+                "SELECT -(prefix * {ID_SPAN} + id), path, album_id,
+                    CASE WHEN ?1 THEN tag_values ELSE '' END, size, mtime_ns, added_at,
                     CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END,
                     title, format = 'FLAC'
-                FROM lib.tracks ORDER BY path",
-            )?
+                FROM lib.tracks JOIN temp.lib_root ORDER BY path"
+            ))?
             .query_map([values], |r| {
                 Ok((
                     CatalogTrack {
-                        id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
+                        id: r.get(0)?,
                         path: r.get(1)?,
                         album_id: r.get(2)?,
                         values: r.get(3)?,
@@ -1551,7 +1428,7 @@ impl Library {
         };
         Ok(Some(Catalog {
             library,
-            root: a.root,
+            root,
             tracks,
         }))
     }
@@ -1560,7 +1437,7 @@ impl Library {
     /// without a Library folder, or while a file isn't hashed yet.
     pub fn content_hashes(&self) -> Result<Option<HashSet<String>>> {
         let conn = self.conn();
-        if attached(&conn)?.is_none() {
+        if library_root(&conn)?.is_none() {
             return Ok(None);
         }
         let hashes = conn
@@ -2877,8 +2754,7 @@ impl Library {
     /// [`crate::tags::reader`]). Releases up to v0.2.3 kept a number here,
     /// which reads as None, as this text does to them: going back or forward
     /// reads every file again. The Inbox's is kept in the local database, the
-    /// Library's in its own (which can be another's, a folder switched to; one
-    /// started here starts current).
+    /// Library's in its own (which can be another's, a folder switched to).
     pub fn tag_reader(&self, collection: Collection) -> Result<Option<String>> {
         get_setting(&self.conn(), reader_schema(collection), TAG_READER)
     }
@@ -2903,32 +2779,47 @@ impl Library {
         library_setup_on(&self.conn())
     }
 
-    /// Save Library setup. Pointing it at another folder that already holds
-    /// a coversync Library opens that Library with its own rules, which
-    /// replace the ones given; the saved setup is returned. Like
-    /// [`Library::refresh_library`], run it exclusively with scans, imports
-    /// and tag writes.
+    /// Save Library setup, and return it as saved. A folder other than before
+    /// is made if need be, and gets a database; a Library already in it is
+    /// opened with its own rules, which replace the ones given. Nothing is
+    /// saved when that fails, nor while the folder set before isn't available.
+    /// Like [`Library::refresh_library`], run it exclusively with scans,
+    /// imports and tag writes.
     pub fn set_library_setup(&self, setup: LibrarySetup) -> Result<LibrarySetup> {
         let setup = setup.normalize()?;
-        {
-            let conn = self.conn();
-            let before: Option<LibrarySetup> = get_setting(&conn, "main", "library_setup")?;
-            put_setting(&conn, "main", "library_setup", &setup)?;
-            let target = existing_dir(setup.folder.as_deref());
-            let open = attached(&conn)?.filter(|a| a.stored).map(|a| a.root);
-            if target.is_some() && open == target {
-                put_setting(&conn, "lib", "library_setup", &own_setup(&setup))?;
-            } else if before.is_some_and(|b| b.folder == setup.folder) {
-                // The same folder, with its database not open (the disk is
-                // away, say): these edits win over its rules once it is.
-                put_setting(&conn, "main", PENDING, &true)?;
-            } else {
-                // Another folder: a Library already there keeps its own rules.
-                conn.execute("DELETE FROM main.settings WHERE key = ?1", [PENDING])?;
-            }
-        }
+        // The folder set before may be back.
         self.refresh_library()?;
-        self.library_setup()
+        let conn = self.conn();
+        let before: Option<LibrarySetup> = get_setting(&conn, "main", "library_setup")?;
+        let open = library_root(&conn)?;
+        let refused = |why: String| Error::Invalid(format!("Nothing was saved. {why}"));
+        if open.is_some() && open == existing_dir(setup.folder.as_deref()) {
+            put_setting(&conn, "lib", "library_setup", &own_setup(&setup))?;
+        } else if let Some(folder) = &setup.folder {
+            if before.is_some_and(|b| b.folder == setup.folder) {
+                return Err(refused(self.library_problem().unwrap_or_default()));
+            }
+            let dir = Path::new(folder);
+            if !dir.is_dir() {
+                std::fs::create_dir(dir).map_err(|e| {
+                    refused(format!(
+                        "The Library folder {folder} can't be created ({e}). The folder above it must exist and be writable by coversyncd."
+                    ))
+                })?;
+            }
+            attach_library(&conn, &dir.canonicalize()?).map_err(|e| {
+                refused(format!(
+                    "The Library folder {folder} can't hold its database: {e}"
+                ))
+            })?;
+            self.set_problem(None);
+        }
+        put_setting(&conn, "main", "library_setup", &setup)?;
+        match setup.folder {
+            Some(_) => adopt_or_store_setup(&conn, &setup)?,
+            None => self.close_library(&conn, None)?,
+        }
+        library_setup_on(&conn)
     }
 
     pub fn appearance(&self) -> Result<AppearanceSetup> {
@@ -3712,7 +3603,6 @@ mod tests {
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
             .unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 7),
             file("/m/a/1.flac", "a", &["title"]),
@@ -3783,7 +3673,6 @@ mod tests {
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
         let imported = |rel: &str, album: &str, mtime: i64, at: i64| {
             let mut f = library_file(&root, rel, album, mtime);
             f.0.added = Some(at);
@@ -3839,7 +3728,6 @@ mod tests {
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
         (temp, dir, root, lib)
     }
 
@@ -3919,7 +3807,7 @@ mod tests {
         drop(local);
 
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
+        assert_eq!(lib.library_problem(), None);
         assert_eq!(objects(&lib), all);
         assert_eq!(library_version(&lib), version);
         assert_eq!(track_id(&lib, root.join("A/1.flac")), id);
@@ -3941,7 +3829,7 @@ mod tests {
         };
         set_version(&root.join(LIBRARY_DB), 5);
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        let problem = lib.library_problem().unwrap().unwrap();
+        let problem = lib.library_problem().unwrap();
         let refused = "library.sqlite3 was made before coversync 0.1.0";
         assert!(problem.contains(refused), "{problem}");
         drop(lib);
@@ -4183,21 +4071,10 @@ mod tests {
         for name in ["A", "B", "A"] {
             let root = dir.join(name);
             lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.prepare_library(&root).unwrap();
             ids.push(library_version(&lib).id);
         }
         assert_ne!(ids[0], ids[1]);
         assert_eq!(ids[0], ids[2]);
-        // A folder only indexed in memory gets a new one every time.
-        let away = dir.join("C");
-        std::fs::create_dir_all(&away).unwrap();
-        lib.set_library_setup(with_folder(&away, &[])).unwrap();
-        let first = library_version(&lib).id;
-        lib.set_library_setup(with_folder(&dir.join("A"), &[]))
-            .unwrap();
-        lib.set_library_setup(with_folder(&away, &[])).unwrap();
-        assert_ne!(library_version(&lib).id, first);
-        assert!(!ids.contains(&first));
     }
 
     // Bugs caught: 1, False positives: 0
@@ -4230,7 +4107,6 @@ mod tests {
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
             .unwrap();
         // The file was deleted by hand and the album imported again before
@@ -4258,7 +4134,6 @@ mod tests {
         let lib = Library::open_in(&dir.join("old")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
             .unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let id = lib
@@ -4334,7 +4209,6 @@ mod tests {
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let jobs = lib.cover_jobs(None).unwrap();
@@ -4381,7 +4255,6 @@ mod tests {
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let job = lib.cover_jobs(None).unwrap().remove(0);
@@ -4437,7 +4310,6 @@ mod tests {
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
             .unwrap();
-        lib.prepare_library(&dir.join("Lib")).unwrap();
         let root = lib.library_folder().unwrap().unwrap();
         let copies = || {
             [
@@ -4589,155 +4461,110 @@ mod tests {
         assert_eq!(version(&lib), None);
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_database_is_created_by_the_first_import() {
+    fn saving_a_folder_makes_it_a_library() {
         let (_temp, dir) = temp_dir(&["state"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        let saved = lib
-            .set_library_setup(with_folder(&root, &["title", "genre"]))
-            .unwrap();
-        assert_eq!(lib.library_setup().unwrap(), saved);
-        assert!(!root.exists(), "the folder is created on the first import");
-
-        // A folder that exists is indexed in memory until then.
-        std::fs::create_dir_all(root.join("A")).unwrap();
-        lib.refresh_library().unwrap();
-        assert!(!root.join(".coversync").exists());
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        lib.upsert(&[library_file(&root, "A/2.flac", "A", 1)])
-            .unwrap();
-        let gone = track_id(&lib, root.join("A/2.flac")).unwrap();
-        lib.remove_paths(&[root.join("A/2.flac")]).unwrap();
-        let before = track_id(&lib, root.join("A/1.flac")).unwrap();
-        let version = library_version(&lib);
-        assert_eq!(version.generation, 5);
-
-        // The import creates the database and keeps what was indexed, with
-        // its id and counter.
-        lib.prepare_library(&root).unwrap();
-        assert!(root.join(LIBRARY_DB).is_file());
-        assert_eq!(Library::library_in(&root), Some(1));
-        assert_eq!(lib.library_setup().unwrap(), saved);
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(track_id(&lib, root.join("A/1.flac")), Some(before));
-        assert_eq!(albums[0].added_at, 1);
-        assert_eq!(library_version(&lib), version);
-        assert_eq!(changed(&lib, 0), [("A/1.flac".into(), 3)]);
-        // Nor does it give out an id it gave before: A/2.flac's was the
-        // highest.
-        lib.upsert(&[library_file(&root, "A/3.flac", "A", 1)])
-            .unwrap();
-        let id = track_id(&lib, root.join("A/3.flac")).unwrap();
-        assert!(id.abs() > gone.abs(), "{id} after {gone}");
-    }
-
-    #[test]
-    fn edits_saved_while_the_folder_is_away_win() {
-        let (_temp, dir) = temp_dir(&["state", "other", "Lib"]);
-        let root = dir.join("Lib");
-        let away = dir.join("Lib.away");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &["title", "genre"]))
-            .unwrap();
-        lib.prepare_library(&root).unwrap();
-        drop(lib);
-
-        // The disk is unplugged; setup is edited and saved meanwhile.
-        std::fs::rename(&root, &away).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &["artist"]))
-            .unwrap();
-        std::fs::rename(&away, &root).unwrap();
-        lib.refresh_library().unwrap();
-        assert_eq!(lib.library_setup().unwrap().rules.required_tags, ["artist"]);
-        drop(lib);
-        // The Library's own database has them too.
-        let other = Library::open_in(&dir.join("other")).unwrap();
-        let opened = other.set_library_setup(with_folder(&root, &[])).unwrap();
-        assert_eq!(opened.rules.required_tags, ["artist"]);
-    }
-
-    #[test]
-    fn track_ids_of_another_library_name_nothing() {
-        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let mut ids = Vec::new();
-        for name in ["A", "B"] {
-            let root = dir.join(name);
-            lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.prepare_library(&root).unwrap();
-            lib.upsert(&[library_file(&root, "x/1.flac", "x", 1)])
-                .unwrap();
-            ids.push(track_id(&lib, root.join("x/1.flac")).unwrap());
-        }
-        // Both are row 1 of their own database.
-        assert_ne!(ids[0], ids[1]);
-        assert_eq!(lib.track_path(ids[0]).unwrap(), None);
-        assert_eq!(
-            lib.track_path(ids[1]).unwrap(),
-            Some(dir.join("B/x/1.flac"))
+        // Not the folders above it: a disk that isn't mounted isn't made up.
+        assert!(
+            lib.set_library_setup(with_folder(&root.join("Music"), &[]))
+                .is_err()
         );
-        assert_eq!(lib.track_path(-1).unwrap(), None);
+        assert!(!root.exists());
+        assert_eq!(lib.library_setup().unwrap().folder, None);
+
+        let saved = lib
+            .set_library_setup(with_folder(&root, &["title"]))
+            .unwrap();
+        assert_eq!(Library::library_in(&root), Some(0));
+        drop(lib);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        assert_eq!(lib.library_folder().unwrap(), Some(root));
+        assert_eq!(lib.library_setup().unwrap(), saved);
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_folder_that_cant_hold_the_database_is_indexed_in_memory() {
+    fn a_folder_that_cant_hold_a_database_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::create_dir(root.join("probe")).is_ok() {
+        let (_temp, dir, root, lib) = new_library();
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
+            .unwrap();
+        let setup = lib.library_setup().unwrap();
+        let shut = dir.join("Shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::create_dir(shut.join("probe")).is_ok() {
             return; // Running as root: permissions don't stop writes.
         }
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
+        let refused = lib
+            .set_library_setup(with_folder(&shut, &["title"]))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Permission denied"), "{refused}");
+        // The Library before it stays open.
+        assert_eq!(lib.library_setup().unwrap(), setup);
+        assert_eq!(lib.library_problem(), None);
+        assert!(track_id(&lib, root.join("A/1.flac")).is_some());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_library_whose_disk_is_away_is_left_alone() {
+        let (_temp, dir, root, mut lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
-        assert!(lib.prepare_library(&root).is_err());
-        assert!(lib.library_problem().unwrap().is_some());
-        // Still browsable this session.
-        assert_eq!(
-            lib.albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None
-            )
-            .unwrap()
-            .len(),
-            1
-        );
-        // Once the folder is fixed, the next import gets its database.
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        lib.prepare_library(&root).unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
-        assert_eq!(Library::library_in(&root), Some(1));
+        let (setup, version) = (lib.library_setup().unwrap(), library_version(&lib));
+        let id = track_id(&lib, root.join("A/1.flac"));
+        let away = dir.join("Away");
+        for restarted in [false, true] {
+            // Its mount point is an empty folder.
+            std::fs::rename(&root, &away).unwrap();
+            std::fs::create_dir(&root).unwrap();
+            if restarted {
+                drop(lib);
+                lib = Library::open_in(&dir.join("state")).unwrap();
+            }
+            lib.refresh_library().unwrap();
+            assert_eq!(lib.library_folder().unwrap(), None);
+            assert!(lib.library_problem().unwrap().contains("isn't available"));
+            assert!(
+                lib.set_library_setup(with_folder(&root, &["title"]))
+                    .is_err()
+            );
+            assert_eq!(lib.library_setup().unwrap(), setup);
+            assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+
+            std::fs::remove_dir(&root).unwrap();
+            std::fs::rename(&away, &root).unwrap();
+            lib.refresh_library().unwrap();
+            assert_eq!(lib.library_problem(), None);
+            assert_eq!(library_version(&lib), version);
+            assert_eq!(track_id(&lib, root.join("A/1.flac")), id);
+        }
+
+        // Another folder, or none, can be chosen meanwhile.
+        for folder in [Some(dir.join("Other").display().to_string()), None] {
+            lib.set_library_setup(with_folder(&root, &[])).unwrap();
+            std::fs::rename(&root, &away).unwrap();
+            lib.refresh_library().unwrap();
+            assert!(lib.library_problem().is_some());
+            let other = LibrarySetup {
+                folder,
+                ..Default::default()
+            };
+            assert_eq!(lib.set_library_setup(other.clone()).unwrap(), other);
+            assert_eq!(lib.library_problem(), None);
+            std::fs::rename(&away, &root).unwrap();
+        }
     }
 
     #[test]
     fn a_database_that_cant_be_written_is_retried_once_fixed() {
         use std::os::unix::fs::PermissionsExt;
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
         drop(lib);
@@ -4751,38 +4578,38 @@ mod tests {
         if std::fs::create_dir(own.join("probe")).is_ok() {
             return; // Running as root: permissions don't stop writes.
         }
-        // SQLite would open it read-only; it is indexed in memory instead.
+        // SQLite would open it read-only.
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert!(lib.library_problem().unwrap().is_some());
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        assert_eq!(lib.file_stats().unwrap().len(), 1);
+        assert!(lib.library_problem().unwrap().contains("can't be opened"));
+        assert_eq!(lib.library_folder().unwrap(), None);
 
         mode(0o755).unwrap();
         db_mode(0o644).unwrap();
         lib.refresh_library().unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
+        assert_eq!(lib.library_problem(), None);
         assert_eq!(lib.file_stats().unwrap().len(), 1);
     }
 
     #[test]
-    fn rebuilding_an_in_memory_index_does_not_retarget_old_ids() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let open = |rel: &str| {
-            let lib = Library::open_in(&dir.join("state")).unwrap();
+    fn track_ids_of_another_library_name_nothing() {
+        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let mut ids = Vec::new();
+        for name in ["A", "B"] {
+            let root = dir.join(name);
             lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.upsert(&[library_file(&root, rel, "A", 1)]).unwrap();
-            lib
-        };
-        let lib = open("A/1.flac");
-        let id = track_id(&lib, root.join("A/1.flac")).unwrap();
-        drop(lib);
-
-        // A different file is row 1 once the index is rebuilt.
-        let lib = open("A/2.flac");
-        assert_eq!(lib.track_path(id).unwrap(), None);
-        assert!(!root.join(".coversync").exists());
+            lib.upsert(&[library_file(&root, "x/1.flac", "x", 1)])
+                .unwrap();
+            ids.push(track_id(&lib, root.join("x/1.flac")).unwrap());
+        }
+        // Both are row 1 of their own database.
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(lib.track_path(ids[0]).unwrap(), None);
+        assert_eq!(
+            lib.track_path(ids[1]).unwrap(),
+            Some(dir.join("B/x/1.flac"))
+        );
+        assert_eq!(lib.track_path(-1).unwrap(), None);
     }
 
     #[test]

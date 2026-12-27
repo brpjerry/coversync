@@ -14,9 +14,8 @@ use super::import::{ImportParams, execute_import_unified};
 use super::setup::{
     HideTracksPatch, InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
 };
-use super::tags::{dry_run_album_tags, update_album_tags};
+use super::tags::update_album_tags;
 use crate::Shared;
-use crate::api::TagWriteError;
 use crate::events::Notice;
 use crate::samples::flac;
 use crate::scan_now;
@@ -291,14 +290,18 @@ async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
     let mut lib_setup = state.lib.library_setup().unwrap();
     lib_setup.rules.required_tags = vec!["genre".into()];
     state.lib.set_library_setup(lib_setup).unwrap();
-    rusqlite::Connection::open(tmp.path().join("state").join(coversync_core::db::LOCAL_DB))
-        .unwrap()
-        .execute(
-            "UPDATE settings SET value = json_set(value, '$.structure', '{album')
+    rusqlite::Connection::open(
+        tmp.path()
+            .join("library")
+            .join(coversync_core::db::LIBRARY_DB),
+    )
+    .unwrap()
+    .execute(
+        "UPDATE settings SET value = json_set(value, '$.structure', '{album')
              WHERE key = 'library_setup'",
-            [],
-        )
-        .unwrap();
+        [],
+    )
+    .unwrap();
     assert!(state.lib.library_setup().unwrap().template().is_err());
 
     // No genre, and none of the album artist the default structure needs.
@@ -550,54 +553,6 @@ async fn patch_library_and_inbox_setup_preserves_untouched_fields() {
         state.lib.acoustid_key().unwrap().as_deref(),
         Some("secret-key-1234")
     );
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
-async fn dry_run_refuses_move_without_stored_library_db() {
-    let tmp = tempfile::tempdir().unwrap();
-    let state = setup_state(tmp.path());
-    let library = tmp.path().join("library");
-    // Place a track directly in Library before any import (so no .coversync DB exists).
-    flac(
-        &library.join("Artist/Old/01.flac"),
-        &[
-            "ALBUM=Old",
-            "ALBUMARTIST=Artist",
-            "ARTIST=Artist",
-            "TITLE=Song",
-            "TRACKNUMBER=1",
-        ],
-    );
-    scan_now(&state);
-    assert!(!state.lib.library_stored().unwrap());
-
-    let album_id = list_albums(
-        &state,
-        ListAlbumsParams {
-            collection: Collection::Library,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap()
-    .albums[0]
-        .id
-        .clone();
-    let detail = state.lib.album(&album_id).unwrap().unwrap();
-    let rename = HashMap::from([("album".into(), "Renamed".into())]);
-
-    let dry = dry_run_album_tags(
-        &state,
-        album_id.clone(),
-        detail.version.clone(),
-        rename.clone(),
-        HashMap::new(),
-    )
-    .await;
-    let real = update_album_tags(&state, album_id, detail.version, rename, HashMap::new()).await;
-    assert!(matches!(dry, Err(TagWriteError::Api(_))));
-    assert!(matches!(real, Err(TagWriteError::Api(_))));
 }
 
 // Bugs caught: 0, False positives: 0

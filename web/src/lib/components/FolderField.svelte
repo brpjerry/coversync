@@ -16,12 +16,14 @@
 		label: string;
 		placeholder: string;
 		/**
-		 * Inbox folders must exist; a Library folder can be created on first import, an
-		 * uploads folder by the first upload, and a trash folder once files go there.
+		 * Inbox folders must exist; a Library folder can be created on Save, an uploads
+		 * folder by the first upload, and a trash folder once files go there.
 		 */
 		purpose: 'inbox' | 'library' | 'uploads' | 'trash';
 		/** The folder as saved, to tell switching to another library from keeping this one. */
 		saved?: string;
+		/** Why the folder as saved isn't available, if it isn't. */
+		problem?: string | null;
 		/** The folder used while the field is empty, checked in its place. */
 		fallback?: string;
 	}
@@ -32,6 +34,7 @@
 		placeholder,
 		purpose,
 		saved,
+		problem = null,
 		fallback = ''
 	}: Props = $props();
 
@@ -55,8 +58,7 @@
 		checking = true;
 		const timer = setTimeout(async () => {
 			try {
-				// Uploads and the trash folder are made only where the folder holding them is.
-				const s = await api.checkFolder(path, purpose === 'uploads' || purpose === 'trash');
+				const s = await api.checkFolder(path);
 				if (mine === seq) status = s;
 			} catch (e) {
 				if (mine === seq) {
@@ -73,6 +75,7 @@
 	type Tone = 'ok' | 'info' | 'library' | 'warn' | 'error';
 	let verdict = $derived.by((): { tone: Tone; text: string } | null => {
 		if (error) return { tone: 'error', text: error };
+		if (problem && value.trim() === saved) return { tone: 'error', text: problem };
 		if (purpose === 'trash') return trashVerdict();
 		if (!value.trim() && !fallback.trim())
 			return purpose === 'library'
@@ -85,16 +88,13 @@
 			return { tone: 'error', text: "That's a file, not a folder." };
 		if (!status.exists) {
 			if (purpose === 'inbox') return { tone: 'error', text: 'Folder not found.' };
-			if (purpose === 'uploads')
-				return status.creatable
-					? { tone: 'info', text: "Doesn't exist yet; will be created on first upload." }
-					: {
-							tone: 'error',
-							text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
-						};
+			const when = purpose === 'uploads' ? 'on first upload' : 'when you save';
 			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; will be created on first import." }
-				: { tone: 'error', text: "Doesn't exist and coversyncd can't create it here." };
+				? { tone: 'info', text: `Doesn't exist yet; will be created ${when}.` }
+				: {
+						tone: 'error',
+						text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
+					};
 		}
 		if (!status.writable)
 			return purpose === 'inbox'
@@ -104,10 +104,11 @@
 							tone: 'error',
 							text: 'Read-only for coversyncd. Choose a writable folder for uploads.'
 						}
-					: { tone: 'error', text: 'Read-only for coversyncd; imports will fail.' };
+					: { tone: 'error', text: 'Read-only for coversyncd. Choose a writable folder.' };
 		if (purpose === 'uploads') return { tone: 'ok', text: 'Ready for uploads.' };
-		if (purpose === 'library' && status.library !== null && value.trim() !== saved) {
+		if (purpose === 'library' && value.trim() !== saved) {
 			const n = status.library;
+			if (n === null) return { tone: 'info', text: 'Saving starts a new library here.' };
 			const holds =
 				n === 0
 					? 'Contains an existing coversync library (0 tracks).'

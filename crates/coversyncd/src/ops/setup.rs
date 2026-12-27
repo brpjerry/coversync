@@ -64,7 +64,7 @@ pub(crate) fn apply_library_setup(
     }
     let adopted = saved != setup;
     Ok((
-        setup_response(saved, adopted, s.lib.library_problem()?),
+        setup_response(saved, adopted, s.lib.library_problem()),
         rescan,
     ))
 }

@@ -157,12 +157,6 @@ fn found_art(lib: &Library, album_id: &str) -> Option<(Art, String)> {
     }
 }
 
-/// Whether this process may create files at `path`, judged by the nearest
-/// existing ancestor (missing folders are created on import).
-pub fn creatable(path: &Path) -> bool {
-    path.ancestors().find(|p| p.exists()).is_some_and(writable)
-}
-
 /// `access(2)` rather than mode bits, so read-only mounts count as not writable.
 pub fn writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -291,13 +285,12 @@ pub fn plan(
     if detail.album.collection == Collection::Library {
         problems.push("This album is already in the Library.".into());
     }
-    match &folder {
-        None => problems.push("Choose a library folder in Library setup first.".into()),
-        Some(f) if !creatable(Path::new(f)) => {
+    match (&folder, lib.library_problem()) {
+        (None, _) => problems.push("Choose a library folder in Library setup first.".into()),
+        (_, Some(problem)) => problems.push(problem),
+        (Some(f), _) if !writable(Path::new(f)) => {
             problems.push(format!("coversyncd can't write to the library folder {f}."))
         }
-        // A Library database that couldn't be opened is tried again by the
-        // import itself (`prepare_library`), before anything is copied.
         _ => {}
     }
 
@@ -575,8 +568,7 @@ pub fn execute(
 ) -> Result<ImportResult> {
     // Not the scan progress the UI shows.
     let progress = &Progress::default();
-    // The Library folder may hold its own database (with its own rules) that
-    // isn't open yet.
+    // The Library folder may have gone, or come back, since the last scan.
     lib.refresh_library()?;
     let setup = lib.library_setup()?;
     let custom = &setup.rules.custom_tags;
@@ -618,9 +610,6 @@ pub fn execute(
             .as_deref()
             .expect("ready plans have a folder"),
     );
-    // The first import creates the Library folder and its database; nothing
-    // is copied, hidden or deleted unless the database is there to index it.
-    lib.prepare_library(&folder)?;
     let root = lib.library_folder()?.ok_or(Error::NotFound)?;
 
     let mut sources = Vec::new();

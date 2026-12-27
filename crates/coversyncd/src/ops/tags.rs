@@ -165,18 +165,13 @@ pub async fn dry_run_album_tags(
                 placed.push((path, values));
             }
             let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
-            let plan = relocate::plan(&template, &root, &placed, custom, keep_together)
-                .map_err(|e| match e {
-                    coversync_core::Error::Invalid(m) => {
-                        coversync_core::Error::Invalid(format!("{m} Nothing would be saved."))
-                    }
-                    e => e,
-                })?;
-            if !plan.is_empty() && !s.lib.library_stored()? {
-                return Err(coversync_core::Error::Invalid(
-                    "Moving files to match the folder structure requires the Library database (created on first import). Nothing would be saved.".into(),
-                ));
-            }
+            let plan = relocate::plan(&template, &root, &placed, custom, keep_together);
+            let plan = plan.map_err(|e| match e {
+                coversync_core::Error::Invalid(m) => {
+                    coversync_core::Error::Invalid(format!("{m} Nothing would be saved."))
+                }
+                e => e,
+            })?;
             planned_moves = format_plan_moves(&root, &plan);
         }
 

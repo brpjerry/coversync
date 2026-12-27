@@ -237,7 +237,7 @@ def import_flow(d, out, tag, library_folder):
     """Set up a library folder and import every album of the Inbox into it."""
     d.open_setup("Library")
     d.clear_and_type("#library-folder", library_folder)
-    d.wait("return /created on first import|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
+    d.wait("return /created when you save|starts a new library|Ready for imports/.test(document.querySelector('.folder-field').textContent)")
     d.click(".suggestion:nth-child(2)")
     d.wait("return !!document.querySelector('.example .path')")
     d.shot(out / f"8a-library-location-{tag}.png")

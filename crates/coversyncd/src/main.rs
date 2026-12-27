@@ -151,15 +151,15 @@ impl AppState {
             .clone()
     }
 
-    /// The folders to index, from the Inbox and Library settings.
+    /// The folders to index, from the Inbox settings, and the open Library's.
     pub(crate) fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
         let setup = self.lib.inbox_setup()?;
-        let library = self.lib.library_setup()?.folder;
+        let library = self.lib.library_folder()?;
         Ok(index_roots(setup.folder, setup.uploads, library))
     }
 }
 
-/// The folders to index: the Inbox and Library folders that are there, and
+/// The folders to index: the Inbox folder if it's there, the Library's, and
 /// an uploads folder outside the Inbox folder, indexed as part of the Inbox
 /// (one inside it is anyway). One that's there but can't be looked at is
 /// among them, for the scan to report and keep what it knows of it. All
@@ -167,34 +167,25 @@ impl AppState {
 fn index_roots(
     inbox: Option<String>,
     uploads: Option<String>,
-    library: Option<String>,
+    library: Option<PathBuf>,
 ) -> Vec<(PathBuf, Collection)> {
-    let mut roots: Vec<_> = [(inbox, Collection::Inbox), (library, Collection::Library)]
-        .into_iter()
-        .filter_map(|(folder, c)| {
-            let path = PathBuf::from(folder?);
-            match path.canonicalize() {
-                Ok(p) => Some((p, c)),
-                Err(e) if !scan::is_gone(&e) => Some((resolved(&path), c)),
-                Err(e) => {
-                    // A library folder is created on first import.
-                    if c == Collection::Inbox {
-                        tracing::warn!(path = %path.display(), "Inbox folder unavailable: {e}");
-                    }
-                    None
-                }
-            }
-        })
-        .collect();
-    // Created by the first upload, so it may not exist yet; and the Inbox
-    // and Library folders may not be there either.
-    let uploads = uploads
-        .map(PathBuf::from)
-        .and_then(|u| match u.canonicalize() {
-            Ok(p) => Some(p),
-            Err(e) => (!scan::is_gone(&e)).then(|| resolved(&u)),
-        });
-    if let Some(uploads) = uploads
+    let there = |folder: &String| {
+        let path = PathBuf::from(folder);
+        match path.canonicalize() {
+            Err(e) if scan::is_gone(&e) => None,
+            found => Some(found.unwrap_or_else(|_| resolved(&path))),
+        }
+    };
+    let mut roots = Vec::new();
+    if let Some(folder) = &inbox {
+        match there(folder) {
+            Some(inbox) => roots.push((inbox, Collection::Inbox)),
+            None => tracing::warn!("Inbox folder {folder} unavailable"),
+        }
+    }
+    roots.extend(library.map(|root| (root, Collection::Library)));
+    // Created by the first upload, so it may not exist yet.
+    if let Some(uploads) = uploads.as_ref().and_then(there)
         && !roots.iter().any(|(r, _)| uploads.starts_with(r))
     {
         roots.push((uploads, Collection::Inbox));
@@ -544,9 +535,9 @@ mod tests {
         std::fs::create_dir_all(dir.join("Uploads")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let s = |p: &str| Some(dir.join(p).display().to_string());
-        // The Inbox disk isn't mounted, and nothing was imported yet.
+        // The Inbox disk isn't mounted.
         assert_eq!(
-            index_roots(s("Inbox"), s("Uploads"), s("Library")),
+            index_roots(s("Inbox"), s("Uploads"), None),
             [(dir.join("Uploads"), Collection::Inbox)]
         );
         assert_eq!(
@@ -554,9 +545,8 @@ mod tests {
             [(dir.join("Uploads"), Collection::Inbox)]
         );
         std::fs::create_dir_all(dir.join("Inbox/Uploads")).unwrap();
-        std::fs::create_dir_all(dir.join("Library")).unwrap();
         assert_eq!(
-            index_roots(s("Inbox"), s("Uploads"), s("Library")),
+            index_roots(s("Inbox"), s("Uploads"), Some(dir.join("Library"))),
             [
                 (dir.join("Inbox"), Collection::Inbox),
                 (dir.join("Library"), Collection::Library),
