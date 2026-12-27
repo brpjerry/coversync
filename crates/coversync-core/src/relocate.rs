@@ -818,31 +818,21 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
         };
         return Err(Error::Invalid(format!("couldn't move {what}: {why}")));
     }
-    // Not a folder tracks moved into: discs that trade places keep their covers.
-    let into = parents(tracks, |r| &r.to);
-    let left = |r: &MoveRecord| {
-        !into
-            .iter()
-            .any(|dir| Path::new(&r.from).parent() == Some(dir))
-    };
-    let (mut followed, mut taken) = (Vec::new(), Vec::new());
+    let mut followed: Vec<Move> = Vec::new();
     let mut files = plan.tracks.len();
     for (r, m) in companions.iter().zip(following) {
+        // Only when this save moved the other copy there: one that was there
+        // before is another album's, and stays there if the save is undone.
+        if followed.iter().any(|other| other.to == m.to) && remove_copy(root_fd, r).unwrap_or(false)
+        {
+            continue;
+        }
         match step(root_fd, r, false, &mut made) {
             Ok(()) => {
                 followed.push(m.clone());
                 files += 1;
             }
-            Err((e, _)) if e.kind() == io::ErrorKind::AlreadyExists && left(r) => taken.push(r),
             Err((e, what)) => tracing::warn!("{what} stays: {e}"),
-        }
-    }
-    // After all of them, so none goes for one that then moves on.
-    for r in taken {
-        match remove_copy(root_fd, r) {
-            Ok(true) => {}
-            Ok(false) => tracing::warn!("{} stays: {} is another picture", r.from, r.to),
-            Err(e) => tracing::warn!("{} stays: {e}", r.from),
         }
     }
     prune(root_fd, &parents(&records, |r| &r.from));
@@ -1764,11 +1754,21 @@ mod tests {
             (old.join("Disc 2/01 - X.flac"), disc("A", "New", "2", "X")),
         ];
         let p = plan(&flat, &s.root, &files, &[], true).unwrap();
-        let done = apply(&s.lib, &p).unwrap();
+        apply(&s.lib, &p).unwrap();
         assert_eq!(read(&new.join("cover.jpg")), "art");
         assert!(!old.exists(), "no folder left with only a cover");
 
-        // Undone, the tracks are back.
+        // Never indexed (coversyncd stopped, say): all but the second cover go back.
+        let back = recover(&s.lib).unwrap();
+        assert_eq!((back.put_back, back.stuck), (4, 0));
+        for disc in ["Disc 1", "Disc 2"] {
+            assert_eq!(read(&old.join(disc).join("01 - X.flac")), disc);
+        }
+        assert_eq!(read(&old.join("Disc 1/cover.jpg")), "art");
+
+        // Merged again and undone, the tracks are back, too.
+        let p = plan(&flat, &s.root, &files, &[], true).unwrap();
+        let done = apply(&s.lib, &p).unwrap();
         let back: Vec<_> = done
             .tracks
             .iter()
@@ -1780,6 +1780,24 @@ mod tests {
         }
         assert_eq!(read(&old.join("cover.jpg")), "art");
         assert!(!new.exists());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_album_that_joins_another_leaves_its_cover_for_the_undo() {
+        let s = scratch();
+        let (one, two) = (s.root.join("A/One"), s.root.join("A/Two"));
+        touch(&one.join("01 - X.flac"), "x");
+        touch(&two.join("02 - Y.flac"), "y");
+        touch(&one.join("cover.jpg"), "art");
+        touch(&two.join("cover.jpg"), "art");
+        let files = [(two.join("02 - Y.flac"), track("A", "One", "2", "Y"))];
+        let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
+        apply(&s.lib, &p).unwrap();
+        assert_eq!(read(&one.join("02 - Y.flac")), "y");
+        for album in [one, two] {
+            assert_eq!(read(&album.join("cover.jpg")), "art");
+        }
     }
 
     // Bugs caught: 0, False positives: 0

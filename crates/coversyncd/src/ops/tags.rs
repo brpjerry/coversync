@@ -81,8 +81,9 @@ pub fn format_plan_moves(root: &FsPath, plan: &relocate::Plan) -> Vec<PlannedMov
     moves
 }
 
-/// Validate unified tag edits and compute exact relocation moves in memory
-/// without modifying any files on disk.
+/// Validate unified tag edits and compute the moves in memory without
+/// modifying any files on disk. A cover listed may turn out not to move (see
+/// [`relocate::apply`]).
 pub async fn dry_run_album_tags(
     state: &Shared,
     id: String,

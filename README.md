@@ -76,9 +76,9 @@ This is an early-stage project designed for a single user with a password (see
   moves every non-conforming album the same way saving each album would, and
   lists any albums that couldn't be moved along with the reason. When all tracks
   in a folder move to the same destination folder, cover images move with them
-  unless other audio files remain behind. A cover whose filename already exists
-  there is deleted if both files are identical, and stays otherwise. Empty
-  folders are deleted. A Library album folder should contain only what
+  unless the filename already exists there or other audio files remain behind.
+  Disc folders that merge into one folder leave one copy of identical covers.
+  Empty folders are deleted. A Library album folder should contain only what
   import placed there (its tracks and cover art); a save that would leave other
   files behind in a vacated folder is rejected. Moved tracks retain their IDs
   and import dates, so clients referencing a track at its previous path still
