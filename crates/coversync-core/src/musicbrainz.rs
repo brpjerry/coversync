@@ -90,6 +90,25 @@ fn unreachable(service: &'static str) -> impl Fn(ureq::Error) -> Error {
     move |e| Error::Remote(format!("Couldn't reach {service}: {e}"))
 }
 
+/// Send a request to `service` in its turn. Over the rate limit (429) or on a
+/// server error it's sent again, up to twice, after the wait asked for.
+fn send(
+    service: &'static str,
+    throttle: &Throttle,
+    request: impl Fn() -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut retries = 0;
+    loop {
+        throttle.wait();
+        let res = request().map_err(unreachable(service))?;
+        if retries == 2 || !matches!(res.status().as_u16(), 429 | 500..=599) {
+            return Ok(res);
+        }
+        retries += 1;
+        throttle.backoff(retry_delay(&res, Duration::from_secs(1 + retries)));
+    }
+}
+
 /// Looks things up on AcoustID and MusicBrainz, answering from `cache` what
 /// was asked before.
 #[derive(Clone, Copy)]
@@ -519,49 +538,40 @@ fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Val
         form.push((format!("duration.{i}"), duration.to_string()));
         form.push((format!("fingerprint.{i}"), fingerprint.to_string()));
     }
-    for attempt in 0.. {
-        ACOUSTID.wait();
-        let mut res = AGENT
+    let mut res = send("AcoustID", &ACOUSTID, || {
+        AGENT
             .post(ACOUSTID_URL)
             .send_form(form.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .map_err(unreachable("AcoustID"))?;
-        let status = res.status().as_u16();
-        if (status == 429 || status == 503) && attempt < 2 {
-            std::thread::sleep(Duration::from_secs(1 + attempt));
-            continue;
-        }
-        let body: LookupResponse = res
-            .body_mut()
-            .with_config()
-            .limit(64 << 20)
-            .read_json()
-            .map_err(|e| {
-                Error::Remote(format!(
-                    "AcoustID returned an invalid response (HTTP {status}): {e}"
-                ))
-            })?;
-        if body.status == "ok" {
-            let mut out = vec![serde_json::Value::Array(Vec::new()); prints.len()];
-            for entry in body.fingerprints {
-                if let (Some(slot), Some(results)) = (out.get_mut(entry.index), entry.results) {
-                    *slot = results;
-                }
+    })?;
+    let status = res.status().as_u16();
+    let body: LookupResponse = res
+        .body_mut()
+        .with_config()
+        .limit(64 << 20)
+        .read_json()
+        .map_err(|e| {
+            Error::Remote(format!(
+                "AcoustID returned an invalid response (HTTP {status}): {e}"
+            ))
+        })?;
+    if body.status == "ok" {
+        let mut out = vec![serde_json::Value::Array(Vec::new()); prints.len()];
+        for entry in body.fingerprints {
+            if let (Some(slot), Some(results)) = (out.get_mut(entry.index), entry.results) {
+                *slot = results;
             }
-            return Ok(out);
         }
-        let err = body.error.unwrap_or(ServiceError {
-            code: 0,
-            message: format!("HTTP {status}"),
-        });
-        return Err(match err.code {
-            // 4: invalid API key; 5: invalid/disabled application.
-            4 | 5 => {
-                Error::Invalid("AcoustID rejected the API key. Check it in Inbox setup.".into())
-            }
-            _ => Error::Remote(format!("AcoustID: {}", err.message)),
-        });
+        return Ok(out);
     }
-    unreachable!()
+    let err = body.error.unwrap_or(ServiceError {
+        code: 0,
+        message: format!("HTTP {status}"),
+    });
+    Err(match err.code {
+        // 4: invalid API key; 5: invalid/disabled application.
+        4 | 5 => Error::Invalid("AcoustID rejected the API key. Check it in Inbox setup.".into()),
+        _ => Error::Remote(format!("AcoustID: {}", err.message)),
+    })
 }
 
 // ---- MusicBrainz ----
@@ -822,31 +832,21 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
             "tests don't ask MusicBrainz: {request}"
         )));
     }
-    for attempt in 0.. {
-        MUSICBRAINZ.wait();
-        let mut req = AGENT.get(url).header("Accept", "application/json");
-        for (k, v) in query {
-            req = req.query(*k, *v);
-        }
-        let mut res = req.call().map_err(unreachable("MusicBrainz"))?;
-        match res.status().as_u16() {
-            200 => {
-                return res
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|e| unreadable("MusicBrainz", e));
-            }
-            404 => return Err(Error::NotFound),
-            // Over the rate limit, or briefly unavailable.
-            429 | 503 if attempt < 2 => {
-                MUSICBRAINZ.backoff(retry_delay(&res, Duration::from_secs(2 + attempt)));
-            }
-            status => {
-                return Err(Error::Remote(format!("MusicBrainz returned HTTP {status}")));
-            }
-        }
+    let mut res = send("MusicBrainz", &MUSICBRAINZ, || {
+        AGENT
+            .get(url)
+            .header("Accept", "application/json")
+            .query_pairs(query.iter().copied())
+            .call()
+    })?;
+    match res.status().as_u16() {
+        200 => res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| unreadable("MusicBrainz", e)),
+        404 => Err(Error::NotFound),
+        status => Err(Error::Remote(format!("MusicBrainz returned HTTP {status}"))),
     }
-    unreachable!()
 }
 
 /// Quote a value for a MusicBrainz (Lucene) search query.
@@ -865,16 +865,6 @@ fn phrase(value: &str) -> String {
 
 const COVER_ART_URL: &str = "https://coverartarchive.org";
 
-/// Images come from the Internet Archive, which can take a while over a big one.
-static ART_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
-        .timeout_global(Some(Duration::from_secs(120)))
-        .http_status_as_error(false)
-        .build()
-        .into()
-});
-
 /// Where a front cover came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -891,34 +881,26 @@ enum Fetched {
 }
 
 fn fetch_image(url: &str, limit: usize, throttle: &Throttle) -> Result<Fetched> {
-    let mut res = 'call: {
-        for attempt in 0.. {
-            throttle.wait();
-            let res = ART_AGENT
-                .get(url)
-                .call()
-                .map_err(unreachable("Cover Art Archive"))?;
-            match res.status().as_u16() {
-                200 => break 'call res,
-                // 403 and 410: an image the Internet Archive no longer
-                // serves, though the Cover Art Archive still lists it.
-                403 | 404 | 410 => return Ok(Fetched::Missing),
-                // Cover Art Archive sits behind MetaBrainz's rate-limiting
-                // gateway (429 with Retry-After), and the Internet Archive
-                // behind it has bad moments (5xx).
-                status @ (429 | 500..=599) if attempt < 2 => {
-                    let fallback = Duration::from_secs(attempt + if status == 429 { 2 } else { 1 });
-                    throttle.backoff(retry_delay(&res, fallback));
-                }
-                status => {
-                    return Err(Error::Remote(format!(
-                        "Cover Art Archive returned HTTP {status}"
-                    )));
-                }
-            }
+    let mut res = send("Cover Art Archive", throttle, || {
+        // From the Internet Archive, which can take a while over a big one.
+        AGENT
+            .get(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .call()
+    })?;
+    match res.status().as_u16() {
+        200 => {}
+        // 403 and 410: an image the Internet Archive no longer serves,
+        // though the Cover Art Archive still lists it.
+        403 | 404 | 410 => return Ok(Fetched::Missing),
+        status => {
+            return Err(Error::Remote(format!(
+                "Cover Art Archive returned HTTP {status}"
+            )));
         }
-        unreachable!()
-    };
+    }
     let length = res
         .headers()
         .get("content-length")
@@ -1220,22 +1202,30 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn cover_art_retries_http_429_and_honors_retry_after() {
-        let too_many = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nimg";
-        let throttle = Throttle::new(Duration::ZERO);
-        let (url, asked) = answering_seq(vec![too_many.into(), ok.into()]);
-        match fetch_image(&url, 1 << 20, &throttle).unwrap() {
-            Fetched::Image(bytes) => assert_eq!(bytes, b"img"),
-            _ => panic!("expected image after 429 retry"),
+    fn requests_are_sent_again_after_the_wait_asked_for() {
+        let answer = |status: &str| {
+            format!(
+                "HTTP/1.1 {status}\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let ok = answer("200 OK");
+        for (answers, status, sent) in [
+            (vec![answer("429 Too Many Requests"), ok.clone()], 200, 2),
+            (vec![answer("502 Bad Gateway"), ok], 200, 2),
+            // Twice, then the answer stands.
+            (vec![answer("429 Too Many Requests")], 429, 3),
+            // Asking again wouldn't change this one.
+            (vec![answer("400 Bad Request")], 400, 1),
+        ] {
+            let start = Instant::now();
+            let (url, asked) = answering_seq(answers);
+            let throttle = Throttle::new(Duration::ZERO);
+            let res = send("the test", &throttle, || AGENT.get(&url).call()).unwrap();
+            assert_eq!(res.status().as_u16(), status);
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), sent);
+            // Not the wait used when the server doesn't name one.
+            assert!(start.elapsed() < Duration::from_secs(2));
         }
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        // Persistent 429 stops after two retries (3 attempts total).
-        let (url, asked) = answering_seq(vec![too_many.into()]);
-        let err = fetch_image(&url, 1 << 20, &throttle).err().unwrap();
-        assert!(err.to_string().contains("429"), "{err}");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
 
         // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent or invalid.
         let capped = ureq::http::Response::builder()
