@@ -37,9 +37,7 @@ use tokio::time::Instant;
 use crate::system::{Conditions, System};
 use crate::tokens::Source;
 
-/// How often a sync that's waiting (for the network, the power, the
-/// folder) is looked at again: the server's settings can change without a
-/// word that reaches here.
+/// How often a sync folder that's missing or emptied is looked at again.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the keychain gets to answer (it may be asking the user).
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -183,24 +181,13 @@ impl Pending {
     }
 
     /// The sync to try now, if there is one and its time has come. A
-    /// deadline that has passed is done with: a sync that's then held for
-    /// another reason is looked at again at the usual interval, not at a
-    /// moment already gone.
+    /// deadline that has passed is done with: a sync that's then held waits
+    /// for what holds it.
     fn due(&mut self, now: Instant) -> Option<Reason> {
         if self.not_before.is_some_and(|at| at <= now) {
             self.not_before = None;
         }
         self.reason.filter(|_| self.not_before.is_none())
-    }
-
-    /// When to look again with nothing else heard: at the deadline, or
-    /// after `interval` (a sync that's held, or settings that may have
-    /// changed without a word).
-    fn look_at(&self, now: Instant, interval: Duration) -> Instant {
-        match (self.reason, self.not_before) {
-            (Some(_), Some(at)) => at,
-            _ => now + interval,
-        }
     }
 }
 
@@ -636,6 +623,8 @@ impl Session<'_> {
             // the folder opened again) to have heard them: a server that
             // can't say what they are can't be synced with either.
             let settled = self.watch.auto().is_some();
+            // Nothing says when a folder's files are back.
+            let mut look = None;
             if let Some(reason) = pending.due(now)
                 && (reason == Reason::User || settled)
             {
@@ -677,6 +666,7 @@ impl Session<'_> {
                     // when it's turned on again. That it's off is said
                     // above, whether anything waits or not.
                     Err(hold) => {
+                        look = (hold == Hold::Emptied).then(|| now + self.settings.look_again);
                         if held != Some(hold) {
                             if hold != Hold::Off {
                                 tracing::info!("{}", hold.text());
@@ -688,16 +678,18 @@ impl Session<'_> {
                 }
             }
             // Wait for word: from the watch, the desktop, or the clock.
-            let look = pending.look_at(Instant::now(), self.settings.look_again);
+            let look = pending.not_before.or(look);
             tokio::select! {
                 _ = self.shutdown.cancelled() => return Ended::Stopped,
                 due = self.watch.next() => match due {
-                    Ok(reason) => {
+                    Ok(Some(reason)) => {
                         tracing::debug!(?reason, "time to sync");
                         pending.want(reason);
                         // The server is there, and has something.
                         pending.hurry();
                     }
+                    // The device's settings: looked at above.
+                    Ok(None) => {}
                     // The one thing the watch doesn't wait out itself.
                     Err(_) => return Ended::Refused,
                 },
@@ -707,7 +699,7 @@ impl Session<'_> {
                     // Whatever kept a sync from working may be over.
                     pending.hurry();
                 }
-                _ = tokio::time::sleep_until(look) => {}
+                _ = tokio::time::sleep_until(look.unwrap_or(now)), if look.is_some() => {}
             }
         }
     }
@@ -759,7 +751,8 @@ impl Session<'_> {
                     cancel.cancel();
                 }
                 due = self.watch.next(), if !refused => match due {
-                    Ok(reason) => queued = Some(stronger(queued, reason)),
+                    Ok(Some(reason)) => queued = Some(stronger(queued, reason)),
+                    Ok(None) => {}
                     Err(_) => {
                         refused = true;
                         cancel.cancel();
@@ -967,39 +960,27 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_retry_whose_time_has_come_and_is_then_held_waits_the_usual_interval() {
-        let (start, interval) = (Instant::now(), Duration::from_secs(30));
+    fn a_retry_waits_out_its_time_unless_something_cuts_it_short() {
+        let start = Instant::now();
+        let later = |secs| start + Duration::from_secs(secs);
         let mut pending = Pending::default();
         assert_eq!(pending.due(start), None);
-        // Idle: looked at again now and then all the same (the settings).
-        assert_eq!(pending.look_at(start, interval), start + interval);
-
         pending.retry(Reason::Event, Duration::from_secs(60), start);
-        assert_eq!(pending.due(start + Duration::from_secs(59)), None);
-        assert_eq!(
-            pending.look_at(start + Duration::from_secs(59), interval),
-            start + Duration::from_secs(60)
-        );
-        // Its time has come. Say the network is metered, so it's held:
-        // asked again, it's due each time, and the next look is an
-        // interval away, never at the moment that has passed.
-        let later = start + Duration::from_secs(61);
-        assert_eq!(pending.due(later), Some(Reason::Event));
-        assert_eq!(pending.look_at(later, interval), later + interval);
-        assert_eq!(pending.due(later + interval), Some(Reason::Event));
-        assert_eq!(
-            pending.look_at(later + interval, interval),
-            later + interval * 2
-        );
+        assert_eq!(pending.due(later(59)), None);
+        assert_eq!(pending.due(later(61)), Some(Reason::Event));
+        // Held then, say by a metered network, it stays due, with no
+        // deadline left to wake up for.
+        assert_eq!(pending.not_before, None);
+        assert_eq!(pending.due(later(61)), Some(Reason::Event));
 
         // Someone asking, or waking, cuts a wait short.
-        pending.retry(Reason::Event, Duration::from_secs(600), later);
-        assert_eq!(pending.due(later), None);
+        pending.retry(Reason::Event, Duration::from_secs(600), later(61));
+        assert_eq!(pending.due(later(61)), None);
         pending.want(Reason::User);
         pending.hurry();
-        assert_eq!(pending.due(later), Some(Reason::User));
+        assert_eq!(pending.due(later(61)), Some(Reason::User));
         pending.clear();
-        assert_eq!(pending.due(later), None);
+        assert_eq!(pending.due(later(61)), None);
     }
 
     // Bugs caught: 0, False positives: 0
