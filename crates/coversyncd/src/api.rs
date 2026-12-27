@@ -1557,21 +1557,19 @@ pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::R
     for copy in lib.recorded_copies()? {
         let path = FsPath::new(&copy.path);
         let settled = match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() && m.dev() == copy.dev && m.ino() == copy.ino => {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {
-                        tracing::info!(path = copy.path, "removed a copy a stopped save left");
-                        true
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            path = copy.path,
-                            "couldn't remove a copy a stopped save left: {e}"
-                        );
-                        false
-                    }
+            Ok(m) if m.is_file() && m.ino() == copy.ino => match std::fs::remove_file(path) {
+                Ok(()) => {
+                    tracing::info!(path = copy.path, "removed a copy a stopped save left");
+                    true
                 }
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        path = copy.path,
+                        "couldn't remove a copy a stopped save left: {e}"
+                    );
+                    false
+                }
+            },
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => {
@@ -1903,6 +1901,7 @@ mod tests {
         assert_eq!(ids(&now), ids(&base));
     }
 
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_copy_a_stopped_save_left_goes_and_nothing_else_by_its_name() {
         let (state, root, _dir) = editing_daemon();
@@ -1916,6 +1915,10 @@ mod tests {
         let copy = left.copy.clone();
         std::mem::forget(left);
         assert!(copy.is_file());
+        // The disk has another number since, as a restart can give it.
+        let mut recorded = state.lib.recorded_copies().unwrap().remove(0);
+        recorded.dev += 1;
+        state.lib.record_copy(recorded).unwrap();
         // A recorded name that's another file now, and one named like a copy.
         let other = root.join("Record/.coversync-tmp-dead-1.flac");
         std::fs::write(&other, "someone's").unwrap();

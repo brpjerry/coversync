@@ -595,6 +595,7 @@ pub struct MoveRecord {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedCopy {
     pub path: String,
+    /// Kept for v0.2.3, which compares it. It can change in a restart.
     pub dev: u64,
     pub ino: u64,
 }
