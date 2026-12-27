@@ -68,9 +68,9 @@
 </div>
 
 <style>
+	/* Not `visibility: hidden`: what is anchored to a hidden box is hidden too. */
 	.spot {
 		position: fixed;
-		visibility: hidden;
 		pointer-events: none;
 		anchor-name: --tip;
 	}
