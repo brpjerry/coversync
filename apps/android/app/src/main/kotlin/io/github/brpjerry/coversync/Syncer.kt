@@ -43,7 +43,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
-/** A sync under way. */
 data class Running(
     val phase: Phase = Phase.Starting,
     val progress: Progress? = null,
@@ -55,7 +54,6 @@ data class Running(
     val stopping get() = stopped != null
 }
 
-/** Why a sync was stopped. */
 enum class Stopped {
     /** The next one then waits until something changes, or for Sync now. */
     BY_USER,
@@ -104,7 +102,6 @@ sealed interface Check {
     data class Away(val reason: String) : Check
     data class Failed(val reason: String) : Check
 
-    /** The server took this phone's token back. */
     data object Refused : Check
 }
 

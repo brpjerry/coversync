@@ -26,7 +26,6 @@ data class Terms(val unmeteredOnly: Boolean, val chargingOnly: Boolean)
 
 val Status.terms get() = Terms(unmeteredOnly, chargingOnly)
 
-/** What the phone is connected to. */
 data class Phone(val online: Boolean, val unmetered: Boolean, val charging: Boolean) {
     fun allows(terms: Terms) = online && (unmetered || !terms.unmeteredOnly) && (charging || !terms.chargingOnly)
 }
@@ -64,7 +63,6 @@ class Conditions(private val context: Context) {
         awaitClose { networks.unregisterNetworkCallback(callback) }
     }
 
-    /** Whether [folder] is [mounted]. */
     fun mounted(folder: File): Flow<Boolean> = callbackFlow {
         val storage = context.getSystemService<StorageManager>()!!
         fun look() = trySend(folder.mounted())
