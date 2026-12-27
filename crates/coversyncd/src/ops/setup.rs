@@ -27,11 +27,12 @@ pub(crate) fn apply_library_setup(
     // with `before`'s custom tags.
     for dev in s
         .auth
+        .store
         .devices()?
         .into_iter()
         .filter(|d| d.revoked_at.is_none())
     {
-        if let Some(sync) = s.auth.device_sync(dev.id)?
+        if let Some(sync) = s.auth.store.device_sync(dev.id)?
             && let Some(structure) = sync.settings.structure.as_deref()
             && Template::parse(structure, &before.rules.custom_tags).is_ok()
             && let Err(e) = Template::parse(structure, &setup.rules.custom_tags)
@@ -134,8 +135,7 @@ pub struct LibrarySetupPatch {
     pub hide_tracks: Option<HideTracksPatch>,
 }
 
-/// Atomically read, patch, validate, and save Library setup under the jobs lock.
-/// Returns `(SetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_library_setup(
     state: &Shared,
     patch: LibrarySetupPatch,
@@ -297,8 +297,7 @@ pub struct InboxSetupPatch {
     pub trash_days: Option<u32>,
 }
 
-/// Atomically read, patch, validate, and save Inbox setup under the jobs lock.
-/// Returns `(InboxSetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_inbox_setup(
     state: &Shared,
     patch: InboxSetupPatch,

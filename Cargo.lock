@@ -648,13 +648,12 @@ version = "0.2.3"
 dependencies = [
  "blake3",
  "coversync-protocol",
- "data-encoding",
  "flate2",
  "getrandom 0.4.4",
  "image",
  "libc",
  "lofty",
- "ogg_pager",
+ "parking_lot",
  "rayon",
  "regex",
  "rusqlite",
@@ -714,7 +713,6 @@ version = "0.2.3"
 dependencies = [
  "axum",
  "bytes",
- "cookie_store",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
@@ -727,7 +725,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 
@@ -742,6 +739,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "parking_lot",
  "rustix",
  "rustls",
  "serde",
@@ -772,6 +770,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "libc",
+ "parking_lot",
  "rayon",
  "rmcp",
  "rpassword",

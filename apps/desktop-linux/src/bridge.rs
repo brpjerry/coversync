@@ -10,7 +10,7 @@
 //! regardless.
 //!
 //! A server's pages have commands of their own, far fewer, which go through
-//! their proxy instead: see [`coversync_desktop_core::bridge`].
+//! their proxy instead: see [`coversync_proxy::AppCommands`].
 
 use serde::{Deserialize, Serialize};
 
@@ -92,7 +92,15 @@ impl Reply {
     }
 
     pub fn err(self, problem: Problem) {
+        problem.log();
         self.send(&serde_json::json!({ "ok": false, "error": problem }));
+    }
+
+    pub fn result(self, result: Result<impl Serialize, Problem>) {
+        match result {
+            Ok(value) => self.ok(value),
+            Err(problem) => self.err(problem),
+        }
     }
 
     fn send(self, answer: &serde_json::Value) {

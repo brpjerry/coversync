@@ -4,8 +4,8 @@
 //! Each server gets a proxy of its own. The app tries to reuse its port
 //! between runs, to keep the webview's HTTP cache and local storage (sort,
 //! sidebar). A random port can be one that another server had. The proxies
-//! share one cookie jar, which keeps each server's cookies apart, and the
-//! app's commands for the servers' pages ([`crate::bridge`]).
+//! share the servers' session cookies, which are kept apart, and the
+//! app's commands for the servers' pages ([`AppCommands`]).
 //!
 //! A server the app has paired with gets the app's token with every request
 //! ([`Shell::pair`]), from the keychain ([`crate::tokens`]). One it hasn't is
@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use coversync_proxy::{
-    AboutApp, AppCommands, Cookies, LocalFiles, PairError, Proxy, Unreachable, Upstream,
-    UpstreamError,
+    AboutApp, AppCommands, Cookies, LocalFiles, Options, PAIR_TIMEOUT, PairError, Proxy,
+    Unreachable, Upstream, UpstreamError,
 };
 use serde::Serialize;
 use url::Url;
@@ -118,6 +118,16 @@ impl Problem {
         }
     }
 
+    /// Logs it: for where it ends up, such as the page's answer.
+    pub fn log(&self) {
+        let about = |part: &Option<String>| {
+            let part = part.as_ref();
+            part.map(|part| format!(" ({part})")).unwrap_or_default()
+        };
+        let (server, detail) = (about(&self.server), about(&self.detail));
+        tracing::warn!("{}{server}: {}{detail}", self.title, self.message);
+    }
+
     fn no_proxy(err: std::io::Error, server: &Upstream) -> Self {
         Self::new("Couldn't start local proxy", err.to_string()).about(server)
     }
@@ -190,15 +200,14 @@ impl Shell {
         }
         let port = self.config.get().ports.get(&url).copied();
         let (current, on_unreachable) = (self.current.clone(), self.on_unreachable.clone());
-        let on_rejected = self.pairing.on_rejected.clone();
-        let proxy = Proxy::builder()
-            .app_commands(self.commands.clone())
-            .local_files(self.local.clone())
-            .on_rejected(move |upstream| on_rejected(upstream))
-            .upstream(Some(upstream.clone()))
-            .preferred_port(port)
-            .cookies(self.cookies.clone())
-            .on_unreachable(move |unreachable| {
+        let proxy = Proxy::start(Options {
+            upstream: Some(upstream.clone()),
+            port,
+            cookies: self.cookies.clone(),
+            on_rejected: Some(self.pairing.on_rejected.clone()),
+            commands: Some(self.commands.clone()),
+            local: Some(self.local.clone()),
+            on_unreachable: Some(Arc::new(move |unreachable: Unreachable| {
                 // A late failure from a server no longer shown stays quiet.
                 let shown = current.lock().expect("current lock");
                 let is_shown = shown
@@ -208,9 +217,10 @@ impl Shell {
                 if is_shown {
                     on_unreachable(unreachable);
                 }
-            })
-            .start()
-            .await?;
+            })),
+            ..Options::default()
+        })
+        .await?;
         Ok(self
             .proxies
             .lock()
@@ -231,44 +241,17 @@ impl Shell {
         *self.current.lock().expect("current lock") = Some(proxy);
     }
 
-    /// Forgets the cookies of `server`'s origin, unless a port is kept for a
-    /// server there: a failed check mustn't sign the user out of the server
-    /// they use.
-    fn forget_cookies(&self, server: &Upstream) {
-        let origin = server.origin();
-        let kept = self
-            .config
-            .get()
-            .ports
-            .keys()
-            .any(|url| Upstream::parse(url).is_ok_and(|kept| kept.origin() == origin));
-        if !kept {
-            tracing::info!(
-                "forgetting {}'s cookies: no port is kept for it",
-                server.url()
-            );
-            self.cookies.forget(origin);
-        }
-    }
-
     /// Shows `server` without checking it or saving it: a launch's `--server`
     /// or `COVERSYNC_SERVER`, which may name a server the check would refuse
     /// (one behind a login of its own, say). If it can't be reached, its
     /// page load says so.
     pub async fn open(&self, server: &str) -> Result<Proxy, Problem> {
-        let result = async {
-            let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
-            let upstream = self.with_token(upstream).await?;
-            let proxy = self.started_proxy(&upstream).await?;
-            self.show(proxy.clone());
-            self.set_problem(None);
-            Ok(proxy)
-        }
-        .await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
+        let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
+        let upstream = self.with_token(upstream).await?;
+        let proxy = self.started_proxy(&upstream).await?;
+        self.show(proxy.clone());
+        self.set_problem(None);
+        Ok(proxy)
     }
 
     /// Whether the window shows `server`'s UI, with nothing wrong: a launch
@@ -352,23 +335,15 @@ impl Shell {
 
     /// Whether `server` is a coversync server the app can use, and whether
     /// this computer is paired with it. Nothing changes: the window goes on
-    /// showing what it shows. A refused address's cookies (the check may
-    /// have stored some) are forgotten.
+    /// showing what it shows.
     pub async fn probe(&self, server: &str) -> Result<Probe, Problem> {
-        let result = async {
-            let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
-            self.checked(&upstream).await?;
-            let url = upstream.url();
-            Ok(Probe {
-                paired: self.config.get().paired.contains_key(&url),
-                server: url,
-            })
-        }
-        .await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
+        let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
+        self.checked(&upstream).await?;
+        let url = upstream.url();
+        Ok(Probe {
+            paired: self.config.get().paired.contains_key(&url),
+            server: url,
+        })
     }
 
     /// The proxy for `upstream`, once its server has answered as coversync.
@@ -380,7 +355,6 @@ impl Shell {
             .await
             .map_err(|err| Problem::no_proxy(err, upstream))?;
         if let Err(unreachable) = proxy.check(upstream).await {
-            self.forget_cookies(upstream);
             return Err(Problem::unreachable(unreachable));
         }
         Ok(proxy)
@@ -391,25 +365,8 @@ impl Shell {
     /// request to that server. The server is shown and saved, as after
     /// [`Shell::switch`]. Nothing is changed unless all of it worked.
     pub async fn pair(&self, server: &str, code: &str) -> Result<Proxy, Problem> {
-        let result = self.try_pair(server, code).await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
-    }
-
-    async fn try_pair(&self, server: &str, code: &str) -> Result<Proxy, Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
-        let code = code.trim();
-        if code.is_empty() || code.len() > MAX_CODE || !code.chars().all(is_code_char) {
-            return Err(Problem::new(
-                "Invalid pairing code",
-                "Enter an 8-character pairing code (such as K7QM-4ZTD) from Add device in \
-                 the server's Sync setup.",
-            )
-            .about(&upstream));
-        }
         let proxy = self.checked(&upstream).await?;
         // Before the code is spent: it works once.
         self.pairing
@@ -417,21 +374,17 @@ impl Shell {
             .ready()
             .await
             .map_err(|why| Problem::new("Can't store device token", why).about(&upstream))?;
-        let paired = proxy
-            .pair(&upstream, code, &self.pairing.about)
+        let about = &self.pairing.about;
+        let paired = coversync_proxy::pair(&upstream, code.trim(), about, PAIR_TIMEOUT)
             .await
             .map_err(|err| Problem::pairing(err).about(&upstream))?;
-        let listed = if paired.name.is_empty() {
-            "the newly added device".to_owned()
-        } else {
-            format!("\"{}\"", paired.name)
-        };
         if !paired.manages {
             return Err(Problem::new(
                 "Sync-only pairing code",
                 format!(
                     "The desktop app requires a Manage and sync code. Create one in Add \
-                     device, and remove {listed} from the server's devices."
+                     device, and remove \"{}\" from the server's devices.",
+                    paired.name
                 ),
             )
             .about(&upstream));
@@ -447,8 +400,9 @@ impl Shell {
                         "Couldn't save device token",
                         format!(
                             "Pairing succeeded, but the token couldn't be saved to the \
-                             keychain. Remove {listed} from the server's devices and pair \
-                             again."
+                             keychain. Remove \"{}\" from the server's devices and pair \
+                             again.",
+                            paired.name
                         ),
                     )
                 }
@@ -507,7 +461,7 @@ impl Shell {
         })
     }
 
-    /// Forgets `server`: its token leaves the keychain, and its cookies,
+    /// Forgets `server`: its token leaves the keychain, and its session,
     /// its port and its place as the saved server go. If the window shows
     /// it, it shows no server from now on. Everything that can be removed
     /// is, even if the keychain can't be reached; that is then the error.
@@ -518,7 +472,7 @@ impl Shell {
         if let Err(err) = self.config.update(|config| config.forget(&url)) {
             tracing::warn!("couldn't save the settings: {err}");
         }
-        self.forget_cookies(&upstream);
+        self.cookies.forget(&url);
         if let Some(proxy) = self.proxies.lock().expect("proxies lock").remove(&url) {
             proxy.set_upstream(None);
         }
@@ -555,24 +509,13 @@ impl Shell {
     /// Picks `server`, or with `None` tries the current one again, and checks
     /// that it's a coversync server. Only then is a new server shown and
     /// saved, so a typo can't replace an address that works. A failed retry
-    /// of the current server becomes the page's problem. Refusals are
-    /// logged, and a refused new address's cookies (the check may have
-    /// stored some) are forgotten.
+    /// of the current server becomes the page's problem.
     ///
     /// Without `with_token`, a paired server gets no token and its own login
     /// shows. This is the way in when the token can't be had (a keychain
     /// that can't be read) or is no use (the device was removed). The
     /// pairing itself stays as it is.
     pub async fn switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
-        let address = server.clone();
-        let result = self.try_switch(server, with_token).await;
-        if let Err(problem) = &result {
-            log_refusal(address.as_deref(), problem);
-        }
-        result
-    }
-
-    async fn try_switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
         let (upstream, new) = match server {
             Some(url) => {
                 let upstream = Upstream::parse(&url).map_err(|err| Problem::invalid(err, &url))?;
@@ -594,7 +537,6 @@ impl Shell {
         };
         let proxy = self.started_proxy(&upstream).await?;
         if let Err(unreachable) = proxy.check(&upstream).await {
-            self.forget_cookies(&upstream);
             let problem = Problem::unreachable(unreachable);
             if !new {
                 self.set_problem(Some(problem.clone()));
@@ -626,33 +568,6 @@ impl Shell {
     }
 }
 
-/// More than a pairing code comes to, however it's written.
-const MAX_CODE: usize = 32;
-
-/// What a pairing code is written with: the server reads it leniently
-/// (`k7qm 4ztd`, `K7QM-4ZTD`), so only what could never be one is refused
-/// here.
-fn is_code_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == ' '
-}
-
-fn log_refusal(address: Option<&str>, problem: &Problem) {
-    tracing::warn!(
-        "not showing {}: {}{}",
-        problem
-            .server
-            .as_deref()
-            .or(address)
-            .unwrap_or("the server"),
-        problem.message,
-        problem
-            .detail
-            .as_ref()
-            .map(|detail| format!(" ({detail})"))
-            .unwrap_or_default()
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
@@ -661,38 +576,25 @@ mod tests {
     use coversync_proxy::{Asker, LocalFile};
 
     use super::*;
-    use crate::bridge::{Commands, Feature, Features, Host};
     use crate::tokens::Memory;
 
     /// A server that answers every request with `status`, and coversync's
     /// `/api/hello` body when it's a success.
     fn server(status: &'static str) -> SocketAddr {
-        server_by_path(move |_| status)
-    }
-
-    /// The same, with the status `status_for` gives each request's path.
-    fn server_by_path(status_for: impl Fn(&str) -> &'static str + Send + 'static) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let mut request = [0; 4096];
-                let read = stream.read(&mut request).unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..read]);
-                let status = status_for(request.split(' ').nth(1).unwrap_or("/"));
+                let _ = stream.read(&mut request);
                 let body = if status.starts_with('2') {
                     r#"{"app":"coversync","name":"test","version":"0.1.0","api":["1"]}"#
                 } else {
                     ""
                 };
-                let cookie = if status.starts_with('5') {
-                    ""
-                } else {
-                    "Set-Cookie: session=1; Path=/; Max-Age=3600\r\n"
-                };
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                     {cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(answer.as_bytes());
@@ -717,12 +619,10 @@ mod tests {
 
     struct Notifies;
 
-    impl Host for Notifies {
-        fn features(&self) -> Features {
-            Box::pin(async { vec![Feature::Notify] })
+    impl AppCommands for Notifies {
+        fn call(&self, _: &Upstream, _: &str, _: serde_json::Value) -> Option<serde_json::Value> {
+            Some(serde_json::json!({ "features": ["notify"] }))
         }
-
-        fn open_settings(&self) {}
     }
 
     /// This computer holds no tracks.
@@ -741,7 +641,7 @@ mod tests {
             config,
             Cookies::default(),
             Arc::new(|unreachable| REPORTS.lock().unwrap().push(unreachable.server)),
-            Arc::new(Commands::new(Arc::new(Notifies))),
+            Arc::new(Notifies),
             Arc::new(NoFiles),
             super::Pairing {
                 tokens,
@@ -927,66 +827,6 @@ mod tests {
         assert_eq!(invalid.server.as_deref(), Some("not a :// url"));
     }
 
-    #[test]
-    fn a_refused_address_leaves_no_cookies() {
-        let fixture = Fixture::new(server("200 OK"));
-        // It sets a cookie as it refuses.
-        let refused = server("404 Not Found");
-        block(fixture.shell.switch(Some(url(refused)), true)).unwrap_err();
-        let origins = fixture.shell.cookies.origins();
-        assert!(
-            !origins.contains(&format!("http://{refused}")),
-            "{origins:?}"
-        );
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_failed_check_of_the_saved_server_leaves_its_cookies_alone() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let down = Arc::new(AtomicBool::new(false));
-        let seen = down.clone();
-        let addr = server_by_path(move |_| match seen.load(Ordering::Relaxed) {
-            true => "502 Bad Gateway",
-            false => "200 OK",
-        });
-        let fixture = Fixture::new(addr);
-        let shell = &fixture.shell;
-        block(shell.switch(None, true)).unwrap();
-        let signed_in = || shell.cookies.origins().contains(&format!("http://{addr}"));
-        assert!(signed_in());
-
-        down.store(true, Ordering::Relaxed);
-        block(shell.switch(None, true)).unwrap_err();
-        assert!(signed_in(), "after Retry");
-        block(shell.switch(Some(url(addr)), true)).unwrap_err();
-        assert!(signed_in(), "after Connect");
-        block(shell.probe(&url(addr))).unwrap_err();
-        assert!(signed_in(), "after the address was checked");
-    }
-
-    #[test]
-    fn a_kept_server_keeps_its_origins_cookies() {
-        let fixture = Fixture::new(server("200 OK"));
-        // One host: coversync under /a/, nothing under /b/.
-        let host = server_by_path(|path| {
-            if path.starts_with("/a/") {
-                "200 OK"
-            } else {
-                "404 Not Found"
-            }
-        });
-        let (a, b) = (format!("http://{host}/a/"), format!("http://{host}/b/"));
-        block(fixture.shell.switch(Some(a), true)).unwrap();
-        block(fixture.shell.switch(Some(b), true)).unwrap_err();
-        let origins = fixture.shell.cookies.origins();
-        assert!(
-            origins.contains(&format!("http://{host}")),
-            "/a/'s session stays: {origins:?}"
-        );
-    }
-
     /// Sends `lines` to `proxy` as one request over a plain socket, and
     /// returns the whole answer.
     fn send(proxy: &Proxy, lines: &[String], body: &str) -> String {
@@ -1077,7 +917,7 @@ mod tests {
                     let (status, body) = answer(&request, &gone.lock().unwrap());
                     let answer = format!(
                         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                         Set-Cookie: session=1; Path=/; Max-Age=3600\r\n\
+                         Set-Cookie: coversync_session=1; Path=/; Max-Age=3600\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
@@ -1323,12 +1163,6 @@ mod tests {
         assert_eq!(refused.title, "Couldn't pair with server");
         assert_eq!(refused.message, "That pairing code isn't right.");
         assert_eq!(refused.server, Some(server.url()));
-        // What could never be a code isn't sent at all.
-        for junk in ["", "   ", "K7QM4ZTD; rm -rf", &"A".repeat(40), "ｋ７ｑｍ"] {
-            let refused = block(shell.pair(&server.url(), junk)).unwrap_err();
-            assert_eq!(refused.title, "Invalid pairing code", "{junk:?}");
-        }
-        assert_eq!(server.asked("/api/pair").len(), 1);
 
         assert!(pairing.tokens.servers().is_empty());
         assert_eq!(pairing.settings_text(), before);
@@ -1559,11 +1393,8 @@ mod tests {
         let shell = &pairing.fixture.shell;
         block(shell.pair(&b.url(), "K7QM4ZTD")).unwrap();
         let proxy = block(shell.pair(&a.url(), "K7QM4ZTD")).unwrap();
-        let origin = format!("http://{}", a.addr);
-        assert!(
-            shell.cookies.origins().contains(&origin),
-            "the check's cookie"
-        );
+        fetch(&proxy, "/api/status");
+        assert_eq!(shell.cookies.servers(), [a.url()]);
 
         // Whatever was wrong with it is said no more once it's forgotten.
         shell.set_problem(Some(Problem::removed(&proxy.upstream().unwrap())));
@@ -1574,7 +1405,7 @@ mod tests {
         assert!(!settings.paired.contains_key(&a.url()));
         assert!(!settings.ports.contains_key(&a.url()));
         assert!(settings.ports.contains_key(&b.url()));
-        assert!(!shell.cookies.origins().contains(&origin));
+        assert!(shell.cookies.servers().is_empty());
         assert!(shell.current().is_none(), "the window shows no server");
         assert!(proxy.upstream().is_none(), "its proxy serves nothing");
         assert!(shell.problem().is_none());
@@ -1638,7 +1469,7 @@ mod tests {
             let body = answer.split_once("\r\n\r\n").unwrap().1;
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(body).unwrap(),
-                serde_json::json!({ "version": 1, "features": ["notify"] })
+                serde_json::json!({ "features": ["notify"] })
             );
         }
     }

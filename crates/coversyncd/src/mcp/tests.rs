@@ -29,11 +29,11 @@ fn setup_mcp_state(dir: &Path) -> (Shared, Client) {
     std::fs::create_dir_all(&inbox).unwrap();
     std::fs::create_dir_all(&library).unwrap();
     let state = test_state(dir);
-    let store = state.auth.store();
-    store
-        .set_password_hash("$argon2id$v=19$m=19456,t=2,p=1$fake$hash", 1)
+    let (_, token) = state
+        .auth
+        .store
+        .add_device("llm-client", Scope::Manage, 1)
         .unwrap();
-    let (_, token) = store.add_device("llm-client", Scope::Manage, 1).unwrap();
     let mut inbox_setup = state.lib.inbox_setup().unwrap();
     inbox_setup.folder = Some(inbox.display().to_string());
     state.lib.set_inbox_setup(inbox_setup).unwrap();
@@ -140,7 +140,7 @@ fn album_id(list: &Value, index: usize) -> String {
 async fn mcp_requires_manage_auth_and_enforces_origin() {
     let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
-    let store = state.auth.store();
+    let store = &state.auth.store;
     let (id, manage) = store.add_device("other", Scope::Manage, 1).unwrap();
     let (_, sync) = store.add_device("sync-only", Scope::Sync, 1).unwrap();
     let init = json!({
@@ -268,7 +268,7 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     assert!(text.contains("Studio Ghibli OSTs"));
 }
 
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn mcp_read_tools_end_to_end_including_cover_images() {
     let tmp = tempfile::tempdir().unwrap();
@@ -369,7 +369,8 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
-    // An album without tags is looked up without asking MusicBrainz.
+    // An album without tags is looked up without asking MusicBrainz, which can
+    // be over before there is any progress to report.
     flac(&inbox.join("Bare/01.flac"), &[]);
     crate::scan_now(&state);
     let list = client
@@ -379,7 +380,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
         )
         .await;
     let found = client
-        .tool_with_progress("identify_album", json!({ "album_id": album_id(&list, 0) }))
+        .tool("identify_album", json!({ "album_id": album_id(&list, 0) }))
         .await;
     assert!(found["candidates"].is_array());
 }

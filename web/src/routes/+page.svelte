@@ -1855,7 +1855,7 @@
 		} else if (e.key === '/') {
 			e.preventDefault();
 			search?.focus();
-		} else if (e.key === ' ' && !within(e, 'button, [role=slider]')) {
+		} else if (e.key === ' ' && !within(e, 'button')) {
 			e.preventDefault();
 			player.toggle();
 		}

@@ -113,7 +113,7 @@ class MainModel(app: Application) : AndroidViewModel(app) {
 
     fun sync() = SyncService.start(getApplication())
 
-    fun stop() = syncer.stop()
+    fun stop() = syncer.stop(Stopped.BY_USER)
 
     private fun backgroundAllowed() = getApplication<App>().run {
         getSystemService<PowerManager>()!!.isIgnoringBatteryOptimizations(packageName)

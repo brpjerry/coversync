@@ -1,5 +1,4 @@
-//! Album discovery, server-side filtering/sorting/pagination, tag faceting,
-//! status counts, and compacted album tag views.
+//! Listing, filtering and reading albums.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,7 +17,6 @@ pub const MAX_ALBUM_LIMIT: usize = 100;
 pub const DEFAULT_TAG_VALUE_LIMIT: usize = 100;
 pub const MAX_TAG_VALUE_LIMIT: usize = 500;
 
-/// Load raw `Album` summaries by the current Library/Inbox setup rules.
 pub fn load_albums(
     s: &AppState,
     collection: Collection,
@@ -425,7 +423,6 @@ pub struct AlbumView {
     pub tags: Option<CompactAlbumTags>,
 }
 
-/// Tag kinds that are always shown per track in `CompactAlbumTags`.
 const ALWAYS_PER_TRACK: &[&str] = &["title", "track_number", "disc_number"];
 
 pub async fn get_album_view(

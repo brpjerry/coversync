@@ -7,18 +7,12 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{ACCEPT, CONTENT_TYPE, HOST};
+use axum::http::header::{ACCEPT, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
-use http_body_util::{BodyExt, Limited};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::HttpsClient;
-use crate::unreachable::Unreachable;
 use crate::upstream::Upstream;
-
-/// More than the server's answer to a pairing ever comes to.
-const ANSWER_LIMIT: usize = 64 * 1024;
 
 /// A device's token for a server. It is a secret: it never shows in a log
 /// (its `Debug` hides it) or a URL, and goes nowhere but to the keychain
@@ -131,8 +125,6 @@ impl PairLink {
 pub struct PairError {
     /// The server's own words for a refusal, or what went wrong on the way.
     pub message: String,
-    /// The server's code for a refusal (`wrong_code`, `code_expired`, …).
-    pub code: Option<String>,
     /// The error underneath, when it adds something.
     pub detail: Option<String>,
 }
@@ -149,46 +141,27 @@ impl PairError {
     pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            code: None,
             detail: None,
-        }
-    }
-
-    fn unreachable(unreachable: Unreachable) -> Self {
-        Self {
-            detail: unreachable.detail,
-            ..Self::new(unreachable.reason)
         }
     }
 }
 
-/// Trades `code` for a token at `upstream`'s `/api/pair`. Redirects aren't
-/// followed: a code goes to the address the user named and nowhere else.
-pub(crate) async fn pair(
-    client: &HttpsClient,
+/// How long the server gets to answer a pairing.
+pub const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Trades a pairing code from `upstream`'s Add device for this app's token
+/// there, at its `/api/pair`. Nothing else changes: the token is the
+/// caller's to keep, and to give the proxy with
+/// [`Upstream::with_authorization`]. Redirects aren't followed: a code goes
+/// to the address the user named and nowhere else.
+pub async fn pair(
     upstream: &Upstream,
     code: &str,
     about: &AboutApp,
     timeout: Duration,
 ) -> Result<Paired, PairError> {
-    match tokio::time::timeout(timeout, redeem(client, upstream, code, about)).await {
-        Ok(answer) => answer,
-        Err(_) => Err(PairError::unreachable(Unreachable::too_slow(
-            upstream, timeout,
-        ))),
-    }
-}
-
-async fn redeem(
-    client: &HttpsClient,
-    upstream: &Upstream,
-    code: &str,
-    about: &AboutApp,
-) -> Result<Paired, PairError> {
-    let invalid = || PairError::new("Invalid server address.");
-    let uri = upstream
-        .uri(&format!("{}/api/pair", upstream.prefix()))
-        .ok_or_else(invalid)?;
+    let client = crate::client()
+        .map_err(|e| PairError::new(format!("Failed to initialize HTTP client: {e}.")))?;
     let mut body = json!({ "code": code });
     for (name, value) in [
         ("platform", &about.platform),
@@ -199,30 +172,23 @@ async fn redeem(
             body[name] = Value::from(value.as_str());
         }
     }
-    let req = Request::post(uri)
-        .header(HOST, upstream.host())
+    let req = Request::post(upstream.api("/api/pair"))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json")
         .body(Body::from(body.to_string()))
-        .map_err(|_| invalid())?;
-    let res = client
-        .request(req)
+        .expect("a valid request");
+    let res = crate::ask(&client, upstream, req, timeout)
         .await
-        .map_err(|err| PairError::unreachable(Unreachable::from_error(upstream, &err)))?;
+        .map_err(|unreachable| PairError {
+            detail: unreachable.detail,
+            ..PairError::new(unreachable.reason)
+        })?;
     let status = res.status();
-    let answer = Limited::new(res.into_body(), ANSWER_LIMIT)
-        .collect()
-        .await
-        .map(|body| body.to_bytes())
-        .unwrap_or_default();
-    let answer: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+    let answer: Value = serde_json::from_slice(res.body()).unwrap_or(Value::Null);
     if status != StatusCode::OK {
         // The server's refusals say what to do next.
         return Err(match answer["error"].as_str() {
-            Some(message) => PairError {
-                code: answer["code"].as_str().map(str::to_owned),
-                ..PairError::new(message)
-            },
+            Some(message) => PairError::new(message),
             None => PairError::new(format!("Server returned HTTP {status} during pairing.")),
         });
     }
@@ -260,13 +226,6 @@ mod tests {
             token,
         };
         assert!(!format!("{paired:?}").contains("cst_"));
-    }
-
-    #[test]
-    fn a_token_has_to_fit_a_header() {
-        assert!(Token::new("").is_none());
-        assert!(Token::new("cst_abc\r\nX-Injected: 1").is_none());
-        assert!(Token::new("cst_abc").is_some());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -316,16 +275,5 @@ mod tests {
         ] {
             assert_eq!(PairLink::parse(not_one), None, "{not_one}");
         }
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn finds_the_link_among_a_launchs_arguments() {
-        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let link = "coversync://pair?server=https://a/&code=K7QM4ZTD";
-        assert!(PairLink::among(args(&[link])).is_some());
-        assert!(PairLink::among(args(&["--server", "https://b/", link])).is_some());
-        assert_eq!(PairLink::among(args(&["--server", "https://b/"])), None);
-        assert_eq!(PairLink::among(args(&[])), None);
     }
 }

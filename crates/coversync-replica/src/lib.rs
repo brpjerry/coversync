@@ -1,19 +1,11 @@
-//! The sync engine: one for every client. It runs the plans the server
-//! makes (see [`coversync_protocol`]): it keeps no database and
-//! compares nothing. A sync starts a session, lists the folder when the
-//! server asks for a reconcile, then carries out the plan: deletes, mkdirs,
-//! moves and rmdirs in order, then puts, several downloads at once, each
-//! streamed into a partial file, flushed and renamed into place. What it did
-//! goes back to the server as facts, in batches.
+//! The sync engine: one for every client. It carries out the plans the server
+//! makes (see [`coversync_protocol`]), and keeps no database. Clients differ in
+//! where they keep files (a [`Storage`]) and in what starts a sync (see
+//! [`Watch`]).
 //!
-//! Clients differ in where they keep files (a [`Storage`]) and in what
-//! starts a sync: [`Watch`] listens for the server's events and checks its
-//! status, and tells the client when there's something to sync.
-//!
-//! Speed comes first: downloads overlap each
-//! other, the network never waits for the disk, flushes happen per file on
-//! their own threads, and nothing already on the device is read back
-//! outside a reconcile.
+//! Speed comes first: downloads overlap each other, the network never waits for
+//! the disk, flushes happen per file on their own threads, and nothing already
+//! on the device is read back outside a reconcile.
 
 mod facts;
 mod fs;
@@ -27,8 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use coversync_protocol::{
-    AutoSync, CLIENT_DIR, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status,
-    Totals,
+    AutoSync, Capabilities, Client, Failure, Outcome, Reason, ReconcileDone, Status, Totals,
 };
 pub use fs::FsStorage;
 pub use http::Server;
@@ -81,7 +72,6 @@ impl Error {
     }
 }
 
-/// How the engine works on this device.
 #[derive(Debug, Clone)]
 pub struct Options {
     pub client: Client,
@@ -120,7 +110,6 @@ pub enum Phase {
     Ending,
 }
 
-/// How far a sync has got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub files: u64,
@@ -140,10 +129,8 @@ pub trait Observer: Send + Sync {
     fn progress(&self, _progress: &Progress) {}
 }
 
-/// Hear nothing.
 impl Observer for () {}
 
-/// What a sync did.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub outcome: Option<Outcome>,
@@ -160,6 +147,7 @@ pub struct Report {
     pub preparing: u64,
     /// Room the device would still need.
     pub short_bytes: u64,
+    /// The folder was checked first: the server learned what was in it.
     pub reconciled: Option<ReconcileDone>,
     /// The target the sync worked to.
     pub target: Option<String>,
@@ -169,11 +157,12 @@ pub struct Report {
     pub again: Option<Duration>,
 }
 
-/// The sync engine for one device's folder.
 pub struct Engine {
     api: Arc<http::Api>,
     storage: Arc<dyn Storage>,
     options: Arc<Options>,
+    /// Held by the sync under way.
+    syncing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Engine {
@@ -190,11 +179,13 @@ impl Engine {
             )?),
             storage,
             options: Arc::new(options),
+            syncing: Default::default(),
         })
     }
 
-    /// Sync the folder now. Cancelling stops at once, keeping partial
-    /// downloads for next time.
+    /// Sync the folder now, or once a cancelled sync that's still ending has
+    /// ended. Cancelling stops the downloads at once, keeping what came for
+    /// next time; what the sync did is reported before it ends, in seconds.
     pub async fn sync(
         &self,
         reason: Reason,
@@ -206,14 +197,19 @@ impl Engine {
         // than abandoning it half-way.
         let cancel = cancel.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let worker = tokio::spawn(run::sync(
+        let syncing = self.syncing.clone().lock_owned().await;
+        let work = run::sync(
             self.api.clone(),
             self.storage.clone(),
             self.options.clone(),
             reason,
             observer,
             cancel,
-        ));
+        );
+        let worker = tokio::spawn(async move {
+            let _syncing = syncing;
+            work.await
+        });
         match worker.await {
             Ok(result) => result,
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -221,14 +217,12 @@ impl Engine {
         }
     }
 
-    /// Whether there's anything to sync.
     pub async fn status(&self) -> Result<Status, Error> {
         watch::status(&self.api).await
     }
 
-    /// Listen for the server's word that there's something to sync.
     pub fn watch(&self) -> Watch {
-        Watch::new(self.api.clone())
+        Watch::with(self.api.clone())
     }
 }
 

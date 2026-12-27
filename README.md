@@ -120,27 +120,33 @@ This is an early-stage project designed for a single user with a password (see
   (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
   `collection != "Live"`), membership (`collection in ("Anime", "Games")`, `not
   in`), boolean operators (`and`, `or`, `not`, `(…)`), and the album flags
-  `multi_disc` and `single`. For multi-value tags, `==` and `in` match if any
-  split value matches, and an absent tag satisfies `!=` and `not in`. Newlines
-  and indentation around line breaks are ignored, while inline spaces are
-  preserved. Reusable segments can be declared at the top with `{% set name = …
-  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. `< >` marks
-  optional segments: a segment inside `< >` is omitted when any
-  contained variable is empty, when it contains `{disc_number}` on a single-disc
-  album, or when it contains `{track_number}` on a single. A folder segment
-  containing only omitted parts and whitespace is dropped (earlier versions
-  turned whitespace between two omitted parts into `_`, so re-applying the
-  structure to existing files can move them up one folder). The default
-  template, `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`,
-  names files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
+  `multi_disc` and `single`. An album has one disc when its disc total is 1, or
+  when it has neither a disc number nor a total; it's a single when its track
+  total is 1, too. Totals come from their own tags or from a number like `2/3`.
+  A quoted value ends at the next quote of the same kind and can't contain `%}`.
+  For multi-value tags, `==` and `in` match if any split value matches, and an
+  absent tag satisfies `!=` and `not in`. Newlines and indentation around line
+  breaks are ignored, while inline spaces are preserved. Reusable segments can
+  be declared at the top with `{% set name = … %}` or `{% set name %}…{% endset
+  %}` and referenced as `{name}`, which wins over a tag of that name; they take
+  no length limit and can't be used in conditions or inside `< >`. `< >` marks
+  optional segments: a segment inside `< >` is omitted when any contained
+  variable is empty, when it contains `{disc_number}` on a single-disc album, or
+  when it contains `{track_number}` on a single. A folder segment containing
+  only omitted parts and whitespace is dropped (earlier versions turned
+  whitespace between two omitted parts into `_`, so re-applying the structure to
+  existing files can move them up one folder). The default template,
+  `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
+  files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
   creates disc subfolders only for multi-disc albums. Generated paths are safe
   for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
   replaced in tag values and disallowed in template text, Windows reserved names
   (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
-  skip) get a leading `_`, and trailing dots and spaces are stripped. Tags
-  referenced on the template branch an album takes (outside
-  `< >`, other than `{collection}`) are automatically required on import. Rules
-  and the Library index are stored inside the Library folder itself (see
+  skip) get a leading `_`, trailing dots and spaces are stripped, and names are
+  cut to 180 bytes, not counting the file extension. Tags referenced on the
+  template branch an album takes (outside `< >`, other than `{collection}`) are
+  automatically required on import. Rules and the Library index are stored
+  inside the Library folder itself (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): configures the separator joining multiple
   values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,
@@ -557,10 +563,9 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
   `/sync/state`; everything else returns 403).
 - **All endpoints under `/api` require authentication**, except `GET /api/hello`
-  (server name, `coversyncd` version, and supported API versions for client
-  discovery), login and logout endpoints, and `POST /api/pair`. Static UI assets
-  remain unauthenticated since they contain only application code and no user
-  data.
+  (`coversyncd` version and supported API versions for client discovery), login
+  and logout endpoints, and `POST /api/pair`. Static UI assets remain
+  unauthenticated since they contain only application code and no user data.
 - **Failed logins are rate-limited.** Each client gets 5 attempts, then 1 per
   minute; any client with remaining attempts is always checked, so the correct
   password always succeeds. Globally, 20 failures are allowed, then 1 every 6
@@ -625,11 +630,11 @@ into the new uploads folder or import them before changing the setting.
 
 While in progress, uploads are staged in `.coversync-uploads` inside the uploads
 folder, which scans ignore. Chunks are written directly to their target offsets
-and finishing is a directory rename, so data is never copied twice. Each
-filename is flushed to disk when the upload starts, its contents are flushed
-when complete, and finishing flushes any remaining data before the rename.
-Uploads that receive no chunks for 24 hours are removed, as are in-progress
-uploads if the uploads folder setting changes or `coversyncd` restarts.
+and finishing is a directory rename, so data is never copied twice. Finishing
+flushes the whole album to disk before the rename; after a power cut in the
+middle of an upload, the album has to be sent again. Uploads that receive no
+chunks for 24 hours are removed, as are in-progress uploads if the uploads
+folder setting changes or `coversyncd` restarts.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
 click the top bar's Upload button (**Folder…** or **Files…**). Each folder
@@ -667,8 +672,8 @@ without affecting other devices, and only the browser ever handles the password.
    for a token via `POST /api/pair` with `{"code", "platform", "app_version",
    "hostname"}` (all fields except `code` are optional). The code can be entered
    in any case, with or without the hyphen. The response includes `device_id`,
-   `token`, `name`, `scope`, `server` (name and version), and `library_id`. The
-   dialog then displays the paired device with a **Didn't request this? Remove** button.
+   `token`, `name`, and `scope`. The dialog then displays the paired device with
+   a **Didn't request this? Remove** button.
 
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping
@@ -788,11 +793,8 @@ by `/api/status`. The counter increments once for each committed batch of
 changes: an import, a tag edit, or a scan that detects added, modified, or
 removed files (large scans and imports commit in multiple batches). Devices
 detect updates from the sync API's `target`, a hash of the files they should
-hold. If a Library's counter is ever lower than the highest value this
-installation previously recorded (for example, after restoring an older backup),
-`coversyncd` assigns a new Library ID so clients start fresh rather than trusting
-stale state. Moving a Library to another installation keeps its existing ID.
-Older `coversyncd` versions, back to v0.1.0, can still open the database.
+hold. A Library moved to another installation or restored from a backup keeps its
+ID. Older `coversyncd` versions, back to v0.1.0, can still open the database.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
@@ -874,13 +876,13 @@ network traffic from the window goes through a local proxy inside the app on
 - The app remembers each server's port until you forget it and reuses it when
   available. Cached pages, covers, and UI settings (sort order, sidebar state)
   belong to the local port, so a random port can occasionally bring back those
-  of a server that used it before. Rejected addresses retain no cookies unless a
-  server you use is at the same origin. Pages from one running proxy cannot send
+  of a server that used it before. Pages from one running proxy cannot send
   requests through another.
-- The proxy stores each server's cookies separately and sends them just like a
-  browser, so logins work normally and cookies never leak between servers.
-  Persistent cookies (such as logins) are saved in `cookies.json` in the app's
-  config directory with user-only permissions.
+- The proxy keeps each server's session cookie separately and sends it to that
+  server only. It is saved in `cookies.json` in the app's config directory with
+  user-only permissions, so signing in with the password lasts across restarts.
+  No other cookies are kept, so a login page of another program in front of the
+  server doesn't work in the app.
 - Only the app's own window can access the proxy. The window authenticates to
   the proxy using a per-launch secret exchanged for a cookie, and requests
   without that cookie are rejected.
@@ -892,12 +894,12 @@ When no server is configured, the server is unreachable, or the web renderer
 process crashes, the window displays a bundled fallback page allowing you to
 retry or switch servers. A new server URL entered there is validated before
 being saved: its unauthenticated `/api/hello` endpoint must identify it as
-coversync. Outdated servers without `/api/hello`, HTTP errors, redirects outside
-the server's address, and servers behind external authentication (such as HTTP
-Basic Auth on a reverse proxy returning 401) fail this check. Passing `--server`
-or `COVERSYNC_SERVER` bypasses the check, whether starting a new instance or
-targeting a running one. The saved server address and port assignments are
-stored in `config.json` in the app's config directory
+coversync. Outdated servers without `/api/hello`, HTTP errors, redirects, and
+servers behind external authentication (such as HTTP Basic Auth on a reverse
+proxy returning 401) fail this check. Passing `--server` or `COVERSYNC_SERVER`
+bypasses the check, whether starting a new instance or targeting a running one.
+The saved server address and port assignments are stored in `config.json` in the
+app's config directory
 (`~/.config/io.github.brpjerry.coversync/`). `--server URL` or
 `COVERSYNC_SERVER=URL` selects a server for a single run without saving it. Only
 one instance runs at a time: launching the app again focuses the existing window
@@ -967,12 +969,14 @@ can later be removed in the server's Sync setup without changing the password.
   token, cookies, and port assignment.
 
 The package installs a desktop entry, which has the desktop route pairing links
-to the app. For a local build, install it yourself, with `coversync-desktop` on
-your `PATH`:
+to the app, and the icon notifications use. For a local build, install both
+yourself, with `coversync-desktop` on your `PATH`:
 
 ```sh
 install -Dm644 apps/desktop-linux/io.github.brpjerry.coversync.desktop \
   ~/.local/share/applications/io.github.brpjerry.coversync.desktop
+install -Dm644 apps/desktop-linux/ui/logo.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.brpjerry.coversync.svg
 xdg-mime default io.github.brpjerry.coversync.desktop x-scheme-handler/coversync
 ```
 
@@ -982,21 +986,20 @@ the UI calls `POST /__coversync-app/v1/capabilities` once on its own origin to
 retrieve the capability list, showing app-dependent UI only when advertised so
 older apps remain compatible with newer UIs and vice versa. The proxy handles
 this path directly and never forwards it (`crates/coversync-proxy/src/app.rs`;
-commands are in `crates/coversync-desktop-core/src/bridge.rs`). Only a page from
-the server's own UI can call it: requests require the proxy cookie,
+commands are in `apps/desktop-linux/src/app.rs`). Only a page from the server's
+own UI can call it: requests require the proxy cookie,
 `Sec-Fetch-Site: same-origin`, the proxy's `Origin`, and a JSON body, blocking
 external pages, cross-origin or sandboxed frames, and pages from another server
-in the same window. All exposed commands
-are safe for page scripts: none accept file paths, expose credentials, or change
-the active server. In a normal browser, `Coversync-App` is absent and the UI
-never makes this request.
+in the same window. All exposed commands are safe for page scripts: none accept
+file paths, expose credentials, or change the active server. In a normal
+browser, `Coversync-App` is absent and the UI never makes this request.
 
 While the window is in the background, the app shows desktop notifications for
 completed scans, imports, and suggestion lookups. The UI sends them via the
 standard Web `Notification` API only when the app advertises `notify`; the app
 grants permission automatically and forwards them to the desktop notification
-service (`org.freedesktop.Notifications`) or the portal in a sandbox. Clicking a
-notification raises the window where the desktop allows it.
+service (`org.freedesktop.Notifications`). Clicking a notification raises the
+window where the desktop allows it.
 
 The app includes a local settings view for settings stored on this computer
 rather than on the server: **This app**, under Setup in the sidebar or via
@@ -1088,17 +1091,17 @@ device**.
 - **When it syncs.** The agent holds the server's event stream open and syncs
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
-  in case the event stream dropped silently, and whenever network connectivity
-  returns or changes.
+  in case the event stream dropped silently. After the network returns or
+  changes, it reconnects within about two minutes.
 - **Sync conditions** configured in Sync setup apply to automatic syncs:
   unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). An active automatic sync stops if
-  these conditions stop being met—due to network, power, or settings changes—and
-  resumes once they are met again. **Sync now** always runs immediately
-  regardless of conditions. Machines without NetworkManager or UPower are
-  treated as unmetered and on AC power. While waiting for those services to
-  respond, dependent syncs wait up to 10 seconds; any service that doesn't
-  respond in time is treated as absent and rechecked every minute.
+  (detected via UPower, i.e., not on battery). An active automatic sync stops
+  when the network becomes metered or the charger is unplugged, and resumes once
+  the conditions are met again. A condition switched on in Sync setup during a
+  sync applies from the next one. **Sync now** always runs immediately
+  regardless of conditions. Without NetworkManager, the network counts as
+  unmetered, and without UPower, the computer as on AC power. The same goes for
+  a service that takes over 10 seconds to respond when the agent starts.
 - **Server and network outages** are retried automatically. Failed syncs retry
   after 30 seconds with doubling intervals up to 10 minutes (or 5 minutes up to
   1 hour for local folder errors).
@@ -1152,13 +1155,15 @@ server's web UI.
   listed in Sync setup.
 - **Syncing** that starts with the app open continues with the screen off or
   another app open. A notification has its progress and a Stop button; Android
-  asks whether to allow it the first time you choose **Sync now**. Stop lasts
-  until the next automatic sync. Android allows this for 6 hours a day; opening
-  the app resets the limit, and the next sync picks up where the last one
-  stopped. The button at the top right opens the **Sync** page: how far a running
-  sync is, its speed (the average of the last 20 seconds) and the files it's
-  copying, or else what's waiting and why. It also shows what the last sync
-  copied, what it couldn't, and how much room is left.
+  asks whether to allow it the first time you choose **Sync now**. A sync
+  you stop stays stopped until something changes in the Library or in what the
+  phone syncs of it, or until you choose **Sync now**. Android allows syncing in
+  the background for 6 hours a day; opening the app resets the limit, and the
+  next sync picks up where the last one stopped. The button at the top right
+  opens the **Sync** page: how far a running sync is, its speed (the average of
+  the last 20 seconds) and the files it's copying, or else what's waiting and
+  why. It also shows what the last sync copied, what it couldn't, and how much
+  room is left.
 - **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
   period, and whether it needs an unmetered network or charging. With the app
   open, a change arrives once the quiet period is over, and **Sync now** in

@@ -269,6 +269,8 @@ pub struct Report {
     pub bytes: u64,
     pub moved: u64,
     pub deleted: u64,
+    /// The folder was checked first: the server learned what was in it.
+    pub reconciled: bool,
     pub failed: Vec<FailedFile>,
     /// Room the phone would still need.
     pub short_bytes: u64,
@@ -287,6 +289,7 @@ impl From<coversync_replica::Report> for Report {
             bytes: r.bytes,
             moved: r.moved,
             deleted: r.deleted,
+            reconciled: r.reconciled.is_some(),
             failed: r
                 .failed
                 .into_iter()
@@ -411,7 +414,9 @@ impl Watch {
         on_runtime(async move {
             let mut watch = watch.lock().await;
             loop {
-                let reason = watch.next().await?;
+                let Some(reason) = watch.next().await? else {
+                    continue;
+                };
                 let auto = match watch.auto() {
                     Some(auto) => auto,
                     None if reason == Reason::User => Default::default(),
@@ -466,16 +471,17 @@ impl WebUi {
             reason: e.to_string(),
         })?;
         let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
-        let start = Proxy::builder()
-            .upstream(Some(
-                upstream.with_authorization(Some(token.authorization())),
-            ))
-            .preferred_port(port)
-            .on_rejected(move |_| listener.refused())
-            .start();
-        let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
-            reason: format!("Can't show the server's pages: {e}."),
-        })?;
+        let options = coversync_proxy::Options {
+            upstream: Some(upstream.with_authorization(Some(token.authorization()))),
+            port,
+            on_rejected: Some(Arc::new(move |_| listener.refused())),
+            ..coversync_proxy::Options::default()
+        };
+        let proxy = on_runtime(Proxy::start(options))
+            .await
+            .map_err(|e| SyncError::Failed {
+                reason: format!("Can't show the server's pages: {e}."),
+            })?;
         Ok(Arc::new(Self(proxy)))
     }
 

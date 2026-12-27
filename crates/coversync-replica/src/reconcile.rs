@@ -2,9 +2,8 @@
 //! picks, from which it rebuilds what it knows the device
 //! holds. The only time a sync reads files already on the device.
 
-use std::io::Read;
+use std::io::{Seek as _, SeekFrom};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use coversync_protocol::{Listed, ReconcileDone, SampleRequest, Sampled};
@@ -50,29 +49,38 @@ pub(crate) async fn reconcile(
     tracing::info!(files, "listed the folder");
 
     let base = format!("{}/sessions/{session}", coversync_protocol::PREFIX);
-    let wanted = send_lines(api, &format!("{base}/reconcile"), &listing, cancel).await?;
+    let wanted = send_lines(api, &format!("{base}/reconcile"), listing.into(), cancel).await?;
     let wanted: Vec<SampleRequest> = wanted
         .split(|&b| b == b'\n')
         .filter(|l| !l.trim_ascii().is_empty())
         .map(crate::http::parse)
         .collect::<Result<_, _>>()?;
 
-    let read = Arc::new(AtomicU64::new(0));
+    let files = wanted.len();
     let gate = Arc::new(Semaphore::new(READERS));
     let mut tasks = JoinSet::new();
     for w in wanted {
-        let (s, gate, read, c) = (storage.clone(), gate.clone(), read.clone(), cancel.clone());
+        let (s, gate, c) = (storage.clone(), gate.clone(), cancel.clone());
         tasks.spawn(async move {
             let _permit = gate.acquire_owned().await.expect("never closed");
-            blocking(move || sample(&*s, w, &read, &c)).await
+            blocking(move || {
+                if c.is_cancelled() {
+                    return None;
+                }
+                // A file that can't be read (gone meanwhile) is left out: the
+                // server counts it as one of the user's own.
+                sample(&*s, &w)
+                    .inspect_err(|e| tracing::debug!(path = w.path, "couldn't sample a file: {e}"))
+                    .ok()
+            })
+            .await
         });
     }
-    // Every reader runs to its end (quickly, once cancelled: each checks)
-    // before the sync lets the folder go.
+    // Every reader runs to its end (quickly, once cancelled) before the sync
+    // lets the folder go.
     let mut sampled = Vec::new();
-    while let Some(done) = tasks.join_next().await {
-        let done = done.map_err(|e| Error::Storage(e.to_string()))???;
-        if let Some(line) = done {
+    for line in tasks.join_all().await {
+        if let Some(line) = line? {
             serde_json::to_writer(&mut sampled, &line).expect("samples serialize");
             sampled.push(b'\n');
         }
@@ -80,78 +88,20 @@ pub(crate) async fn reconcile(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    tracing::info!(
-        bytes_read = read.load(Ordering::Relaxed),
-        "sampled the folder"
-    );
-    let done = send_lines(api, &format!("{base}/reconcile/samples"), &sampled, cancel).await?;
+    tracing::info!(files, "sampled the folder");
+    let url = format!("{base}/reconcile/samples");
+    let done = send_lines(api, &url, sampled.into(), cancel).await?;
     crate::http::parse(&done)
 }
 
-/// One file's sample. A file that can't be read (gone meanwhile,
-/// unreadable) is left out: the server counts it as one of the user's own.
-fn sample(
-    storage: &dyn Storage,
-    w: SampleRequest,
-    read: &AtomicU64,
-    cancel: &CancellationToken,
-) -> Result<Option<Sampled>, Error> {
-    if cancel.is_cancelled() {
-        return Ok(None);
-    }
-    let mut f = match storage.open(&w.path) {
-        Ok(f) => f,
-        Err(e) => {
-            tracing::debug!(path = w.path, "couldn't open a file to sample: {e}");
-            return Ok(None);
-        }
-    };
-    let size = match f.seek(std::io::SeekFrom::End(0)) {
-        Ok(n) => n,
-        Err(e) => {
-            tracing::debug!(path = w.path, "couldn't size a file to sample: {e}");
-            return Ok(None);
-        }
-    };
-    read.fetch_add(
-        w.ranges.iter().map(|[a, b]| b.saturating_sub(*a)).sum(),
-        Ordering::Relaxed,
-    );
-    // A large range (embedded art) on slow storage stops at a cancel.
-    let mut f = Cancellable { inner: f, cancel };
-    match coversync_protocol::sample(&mut f, size, &w.ranges) {
-        Ok(sample) => Ok(Some(Sampled {
-            path: w.path,
-            sample: Some(sample),
-            hash: None,
-        })),
-        Err(e) => {
-            tracing::debug!(path = w.path, "couldn't sample a file: {e}");
-            Ok(None)
-        }
-    }
-}
-
-/// A file read that fails once the sync is cancelled (not as Interrupted,
-/// which `read_exact` would retry).
-struct Cancellable<'a, R> {
-    inner: R,
-    cancel: &'a CancellationToken,
-}
-
-impl<R: Read> Read for Cancellable<'_, R> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.cancel.is_cancelled() {
-            return Err(std::io::Error::other("canceled"));
-        }
-        self.inner.read(buf)
-    }
-}
-
-impl<R: std::io::Seek> std::io::Seek for Cancellable<'_, R> {
-    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
-    }
+fn sample(storage: &dyn Storage, w: &SampleRequest) -> std::io::Result<Sampled> {
+    let mut f = storage.open(&w.path)?;
+    let size = f.seek(SeekFrom::End(0))?;
+    Ok(Sampled {
+        path: w.path.clone(),
+        sample: Some(coversync_protocol::sample(&mut f, size, &w.ranges)?),
+        hash: None,
+    })
 }
 
 /// NDJSON sent in parts, the last with `?last=1` (sent even when there's
@@ -159,36 +109,32 @@ impl<R: std::io::Seek> std::io::Seek for Cancellable<'_, R> {
 async fn send_lines(
     api: &Api,
     path: &str,
-    lines: &[u8],
+    mut lines: Bytes,
     cancel: &CancellationToken,
 ) -> Result<Bytes, Error> {
-    let mut rest = lines;
     loop {
-        let cut = if rest.len() <= REQUEST_BYTES {
-            rest.len()
+        let cut = if lines.len() <= REQUEST_BYTES {
+            lines.len()
         } else {
             // At a line's end.
-            rest[..REQUEST_BYTES]
+            lines[..REQUEST_BYTES]
                 .iter()
                 .rposition(|&b| b == b'\n')
-                .map_or(rest.len(), |i| i + 1)
+                .map_or(lines.len(), |i| i + 1)
         };
-        let (part, after) = rest.split_at(cut);
-        let last = after.is_empty();
+        let part = lines.split_to(cut);
+        let last = lines.is_empty();
         let url = if last {
             format!("{path}?last=1")
         } else {
             path.to_string()
         };
-        let reply = tokio::select! {
-            r = api.post_lines(&url, Bytes::copy_from_slice(part)) => r?,
-            _ = cancel.cancelled() => return Err(Error::Cancelled),
-        };
+        let reply = cancel
+            .run_until_cancelled(api.post_lines(&url, part))
+            .await
+            .ok_or(Error::Cancelled)??;
         if last {
             return Ok(reply);
         }
-        rest = after;
     }
 }
-
-use std::io::Seek as _;

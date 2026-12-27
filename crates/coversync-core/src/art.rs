@@ -1,8 +1,4 @@
-//! Album art rules, and the cover image an import writes.
-//!
-//! Imported albums keep their art the way Library setup says: as a cover
-//! file beside the tracks (named by the rule, whatever the source was
-//! called), embedded in every audio file, or both.
+//! Library setup's album art rules, and the cover image an import writes.
 
 #[cfg(feature = "server")]
 use std::io::Cursor;
@@ -10,7 +6,7 @@ use std::io::Cursor;
 #[cfg(feature = "server")]
 use image::codecs::jpeg::JpegEncoder;
 #[cfg(feature = "server")]
-use image::{ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader};
 #[cfg(feature = "server")]
 use lofty::picture::{MimeType, Picture, PictureType};
 use serde::{Deserialize, Serialize};
@@ -68,11 +64,9 @@ impl Default for ArtRules {
     }
 }
 
-/// A cover file name as typed, without its extension: "cover.jpg" means
-/// "cover", as the extension follows the image, and nothing means "cover".
-/// Every image extension at the end goes, so a name taken once stays.
-/// With `used` (a cover file is written), a name no file can have is
-/// refused; one kept while it's off is only tidied.
+/// A cover file name as typed, without image extensions ("cover.jpg" means
+/// "cover"); empty means "cover". With `used` (a cover file is written), a name
+/// no file can have is refused.
 pub fn cover_file_name(typed: &str, used: bool) -> Result<String> {
     let mut name = typed.trim();
     while let Some((stem, ext)) = name.rsplit_once('.')
@@ -137,19 +131,16 @@ const FILE_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png, Imag
 #[cfg(feature = "server")]
 const EMBED_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png];
 
-/// The media type of image data, for serving it.
 #[cfg(feature = "server")]
 pub fn media_type(data: &[u8]) -> &'static str {
     image::guess_format(data).map_or("application/octet-stream", |f| f.to_mime_type())
 }
 
 #[cfg(feature = "server")]
-fn extension(format: ImageFormat) -> &'static str {
-    match format {
-        ImageFormat::Png => "png",
-        ImageFormat::WebP => "webp",
-        _ => "jpg",
-    }
+pub(crate) fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut out, quality).encode_image(&img.to_rgb8())?;
+    Ok(out.into_inner())
 }
 
 #[cfg(feature = "server")]
@@ -181,17 +172,15 @@ impl Art {
             return Ok((self.data.clone(), self.format));
         }
         let img = image::load_from_memory(&self.data)?;
-        let mut out = Cursor::new(Vec::new());
-        JpegEncoder::new_with_quality(&mut out, 92).encode_image(&img.to_rgb8())?;
-        Ok((out.into_inner(), ImageFormat::Jpeg))
+        Ok((encode_jpeg(&img, 92)?, ImageFormat::Jpeg))
     }
 
     /// The extension a cover file of this image gets.
     pub fn file_extension(&self) -> &'static str {
-        if FILE_FORMATS.contains(&self.format) {
-            extension(self.format)
-        } else {
-            "jpg"
+        match self.format {
+            ImageFormat::Png => "png",
+            ImageFormat::WebP => "webp",
+            _ => "jpg",
         }
     }
 
@@ -207,16 +196,12 @@ impl Art {
         let Some(width) = max_width.filter(|w| self.width > *w) else {
             return Ok((self.file_bytes()?, self.file_extension()));
         };
-        let height = (u64::from(self.height) * u64::from(width) + u64::from(self.width) / 2)
-            / u64::from(self.width);
-        let img = image::load_from_memory(&self.data)?.resize_exact(
+        let img = image::load_from_memory(&self.data)?.resize(
             width,
-            (height as u32).max(1),
+            u32::MAX,
             image::imageops::FilterType::Lanczos3,
         );
-        let mut out = Cursor::new(Vec::new());
-        JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img.to_rgb8())?;
-        Ok((out.into_inner(), "jpg"))
+        Ok((encode_jpeg(&img, 90)?, "jpg"))
     }
 
     /// The image as an embedded front cover.

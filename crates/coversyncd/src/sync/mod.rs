@@ -1,12 +1,9 @@
-//! Syncing devices: the sync API (`/api/sync/v1/`, described with its types
-//! in [`coversync_protocol`]).
+//! Syncing devices: the sync API (`/api/sync/v1/`, see [`coversync_protocol`]).
 //!
-//! The server plans every sync. For each device it works out a target
-//! ([`target`]): every file the device should hold, at its path, with its
-//! content's hash. It keeps what the device holds, its inventory
-//! ([`store`]), current from the device's reports. A plan ([`plan`]) is the
-//! difference, in the order the device carries it out. Devices make
-//! outgoing requests only; nothing here reaches out to them.
+//! For each device the server works out a target ([`target`]): every file it
+//! should hold, at its path, with its content's hash. Its inventory ([`store`])
+//! is what it holds, kept current from its reports. A plan ([`plan`]) is the
+//! difference. Nothing here reaches out to devices: they make the requests.
 
 #[cfg(test)]
 mod agent_tests;
@@ -29,8 +26,8 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -41,6 +38,7 @@ use coversync_core::now;
 use coversync_core::rules::Rules;
 use coversync_core::sync::{AudioFormat, device_paths};
 use coversync_protocol::Capabilities;
+use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
 
 use crate::Shared;
@@ -75,9 +73,7 @@ pub struct SyncState {
     /// Cover files being made, and when others couldn't be.
     making: Mutex<HashSet<(String, u32)>>,
     failed_covers: Mutex<HashMap<(String, u32), Instant>>,
-    /// The making of Opus files.
     opus: opus::Opus,
-    /// Sessions under way.
     pub sessions: Sessions,
     /// Goes up whenever devices' targets may have moved on: event streams
     /// watch it.
@@ -100,10 +96,8 @@ struct Cached {
     target: Arc<Target>,
 }
 
-/// Why there's no target to sync to.
 #[derive(Debug)]
 pub enum NoTarget {
-    /// The device was removed.
     NoDevice,
     /// There's no Library folder, or it's unavailable. Devices keep what
     /// they have rather than being emptied.
@@ -146,7 +140,7 @@ impl SyncState {
     /// Have the device's next target take in every Opus file made so far,
     /// also those other devices and listeners aren't told of yet.
     fn take_made(&self, device: i64) {
-        let mut targets = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut targets = self.targets.lock();
         if targets
             .get(&device)
             .is_some_and(|c| c.opus_made < self.opus.made())
@@ -155,12 +149,8 @@ impl SyncState {
         }
     }
 
-    /// Let a removed device's state go.
     pub fn forget(&self, device: i64) {
-        self.targets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&device);
+        self.targets.lock().remove(&device);
     }
 }
 
@@ -170,22 +160,19 @@ pub fn preparing_now(state: &Shared) -> bool {
     state.scan_progress().running
         || state.hash_progress().running
         || state.hash_pending.load(Ordering::SeqCst)
-        || !state
-            .sync
-            .making
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        || !state.sync.making.lock().is_empty()
         || state.sync.opus.running()
 }
 
-/// A device's target as things are now, worked out again only when the
-/// Library (or where it is) or its rules, the device's settings or
-/// capabilities, albums' art or the cover or Opus files made have changed.
-/// The watcher relies on that: it takes another target for a change. Files
-/// it lacks start being made. Blocking.
+/// A device's target, worked out again only when something it depends on has
+/// changed. The watcher relies on that: it takes another target for a change.
+/// Files it lacks start being made. Blocking.
 pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
-    let sync = state.auth.device_sync(device)?.ok_or(NoTarget::NoDevice)?;
+    let sync = state
+        .auth
+        .store
+        .device_sync(device)?
+        .ok_or(NoTarget::NoDevice)?;
     let capabilities = state.sync.store.device(device)?.capabilities;
     // Read before what they stand for, so a change meanwhile is seen next time.
     let covers_seen = state.sync.covers.load(Ordering::SeqCst);
@@ -199,7 +186,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     };
     let (library, root) = state.lib.sync_location()?.ok_or_else(no_library)?;
     {
-        let cached = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = state.sync.targets.lock();
         if let Some(c) = cached.get(&device)
             && c.library == library
             && c.root == root
@@ -220,21 +207,13 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .ok_or_else(no_library)?;
     let paths = device_paths(catalog, &sync, template);
     let art = state.lib.cover_versions()?;
-    // The cache folder can be cleared, or moved: a cover file that isn't
-    // there any more is made again.
+    // The cache folder can be cleared, or moved.
     let mut covers = state.sync.store.covers()?;
     covers.retain(|_, c| {
         std::fs::metadata(state.sync.cover_dir.join(format!("{}.{}", c.hash, c.ext)))
             .is_ok_and(|m| m.is_file() && m.len() == c.size)
     });
-    let failed = state
-        .sync
-        .failed_covers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .cloned()
-        .collect();
+    let failed = state.sync.failed_covers.lock().keys().cloned().collect();
     let (opus, not_opus) = match sync.settings.audio.format {
         AudioFormat::Original => Default::default(),
         AudioFormat::Opus => state.sync.opus.files(&state.sync.store, &sync.settings)?,
@@ -257,7 +236,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .store
         .saw_target(device, &target.version, now())?;
     {
-        let mut targets = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut targets = state.sync.targets.lock();
         targets.insert(
             device,
             Cached {
@@ -280,23 +259,14 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     Ok(target)
 }
 
-/// Make cover files for devices, on every core, off the async runtime.
-/// Each is made once per art version and width, however many devices or
-/// requests want it.
+/// Make cover files on every core, each once per art version and width. A
+/// target doesn't ask for those that couldn't be made.
 fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
     let wanted: Vec<CoverWanted> = {
-        let mut making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
-        let failed = state
-            .sync
-            .failed_covers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut making = state.sync.making.lock();
         wanted
             .into_iter()
-            .filter(|w| {
-                let key = (w.version.clone(), w.width);
-                !failed.contains_key(&key) && making.insert(key)
-            })
+            .filter(|w| making.insert((w.version.clone(), w.width)))
             .collect()
     };
     if wanted.is_empty() {
@@ -320,16 +290,10 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
                         .sync
                         .failed_covers
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
                         .insert(key.clone(), Instant::now());
                 }
             }
-            state
-                .sync
-                .making
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
+            state.sync.making.lock().remove(&key);
         }
         state.sync.covers.fetch_add(1, Ordering::SeqCst);
         state.sync.changed();
@@ -342,11 +306,7 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
 
 /// Let covers that couldn't be made a while ago be tried again.
 fn retry_covers(state: &Shared) {
-    let mut failed = state
-        .sync
-        .failed_covers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut failed = state.sync.failed_covers.lock();
     let before = failed.len();
     failed.retain(|_, at| at.elapsed() < COVER_RETRY);
     if failed.len() < before {
@@ -359,7 +319,7 @@ fn retry_covers(state: &Shared) {
 fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
     // Files being made aren't in the index yet: whoever makes them tidies
     // after. None are started meanwhile.
-    let making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
+    let making = state.sync.making.lock();
     if !making.is_empty() || state.lib.sync_location()?.is_none() {
         return Ok(());
     }
@@ -371,6 +331,7 @@ fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
         .collect();
     let widths: HashSet<u32> = state
         .auth
+        .store
         .device_syncs()?
         .into_values()
         .map(|sync| sync.settings.art)
@@ -396,7 +357,7 @@ fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
 
 /// Every device's sync may look different now: Sync setup reads them again.
 fn tell_browsers(state: &Shared) {
-    if let Ok(devices) = state.auth.device_syncs() {
+    if let Ok(devices) = state.auth.store.device_syncs() {
         for device in devices.into_keys() {
             state
                 .events
@@ -411,24 +372,18 @@ fn make_cover(dir: &Path, w: &CoverWanted) -> anyhow::Result<CoverFile> {
     let art = Art::new(coversync_core::cover::read_art(&w.source)?)?;
     let (bytes, ext) = art.device_file((w.width > 0).then_some(w.width))?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    let path = dir.join(format!("{hash}.{ext}"));
-    // The cache folder may have been cleared meanwhile, or the file cut
-    // short: then it's written again.
-    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-        std::fs::create_dir_all(dir)?;
-        // Each writer its own temporary file: two widths of art narrower than
-        // both come out the same.
-        static WRITE: AtomicU64 = AtomicU64::new(0);
-        let tmp = dir.join(format!(
-            "{hash}.{ext}.{}.tmp",
-            WRITE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
-        if written.is_err() {
+    // The cache folder may have been cleared meanwhile.
+    std::fs::create_dir_all(dir)?;
+    // Each writer its own temporary file: two widths of art narrower than
+    // both come out the same.
+    static WRITE: AtomicU64 = AtomicU64::new(0);
+    let n = WRITE.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{hash}.{ext}.{n}.tmp"));
+    std::fs::write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, dir.join(format!("{hash}.{ext}"))))
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        }
-        written?;
-    }
+        })?;
     Ok(CoverFile {
         hash,
         size: bytes.len() as u64,
@@ -456,7 +411,7 @@ fn look(state: &Shared, seen: &mut Seen) -> bool {
             seen.art = Some(art);
         }
         let mut targets = BTreeMap::new();
-        for device in state.auth.device_syncs()?.into_keys() {
+        for device in state.auth.store.device_syncs()?.into_keys() {
             let target = target(state, device);
             if let Err(NoTarget::Failed(e) | NoTarget::BadStructure(e)) = &target {
                 errors.push(format!("device {device}: {e}"));

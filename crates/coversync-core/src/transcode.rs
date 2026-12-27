@@ -47,11 +47,10 @@ pub fn converts(path: &Path) -> Result<bool> {
     })
 }
 
-/// Convert `src` to a FLAC beside `dest`, with `src`'s tags and
-/// permissions, and return its path: the caller puts it in place and
-/// removes it. Kept only if its audio is `src`'s sample for sample, which
-/// float or 32-bit audio FLAC can't hold isn't, and refused for a file with
-/// more than one audio stream (and cover pictures), which a FLAC would lose.
+/// Convert `src` to a FLAC beside `dest`, with its tags and permissions, and
+/// return its path: the caller puts it in place and removes it. Refused when
+/// the FLAC would lose something: samples it can't hold exactly (float,
+/// 32-bit), or a stream besides the audio and cover pictures.
 pub fn to_flac(src: &Path, dest: &Path, custom: &[crate::rules::CustomTag]) -> Result<PathBuf> {
     let streams = ffprobe(src)?;
     let extra = streams
@@ -201,24 +200,8 @@ mod tests {
         );
         // A second audio stream (another mix, say) would be lost.
         let two = path("two.m4a");
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-f", "lavfi",
-            ])
-            .args([
-                "-i",
-                "sine=d=1:f=880",
-                "-map",
-                "0",
-                "-map",
-                "1",
-                "-c:a",
-                "alac",
-            ])
-            .arg(&two)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let args = "-f lavfi -i sine=d=1:f=880 -map 0 -map 1 -c:a alac";
+        make(&two, &args.split(' ').collect::<Vec<_>>());
         let refused = to_flac(&two, &path("out/two.flac"), &[])
             .unwrap_err()
             .to_string();

@@ -13,7 +13,7 @@ publish = false
 # settings types to the clients of coversyncd's MCP server.
 [features]
 default = ["server"]
-server = ["dep:data-encoding", "dep:flate2", "dep:getrandom", "dep:image", "dep:ogg_pager", "dep:rustix", "dep:ureq", "dep:walkdir"]
+server = ["dep:flate2", "dep:getrandom", "dep:image", "dep:rustix", "dep:ureq", "dep:walkdir"]
 
 # It imports albums and runs the cover pass.
 [[test]]
@@ -28,11 +28,10 @@ required-features = ["server"]
 [dependencies]
 coversync-protocol = { path = "../coversync-protocol" }
 image = { version = "0.25.10", optional = true, default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-data-encoding = { version = "2.11.1", optional = true }
 flate2 = { version = "1.1.10", optional = true }
 getrandom = { version = "0.4.3", optional = true }
 lofty = "0.26.0"
-ogg_pager = { version = "0.8.0", optional = true }
+parking_lot = "0.12.5"
 rayon = "1.12.0"
 rusqlite = { version = "0.41.0", features = ["bundled"] }
 schemars = { version = "1.2.3", optional = true }
@@ -45,9 +44,10 @@ ureq = { version = "3.5.0", optional = true, features = ["json"] }
 walkdir = { version = "2.5.0", optional = true }
 blake3 = "1.8.7"
 regex = "1.13.1"
-# I/O priority on Linux, access(2) and the uploads' disk calls.
+# CPU and I/O priority on Linux.
 libc = "0.2.191"
-# Moves Library files one name at a time, never following a link.
+# Moves Library files one name at a time, never following a link, and makes
+# the uploads' disk calls.
 rustix = { version = "1.1.6", features = ["fs"], optional = true }
 
 [dev-dependencies]

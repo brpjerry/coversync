@@ -62,8 +62,6 @@ export interface Track {
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
-	/** Paths a tag save moved this Library track from (album details only). */
-	moved_from?: string[];
 	/** Hidden in the Library by Library setup's hide-tracks rules. */
 	hidden?: boolean;
 }
@@ -622,7 +620,6 @@ export interface SyncFailure {
 export interface DeviceSyncState {
 	/** A sync under way. */
 	running: {
-		reason: SyncReason;
 		/** What it has done so far; `rate` in bytes a second, lately. */
 		progress: { files: number; bytes: number; rate: number | null };
 		/** The whole sync's size, once it's planned. */

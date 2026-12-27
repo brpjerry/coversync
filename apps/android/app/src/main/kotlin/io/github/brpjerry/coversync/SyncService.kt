@@ -46,7 +46,7 @@ class SyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         started = startId
         if (intent?.action == STOP) {
-            syncer.stop()
+            syncer.stop(Stopped.BY_USER)
             if (syncing?.isActive != true) stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -83,7 +83,7 @@ class SyncService : Service() {
 
     /** Android's time for such services is up: [LIMIT] a day. The next sync carries on. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        syncer.stop()
+        syncer.stop(Stopped.OTHERWISE)
         stopSelf()
     }
 

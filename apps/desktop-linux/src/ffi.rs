@@ -32,9 +32,6 @@ pub mod qt {
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
-        /// The app's icon as a file, for notifications on a desktop that has
-        /// no icon by the app's ID; empty if there is none.
-        icon_file: String,
     }
 
     /// A two-finger movement, as the window saw it: when (the device's time
@@ -149,10 +146,6 @@ pub mod qt {
         /// `RenderProcessTerminationStatus`.
         fn render_terminated(status: i32, exit_code: i32);
 
-        /// The address to hand to the default browser for a link that would
-        /// open a new window, or nothing if it isn't one for the browser.
-        fn browser_url(uri: &str) -> String;
-
         /// The first page is on its way.
         fn started();
 
@@ -168,14 +161,6 @@ pub mod qt {
         /// Whether the page at `origin` may show notifications: asked when
         /// it asks for the permission.
         fn may_notify(origin: &str) -> bool;
-
-        /// Whether a notification from the page at `origin` is shown now.
-        /// `window_active` says whether the window has the focus.
-        fn shows_notification(origin: &str, window_active: bool) -> bool;
-
-        /// Whether the desktop has anything to show notifications with:
-        /// said once, soon after the window opens.
-        fn notifications_found(available: bool);
 
         // Momentum's arithmetic: see `crate::momentum`.
 
@@ -213,16 +198,6 @@ fn render_terminated(status: i32, exit_code: i32) {
     App::get().render_terminated(status, exit_code);
 }
 
-fn browser_url(uri: &str) -> String {
-    match coversync_desktop_core::links::for_browser(uri) {
-        Some(url) => url.into(),
-        None => {
-            tracing::info!("not opening {uri}: only web links go to the browser");
-            String::new()
-        }
-    }
-}
-
 fn started() {
     App::get().started();
 }
@@ -237,14 +212,6 @@ fn folder_chosen(id: u64, path: &str, available: bool) {
 
 fn may_notify(origin: &str) -> bool {
     App::get().may_notify(origin)
-}
-
-fn shows_notification(origin: &str, window_active: bool) -> bool {
-    App::get().shows_notification(origin, window_active)
-}
-
-fn notifications_found(available: bool) {
-    App::get().notifications_found(available);
 }
 
 fn momentum_looks_like_lift_flush(samples: &[qt::Sample], dx: f64, dy: f64, now: f64) -> bool {

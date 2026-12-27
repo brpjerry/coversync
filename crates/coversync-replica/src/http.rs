@@ -20,21 +20,19 @@ use crate::Error;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a reply's head may take.
-const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a reconcile's request may take: the server reads its own
 /// copies' samples to match the device's, which on a large Library on a
 /// slow disk takes a while.
-pub(crate) const RECONCILE_TIMEOUT: Duration = Duration::from_secs(3600);
+const RECONCILE_TIMEOUT: Duration = Duration::from_secs(3600);
 /// The longest wait for a body's next bytes, outside the event stream.
 pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Https = hyper_rustls::HttpsConnector<HttpConnector>;
 
-/// Where the server is, and how to talk to it.
 pub struct Server {
     /// The server's address, as paired: `https://host/coversync`.
     pub url: String,
-    /// The `Authorization` header that carries the device's token.
     pub authorization: HeaderValue,
 }
 
@@ -93,7 +91,7 @@ impl Api {
     }
 
     /// [`Self::send`], waiting up to `within` for the reply's head.
-    pub(crate) async fn send_within(
+    async fn send_within(
         &self,
         method: Method,
         path: &str,
@@ -126,16 +124,18 @@ impl Api {
         }
     }
 
-    /// The whole body of a successful reply, or the server's refusal.
+    /// The whole body of a successful reply, whose head may take `within`,
+    /// or the server's refusal.
     pub(crate) async fn call(
         &self,
         method: Method,
         path: &str,
         body: Option<(Bytes, &'static str)>,
+        within: Duration,
     ) -> Result<Bytes, Error> {
-        let res = self.send(method, path, &[], body).await?;
+        let res = self.send_within(method, path, &[], body, within).await?;
         let status = res.status();
-        let body = read_all(res.into_body(), IDLE_TIMEOUT).await?;
+        let body = read_all(res.into_body()).await?;
         if status.is_success() {
             Ok(body)
         } else {
@@ -144,7 +144,7 @@ impl Api {
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Bytes, Error> {
-        self.call(Method::GET, path, None).await
+        self.call(Method::GET, path, None, REPLY_TIMEOUT).await
     }
 
     pub(crate) async fn post_json<T: Serialize, R: DeserializeOwned>(
@@ -153,30 +153,15 @@ impl Api {
         body: &T,
     ) -> Result<R, Error> {
         let body = serde_json::to_vec(body).map_err(|e| Error::Protocol(e.to_string()))?;
-        let reply = self
-            .call(Method::POST, path, Some((body.into(), "application/json")))
-            .await?;
+        let body = Some((body.into(), "application/json"));
+        let reply = self.call(Method::POST, path, body, REPLY_TIMEOUT).await?;
         parse(&reply)
     }
 
     /// NDJSON for a reconcile, which may take the server a while.
     pub(crate) async fn post_lines(&self, path: &str, body: Bytes) -> Result<Bytes, Error> {
-        let res = self
-            .send_within(
-                Method::POST,
-                path,
-                &[],
-                Some((body, "application/x-ndjson")),
-                RECONCILE_TIMEOUT,
-            )
-            .await?;
-        let status = res.status();
-        let body = read_all(res.into_body(), IDLE_TIMEOUT).await?;
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(refusal(status, &body))
-        }
+        let body = Some((body, "application/x-ndjson"));
+        self.call(Method::POST, path, body, RECONCILE_TIMEOUT).await
     }
 }
 
@@ -184,7 +169,6 @@ pub(crate) fn parse<R: DeserializeOwned>(body: &[u8]) -> Result<R, Error> {
     serde_json::from_slice(body).map_err(|e| Error::Protocol(e.to_string()))
 }
 
-/// The error a refused request stands for.
 pub(crate) fn refusal(status: StatusCode, body: &[u8]) -> Error {
     let problem: Option<Problem> = serde_json::from_slice(body).ok();
     let (code, message) = match problem {
@@ -205,10 +189,9 @@ pub(crate) fn refusal(status: StatusCode, body: &[u8]) -> Error {
     }
 }
 
-/// A body read to its end, each wait for more bytes cut off after `idle`.
-pub(crate) async fn read_all(mut body: Incoming, idle: Duration) -> Result<Bytes, Error> {
+pub(crate) async fn read_all(mut body: Incoming) -> Result<Bytes, Error> {
     let mut out = BytesMut::new();
-    while let Some(chunk) = next_chunk(&mut body, idle).await? {
+    while let Some(chunk) = next_chunk(&mut body, IDLE_TIMEOUT).await? {
         out.extend_from_slice(&chunk);
     }
     Ok(out.freeze())

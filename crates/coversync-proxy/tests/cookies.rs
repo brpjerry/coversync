@@ -1,9 +1,8 @@
-//! The servers' cookies, which the proxy keeps apart for each server.
+//! The servers' session cookies, which the proxy keeps apart for each server.
 
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -11,19 +10,26 @@ use axum::extract::Request;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{Method, Response};
 use common::{Log, Window, serve, upstream};
-use coversync_proxy::{Cookies, Proxy};
+use coversync_proxy::{Cookies, Options};
 
-/// A server that records each request, and sets the cookies its path asks
-/// for: `/coversync/set/<name>=<value>[;attributes]`.
-fn cookie_server(log: Log) -> Router {
+/// A server that records each request, sets the session `/coversync/login/…`
+/// names, as coversyncd does, and ends it at `/coversync/logout`.
+fn login_server(log: Log) -> Router {
     Router::new().fallback(move |req: Request| {
         let log = log.clone();
         async move {
             log.record(&req);
-            let mut res = Response::builder();
-            if let Some(cookie) = req.uri().path().strip_prefix("/coversync/set/") {
-                let cookie = cookie.replace("%20", " ");
-                res = res.header(SET_COOKIE, cookie);
+            let path = req.uri().path().strip_prefix("/coversync/").unwrap();
+            let (session, age) = match path.strip_prefix("login/") {
+                Some(session) => (session, 3600),
+                None => ("", 0),
+            };
+            let mut res = Response::builder().header(SET_COOKIE, "theme=dark; Path=/");
+            if age > 0 || path == "logout" {
+                let set = format!(
+                    "coversync_session={session}; Path=/coversync/; Max-Age={age}; HttpOnly; SameSite=Lax"
+                );
+                res = res.header(SET_COOKIE, set);
             }
             res.body(Body::empty()).unwrap()
         }
@@ -39,151 +45,86 @@ fn last_cookies(log: &Log) -> Option<String> {
 }
 
 #[tokio::test]
-async fn the_proxy_keeps_the_servers_cookies() {
+async fn the_proxy_keeps_the_servers_session() {
     let log = Log::default();
-    let addr = serve(cookie_server(log.clone())).await;
+    let addr = serve(login_server(log.clone())).await;
     let window = Window::open(addr, "/coversync/").await;
 
-    let res = window
-        .get("/coversync/set/session=abc;%20Path=/coversync/;%20HttpOnly;%20Max-Age=3600")
-        .await;
+    let res = window.get("/coversync/login/abc").await;
     assert!(
         !res.headers().contains_key(SET_COOKIE),
         "the webview never sees the server's cookies"
     );
 
     // The webview sends its own cookie and one it shouldn't have; the server
-    // gets the one it set.
+    // gets its session, and no other cookie it set.
     let req = window
         .request(Method::GET, "/coversync/api/status")
         .header(COOKIE, format!("{}; stray=1", window.cookie))
         .body(Body::empty())
         .unwrap();
     window.send(req).await;
-    assert_eq!(last_cookies(&log).as_deref(), Some("session=abc"));
+    assert_eq!(last_cookies(&log).as_deref(), Some("coversync_session=abc"));
 
-    // Its Path holds: nothing outside /coversync/ gets it.
-    window.get("/coversync").await;
-    assert_eq!(last_cookies(&log), None);
-
-    // Logging out (Max-Age=0) removes it.
-    window
-        .get("/coversync/set/session=;%20Path=/coversync/;%20Max-Age=0")
-        .await;
+    window.get("/coversync/logout").await;
     window.get("/coversync/api/status").await;
     assert_eq!(last_cookies(&log), None);
 }
 
 #[tokio::test]
-async fn servers_never_see_each_others_cookies() {
-    // Two servers on one host, told apart by their ports, as browsers don't.
+async fn servers_never_see_each_others_sessions() {
+    // The app runs a proxy for each server, all with one jar. The servers
+    // are on one host, told apart by their ports, as browsers don't.
     let (log_a, log_b) = (Log::default(), Log::default());
-    let a = serve(cookie_server(log_a.clone())).await;
-    let b = serve(cookie_server(log_b.clone())).await;
-    let window = Window::open(a, "/coversync/").await;
+    let jar = Cookies::default();
+    let open = async |log: &Log| {
+        let addr = serve(login_server(log.clone())).await;
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: jar.clone(),
+            ..Options::default()
+        })
+        .await
+    };
+    let (a, b) = (open(&log_a).await, open(&log_b).await);
 
-    window
-        .get("/coversync/set/session=a;%20Path=/;%20Max-Age=3600")
-        .await;
-    window.proxy.set_upstream(Some(upstream(b, "/coversync/")));
-    window.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log_b), None, "B never gets A's cookie");
-
-    window
-        .get("/coversync/set/session=b;%20Path=/;%20Max-Age=3600")
-        .await;
-    window.proxy.set_upstream(Some(upstream(a, "/coversync/")));
-    window.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log_a).as_deref(), Some("session=a"));
-
-    window.proxy.set_upstream(Some(upstream(b, "/coversync/")));
-    window.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log_b).as_deref(), Some("session=b"));
+    a.get("/coversync/login/a").await;
+    b.get("/coversync/api/status").await;
+    assert_eq!(last_cookies(&log_b), None, "B never gets A's session");
+    b.get("/coversync/login/b").await;
+    a.get("/coversync/api/status").await;
+    assert_eq!(last_cookies(&log_a).as_deref(), Some("coversync_session=a"));
+    b.get("/coversync/api/status").await;
+    assert_eq!(last_cookies(&log_b).as_deref(), Some("coversync_session=b"));
 }
 
 #[tokio::test]
-async fn persistent_cookies_last_across_restarts() {
+async fn a_session_lasts_across_restarts_until_it_ends() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("cookies.json");
     let log = Log::default();
-    let addr = serve(cookie_server(log.clone())).await;
+    let addr = serve(login_server(log.clone())).await;
+    // A new proxy each time, as after the app restarts.
     let open = || {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(Cookies::open(Some(file.clone()))),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/coversync/")),
+            cookies: Cookies::open(file.clone()),
+            ..Options::default()
+        })
     };
 
-    let first = open().await;
-    first
-        .get("/coversync/set/session=kept;%20Path=/;%20Max-Age=3600")
-        .await;
-    first.get("/coversync/set/visit=1;%20Path=/").await;
+    open().await.get("/coversync/login/kept").await;
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "only the user can read it");
 
-    // A new proxy, as after the app restarts.
     let second = open().await;
     second.get("/coversync/api/status").await;
     assert_eq!(
         last_cookies(&log).as_deref(),
-        Some("session=kept"),
-        "a session cookie (no Max-Age or Expires) ends with the run, as in a browser"
+        Some("coversync_session=kept")
     );
-}
 
-#[tokio::test]
-async fn expired_cookies_are_not_sent() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("cookies.json");
-    let log = Log::default();
-    let addr = serve(cookie_server(log.clone())).await;
-    let window = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.clone()))),
-    )
-    .await;
-
-    window
-        .get("/coversync/set/brief=1;%20Path=/;%20Max-Age=1")
-        .await;
-    window.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log).as_deref(), Some("brief=1"));
-
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    window.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log), None, "expired in this run");
-
-    // Nor after a restart, though it was saved while it was fresh.
-    let again = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(addr, "/coversync/")))
-            .cookies(Cookies::open(Some(file.clone()))),
-    )
-    .await;
-    again.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log), None, "expired in the file");
-}
-
-#[tokio::test]
-async fn proxies_can_share_a_jar() {
-    // The app runs a proxy for each server, on its own port, with one jar.
-    let log = Log::default();
-    let addr = serve(cookie_server(log.clone())).await;
-    let jar = Cookies::default();
-    let open = || {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/coversync/")))
-                .cookies(jar.clone()),
-        )
-    };
-    let (one, two) = (open().await, open().await);
-    assert_ne!(one.proxy.addr(), two.proxy.addr());
-
-    one.get("/coversync/set/session=shared;%20Path=/").await;
-    two.get("/coversync/api/status").await;
-    assert_eq!(last_cookies(&log).as_deref(), Some("session=shared"));
+    second.get("/coversync/logout").await;
+    open().await.get("/coversync/api/status").await;
+    assert_eq!(last_cookies(&log), None);
 }

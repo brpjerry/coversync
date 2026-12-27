@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { fly } from 'svelte/transition';
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -14,7 +13,9 @@
 	} from '#lib/appearance.svelte.ts';
 	import { gridLayout } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
+	import Slider from './Slider.svelte';
 	import TagListEditor from './TagListEditor.svelte';
 
 	interface Props {
@@ -28,38 +29,36 @@
 
 	appearance.refresh();
 
+	/** Cover sizes go in steps of this many pixels. */
+	const STEP = 4;
+
 	let grid = $derived(gridLayout(gridWidth, appearance.draft.cover_size));
-	/** How far along the slider the size is, 0 to 1, for its filled track. */
-	let fraction = $derived(
-		(appearance.draft.cover_size - COVER_SIZES.min) / (COVER_SIZES.max - COVER_SIZES.min)
-	);
 	let perRow = $derived(`${grid.cols} per row`);
 	const noop = () => {};
 </script>
 
 <SetupPane title="Appearance" {back} store={appearance} name="appearance settings">
-	<section class="card" aria-labelledby="size-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head">
-			<span class="card-icon"><LayoutGrid size={20} /></span>
-			<div>
-				<h2 id="size-title">Cover art size</h2>
-				<p>Covers in each row scale slightly to fill the available width.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="size-title"
+		icon={LayoutGrid}
+		title="Cover art size"
+		description="Covers in each row scale slightly to fill the available width."
+	>
 		<div class="card-body sizing">
 			<div class="size-row">
 				<span class="end" aria-hidden="true"><Image size={14} /></span>
-				<input
-					class="slider"
-					type="range"
-					min={COVER_SIZES.min}
-					max={COVER_SIZES.max}
-					step="4"
-					bind:value={appearance.draft.cover_size}
-					style:--v={fraction}
-					aria-label="Cover art size"
-					aria-valuetext="{appearance.draft.cover_size} pixels, {perRow}"
-				/>
+				<div class="slider">
+					<Slider
+						large
+						label="Cover art size"
+						value={appearance.draft.cover_size}
+						min={COVER_SIZES.min}
+						max={COVER_SIZES.max}
+						step={STEP}
+						text="{appearance.draft.cover_size} pixels, {perRow}"
+						oninput={(to) => (appearance.draft.cover_size = Math.round(to / STEP) * STEP)}
+					/>
+				</div>
 				<span class="end" aria-hidden="true"><Image size={22} /></span>
 				<output class="readout" aria-live="polite">
 					<b>{perRow}</b>
@@ -83,16 +82,15 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="tabs-title" in:fly={{ y: 12, duration: 420, delay: 60 }}>
-		<header class="card-head">
-			<span class="card-icon"><ArrowDownUp size={20} /></span>
-			<div>
-				<h2 id="tabs-title">Sort menu</h2>
-				<p>Tags shown in the top bar sort menu, in order.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="tabs-title"
+		icon={ArrowDownUp}
+		title="Sort menu"
+		description="Tags shown in the top bar sort menu, in order."
+		delay={60}
+	>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.sort_tabs}
@@ -102,23 +100,15 @@
 				place="the sort menu"
 			/>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="filters-title"
-		in:fly={{ y: 12, duration: 420, delay: 120 }}
+	<SetupCard
+		id="filters-title"
+		icon={ListFilter}
+		title="Tag filters"
+		description="Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using the separator and name-splitting phrases configured in Library setup."
+		delay={120}
 	>
-		<header class="card-head">
-			<span class="card-icon"><ListFilter size={20} /></span>
-			<div>
-				<h2 id="filters-title">Tag filters</h2>
-				<p>
-					Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using
-					the separator and name-splitting phrases configured in Library setup.
-				</p>
-			</div>
-		</header>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.filter_tags}
@@ -128,7 +118,7 @@
 				empty="No filter tags selected."
 			/>
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>
@@ -152,63 +142,6 @@
 		flex: 1 1 220px;
 		min-width: 160px;
 		max-width: 420px;
-		height: 24px;
-		appearance: none;
-		background: transparent;
-		cursor: pointer;
-	}
-	.slider:focus-visible {
-		outline: none;
-	}
-	.slider::-moz-range-track {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--border-strong);
-	}
-	.slider::-moz-range-progress {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--accent);
-	}
-	.slider::-moz-range-thumb {
-		width: 18px;
-		height: 18px;
-		border: 0;
-		border-radius: 999px;
-		background: var(--text);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
-		transition: transform 200ms var(--ease-spring);
-	}
-	.slider::-webkit-slider-runnable-track {
-		height: 6px;
-		border-radius: 999px;
-		background: linear-gradient(
-			to right,
-			var(--accent) calc(var(--v) * 100%),
-			var(--border-strong) 0
-		);
-	}
-	.slider::-webkit-slider-thumb {
-		appearance: none;
-		width: 18px;
-		height: 18px;
-		margin-top: -6px;
-		border-radius: 999px;
-		background: var(--text);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
-		transition: transform 200ms var(--ease-spring);
-	}
-	.slider:active::-moz-range-thumb {
-		transform: scale(1.15);
-	}
-	.slider:active::-webkit-slider-thumb {
-		transform: scale(1.15);
-	}
-	.slider:focus-visible::-moz-range-thumb {
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 40%, transparent);
-	}
-	.slider:focus-visible::-webkit-slider-thumb {
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 40%, transparent);
 	}
 	.readout {
 		display: grid;
