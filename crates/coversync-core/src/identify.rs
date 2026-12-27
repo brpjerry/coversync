@@ -1244,8 +1244,8 @@ fn should_auto_select(tracks: &[Local], method: Method, trusted: bool, best: &Ca
 /// Suggest tags from release `release_id`; `chosen` when picked by hand. With
 /// `romanize`, titles and names that don't sort A–Z are suggested in Latin
 /// script where MusicBrainz has them. Values are joined and names split as
-/// `split` says. Releases come from `cache`, unless `identify` asked the
-/// services again.
+/// `split` says. A release fetched before comes from `cache`, unless `identify`
+/// asked the services again.
 pub fn suggest(
     evidence: &Evidence,
     cache: &LookupCache,

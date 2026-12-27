@@ -169,8 +169,8 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Move a file, link or folder to `to`, which isn't there yet: renamed, or
 /// copied and then removed on another file system (not from a folder that can't
-/// be written to). A copy that fails, or whose original can't be removed, is
-/// taken back. One already gone counts as moved.
+/// be written to). A copy that fails is taken back, and so is one of a file
+/// that can't be removed. One already gone counts as moved.
 fn move_to(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == ErrorKind::CrossesDevices => {

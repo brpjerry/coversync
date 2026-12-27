@@ -201,12 +201,13 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
 /// Where the folder structure puts each of `files` (all of an album's, under
 /// the Library folder `root`, with their tag values as they'll be on disk), and
 /// the covers that follow them. Refused, with what's wrong, when a value is
-/// missing, two files would be one, something is in the way, a file is a link,
-/// or a folder the album leaves holds more than tracks and covers.
+/// missing, two tracks would be one file, something is in a track's way, a
+/// track is a link, or a folder the album leaves holds files other than tracks
+/// and covers.
 ///
 /// With `keep_album_together`, a move that would split an album now in one
-/// folder across several is refused too: it would make separate albums of it
-/// and leave its cover behind. Move all asks for that.
+/// album directory across several is refused too: it would make separate albums
+/// of it and leave its cover behind. Move all asks for that.
 pub fn plan(
     template: &Template,
     root: &Path,
@@ -348,9 +349,10 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
 
 /// The album's covers that follow its tracks: the images in a folder the tracks
 /// all leave for one other (an album folder, above disc folders, goes where the
-/// album goes), to the same name there. A folder where other audio stays keeps
-/// them. Refused when a folder the tracks leave holds anything an import
-/// doesn't put there.
+/// album goes), to the same name there. One that's taken is found as they move
+/// (see [`apply`]). A folder where other audio stays keeps them. Refused when a
+/// folder the tracks leave holds anything but audio, images, folders and
+/// coversync's own files.
 fn companions(
     root: BorrowedFd<'_>,
     placed: &[(PathBuf, PathBuf)],

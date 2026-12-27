@@ -1469,9 +1469,9 @@ impl Library {
     }
 
     /// [`upsert`](Self::upsert), after moving the Library tracks at each
-    /// `moved` pair's first path to its second: they keep their row and id (see
-    /// [`moves_schema`]), and can trade paths. A row already at a path a track
-    /// moves to goes. The record of the moves (`batch_id`, see
+    /// `moved` pair's first path to its second (both absolute): they keep their
+    /// row and id (see [`moves_schema`]), and can trade paths. A row already at
+    /// a path a track moves to goes. The record of the moves (`batch_id`, see
     /// [`Self::record_moves`]) goes in the same transaction.
     pub fn upsert_moving(
         &self,
@@ -2795,8 +2795,8 @@ impl Library {
     }
 
     /// How many albums whose album-wide tags agree `template` would still
-    /// scatter into several folders, with a sample title and its folders.
-    /// `collection_override` is for previews.
+    /// scatter into several album directories (`scan::album_dir`), with a
+    /// sample title and its folders. `collection_override` is for previews.
     pub fn splitting_albums(
         &self,
         template: &crate::template::Template,

@@ -1546,9 +1546,9 @@ fn clean(value: &str) -> String {
         .collect()
 }
 
-/// At most `max` characters of `value`, cut at the last space if that keeps two
-/// thirds of the limit (scripts without spaces are cut where it falls), without
-/// trailing spaces and separators.
+/// At most `max` characters of `value`. A cut mid-word moves back to the last
+/// space if that keeps two thirds of the limit (scripts without spaces are cut
+/// where it falls); trailing spaces and separators go.
 fn shorten(value: &str, max: usize) -> String {
     let chars: Vec<char> = value.chars().collect();
     if chars.len() <= max {

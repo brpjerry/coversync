@@ -556,8 +556,8 @@ impl Uploads {
     }
 
     /// Move a complete upload into the uploads folder. An incomplete one is
-    /// refused, and stays for the rest to be sent. Asked for again within
-    /// [`IDLE_LIMIT`], or meanwhile, it gives the same answer.
+    /// refused, and stays for the rest to be sent. Asked for again meanwhile,
+    /// or within [`IDLE_LIMIT`] and before a restart, it gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
         let before = || {
             self.inner
