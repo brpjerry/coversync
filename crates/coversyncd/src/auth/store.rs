@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, Once};
+use std::sync::Once;
 
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use base64::Engine;
 use coversync_core::sync::{DeviceSettings, DeviceSync};
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -82,7 +83,6 @@ const DEVICE_REFRESH: i64 = 60;
 /// App tokens start with this, so they're easy to spot in logs and secret scanners.
 pub const TOKEN_PREFIX: &str = "cst_";
 
-/// What a device or session may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -151,7 +151,6 @@ pub fn random_secret() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// A new app token: `cst_` and 32 random bytes in base64url.
 pub fn new_token() -> String {
     format!("{TOKEN_PREFIX}{}", random_secret())
 }
@@ -165,8 +164,7 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(hash.to_string())
 }
 
-/// Whether `password` is the one `stored` was made from. A hash that can't
-/// be read matches nothing.
+/// A hash that can't be read matches nothing.
 pub fn verify_password(password: &str, stored: &str) -> bool {
     match PasswordHash::new(stored) {
         Ok(hash) => Argon2::default()
@@ -260,8 +258,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open the login tables in the local database at `path`, creating them
-    /// if need be.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
@@ -274,18 +270,11 @@ impl Store {
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn uses(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.uses.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The stored password hash, read afresh each time, so a password set
     /// while the service runs counts at once.
     pub fn password_hash(&self) -> rusqlite::Result<Option<String>> {
-        self.conn()
+        self.conn
+            .lock()
             .query_row("SELECT hash FROM password WHERE id = 1", [], |r| r.get(0))
             .optional()
     }
@@ -294,7 +283,7 @@ impl Store {
     /// are signed out; app tokens stay. Returns whether a password was
     /// replaced.
     pub fn set_password_hash(&self, hash: &str, now: i64) -> rusqlite::Result<bool> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         // Take the write lock first: a deferred transaction that read before
         // writing could fail outright when the running service writes between.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -312,18 +301,16 @@ impl Store {
         Ok(replaced)
     }
 
-    /// Start a password login's session, if `checked` (the hash the password
-    /// was checked against) is still the stored one. Comparing and inserting
-    /// in one statement orders it against a reset: before it, the reset ends
-    /// the session; after it, nothing matches. Returns the session id for
-    /// the cookie; only its hash is kept.
+    /// Start a session if `checked` (the hash the password was checked against)
+    /// is still the stored one, and return its id for the cookie. One
+    /// statement, so a password reset can't slip in between.
     pub fn create_password_session(
         &self,
         checked: &str,
         now: i64,
     ) -> rusqlite::Result<Option<String>> {
         let id = random_secret();
-        let conn = self.conn();
+        let conn = self.conn.lock();
         conn.execute(
             "DELETE FROM sessions WHERE seen_at <= ?1",
             [now - SESSION_IDLE],
@@ -338,7 +325,8 @@ impl Store {
 
     /// The session with this id, unless it has been idle too long or ended.
     pub fn session(&self, id: &str, now: i64) -> rusqlite::Result<Option<Session>> {
-        self.conn()
+        self.conn
+            .lock()
             .query_row(
                 "SELECT seen_at FROM sessions
                  WHERE id_hash = ?1 AND seen_at > ?2 AND device_id IS NULL",
@@ -359,7 +347,7 @@ impl Store {
 
     /// Note that a session was used, which keeps it from expiring.
     pub fn touch_session(&self, id_hash: &[u8; 32], now: i64) -> rusqlite::Result<()> {
-        self.uses().execute(
+        self.uses.lock().execute(
             "UPDATE sessions SET seen_at = ?2 WHERE id_hash = ?1 AND seen_at < ?2",
             params![&id_hash[..], now],
         )?;
@@ -368,14 +356,16 @@ impl Store {
 
     /// End a session (logging out). Unknown ids are ignored.
     pub fn end_session(&self, id: &str) -> rusqlite::Result<()> {
-        self.conn()
+        self.conn
+            .lock()
             .execute("DELETE FROM sessions WHERE id_hash = ?1", [&digest(id)[..]])?;
         Ok(())
     }
 
     /// The device this token belongs to, unless it has been revoked.
     pub fn device(&self, token: &str, now: i64) -> rusqlite::Result<Option<Device>> {
-        self.conn()
+        self.conn
+            .lock()
             .query_row(
                 "SELECT id, scope, last_seen_at FROM devices
                  WHERE token_hash = ?1 AND revoked_at IS NULL",
@@ -401,7 +391,7 @@ impl Store {
         ip: Option<&str>,
         app_version: Option<&str>,
     ) -> rusqlite::Result<()> {
-        self.uses().execute(
+        self.uses.lock().execute(
             "UPDATE devices SET last_seen_at = ?2, last_ip = COALESCE(?3, last_ip),
                  app_version = COALESCE(?4, app_version)
              WHERE id = ?1 AND (last_seen_at IS NULL OR last_seen_at < ?2)",
@@ -413,7 +403,7 @@ impl Store {
     /// Every device: those in use, then the revoked ones, each in the order
     /// they were added.
     pub fn devices(&self) -> rusqlite::Result<Vec<DeviceInfo>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
             "{DEVICE_INFO} ORDER BY revoked_at IS NOT NULL, id"
         ))?;
@@ -421,16 +411,15 @@ impl Store {
     }
 
     pub fn device_info(&self, id: i64) -> rusqlite::Result<Option<DeviceInfo>> {
-        self.conn()
+        self.conn
+            .lock()
             .query_row(&format!("{DEVICE_INFO} WHERE id = ?1"), [id], device_info)
             .optional()
     }
 
-    /// Issue a token to a device that redeemed a pairing code. Returns the
-    /// device's id and the token; only the token's hash is kept. A device
-    /// that replaces another takes over its entry, revoked or not: the id
-    /// and whatever hangs off it stay, while the old token ends. `None` if
-    /// that entry has been removed meanwhile: a device removed by hand
+    /// Issue a token to a device that redeemed a code, and return its id and
+    /// the token. One that replaces another takes over its id and settings, and
+    /// the old token ends. `None` if that one has been removed meanwhile: it
     /// doesn't come back.
     pub fn pair_device(
         &self,
@@ -439,7 +428,7 @@ impl Store {
     ) -> rusqlite::Result<Option<(i64, String)>> {
         let token = new_token();
         let hash = &digest(&token)[..];
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let id = match new.replace {
             Some(id) => {
                 let found = conn.execute(
@@ -490,7 +479,8 @@ impl Store {
     /// settings go. Returns whether there was such a device.
     pub fn remove_device(&self, id: i64) -> rusqlite::Result<bool> {
         let found = self
-            .conn()
+            .conn
+            .lock()
             .execute("DELETE FROM devices WHERE id = ?1", [id])?;
         Ok(found == 1)
     }
@@ -503,7 +493,7 @@ impl Store {
         name: Option<&str>,
         scope: Option<Scope>,
     ) -> rusqlite::Result<bool> {
-        let found = self.conn().execute(
+        let found = self.conn.lock().execute(
             "UPDATE devices SET name = COALESCE(?2, name), scope = COALESCE(?3, scope)
              WHERE id = ?1",
             params![id, name, scope.map(Scope::as_str)],
@@ -511,14 +501,12 @@ impl Store {
         Ok(found == 1)
     }
 
-    /// A device's sync settings, if there is such a device.
     pub fn device_sync(&self, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
-        device_sync(&self.conn(), id)
+        device_sync(&self.conn.lock(), id)
     }
 
-    /// Every device's sync settings, by device.
     pub fn device_syncs(&self) -> rusqlite::Result<HashMap<i64, DeviceSync>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT d.id, s.version, s.settings
              FROM devices d LEFT JOIN device_sync s ON s.device_id = d.id",
@@ -534,7 +522,7 @@ impl Store {
         id: i64,
         settings: &DeviceSettings,
     ) -> rusqlite::Result<Option<DeviceSync>> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some(current) = device_sync(&tx, id)? else {
             return Ok(None);
@@ -559,7 +547,8 @@ impl Store {
 
     pub fn pairing_setup(&self) -> rusqlite::Result<PairingSetup> {
         Ok(self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT allow_http FROM pairing_setup WHERE id = 1",
                 [],
@@ -574,7 +563,7 @@ impl Store {
     }
 
     pub fn set_pairing_setup(&self, setup: &PairingSetup) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT INTO pairing_setup (id, allow_http) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET allow_http = excluded.allow_http",
             [setup.allow_http],
@@ -600,13 +589,13 @@ impl Store {
             ip: None,
         };
         let (id, token) = self.pair_device(&new, now)?.expect("a new device is added");
-        self.conn()
+        self.conn
+            .lock()
             .execute("UPDATE devices SET last_seen_at = NULL WHERE id = ?1", [id])?;
         Ok((id, token))
     }
 }
 
-/// A device's sync settings, if there is such a device.
 fn device_sync(conn: &Connection, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
     conn.query_row(
         "SELECT s.version, s.settings
@@ -671,7 +660,8 @@ mod tests {
     }
 
     fn sessions_count(s: &Store) -> i64 {
-        s.conn()
+        s.conn
+            .lock()
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
             .unwrap()
     }
@@ -699,7 +689,10 @@ mod tests {
         let dir = dir.path();
         let path = dir.join("inbox.sqlite3");
         let s = Store::open(&path).unwrap();
-        s.conn().execute_batch("PRAGMA journal_mode = WAL").unwrap();
+        s.conn
+            .lock()
+            .execute_batch("PRAGMA journal_mode = WAL")
+            .unwrap();
         s.set_password_hash("$old", 0).unwrap();
         // The running service, in the middle of a write of its own.
         let service = Connection::open(&path).unwrap();
@@ -729,7 +722,10 @@ mod tests {
         let dir = dir.path();
         let path = dir.join("inbox.sqlite3");
         let s = Store::open(&path).unwrap();
-        s.conn().execute_batch("PRAGMA journal_mode = WAL").unwrap();
+        s.conn
+            .lock()
+            .execute_batch("PRAGMA journal_mode = WAL")
+            .unwrap();
         s.set_password_hash("$pw", 0).unwrap();
         let id = s.create_password_session("$pw", 1000).unwrap().unwrap();
         let later = 1000 + SESSION_REFRESH + 1;
@@ -775,7 +771,8 @@ mod tests {
         assert!(token.starts_with(TOKEN_PREFIX));
         assert_eq!(token.len(), TOKEN_PREFIX.len() + 43);
         let stored: Vec<u8> = s
-            .conn()
+            .conn
+            .lock()
             .query_row("SELECT token_hash FROM devices WHERE id = ?1", [id], |r| {
                 r.get(0)
             })
@@ -801,7 +798,8 @@ mod tests {
         let (device, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
         let id = s.create_password_session("$pw", 0).unwrap().unwrap();
         assert!(s.session(&id, 1).unwrap().is_some());
-        s.conn()
+        s.conn
+            .lock()
             .execute("UPDATE sessions SET device_id = ?1", [device])
             .unwrap();
         assert!(s.session(&id, 1).unwrap().is_none());
@@ -891,7 +889,8 @@ mod tests {
         let (_dir, s) = store();
         let (a, token) = s.add_device("A", Scope::Manage, 0).unwrap();
         let (b, _) = s.add_device("B", Scope::Sync, 0).unwrap();
-        s.conn()
+        s.conn
+            .lock()
             .execute("UPDATE devices SET revoked_at = 10 WHERE id = ?1", [a])
             .unwrap();
         assert!(s.device(&token, 11).unwrap().is_none());
@@ -946,7 +945,8 @@ mod tests {
         s.set_device_sync(b, &own).unwrap();
         s.remove_device(a).unwrap();
         let left: Vec<i64> = s
-            .conn()
+            .conn
+            .lock()
             .prepare("SELECT device_id FROM device_sync")
             .unwrap()
             .query_map([], |r| r.get(0))

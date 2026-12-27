@@ -3,10 +3,11 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
+use parking_lot::RwLock;
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -123,7 +124,7 @@ fn run_jobs(
     hash_file: impl Fn(&HashJob) -> io::Result<FileHash> + Sync,
 ) -> Result<()> {
     let set_running = |running| {
-        progress.write().unwrap_or_else(|e| e.into_inner()).running = running;
+        progress.write().running = running;
     };
     set_running(true);
     let result = (|| {
@@ -224,7 +225,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(read.into_inner(), BATCH);
-        assert!(!progress.read().unwrap().running);
+        assert!(!progress.read().running);
         assert!(lib.library_hashes().unwrap().is_empty());
     }
 

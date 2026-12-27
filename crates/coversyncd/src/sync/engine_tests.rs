@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use coversync_core::rules::CustomTag;
 use coversync_core::sync::DeviceSettings;
-use coversync_protocol::{AutoSync, Capabilities, Client, Fact, Listed};
+use coversync_protocol::{Capabilities, Client, Fact, Listed};
 use coversync_replica::{
     CancellationToken, Engine, Entry, Error, FsStorage, Options, Outcome, Partial, Reason, Report,
     Server, Source, Storage,
@@ -18,7 +18,10 @@ use coversync_replica::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::tests::{Daemon, covers_made, folders, tags, tree, write_track};
+use super::store::Flag;
+use super::tests::{
+    Daemon, covers_made, edit, folders, retag, tags, tree, write_track, write_tracks,
+};
 use crate::Shared;
 use crate::auth::store::Scope;
 
@@ -35,6 +38,12 @@ pub(super) async fn serve(d: &Daemon) -> SocketAddr {
         .into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     addr
+}
+
+/// As [`serve`], once the cover files a device needs are made.
+pub(super) async fn ready(d: &Daemon, token: &str) -> SocketAddr {
+    covers_made(d, token).await;
+    serve(d).await
 }
 
 pub(super) fn options() -> Options {
@@ -64,6 +73,12 @@ pub(super) fn folder(d: &Daemon, name: &str) -> (PathBuf, Arc<FsStorage>) {
     (root, storage)
 }
 
+/// The folder `name` and an engine for it, with the app served.
+pub(super) async fn engine_in(d: &Daemon, token: &str, name: &str) -> (PathBuf, Engine) {
+    let (root, storage) = folder(d, name);
+    (root, engine(serve(d).await, token, storage, options()))
+}
+
 pub(super) async fn sync(e: &Engine) -> Report {
     let report = e
         .sync(Reason::User, Arc::new(()), CancellationToken::new())
@@ -71,6 +86,26 @@ pub(super) async fn sync(e: &Engine) -> Report {
         .unwrap();
     eprintln!("{report:?}");
     report
+}
+
+/// Syncs a folder the server knows to the end: how many files were
+/// downloaded, moved and deleted. The folder isn't checked for it: a check
+/// would make up for a plan gone wrong.
+pub(super) async fn synced(e: &Engine) -> (u64, u64, u64) {
+    let r = sync(e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    assert!(r.reconciled.is_none());
+    (r.files, r.moved, r.deleted)
+}
+
+/// Syncs a new, empty folder to the end: how many files were downloaded.
+pub(super) async fn first_sync(e: &Engine) -> u64 {
+    let r = sync(e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
+    let found = r.reconciled.unwrap();
+    assert_eq!((found.adopted, found.moves, found.other.files), (0, 0, 0));
+    assert_eq!((r.moved, r.deleted), (0, 0));
+    r.files
 }
 
 /// Index and hash the Library as it is now, from anywhere.
@@ -85,9 +120,7 @@ async fn the_engine_follows_the_library() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "laptop");
-    let e = engine(addr, &token, storage, options());
+    let (root, e) = engine_in(&d, &token, "laptop").await;
     let old = root.join(".coversync-replica/partial/old");
     std::fs::write(old, b"of a file that's gone").unwrap();
 
@@ -115,17 +148,13 @@ async fn the_engine_follows_the_library() {
     assert!(r.reconciled.is_none());
     assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0));
 
-    // A tag edit: that file again, in place.
-    let mut edited = tags("Two", "A", "Album One", 2);
-    edited.push("GENRE=Rock".into());
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &edited,
-        60_000,
-    );
+    // A tag edit: that file again, in place. Until it's hashed, the device
+    // keeps the copy it has.
+    retag(&d, "Two", "Rock");
+    d.scan();
+    assert_eq!(synced(&e).await, (0, 0, 0));
     d.rescan();
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.moved, r.deleted), (1, 0, 0));
+    assert_eq!(synced(&e).await, (1, 0, 0));
     assert_eq!(tree(&root), d.files());
 
     // A structure of its own: renames, no downloads, old folders gone.
@@ -136,15 +165,36 @@ async fn the_engine_follows_the_library() {
             ..Default::default()
         },
     );
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.moved), (0, 4), "{r:?}");
+    assert_eq!(synced(&e).await, (0, 4, 0));
     assert_eq!(folders(&root), ["Album One", "Album Two"]);
+
+    // A new title moves the track under this structure. Until the file is
+    // hashed again, the copy stays where it was; then it's replaced.
+    retag(&d, "Second", "Rock");
+    d.scan();
+    assert_eq!(synced(&e).await, (0, 0, 0));
+    d.rescan();
+    assert_eq!(synced(&e).await, (1, 0, 1));
+    let files = tree(&root);
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        [
+            "Album One/One.flac",
+            "Album One/Second.flac",
+            "Album One/cover.png",
+            "Album Two/Three.flac"
+        ]
+    );
+    let second = d.library.join("Artist A/Album One/02 - Two.flac");
+    assert_eq!(
+        files["Album One/Second.flac"],
+        std::fs::read(second).unwrap()
+    );
 
     // An album removed from the Library goes, folder and all.
     std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
     d.rescan();
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.deleted), (0, 1));
+    assert_eq!(synced(&e).await, (0, 0, 1));
     assert_eq!(folders(&root), ["Album One"]);
 
     // A Library restored from a backup: the same bytes in new files. Nothing
@@ -157,8 +207,7 @@ async fn the_engine_follows_the_library() {
     std::fs::remove_dir_all(&d.library).unwrap();
     copy_dir(&backup, &d.library);
     d.rescan();
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+    assert_eq!(synced(&e).await, (0, 0, 0));
     assert_eq!(tree(&root), before);
 }
 
@@ -189,8 +238,7 @@ async fn a_structure_that_stops_working_moves_nothing() {
     };
     d.state.auth.store.set_device_sync(id, &settings).unwrap();
     covers_made(&d, &token).await;
-    let (root, storage) = folder(&d, "laptop");
-    let e = engine(serve(&d).await, &token, storage, options());
+    let (root, e) = engine_in(&d, &token, "laptop").await;
     assert_eq!(sync(&e).await.outcome, Some(Outcome::Complete));
     let before = tree(&root);
     assert_eq!(before.len(), 4);
@@ -232,12 +280,11 @@ async fn a_copied_folder_is_adopted_where_it_lies() {
         );
     }
     d.rescan();
-    let (_, token) = d.device(Scope::Sync);
+    let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "player");
-    // The Library copied in by hand, one album reorganised, and a file
-    // of the user's own.
+    let (root, e) = engine_in(&d, &token, "player").await;
+    // The Library copied in by hand, one album reorganised, one track's
+    // tags changed but its size kept, and a file of the user's own.
     copy_dir(&d.library, &root);
     std::fs::remove_dir_all(root.join(".coversync")).unwrap();
     std::fs::create_dir_all(root.join("Elsewhere")).unwrap();
@@ -246,22 +293,35 @@ async fn a_copied_folder_is_adopted_where_it_lies() {
         root.join("Elsewhere/three.flac"),
     )
     .unwrap();
+    let two = root.join("Artist A/Album One/02 - Two.flac");
+    let mut changed = std::fs::read(&two).unwrap();
+    let at = changed.windows(9).position(|w| w == b"TITLE=Two").unwrap();
+    changed[at..at + 9].copy_from_slice(b"TITLE=TWO");
+    std::fs::write(&two, changed).unwrap();
     std::fs::write(root.join("notes.txt"), b"mine").unwrap();
 
-    let e = engine(addr, &token, storage, options());
     let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete));
     let done = r.reconciled.clone().unwrap();
     assert_eq!(
         (done.adopted, done.moves, done.other.files),
-        (33, 1, 1),
+        (32, 1, 2),
         "{done:?}"
     );
-    assert_eq!((r.files, r.moved), (0, 1), "{r:?}");
+    assert_eq!((r.files, r.moved, r.deleted), (1, 1, 0), "{r:?}");
     let mut want = d.files();
     want.insert("notes.txt".into(), b"mine".to_vec());
     assert_eq!(tree(&root), want);
     // The folder the move emptied goes too.
     assert!(!root.join("Elsewhere").exists());
+
+    // Asked to, the next sync removes the file coversync didn't put there.
+    let store = &d.state.sync.store;
+    store.set_flag(id, Flag::RemoveOther, true).unwrap();
+    assert_eq!(synced(&e).await, (0, 0, 1));
+    assert_eq!(tree(&root), d.files());
+    // Asked once: files the user puts there later stay.
+    assert!(!store.device(id).unwrap().remove_other);
 }
 
 /// What a relay does to a download.
@@ -336,8 +396,7 @@ async fn a_cut_connection_resumes_where_it_stopped() {
     );
     d.rescan();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let (relay, carried, cut) = bad_relay(addr, Harm::Cut, 1_000_000).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(
@@ -375,8 +434,7 @@ async fn a_download_damaged_on_the_way_is_thrown_away_and_fetched_again() {
     );
     d.rescan();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let (relay, carried, damaged) = bad_relay(addr, Harm::Damage, 1_000_000).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(relay, &token, storage, options());
@@ -396,6 +454,41 @@ struct Tight {
     used: Arc<AtomicU64>,
     /// What it says it has free, if not the truth.
     claims: Option<u64>,
+    /// Something to do once, the first time a file is put in place, moved
+    /// or deleted.
+    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Tight {
+    /// The folder `root`, made if it isn't there. Partial files in it take
+    /// some of the room.
+    fn new(root: &Path, room: u64) -> Self {
+        std::fs::create_dir_all(root).unwrap();
+        let inner = FsStorage::open(root).unwrap();
+        let used = inner.partials().unwrap().iter().map(|(_, size)| size).sum();
+        Tight {
+            inner,
+            room: Arc::new(AtomicU64::new(room)),
+            used: Arc::new(AtomicU64::new(used)),
+            claims: None,
+            hook: Default::default(),
+        }
+    }
+
+    /// With room enough, wherever the tests run, and a hook.
+    fn hooked(root: &Path, hook: impl FnOnce() + Send + 'static) -> Arc<Self> {
+        Arc::new(Tight {
+            hook: Mutex::new(Some(Box::new(hook))),
+            ..Tight::new(root, 1 << 40)
+        })
+    }
+
+    fn run_hook(&self) {
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 struct TightFile {
@@ -425,6 +518,9 @@ impl Partial for TightFile {
 }
 
 impl Storage for Tight {
+    fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
+        self.inner.lock()
+    }
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
@@ -442,6 +538,7 @@ impl Storage for Tight {
         self.inner.stat(path)
     }
     fn remove_file(&self, path: &str) -> io::Result<()> {
+        self.run_hook();
         self.inner.remove_file(path)
     }
     fn create_dirs(&self, path: &str) -> io::Result<()> {
@@ -451,6 +548,7 @@ impl Storage for Tight {
         self.inner.remove_dir(path)
     }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.run_hook();
         self.inner.rename(from, to)
     }
     fn open(&self, path: &str) -> io::Result<Box<dyn Source>> {
@@ -479,6 +577,7 @@ impl Storage for Tight {
         self.inner.remove_partial(name)
     }
     fn publish(&self, name: &str, path: &str) -> io::Result<()> {
+        self.run_hook();
         self.inner.publish(name, path)
     }
     fn partials(&self) -> io::Result<Vec<(String, u64)>> {
@@ -502,30 +601,21 @@ impl Storage for Tight {
 async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let files: u64 = d.files().values().map(|v| v.len() as u64).sum();
     let reserve = coversync_protocol::RESERVE_BYTES;
 
     // The storage says how little room it has: the server plans what fits.
     let root = d.dir.join("small");
-    std::fs::create_dir_all(&root).unwrap();
-    let room = Arc::new(AtomicU64::new(reserve + 120_000));
-    let used = Arc::new(AtomicU64::new(0));
-    let small = Arc::new(Tight {
-        inner: FsStorage::open(&root).unwrap(),
-        room: room.clone(),
-        used: used.clone(),
-        claims: None,
-    });
-    let e = engine(addr, &token, small, options());
+    let small = Arc::new(Tight::new(&root, reserve + 120_000));
+    let e = engine(addr, &token, small.clone(), options());
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
     assert!(r.short_bytes > 0, "{r:?}");
     assert!(r.files > 0 && r.files < 4, "{r:?}");
     assert_eq!(r.failed, []);
     // With room made, the rest follows.
-    room.store(reserve + files * 2, Ordering::SeqCst);
+    small.room.store(reserve + files * 2, Ordering::SeqCst);
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
@@ -534,20 +624,16 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
     // out, nothing is held back as failed, and it carries on once there's
     // room.
     let root = d.dir.join("liar");
-    std::fs::create_dir_all(&root).unwrap();
-    let room = Arc::new(AtomicU64::new(100_000));
     let liar = Arc::new(Tight {
-        inner: FsStorage::open(&root).unwrap(),
-        room: room.clone(),
-        used: Arc::new(AtomicU64::new(0)),
         claims: Some(1 << 40),
+        ..Tight::new(&root, 100_000)
     });
     let (_, token2) = d.device(Scope::Sync);
-    let e = engine(addr, &token2, liar, options());
+    let e = engine(addr, &token2, liar.clone(), options());
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
     assert_eq!(r.failed, [], "{r:?}");
-    room.store(files * 2, Ordering::SeqCst);
+    liar.room.store(files * 2, Ordering::SeqCst);
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
@@ -558,9 +644,7 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "laptop");
-    let e = engine(addr, &token, storage, options());
+    let (root, e) = engine_in(&d, &token, "laptop").await;
     sync(&e).await;
     let path = "Artist A/Album One/01 - One.flac";
     let data = std::fs::read(root.join(path)).unwrap();
@@ -617,136 +701,18 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     }
 }
 
-/// FsStorage, with something to do once, the first time a file is put in
-/// place, moved or deleted.
-struct Hooked {
-    inner: FsStorage,
-    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-}
-
-impl Hooked {
-    fn run_hook(&self) {
-        let hook = self.hook.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-}
-
-impl Storage for Hooked {
-    fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
-        self.inner.lock()
-    }
-    fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
-    }
-    fn free_bytes(&self) -> io::Result<Option<u64>> {
-        // Room enough, wherever the tests run.
-        Ok(Some(1 << 40))
-    }
-    fn list(&self, cancelled: &dyn Fn() -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
-        self.inner.list(cancelled, each)
-    }
-    fn stat(&self, path: &str) -> io::Result<Option<Entry>> {
-        self.inner.stat(path)
-    }
-    fn remove_file(&self, path: &str) -> io::Result<()> {
-        self.run_hook();
-        self.inner.remove_file(path)
-    }
-    fn create_dirs(&self, path: &str) -> io::Result<()> {
-        self.inner.create_dirs(path)
-    }
-    fn remove_dir(&self, path: &str) -> io::Result<()> {
-        self.inner.remove_dir(path)
-    }
-    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        self.run_hook();
-        self.inner.rename(from, to)
-    }
-    fn open(&self, path: &str) -> io::Result<Box<dyn Source>> {
-        self.inner.open(path)
-    }
-    fn partial_len(&self, name: &str) -> io::Result<Option<u64>> {
-        self.inner.partial_len(name)
-    }
-    fn write_partial(&self, name: &str, resume: bool) -> io::Result<Box<dyn Partial>> {
-        self.inner.write_partial(name, resume)
-    }
-    fn read_partial(&self, name: &str) -> io::Result<Box<dyn Read + Send>> {
-        self.inner.read_partial(name)
-    }
-    fn remove_partial(&self, name: &str) -> io::Result<()> {
-        self.inner.remove_partial(name)
-    }
-    fn publish(&self, name: &str, path: &str) -> io::Result<()> {
-        self.run_hook();
-        self.inner.publish(name, path)
-    }
-    fn partials(&self) -> io::Result<Vec<(String, u64)>> {
-        self.inner.partials()
-    }
-    fn begin_changes(&self) -> io::Result<bool> {
-        self.inner.begin_changes()
-    }
-    fn end_changes(&self) -> io::Result<()> {
-        self.inner.end_changes()
-    }
-    fn read_marker(&self) -> io::Result<Option<Vec<u8>>> {
-        self.inner.read_marker()
-    }
-    fn write_marker(&self, bytes: &[u8]) -> io::Result<()> {
-        self.inner.write_marker(bytes)
-    }
-}
-
 #[tokio::test]
 async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let root = d.dir.join("laptop");
-    std::fs::create_dir_all(&root).unwrap();
     // While the first download is put in place, every track is retagged and
     // hashed again: the rest of the plan is out of date.
     let (state, library) = (d.state.clone(), d.library.clone());
-    let edit = move || {
-        for (path, title, artist, album, n, size) in [
-            (
-                "Artist A/Album One/01 - One.flac",
-                "One",
-                "A",
-                "Album One",
-                1,
-                50_000,
-            ),
-            (
-                "Artist A/Album One/02 - Two.flac",
-                "Two",
-                "A",
-                "Album One",
-                2,
-                60_000,
-            ),
-            (
-                "Artist B/Album Two/01 - Three.flac",
-                "Three",
-                "B",
-                "Album Two",
-                1,
-                70_000,
-            ),
-        ] {
-            let mut t = tags(title, artist, album, n);
-            t.push("GENRE=Edited".into());
-            write_track(&library.join(path), &t, size);
-        }
+    let storage = Tight::hooked(&root, move || {
+        write_tracks(&library, &["GENRE=Edited"]);
         rescan(&state);
-    };
-    let storage = Arc::new(Hooked {
-        inner: FsStorage::open(&root).unwrap(),
-        hook: Mutex::new(Some(Box::new(edit))),
     });
     let e = engine(
         addr,
@@ -761,8 +727,7 @@ async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
     // And it said so: the next sync has nothing to do.
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+    assert_eq!(synced(&e).await, (0, 0, 0));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -780,18 +745,12 @@ async fn a_client_hears_which_files_are_under_way_and_which_failed() {
 
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let root = d.dir.join("laptop");
     // A folder is in one file's place, and another takes its time.
     let blocked = "Artist A/Album One/01 - One.flac";
     std::fs::create_dir_all(root.join(blocked).join("mine")).unwrap();
-    let storage = Arc::new(Hooked {
-        inner: FsStorage::open(&root).unwrap(),
-        hook: Mutex::new(Some(Box::new(|| {
-            std::thread::sleep(Duration::from_secs(3));
-        }))),
-    });
+    let storage = Tight::hooked(&root, || std::thread::sleep(Duration::from_secs(3)));
     let e = engine(addr, &token, storage, options());
     let heard = Arc::new(Heard::default());
     let r = e
@@ -815,18 +774,13 @@ async fn a_client_hears_which_files_are_under_way_and_which_failed() {
 async fn a_stopped_sync_reports_what_it_finished() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let root = d.dir.join("laptop");
-    std::fs::create_dir_all(&root).unwrap();
     // Stopped as its first file is put in place, sooner than its first
     // report is due.
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
-    let storage = Arc::new(Hooked {
-        inner: FsStorage::open(&root).unwrap(),
-        hook: Mutex::new(Some(Box::new(move || stop.cancel()))),
-    });
+    let storage = Tight::hooked(&root, move || stop.cancel());
     let one = Options {
         downloads: 1,
         ..options()
@@ -868,8 +822,7 @@ async fn relay_until(upstream: SocketAddr, cut: CancellationToken) -> SocketAddr
 async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let (root, storage) = folder(&d, "laptop");
     let direct = engine(addr, &token, storage, options());
     // The server goes away as the first file is put in place, moved or
@@ -877,10 +830,7 @@ async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
     let cut_sync = async || {
         let cut = CancellationToken::new();
         let relay = relay_until(addr, cut.clone()).await;
-        let storage = Arc::new(Hooked {
-            inner: FsStorage::open(&root).unwrap(),
-            hook: Mutex::new(Some(Box::new(move || cut.cancel()))),
-        });
+        let storage = Tight::hooked(&root, move || cut.cancel());
         let r = sync(&engine(relay, &token, storage, options())).await;
         assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
         r
@@ -932,19 +882,14 @@ async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
 async fn a_sync_started_while_a_cancelled_one_is_ending_waits_for_it() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let root = d.dir.join("phone");
-    std::fs::create_dir_all(&root).unwrap();
     // Cancelled as it puts its first file in place, which then takes a while.
     let cancel = CancellationToken::new();
     let stop = cancel.clone();
-    let storage = Arc::new(Hooked {
-        inner: FsStorage::open(&root).unwrap(),
-        hook: Mutex::new(Some(Box::new(move || {
-            stop.cancel();
-            std::thread::sleep(Duration::from_secs(1));
-        }))),
+    let storage = Tight::hooked(&root, move || {
+        stop.cancel();
+        std::thread::sleep(Duration::from_secs(1));
     });
     let e = engine(addr, &token, storage, options());
     // As on a phone: whoever waited for the first sync is gone at once.
@@ -976,18 +921,8 @@ async fn next(w: &mut coversync_replica::Watch) -> Reason {
 async fn the_watch_says_when_to_sync() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    d.auto_sync(id, |_| ());
+    let addr = ready(&d, &token).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(addr, &token, storage, options());
     let mut w = e.watch();
@@ -1007,16 +942,7 @@ async fn the_watch_says_when_to_sync() {
     assert!(quiet.is_err(), "{quiet:?}");
 
     // A change in the Library: once it's been quiet a second.
-    let mut edited = tags("Two", "A", "Album One", 2);
-    edited.push("GENRE=Rock".into());
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &edited,
-        60_000,
-    );
-    d.rescan();
-    // What the server's watcher, polling every 2 s, does.
-    d.state.sync.changed();
+    edit(&d, 1);
     assert_eq!(next(&mut w).await, Reason::Event);
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
@@ -1029,13 +955,7 @@ async fn the_watch_says_when_to_sync() {
 
     // A change heard while a sync runs, which that sync reaches: no second
     // sync for it once the quiet period is over.
-    let two = d.library.join("Artist A/Album One/02 - Two.flac");
-    let mut jazz = tags("Two", "A", "Album One", 2);
-    jazz.push("GENRE=Jazz".into());
-    write_track(&two, &jazz, 60_000);
-    d.rescan();
-    // What the server's watcher, polling every 2 s, does.
-    d.state.sync.changed();
+    edit(&d, 2);
     let heard = tokio::time::timeout(Duration::from_millis(300), due(&mut w)).await;
     assert!(heard.is_err(), "{heard:?}");
     let r = sync(&e).await;
@@ -1046,24 +966,11 @@ async fn the_watch_says_when_to_sync() {
 
     // Auto sync off: a change waits. Turned back on, it's synced without
     // waiting for the hourly status check.
-    let auto = |enabled| DeviceSettings {
-        auto: AutoSync {
-            enabled,
-            quiet_seconds: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    d.settings(id, auto(false));
-    let mut blues = tags("Two", "A", "Album One", 2);
-    blues.push("GENRE=Blues".into());
-    write_track(&two, &blues, 60_000);
-    d.rescan();
-    // What the server's watcher, polling every 2 s, does.
-    d.state.sync.changed();
+    d.auto_sync(id, |auto| auto.enabled = false);
+    edit(&d, 3);
     let off = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
     assert!(off.is_err(), "{off:?}");
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     assert_eq!(next(&mut w).await, Reason::Timer);
     let r = sync(&e).await;
     assert_eq!(r.files, 1);
@@ -1081,13 +988,13 @@ async fn the_watch_says_when_to_sync() {
     // Another new folder, with auto sync off at waking: no sync then, but
     // the wake's sync is still owed when auto sync is turned on, though the
     // server thinks the device has everything.
-    d.settings(id, auto(false));
+    d.auto_sync(id, |auto| auto.enabled = false);
     let (root3, storage3) = folder(&d, "laptop-3");
     let e3 = engine(addr, &token, storage3, options());
     let mut w3 = e3.watch();
     let off = tokio::time::timeout(Duration::from_secs(2), due(&mut w3)).await;
     assert!(off.is_err(), "{off:?}");
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     assert_eq!(next(&mut w3).await, Reason::Wake);
     sync(&e3).await;
     assert_eq!(tree(&root3), d.files());
@@ -1099,9 +1006,7 @@ async fn a_sync_that_never_finished_has_its_folder_checked() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "laptop");
-    let e = engine(addr, &token, storage, options());
+    let (root, e) = engine_in(&d, &token, "laptop").await;
     assert!(sync(&e).await.reconciled.is_some());
     assert!(sync(&e).await.reconciled.is_none());
     let note = root.join(".coversync-replica/dirty");
@@ -1166,9 +1071,7 @@ async fn the_marker_is_on_disk_when_a_client_is_told_and_before_the_plan() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    let (root, storage) = folder(&d, "laptop");
-    let e = engine(addr, &token, storage, options());
+    let (root, e) = engine_in(&d, &token, "laptop").await;
     let run = async || {
         let heard = Arc::new(Heard {
             marker: root.join(".coversync-replica/device.json"),
@@ -1222,13 +1125,10 @@ async fn a_sync_notes_the_apps_version() {
 async fn old_partial_files_give_their_room_back() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let files: u64 = d.files().values().map(|v| v.len() as u64).sum();
     let reserve = coversync_protocol::RESERVE_BYTES;
     let root = d.dir.join("small");
-    std::fs::create_dir_all(&root).unwrap();
-    let inner = FsStorage::open(&root).unwrap();
     // Left by earlier syncs: half of a file still to come, and a whole file
     // of content that has since left the Library, which fill the room the
     // rest needs.
@@ -1236,21 +1136,19 @@ async fn old_partial_files_give_their_room_back() {
     let data = std::fs::read(d.library.join(path)).unwrap();
     let hash = blake3::hash(&data).to_hex().to_string();
     let partials = root.join(".coversync-replica/partial");
+    std::fs::create_dir_all(&partials).unwrap();
     let half = &data[..data.len() / 2];
     let resumable = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
     std::fs::write(partials.join(resumable), half).unwrap();
     // Big enough that the room it takes must be freed mid-sync.
-    let old = 40u64 << 20;
+    let old = vec![7; 40 << 20];
     let obsolete = format!("{}-0000000000000000", "0".repeat(64));
-    std::fs::write(partials.join(obsolete), vec![7; old as usize]).unwrap();
-    let used = Arc::new(AtomicU64::new(half.len() as u64 + old));
-    let small = Arc::new(Tight {
-        inner,
-        room: Arc::new(AtomicU64::new(reserve + files + 20_000)),
-        used,
-        claims: None,
-    });
-    let e = engine(addr, &token, small, options());
+    let used = (half.len() + old.len()) as u64;
+    std::fs::write(partials.join(obsolete), old).unwrap();
+    let room = reserve + files + 20_000;
+    let small = Tight::new(&root, room);
+    assert_eq!(small.free_bytes().unwrap(), Some(room - used));
+    let e = engine(addr, &token, Arc::new(small), options());
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());

@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use super::store::Scope;
 
-/// How long a code works.
 pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// How long a code that has ended is remembered after its lifetime, so the
 /// dialog can say what happened and a device trying it is told why.
@@ -56,7 +55,6 @@ pub enum Status {
         /// Seconds left.
         expires_in: u64,
     },
-    /// A device redeemed it.
     Paired {
         device: i64,
     },
@@ -74,14 +72,12 @@ pub struct Claim {
     pub replace: Option<i64>,
 }
 
-/// Why a code was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// No such code.
     Wrong,
     /// It expired, or was cancelled.
     Expired,
-    /// A device has used it already.
     Used,
 }
 

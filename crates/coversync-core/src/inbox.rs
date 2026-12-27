@@ -30,15 +30,13 @@ pub struct InboxSetup {
     /// Empty tags filled with safe assumptions on import.
     pub autofill: crate::autofill::Autofill,
     pub suggestions: Suggestions,
-    /// Preserve modification date: an imported album keeps the date it has
-    /// in the Inbox (its newest file's modification time) as its date added
-    /// in the Library, instead of the import time, so Recently added lists
-    /// the Library in the Inbox's order.
+    /// Preserve modification date: an imported album keeps its date in the
+    /// Inbox (its newest file's modification time) as its date added in the
+    /// Library.
     pub keep_added: bool,
-    /// Where deleted albums and the originals of Move imports go, an
-    /// absolute path apart from the Inbox, uploads and Library folders; kept
-    /// there `trash_days`, then deleted for good. None: they're deleted
-    /// outright.
+    /// Where deleted albums and the originals of Move imports are kept for
+    /// `trash_days`: an absolute path apart from the Inbox, uploads and Library
+    /// folders. None: they're deleted outright.
     pub trash: Option<String>,
     /// Days an album stays in the trash folder, and what a tag save replaced
     /// is kept to undo it (that, with or without a trash folder).
