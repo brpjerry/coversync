@@ -4,14 +4,10 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
+	import type { SetupStore } from '#lib/setup-store.svelte.ts';
 
-	interface Props {
-		changes: number;
-		saving: boolean;
-		onrevert: () => void;
-		onsave: () => void;
-	}
-	let { changes, saving, onrevert, onsave }: Props = $props();
+	let { store }: { store: SetupStore<unknown> } = $props();
+	let { changes, saving } = $derived(store);
 </script>
 
 <!-- Only there while something is unsaved; a toast confirms the save. -->
@@ -22,10 +18,10 @@
 			unsaved {changes === 1 ? 'change' : 'changes'}
 		</span>
 		<div class="buttons">
-			<button class="btn" onclick={onrevert} disabled={changes === 0}>
+			<button class="btn" onclick={() => store.revert()} disabled={changes === 0}>
 				<Undo2 size={15} /> Revert
 			</button>
-			<button class="btn primary" onclick={onsave} disabled={changes === 0 || saving}>
+			<button class="btn primary" onclick={() => store.save()} disabled={changes === 0 || saving}>
 				{#if saving}<span class="spin"><LoaderCircle size={15} /></span>{:else}<Check
 						size={15}
 					/>{/if}

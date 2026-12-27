@@ -9,14 +9,22 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import type { SetupStore } from '#lib/setup-store.svelte.ts';
+	import SaveBar from './SaveBar.svelte';
 
 	interface Props {
 		title: string;
 		description?: string;
 		back: Back;
+		/** What the page edits. */
+		store: SetupStore<unknown>;
+		/** What couldn't be loaded, for the notice. */
+		name?: string;
+		/** The cards, once the setup has loaded. */
 		children: Snippet;
 	}
-	let { title, description, back, children }: Props = $props();
+	let { title, description, back, store, name = title, children }: Props = $props();
 </script>
 
 <div class="setup">
@@ -27,7 +35,17 @@
 		<h1>{title}</h1>
 		{#if description}<p>{description}</p>{/if}
 	</header>
-	{@render children()}
+	{#if store.failed}
+		<div class="notice" role="alert">
+			<TriangleAlert size={18} /> Couldn't load {name} from coversyncd.
+			<button class="btn sm" onclick={() => store.load()}>Retry</button>
+		</div>
+	{:else if !store.loaded}
+		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
+	{:else}
+		{@render children()}
+		<SaveBar {store} />
+	{/if}
 </div>
 
 <style>
@@ -155,16 +173,16 @@
 		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
 		color: var(--text-2);
 	}
-	.setup :global(.skeleton) {
+	.skeleton {
 		display: grid;
 		gap: 14px;
 		padding: 24px;
 	}
-	.setup :global(.skeleton span) {
+	.skeleton span {
 		height: 22px;
 		border-radius: 8px;
 	}
-	.setup :global(.skeleton span:first-child) {
+	.skeleton span:first-child {
 		width: 40%;
 	}
 

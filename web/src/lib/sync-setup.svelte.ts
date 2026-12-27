@@ -31,15 +31,11 @@ class SyncSetupStore extends SetupStore<PairingSetupResponse> {
 	save(): Promise<void> {
 		const allowHttp = this.allowHttp;
 		return this.write(async () => {
-			try {
-				const r = await api.savePairingSetup({ allow_http: allowHttp });
-				// Changed meanwhile, it stays as it was set.
-				if (this.allowHttp === allowHttp) this.allowHttp = r.setup.allow_http;
-				this.savedAllowHttp = r.setup.allow_http;
-				toast('Sync setup saved', 'success');
-			} catch (e) {
-				toast((e as Error).message, 'error', 6000);
-			}
+			const r = await api.savePairingSetup({ allow_http: allowHttp });
+			// Changed meanwhile, it stays as it was set.
+			if (this.allowHttp === allowHttp) this.allowHttp = r.setup.allow_http;
+			this.savedAllowHttp = r.setup.allow_http;
+			toast('Sync setup saved', 'success');
 		});
 	}
 }

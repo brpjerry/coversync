@@ -22,7 +22,6 @@
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
-	import SaveBar from './SaveBar.svelte';
 
 	interface Props {
 		back: Back;
@@ -78,321 +77,293 @@
 	}
 </script>
 
-<SetupPane {back} title="Inbox setup">
-	{#if inboxSetup.failed}
-		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load Inbox setup from coversyncd.
-			<button class="btn sm" onclick={() => inboxSetup.load()}>Retry</button>
+<SetupPane {back} store={inboxSetup} title="Inbox setup">
+	<section class="card" aria-labelledby="folder-title" in:fly={{ y: 12, duration: 420 }}>
+		<header class="card-head">
+			<span class="card-icon"><FolderSearch size={20} /></span>
+			<div>
+				<h2 id="folder-title">Inbox folder</h2>
+				<p>Scanned for unmanaged music. Changing this folder triggers a rescan.</p>
+			</div>
+		</header>
+		<div class="card-body folders">
+			<FolderField
+				id="inbox-folder"
+				label="Folder"
+				placeholder="/data/Music"
+				purpose="inbox"
+				bind:value={inboxSetup.folder}
+			/>
+			<FolderField
+				id="uploads-folder"
+				label="Uploads folder"
+				placeholder={uploadsDefault || 'Uploads (inside Inbox folder)'}
+				purpose="uploads"
+				fallback={uploadsDefault}
+				bind:value={inboxSetup.uploads}
+			/>
+			<p class="field-help">
+				Uploaded albums are saved here (one folder per upload) and scanned into the Inbox. Leave
+				blank to use an Uploads subfolder inside the Inbox, or specify a separate writable folder if
+				your Inbox is read-only. Changing this folder removes previously uploaded albums from the
+				Inbox without deleting them from disk.
+			</p>
 		</div>
-	{:else if !inboxSetup.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
-	{:else}
-		<section class="card" aria-labelledby="folder-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head">
-				<span class="card-icon"><FolderSearch size={20} /></span>
-				<div>
-					<h2 id="folder-title">Inbox folder</h2>
-					<p>Scanned for unmanaged music. Changing this folder triggers a rescan.</p>
-				</div>
-			</header>
-			<div class="card-body folders">
-				<FolderField
-					id="inbox-folder"
-					label="Folder"
-					placeholder="/data/Music"
-					purpose="inbox"
-					bind:value={inboxSetup.folder}
-				/>
-				<FolderField
-					id="uploads-folder"
-					label="Uploads folder"
-					placeholder={uploadsDefault || 'Uploads (inside Inbox folder)'}
-					purpose="uploads"
-					fallback={uploadsDefault}
-					bind:value={inboxSetup.uploads}
-				/>
-				<p class="field-help">
-					Uploaded albums are saved here (one folder per upload) and scanned into the Inbox. Leave
-					blank to use an Uploads subfolder inside the Inbox, or specify a separate writable folder
-					if your Inbox is read-only. Changing this folder removes previously uploaded albums from
-					the Inbox without deleting them from disk.
-				</p>
+	</section>
+
+	<section class="card" aria-labelledby="ingest-title" in:fly={{ y: 12, duration: 420, delay: 60 }}>
+		<header class="card-head">
+			<span class="card-icon"><FolderInput size={20} /></span>
+			<div>
+				<h2 id="ingest-title">Ingest</h2>
+				<p>How files are transferred from the Inbox to the Library.</p>
 			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="ingest-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><FolderInput size={20} /></span>
-				<div>
-					<h2 id="ingest-title">Ingest</h2>
-					<p>How files are transferred from the Inbox to the Library.</p>
-				</div>
-			</header>
-			<div class="card-body">
-				<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
-					{#each modes as m (m.id)}
-						<label class={['choice', { on: inboxSetup.ingest === m.id }]}>
-							<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
-							<span class="choice-title mode-title">
-								<m.icon size={16} />
-								{m.label}
-								{#if m.id === 'copy'}<span class="pill">Default</span>{/if}
-							</span>
-							<span class="choice-desc">{m.description}</span>
-						</label>
-					{/each}
-				</div>
-
-				{#if inboxSetup.ingest === 'move' && moveBlocked}
-					<div
-						class="warn-box blocked"
-						role="note"
-						transition:slide={{ duration: 260, easing: cubicOut }}
-					>
-						<TriangleAlert size={18} />
-						<p>
-							<strong>Move isn't available here.</strong> coversyncd doesn't have write access to
-							{inboxSetup.folderStatus?.path}. Use Copy for read-only folders.
-						</p>
-					</div>
-				{/if}
-				<div class="keep-added">
-					<Toggle
-						bind:checked={inboxSetup.keepAdded}
-						label="Preserve modification date"
-						description="Use the newest file's modification time from the Inbox as the album's date added. When off, the import time is used instead."
-					/>
-				</div>
+		</header>
+		<div class="card-body">
+			<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
+				{#each modes as m (m.id)}
+					<label class={['choice', { on: inboxSetup.ingest === m.id }]}>
+						<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
+						<span class="choice-title mode-title">
+							<m.icon size={16} />
+							{m.label}
+							{#if m.id === 'copy'}<span class="pill">Default</span>{/if}
+						</span>
+						<span class="choice-desc">{m.description}</span>
+					</label>
+				{/each}
 			</div>
-		</section>
 
-		{#if inboxSetup.autofill}
-			<section
-				class="card"
-				aria-labelledby="autofill-title"
-				in:fly={{ y: 12, duration: 420, delay: 90 }}
-			>
-				<header class="card-head">
-					<span class="card-icon"><WandSparkles size={20} /></span>
-					<div>
-						<h2 id="autofill-title">Autofill empty tags</h2>
-						<p>
-							Fill empty tags on import using safe defaults. Existing tags are never overwritten,
-							and manual edits take precedence.
-						</p>
-					</div>
-				</header>
-				<div class="card-body toggles">
-					<Toggle
-						bind:checked={inboxSetup.autofill.artists_from_each_other}
-						label="Artist and album artist from each other"
-						description="The album artist is “Various Artists” when the tracks' artists differ."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.album_tags_from_tracks}
-						label="Album tags from other tracks"
-						description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.numbers_and_totals}
-						label="Track and disc numbers and totals"
-						description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.number_and_title_from_file_name}
-						label="Track number and title from filename"
-						description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.album_and_year_from_folder}
-						label="Album and year from folder name"
-						description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
-					/>
-				</div>
-			</section>
-		{/if}
-
-		<section
-			class="card"
-			aria-labelledby="suggest-title"
-			in:fly={{ y: 12, duration: 420, delay: 100 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Sparkles size={20} /></span>
-				<div>
-					<h2 id="suggest-title">Smart suggestions</h2>
+			{#if inboxSetup.ingest === 'move' && moveBlocked}
+				<div
+					class="warn-box blocked"
+					role="note"
+					transition:slide={{ duration: 260, easing: cubicOut }}
+				>
+					<TriangleAlert size={18} />
 					<p>
-						Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when
-						available) to suggest tag fixes and fill missing values.
+						<strong>Move isn't available here.</strong> coversyncd doesn't have write access to
+						{inboxSetup.folderStatus?.path}. Use Copy for read-only folders.
+					</p>
+				</div>
+			{/if}
+			<div class="keep-added">
+				<Toggle
+					bind:checked={inboxSetup.keepAdded}
+					label="Preserve modification date"
+					description="Use the newest file's modification time from the Inbox as the album's date added. When off, the import time is used instead."
+				/>
+			</div>
+		</div>
+	</section>
+
+	{#if inboxSetup.autofill}
+		<section
+			class="card"
+			aria-labelledby="autofill-title"
+			in:fly={{ y: 12, duration: 420, delay: 90 }}
+		>
+			<header class="card-head">
+				<span class="card-icon"><WandSparkles size={20} /></span>
+				<div>
+					<h2 id="autofill-title">Autofill empty tags</h2>
+					<p>
+						Fill empty tags on import using safe defaults. Existing tags are never overwritten, and
+						manual edits take precedence.
 					</p>
 				</div>
 			</header>
 			<div class="card-body toggles">
 				<Toggle
-					bind:checked={inboxSetup.suggestions}
-					label="Suggest tags from MusicBrainz"
-					description="Opens the import dialog for every album so you can review suggestions."
+					bind:checked={inboxSetup.autofill.artists_from_each_other}
+					label="Artist and album artist from each other"
+					description="The album artist is “Various Artists” when the tracks' artists differ."
 				/>
-				{#if inboxSetup.suggestions}
-					<div transition:slide={{ duration: 260, easing: cubicOut }}>
-						<Toggle
-							bind:checked={inboxSetup.preferEnglish}
-							label="Prefer English"
-							description="For non-Latin scripts (such as Japanese, Korean, or Cyrillic), suggest romanized or English titles and artist names. Already-Latin tags are kept."
-							nested
+				<Toggle
+					bind:checked={inboxSetup.autofill.album_tags_from_tracks}
+					label="Album tags from other tracks"
+					description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
+				/>
+				<Toggle
+					bind:checked={inboxSetup.autofill.numbers_and_totals}
+					label="Track and disc numbers and totals"
+					description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
+				/>
+				<Toggle
+					bind:checked={inboxSetup.autofill.number_and_title_from_file_name}
+					label="Track number and title from filename"
+					description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
+				/>
+				<Toggle
+					bind:checked={inboxSetup.autofill.album_and_year_from_folder}
+					label="Album and year from folder name"
+					description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
+				/>
+			</div>
+		</section>
+	{/if}
+
+	<section
+		class="card"
+		aria-labelledby="suggest-title"
+		in:fly={{ y: 12, duration: 420, delay: 100 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><Sparkles size={20} /></span>
+			<div>
+				<h2 id="suggest-title">Smart suggestions</h2>
+				<p>
+					Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when
+					available) to suggest tag fixes and fill missing values.
+				</p>
+			</div>
+		</header>
+		<div class="card-body toggles">
+			<Toggle
+				bind:checked={inboxSetup.suggestions}
+				label="Suggest tags from MusicBrainz"
+				description="Opens the import dialog for every album so you can review suggestions."
+			/>
+			{#if inboxSetup.suggestions}
+				<div transition:slide={{ duration: 260, easing: cubicOut }}>
+					<Toggle
+						bind:checked={inboxSetup.preferEnglish}
+						label="Prefer English"
+						description="For non-Latin scripts (such as Japanese, Korean, or Cyrillic), suggest romanized or English titles and artist names. Already-Latin tags are kept."
+						nested
+					/>
+					<Toggle
+						bind:checked={inboxSetup.familyNameFirst}
+						label="Reverse first and last names"
+						description="Format romanized Japanese, Chinese, and Korean personal names with family name first (e.g. “Nishikino Maki”). Uses MusicBrainz sort names; groups and single names are unchanged."
+						disabled={!inboxSetup.preferEnglish}
+						nested
+					/>
+				</div>
+				<div class="suggest-setup" transition:slide={{ duration: 260, easing: cubicOut }}>
+					<label class="key-label" for="acoustid-key">
+						<KeyRound size={15} /> AcoustID API key
+					</label>
+					<div class="key-row">
+						<input
+							id="acoustid-key"
+							class="input inset key-input"
+							bind:value={inboxSetup.keyDraft}
+							placeholder={inboxSetup.keyRemoved
+								? 'Removed when you save'
+								: inboxSetup.keyHint
+									? `Saved key ending in ${inboxSetup.keyHint}`
+									: 'Paste your application key'}
+							autocomplete="off"
+							spellcheck="false"
 						/>
-						<Toggle
-							bind:checked={inboxSetup.familyNameFirst}
-							label="Reverse first and last names"
-							description="Format romanized Japanese, Chinese, and Korean personal names with family name first (e.g. “Nishikino Maki”). Uses MusicBrainz sort names; groups and single names are unchanged."
-							disabled={!inboxSetup.preferEnglish}
-							nested
-						/>
-					</div>
-					<div class="suggest-setup" transition:slide={{ duration: 260, easing: cubicOut }}>
-						<label class="key-label" for="acoustid-key">
-							<KeyRound size={15} /> AcoustID API key
-						</label>
-						<div class="key-row">
-							<input
-								id="acoustid-key"
-								class="input inset key-input"
-								bind:value={inboxSetup.keyDraft}
-								placeholder={inboxSetup.keyRemoved
-									? 'Removed when you save'
-									: inboxSetup.keyHint
-										? `Saved key ending in ${inboxSetup.keyHint}`
-										: 'Paste your application key'}
-								autocomplete="off"
-								spellcheck="false"
-							/>
-							{#if inboxSetup.keyHint && !inboxSetup.keyRemoved}
-								<button
-									class="btn sm"
-									onclick={() => {
-										inboxSetup.keyDraft = '';
-										inboxSetup.keyRemoved = true;
-									}}
-								>
-									Remove
-								</button>
-							{/if}
-						</div>
-						<p class="key-help">
-							{#if !hasKey}
-								Without a key, albums are matched by their tags only.
-							{/if}
-							<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
-								Get a free key from AcoustID <ExternalLink size={12} />
-							</a>
-						</p>
-						{#if !inboxSetup.fpcalc}
-							<p class="fpcalc">
-								<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package){#if hasKey},
-									so albums are matched by their tags only{/if}.
-							</p>
+						{#if inboxSetup.keyHint && !inboxSetup.keyRemoved}
+							<button
+								class="btn sm"
+								onclick={() => {
+									inboxSetup.keyDraft = '';
+									inboxSetup.keyRemoved = true;
+								}}
+							>
+								Remove
+							</button>
 						{/if}
 					</div>
-				{/if}
-			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="trash-title"
-			in:fly={{ y: 12, duration: 420, delay: 70 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Trash2 size={20} /></span>
-				<div>
-					<h2 id="trash-title">Trash</h2>
-					<p>
-						Deleted albums and the originals of Move imports are moved here and automatically purged
-						after the retention period (checked hourly). Tag saves are kept for the same period so
-						they can be undone, with or without a trash folder.
+					<p class="key-help">
+						{#if !hasKey}
+							Without a key, albums are matched by their tags only.
+						{/if}
+						<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
+							Get a free key from AcoustID <ExternalLink size={12} />
+						</a>
 					</p>
-				</div>
-			</header>
-			<div class="card-body folders">
-				<FolderField
-					id="trash-folder"
-					label="Trash folder"
-					placeholder="Not set (delete permanently)"
-					purpose="trash"
-					bind:value={inboxSetup.trash}
-				/>
-				<label class="days">
-					<span class="days-label">Keep for</span>
-					<input
-						class="input inset"
-						type="number"
-						min="1"
-						max="3650"
-						step="1"
-						inputmode="numeric"
-						placeholder="30"
-						bind:value={inboxSetup.trashDays}
-					/>
-					<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
-				</label>
-				<p class="field-help">
-					Each album is stored in its own folder; move it back to restore. Leave the trash folder
-					blank to delete files permanently. It must be outside the Inbox, uploads, and Library
-					folders. Changing it leaves previously trashed albums in the old location.
-				</p>
-			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="hidden-title"
-			in:fly={{ y: 12, duration: 420, delay: 80 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><EyeOff size={20} /></span>
-				<div>
-					<h2 id="hidden-title">Hidden files</h2>
-					<p>
-						Inbox files already copied into the Library are hidden so only unimported albums appear.
-					</p>
-				</div>
-			</header>
-			<div class="card-body hidden-row">
-				<p class="hidden-stat tabular">
-					<b>{count(inboxSetup.hidden.files)}</b>
-					{inboxSetup.hidden.files === 1 ? 'file' : 'files'} hidden
-					{#if inboxSetup.hidden.albums}
-						<span class="sub">
-							across {count(inboxSetup.hidden.albums)}
-							{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}
-						</span>
+					{#if !inboxSetup.fpcalc}
+						<p class="fpcalc">
+							<TriangleAlert size={15} /> fpcalc isn't installed (included in the chromaprint package){#if hasKey},
+								so albums are matched by their tags only{/if}.
+						</p>
 					{/if}
-				</p>
-				<button
-					class="btn"
-					onclick={unhide}
-					disabled={inboxSetup.unhiding || inboxSetup.hidden.files === 0}
-					title={inboxSetup.hidden.files === 0 ? 'No files are hidden' : undefined}
-				>
-					{#if inboxSetup.unhiding}<span class="spin"><LoaderCircle size={16} /></span>{:else}<Eye
-							size={16}
-						/>{/if}
-					Unhide all
-				</button>
-			</div>
-		</section>
+				</div>
+			{/if}
+		</div>
+	</section>
 
-		<SaveBar
-			changes={inboxSetup.changes}
-			saving={inboxSetup.saving}
-			onrevert={() => inboxSetup.revert()}
-			onsave={() => inboxSetup.save()}
-		/>
-	{/if}
+	<section class="card" aria-labelledby="trash-title" in:fly={{ y: 12, duration: 420, delay: 70 }}>
+		<header class="card-head">
+			<span class="card-icon"><Trash2 size={20} /></span>
+			<div>
+				<h2 id="trash-title">Trash</h2>
+				<p>
+					Deleted albums and the originals of Move imports are moved here and automatically purged
+					after the retention period (checked hourly). Tag saves are kept for the same period so
+					they can be undone, with or without a trash folder.
+				</p>
+			</div>
+		</header>
+		<div class="card-body folders">
+			<FolderField
+				id="trash-folder"
+				label="Trash folder"
+				placeholder="Not set (delete permanently)"
+				purpose="trash"
+				bind:value={inboxSetup.trash}
+			/>
+			<label class="days">
+				<span class="days-label">Keep for</span>
+				<input
+					class="input inset"
+					type="number"
+					min="1"
+					max="3650"
+					step="1"
+					inputmode="numeric"
+					placeholder="30"
+					bind:value={inboxSetup.trashDays}
+				/>
+				<span class="unit">{inboxSetup.trashDays === 1 ? 'day' : 'days'}</span>
+			</label>
+			<p class="field-help">
+				Each album is stored in its own folder; move it back to restore. Leave the trash folder
+				blank to delete files permanently. It must be outside the Inbox, uploads, and Library
+				folders. Changing it leaves previously trashed albums in the old location.
+			</p>
+		</div>
+	</section>
+
+	<section class="card" aria-labelledby="hidden-title" in:fly={{ y: 12, duration: 420, delay: 80 }}>
+		<header class="card-head">
+			<span class="card-icon"><EyeOff size={20} /></span>
+			<div>
+				<h2 id="hidden-title">Hidden files</h2>
+				<p>
+					Inbox files already copied into the Library are hidden so only unimported albums appear.
+				</p>
+			</div>
+		</header>
+		<div class="card-body hidden-row">
+			<p class="hidden-stat tabular">
+				<b>{count(inboxSetup.hidden.files)}</b>
+				{inboxSetup.hidden.files === 1 ? 'file' : 'files'} hidden
+				{#if inboxSetup.hidden.albums}
+					<span class="sub">
+						across {count(inboxSetup.hidden.albums)}
+						{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}
+					</span>
+				{/if}
+			</p>
+			<button
+				class="btn"
+				onclick={unhide}
+				disabled={inboxSetup.unhiding || inboxSetup.hidden.files === 0}
+				title={inboxSetup.hidden.files === 0 ? 'No files are hidden' : undefined}
+			>
+				{#if inboxSetup.unhiding}<span class="spin"><LoaderCircle size={16} /></span>{:else}<Eye
+						size={16}
+					/>{/if}
+				Unhide all
+			</button>
+		</div>
+	</section>
 </SetupPane>
 
 <style>
