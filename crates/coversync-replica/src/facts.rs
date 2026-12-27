@@ -6,7 +6,6 @@
 use coversync_protocol::{Fact, Failure};
 use parking_lot::Mutex;
 
-/// Most facts in one batch.
 const BATCH: usize = 5000;
 /// The room to leave for what a cut sync was still downloading, which the
 /// next plan may put first, and for the server's reserve.
