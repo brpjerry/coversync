@@ -26,13 +26,9 @@
 	import SaveBar from './SaveBar.svelte';
 
 	interface Props {
-		/** The set of visible Inbox files changed (e.g. after unhiding). */
-		onchanged: () => void;
-		/** The Inbox folder changed, so a rescan started. */
-		onrescan: () => void;
 		back: Back;
 	}
-	let { onchanged, onrescan, back }: Props = $props();
+	let { back }: Props = $props();
 
 	inboxSetup.refresh();
 
@@ -75,7 +71,6 @@
 			n ? `${count(n)} ${n === 1 ? 'file' : 'files'} restored to the Inbox` : 'No hidden files',
 			'success'
 		);
-		if (n) onchanged();
 	}
 </script>
 
@@ -440,9 +435,7 @@
 			changes={inboxSetup.changes}
 			saving={inboxSetup.saving}
 			onrevert={() => inboxSetup.revert()}
-			onsave={async () => {
-				if (await inboxSetup.save()) onrescan();
-			}}
+			onsave={() => inboxSetup.save()}
 		/>
 	{/if}
 </SetupPane>

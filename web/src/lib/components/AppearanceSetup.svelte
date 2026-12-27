@@ -15,15 +15,13 @@
 	import TagListEditor from './TagListEditor.svelte';
 
 	interface Props {
-		/** Saved: album data needs refreshing for any new sorts or filters. */
-		onsaved: () => void;
 		back: Back;
 		/** The album grid's width, so the preview shows cards at the size they'll be. */
 		gridWidth: number;
 		/** Albums to preview the cover size with. */
 		albums: Album[];
 	}
-	let { onsaved, back, gridWidth, albums }: Props = $props();
+	let { back, gridWidth, albums }: Props = $props();
 
 	appearance.refresh();
 
@@ -146,9 +144,7 @@
 			changes={appearance.changes}
 			saving={appearance.saving}
 			onrevert={() => appearance.revert()}
-			onsave={async () => {
-				if (await appearance.save()) onsaved();
-			}}
+			onsave={() => appearance.save()}
 		/>
 	{/if}
 </SetupPane>

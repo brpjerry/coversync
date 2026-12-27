@@ -80,8 +80,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 	hideTracks = $state<HideTracks>({ enabled: false, patterns: [] });
 	/** Why the saved folder can't hold the library's database, if it can't. */
 	libraryProblem = $state<string | null>(null);
-	/** Bumped on every save, so album flags can be refreshed. */
-	version = $state(0);
 	/** Moving every album to fit the folder structure (see `moveAll`). */
 	moving = $state(false);
 	/** The albums the last move couldn't place, with why. */
@@ -304,7 +302,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 					structure: this.structure.trim()
 				});
 				this.#apply(r);
-				this.version++;
 				if (r.adopted)
 					toast(`Opened library in ${r.setup.folder} with its saved rules`, 'info', 6000);
 				else toast('Library setup saved', 'success');

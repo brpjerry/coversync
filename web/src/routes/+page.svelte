@@ -28,10 +28,11 @@
 		ApiError,
 		type Album,
 		type AlbumDetail as Detail,
+		type Collection,
 		type ImportEdits,
 		type ImportPlan,
 		type ImportResult,
-		type Status,
+		type ScanProgress,
 		type TagWriteResult
 	} from '#lib/api.ts';
 	import {
@@ -93,10 +94,11 @@
 	const NARROW = '(max-width: 900px)';
 
 	/** Scanned on-disk files: the unmanaged inbox. */
-	let albums = $state<Album[]>([]);
+	let albums = $state.raw<Album[]>([]);
 	/** Albums coversync manages, in the Library folder. */
-	let library = $state<Album[]>([]);
-	let status = $state<Status | null>(null);
+	let library = $state.raw<Album[]>([]);
+	/** The scan running, or the last one. */
+	let scan = $state.raw<ScanProgress | null>(null);
 	let loaded = $state(false);
 	let query = $state('');
 	let sort = $state<Sort>(
@@ -556,10 +558,11 @@
 		// saved at once, so edits begun after Save stay. What came meanwhile is
 		// checked after it (see enqueue).
 		saves++;
-		customTagVersion++;
+		dataGeneration++;
+		loadAlbums(result.album ? [result.album.collection] : undefined);
 		// Answered once the sheet that saved has closed (or shows another album):
 		// only the grids show it.
-		if (sheetDetail?.id !== id) return loadAlbums();
+		if (sheetDetail?.id !== id) return;
 		// One object for the answer wherever the sheet shows it: the editor is
 		// keyed on it, and starting over would lose edits made since.
 		if (result.album) detail = result.album;
@@ -570,8 +573,7 @@
 			holding && !openAlbum && sheetAlbum
 				? { ...holding, album: sheetAlbum, detail: saved, changed: false, kept: null }
 				: null;
-		const grids = loadAlbums();
-		if (!from || result.album_id === from) return grids;
+		if (!from || result.album_id === from) return;
 		// A new title: the sheet stays while the grids catch up with the new id.
 		if (sheetAlbum)
 			held = {
@@ -583,13 +585,17 @@
 				kept: null
 			};
 		enqueue({ kind: 'moved', from, to: result.album_id }, true);
-		return grids;
 	}
 
 	let lastAlbums = 0;
+	/** The lists the next reload reads. */
+	const stale = new Set<Collection>();
 	async function fetchAlbums() {
+		const read = [...stale];
+		stale.clear();
+		const list = (of: Collection, shown: Album[]) => (read.includes(of) ? api.albums(of) : shown);
 		try {
-			const [inbox, managed] = await Promise.all([api.albums('inbox'), api.albums('library')]);
+			const [inbox, managed] = await Promise.all([list('inbox', albums), list('library', library)]);
 			// The open album has left the grids (renamed, imported or removed
 			// elsewhere) while its tags have unsaved edits, or while a notice
 			// saying where it went waits its turn: the sheet stays on it.
@@ -609,33 +615,34 @@
 			loaded = true;
 			lastAlbums = Date.now();
 			// Finished uploads' albums may be among them.
-			void uploads.albumsLoaded(inbox);
+			if (read.includes('inbox')) void uploads.albumsLoaded(inbox);
 		} catch (e) {
+			for (const of of read) stale.add(of);
 			toast((e as Error).message, 'error');
 		}
 	}
 	let albumsLoading: Promise<void> | null = null;
 	let albumsNext: Promise<void> | null = null;
 	/**
-	 * Reload both grids. Asked again while a reload runs, which may have been
-	 * answered before the change, one more follows it (just one, however often
-	 * it's asked), so the albums shown last are always the newest.
+	 * Reload the grids, or those of `collections`. Asked again while a reload
+	 * runs, which may have been answered before the change, one more follows it
+	 * (just one, however often it's asked), so the albums shown last are always
+	 * the newest.
 	 */
-	function loadAlbums(): Promise<void> {
+	function loadAlbums(collections: Collection[] = ['inbox', 'library']): Promise<void> {
+		for (const collection of collections) stale.add(collection);
 		if (!albumsLoading)
 			return (albumsLoading = fetchAlbums().finally(() => (albumsLoading = null)));
 		return (albumsNext ??= albumsLoading.then(() => {
 			albumsNext = null;
-			return loadAlbums();
+			return loadAlbums([]);
 		}));
 	}
 
-	// New rules or folder structure change which albums need attention.
-	$effect(() => {
-		if (setup.version + inboxSetup.version > 0) untrack(() => loadAlbums());
-	});
-
-	/** Bumped whenever the visible Inbox changes (a scan finished, files were unhidden). */
+	/**
+	 * Bumped whenever tags or the rules for them may have changed: Library setup's
+	 * figures and the custom tags' suggestions are read again.
+	 */
 	let dataGeneration = $state(0);
 
 	async function inboxChanged() {
@@ -643,79 +650,25 @@
 		dataGeneration++;
 	}
 	/**
-	 * A scan ended: show what it found. One that stopped short may still have
-	 * indexed some files, but uploads done before it haven't all been scanned.
+	 * A scan ended. One that stopped short may still have indexed some files,
+	 * but uploads done before it haven't all been scanned.
 	 */
-	function scanEnded(scan: Status['scan']) {
-		if (scan.phase === 'failed') toast('Scan failed. Check coversyncd logs for details.', 'error');
+	function scanEnded({ phase }: ScanProgress) {
+		if (phase === 'failed') toast('Scan failed. Check coversyncd logs for details.', 'error');
 		// Uploads finished before it have their albums in the Inbox now, if any.
 		else uploads.scanFinished();
-		dataGeneration++;
-		// The Inbox folder may have come or gone; the empty Inbox's message says which.
-		inboxSetup.refresh();
-		// The Library may have changed, and with it what devices have left to sync.
-		devices.readSyncAll();
-		return loadAlbums();
 	}
 
 	/** While a scan runs, the grids reload about this often, so albums appear as it reads them. */
 	const SCAN_RELOAD_MS = 4000;
-	/**
-	 * The daemon's change notices are arriving, so polling is only a safety
-	 * net. Without them, scans are polled for.
-	 */
-	let live = false;
-	const SAFETY_POLL_MS = 60_000;
-	/** Counts pushed scan ends, so a poll answered after one doesn't end the scan again. */
-	let scanFinishes = 0;
-	/** The scan's progress as last pushed, which a poll answered before it mustn't undo. */
-	let pushedScan: Status['scan'] | null = null;
-	let pollTimer: ReturnType<typeof setTimeout>;
-	async function poll() {
-		clearTimeout(pollTimer);
-		// Signed out: signing back in polls again.
-		if (session.state === 'out') return;
-		try {
-			const wasRunning = status?.scan.running ?? false;
-			const finishes = scanFinishes;
-			const pushed = pushedScan;
-			const fresh = await api.status();
-			status = pushedScan && pushedScan !== pushed ? { ...fresh, scan: pushedScan } : fresh;
-			// A scan_finished that came meanwhile has seen to the end itself.
-			if (wasRunning && !status.scan.running && finishes === scanFinishes)
-				await scanEnded(status.scan);
-			else if (status.scan.running && Date.now() - lastAlbums > SCAN_RELOAD_MS) await loadAlbums();
-		} catch {}
-		// Only one poll waits at a time, even when two ran at once.
-		clearTimeout(pollTimer);
-		pollTimer = setTimeout(poll, live ? SAFETY_POLL_MS : status?.scan.running ? 1500 : 10000);
-	}
-
-	/** How long the first reads wait for the stream to open. */
-	const OPEN_WAIT_MS = 1500;
-	let readsStarted = false;
-	let startReads = () => {};
-
-	/**
-	 * The stream first opened. The first reads start only now, so a change
-	 * made before them is in them, and one made after comes as a notice. If
-	 * they couldn't wait for it (see `OPEN_WAIT_MS`), they may have missed some.
-	 */
-	function onfirst() {
-		if (readsStarted) resync();
-		else startReads();
-	}
-
-	function onlive(up: boolean) {
-		if (up === live) return;
-		live = up;
-		// Down: poll again straight away. Up: the safety poll takes over after a resync.
-		if (!up) poll();
-		else {
-			// The server answers: the app can be found now, if it couldn't before.
-			findApp();
-			uploads.retryAll();
-		}
+	/** Read how far the scan is, unless a notice says it first. */
+	async function readScan() {
+		const before = scan;
+		const status = await api.status().catch(() => null);
+		if (!status || scan !== before) return;
+		scan = status.scan;
+		// It ended while the stream was down, or an upload's came and went. A failure is told once.
+		if (!scan.running && (before?.running || scan.phase !== 'failed')) scanEnded(scan);
 	}
 
 	/**
@@ -729,7 +682,7 @@
 
 	/** An album as a notification names it. */
 	const named = (id: string) => {
-		const album = albums.find((a) => a.id === id);
+		const album = byId.get(id);
 		return album ? `${album.artist} · ${album.title}` : '';
 	};
 
@@ -1063,13 +1016,21 @@
 		// a Library album's files are what devices sync.
 		if (collection === 'inbox') dataGeneration++;
 		else devices.readSyncAll();
-		loadAlbums();
+		loadAlbums([collection]);
 		enqueue({ kind: 'notice', id, previous: previous_id, version });
 	}
 
-	/** Reload everything: notices were missed, or the stream has just come back. */
+	/** How long the first reads wait for the stream, so that no change falls between the two. */
+	const OPEN_WAIT_MS = 1500;
+	let openWait: ReturnType<typeof setTimeout>;
+
+	/** Load everything: the stream has just opened, or notices were missed. */
 	function resync() {
-		poll();
+		clearTimeout(openWait);
+		// The server answers: the app can be found now, if it couldn't before.
+		findApp();
+		uploads.retryAll();
+		readScan();
 		appearance.refresh();
 		syncSetup.refresh();
 		devices.load();
@@ -1082,42 +1043,34 @@
 
 	/** What each change notice reloads. */
 	const notices: NoticeHandlers = {
-		scan(scan) {
-			pushedScan = scan;
-			// Until the first poll answers, it's kept for that (see poll).
-			if (status) status = { ...status, scan };
+		scan(now) {
+			scan = now;
 			// Albums appear in the grids as the scan reads their tags.
 			if (!albumsLoading && Date.now() - lastAlbums > SCAN_RELOAD_MS) loadAlbums();
 		},
-		scan_finished(scan) {
-			pushedScan = scan;
-			scanFinishes++;
-			if (status) status = { ...status, scan };
-			scanEnded(scan);
-			if (scan.phase === 'failed') return;
+		scan_finished(now) {
+			scan = now;
+			scanEnded(now);
+			dataGeneration++;
+			// The Inbox folder may have come or gone; the empty Inbox's message says which.
+			inboxSetup.refresh();
+			// The Library may have changed, and with it what devices have left to sync.
+			devices.readSyncAll();
+			loadAlbums();
+			if (now.phase === 'failed') return;
 			// The scan's count is of the Inbox's albums.
-			const found = `${count(scan.albums)} ${scan.albums === 1 ? 'album' : 'albums'} in the Inbox`;
-			const unread = scan.errors
-				? `, ${count(scan.errors)} ${scan.errors === 1 ? 'file or folder' : 'files or folders'} couldn’t be read`
+			const found = `${count(now.albums)} ${now.albums === 1 ? 'album' : 'albums'} in the Inbox`;
+			const unread = now.errors
+				? `, ${count(now.errors)} ${now.errors === 1 ? 'file or folder' : 'files or folders'} couldn’t be read`
 				: '';
 			notify('Scan finished', found + unread, 'scan');
 		},
 		imported({ album_id, inbox_id }) {
-			if (desktopApp.has('notify')) {
-				// As the Library has it: the import may have changed its tags. Failing that, by
-				// its Inbox entry, if the grid still has it.
-				const before = named(inbox_id);
-				api
-					.album(album_id)
-					.then(
-						(album) => `${album.artist} · ${album.title}`,
-						() => before
-					)
-					.then((name) => notify('Imported to the Library', name, `import-${album_id}`));
-			}
 			// Copies hide the Inbox files, which Inbox setup counts.
 			inboxSetup.refresh();
-			inboxChanged();
+			inboxChanged().then(() =>
+				notify('Imported to the Library', named(album_id), `import-${album_id}`)
+			);
 			// Devices have the album to sync now.
 			devices.readSyncAll();
 			// The Inbox album open moves to the Library (an import made here
@@ -1159,23 +1112,19 @@
 			);
 		},
 		setup_saved({ setup: saved }) {
-			// Each can change which albums need attention, or what sorts and filters show.
-			if (saved === 'library') {
-				setup.refresh();
-				// Hide-tracks changes affect which tracks an open Library sheet shows.
-				if (openId && sheetAlbum?.collection === 'library' && draft === 'none') {
-					enqueue({ kind: 'open' });
-				}
-			} else if (saved === 'inbox') {
-				// Hidden files may be back in the Inbox.
-				inboxSetup.refresh();
-				dataGeneration++;
-			} else if (saved === 'appearance') appearance.refresh();
-			else {
+			if (saved === 'sync') {
 				// Sync setup also shows each device's sync settings.
 				devices.load();
-				return syncSetup.refresh();
+				syncSetup.refresh();
+				return;
 			}
+			if (saved === 'appearance') appearance.refresh();
+			else {
+				if (saved === 'library') setup.refresh();
+				else inboxSetup.refresh();
+				dataGeneration++;
+			}
+			// Each can change which albums need attention or are shown, or what sorts and filters show.
 			loadAlbums();
 		},
 		resync
@@ -1315,9 +1264,6 @@
 			importing = null;
 			// The album leaves the Inbox; close its sheet first so history stays tidy.
 			if (openId === album.id) await close();
-			await loadAlbums();
-			dataGeneration++;
-			customTagVersion++;
 			const how = r.mode === 'copy' ? 'copied' : 'moved';
 			const filled = autofilled.length
 				? ` · autofilled ${autofilled.map((k) => setup.label(k)).join(', ')}`
@@ -1447,13 +1393,10 @@
 		const id = item.album.id;
 		leavingHere.add(id);
 		importRequests++;
-		void b.import(item, edits, art, musicbrainzArt).then(async (r) => {
+		void b.import(item, edits, art, musicbrainzArt).then((r) => {
 			importRequests--;
 			if (r) tellNotMoved(item.album, r);
 			leavingHere.delete(id);
-			await loadAlbums();
-			dataGeneration++;
-			customTagVersion++;
 			batchProgress(b);
 		});
 		batchProgress(b);
@@ -1617,28 +1560,21 @@
 	});
 
 	/** Distinct values currently used in the Library for each configured custom tag. */
-	let customTagValues = $state<Record<string, string[]>>({});
-	let customTagSeq = 0;
-	let customTagVersion = $state(0);
-	let customTagUiOpen = $derived(!!(sheetAlbum || importing || batchShown || tagDialog));
+	let customTagValues = $state.raw<Record<string, string[]>>({});
+	let suggestsCustomTags = $derived(
+		setup.saved.customTags.length > 0 && !!(sheetAlbum || importing || batchShown || tagDialog)
+	);
 	$effect(() => {
-		void session.generation;
-		void customTagVersion;
-		const custom = setup.saved.customTags;
-		const open = customTagUiOpen;
-		if (session.state === 'out' || !custom.length) {
-			customTagSeq++;
-			customTagValues = {};
-			return;
-		}
-		if (!open) return;
-		const mine = ++customTagSeq;
+		void dataGeneration;
+		if (!suggestsCustomTags) return;
+		let late = false;
 		api
 			.customTagValues()
-			.then((vals) => {
-				if (mine === customTagSeq) customTagValues = vals;
+			.then((values) => {
+				if (!late) customTagValues = values;
 			})
 			.catch(() => {});
+		return () => (late = true);
 	});
 
 	// Collection ▾ in the Library's selection bar: move the albums selected to one.
@@ -1761,9 +1697,6 @@
 		try {
 			const r = await api.undoImport(album.id, album.version);
 			if (openId === album.id) await close();
-			await loadAlbums();
-			dataGeneration++;
-			customTagVersion++;
 			toast(
 				`Undid import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} removed from the Library`,
 				'success',
@@ -1812,8 +1745,6 @@
 			if (openId && r.deleted.some((d) => d.album_id === openId)) await close();
 			else if (openId && r.failed.some((f) => f.album_id === openId))
 				enqueue({ kind: 'notice', id: openId, previous: null });
-			await inboxChanged();
-			devices.readSyncAll();
 			const n = r.deleted.length;
 			if (n) {
 				const what = n === 1 ? title(r.deleted[0].album_id) : many(n);
@@ -1831,8 +1762,6 @@
 				);
 		} catch (e) {
 			toast((e as Error).message, 'error', 8000);
-			// Some files may have gone all the same.
-			inboxChanged();
 			if (openId && ids.includes(openId)) enqueue({ kind: 'notice', id: openId, previous: null });
 		} finally {
 			for (const id of ids) leavingHere.delete(id);
@@ -1846,11 +1775,12 @@
 		const mine = ++shows;
 		await setView(where);
 		const seen = openings;
-		// Just imported (or back), the list may not have it yet; if another
-		// view or album is opened or closed meanwhile (Back and Forward too),
-		// that stays.
+		// Just imported (or back), the list may still be on its way, or not have
+		// been asked for with the stream down. If another view or album is opened
+		// or closed meanwhile (Back and Forward too), that stays.
 		if (!byId.get(id)) {
-			await loadAlbums();
+			await gridsSettled();
+			if (!byId.get(id)) await loadAlbums();
 			if (mine !== shows || view !== where || openings !== seen) return;
 		}
 		await tick();
@@ -1945,7 +1875,6 @@
 		await api.rescan().catch((e: Error) => toast(e.message, 'error'));
 		// The folder may have been mounted (or unmounted) since the page loaded.
 		inboxSetup.refresh();
-		setTimeout(poll, 300);
 	}
 
 	/** The key went to an element matching `selector` (the target may be the window). */
@@ -2011,34 +1940,6 @@
 		filters[browsing] = {};
 	}
 
-	/**
-	 * What the page needs from the daemon. A setup already loaded (by its
-	 * screen, say) is read again, keeping unsaved edits.
-	 */
-	function loadAll() {
-		return Promise.all([
-			poll(),
-			appearance.refresh(),
-			// Whether the sidebar shows its Sync section, and the devices it lists.
-			syncSetup.refresh(),
-			devices.load(),
-			// Whether an Inbox folder is set, for the empty Inbox's message.
-			inboxSetup.refresh(),
-			// Tag labels for attention badges.
-			setup.refresh(),
-			loadAlbums()
-		]);
-	}
-
-	// Signed back in after the session ended: whatever was asked for meanwhile failed.
-	$effect(() => {
-		if (session.generation > 0)
-			untrack(() => {
-				loadAll();
-				uploads.retryAll();
-			});
-	});
-
 	let listening: Listening | undefined;
 	// Signed out, the stream would only be refused: it waits, and catches up
 	// once signed back in.
@@ -2048,16 +1949,9 @@
 	});
 
 	onMount(() => {
-		// Listen first, then read: see onfirst.
-		listening = listen(notices, onlive, onfirst);
+		listening = listen(notices);
+		openWait = setTimeout(resync, OPEN_WAIT_MS);
 		findApp();
-		const wait = setTimeout(() => startReads(), OPEN_WAIT_MS);
-		startReads = () => {
-			if (readsStarted) return;
-			readsStarted = true;
-			clearTimeout(wait);
-			loadAll();
-		};
 		const mq = matchMedia(NARROW);
 		const onchange = () => {
 			narrow = mq.matches;
@@ -2065,9 +1959,8 @@
 		};
 		mq.addEventListener('change', onchange);
 		return () => {
-			clearTimeout(wait);
+			clearTimeout(openWait);
 			listening?.stop();
-			clearTimeout(pollTimer);
 			mq.removeEventListener('change', onchange);
 		};
 	});
@@ -2082,7 +1975,7 @@
 		bind:search
 		{view}
 		counts={{ inbox: loaded ? albums.length : null, library: loaded ? library.length : null }}
-		scan={status?.scan ?? null}
+		{scan}
 		shown={visible.length}
 		total={source.length}
 		sidebarOpen={!collapsed}
@@ -2143,25 +2036,16 @@
 					{#if view === 'library-setup'}
 						<LibrarySetup
 							back={setupBack}
-							scanning={status?.scan.running ?? false}
+							scanning={scan?.running ?? false}
 							generation={dataGeneration}
 							oncustomtags={() => setView('custom-tags-setup')}
 						/>
 					{:else if view === 'appearance'}
-						<AppearanceSetup
-							back={setupBack}
-							onsaved={loadAlbums}
-							{gridWidth}
-							albums={previewAlbums}
-						/>
+						<AppearanceSetup back={setupBack} {gridWidth} albums={previewAlbums} />
 					{:else if view === 'custom-tags-setup'}
 						<CustomTagsSetup back={setupBack} />
 					{:else if view === 'inbox-setup'}
-						<InboxSetup
-							back={setupBack}
-							onchanged={inboxChanged}
-							onrescan={() => setTimeout(poll, 300)}
-						/>
+						<InboxSetup back={setupBack} />
 					{:else if view === 'sync-setup'}
 						<SyncSetup back={setupBack} />
 					{:else if !loaded || !appearance.settled}
@@ -2189,7 +2073,7 @@
 					{:else if source.length === 0}
 						<div class="empty">
 							<span class="empty-icon"><Disc3 size={44} strokeWidth={1.2} /></span>
-							{#if status?.scan.running}
+							{#if scan?.running}
 								<h2>Scanning for music…</h2>
 								<p>Albums appear in the Inbox as their tags are read.</p>
 							{:else if inboxSetup.loaded && !inboxSetup.saved.folder}

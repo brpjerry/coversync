@@ -141,8 +141,7 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 		this.coverSize = this.savedCoverSize;
 	}
 
-	/** Returns whether it saved; new sorts and filters need fresh album data for their values. */
-	save(): Promise<boolean> {
+	save(): Promise<void> {
 		return this.write(async () => {
 			try {
 				this.#apply(
@@ -153,10 +152,8 @@ class AppearanceStore extends SetupStore<AppearanceResponse> {
 					})
 				);
 				toast('Appearance saved', 'success');
-				return true;
 			} catch (e) {
 				toast((e as Error).message, 'error', 6000);
-				return false;
 			}
 		});
 	}

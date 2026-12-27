@@ -35,7 +35,7 @@
 
 	interface Props {
 		scanning: boolean;
-		/** Bumped when an Inbox scan finishes, to refresh coverage. */
+		/** Bumped when the Inbox's tags or the rules for them may have changed, to refresh coverage. */
 		generation: number;
 		back: Back;
 		oncustomtags: () => void;
@@ -44,9 +44,8 @@
 
 	setup.load();
 	$effect(() => {
-		generation;
-		setup.version;
-		untrack(() => setup.loadCoverage());
+		// 0 until the page's first reads, which bump it.
+		if (generation) untrack(() => setup.loadCoverage());
 	});
 
 	let coverage = $derived(new Map(setup.coverage?.kinds.map((k, i) => [k.id, { ...k, i }]) ?? []));
