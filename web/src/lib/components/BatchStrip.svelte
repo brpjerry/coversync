@@ -2,10 +2,10 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Check from '@lucide/svelte/icons/check';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import { ART, coverUrl } from '#lib/api.ts';
+	import { ART } from '#lib/api.ts';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
+	import AlbumThumb from './AlbumThumb.svelte';
 	import ContextMenu from './ContextMenu.svelte';
 
 	interface Props {
@@ -81,17 +81,7 @@
 					data-tip="{item.album.title} · {s.text}"
 					aria-label="{i + 1}: {item.album.title}, {s.text}"
 				>
-					{#if item.album.has_cover}
-						<!-- Gone with a moved album: the box stays, empty. -->
-						<img
-							src={coverUrl(item.album, 256)}
-							alt=""
-							loading="lazy"
-							onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
-						/>
-					{:else}
-						<Disc3 size={16} strokeWidth={1.5} />
-					{/if}
+					<AlbumThumb album={item.album} size={30} />
 					{#if s.mark === 'imported'}
 						<span class="mark"><Check size={11} strokeWidth={3.2} /></span>
 					{:else if s.mark === 'importing' || s.mark === 'looking'}
@@ -157,23 +147,11 @@
 	}
 	.cover {
 		position: relative;
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 30px;
-		height: 30px;
+		display: block;
 		border-radius: 6px;
-		color: var(--text-3);
-		background: var(--surface);
 		transition:
 			opacity 160ms,
 			box-shadow 160ms;
-	}
-	.cover img {
-		width: 100%;
-		height: 100%;
-		border-radius: inherit;
-		object-fit: cover;
 	}
 	.cover[aria-current='true'] {
 		box-shadow:
