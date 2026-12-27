@@ -68,6 +68,19 @@ const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOpti
 	fields: { track: [], album: [] }
 });
 
+// Bugs caught: 0, False positives: 0
+it('lists the empty tags of the same kind apart from those with a value, and first', () => {
+	const label = (current: string | null) => [suggest('label', current, 'Tidal')];
+	const rows = buildSuggestionRows(
+		makeResult(label('Harbor'), label(null), label(null)),
+		baseOpts(3)
+	);
+	expect(rows.map((r) => [r.scope, r.fill, r.ids])).toEqual([
+		['bundle', true, [2, 3]],
+		['bundle', false, [1]]
+	]);
+});
+
 describe("suggest-rows for a tag that can't be read", () => {
 	// Bugs caught: 0, False positives: 0
 	it('is not empty, so only the user ticks what replaces it', () => {

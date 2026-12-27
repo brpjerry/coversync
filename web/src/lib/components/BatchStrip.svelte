@@ -200,7 +200,8 @@
 	.imported .mark {
 		background: var(--success);
 	}
-	.needs .mark {
+	.needs .mark,
+	.failed .mark {
 		width: 11px;
 		height: 11px;
 		right: -2px;
@@ -208,10 +209,6 @@
 		background: var(--warn);
 	}
 	.failed .mark {
-		width: 11px;
-		height: 11px;
-		right: -2px;
-		bottom: -2px;
 		background: var(--danger);
 	}
 	.importing .mark,

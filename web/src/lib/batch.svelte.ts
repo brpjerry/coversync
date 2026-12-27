@@ -63,8 +63,6 @@ export class BatchItem {
 
 export class ImportBatch {
 	readonly items: BatchItem[];
-	/** Smart suggestions were on when it started: its albums are looked up ahead. */
-	readonly suggest: boolean;
 	index = $state(0);
 	/** The suggestions' quick choice last used, for the next album's. */
 	preset = $state<TickPreset | undefined>();
@@ -76,13 +74,10 @@ export class ImportBatch {
 	toast: number | null = null;
 	/** The toast saying how its imports went is out. */
 	announced = false;
-	/** Let go of: plans and lookups fetched ahead stop. */
-	#closed = false;
 	#fetching = false;
 
-	constructor(albums: Album[], suggest: boolean) {
+	constructor(albums: Album[]) {
 		this.items = albums.map((a) => new BatchItem(a));
-		this.suggest = suggest;
 	}
 
 	get current(): BatchItem {
@@ -98,11 +93,11 @@ export class ImportBatch {
 		return this.count('waiting');
 	}
 
-	/** The next album still waiting after `from`, then from the start; null when none is. */
-	nextWaiting(from = this.index): number | null {
+	/** The next album still waiting after the current one, then from the start; null when none is. */
+	nextWaiting(): number | null {
 		const n = this.items.length;
 		for (let k = 1; k <= n; k++) {
-			const i = (from + k) % n;
+			const i = (this.index + k) % n;
 			if (this.items[i].status === 'waiting') return i;
 		}
 		return null;
@@ -115,7 +110,7 @@ export class ImportBatch {
 
 	/**
 	 * Its plan before any edits: the one it has, or the one on its way (asked
-	 * for once, whoever asks first). One made since, with edits, isn't replaced.
+	 * for once, whoever asks first).
 	 */
 	firstPlan(item: BatchItem): Promise<ImportPlan | null> {
 		if (item.plan) return Promise.resolve(item.plan);
@@ -124,16 +119,10 @@ export class ImportBatch {
 		if (!item.pending && item.status === 'waiting') item.error = null;
 		item.pending ??= api.importPlan(item.album.id, {}).then(
 			(plan) => {
-				if (!item.plan) {
-					item.plan = plan;
-					// It's been checked after all.
-					if (item.status === 'waiting') item.error = null;
-				}
-				return item.plan;
+				if (item.status === 'waiting') item.error = null;
+				return (item.plan = plan);
 			},
 			(e: Error) => {
-				// One made since, with edits, stands.
-				if (item.plan) return item.plan;
 				item.error = e.message;
 				return null;
 			}
@@ -141,28 +130,20 @@ export class ImportBatch {
 		return item.pending.finally(() => (item.pending = null));
 	}
 
-	#planning = false;
-
 	/**
 	 * Plans for every album, a few at a time, so the strip can say what each
-	 * needs. Asked again while it's at it (a Retry, say), it carries on as it is.
+	 * needs.
 	 */
-	async loadPlans(limit = 4) {
-		if (this.#planning) return;
-		this.#planning = true;
+	async loadPlans() {
 		let next = 0;
 		const work = async () => {
-			while (next < this.items.length && !this.#closed && !this.ended) {
+			while (next < this.items.length && !this.ended) {
 				await this.firstPlan(this.items[next++]);
 				// Lookups wait for an album's plan to say it uses them.
 				void this.prefetch();
 			}
 		};
-		try {
-			await Promise.all(Array.from({ length: Math.min(limit, this.items.length) }, work));
-		} finally {
-			this.#planning = false;
-		}
+		await Promise.all(Array.from({ length: 4 }, work));
 	}
 
 	/**
@@ -172,13 +153,13 @@ export class ImportBatch {
 	 * the album being reviewed. The daemon keeps each result for its dialog.
 	 */
 	async prefetch(sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
-		if (!this.suggest || this.#fetching) return;
+		if (this.#fetching) return;
 		this.#fetching = true;
 		for (let item = this.#nextLookup(); item; item = this.#nextLookup()) {
 			item.lookup = 'running';
 			try {
 				let s = await api.identify(item.album.id);
-				while (s.state === 'running' && !this.#closed && !this.ended) {
+				while (s.state === 'running' && !this.ended) {
 					await sleep(500);
 					s = await api.identifyStatus(item.album.id);
 				}
@@ -197,7 +178,7 @@ export class ImportBatch {
 	 * suggestions, or failed, is.
 	 */
 	#nextLookup(): BatchItem | undefined {
-		if (this.#closed || this.ended) return;
+		if (this.ended) return;
 		const n = this.items.length;
 		for (let k = 0; k < n; k++) {
 			const item = this.items[(this.index + k) % n];
@@ -236,9 +217,5 @@ export class ImportBatch {
 		if (this.current.status === 'waiting' || this.current.status === 'failed') {
 			this.current.status = 'skipped';
 		}
-	}
-
-	close() {
-		this.#closed = true;
 	}
 }

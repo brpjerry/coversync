@@ -22,16 +22,9 @@
 	let { batch, onretry, onshow, onlibrary, ondone }: Props = $props();
 
 	let totals = $derived(
-		[
-			['imported', 'imported'],
-			['importing', 'importing'],
-			['skipped', 'skipped'],
-			['failed', 'failed'],
-			['waiting', 'not imported']
-		]
-			.map(([status, word]) => [batch.count(status as BatchItem['status']), word] as const)
-			.filter(([n]) => n)
-			.map(([n, word]) => `${count(n)} ${word}`)
+		(['imported', 'importing', 'skipped', 'failed', 'waiting'] as const)
+			.filter((status) => batch.count(status))
+			.map((s) => `${count(batch.count(s))} ${s === 'waiting' ? 'not imported' : s}`)
 			.join(' · ')
 	);
 

@@ -24,7 +24,6 @@
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
-		/** The device's id. */
 		id: number;
 		sync: DeviceSyncState;
 		/** A password login, which may ask things of the device's sync. */

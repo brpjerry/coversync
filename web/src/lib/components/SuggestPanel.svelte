@@ -1,6 +1,4 @@
 <script lang="ts" module>
-	export type { Row, Scope } from '#lib/suggest-rows.ts';
-
 	/** The album's own art, to set MusicBrainz's beside. */
 	export interface OriginalArt {
 		thumb: string;
@@ -44,7 +42,7 @@
 		type ImportTrack,
 		type MbArt
 	} from '#lib/api.ts';
-	import { duration } from '#lib/format.ts';
+	import { duration, pixels } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
 	import {
@@ -127,11 +125,11 @@
 	let romanize = $state<boolean>();
 
 	/** `fresh`: ask AcoustID and MusicBrainz again rather than use saved lookups. */
-	async function identify(refresh = false, fresh = false) {
+	async function identify(fresh = false) {
 		const mine = ++seq;
 		let s: IdentifyState;
 		try {
-			s = await api.identify(albumId, picked, refresh, romanize, fresh);
+			s = await api.identify(albumId, picked, romanize, fresh);
 			while (s.state === 'running') {
 				if (mine !== seq) return;
 				lookup = s;
@@ -174,7 +172,7 @@
 			// Like an empty tag: filled in when the release is surely the album;
 			// in a batch, as the quick choice used before says.
 			const tick = preset ? presetPick[preset]({ fill: !original }) && !artSmaller : !original;
-			if (art && complete && tick) toggleArt(true, true);
+			if (art && surely(r) && tick) toggleArt(true, true);
 		} catch (e) {
 			if (mine !== seq) return;
 			cover = {
@@ -207,7 +205,6 @@
 		}
 		return out;
 	});
-	const pixels = (w: number | null, h: number | null) => (w && h ? `${w} × ${h}` : 'size unknown');
 	/** The album art row: downloading, failed, or with an image (not when there's none). */
 	let artRow = $derived(!!cover && cover.art !== null);
 	let offered = $derived(rows.length + (cover?.art ? 1 : 0));
@@ -303,13 +300,10 @@
 	const opened = new SvelteSet<string>();
 
 	/**
-	 * A release that's surely the album: fill empty tags, and romanize tags
-	 * in the original script. Anything else (a box set holding these
-	 * recordings, say, or another artist's cover) starts unticked.
-	 */
-	let complete = $derived(!!result && surely(result));
-	/**
-	 * Exactly the album's tracks, each paired, and not credited to another
+	 * The release is surely the album, so empty tags are filled, and tags in the
+	 * original script romanized. Anything else (a box set holding these
+	 * recordings, say, or another artist's cover) starts unticked. It has
+	 * exactly the album's tracks, each paired, and not credited to another
 	 * artist than the album's tags name (a cover single has the right track
 	 * count, but not the album's tags to give).
 	 */
@@ -389,7 +383,7 @@
 		opened.clear();
 		rows = [];
 		cover = null;
-		identify(fresh, fresh);
+		identify(fresh);
 	}
 	function switchRelease(id: string) {
 		picked = id;
@@ -517,6 +511,10 @@
 	</li>
 {/snippet}
 
+{#snippet saved()}
+	{#if lookedUp}<span class="saved">{` · looked up ${lookedUp}`}</span>{/if}
+{/snippet}
+
 {#snippet reset(row: Row, ids: number[], name: string)}
 	{#if edited(row, ids)}
 		<button
@@ -571,7 +569,7 @@
 				<button class="thumb" onclick={() => (viewing = 0)}>
 					<img src={original.thumb} alt="Original album art" />
 				</button>
-				<span class="was tabular">{pixels(original.width, original.height)}</span>
+				<span class="was tabular">{pixels(original)}</span>
 			{:else}
 				<span class="was empty">none</span>
 			{/if}
@@ -580,7 +578,7 @@
 				<button class="thumb" onclick={() => (viewing = original ? 1 : 0)}>
 					<img src={musicbrainzArtUrl(c.release)} alt="MusicBrainz cover" />
 				</button>
-				<span class="now tabular">{pixels(c.art.width, c.art.height)}</span>
+				<span class="now tabular">{pixels(c.art)}</span>
 			{:else if c.error}
 				<span class="art-error">{c.error}</span>
 			{:else}
@@ -699,44 +697,42 @@
 						.filter(Boolean)
 						.join(' · ')}
 					<span class="how">
-						{how}{#if lookedUp}<span class="saved">{` · looked up ${lookedUp}`}</span>{/if}
+						{how}{@render saved()}
 					</span>
 				</p>
 			{:else}
 				<p class="stage">
 					{result?.candidates.length
 						? 'No confident MusicBrainz match found.'
-						: 'No MusicBrainz match found.'}{#if lookedUp}<span class="saved">
-							{` · looked up ${lookedUp}`}
-						</span>{/if}
+						: 'No MusicBrainz match found.'}{@render saved()}
 				</p>
 			{/if}
 		</div>
 		<div class="head-actions">
 			{#if lookup?.state === 'failed'}
-				<button class="btn sm" onclick={() => identify(true)}>
+				<button class="btn sm" onclick={() => identify()}>
 					<RotateCcw size={14} /> Retry
 				</button>
-			{:else if result?.release}
-				<a
-					class="btn sm"
-					href="https://musicbrainz.org/release/{result.release.id}"
-					target="_blank"
-					rel="noreferrer"
-				>
-					MusicBrainz <ExternalLink size={13} />
-				</a>
+			{:else if result}
+				{const release = $derived(result.release)}
+				{#if release}
+					<a
+						class="btn sm"
+						href="https://musicbrainz.org/release/{release.id}"
+						target="_blank"
+						rel="noreferrer"
+					>
+						MusicBrainz <ExternalLink size={13} />
+					</a>
+				{/if}
 				<button
-					class="btn sm square"
+					class={['btn sm', { square: release }]}
 					onclick={() => relook(true)}
-					data-tip="Look up again"
+					data-tip={release && 'Look up again'}
 					aria-label="Look up again"
 				>
 					<RefreshCw size={14} />
-				</button>
-			{:else if result}
-				<button class="btn sm" onclick={() => relook(true)}>
-					<RefreshCw size={14} /> Look up again
+					{#if !release}Look up again{/if}
 				</button>
 			{/if}
 		</div>
