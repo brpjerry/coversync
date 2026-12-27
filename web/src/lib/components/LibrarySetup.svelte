@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
-	import { Tween } from 'svelte/motion';
 	import { fly, slide } from 'svelte/transition';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
@@ -53,12 +52,8 @@
 	/** Inbox albums whose every track has every required tag (after autofill). */
 	let meeting = $derived.by(() => {
 		if (!setup.coverage) return null;
-		const required = [...setup.required].map((id) => coverage.get(id)?.i ?? -1);
+		const required = setup.draft.required_tags.map((id) => coverage.get(id)?.i ?? -1);
 		return albumSets.filter((s) => required.every((i) => s.has(i))).length;
-	});
-	const shown = new Tween(0, { duration: 600, easing: cubicOut });
-	$effect(() => {
-		if (meeting !== null) shown.target = meeting;
 	});
 	let ratio = $derived(setup.coverage?.albums ? (meeting ?? 0) / setup.coverage.albums : 0);
 
@@ -91,30 +86,22 @@
 	/** Required tags outside Core and Custom, flagged on the closed "Show all tags". */
 	let hiddenRequired = $derived(
 		setup.kinds.filter(
-			(k) => k.group !== 'core' && k.group !== 'custom' && setup.required.has(k.id)
+			(k) => k.group !== 'core' && k.group !== 'custom' && setup.draft.required_tags.includes(k.id)
 		).length
 	);
 
-	// Core, Custom, and any group with required tags start open; after that, the user decides.
-	let open = $state<Record<string, boolean>>({});
-	let seeded = false;
-	$effect(() => {
-		if (!setup.loaded) return;
-		if (!seeded) {
-			seeded = true;
-			for (const g of setup.groups)
-				open[g.id] =
-					g.id === 'core' ||
-					g.id === 'custom' ||
-					setup.kinds.some((k) => k.group === g.id && setup.required.has(k.id));
-		} else if (setup.groups.some((g) => g.id === 'custom') && open['custom'] === undefined) {
-			open['custom'] = true;
-		}
-	});
+	/** The groups opened or closed by hand. */
+	let toggled = $state<Record<string, boolean>>({});
+	/** Until then, Core, Custom and any group with a required tag, as saved, are open. */
+	const isOpen = (g: (typeof groups)[number]) =>
+		toggled[g.id] ??
+		(g.id === 'core' ||
+			g.id === 'custom' ||
+			g.kinds.some((k) => setup.saved.required_tags.includes(k.id)));
 
 	/** The cover file name as it will be saved (the daemon trims the same way). */
 	let artName = $derived(
-		setup.art.file_name
+		setup.draft.art.file_name
 			.trim()
 			.replace(/(?:\.(?:jpe?g|png|webp)\s*)+$/i, '')
 			.trimEnd() || 'cover'
@@ -129,28 +116,22 @@
 		['feat.', 'Ado feat. Eve', 'Ado|Eve'],
 		['(CV', 'Rin (CV. Riho)', 'Rin|Riho']
 	];
+	let morePhrases = $derived(PHRASES.filter((p) => !setup.draft.split_at.includes(p)));
 	let phrase = $state('');
-	/** As the daemon tells phrases apart: full-width ASCII and ASCII case aside. */
-	const phraseKey = (p: string) =>
-		p
-			.trim()
-			.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-			.replace(/\u3000/g, ' ')
-			.replace(/[A-Z]/g, (c) => c.toLowerCase());
-	const hasPhrase = (p: string) => setup.splitAt.some((q) => phraseKey(q) === phraseKey(p));
 	let phraseExamples = $derived(
-		PHRASE_EXAMPLES.filter(([p]) => hasPhrase(p)).map(([, from, to]) => ({
+		PHRASE_EXAMPLES.filter(([p]) => setup.draft.split_at.includes(p)).map(([, from, to]) => ({
 			from,
-			to: to.replace('|', () => setup.separator)
+			to: to.replace('|', () => setup.draft.separator)
 		}))
 	);
 	function addPhrase(p: string) {
 		const t = p.trim();
 		if (!t) return;
-		if (!hasPhrase(t)) setup.splitAt = [...setup.splitAt, t];
+		if (!setup.draft.split_at.includes(t)) setup.draft.split_at = [...setup.draft.split_at, t];
 		phrase = '';
 	}
-	const removePhrase = (p: string) => (setup.splitAt = setup.splitAt.filter((q) => q !== p));
+	const removePhrase = (p: string) =>
+		(setup.draft.split_at = setup.draft.split_at.filter((q) => q !== p));
 	const placements: { id: ArtPlacement; label: string; file: boolean; embedded: boolean }[] = [
 		{ id: 'file', label: 'Cover file', file: true, embedded: false },
 		{ id: 'embedded', label: 'Embedded', file: false, embedded: true },
@@ -175,20 +156,21 @@
 	let moveBlocked = $derived.by(() => {
 		if (setup.saving) return 'Wait for Library setup to be saved';
 		if (!setup.saved.folder) return 'Choose a Library folder first';
-		if (setup.folder.trim() !== setup.saved.folder) return 'Save the new Library folder first';
-		if (setup.structure.trim() !== setup.saved.structure) return 'Save the new structure first';
-		if (setup.separator !== setup.saved.separator) return 'Save the new separator first';
+		if (setup.draft.folder.trim() !== setup.saved.folder)
+			return 'Save the new Library folder first';
+		if (setup.draft.structure.trim() !== setup.saved.structure)
+			return 'Save the new structure first';
+		if (setup.draft.separator !== setup.saved.separator) return 'Save the new separator first';
 		return null;
 	});
 
 	function groupState(kinds: TagKind[]) {
-		const on = kinds.filter((k) => setup.required.has(k.id)).length;
+		const on = kinds.filter((k) => setup.draft.required_tags.includes(k.id)).length;
 		return { on, all: on === kinds.length, some: on > 0 && on < kinds.length };
 	}
 
 	let hidePatternsAtDefault = $derived(
-		setup.hideTracks.patterns.length === setup.hideTrackDefaults.length &&
-			setup.hideTracks.patterns.every((p, i) => p === setup.hideTrackDefaults[i])
+		setup.draft.hide_tracks.patterns.join('\n') === setup.hideTrackDefaults.join('\n')
 	);
 </script>
 
@@ -212,7 +194,7 @@
 				purpose="library"
 				saved={setup.saved.folder}
 				problem={setup.libraryProblem}
-				bind:value={setup.folder}
+				bind:value={setup.draft.folder}
 			/>
 		</div>
 	</section>
@@ -234,14 +216,12 @@
 		</header>
 		<div class="card-body">
 			<StructureField
-				bind:value={setup.structure}
-				separator={setup.separator}
-				folder={setup.folder}
+				bind:value={setup.draft.structure}
+				separator={setup.draft.separator}
+				folder={setup.draft.folder}
 				suggestions={setup.suggestions}
 				variables={setup.variables}
-				collections={setup.collections
-					.map((name) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
-					.filter(Boolean)}
+				collections={setup.draft.collections.map((name) => name.trim()).filter(Boolean)}
 				label={(id) => setup.label(id)}
 			/>
 			<div class="restructure">
@@ -295,7 +275,7 @@
 				<span class="name-label">Separator</span>
 				<input
 					class="input typed separator"
-					bind:value={setup.separator}
+					bind:value={setup.draft.separator}
 					placeholder=";"
 					spellcheck="false"
 					autocomplete="off"
@@ -305,21 +285,21 @@
 			<div class="name-suggestions" role="group" aria-label="Common separators">
 				{#each SEPARATORS as s (s)}
 					<button
-						class={['suggestion joined', { on: setup.separator === s }]}
-						onclick={() => (setup.separator = s)}
+						class={['suggestion joined', { on: setup.draft.separator === s }]}
+						onclick={() => (setup.draft.separator = s)}
 					>
 						{joinedExample(s)}
 					</button>
 				{/each}
 			</div>
 			<p class="name-hint" id="separator-hint">
-				Example: <code class="joined">{joinedExample(setup.separator)}</code>. Existing file tags
-				are unchanged.
+				Example: <code class="joined">{joinedExample(setup.draft.separator)}</code>. Existing file
+				tags are unchanged.
 			</p>
 			<div class="phrases-field">
 				<span class="name-label" id="split-title">Split names at</span>
 				<ul class="phrases" aria-labelledby="split-title">
-					{#each setup.splitAt as p (p)}
+					{#each setup.draft.split_at as p (p)}
 						<li class="phrase" transition:fly={{ y: -4, duration: 160 }}>
 							<span class="joined">{p}</span>
 							<button
@@ -352,15 +332,15 @@
 					</li>
 				</ul>
 			</div>
-			{#if PHRASES.some((p) => !hasPhrase(p))}
+			{#if morePhrases.length}
 				<div class="name-suggestions" role="group" aria-label="Common phrases">
-					{#each PHRASES.filter((p) => !hasPhrase(p)) as p (p)}
+					{#each morePhrases as p (p)}
 						<button class="suggestion joined" onclick={() => addPhrase(p)}>+ {p}</button>
 					{/each}
 				</div>
 			{/if}
 			<p class="name-hint" id="split-hint">
-				{#if setup.splitAt.length}
+				{#if setup.draft.split_at.length}
 					In artist, album artist, and other person tags, these phrases are replaced with the
 					separator on import and in MusicBrainz suggestions{#if phraseExamples.length}
 						(e.g. {#each phraseExamples as ex, i (ex.from)}{i ? ', ' : ''}<code class="joined">
@@ -387,7 +367,7 @@
 			</div>
 		</header>
 		<div class="card-body subs">
-			{#each setup.substitutions as sub, i}
+			{#each setup.draft.substitutions as sub, i}
 				<div class="sub" in:slide={{ duration: 160 }}>
 					<input
 						class="input typed"
@@ -401,7 +381,7 @@
 						class="icon-btn sm"
 						style:--size="22px"
 						aria-label={`Remove substitution ${i + 1}`}
-						onclick={() => setup.substitutions.splice(i, 1)}
+						onclick={() => setup.draft.substitutions.splice(i, 1)}
 					>
 						<X size={15} />
 					</button>
@@ -456,7 +436,7 @@
 			<div>
 				<button
 					class="btn sm"
-					onclick={() => setup.substitutions.push({ expression: '', tags: [] })}
+					onclick={() => setup.draft.substitutions.push({ expression: '', tags: [] })}
 				>
 					<Plus size={14} /> Add substitution
 				</button>
@@ -491,16 +471,16 @@
 		</header>
 		<div class="card-body subs">
 			<Toggle
-				bind:checked={setup.hideTracks.enabled}
+				bind:checked={setup.draft.hide_tracks.enabled}
 				label="Hide matching tracks"
 				description="Albums where every track matches stay visible."
 			/>
-			<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
-				{#each setup.hideTracks.patterns as _, i}
+			<div class={['hide-patterns', { dim: !setup.draft.hide_tracks.enabled }]}>
+				{#each setup.draft.hide_tracks.patterns as _, i}
 					<div class="sub" in:slide={{ duration: 160 }}>
 						<input
 							class="input typed"
-							bind:value={setup.hideTracks.patterns[i]}
+							bind:value={setup.draft.hide_tracks.patterns[i]}
 							placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
 							spellcheck="false"
 							autocomplete="off"
@@ -510,20 +490,20 @@
 							class="icon-btn sm"
 							style:--size="22px"
 							aria-label={`Remove hide pattern ${i + 1}`}
-							onclick={() => setup.hideTracks.patterns.splice(i, 1)}
+							onclick={() => setup.draft.hide_tracks.patterns.splice(i, 1)}
 						>
 							<X size={15} />
 						</button>
 					</div>
 				{/each}
 				<div class="hide-actions">
-					<button class="btn sm" onclick={() => setup.hideTracks.patterns.push('')}>
+					<button class="btn sm" onclick={() => setup.draft.hide_tracks.patterns.push('')}>
 						<Plus size={14} /> Add pattern
 					</button>
 					{#if setup.hideTrackDefaults.length && !hidePatternsAtDefault}
 						<button
 							class="btn sm"
-							onclick={() => (setup.hideTracks.patterns = [...setup.hideTrackDefaults])}
+							onclick={() => (setup.draft.hide_tracks.patterns = [...setup.hideTrackDefaults])}
 						>
 							<RotateCcw size={14} /> Defaults
 						</button>
@@ -554,13 +534,13 @@
 					<h3>Require tags</h3>
 				</div>
 				<div class="rule-actions">
-					<button class="btn sm" onclick={() => setup.setAll(setup.essentials, true)}>
+					<button class="btn sm" onclick={() => setup.setRequired(setup.essentials, true)}>
 						<Sparkles size={14} /> Essentials
 					</button>
 					<button
 						class="btn sm"
-						onclick={() => setup.setAll([...setup.required], false)}
-						disabled={setup.required.size === 0}
+						onclick={() => (setup.draft.required_tags = [])}
+						disabled={setup.draft.required_tags.length === 0}
 					>
 						<Eraser size={14} /> Clear
 					</button>
@@ -572,13 +552,13 @@
 					<span class="impact-text muted">Checking Inbox…</span>
 				{:else}
 					<span class="impact-text">
-						<b class="tabular">{count(Math.round(shown.current))}</b>
+						<b class="tabular">{count(meeting)}</b>
 						of {count(setup.coverage?.albums ?? 0)} Inbox albums
-						{setup.required.size
+						{setup.draft.required_tags.length
 							? 'have all required tags (including autofill)'
 							: 'qualify (no tags required)'}
 					</span>
-					<span class="required tabular">{setup.required.size} required</span>
+					<span class="required tabular">{setup.draft.required_tags.length} required</span>
 				{/if}
 				<span class="meter"><span style:transform="scaleX({ratio})"></span></span>
 				{#if scanning}<span class="impact-note">
@@ -588,13 +568,14 @@
 
 			{#snippet tagGroup(g: (typeof groups)[number])}
 				{const state = $derived(groupState(g.kinds))}
-				<div class={['group', { open: open[g.id] }]}>
+				{const open = $derived(isOpen(g))}
+				<div class={['group', { open }]}>
 					<div class="group-head">
 						<button
 							class="group-toggle"
-							aria-expanded={open[g.id]}
+							aria-expanded={open}
 							aria-controls="group-{g.id}"
-							onclick={() => (open[g.id] = !open[g.id])}
+							onclick={() => (toggled[g.id] = !open)}
 						>
 							<span class="chevron"><ChevronRight size={16} /></span>
 							<span class="group-label">{g.label}</span>
@@ -609,11 +590,9 @@
 							<input
 								type="checkbox"
 								checked={state.all}
-								{@attach (el: HTMLInputElement) => {
-									el.indeterminate = state.some;
-								}}
+								indeterminate={state.some}
 								onchange={(e) =>
-									setup.setAll(
+									setup.setRequired(
 										g.kinds.map((k) => k.id),
 										e.currentTarget.checked
 									)}
@@ -621,7 +600,7 @@
 							/>
 						</label>
 					</div>
-					{#if open[g.id]}
+					{#if open}
 						<ul
 							id="group-{g.id}"
 							class="kinds"
@@ -630,11 +609,11 @@
 							{#each g.kinds as k (k.id)}
 								{const p = $derived(share(k))}
 								<li>
-									<label class={['kind', { on: setup.required.has(k.id) }]}>
+									<label class={['kind', { on: setup.draft.required_tags.includes(k.id) }]}>
 										<input
 											type="checkbox"
-											checked={setup.required.has(k.id)}
-											onchange={(e) => setup.toggle(k.id, e.currentTarget.checked)}
+											checked={setup.draft.required_tags.includes(k.id)}
+											onchange={(e) => setup.setRequired([k.id], e.currentTarget.checked)}
 										/>
 										<span class="kind-label">{k.label}</span>
 										<span class="share" data-tip={shareTitle(k)}>
@@ -689,19 +668,19 @@
 			</div>
 
 			<Toggle
-				bind:checked={setup.art.required}
+				bind:checked={setup.draft.art.required}
 				label="Require album art"
 				description={withoutArt || undefined}
 			/>
 
 			<div class="placements" role="radiogroup" aria-label="Where album art goes">
 				{#each placements as p (p.id)}
-					<label class={['choice', { on: setup.art.placement === p.id }]}>
+					<label class={['choice', { on: setup.draft.art.placement === p.id }]}>
 						<input
 							type="radio"
 							name="art-placement"
 							value={p.id}
-							bind:group={setup.art.placement}
+							bind:group={setup.draft.art.placement}
 						/>
 						<span class="glyph" aria-hidden="true">
 							<span class="audio">
@@ -718,13 +697,13 @@
 				{/each}
 			</div>
 
-			{#if setup.art.placement !== 'embedded'}
+			{#if setup.draft.art.placement !== 'embedded'}
 				<div class="art-name" transition:slide={{ duration: 260, easing: cubicOut }}>
 					<label class="name-field">
 						<span class="name-label">File name</span>
 						<span class="name-input">
 							<input
-								bind:value={setup.art.file_name}
+								bind:value={setup.draft.art.file_name}
 								placeholder="cover"
 								spellcheck="false"
 								autocomplete="off"
@@ -736,7 +715,7 @@
 						{#each setup.artFileNames as n (n)}
 							<button
 								class={['suggestion', { on: artName === n }]}
-								onclick={() => (setup.art.file_name = n)}
+								onclick={() => (setup.draft.art.file_name = n)}
 							>
 								{n}
 							</button>
@@ -907,7 +886,6 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font: inherit;
 		text-align: right;
 	}
 	.ext {

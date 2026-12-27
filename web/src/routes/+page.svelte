@@ -109,7 +109,7 @@
 	);
 	/** The sort in use: the chosen one, or the menu's first if it was removed in Appearance. */
 	let activeSort = $derived(
-		appearance.sorts.saved.includes(sort) ? sort : appearance.sorts.saved[0]
+		appearance.saved.sort_tabs.includes(sort) ? sort : appearance.saved.sort_tabs[0]
 	);
 	let search = $state<HTMLInputElement>();
 	let detail = $state<Detail | null>(null);
@@ -245,7 +245,7 @@
 	});
 	/** Tag values picked in the sidebar, kept per collection as their tags differ. */
 	let filters = $state<Record<'inbox' | 'library', Filters>>({ inbox: {}, library: {} });
-	let filterKinds = $derived(appearance.filters.saved);
+	let filterKinds = $derived(appearance.saved.filter_tags);
 	let filtered = $derived(picked(filters[browsing], filterKinds));
 	let visible = $derived(
 		filtered ? searched.filter(matcher(filters[browsing], filterKinds)) : searched
@@ -307,7 +307,7 @@
 	let mainBox = $state<DOMRectReadOnly>();
 	let gridWidth = $derived(Math.min(GRID_MAX_WIDTH, mainBox?.width ?? 0));
 	/** The skeleton grid's cards match the real ones'. */
-	let ghostWidth = $derived(gridLayout(gridWidth, appearance.savedCoverSize).minWidth);
+	let ghostWidth = $derived(gridLayout(gridWidth, appearance.saved.cover_size).minWidth);
 	/** The top of the grid last browsed, for previewing cover sizes with real covers. */
 	let previewAlbums = $derived.by(() => {
 		const list = browsing === 'library' && library.length ? library : albums;
@@ -1214,7 +1214,7 @@
 	async function startImport(album: Album, edits?: ImportEdits) {
 		// Taken as off until Inbox setup has loaded: the editor's Import
 		// still brings suggestions, if they're on, in the dialog.
-		if (!edits && !inboxSetup.saved.suggestions) {
+		if (!edits && !inboxSetup.saved.suggestions.enabled) {
 			await open(album);
 			sheet?.edit();
 			return;
@@ -1327,11 +1327,11 @@
 		await Promise.all([setup.load(), inboxSetup.load()]);
 		if (!selecting) return;
 		const list = sorted(albums, activeSort).filter((a) => selected.has(a.id));
-		if (list.length && (await startBatch(list))) stopSelecting();
+		if (list.length && startBatch(list)) stopSelecting();
 	}
 
 	/** Returns whether the batch started. */
-	async function startBatch(list: Album[]): Promise<boolean> {
+	function startBatch(list: Album[]): boolean {
 		// Setup was read first (see importSelected): the catalog for the
 		// labels and fields, and whether Smart suggestions are on.
 		if (batch && !batch.ended) return false;
@@ -1340,7 +1340,7 @@
 			return false;
 		}
 		batch?.close();
-		const b = new ImportBatch(list, inboxSetup.saved.suggestions);
+		const b = new ImportBatch(list, inboxSetup.saved.suggestions.enabled);
 		batch = b;
 		void b.loadPlans();
 		void showBatchItem(0);
@@ -1409,22 +1409,22 @@
 			batchProgress(b);
 		});
 		batchProgress(b);
-		void advanceBatch();
+		advanceBatch();
 		return Promise.resolve(null);
 	}
 
-	async function advanceBatch(): Promise<void> {
+	function advanceBatch() {
 		const b = batch;
 		if (!b || b.ended) return;
 		const next = b.nextWaiting();
-		if (next !== null) return showBatchItem(next);
+		if (next !== null) return void showBatchItem(next);
 		++visit;
 		b.ended = true;
 	}
 
 	function skipBatchItem() {
 		batch?.skip();
-		void advanceBatch();
+		advanceBatch();
 	}
 
 	async function stopBatch() {
@@ -1559,13 +1559,13 @@
 	}
 
 	/** Whether the saved folder structure uses `kind` (as a variable or in a condition). */
-	const inStructure = (kind: string) => setup.saved.structureUses.includes(kind);
+	const inStructure = (kind: string) => setup.structureUses.includes(kind);
 	/**
 	 * Library setup needs the tag on every album: a required tag, or one the
 	 * folder structure needs on every branch (`{collection}` is always optional).
 	 */
 	const needed = (kind: string) =>
-		setup.saved.required.includes(kind) || setup.saved.structureRequires.includes(kind);
+		setup.saved.required_tags.includes(kind) || setup.structureRequires.includes(kind);
 
 	/** Values the Edit tags dialog suggests: the Library's album artists and genres. */
 	let tagSuggestions = $derived.by(() => {
@@ -1577,7 +1577,7 @@
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	let customTagValues = $state.raw<Record<string, string[]>>({});
 	let suggestsCustomTags = $derived(
-		setup.saved.customTags.length > 0 && !!(sheetAlbum || importing || batchShown || tagDialog)
+		setup.saved.custom_tags.length > 0 && !!(sheetAlbum || importing || batchShown || tagDialog)
 	);
 	$effect(() => {
 		void dataGeneration;
@@ -2035,7 +2035,7 @@
 		{/snippet}
 		{#snippet sorts()}
 			<SortMenu
-				sorts={appearance.sorts.saved}
+				sorts={appearance.saved.sort_tabs}
 				active={activeSort}
 				label={(id) => appearance.label(id)}
 				onsort={(id) => (sort = id)}
@@ -2179,7 +2179,7 @@
 					{:else}
 						<AlbumGrid
 							albums={visible}
-							size={appearance.savedCoverSize}
+							size={appearance.saved.cover_size}
 							onopen={open}
 							onplay={playAlbum}
 							onmenu={(a, x, y) => (menu = { album: a, x, y })}
@@ -2252,7 +2252,7 @@
 		label={(id) => setup.label(id)}
 		albumKinds={setup.albumKinds}
 		collections={setup.saved.collections}
-		customTags={setup.saved.customTags}
+		customTags={setup.saved.custom_tags}
 		{customTagValues}
 		notEditable={setup.notEditable}
 		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
@@ -2306,7 +2306,7 @@
 	<TagBatchDialog
 		albums={d.albums}
 		collections={setup.saved.collections}
-		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
+		customTags={setup.saved.custom_tags.filter((c) => c.scope === 'album')}
 		suggestions={{ ...tagSuggestions, ...customTagValues }}
 		{needed}
 		moves={inStructure}
@@ -2337,7 +2337,7 @@
 				label={(id) => setup.label(id)}
 				albumKinds={setup.albumKinds}
 				collections={setup.saved.collections}
-				customTags={setup.saved.customTags}
+				customTags={setup.saved.custom_tags}
 				{customTagValues}
 				notEditable={setup.notEditable}
 				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}

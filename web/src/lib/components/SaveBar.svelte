@@ -6,7 +6,7 @@
 	import { cubicOut } from 'svelte/easing';
 	import type { SetupStore } from '#lib/setup-store.svelte.ts';
 
-	let { store }: { store: SetupStore<unknown> } = $props();
+	let { store }: { store: SetupStore<unknown, object> } = $props();
 	let { changes, saving } = $derived(store);
 </script>
 

@@ -174,23 +174,20 @@ export class ImportBatch {
 	async prefetch(sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
 		if (!this.suggest || this.#fetching) return;
 		this.#fetching = true;
-		try {
-			for (let item = this.#nextLookup(); item; item = this.#nextLookup()) {
-				item.lookup = 'running';
-				try {
-					let s = await api.identify(item.album.id);
-					while (s.state === 'running' && !this.#closed && !this.ended) {
-						await sleep(500);
-						s = await api.identifyStatus(item.album.id);
-					}
-				} catch {
-					// Its dialog asks again, and says what went wrong.
+		for (let item = this.#nextLookup(); item; item = this.#nextLookup()) {
+			item.lookup = 'running';
+			try {
+				let s = await api.identify(item.album.id);
+				while (s.state === 'running' && !this.#closed && !this.ended) {
+					await sleep(500);
+					s = await api.identifyStatus(item.album.id);
 				}
-				item.lookup = 'done';
+			} catch {
+				// Its dialog asks again, and says what went wrong.
 			}
-		} finally {
-			this.#fetching = false;
+			item.lookup = 'done';
 		}
+		this.#fetching = false;
 	}
 
 	/**

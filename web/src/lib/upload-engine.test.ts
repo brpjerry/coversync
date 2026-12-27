@@ -38,7 +38,6 @@ class HttpError extends Error {
 }
 
 interface Held {
-	id: string;
 	folder: string;
 	files: { path: string; size: number; data: Uint8Array; ranges: [number, number][] }[];
 }
@@ -78,7 +77,6 @@ class FakeServer implements Transport {
 		await this.holdStarts;
 		const id = `u${this.started++}`;
 		this.uploads.set(id, {
-			id,
 			folder,
 			files: files.map((f) => ({ ...f, data: new Uint8Array(f.size), ranges: [] }))
 		});
