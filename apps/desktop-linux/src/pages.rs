@@ -107,6 +107,9 @@ mod tests {
             }
         }
         assert!(loaded > 0);
-        assert!(SETTINGS.ends_with("/settings.html") && is_app_page(SETTINGS));
+        for url in [FALLBACK, SETTINGS] {
+            assert!(is_app_page(url), "{url}");
+            assert!(find(url.strip_prefix(ORIGIN).unwrap()).is_some(), "{url}");
+        }
     }
 }
