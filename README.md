@@ -973,12 +973,14 @@ can later be removed in the server's Sync setup without changing the password.
   token, cookies, and port assignment.
 
 The package installs a desktop entry, which has the desktop route pairing links
-to the app. For a local build, install it yourself, with `coversync-desktop` on
-your `PATH`:
+to the app, and the icon notifications use. For a local build, install both
+yourself, with `coversync-desktop` on your `PATH`:
 
 ```sh
 install -Dm644 apps/desktop-linux/io.github.brpjerry.coversync.desktop \
   ~/.local/share/applications/io.github.brpjerry.coversync.desktop
+install -Dm644 apps/desktop-linux/ui/logo.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.brpjerry.coversync.svg
 xdg-mime default io.github.brpjerry.coversync.desktop x-scheme-handler/coversync
 ```
 
@@ -1001,8 +1003,8 @@ While the window is in the background, the app shows desktop notifications for
 completed scans, imports, and suggestion lookups. The UI sends them via the
 standard Web `Notification` API only when the app advertises `notify`; the app
 grants permission automatically and forwards them to the desktop notification
-service (`org.freedesktop.Notifications`) or the portal in a sandbox. Clicking a
-notification raises the window where the desktop allows it.
+service (`org.freedesktop.Notifications`). Clicking a notification raises the
+window where the desktop allows it.
 
 The app includes a local settings view for settings stored on this computer
 rather than on the server: **This app**, under Setup in the sidebar or via

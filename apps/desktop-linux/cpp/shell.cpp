@@ -316,17 +316,14 @@ int run(const Options &options)
     profile->installUrlSchemeHandler(bytes(options.scheme), pages);
 
     // A page's notifications, as the desktop's: only a server's UI gets to show any (window.qml grants it the
-    // permission), and only while the window is in the background.
-    auto *notifier = new Notifier(qstring(options.app_id), qstring(options.icon_file), [](bool available) { notifications_found(available); },
-                                  &app);
+    // permission), and only while the window is in the background. In front, the page's own messages are in view.
+    auto *notifier = new Notifier(qstring(options.app_id), &app);
     QObject::connect(profile, &QQuickWebEngineProfile::presentNotification, notifier,
                      [notifier, window](QWebEngineNotification *notification) {
-                         const QByteArray origin = notification->origin().toString(QUrl::FullyEncoded).toUtf8();
-                         const rust::Str from(origin.constData(), static_cast<std::size_t>(origin.size()));
-                         if (shows_notification(from, window->isActive()))
-                             notifier->present(notification);
-                         else
+                         if (window->isActive())
                              notifier->dismiss(notification);
+                         else
+                             notifier->present(notification);
                      });
     QObject::connect(notifier, &Notifier::chosen, &app, [](const QByteArray &token) { raiseWindow(token); });
 

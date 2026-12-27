@@ -32,9 +32,6 @@ pub mod qt {
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
-        /// The app's icon as a file, for notifications on a desktop that has
-        /// no icon by the app's ID; empty if there is none.
-        icon_file: String,
     }
 
     /// A two-finger movement, as the window saw it: when (the device's time
@@ -169,14 +166,6 @@ pub mod qt {
         /// it asks for the permission.
         fn may_notify(origin: &str) -> bool;
 
-        /// Whether a notification from the page at `origin` is shown now.
-        /// `window_active` says whether the window has the focus.
-        fn shows_notification(origin: &str, window_active: bool) -> bool;
-
-        /// Whether the desktop has anything to show notifications with:
-        /// said once, soon after the window opens.
-        fn notifications_found(available: bool);
-
         // Momentum's arithmetic: see `crate::momentum`.
 
         fn momentum_looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> bool;
@@ -237,14 +226,6 @@ fn folder_chosen(id: u64, path: &str, available: bool) {
 
 fn may_notify(origin: &str) -> bool {
     App::get().may_notify(origin)
-}
-
-fn shows_notification(origin: &str, window_active: bool) -> bool {
-    App::get().shows_notification(origin, window_active)
-}
-
-fn notifications_found(available: bool) {
-    App::get().notifications_found(available);
 }
 
 fn momentum_looks_like_lift_flush(samples: &[qt::Sample], dx: f64, dy: f64, now: f64) -> bool {
