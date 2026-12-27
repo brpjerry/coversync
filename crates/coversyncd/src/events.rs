@@ -24,6 +24,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch};
 
 use crate::Shared;
+use crate::auth::{Access, Scope};
 
 /// How many notices a client can fall behind before it's told to resync.
 const BACKLOG: usize = 256;
@@ -182,16 +183,17 @@ impl Events {
 /// client stays and its login lasts.
 pub async fn stream(State(state): State<Shared>, headers: HeaderMap) -> Response {
     let events = &state.events;
-    respond(events, signed_out(state.clone(), headers))
+    let ended = signed_out(state.clone(), headers, |a| a.scope != Scope::Sync);
+    respond(events, ended)
 }
 
-/// Resolves once the login a stream was opened with has ended, as checked
-/// every [`PING`]: the stream then ends too, rather than going on telling
-/// a browser that has signed out.
-async fn signed_out(state: Shared, headers: HeaderMap) {
+/// Resolves once the login a stream was opened with no longer `suits` it, as
+/// checked every [`PING`]: the stream then ends too, rather than going on
+/// telling a browser that has signed out, or a device that was removed.
+pub(crate) async fn signed_out(state: Shared, headers: HeaderMap, suits: impl Fn(&Access) -> bool) {
     loop {
         tokio::time::sleep(PING).await;
-        if !crate::auth::still_valid(&state, &headers).await {
+        if !crate::auth::still_valid(&state, &headers, &suits).await {
             return;
         }
     }

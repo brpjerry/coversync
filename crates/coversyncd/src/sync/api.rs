@@ -5,12 +5,11 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs::File;
-use std::io::{Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -25,24 +24,22 @@ use coversync_protocol::{
 };
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use tower_http::services::ServeFile;
 
 use super::plan::{self, Held as HeldFile};
 use super::store::{DeviceFiles, LastSession};
 use super::target::{Source, Target};
 use super::{NoTarget, ranges, target};
 use crate::Shared;
+use crate::api::serve;
 use crate::auth::{Access, Answer, Refusal, blocking};
-use crate::events::Notice;
+use crate::events::{Notice, signed_out};
 
 /// A session no request has touched for this long isn't shown as running:
 /// its device has most likely gone without saying so.
 const SESSION_QUIET: Duration = Duration::from_secs(300);
 /// Browsers hear of a running sync's progress at most this often.
 const PROGRESS_NOTICE: Duration = Duration::from_secs(1);
-/// File reads for downloads.
-const READ_CHUNK: usize = 512 * 1024;
-/// How often a device's event stream checks its token is still good.
-const STILL_DEVICE: Duration = Duration::from_secs(20);
 
 pub fn router() -> Router<Shared> {
     Router::new()
@@ -911,7 +908,7 @@ struct Heartbeat {
 /// the start), `sync` when someone asks for a sync in Sync setup, and
 /// `settings` (an `AutoSync`) when its automatic-sync settings change; it
 /// gets them at first from `GET status`. It ends once the token no longer
-/// names the device, as checked every [`STILL_DEVICE`].
+/// names the device: it was removed, or paired again with a new token.
 async fn events(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -923,113 +920,61 @@ async fn events(
         .heartbeat
         .unwrap_or(HEARTBEAT_SECONDS)
         .clamp(*HEARTBEAT_RANGE.start(), *HEARTBEAT_RANGE.end());
-    struct Listening {
-        state: Shared,
-        changes: tokio::sync::watch::Receiver<u64>,
-        requests: tokio::sync::broadcast::Receiver<i64>,
-        closed: tokio::sync::watch::Receiver<bool>,
-        sent: Option<String>,
-        auto: Option<coversync_protocol::AutoSync>,
-        queued: Option<Event>,
-        first: bool,
-    }
-    let ended = {
-        let state = state.clone();
-        async move {
-            loop {
-                tokio::time::sleep(STILL_DEVICE).await;
-                if !crate::auth::still_device(&state, &headers, device).await {
-                    return;
-                }
-            }
+    let mut changes = state.sync.changes.subscribe();
+    // The first round tells of the target as it is.
+    changes.mark_changed();
+    let requests = state.sync.requests.subscribe();
+    let mut closed = state.events.closed();
+    let signed_out = signed_out(state.clone(), headers, move |a| a.device == Some(device));
+    let ended = async move {
+        tokio::select! {
+            _ = signed_out => {}
+            _ = closed.wait_for(|closed| *closed) => {}
         }
     };
-    let listening = Listening {
-        changes: state.sync.changes.subscribe(),
-        requests: state.sync.requests.subscribe(),
-        closed: state.events.closed(),
-        state: state.clone(),
-        sent: None,
-        auto: None,
-        queued: None,
-        first: true,
-    };
-    let events = stream::unfold(listening, move |mut l| async move {
-        loop {
-            if let Some(event) = l.queued.take() {
-                return Some((Ok::<_, Infallible>(event), l));
-            }
-            enum Woke {
-                Changed,
-                Asked,
-                Other,
-                Stop,
-            }
-            if !l.first {
-                let woke = tokio::select! {
-                    changed = l.changes.changed() => match changed {
-                        Ok(()) => Woke::Changed,
-                        Err(_) => Woke::Stop,
-                    },
-                    request = l.requests.recv() => match request {
-                        Ok(d) if d == device => Woke::Asked,
-                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Woke::Other,
-                        Err(_) => Woke::Stop,
-                    },
-                    _ = l.closed.wait_for(|c| *c) => Woke::Stop,
-                };
-                match woke {
-                    Woke::Changed => {}
-                    Woke::Other => continue,
-                    Woke::Stop => return None,
-                    Woke::Asked => {
-                        let event = Event::default().event("sync").data("{}");
-                        return Some((Ok::<_, Infallible>(event), l));
+    let listening = (changes, requests, None, None);
+    let events = stream::unfold(
+        listening,
+        move |(mut changes, mut requests, mut sent, mut auto)| {
+            let s = state.clone();
+            async move {
+                let mut events = Vec::new();
+                tokio::select! {
+                    biased;
+                    _ = changes.changed() => {
+                        let found = blocking(move || {
+                            let target = target(&s, device)?.version.clone();
+                            let changed_at = s.sync.store.device(device)?.changed_at;
+                            let sync = s.auth.store.device_sync(device)?.ok_or(NoTarget::NoDevice)?;
+                            Ok((TargetEvent { target, changed_at }, sync.settings.auto))
+                        });
+                        if let Ok((found, auto_now)) = found.await {
+                            if sent.as_ref() != Some(&found.target) {
+                                events.push(event("target", &found));
+                                sent = Some(found.target);
+                            }
+                            // When the device syncs by itself can change while
+                            // its files don't.
+                            if auto.is_some_and(|a| a != auto_now) {
+                                events.push(event("settings", &auto_now));
+                            }
+                            auto = Some(auto_now);
+                        }
+                    }
+                    asked = requests.recv() => {
+                        if asked == Ok(device) {
+                            events.push(Event::default().event("sync").data("{}"));
+                        }
                     }
                 }
+                Some((stream::iter(events), (changes, requests, sent, auto)))
             }
-            l.first = false;
-            let s = l.state.clone();
-            let found = tokio::task::spawn_blocking(move || {
-                let target = target(&s, device).ok()?;
-                let changed_at = s.sync.store.device(device).ok()?.changed_at;
-                let auto = s.auth.store.device_sync(device).ok()??.settings.auto;
-                Some((
-                    TargetEvent {
-                        target: target.version.clone(),
-                        changed_at,
-                    },
-                    auto,
-                ))
-            })
-            .await
-            .ok()
-            .flatten();
-            let Some((found, auto)) = found else { continue };
-            // When the device syncs by itself can change while its files
-            // don't: it hears of that too (not at the start, as `status`
-            // has it).
-            if l.auto.is_some_and(|a| a != auto) {
-                l.queued = Some(
-                    Event::default()
-                        .event("settings")
-                        .data(serde_json::to_string(&auto).expect("events serialize")),
-                );
-            }
-            l.auto = Some(auto);
-            if l.sent.as_ref() == Some(&found.target) {
-                continue;
-            }
-            l.sent = Some(found.target.clone());
-            let event = Event::default()
-                .event("target")
-                .data(serde_json::to_string(&found).expect("events serialize"));
-            return Some((Ok(event), l));
-        }
-    });
+        },
+    );
+    let events = events.flatten().take_until(ended).map(Ok::<_, Infallible>);
     Ok((
         [(header::HeaderName::from_static("x-accel-buffering"), "no")],
-        Sse::new(events.take_until(ended)).keep_alive(
+        Sse::new(events).keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(heartbeat.into()))
                 .text("heartbeat"),
@@ -1038,144 +983,63 @@ async fn events(
         .into_response())
 }
 
+fn event(name: &str, data: &impl Serialize) -> Event {
+    let data = serde_json::to_string(data).expect("events serialize");
+    Event::default().event(name).data(data)
+}
+
 /// `GET content/{hash}`: a content's bytes, with `Range`. Served only while
 /// the hash is in the device's target and the file still holds it.
 async fn content(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
     Path(hash): Path<String>,
-    headers: HeaderMap,
+    req: Request,
 ) -> Answer {
     let device = device(&access)?;
-    let s = state.clone();
-    let h = hash.clone();
+    let (s, h) = (state.clone(), hash.clone());
     // Found and opened while no save moves files (see `AppState::moving`).
     let moving = state.moving.read().await;
-    let opened = blocking(move || {
+    let found = blocking(move || {
         let target = target(&s, device)?;
-        if target.source(&h).is_none() {
+        let Some(source) = target.source(&h) else {
             return Ok(None);
+        };
+        let (Source::Library { path, size, .. } | Source::Made { path, size }) = source;
+        if source_file(&target, &h).is_some() {
+            return Ok(Some((path.clone(), *size)));
         }
-        let opened = source_file(&target, &h);
-        match target.source(&h) {
+        match source {
             // The file changed since it was indexed: a scan reads it again,
             // and the hash pass after it hashes it. One that can't be read
             // would only be kept as it is.
-            Some(Source::Library { path, .. })
-                if opened.is_none() && File::open(path).map_or_else(|e| is_gone(&e), |_| true) =>
-            {
-                crate::spawn_scan(s.clone())
+            Source::Library { .. } => {
+                if File::open(path).map_or_else(|e| is_gone(&e), |_| true) {
+                    crate::spawn_scan(s.clone());
+                }
             }
             // The file has gone from the cache: it's made again once the
             // target is worked out afresh.
-            Some(Source::Made { .. }) if opened.is_none() => s.sync.forget(device),
-            _ => {}
+            Source::Made { .. } => s.sync.forget(device),
         }
-        Ok(opened)
-    })
-    .await?;
-    drop(moving);
-    let Some((mut file, size)) = opened else {
-        return Err(Refusal::new(
+        Ok(None)
+    });
+    let (path, size) = found.await?.ok_or_else(|| {
+        Refusal::new(
             StatusCode::GONE,
             "gone",
             "Content is no longer part of this device's target. Request a new sync plan.",
-        ));
-    };
-    let etag = format!("\"{hash}\"");
-    let range = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        // A resumed download of other bytes gets the whole file.
-        Some(_)
-            if headers
-                .get(header::IF_RANGE)
-                .is_some_and(|v| v.as_bytes() != etag.as_bytes()) =>
-        {
-            None
-        }
-        Some(r) => match byte_range(r, size) {
-            Some(range) => Some(range),
-            None => {
-                let mut res = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
-                res.headers_mut().insert(
-                    header::CONTENT_RANGE,
-                    HeaderValue::from_str(&format!("bytes */{size}")).expect("ascii"),
-                );
-                return Ok(res);
-            }
-        },
-        None => None,
-    };
-    let (start, end) = range.unwrap_or((0, size));
-    file.seek(SeekFrom::Start(start))?;
-    let file = tokio::fs::File::from_std(file);
-    let body = Body::from_stream(stream::unfold(
-        (file, end - start),
-        |(mut file, left)| async move {
-            use tokio::io::AsyncReadExt;
-            if left == 0 {
-                return None;
-            }
-            // Bounded before the cast, which would wrap on a 32-bit build.
-            let mut buf = vec![0; left.min(READ_CHUNK as u64) as usize];
-            match file.read(&mut buf).await {
-                Ok(0) => Some((
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "file was truncated",
-                    )),
-                    (file, 0),
-                )),
-                Ok(n) => {
-                    buf.truncate(n);
-                    Some((Ok(Bytes::from(buf)), (file, left - n as u64)))
-                }
-                Err(e) => Some((Err(e), (file, 0))),
-            }
-        },
-    ));
-    let mut res = Response::new(body);
-    let h = res.headers_mut();
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from(end - start));
-    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::ETAG, HeaderValue::from_str(&etag)?);
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=31536000, immutable"),
-    );
-    if range.is_some() {
-        *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-        res.headers_mut().insert(
-            header::CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{}/{size}", end - 1)).expect("ascii"),
-        );
-    }
+        )
+    })?;
+    // Bigger reads than its own 64 KiB, for a fast network, but no bigger than
+    // the file: every read takes a buffer of that size.
+    let read = size.min(512 << 10) as usize;
+    let file = ServeFile::new(path).with_buf_chunk_size(read);
+    let mut res = serve(file, req, "private, max-age=31536000, immutable").await;
+    drop(moving);
+    res.headers_mut()
+        .insert(header::ETAG, HeaderValue::from_str(&format!("\"{hash}\""))?);
     Ok(res)
-}
-
-/// One byte range (`bytes=a-b`, `bytes=a-` or `bytes=-n`) of a file of
-/// `size` bytes, as `[start, end)`; None if it can't be served.
-fn byte_range(header: &str, size: u64) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes=")?;
-    if spec.contains(',') {
-        return None;
-    }
-    let (a, b) = spec.split_once('-')?;
-    let (start, end) = match (a.trim(), b.trim()) {
-        ("", n) => {
-            let n: u64 = n.parse().ok()?;
-            (size.saturating_sub(n), size)
-        }
-        (a, "") => (a.parse().ok()?, size),
-        (a, b) => (
-            a.parse().ok()?,
-            b.parse::<u64>().ok()?.saturating_add(1).min(size),
-        ),
-    };
-    (start < end && start < size).then_some((start, end))
 }
 
 /// `GET inventory`: what the server believes the device holds, in pages of
@@ -1213,19 +1077,4 @@ pub(super) async fn inventory(
         Ok(ndjson(body))
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ranges_parse_as_http_has_them() {
-        assert_eq!(byte_range("bytes=0-9", 100), Some((0, 10)));
-        assert_eq!(byte_range("bytes=90-", 100), Some((90, 100)));
-        assert_eq!(byte_range("bytes=-10", 100), Some((90, 100)));
-        assert_eq!(byte_range("bytes=50-500", 100), Some((50, 100)));
-        assert_eq!(byte_range("bytes=100-", 100), None);
-        assert_eq!(byte_range("bytes=0-1,5-6", 100), None);
-    }
 }

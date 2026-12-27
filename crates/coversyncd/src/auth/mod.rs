@@ -499,27 +499,18 @@ pub async fn guard(
     }
 }
 
-/// Whether the credentials a request came with would still get it past the
-/// guard. A long request, such as an event stream, ends once they don't: its
-/// browser signed out, the password was reset, the device was removed.
-pub async fn still_valid(state: &Shared, headers: &HeaderMap) -> bool {
-    still(state, headers, |a| a.scope != Scope::Sync).await
-}
-
-/// Whether a device's sync event stream may go on: its credentials still
-/// name `device`, any scope. Removing the device, or pairing it again with
-/// a new token, ends it.
-pub async fn still_device(state: &Shared, headers: &HeaderMap, device: i64) -> bool {
-    still(state, headers, |a| a.device == Some(device)).await
-}
-
-/// Whether the credentials in `headers` are good for access that `suits`.
-/// When that can't be told (the database is busy, say), they're taken as
-/// good.
-async fn still(state: &Shared, headers: &HeaderMap, suits: impl FnOnce(Access) -> bool) -> bool {
+/// Whether the credentials a request came with are still good for access that
+/// `suits` it. A long request, such as an event stream, ends once they aren't:
+/// its browser signed out, the password was reset, the device was removed.
+/// When that can't be told (the database is busy, say), they're taken as good.
+pub async fn still_valid(
+    state: &Shared,
+    headers: &HeaderMap,
+    suits: impl FnOnce(&Access) -> bool,
+) -> bool {
     let (found, now) = (credentials(headers), now());
     match db(state, move |s| check(s, found, now)).await {
-        Ok(checked) => checked.access.is_ok_and(suits),
+        Ok(checked) => checked.access.is_ok_and(|a| suits(&a)),
         Err(_) => true,
     }
 }
