@@ -63,16 +63,14 @@ it('asks once typing pauses, and only about something', async () => {
 // Bugs caught: 0, False positives: 0
 it('does not replace a newer answer with a slow older one', async () => {
 	await type('old');
+	await type('older');
 	await type('new');
-	asked[1].answer('NEW');
-	await settle();
 	asked[0].answer('OLD');
 	await settle();
-	expect(live).toMatchObject({ value: 'NEW', error: null, busy: false });
-
-	await type('older');
-	await type('');
-	asked[2].fail(new Error('Down'));
+	expect(live).toMatchObject({ value: null, busy: true });
+	asked[2].answer('NEW');
+	await settle();
+	asked[1].fail(new Error('Down'));
 	await settle();
 	expect(live).toMatchObject({ value: 'NEW', error: null, busy: false });
 });

@@ -75,7 +75,7 @@
 		const [structure, sep, collection] = [value, separator, effectivePreviewCollection];
 		return () => api.preview(structure, sep, collection, device);
 	});
-	let preview = $derived(asked.value);
+	let preview = $derived(asked.error ? null : asked.value);
 	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
 
 	async function applyEdit(res: EditResult) {
