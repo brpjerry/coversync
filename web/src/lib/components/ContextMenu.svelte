@@ -14,81 +14,50 @@
 </script>
 
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { fade, scale } from 'svelte/transition';
+	import { measure } from '#lib/anchored.ts';
 	import { cubicOut } from 'svelte/easing';
 	import Check from '@lucide/svelte/icons/check';
 
 	interface Props {
-		x: number;
-		y: number;
+		/** Where to open, without an `anchor`. */
+		x?: number;
+		y?: number;
 		title?: string;
 		items: MenuEntry[];
-		/** The button that opened the menu: clicking it again isn't clicking away, and picking an item or dismissing with the keyboard returns to it. */
+		/** The button that opened the menu, which it opens beside: clicking it again isn't clicking away, and picking an item or dismissing with the keyboard returns to it. */
 		anchor?: HTMLElement;
 		onclose: () => void;
 	}
 	let { x, y, title, items, anchor, onclose }: Props = $props();
 
+	const uid = $props.id();
 	let menu = $state<HTMLElement>();
-	// Placed in onMount, once the menu's size is known.
-	let left = $state(0);
-	let top = $state(0);
-	let height = $state<number>();
 	/** Taller than the room it has, so it scrolls. */
 	let long = $state(false);
-	let origin = $state('top left');
+	/** Where it opens. It closes on what would move this. */
+	const spot = untrack(() => anchor?.getBoundingClientRect() ?? new DOMRect(x, y));
 
 	const buttons = () => [...(menu?.querySelectorAll<HTMLButtonElement>('[role^=menuitem]') ?? [])];
 
 	onMount(() => {
-		// Keep the menu on screen, opening up/left from the pointer near the edges;
-		// a menu too long for either side takes the roomier one and scrolls.
-		const r = menu!.getBoundingClientRect();
-		const below = innerHeight - 8 - y;
-		const above = y - 8;
-		const flipX = x + r.width > innerWidth - 8;
-		const flipY = r.height > below && above > below;
-		height = Math.min(r.height, flipY ? above : below);
-		long = height < r.height;
-		left = Math.max(8, flipX ? x - r.width : x);
-		top = flipY ? y - height : y;
-		origin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
 		const list = buttons();
 		const start = list.find((b) => b.getAttribute('aria-checked') === 'true') ?? list[0];
 		start?.focus({ preventScroll: true });
-		// Once its height applies, a long menu scrolls to centre that item.
-		if (long && start)
-			tick().then(() => {
-				if (menu) menu.scrollTop = start.offsetTop - (menu.clientHeight - start.offsetHeight) / 2;
-			});
-
-		const away = (e: Event) => {
-			const target = e.target as Node;
-			if (!menu?.contains(target) && !anchor?.contains(target)) onclose();
-		};
-		const close = () => onclose();
-		// A long menu scrolls; scrolling it isn't scrolling away.
-		const scrolled = (e: Event) => {
-			if (!menu?.contains(e.target as Node)) onclose();
-		};
-		// Defer so the opening right-click doesn't count as clicking away.
-		const timer = setTimeout(() => {
-			addEventListener('pointerdown', away, true);
-			addEventListener('contextmenu', away, true);
-		});
-		addEventListener('resize', close);
-		addEventListener('scroll', scrolled, true);
-		addEventListener('blur', close);
-		return () => {
-			clearTimeout(timer);
-			removeEventListener('pointerdown', away, true);
-			removeEventListener('contextmenu', away, true);
-			removeEventListener('resize', close);
-			removeEventListener('scroll', scrolled, true);
-			removeEventListener('blur', close);
-		};
+		measure(menu!);
+		long = menu!.scrollHeight > menu!.clientHeight;
+		if (start) menu!.scrollTop = start.offsetTop - (menu!.clientHeight - start.offsetHeight) / 2;
 	});
+
+	function away(e: Event) {
+		const target = e.target as Node;
+		if (!menu?.contains(target) && !anchor?.contains(target)) onclose();
+	}
+	/** A long menu scrolls; scrolling it isn't scrolling away. */
+	function scrolled(e: Event) {
+		if (!menu?.contains(e.target as Node)) onclose();
+	}
 
 	function onkeydown(e: KeyboardEvent) {
 		const list = buttons();
@@ -107,60 +76,78 @@
 	}
 </script>
 
+<svelte:window
+	onpointerdowncapture={away}
+	oncontextmenucapture={away}
+	onscrollcapture={scrolled}
+	onresize={onclose}
+	onblur={onclose}
+/>
+
 <div
-	class={['menu', { long }]}
-	role="menu"
-	tabindex="-1"
-	aria-label={title}
-	bind:this={menu}
 	{@attach (node) => {
 		// From the body, so no ancestor's stacking context (the top bar's) puts the player over it.
 		document.body.append(node);
 		return () => node.remove();
 	}}
-	style:left="{left}px"
-	style:top="{top}px"
-	style:max-height={height && `${height}px`}
-	style:transform-origin={origin}
-	{onkeydown}
-	in:scale={{ start: 0.92, duration: 160, easing: cubicOut }}
-	out:fade={{ duration: 100 }}
 >
-	{#if title}<div class="title">{title}</div>{/if}
-	{#each items as item, i (i)}
-		{#if item === 'separator'}
-			<div class="sep" role="separator"></div>
-		{:else}
-			<button
-				role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
-				class={{ primary: item.primary, checked: item.checked }}
-				aria-checked={item.checked}
-				onclick={() => {
-					onclose();
-					anchor?.focus({ preventScroll: true });
-					item.run();
-				}}
-			>
-				{#if item.icon}<item.icon size={16} />{/if}
-				<span class="truncate">{item.label}</span>
-				{#if item.checked !== undefined}
-					<span class="check">
-						{#if item.checked}<Check size={15} strokeWidth={2.4} />{/if}
-					</span>
-				{/if}
-			</button>
-		{/if}
-	{/each}
+	<div
+		class="spot"
+		style:anchor-name="--{uid}"
+		style:left="{spot.left}px"
+		style:top="{spot.top}px"
+		style:width="{spot.width}px"
+		style:height="{spot.height}px"
+	></div>
+	<div
+		class={['menu anchored', { long, point: !anchor }]}
+		style:position-anchor="--{uid}"
+		role="menu"
+		tabindex="-1"
+		aria-label={title}
+		bind:this={menu}
+		{onkeydown}
+		in:scale={{ start: 0.92, duration: 160, easing: cubicOut }}
+		out:fade={{ duration: 100 }}
+	>
+		{#if title}<div class="title">{title}</div>{/if}
+		{#each items as item, i (i)}
+			{#if item === 'separator'}
+				<div class="sep" role="separator"></div>
+			{:else}
+				<button
+					role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+					class={{ primary: item.primary, checked: item.checked }}
+					aria-checked={item.checked}
+					onclick={() => {
+						onclose();
+						anchor?.focus({ preventScroll: true });
+						item.run();
+					}}
+				>
+					{#if item.icon}<item.icon size={16} />{/if}
+					<span class="truncate">{item.label}</span>
+					{#if item.checked !== undefined}
+						<span class="check">
+							{#if item.checked}<Check size={15} strokeWidth={2.4} />{/if}
+						</span>
+					{/if}
+				</button>
+			{/if}
+		{/each}
+	</div>
 </div>
 
 <style>
-	.menu {
+	/* Not `visibility: hidden`: what is anchored to a hidden box is hidden too. */
+	.spot {
 		position: fixed;
+		pointer-events: none;
+	}
+	.menu {
 		z-index: 60;
 		min-width: 210px;
 		max-width: 300px;
-		max-height: calc(100dvh - 16px);
-		overflow-y: auto;
 		padding: 6px;
 		border-radius: 14px;
 		background: var(--bg-raised);
@@ -169,6 +156,9 @@
 			0 18px 50px -12px rgb(0 0 0 / 0.6),
 			0 2px 6px rgb(0 0 0 / 0.3);
 		outline: none;
+	}
+	.menu.point {
+		margin: 0;
 	}
 	/* Room for the scrollbar in the width, so it doesn't cut labels short. */
 	.menu.long {

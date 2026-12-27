@@ -5,7 +5,8 @@
 	import { cubicOut } from 'svelte/easing';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import { flat, move, place, typed, type Option, type OptionGroup } from '#lib/listbox.ts';
+	import { measure } from '#lib/anchored.ts';
+	import { flat, move, typed, type Option, type OptionGroup } from '#lib/listbox.ts';
 
 	interface Props {
 		/** What it's for, read out with the value in use. */
@@ -135,45 +136,25 @@
 		if (e.key === ' ') e.preventDefault();
 	}
 
-	/** Shows the list over everything else, and keeps it by the button while it's open. */
+	/** Shows the list over everything else, and closes it when the button moves on. */
 	function shown(layer: HTMLElement) {
 		// The top layer: no dialog's scrolling or movement clips or shifts it, and
 		// it's still in the dialog for screen readers, which ignore what's outside.
 		layer.showPopover?.();
-		const follow = () => {
-			if (!button || !list) return;
-			const r = button.getBoundingClientRect();
-			// Gone, with a dialog hidden for another one, or out of the window.
-			if ((!r.width && !r.height) || r.bottom < 0 || r.top > innerHeight) return (open = false);
-			list.style.minWidth = `${Math.min(r.width, innerWidth - 16)}px`;
-			const p = place(
-				r,
-				{
-					width: list.offsetWidth,
-					height: list.scrollHeight + list.offsetHeight - list.clientHeight
-				},
-				{ width: innerWidth, height: innerHeight }
-			);
-			list.style.left = `${p.left}px`;
-			list.style.top = `${p.top}px`;
-			list.style.maxHeight = `${p.height}px`;
-			list.style.transformOrigin = p.above ? 'bottom' : 'top';
-		};
-		untrack(() => {
-			follow();
-			reveal(true);
+		measure(list!, 380);
+		untrack(() => reveal(true));
+		// Gone, with a dialog hidden for another one, or out of the window.
+		const seen = new IntersectionObserver(([e]) => {
+			if (!e.isIntersecting) open = false;
 		});
-		let frame = requestAnimationFrame(function next() {
-			follow();
-			frame = requestAnimationFrame(next);
-		});
+		seen.observe(button!);
 		// Scrolling what the button is in is moving on from it.
 		const scrolled = (e: Event) => {
 			if (button && (e.target as Node).contains(button)) open = false;
 		};
 		addEventListener('scroll', scrolled, true);
 		return () => {
-			cancelAnimationFrame(frame);
+			seen.disconnect();
 			removeEventListener('scroll', scrolled, true);
 		};
 	}
@@ -185,6 +166,7 @@
 	{id}
 	data-tip={tip}
 	class={['listbox', className, { invalid }]}
+	style:anchor-name="--{uid}"
 	role="combobox"
 	aria-label={label}
 	aria-haspopup="listbox"
@@ -240,7 +222,8 @@
 		<div
 			bind:this={list}
 			id="{uid}-list"
-			class="list"
+			class="list anchored"
+			style:position-anchor="--{uid}"
 			role="listbox"
 			aria-label={label}
 			in:scale={{ start: 0.96, duration: 140, easing: cubicOut }}
@@ -348,10 +331,10 @@
 		cursor: default;
 	}
 	.list {
-		position: absolute;
 		width: max-content;
-		max-width: min(560px, 100vw - 16px);
-		overflow-y: auto;
+		min-width: min(anchor-size(width), 100vw - 16px);
+		/* Room for 8 px at each side and for the page's scrollbar. */
+		max-width: min(560px, 100vw - 32px);
 		overscroll-behavior: contain;
 		padding: 6px;
 		border-radius: 14px;

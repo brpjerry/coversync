@@ -1593,12 +1593,12 @@
 	});
 
 	// Collection ▾ in the Library's selection bar: move the albums selected to one.
-	let collectionMenu = $state<{ x: number; y: number } | null>(null);
+	let collectionMenu = $state(false);
 	/** Its button: the menu reads it as it closes (to give it focus back), so it outlives the menu. */
 	let collectionButton = $state<HTMLElement>();
 	// Closed with the selection it was opened for.
 	$effect(() => {
-		if (view !== 'library' || !selected.size) collectionMenu = null;
+		if (view !== 'library' || !selected.size) collectionMenu = false;
 	});
 	let collectionItems = $derived.by((): MenuEntry[] => [
 		// None only when Library setup doesn't require a collection.
@@ -1612,11 +1612,10 @@
 	]);
 	async function openCollectionMenu(e: MouseEvent) {
 		const button = e.currentTarget as HTMLElement;
-		if (collectionMenu) return void (collectionMenu = null);
+		if (collectionMenu) return void (collectionMenu = false);
 		if (!(await tagSetupReady()) || !button.isConnected) return;
 		collectionButton = button;
-		const r = button.getBoundingClientRect();
-		collectionMenu = { x: r.left, y: r.top - 6 };
+		collectionMenu = true;
 	}
 
 	function savesProgress(s: TagSaves) {
@@ -2284,7 +2283,7 @@
 				onclick={openCollectionMenu}
 				disabled={!selected.size}
 				aria-haspopup="menu"
-				aria-expanded={!!collectionMenu}
+				aria-expanded={collectionMenu}
 			>
 				<FolderTree size={15} /> Collection <ChevronDown size={14} />
 			</button>
@@ -2296,12 +2295,10 @@
 {/if}
 {#if collectionMenu && selected.size}
 	<ContextMenu
-		x={collectionMenu.x}
-		y={collectionMenu.y}
 		title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
 		items={collectionItems}
 		anchor={collectionButton}
-		onclose={() => (collectionMenu = null)}
+		onclose={() => (collectionMenu = false)}
 	/>
 {/if}
 <!-- One dialog per opening: one opened while the last still closes is new, not that one reused. -->
