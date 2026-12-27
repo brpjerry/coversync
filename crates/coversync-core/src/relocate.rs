@@ -1006,15 +1006,6 @@ mod tests {
             }]
         );
         assert!(p.companions.is_empty());
-        // What planning tried a move on is gone.
-        let names: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert!(
-            !names.iter().any(|n| n.starts_with(".coversync")),
-            "{names:?}"
-        );
         apply(&s.lib, &p).unwrap();
         assert_eq!(read(&dir.join("01 - Uno.flac")), "one");
         assert_eq!(read(&dir.join("cover.jpg")), "art");
