@@ -6,29 +6,30 @@
 //! Inbox coversyncd can't write to take uploads; the scan covers that folder
 //! as part of the Inbox). An upload's files are staged at their paths in
 //! `<uploads folder>/.coversync-uploads/<id>/`, on the same filesystem. Chunks
-//! are written in place at their offsets, in any order and several at once,
-//! and a file is flushed to disk once, in the background, when its last byte
-//! is written.
+//! are written in place at their offsets, in any order and several at once.
 //!
 //! What has arrived is known in memory only: an upload carries on after a
 //! dropped connection, and starts over after coversyncd restarts, which
 //! removes what was staged before.
 //!
-//! Finishing flushes what is left, then renames the staged folder into the
+//! Finishing flushes the filesystem, then renames the staged folder into the
 //! uploads folder under the upload's folder name, or `Name (2)`, `Name (3)`…
 //! when that is taken. Nothing is ever overwritten, and the album appears
-//! whole or not at all.
+//! whole or not at all. Until then nothing is flushed: whoever sends an
+//! album still has it.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
+use std::num::NonZeroU64;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, mpsc};
+#[cfg(test)]
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use rustix::fs::{Advice, fadvise};
 use serde::{Deserialize, Serialize};
 
 use crate::inbox::{check_parent, folder_error};
@@ -247,17 +248,6 @@ fn complete(ranges: &Ranges, size: u64) -> bool {
     size == 0 || ranges.as_slice() == [(0, size)]
 }
 
-#[derive(Debug, Default)]
-struct FileState {
-    ranges: Ranges,
-    /// Flushed to disk since it was last written to. Its name was made
-    /// durable when the upload started (see [`stage`]), so its data is all
-    /// a flush has to cover.
-    flushed: bool,
-    /// Writes so far, to tell whether one came in during a flush.
-    writes: u64,
-}
-
 /// Where an upload is in its life. Writes happen only while it is open;
 /// finishing and cancelling close it, after any write under way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,12 +260,13 @@ enum Phase {
 struct Staged {
     path: String,
     size: u64,
-    state: Mutex<FileState>,
+    /// What has arrived.
+    ranges: Mutex<Ranges>,
 }
 
 impl Staged {
-    fn state(&self) -> MutexGuard<'_, FileState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn ranges(&self) -> MutexGuard<'_, Ranges> {
+        self.ranges.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -305,8 +296,6 @@ struct Probe {
     /// Finishing tells the first when it starts to move the files, then
     /// waits for the second.
     stall: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    /// The flush after the files are moved fails, once.
-    fail_publishing: AtomicBool,
     /// Descriptors this process had open once finishing checked the files.
     open_files: Mutex<Option<usize>>,
 }
@@ -370,7 +359,7 @@ impl Upload {
     /// Bytes still to come.
     fn remaining(&self) -> u64 {
         self.files.iter().fold(0u64, |total, f| {
-            total.saturating_add(f.size - covered(&f.state().ranges))
+            total.saturating_add(f.size - covered(&f.ranges()))
         })
     }
 
@@ -400,21 +389,16 @@ impl Upload {
             .unwrap_or(&self.dir)
     }
 
-    /// The size of file `index`.
-    pub fn file_size(&self, index: usize) -> Result<u64> {
-        Ok(self.staged(index)?.size)
-    }
-
     pub fn file_status(&self, index: usize) -> Result<FileStatus> {
         let f = self.staged(index)?;
-        let state = f.state();
+        let ranges = f.ranges();
         Ok(FileStatus {
             index,
             path: f.path.clone(),
             size: f.size,
-            received: covered(&state.ranges),
-            ranges: state.ranges.clone(),
-            complete: complete(&state.ranges, f.size),
+            received: covered(&ranges),
+            complete: complete(&ranges, f.size),
+            ranges: ranges.clone(),
         })
     }
 
@@ -451,71 +435,25 @@ impl Upload {
             upload: self.clone(),
             index,
             file,
+            start: offset,
             pos: offset,
         })
     }
 
-    fn record(&self, index: usize, start: u64, end: u64) {
-        let mut state = self.files[index].state();
-        insert(&mut state.ranges, start, end);
-        state.flushed = false;
-        state.writes += 1;
-        drop(state);
-        self.updated_at.fetch_max(now(), Ordering::Relaxed);
-    }
-
-    /// Flush file `index` to disk, unless the upload is finishing (which
-    /// flushes what's left) or gone. It counts as flushed if nothing was
-    /// written to it since it had `writes` writes.
-    fn flush(&self, index: usize, writes: u64) {
-        let phase = self.phase.read().unwrap_or_else(|e| e.into_inner());
-        if *phase != Phase::Open {
-            return;
-        }
-        match File::open(self.staged_path(index)).and_then(|f| f.sync_data()) {
-            Ok(()) => {
-                let mut state = self.files[index].state();
-                if state.writes == writes {
-                    state.flushed = true;
-                }
-            }
-            Err(e) => tracing::warn!(
-                upload = self.id,
-                index,
-                "couldn't flush an uploaded file: {e}"
-            ),
-        }
-    }
-
-    /// Flush every file and folder, then move them into the uploads folder
-    /// under the upload's folder name (or a numbered one). The upload is
-    /// finishing. Afterwards the move itself still has to be flushed
-    /// ([`flush_publication`]).
+    /// Flush the filesystem, so all of the album is on disk, then move it into
+    /// the uploads folder under the upload's folder name (or a numbered one).
+    /// The upload is finishing.
     fn move_into(&self) -> Result<PathBuf> {
         #[cfg(test)]
         if let Some((started, go_on)) = self.probe.stall.lock().unwrap().take() {
             let _ = started.send(());
             let _ = go_on.recv();
         }
-        let unflushed: Vec<usize> = (0..self.files.len())
-            .filter(|&i| !self.files[i].state().flushed)
-            .collect();
         #[cfg(test)]
         {
             *self.probe.open_files.lock().unwrap() = open_files();
         }
-        // Many small files are flushed together, as one big one would be.
-        if cfg!(target_os = "linux") && unflushed.len() > FLUSH_ONE_BY_ONE {
-            sync_filesystem(&self.dir)?;
-        } else {
-            for &i in &unflushed {
-                File::open(self.staged_path(i))?.sync_data()?;
-            }
-        }
-        for i in unflushed {
-            self.files[i].state().flushed = true;
-        }
-        sync_folders(&self.dir)?;
+        sync_filesystem(&self.dir)?;
         place(&self.dir, self.uploads_folder(), &self.folder)
     }
 }
@@ -525,6 +463,7 @@ pub struct ChunkWriter {
     upload: Arc<Upload>,
     index: usize,
     file: File,
+    start: u64,
     pos: u64,
 }
 
@@ -546,64 +485,19 @@ impl ChunkWriter {
                 .write_all_at(buf, self.pos)
                 .map_err(|e| folder_error(e, self.upload.uploads_folder(), "uploads"))?;
         }
-        self.upload.record(self.index, self.pos, end);
+        insert(&mut staged.ranges(), self.pos, end);
+        self.upload.updated_at.fetch_max(now(), Ordering::Relaxed);
         self.pos = end;
         Ok(())
     }
 
-    /// Done with the chunk. A file this completed is flushed to disk in the
-    /// background while other chunks keep coming, so finishing has little
-    /// left to do. The response doesn't wait for it.
+    /// Done with the chunk. The disk starts on it now rather than when the
+    /// upload finishes, without anyone waiting for it.
     pub fn close(self) -> Result<FileStatus> {
-        let staged = &self.upload.files[self.index];
-        let due = {
-            let state = staged.state();
-            (!state.flushed && complete(&state.ranges, staged.size)).then_some(state.writes)
-        };
-        if let Some(writes) = due {
-            flush_later(self.upload.clone(), self.index, writes);
-        }
+        let length = NonZeroU64::new(self.pos - self.start);
+        let _ = fadvise(&self.file, self.start, length, Advice::DontNeed);
         self.upload.file_status(self.index)
     }
-}
-
-/// Threads flushing complete files to disk, for all uploads. Flushes run
-/// several at once, which the filesystem can batch, and never hold up a
-/// chunk's response.
-const FLUSHERS: usize = 16;
-/// Finishing flushes up to this many files one by one, and more by flushing
-/// the whole filesystem once (on Linux; one by one elsewhere).
-const FLUSH_ONE_BY_ONE: usize = 8;
-
-type FlushJob = (Arc<Upload>, usize, u64);
-
-/// Have file `index` of `upload` flushed in the background.
-fn flush_later(upload: Arc<Upload>, index: usize, writes: u64) {
-    static QUEUE: OnceLock<mpsc::Sender<FlushJob>> = OnceLock::new();
-    let queue = QUEUE.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<FlushJob>();
-        let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..FLUSHERS {
-            let rx = rx.clone();
-            let spawned = std::thread::Builder::new()
-                .name("upload-flush".into())
-                .spawn(move || {
-                    loop {
-                        let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                        let Ok((upload, index, writes)) = job else {
-                            return;
-                        };
-                        upload.flush(index, writes);
-                    }
-                });
-            if let Err(e) = spawned {
-                tracing::warn!("couldn't start a thread to flush uploads: {e}");
-            }
-        }
-        tx
-    });
-    // Without a thread to take it, finishing flushes the file instead.
-    let _ = queue.send((upload, index, writes));
 }
 
 /// Flush everything written to the filesystem holding `dir`. Only used on
@@ -629,41 +523,6 @@ pub(crate) fn sync_filesystem(dir: &Path) -> Result<()> {
 /// Flush a folder, so the names made or moved in it are on disk.
 fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
-}
-
-/// Flush `parent`, the folder holding the uploads folder. One coversyncd
-/// may go through but not read (an admin's folder, say) can't be opened to
-/// flush: on Linux the whole filesystem is flushed through `uploads`
-/// instead; elsewhere that is only logged.
-fn sync_parent(parent: &Path, uploads: &Path) -> Result<()> {
-    match sync_dir(parent) {
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            if cfg!(target_os = "linux") {
-                sync_filesystem(uploads)
-            } else {
-                tracing::warn!(folder = %parent.display(), "can't flush the folder holding the uploads folder: {e}");
-                Ok(())
-            }
-        }
-        result => Ok(result?),
-    }
-}
-
-/// Flush `root` and every folder in it.
-fn sync_folders(root: &Path) -> Result<()> {
-    for entry in walkdir::WalkDir::new(root) {
-        let entry = entry.map_err(io::Error::from)?;
-        if entry.file_type().is_dir() {
-            sync_dir(entry.path())?;
-        }
-    }
-    Ok(())
-}
-
-/// Flush the uploads folder after a finished upload moved into it.
-fn flush_publication(uploads: &Path) -> Result<()> {
-    sync_dir(uploads)?;
-    Ok(())
 }
 
 fn beyond(f: &Staged) -> Error {
@@ -692,17 +551,8 @@ struct Inner {
     uploads: HashMap<String, Arc<Upload>>,
     /// Uploads finished lately: finishing one again answers the same, for a
     /// client cut off while it finished.
-    finished: HashMap<String, Published>,
-}
-
-/// An upload moved into the uploads folder.
-#[derive(Clone)]
-struct Published {
-    done: Finished,
-    /// The folder it moved into, whose flush may still have to be retried.
-    uploads: PathBuf,
-    flushed: bool,
-    at: i64,
+    /// With when that was.
+    finished: HashMap<String, (Finished, i64)>,
 }
 
 impl Uploads {
@@ -752,17 +602,7 @@ impl Uploads {
         fs::create_dir_all(&staging).map_err(|e| folder_error(e, &uploads, "uploads"))?;
         let id = random_id();
         let dir = staging.join(&id);
-        let staged = stage(&dir, &new.files).and_then(|()| {
-            // The folders it's in are on disk before anything counts as
-            // received in them: flushed by every start, as another one (or
-            // an earlier try) that made them may not have got that far.
-            sync_dir(&uploads)?;
-            if let Some(parent) = uploads.parent() {
-                sync_parent(parent, &uploads)?;
-            }
-            Ok(())
-        });
-        let upload = match staged {
+        let upload = match stage(&dir, &new.files) {
             Ok(()) => Arc::new(Upload::new(
                 id.clone(),
                 dir.clone(),
@@ -772,7 +612,7 @@ impl Uploads {
                     .map(|f| Staged {
                         path: f.path,
                         size: f.size,
-                        state: Mutex::default(),
+                        ranges: Mutex::default(),
                     })
                     .collect(),
             )),
@@ -820,30 +660,23 @@ impl Uploads {
         self.lock().uploads.get(id).cloned().ok_or(Error::NotFound)
     }
 
-    /// Whether upload `id` was moved into the uploads folder lately, even
-    /// if flushing that move failed: its album is there to be scanned.
-    pub fn published(&self, id: &str) -> bool {
-        self.lock().finished.contains_key(id)
-    }
-
     /// Move a complete upload into the uploads folder. An incomplete one is
     /// refused, and stays as it is for the rest to be sent. One finished
     /// already (within [`IDLE_LIMIT`], since coversyncd started), or being
-    /// finished by another request, gives the same answer; if flushing its
-    /// move failed, that is tried again first.
+    /// finished by another request, gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
-        let upload = match self.get(id) {
-            Err(Error::NotFound) => return self.answer_again(id),
-            found => found?,
+        let before = || self.lock().finished.get(id).map(|(done, _)| done.clone());
+        let Ok(upload) = self.get(id) else {
+            return before().ok_or(Error::NotFound);
         };
         let _finishing = upload.finishing.lock().unwrap_or_else(|e| e.into_inner());
-        if self.published(id) {
-            return self.answer_again(id);
+        if let Some(done) = before() {
+            return Ok(done);
         }
         let unfinished: Vec<&Staged> = upload
             .files
             .iter()
-            .filter(|f| !complete(&f.state().ranges, f.size))
+            .filter(|f| !complete(&f.ranges(), f.size))
             .collect();
         if let Some(first) = unfinished.first() {
             return Err(Error::Conflict(format!(
@@ -862,7 +695,9 @@ impl Uploads {
             }
         };
         // Moved: from here on it is finished, whatever else fails.
-        let uploads = upload.uploads_folder().to_path_buf();
+        if let Err(e) = sync_dir(upload.uploads_folder()) {
+            tracing::warn!(folder = %dest.display(), "couldn't flush the move of an upload: {e}");
+        }
         let done = Finished {
             folder: dest
                 .file_name()
@@ -872,42 +707,10 @@ impl Uploads {
         };
         let mut inner = self.lock();
         inner.uploads.remove(id);
-        inner.finished.insert(
-            id.to_string(),
-            Published {
-                done: done.clone(),
-                uploads: uploads.clone(),
-                flushed: false,
-                at: now(),
-            },
-        );
+        inner.finished.insert(id.to_string(), (done.clone(), now()));
         drop(inner);
         let _ = upload.turn(Phase::Finishing, Phase::Closed);
-        #[cfg(test)]
-        if upload.probe.fail_publishing.swap(false, Ordering::Relaxed) {
-            return Err(Error::Io(io::Error::other("the move couldn't be flushed")));
-        }
-        flush_publication(&uploads)?;
-        if let Some(p) = self.lock().finished.get_mut(id) {
-            p.flushed = true;
-        }
         Ok(done)
-    }
-
-    /// The answer a finished upload gave, flushing its move first if that
-    /// failed before.
-    fn answer_again(&self, id: &str) -> Result<Finished> {
-        let published = self.lock().finished.get(id).cloned();
-        let Some(p) = published else {
-            return Err(Error::NotFound);
-        };
-        if !p.flushed {
-            flush_publication(&p.uploads)?;
-            if let Some(p) = self.lock().finished.get_mut(id) {
-                p.flushed = true;
-            }
-        }
-        Ok(p.done)
     }
 
     /// Cancel an upload and remove what it staged.
@@ -923,7 +726,7 @@ impl Uploads {
     pub fn expire(&self, now: i64) -> usize {
         let idle: Vec<Arc<Upload>> = {
             let mut inner = self.lock();
-            inner.finished.retain(|_, p| p.at + IDLE_LIMIT > now);
+            inner.finished.retain(|_, (_, at)| *at + IDLE_LIMIT > now);
             let ids: Vec<String> = inner
                 .uploads
                 .values()
@@ -978,9 +781,7 @@ pub fn can_write(folder: &Path) -> bool {
 
 /// Create an upload's staging folder: its folders and every file, empty.
 /// Each file is made new, so two paths the filesystem takes for the same name
-/// (`a.flac` and `A.flac` where case doesn't count) are refused. The folders
-/// are then flushed, so the files' names are on disk before any of their
-/// contents count as received.
+/// (`a.flac` and `A.flac` where case doesn't count) are refused.
 fn stage(dir: &Path, files: &[NewFile]) -> Result<()> {
     fs::create_dir(dir)?;
     let folders: HashSet<&Path> = files
@@ -991,12 +792,7 @@ fn stage(dir: &Path, files: &[NewFile]) -> Result<()> {
     for f in folders {
         fs::create_dir_all(dir.join(f))?;
     }
-    create_files(dir, files)?;
-    sync_folders(dir)?;
-    if let Some(staging) = dir.parent() {
-        sync_dir(staging)?;
-    }
-    Ok(())
+    create_files(dir, files)
 }
 
 /// Make each file of an upload, empty, under `root`, where none may exist.
@@ -1105,12 +901,6 @@ mod tests {
         (dir, folder, u)
     }
 
-    /// Write `data` to file `index` from 0, without flushing it.
-    fn unflushed(u: &Arc<Upload>, index: usize, data: &[u8]) {
-        let mut w = u.writer(index, 0).unwrap();
-        w.write(data).unwrap();
-    }
-
     fn read_only(dir: &Path, on: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if on { 0o555 } else { 0o755 };
@@ -1143,17 +933,6 @@ mod tests {
             w.write(part)?;
         }
         w.close()
-    }
-
-    /// Whether file `index` gets flushed, waiting a while for it.
-    fn flushed(u: &Upload, index: usize) -> bool {
-        for _ in 0..500 {
-            if u.files[index].state().flushed {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        false
     }
 
     fn bytes_of(n: usize, seed: u8) -> Vec<u8> {
@@ -1243,10 +1022,6 @@ mod tests {
         assert_eq!(s.ranges, [(0, 40), (60, 100)]);
         let s = chunk(&up, 0, 30, &one[30..70]).unwrap();
         assert!(s.complete && s.received == 100);
-        assert!(
-            flushed(&up, 0),
-            "a complete file is flushed in the background"
-        );
         chunk(&up, 1, 0, &two).unwrap();
         let status = up.status();
         assert_eq!((status.size, status.received), (130, 130));
@@ -1288,29 +1063,6 @@ mod tests {
             fs::read(Path::new(&done.path).join("a.flac")).unwrap(),
             data
         );
-    }
-
-    #[test]
-    fn finishing_flushes_what_is_left_many_at_once() {
-        let (_dir, folder, u) = uploads();
-        let names: Vec<String> = (0..FLUSH_ONE_BY_ONE + 4)
-            .map(|i| format!("{i:02}.flac"))
-            .collect();
-        let files: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 3)).collect();
-        let up = u.start(new("Many", &files)).unwrap();
-        for i in 0..files.len() {
-            // Written, but not yet flushed in the background.
-            let mut w = up.writer(i, 0).unwrap();
-            w.write(&[i as u8; 3]).unwrap();
-        }
-        assert!(up.files.iter().all(|f| !f.state().flushed));
-        u.finish(up.id()).unwrap();
-        for (i, name) in names.iter().enumerate() {
-            assert_eq!(
-                fs::read(folder.join("Many").join(name)).unwrap(),
-                [i as u8; 3]
-            );
-        }
     }
 
     #[test]
@@ -1539,7 +1291,7 @@ mod tests {
         let files: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 2)).collect();
         let up = u.start(new("Many", &files)).unwrap();
         for i in 0..n {
-            unflushed(&up, i, b"ab");
+            chunk(&up, i, 0, b"ab").unwrap();
         }
         let before = open_files();
         u.finish(up.id()).unwrap();
@@ -1573,51 +1325,6 @@ mod tests {
         go_on.send(()).unwrap();
         let first = first.join().unwrap().unwrap();
         assert_eq!(second.join().unwrap().unwrap(), first);
-    }
-
-    #[test]
-    fn a_move_that_couldnt_be_flushed_is_flushed_when_asked_again() {
-        let (_dir, folder, u) = uploads();
-        let up = u.start(new("A", &[("a.flac", 2)])).unwrap();
-        chunk(&up, 0, 0, b"ab").unwrap();
-        up.probe.fail_publishing.store(true, Ordering::Relaxed);
-        assert!(matches!(u.finish(up.id()), Err(Error::Io(_))));
-        // The album is in place, and counts as published: the scan goes on.
-        assert_eq!(fs::read(folder.join("A/a.flac")).unwrap(), b"ab");
-        assert!(u.published(up.id()));
-        assert!(!u.lock().finished[up.id()].flushed);
-        let done = u.finish(up.id()).unwrap();
-        assert_eq!(done.path, folder.join("A").display().to_string());
-        assert!(u.lock().finished[up.id()].flushed);
-    }
-
-    #[test]
-    fn an_uploads_folder_in_a_folder_it_cant_read_still_takes_uploads() {
-        use std::os::unix::fs::PermissionsExt;
-        if root() {
-            return;
-        }
-        let (_dir, folder, u) = uploads();
-        let parent = folder.with_file_name("Shared");
-        let inside = parent.join("Uploads");
-        fs::create_dir_all(&inside).unwrap();
-        u.set_folder(Some(inside.clone()));
-        // Others may go through it, but not list or change it.
-        let mode = |m| fs::set_permissions(&parent, fs::Permissions::from_mode(m)).unwrap();
-        mode(0o100);
-        let started = u.start(new("A", &[("a.flac", 2)]));
-        let finished = started.as_ref().ok().map(|up| {
-            chunk(up, 0, 0, b"ab").unwrap();
-            u.finish(up.id())
-        });
-        mode(0o755);
-        let up = started.unwrap();
-        assert_eq!(
-            finished.unwrap().unwrap().path,
-            inside.join("A").display().to_string()
-        );
-        assert_eq!(fs::read(inside.join("A/a.flac")).unwrap(), b"ab");
-        drop(up);
     }
 
     #[test]
