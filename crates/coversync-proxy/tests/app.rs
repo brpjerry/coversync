@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{Method, StatusCode, request};
 use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{APP_HEADER, APP_PATH, AppCommands, Cookies, Proxy, Upstream};
+use coversync_proxy::{APP_HEADER, APP_PATH, AppCommands, Cookies, Options, Upstream};
 use serde_json::{Value, json};
 
 const CAPABILITIES: &str = "/__coversync-app/v1/capabilities";
@@ -43,11 +43,11 @@ impl AppCommands for App {
 async fn window_with(app: &Arc<App>, prefix: &str) -> (Window, Log) {
     let log = Log::default();
     let addr = serve(echo(log.clone())).await;
-    let window = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(upstream(addr, prefix)))
-            .app_commands(app.clone()),
-    )
+    let window = Window::open_with(Options {
+        upstream: Some(upstream(addr, prefix)),
+        commands: Some(app.clone()),
+        ..Options::default()
+    })
     .await;
     (window, log)
 }
@@ -245,12 +245,12 @@ async fn another_servers_proxy_cant_call_this_one() {
     let app = Arc::new(App::default());
     let jar = Cookies::default();
     let open = |addr| {
-        Window::open_with(
-            Proxy::builder()
-                .upstream(Some(upstream(addr, "/")))
-                .cookies(jar.clone())
-                .app_commands(app.clone()),
-        )
+        Window::open_with(Options {
+            upstream: Some(upstream(addr, "/")),
+            cookies: jar.clone(),
+            commands: Some(app.clone()),
+            ..Options::default()
+        })
     };
     let (log_a, log_b) = (Log::default(), Log::default());
     let a = open(serve(echo(log_a.clone())).await).await;
@@ -369,7 +369,11 @@ async fn an_older_app_says_what_it_doesnt_know() {
 #[tokio::test]
 async fn a_proxy_without_a_server_has_no_commands() {
     let app = Arc::new(App::default());
-    let window = Window::open_with(Proxy::builder().app_commands(app.clone())).await;
+    let window = Window::open_with(Options {
+        commands: Some(app.clone()),
+        ..Options::default()
+    })
+    .await;
     let res = window
         .send(command(&window, CAPABILITIES).body("{}".into()).unwrap())
         .await;

@@ -115,11 +115,7 @@ impl Unreachable {
 
     /// No answer had started after `timeout`.
     pub(crate) fn too_slow(upstream: &Upstream, timeout: Duration) -> Self {
-        let seconds = if timeout.subsec_millis() == 0 {
-            timeout.as_secs().to_string()
-        } else {
-            format!("{:.1}", timeout.as_secs_f64())
-        };
+        let seconds = timeout.as_secs_f64();
         Self::new(
             upstream,
             format!("Server timed out after {seconds} seconds."),
