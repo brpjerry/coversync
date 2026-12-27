@@ -53,9 +53,21 @@ pub fn claim(config_dir: &Path) -> Result<Claim, String> {
         if let Some(lock) = config::lock(config_dir)? {
             // Left by an instance that didn't get to remove it.
             let _ = fs::remove_file(&path);
-            let listener = UnixListener::bind(&path)
-                .inspect_err(|err| tracing::warn!("no socket at {}: {err}", path.display()));
-            return Ok(Claim::First(lock, listener.ok()));
+            let listener = match UnixListener::bind(&path) {
+                Ok(listener) => Some(listener),
+                // The lock was there already, but nothing new can be saved.
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    return Err(format!(
+                        "Can't use the settings folder {}: {err}.",
+                        config_dir.display()
+                    ));
+                }
+                Err(err) => {
+                    tracing::warn!("no socket at {}: {err}", path.display());
+                    None
+                }
+            };
+            return Ok(Claim::First(lock, listener));
         }
         match UnixStream::connect(&path) {
             Ok(stream) => return Ok(Claim::Running(stream)),
@@ -177,8 +189,11 @@ mod tests {
                 };
                 [scope.spawn(start), scope.spawn(start)].map(|one| one.join().unwrap())
             });
-            let first = |claim: &Claim| matches!(claim, Claim::First(_, Some(_)));
-            assert_eq!(claims.iter().filter(|claim| first(claim)).count(), 1);
+            assert!(matches!(
+                claims,
+                [Claim::First(_, Some(_)), Claim::Running(_)]
+                    | [Claim::Running(_), Claim::First(_, Some(_))]
+            ));
         }
     }
 
