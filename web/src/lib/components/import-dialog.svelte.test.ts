@@ -32,12 +32,12 @@ beforeEach(() => {
 			disconnect() {}
 		}
 	);
-	setup.kinds = ['title', 'album', 'date', 'track_total', 'series'].map((id) => ({
+	setup.kinds = ['title', 'album', 'date', 'genre', 'series'].map((id) => ({
 		id,
 		label: id,
 		group: 'core'
 	}));
-	setup.albumKinds = ['album', 'date', 'track_total', 'series', 'collection'];
+	setup.albumKinds = ['album', 'date', 'genre', 'series', 'collection'];
 	setup.saved.collections = ['Main', 'Live'];
 	setup.saved.custom_tags = [{ id: 'series', label: 'series', scope: 'album' }] as never;
 });
@@ -228,12 +228,13 @@ it('gives the whole album a suggested date that one track has only the year of',
 });
 
 // Bugs caught: 0, False positives: 0
-it("keeps another disc's track total when one is suggested for the first disc", async () => {
-	suggest('track_total', '2', '2', null);
-	await open([{ track_total: '9' }, { track_total: '9' }, { track_total: '1' }], {
-		disagree: ['track_total'],
-		suggest: true
-	});
+it('keeps what a track has instead of a suggestion for the others', async () => {
+	suggest('genre', 'Jazz-Funk', 'Jazz-Funk', null);
+	await open([{}, {}, { genre: 'Jazz' }], { failing: ['genre'], suggest: true });
+	await pickCollection('Live');
 	await tick();
-	expect(asked.at(-1)).toEqual({ 1: { track_total: '2' }, 2: { track_total: '2' } });
+	expect(field('genre').value).toBe('');
+	const live = { collection: 'Live' };
+	const funk = { ...live, genre: 'Jazz-Funk' };
+	expect(asked.at(-1)).toEqual({ 1: funk, 2: funk, 3: live });
 });

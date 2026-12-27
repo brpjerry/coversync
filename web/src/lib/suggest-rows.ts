@@ -55,11 +55,11 @@ export function sameSuggestionValue(kind: string, a: string, b: string): boolean
 
 /**
  * Whether an album row fills the dialog's album field, which every track gets:
- * the tracks it leaves out have the value already, or a date's year.
+ * the tracks it leaves out have the value already, or the year of a date.
  */
 export function fillsAlbumField(row: Row, tracks: readonly ImportTrack[]) {
 	const value = row.suggested[row.ids[0]];
-	const has = (own = '') => own === value || value.startsWith(`${own}-`);
+	const has = (own = '') => own === value || (/^\d{4}$/.test(own) && value.startsWith(`${own}-`));
 	return (
 		row.scope === 'album' && tracks.every((t) => row.ids.includes(t.id) || has(t.values[row.kind]))
 	);
