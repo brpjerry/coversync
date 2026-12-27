@@ -695,11 +695,11 @@ without affecting other devices, and only the browser ever handles the password.
   TCP-level forwarder on the same machine in front of `coversyncd` (such as
   `socat`, `ssh -R`, or certain container port forwarders): because it adds no
   HTTP headers, LAN clients appear local and would pair over plain HTTP.
-  Rejected requests return 403 `https_required` and cancel the code they
-  carried, since it may have been exposed in transit. A request over 4 KiB, far
-  longer than any app sends, gets 413 unread. Sync setup includes an option to
-  allow plain HTTP on networks that are already encrypted (such as Tailscale or
-  WireGuard).
+  A pairing request rejected for that returns 403 `https_required` and cancels
+  its code, since it may have been exposed in transit. One that isn't valid JSON
+  or is over 4 KiB is refused without canceling anything. Sync setup includes an
+  option to allow plain HTTP on networks that are already encrypted (such as
+  Tailscale or WireGuard).
 
 ### MCP server
 
