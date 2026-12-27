@@ -39,7 +39,7 @@ impl<T: Read + Seek + Send> Source for T {}
 pub trait Storage: Send + Sync + 'static {
     /// Keep other syncs out of this folder until the guard is dropped: two
     /// at once would trip over each other's partial files. Fails when
-    /// another holds it. Storage only one process can reach needs none.
+    /// another program holds it. Storage only one can reach needs none.
     fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
         Ok(None)
     }
@@ -90,17 +90,12 @@ pub trait Storage: Send + Sync + 'static {
     /// Remove the partial file `name`, if it's there.
     fn remove_partial(&self, name: &str) -> io::Result<()>;
 
-    /// Put the finished partial file `name` at `path`. `replace`: the server
-    /// believes a file is there, which this replaces (storage that can't
-    /// rename over a file deletes it first). Whatever is there goes either
-    /// way: the folder belongs to coversync.
-    fn publish(&self, name: &str, path: &str, replace: bool) -> io::Result<()>;
+    /// Put the finished partial file `name` at `path`, replacing whatever
+    /// file is there: the folder belongs to coversync.
+    fn publish(&self, name: &str, path: &str) -> io::Result<()>;
 
     /// Every partial file, with its size: room the client can take back.
     fn partials(&self) -> io::Result<Vec<(String, u64)>>;
-
-    /// Remove every partial file (after a sync that finished).
-    fn clear_partials(&self) -> io::Result<()>;
 
     /// A sync is about to change the folder: note it durably. Returns
     /// whether an earlier sync noted it and never finished (a crash, or the

@@ -173,6 +173,8 @@ pub struct Engine {
     api: Arc<http::Api>,
     storage: Arc<dyn Storage>,
     options: Arc<Options>,
+    /// Held by the sync under way.
+    syncing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Engine {
@@ -189,11 +191,13 @@ impl Engine {
             )?),
             storage,
             options: Arc::new(options),
+            syncing: Default::default(),
         })
     }
 
-    /// Sync the folder now. Cancelling stops at once, keeping partial
-    /// downloads for next time.
+    /// Sync the folder now, or once a cancelled sync that's still ending has
+    /// ended. Cancelling stops at once, keeping partial downloads for next
+    /// time.
     pub async fn sync(
         &self,
         reason: Reason,
@@ -205,14 +209,19 @@ impl Engine {
         // than abandoning it half-way.
         let cancel = cancel.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
-        let worker = tokio::spawn(run::sync(
+        let syncing = self.syncing.clone().lock_owned().await;
+        let work = run::sync(
             self.api.clone(),
             self.storage.clone(),
             self.options.clone(),
             reason,
             observer,
             cancel,
-        ));
+        );
+        let worker = tokio::spawn(async move {
+            let _syncing = syncing;
+            work.await
+        });
         match worker.await {
             Ok(result) => result,
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),

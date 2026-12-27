@@ -545,7 +545,12 @@ async fn session(
     // or of puts that failed.
     if ran.is_ok() && stop.is_none() && !cancelled {
         let s = storage.clone();
-        if let Err(e) = blocking(move || s.clear_partials()).await? {
+        let cleared = blocking(move || {
+            s.partials()?
+                .iter()
+                .try_for_each(|(name, _)| s.remove_partial(name))
+        });
+        if let Err(e) = cleared.await? {
             tracing::debug!("couldn't clear partial files: {e}");
         }
     }
@@ -1314,8 +1319,8 @@ async fn download(
     let c = ctx.clone();
     let path = put.path.clone();
     let hash = put.hash.clone();
-    let (size, replace) = (put.size, put.replace);
-    blocking(move || finish(&c, &name, &path, &hash, size, replace, finished))
+    let size = put.size;
+    blocking(move || finish(&c, &name, &path, &hash, size, finished))
         .await
         .map_err(|e| Halt::Stop(Stop::Storage(e.to_string())))?
 }
@@ -1458,7 +1463,6 @@ fn finish(
     path: &str,
     hash: &str,
     size: u64,
-    replace: bool,
     written: Option<(Box<dyn Partial>, blake3::Hasher)>,
 ) -> Result<(), Halt> {
     let s = &*ctx.storage;
@@ -1490,7 +1494,7 @@ fn finish(
     }
     file.sync().map_err(|e| storage_halt(&e, "flushing"))?;
     drop(file);
-    s.publish(name, path, replace)
+    s.publish(name, path)
         .map_err(|e| storage_halt(&e, "moving file into place"))?;
     ctx.facts.done(Fact::Put {
         path: path.into(),

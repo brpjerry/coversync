@@ -485,14 +485,11 @@ impl Storage for Tight {
         }
         self.inner.remove_partial(name)
     }
-    fn publish(&self, name: &str, path: &str, replace: bool) -> io::Result<()> {
-        self.inner.publish(name, path, replace)
+    fn publish(&self, name: &str, path: &str) -> io::Result<()> {
+        self.inner.publish(name, path)
     }
     fn partials(&self) -> io::Result<Vec<(String, u64)>> {
         self.inner.partials()
-    }
-    fn clear_partials(&self) -> io::Result<()> {
-        self.inner.clear_partials()
     }
     fn begin_changes(&self) -> io::Result<bool> {
         self.inner.begin_changes()
@@ -658,6 +655,9 @@ struct Hooked {
 }
 
 impl Storage for Hooked {
+    fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
+        self.inner.lock()
+    }
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
     }
@@ -697,18 +697,15 @@ impl Storage for Hooked {
     fn remove_partial(&self, name: &str) -> io::Result<()> {
         self.inner.remove_partial(name)
     }
-    fn publish(&self, name: &str, path: &str, replace: bool) -> io::Result<()> {
+    fn publish(&self, name: &str, path: &str) -> io::Result<()> {
         let hook = self.hook.lock().unwrap().take();
         if let Some(hook) = hook {
             hook();
         }
-        self.inner.publish(name, path, replace)
+        self.inner.publish(name, path)
     }
     fn partials(&self) -> io::Result<Vec<(String, u64)>> {
         self.inner.partials()
-    }
-    fn clear_partials(&self) -> io::Result<()> {
-        self.inner.clear_partials()
     }
     fn begin_changes(&self) -> io::Result<bool> {
         self.inner.begin_changes()
@@ -876,6 +873,36 @@ async fn a_stopped_sync_reports_what_it_finished() {
     // The next sync brings the rest, and only that.
     let r = sync(&e).await;
     assert_eq!(r.files as usize, d.files().len() - there.len(), "{r:?}");
+    assert_eq!(tree(&root), d.files());
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_sync_started_while_a_cancelled_one_is_ending_waits_for_it() {
+    let d = Daemon::new();
+    let (_, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let root = d.dir.join("phone");
+    std::fs::create_dir_all(&root).unwrap();
+    // Cancelled as it puts its first file in place, which then takes a while.
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let storage = Arc::new(Hooked {
+        inner: FsStorage::open(&root).unwrap(),
+        hook: Mutex::new(Some(Box::new(move || {
+            stop.cancel();
+            std::thread::sleep(Duration::from_secs(1));
+        }))),
+    });
+    let e = engine(addr, &token, storage, options());
+    // As on a phone: whoever waited for the first sync is gone at once.
+    tokio::select! {
+        _ = e.sync(Reason::User, Arc::new(()), cancel.clone()) => panic!("it ended at once"),
+        _ = cancel.cancelled() => {}
+    }
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
 }
 
