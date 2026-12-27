@@ -2,13 +2,9 @@
 //! server's UI, in Qt WebEngine (Chromium).
 //!
 //! The UI comes from the server, through a proxy on 127.0.0.1
-//! (`coversync-proxy`) that streams everything both ways and keeps the
-//! server's path prefix; each server gets its own (see
-//! [`coversync_desktop_core::shell`]). When no server is set, it can't be
-//! reached, or the page's process ends, the window shows the app's own
-//! fallback page ([`pages`]), where the server can be retried or changed.
-//! One instance runs at a time: launching it again brings its window up
-//! ([`instance`]).
+//! (`coversync-proxy`). When no server is set, it can't be reached, or the
+//! page's process ends, the window shows the app's own fallback page
+//! ([`pages`]), where the server can be retried or changed.
 //!
 //! The window itself is Qt's, in C++ and QML (`cpp/`, `window.qml`); Rust
 //! reaches it through [`ffi`].
@@ -58,8 +54,7 @@ fn main() -> ExitCode {
         qt::show_error(APP_ID, &message);
         ExitCode::FAILURE
     };
-    // One instance: a later launch hands its arguments (and environment) to
-    // the first and ends. The first keeps the lock for the whole run.
+    // The first instance keeps the lock for the whole run.
     let config_dir = config_dir();
     let (_lock, listener) = match instance::claim(&config_dir) {
         Ok(Claim::First(lock, listener)) => (lock, listener),
@@ -79,8 +74,6 @@ fn main() -> ExitCode {
         Err(message) => return fail(message),
     };
 
-    // The proxies, the servers' checks and the later launches run here; Qt on
-    // the main thread.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("coversync-proxy")

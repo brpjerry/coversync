@@ -24,11 +24,10 @@ pub trait Tokens: Send + Sync {
     /// spent, so it isn't spent for a token there's nowhere to put. May ask
     /// the user to unlock the keychain.
     fn ready(&self) -> Answer<()>;
-    /// The token kept for `server`, if any.
     fn load(&self, server: &str) -> Answer<Option<Token>>;
     /// Keeps `token` for `server`, in place of any it had.
     fn save(&self, server: &str, token: &Token) -> Answer<()>;
-    /// Removes `server`'s token. Having none to remove is fine.
+    /// Having none to remove is fine.
     fn forget(&self, server: &str) -> Answer<()>;
 }
 
@@ -46,7 +45,6 @@ fn attributes(server: &str) -> [(&'static str, String); 3] {
     ]
 }
 
-/// The keychain, unlocked.
 async fn open() -> Result<oo7::Keyring, String> {
     let keyring = oo7::Keyring::new().await.map_err(explain)?;
     keyring.unlock().await.map_err(explain)?;
@@ -128,11 +126,7 @@ impl Tokens for Keychain {
 #[derive(Default)]
 pub struct Memory {
     tokens: Mutex<HashMap<String, Token>>,
-    /// Why nothing can be kept, when a test wants a desktop without a
-    /// keychain.
     broken: Mutex<Option<String>>,
-    /// Why nothing new can be kept, when a test wants a keychain that opens
-    /// and then refuses.
     full: Mutex<Option<String>>,
 }
 
@@ -147,7 +141,6 @@ impl Memory {
         *self.full.lock().expect("tokens lock") = why.map(str::to_owned);
     }
 
-    /// The servers that have a token.
     pub fn servers(&self) -> Vec<String> {
         let mut servers: Vec<String> = self
             .tokens

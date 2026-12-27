@@ -17,11 +17,10 @@ public:
     // the address the window shows.
     AppPages(QByteArray csp, QByteArray origin, QUrl bridge, std::function<QUrl()> page, QObject *parent = nullptr);
 
-    // Registers the pages' scheme. Before the application object exists.
+    // Before the application object exists.
     static void registerScheme(const QByteArray &scheme);
 
     void requestStarted(QWebEngineUrlRequestJob *job) override;
-    // Answers the command `id` with `body` (JSON).
     void reply(quint64 id, const QByteArray &body);
 
 private:

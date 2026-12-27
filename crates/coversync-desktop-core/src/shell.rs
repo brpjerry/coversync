@@ -1,11 +1,9 @@
 //! The app's state, apart from the window: which server it shows, a proxy
 //! for each server it has used, and what went wrong.
 //!
-//! Each server gets a proxy of its own. The app tries to reuse its port
-//! between runs, to keep the webview's HTTP cache and local storage (sort,
-//! sidebar). A random port can be one that another server had. The proxies
-//! share the servers' session cookies, which are kept apart, and the
-//! app's commands for the servers' pages ([`AppCommands`]).
+//! Each proxy tries the port its server had in earlier runs, to keep the
+//! webview's HTTP cache and local storage (sort, sidebar). A random port can
+//! be one that another server had.
 //!
 //! A server the app has paired with gets the app's token with every request
 //! ([`Shell::pair`]), from the keychain ([`crate::tokens`]). One it hasn't is
@@ -25,16 +23,13 @@ use crate::config::{Device, Store};
 use crate::tokens::Tokens;
 
 pub type UnreachableHandler = Arc<dyn Fn(Unreachable) + Send + Sync>;
-/// Hears of a server that refused the app's token: see [`Shell::rejected`].
 pub type RejectedHandler = Arc<dyn Fn(Upstream) + Send + Sync>;
 
 pub struct Shell {
     pub config: Store,
     cookies: Cookies,
     on_unreachable: UnreachableHandler,
-    /// What the servers' pages may ask of the app, through their proxies.
     commands: Arc<dyn AppCommands>,
-    /// What this computer holds of a server's Library, for every proxy.
     local: Arc<dyn LocalFiles>,
     pairing: Pairing,
     /// A proxy for each server used in this run, by its URL.
@@ -50,11 +45,8 @@ pub struct Shell {
     pub navigation: tokio::sync::Mutex<()>,
 }
 
-/// What the app pairs with servers with.
 pub struct Pairing {
-    /// Where the servers' tokens are kept.
     pub tokens: Arc<dyn Tokens>,
-    /// What a server is told of the app.
     pub about: AboutApp,
     /// Hears when a server refuses a token it gave, and should call
     /// [`Shell::rejected`].
@@ -66,7 +58,6 @@ pub struct Pairing {
 pub struct Probe {
     /// Its URL, as the app writes it.
     pub server: String,
-    /// Whether this computer is paired with it already.
     pub paired: bool,
 }
 
@@ -110,7 +101,6 @@ impl Problem {
         }
     }
 
-    /// About `server`, the address it concerns.
     fn about(self, server: &Upstream) -> Self {
         Self {
             server: Some(server.url()),
@@ -118,7 +108,6 @@ impl Problem {
         }
     }
 
-    /// Logs it: for where it ends up, such as the page's answer.
     pub fn log(&self) {
         let about = |part: &Option<String>| {
             let part = part.as_ref();
@@ -191,8 +180,7 @@ impl Shell {
     }
 
     /// The proxy for `upstream`'s server: the one already running, or a new
-    /// one on the port kept for that server. A server without one, or whose
-    /// port is taken, gets a random port.
+    /// one on the port kept for that server.
     pub async fn proxy_for(&self, upstream: &Upstream) -> std::io::Result<Proxy> {
         let url = upstream.url();
         if let Some(proxy) = self.proxies.lock().expect("proxies lock").get(&url) {
@@ -309,17 +297,14 @@ impl Shell {
         }
     }
 
-    /// Takes `url`'s server off the list of those this computer is paired
-    /// with.
     fn unpair(&self, url: &str) {
         if let Err(err) = self.config.update(|config| config.paired.remove(url)) {
             tracing::warn!("couldn't save the settings: {err}");
         }
     }
 
-    /// The servers the app keeps something of: the saved one, those with a
-    /// port, and those this computer is paired with. Any of them can be
-    /// forgotten ([`Shell::forget_server`]), shown or not.
+    /// The servers the app keeps something of. Any of them can be forgotten
+    /// ([`Shell::forget_server`]), shown or not.
     pub fn remembered(&self) -> Vec<String> {
         let config = self.config.get();
         let mut servers: Vec<String> = config
@@ -333,9 +318,7 @@ impl Shell {
         servers
     }
 
-    /// Whether `server` is a coversync server the app can use, and whether
-    /// this computer is paired with it. Nothing changes: the window goes on
-    /// showing what it shows.
+    /// Changes nothing: the window goes on showing what it shows.
     pub async fn probe(&self, server: &str) -> Result<Probe, Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         self.checked(&upstream).await?;
@@ -461,10 +444,9 @@ impl Shell {
         })
     }
 
-    /// Forgets `server`: its token leaves the keychain, and its session,
-    /// its port and its place as the saved server go. If the window shows
-    /// it, it shows no server from now on. Everything that can be removed
-    /// is, even if the keychain can't be reached; that is then the error.
+    /// Forgets all the app keeps of `server`; if the window shows it, it shows
+    /// no server from now on. Everything that can be removed is, even if the
+    /// keychain can't be reached; that is then the error.
     pub async fn forget_server(&self, server: &str) -> Result<(), Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
@@ -506,15 +488,13 @@ impl Shell {
         })
     }
 
-    /// Picks `server`, or with `None` tries the current one again, and checks
-    /// that it's a coversync server. Only then is a new server shown and
-    /// saved, so a typo can't replace an address that works. A failed retry
-    /// of the current server becomes the page's problem.
+    /// Shows and saves `server` once it has answered as coversync, so a typo
+    /// can't replace an address that works. With `None`, tries the current one
+    /// again, and a failure becomes the page's problem.
     ///
-    /// Without `with_token`, a paired server gets no token and its own login
-    /// shows. This is the way in when the token can't be had (a keychain
-    /// that can't be read) or is no use (the device was removed). The
-    /// pairing itself stays as it is.
+    /// Without `with_token`, a paired server's own login shows: the way in when
+    /// the token can't be had (a keychain that can't be read) or was refused.
+    /// The pairing itself stays as it is.
     pub async fn switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
         let (upstream, new) = match server {
             Some(url) => {
@@ -555,8 +535,7 @@ impl Shell {
         Ok(proxy)
     }
 
-    /// Whether `page` is one of the proxies' pages, a server's UI, rather
-    /// than the app's bundled page.
+    /// Whether `page` is a server's UI, rather than the app's bundled page.
     pub fn is_proxied(&self, page: &Url) -> bool {
         self.proxies
             .lock()
@@ -777,8 +756,6 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 1
-    // (Another test's server took the port `closed` gave, which it didn't
-    // keep bound then.)
     #[test]
     fn keeps_the_old_server_when_the_new_one_fails() {
         let old = server("200 OK");
@@ -801,8 +778,6 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 1
-    // (Another test's server took the port `closed` gave, which it didn't
-    // keep bound then.)
     #[test]
     fn a_failed_retry_becomes_the_problem() {
         let fixture = Fixture::showing(closed());
@@ -1116,8 +1091,6 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 2
-    // (Another test's server took the port `closed` gave, which it didn't
-    // keep bound then.)
     #[test]
     fn an_address_that_isnt_coversync_never_gets_the_code() {
         let fixture = Fixture::new();
@@ -1397,8 +1370,6 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 2
-    // (Another test's server took the port `closed` gave, which it didn't
-    // keep bound then.)
     #[test]
     fn only_the_shown_server_reaches_the_window() {
         // A is down; B is up.

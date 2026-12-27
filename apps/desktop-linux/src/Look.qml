@@ -1,4 +1,4 @@
-// The web UI's colours and font (web/src/app.css), for what the window draws itself.
+// The web UI's colors and font (web/src/app.css), for what the window draws itself.
 import QtQuick
 
 QtObject {

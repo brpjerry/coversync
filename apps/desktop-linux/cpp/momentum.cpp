@@ -72,7 +72,7 @@ bool Momentum::eventFilter(QObject *, QEvent *event)
     case QEvent::TouchBegin:
         stop();
         break;
-    // The window is no longer drawn (another workspace, minimised): frames stop, and a coast would
+    // The window is no longer drawn (another workspace, minimized): frames stop, and a coast would
     // otherwise wait, and carry on when the window is back, long after the fingers lifted.
     case QEvent::Expose:
         if (!m_window->isExposed())
@@ -84,7 +84,6 @@ bool Momentum::eventFilter(QObject *, QEvent *event)
     return false;
 }
 
-// Scrolls the report that was held back after all.
 void Momentum::releaseHeld()
 {
     if (!m_holding)
@@ -128,7 +127,6 @@ void Momentum::stop()
     m_begun = false;
 }
 
-// Ends the coast and drops the gesture under way.
 void Momentum::forget()
 {
     stop();

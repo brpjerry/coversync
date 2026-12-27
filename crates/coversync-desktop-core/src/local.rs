@@ -1,19 +1,13 @@
-//! Which of a server's tracks this computer holds a copy of, so the app
-//! can play them from its own disk
-//! ([`coversync_proxy::LocalFiles`]).
+//! Which of a server's tracks this computer holds a copy of, so the app can
+//! play them from its own disk ([`coversync_proxy::LocalFiles`]).
 //!
-//! The server knows what each device holds: its inventory
-//! (`GET /api/sync/v1/inventory`) names, for every file the device has, the
-//! track it is. That can be an older version of it, which plays until the
-//! next sync brings the current one. The app asks for the inventory as this
-//! computer's device, keeps the list for a while, and looks a track up in
-//! it when the UI wants its audio. A track is played from the copy only
-//! when the file is where the inventory says, in the sync folder itself,
-//! with the size the server has for it. Whatever isn't, is streamed from
-//! the server as always.
-//!
-//! Only while sync is on, for the server it's set up with: with sync off,
-//! the app is as it was without a copy.
+//! The server knows: its inventory (`GET /api/sync/v1/inventory`) names, for
+//! every file this computer has, the track it is. That can be an older
+//! version of the track, which plays until the next sync brings the current
+//! one. A track is played from the copy only when the file is where the
+//! inventory says, in the sync folder itself, with the size the server has
+//! for it. Anything else is streamed from the server, and so is everything
+//! while sync is off or set up with another server.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -54,8 +48,6 @@ struct Held {
 }
 
 impl Held {
-    /// The file of `server`'s track `id`, if this is that server's list and
-    /// the folder has it.
     fn file(&self, server: &str, id: i64) -> Option<PathBuf> {
         if self.server != server {
             return None;
@@ -65,7 +57,6 @@ impl Held {
     }
 }
 
-/// What's known of the copy, and whether the server is being asked.
 #[derive(Default)]
 struct State {
     /// None: sync isn't on for the server, or nothing is known yet.
@@ -100,8 +91,7 @@ impl Local {
         state.again = None;
     }
 
-    /// The folder and the list for `server`, if sync is on for it. Blocks
-    /// while it asks the server.
+    /// The folder and the list for the asker's server, if sync is on for it.
     async fn ask(file: PathBuf, service: Arc<dyn Service>, asker: Asker) -> Result<Held, String> {
         let server = asker.server().url();
         let settings = tokio::task::spawn_blocking(move || {
@@ -135,9 +125,8 @@ impl Local {
     }
 }
 
-/// Where a page of the inventory is asked for: the first, or the one after
-/// the cursor the last page gave (a path in the folder, so anything a file
-/// name can hold).
+/// `after` is the cursor the last page gave: a path in the folder, so it can
+/// hold anything a file name can.
 fn page_path(after: Option<&str>) -> String {
     match after {
         None => "/api/sync/v1/inventory".to_owned(),

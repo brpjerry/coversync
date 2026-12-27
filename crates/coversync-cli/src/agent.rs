@@ -42,11 +42,9 @@ pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the keychain gets to answer (it may be asking the user).
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What the agent runs with.
 pub struct Settings {
     /// The server's address ([`crate::config::server_url`]'s form).
     pub server: String,
-    /// The folder the copy is in.
     pub root: PathBuf,
     /// Where the desktop app keeps this computer's token for each server.
     pub tokens: Arc<dyn Tokens>,
@@ -120,7 +118,6 @@ impl Hold {
 /// Whether a sync for `reason` may run now, as far as the device's settings
 /// go. `auto` is those as last heard.
 pub fn may_sync(reason: Reason, auto: Option<AutoSync>, now: Conditions) -> Result<(), Hold> {
-    // Someone asked: that's not auto sync.
     if reason == Reason::User {
         return Ok(());
     }
@@ -156,14 +153,12 @@ struct Pending {
 }
 
 impl Pending {
-    /// A sync is wanted for `reason`, on top of any wanted already, and as
-    /// soon as it may.
+    /// On top of any sync wanted already, and as soon as it may.
     fn want(&mut self, reason: Reason) {
         self.reason = Some(stronger(self.reason, reason));
         self.not_before = None;
     }
 
-    /// The same sync again, `wait` from `now`.
     fn retry(&mut self, reason: Reason, wait: Duration, now: Instant) {
         self.want(reason);
         self.not_before = Some(now + wait);
@@ -202,8 +197,8 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
             *failures += 1;
             Some(backoff(300, 3600, *failures))
         }
-        // Out of room, files held back, or the server preparing files:
-        // the next change, or someone, starts the next sync.
+        // Out of room, or files held back: the next change, or someone,
+        // starts the next sync.
         _ => None,
     }
 }
@@ -229,7 +224,6 @@ fn backoff(first: u64, most: u64, failures: u32) -> Duration {
     Duration::from_secs(doubled.min(most))
 }
 
-/// What a finished sync comes to, in a line.
 fn summary(report: &Report) -> String {
     let did = {
         let mut parts = Vec::new();
@@ -495,10 +489,9 @@ impl Session<'_> {
                         self.sync(storage, reason).await?;
                         continue;
                     }
-                    // With auto sync off it waits like any other: what was
-                    // owed (a wake's look at the folder, say) is still owed
-                    // when it's turned on again. That it's off is said
-                    // above, whether anything waits or not.
+                    // With auto sync off, what was owed (a wake's look at the
+                    // folder, say) is still owed when it's turned on again.
+                    // That it's off is said above either way.
                     Err(hold) => {
                         look = matches!(hold, Hold::Folder(_) | Hold::Emptied)
                             .then(|| now + self.settings.look_again);
@@ -542,7 +535,6 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The folder, for a sync for `reason`.
     async fn open_folder(&self, reason: Reason) -> Result<Arc<FsStorage>, Hold> {
         let root = self.settings.root.clone();
         let opened = tokio::task::spawn_blocking(move || {

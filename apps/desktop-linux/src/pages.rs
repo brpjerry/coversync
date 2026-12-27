@@ -1,10 +1,6 @@
 //! The app's own pages, at `coversync://app/`: the fallback page and the
-//! settings page, built into the binary from `ui/`.
-//!
-//! The window serves them (`cpp/pages.cpp`), under a scheme registered as
-//! local, so a server's pages can't load or link to it, and as secure and
-//! CORS-enabled, which module scripts need. The pages' commands
-//! travel the same way: a POST to [`BRIDGE`] (see [`crate::bridge`]).
+//! settings page, built into the binary from `ui/` and served by
+//! `cpp/pages.cpp`.
 //!
 //! The scheme has a second use, apart from the window: a pairing link
 //! (`coversync://pair?…`), which the desktop hands to the app as a launch's
@@ -12,13 +8,9 @@
 //! there, and no page can open one: only `coversync://app/` has pages.
 
 pub const SCHEME: &str = "coversync";
-/// The fallback page.
 pub const FALLBACK: &str = "coversync://app/index.html";
-/// The settings page, which the window shows over the page it's on.
 pub const SETTINGS: &str = "coversync://app/settings.html";
-/// The origin of the app's pages.
 pub const ORIGIN: &str = "coversync://app";
-/// Where the app's own pages send their commands.
 pub const BRIDGE: &str = "coversync://app/__bridge";
 
 /// Nothing but the pages' own files; `connect-src` is for their commands,
@@ -61,7 +53,6 @@ pub fn find(path: &str) -> Option<&'static Page> {
     PAGES.iter().find(|page| page.path == path)
 }
 
-/// Whether `uri` is one of the app's own pages.
 pub fn is_app_page(uri: &str) -> bool {
     uri.starts_with("coversync://app/")
 }

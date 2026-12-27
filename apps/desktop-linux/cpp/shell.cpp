@@ -310,7 +310,6 @@ void bridge_reply(std::uint64_t id, rust::Slice<const std::uint8_t> body)
 void ask(std::uint64_t id, rust::Str message, rust::Str accept, rust::Str cancel)
 {
     onMainThread([id, message = qstring(message), accept = qstring(accept), cancel = qstring(cancel)] {
-        // The window's QML draws it, and tells the backend the answer.
         QMetaObject::invokeMethod(g_window, "askForApp", Q_ARG(QVariant, QString::number(id)), Q_ARG(QVariant, message),
                                   Q_ARG(QVariant, accept), Q_ARG(QVariant, cancel));
     });

@@ -323,7 +323,6 @@ async fn redirects_stay_in_the_proxy() {
     assert_eq!(res.headers()[LOCATION], "//example.com/elsewhere");
 }
 
-/// A route that answers its one request with `res`.
 fn answer_once(res: Response<Body>) -> Router {
     let res = Arc::new(Mutex::new(Some(res)));
     Router::new().fallback(move || {
@@ -605,7 +604,6 @@ async fn keeps_its_port_when_it_can() {
     assert_ne!(second.addr().port(), free);
 }
 
-/// coversync's `/api/hello`.
 fn hello() -> impl IntoResponse {
     (
         [(CONTENT_TYPE, "application/json")],

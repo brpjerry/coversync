@@ -7,10 +7,8 @@ use std::path::Path;
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Puts `bytes` at `file`, whole or not at all, readable only by its owner.
-/// They are written to a file beside it and flushed, that is renamed over it,
-/// and the folder is flushed too, so a power cut leaves the old contents or
-/// the new.
+/// Puts `bytes` at `file`, readable only by its owner. A power cut leaves the
+/// old contents or the new, whole.
 pub fn write_whole(file: &Path, bytes: &[u8]) -> io::Result<()> {
     static SAVES: AtomicU64 = AtomicU64::new(0);
     let dir = file

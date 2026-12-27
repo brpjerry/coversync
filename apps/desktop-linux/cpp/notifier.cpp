@@ -118,7 +118,6 @@ void Notifier::activationToken(uint id, const QString &token)
         m_shown[notification].token = token;
 }
 
-// The user chose it: the window comes up, and the page hears of the click.
 void Notifier::actionInvoked(uint id, const QString &action)
 {
     QWebEngineNotification *notification = find(id);
