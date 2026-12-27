@@ -157,8 +157,9 @@
 			0 2px 6px rgb(0 0 0 / 0.3);
 		outline: none;
 	}
+	/* Touches the pointer. `.anchored` counts on 12 px of margin in all. */
 	.menu.point {
-		margin: 0;
+		margin: 0 0 12px;
 	}
 	/* Room for the scrollbar in the width, so it doesn't cut labels short. */
 	.menu.long {
