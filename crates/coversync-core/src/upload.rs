@@ -459,8 +459,9 @@ impl Uploads {
     }
 
     /// Take uploads into `folder` from now on (`None`: no uploads). Uploads
-    /// under way into another folder are cancelled; returns how many. Another
-    /// spelling of the same folder changes nothing.
+    /// under way into another folder are cancelled; returns how many. What was
+    /// staged in this one before a restart is removed. Another spelling of the
+    /// same folder changes nothing.
     pub fn set_folder(&self, folder: Option<PathBuf>) -> usize {
         let folder = folder.as_deref().map(crate::inbox::resolved);
         let mut inner = self.inner.lock();

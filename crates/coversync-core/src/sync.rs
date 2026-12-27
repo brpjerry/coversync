@@ -220,9 +220,9 @@ pub struct DevicePaths {
 /// and a name left empty is `_`, so every track still goes. Names that a
 /// structure or an import made are ones a FAT32 or exFAT card can hold (see
 /// [`template`]); others go as they are. A FLAC goes as `.opus` to a device
-/// that takes Opus. Tracks that would share a path, case aside (FAT, exFAT and
-/// Android's shared storage ignore it), are numbered " (2)", " (3)" and so on
-/// in order of their Library paths.
+/// that takes Opus. Of tracks that would share a path, case aside (FAT, exFAT
+/// and Android's shared storage ignore it), the first by Library path keeps it
+/// and the others get " (2)", " (3)" and so on.
 pub fn device_paths(
     catalog: Catalog,
     sync: &DeviceSync,

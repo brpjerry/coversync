@@ -1462,8 +1462,8 @@ struct Slot<'a> {
 }
 
 /// Pair each local track with a release track: by fingerprint, ISRC, disc and
-/// track number (when the release is laid out like the album and the pairs so
-/// far agree), then title. Returns (medium, track, how).
+/// track number (when the release is laid out like the album and more of the
+/// pairs so far agree than differ), then title. Returns (medium, track, how).
 fn map_tracks(
     tracks: &[Local],
     release: &Release,
@@ -1831,9 +1831,9 @@ fn track_suggestions(
                 before
                     .is_some_and(|o| !title_key(o).is_empty() && title_key(current) == title_key(o))
             };
-            // A sort name follows its artist: when the artist differs, mark it
-            // so it isn't ticked on its own, and drop it when the artist itself
-            // isn't suggested.
+            // A sort name follows its artist: when the artist differs (in more
+            // than script), mark it so it isn't ticked on its own, and drop it
+            // when the artist itself isn't suggested.
             let disagrees = |parent: &str| {
                 let current = ours.get(parent).filter(|v| !v.trim().is_empty());
                 let theirs = values.iter().find(|(k, _)| *k == parent).map(|(_, v)| v);

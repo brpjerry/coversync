@@ -49,8 +49,8 @@ pub fn converts(path: &Path) -> Result<bool> {
 
 /// Convert `src` to a FLAC beside `dest`, with its tags and permissions, and
 /// return its path: the caller puts it in place and removes it. Refused when
-/// the FLAC would lose audio: samples it can't hold exactly (float, 32-bit) or
-/// a second stream.
+/// the FLAC would lose something: samples it can't hold exactly (float,
+/// 32-bit), or a stream besides the audio and cover pictures.
 pub fn to_flac(src: &Path, dest: &Path, custom: &[crate::rules::CustomTag]) -> Result<PathBuf> {
     let streams = ffprobe(src)?;
     let extra = streams

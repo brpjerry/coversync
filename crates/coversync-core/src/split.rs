@@ -245,8 +245,8 @@ impl Splitter {
     }
 
     /// The names in `value` of `kind`, trimmed, without blanks or repeats:
-    /// split at the separator, and at the phrases if `kind` names people. A
-    /// collection is one name ("Steins;Gate").
+    /// split at the separator, and at the phrases if `kind` names people (and a
+    /// separator is set). A collection is one name ("Steins;Gate").
     pub fn parts(&self, kind: &str, value: &str) -> Vec<String> {
         let cuts = if PEOPLE.contains(&kind) {
             self.cuts(value)

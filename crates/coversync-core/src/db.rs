@@ -2241,11 +2241,11 @@ impl Library {
         Ok(())
     }
 
-    /// The album most of `tracks` (ids, with their `rel_path`s) are in now, the
-    /// earliest listed on a tie: how to find one that an edit elsewhere, such
-    /// as a new title, gave a new id. The path has to match too (now, or before
-    /// a save moved it), as a database restored from an older copy can give a
-    /// removed track's id to a new file.
+    /// The album most of `tracks` (ids, with their `rel_path`s) are in now, of
+    /// those still shown, the earliest listed on a tie: how to find one that an
+    /// edit elsewhere, such as a new title, gave a new id. The path has to
+    /// match too (now, or before a save moved it), as a database restored from
+    /// an older copy can give a removed track's id to a new file.
     pub fn album_of_tracks(&self, tracks: &[(i64, String)]) -> Result<Option<String>> {
         let conn = self.conn.lock();
         let mut inbox = conn.prepare_cached(&format!(
@@ -2795,8 +2795,8 @@ impl Library {
     }
 
     /// How many albums whose album-wide tags agree `template` would still
-    /// scatter into several album directories (`scan::album_dir`), with a
-    /// sample title and its folders. `collection_override` is for previews.
+    /// scatter into several album directories (`scan::album_dir`), with the
+    /// title of one and how many it has. `collection_override` is for previews.
     pub fn splitting_albums(
         &self,
         template: &crate::template::Template,

@@ -202,8 +202,8 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
 /// the Library folder `root`, with their tag values as they'll be on disk), and
 /// the covers that follow them. Refused, with what's wrong, when a value is
 /// missing, two tracks would be one file, something is in a track's way, a
-/// track is a link, or a folder the album leaves holds files other than tracks
-/// and covers.
+/// track to move is a link, or a folder the album leaves holds files other than
+/// tracks and covers.
 ///
 /// With `keep_album_together`, a move that would split an album now in one
 /// album directory across several is refused too: it would make separate albums
