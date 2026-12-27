@@ -1602,7 +1602,7 @@ mod tests {
     fn custom_tag(id: &str, scope: rules::CustomTagScope) -> rules::CustomTag {
         rules::CustomTag {
             id: id.into(),
-            label: id.into(),
+            label: id.to_uppercase(),
             scope,
         }
     }
@@ -1891,7 +1891,7 @@ mod tests {
             ("CON", "nul", "_CON/_nul.flac"),
             ("con.txt", "CONIN$", "_con.txt/_CONIN$.flac"),
             ("Aux. Live", "LPT¹", "_Aux. Live/_LPT¹.flac"),
-            ("lpt¹.x", "Nul ", "_lpt¹.x/_Nul.flac"),
+            ("lpt¹.x", "Nul .x", "_lpt¹.x/_Nul .x.flac"),
             ("COM1", "con2", "_COM1/con2.flac"),
             ("COM10", "Console", "COM10/Console.flac"),
             (&padded, "Cover", "_CON/Cover.flac"),
