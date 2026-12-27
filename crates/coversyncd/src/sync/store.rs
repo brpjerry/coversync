@@ -1,9 +1,6 @@
-//! What the server keeps about each device's sync, in the local database:
-//! what the device holds (its inventory), the files in its folder that
-//! coversync didn't put there, puts that failed, the epoch its marker must
-//! carry, and its last session. Also the indexes of the cover and Opus files
-//! made for devices. It has a connection of its own, so a device's reports
-//! never wait on a scan's or an import's work on the index.
+//! What the server keeps about each device's sync, in the local database. It
+//! has a connection of its own, so a device's reports never wait on a scan's or
+//! an import's work on the index.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -99,7 +96,6 @@ BEGIN
 END;
 "#;
 
-/// A device's last session, as Sync setup shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastSession {
     pub ended_at: i64,
@@ -119,7 +115,6 @@ pub struct DeviceState {
     pub last: Option<LastSession>,
 }
 
-/// A put that failed, as Sync setup lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedPut {
     pub path: String,
@@ -128,7 +123,6 @@ pub struct FailedPut {
     pub detail: Option<String>,
 }
 
-/// A cover file made for devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverFile {
     pub hash: String,
@@ -214,7 +208,6 @@ impl Store {
         Ok(())
     }
 
-    /// What a starting session says about the device.
     pub fn session_started(&self, id: i64, capabilities: &Capabilities) -> rusqlite::Result<()> {
         let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
@@ -263,7 +256,6 @@ impl Store {
         Ok(())
     }
 
-    /// The device's files: its inventory, other files, and held-back puts.
     pub fn files(&self, id: i64) -> rusqlite::Result<DeviceFiles> {
         let conn = self.conn.lock();
         let inventory = conn
@@ -367,7 +359,6 @@ impl Store {
         })
     }
 
-    /// Let the failed puts be tried again.
     pub fn clear_failures(&self, id: i64) -> rusqlite::Result<()> {
         self.conn
             .lock()
@@ -631,7 +622,6 @@ impl Store {
     }
 }
 
-/// A flag set from Sync setup.
 #[derive(Debug, Clone, Copy)]
 pub enum Flag {
     /// Reconcile the device's folder at its next session.
@@ -643,7 +633,6 @@ pub enum Flag {
     RemoveOther,
 }
 
-/// A device's files, as plans need them.
 #[derive(Debug, Default)]
 pub struct DeviceFiles {
     pub inventory: HashMap<String, Held>,

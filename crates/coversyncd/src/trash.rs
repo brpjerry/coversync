@@ -1,6 +1,5 @@
-//! Deleting albums (`POST /api/albums/delete`, see `coversync_core::trash`),
-//! and emptying the trash folder of those kept their days, along with the
-//! saves kept as long to be undone (see `ops::saves`).
+//! Deleting albums (see `coversync_core::trash`), and removing trashed albums
+//! and saves kept for undo once their days are over.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -62,10 +61,8 @@ fn kept_folders(s: &crate::AppState, setup: &InboxSetup) -> coversync_core::Resu
     Ok(keep)
 }
 
-/// Delete albums, one after another: into the trash folder set in Inbox
-/// setup, or outright without one. Runs exclusively with scans, imports
-/// and tag writes. Albums that can't be deleted are listed with why; when
-/// none could, the first one's error is the answer.
+/// Into the trash folder set in Inbox setup, or outright without one. Albums
+/// that can't be deleted are listed with why; if none could, that's an error.
 pub async fn delete(
     State(state): State<Shared>,
     Json(req): Json<DeleteRequest>,

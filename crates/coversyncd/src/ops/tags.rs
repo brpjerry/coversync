@@ -1,5 +1,4 @@
-//! Shared tag editing, dry-run validation + relocation preview, and batch
-//! album updates.
+//! Tag edits by kind, dry runs, and edits to many albums.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -130,8 +129,6 @@ pub async fn dry_run_album_tags(
     checked?
 }
 
-/// Write unified `album_tags` + `track_tags` to a Library album with mandatory
-/// optimistic concurrency (`version`).
 pub async fn update_album_tags(
     state: &Shared,
     id: String,
@@ -227,7 +224,6 @@ where
         .into());
     }
 
-    // Validate tag kinds upfront before touching any album.
     {
         let tags_check = album_tags.clone();
         blocking(state, move |s| {
