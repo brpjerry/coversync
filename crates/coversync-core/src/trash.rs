@@ -1,8 +1,8 @@
 //! Deleting albums, and the originals of albums a Move import took.
 //!
-//! A folder with nothing of another album's (nor a track hidden from the Inbox,
-//! nor coversync's own files) goes whole, booklet scans and logs included. From
-//! any other, and of a Move import's originals, only the tracks go.
+//! A folder without other audio (tracks hidden from the Inbox count) or any of
+//! coversync's own files goes whole, booklet scans and logs included. From any
+//! other, and of a Move import's originals, only the tracks go.
 //!
 //! With a trash folder set, they're moved into it, one folder an album, marked
 //! with a [`MARKER`] file that says when. [`empty`] deletes marked ones past

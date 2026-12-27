@@ -1,6 +1,6 @@
 //! Library setup's hide-tracks rules: case-insensitive regular expressions on
-//! track titles. A match stays on disk and in the index, but is hidden from the
-//! Library, playback and sync, unless every track on its album matches.
+//! track titles. A match stays on disk and in the index, but is hidden from
+//! Library tracklists, playback and sync, unless every track on its album matches.
 
 use std::collections::HashSet;
 

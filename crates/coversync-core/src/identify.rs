@@ -3,7 +3,7 @@
 //! values.
 //!
 //! `identify` does the slow part once and keeps it as `Evidence`, so `suggest`
-//! can switch to another release with a single request.
+//! can switch to another release without repeating it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;

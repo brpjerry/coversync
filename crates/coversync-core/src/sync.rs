@@ -1,6 +1,6 @@
-//! What each paired device gets: the whole Library, each file where
-//! [`device_paths`] puts it by the device's [`DeviceSettings`]. Where the
-//! device keeps its copy is its own business, so the settings don't say.
+//! What each paired device gets: the whole Library but its hidden tracks, each
+//! file where [`device_paths`] puts it by the device's [`DeviceSettings`]. Where
+//! the device keeps its copy is its own business, so the settings don't say.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
