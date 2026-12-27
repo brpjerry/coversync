@@ -6,7 +6,6 @@
 import { invoke } from './bridge.js';
 
 const $ = (id) => document.getElementById(id);
-const closeButton = $('close');
 const notice = $('notice');
 const failed = $('failed');
 const folder = $('folder');
@@ -24,11 +23,8 @@ const REFRESH_MS = 2000;
  */
 const SETTLE_MS = 600;
 
-// A command is under way, or the page has only just come up: the controls wait.
-let working = true;
-// Goes up whenever a command starts or ends. A read of the settings that was asked for before
-// that is about how things were, and isn't shown: it could put the switch back the way it was.
-let turn = 0;
+// Whether a command is under way. A read of the settings that's answered meanwhile isn't shown.
+let working = false;
 
 /** A server's address without its scheme, as people say it. */
 const plain = (url) => url.replace(/^https?:\/\//, '').replace(/\/$/, '');
@@ -68,8 +64,8 @@ function show(overview) {
 	const ready =
 		overview.installed &&
 		(on || (overview.server && overview.paired && overview.folder));
-	toggle.disabled = working || !ready;
-	chooseButton.disabled = working;
+	toggle.disabled = !ready;
+	chooseButton.disabled = false;
 	if (on && overview.running) status.textContent = overview.status || 'Starting.';
 	else if (on)
 		status.textContent = overview.unpaired ? '' : 'Sync is enabled, but the agent is not running.';
@@ -80,79 +76,42 @@ function show(overview) {
 }
 
 /**
- * Says what went wrong with the last thing asked for: `problem` is the app's `Problem`. It has
- * a place of its own, apart from what `show` writes, so the next look at the settings doesn't
- * take it away: it stays until something else is asked for.
+ * Says in `box` what went wrong: `problem` is the app's `Problem`. What was asked for has a box of
+ * its own, `failed`, which stays until something else is asked for. The other, `notice`, is
+ * replaced by the next read of the settings that works.
  */
-function fail(problem) {
-	failed.hidden = false;
-	failed.textContent = [problem?.title, problem?.message].filter(Boolean).join(': ');
+function fail(box, problem) {
+	box.hidden = false;
+	box.textContent = [problem.title, problem.message].filter(Boolean).join(': ');
 }
 
-function clearFailure() {
-	failed.hidden = true;
-	failed.textContent = '';
-}
-
-// The turn of the read of the settings that's on its way, if one is. Another read in the same
-// turn waits for it, so two never arrive out of order. A read wanted after a command started
-// or ended doesn't wait for one from before: that one's answer won't be shown.
-let reading = null;
-
-/**
- * Reads the settings and shows them, unless a command started or ended meanwhile. A read that
- * fails says so where the settings' own notice goes, which the next read that works replaces:
- * the place for failures is for things that were asked for, and stays.
- */
+/** Reads the settings and shows them. */
 async function read() {
-	if (reading === turn) return;
-	const asked = turn;
-	reading = asked;
 	try {
 		const overview = await invoke('settings');
-		if (asked === turn) show(overview);
+		if (!working) show(overview);
 	} catch (problem) {
-		if (asked === turn) {
-			notice.hidden = false;
-			notice.textContent = [problem?.title, problem?.message].filter(Boolean).join(': ');
-		}
-	} finally {
-		// Only its own mark: a newer read's stays.
-		if (reading === asked) reading = null;
+		if (!working) fail(notice, problem);
 	}
 }
 
-function refresh() {
-	if (!working) return read();
-}
-
-// What there is to see shows at once; only the controls wait.
-read();
-
 /** Runs a command that answers with the overview, keeping the controls still meanwhile. */
 async function run(cmd, args, doing) {
-	if (working) return;
 	working = true;
-	turn += 1;
-	clearFailure();
+	failed.hidden = true;
 	toggle.disabled = chooseButton.disabled = true;
 	busy.hidden = false;
 	busy.textContent = doing;
 	let overview = null;
-	let problem = null;
 	try {
 		overview = await invoke(cmd, args);
-	} catch (err) {
-		problem = err;
+	} catch (problem) {
+		fail(failed, problem);
 	}
 	working = false;
-	turn += 1;
 	busy.hidden = true;
 	if (overview) show(overview);
-	else {
-		fail(problem);
-		await read();
-	}
+	else read();
 }
 
 toggle.addEventListener('click', () => {
@@ -160,15 +119,9 @@ toggle.addEventListener('click', () => {
 	run('sync_turn', { on }, on ? 'Enabling sync…' : 'Disabling sync…');
 });
 chooseButton.addEventListener('click', () => run('sync_choose_folder', {}, 'Choosing folder…'));
-closeButton.addEventListener('click', () => invoke('close_settings').catch(() => {}));
-document.addEventListener('keydown', (event) => {
-	if (event.key === 'Escape') invoke('close_settings').catch(() => {});
-});
+$('close').addEventListener('click', () => invoke('close_settings'));
 
-toggle.disabled = chooseButton.disabled = true;
-setTimeout(() => {
-	working = false;
-	turn += 1;
-	read();
-}, SETTLE_MS);
-setInterval(refresh, REFRESH_MS);
+// What there is to see shows at once; only the controls wait.
+setTimeout(() => (document.querySelector('main').inert = false), SETTLE_MS);
+read();
+setInterval(read, REFRESH_MS);

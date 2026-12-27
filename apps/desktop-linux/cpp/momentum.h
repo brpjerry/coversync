@@ -61,7 +61,6 @@ private:
 
     // The gesture under way: its movements, and the last one's details, which the coast's events copy.
     std::vector<Sample> m_samples;
-    QObject *m_target = nullptr;
     QPointF m_position;
     QPointF m_globalPosition;
     Qt::MouseButtons m_buttons;
