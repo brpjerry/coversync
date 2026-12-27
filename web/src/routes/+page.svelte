@@ -1713,12 +1713,14 @@
 
 	async function showIn(where: 'inbox' | 'library', id: string) {
 		await setView(where);
+		const sheet = openId;
 		// Just imported (or back), the list may still be on its way, or not have
-		// been asked for with the stream down. If another view is opened meanwhile, that stays.
+		// been asked for with the stream down. If another view or album is opened
+		// meanwhile, that stays.
 		if (!byId.get(id)) {
 			await gridsSettled();
 			if (!byId.get(id)) await loadAlbums();
-			if (view !== where) return;
+			if (view !== where || openId !== sheet) return;
 		}
 		await tick();
 		const album = byId.get(id);
