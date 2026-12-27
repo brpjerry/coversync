@@ -47,6 +47,7 @@
 	} from '#lib/browse.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { appearance } from '#lib/appearance.svelte.ts';
+	import { ask, asking, discardTagEdits } from '#lib/ask.svelte.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
 	import { devices } from '#lib/devices.svelte.ts';
@@ -76,6 +77,7 @@
 	import AlbumDetail from '#lib/components/AlbumDetail.svelte';
 	import PlayerBar from '#lib/components/PlayerBar.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
+	import Ask from '#lib/components/Ask.svelte';
 	import ContextMenu, { type MenuEntry } from '#lib/components/ContextMenu.svelte';
 	import ImportDialog from '#lib/components/ImportDialog.svelte';
 	import SelectionBar from '#lib/components/SelectionBar.svelte';
@@ -387,7 +389,9 @@
 
 	$effect(() => {
 		document.documentElement.style.overflow =
-			sheetAlbum || importing || batchShown || tagDialog || listed ? 'hidden' : '';
+			sheetAlbum || importing || batchShown || tagDialog || listed || asking.question
+				? 'hidden'
+				: '';
 	});
 
 	// Room the player takes at the bottom of the window, for bars that float above it.
@@ -540,6 +544,11 @@
 			target.style.viewTransitionName = '';
 			if (hidden) hidden.style.viewTransitionName = 'album-cover';
 		});
+	}
+
+	/** Close the album when the user says so: unsaved tag edits are asked about first. */
+	async function leave() {
+		if (draft !== 'draft' || (await discardTagEdits())) await close();
 	}
 
 	async function playAlbum(album: Album) {
@@ -1419,14 +1428,19 @@
 		void advanceBatch();
 	}
 
-	function stopBatch() {
+	async function stopBatch() {
 		const b = batch;
 		if (!b || b.ended) return;
 		const left = b.waiting;
 		const albumsLeft = left === 1 ? "1 album hasn't" : `${left} albums haven't`;
 		if (
 			left &&
-			!confirm(`Stop importing? ${albumsLeft} been imported. Imports already started will finish.`)
+			!(await ask({
+				title: 'Stop importing?',
+				text: `${albumsLeft} been imported. Imports already started will finish.`,
+				action: 'Stop importing',
+				still: () => batch === b && !b.ended
+			}))
 		)
 			return;
 		++visit;
@@ -1679,10 +1693,21 @@
 			dateStyle: 'medium',
 			timeStyle: 'short'
 		});
-		const asked = save.wrote
-			? `Undo the save of “${album.title}” from ${when}? Every file it changed, in this album or another, goes back to the tags, embedded art, and name it had before.`
-			: `Undo moving the files of “${album.title}” on ${when}? They go back to where they were.`;
-		if (confirm(asked)) await undoSaves([save.id]);
+		const yes = await ask({
+			...(save.wrote
+				? {
+						title: 'Undo last save?',
+						text: `Every file changed by the save of “${album.title}” from ${when}, in this album or another, goes back to the tags, embedded art, and name it had before.`,
+						action: 'Undo save'
+					}
+				: {
+						title: 'Undo last move?',
+						text: `The files of “${album.title}”, moved on ${when}, go back to where they were.`,
+						action: 'Undo move'
+					}),
+			still: () => sheetDetail?.undo_save?.id === save.id
+		});
+		if (yes) await undoSaves([save.id]);
 	}
 
 	/**
@@ -1690,9 +1715,16 @@
 	 * deleted, and the Inbox album they were copied from shows again.
 	 */
 	async function undoImport(album: Detail) {
-		const asked = `Undo import of “${album.title}”? This deletes the Library files (including any edits made there) and restores the album in the Inbox.`;
 		// Once: a second click while the first waits (behind a scan, say) would be refused.
-		if (leavingHere.has(album.id) || !confirm(asked)) return;
+		if (leavingHere.has(album.id)) return;
+		const yes = await ask({
+			title: 'Undo import?',
+			text: `This deletes the Library files of “${album.title}” (including any edits made there) and restores the album in the Inbox.`,
+			action: 'Undo import',
+			danger: true,
+			still: () => sheetDetail?.version === album.version
+		});
+		if (!yes) return;
 		leavingHere.add(album.id);
 		const working = toast(`Undoing import of “${album.title}”…`, 'progress', 0);
 		try {
@@ -1888,17 +1920,18 @@
 		// The login view is up: keys are its own, and Escape mustn't close the
 		// album (and its unsaved edits) under it.
 		if (session.state === 'out') return;
-		// Edit tags of several albums, or its problems, is up: keys are its own.
-		if (tagDialog || listed) return;
+		// A question is up, or Edit tags of several albums, or its problems: keys are its own.
+		if (asking.question || tagDialog || listed) return;
 		if (e.key === 'Escape' && importing) {
 			// Before the album it was opened from, which would lose its edits.
 			importing = null;
 		} else if (e.key === 'Escape' && openId) {
 			e.preventDefault();
-			close();
+			leave();
 		} else if (e.key === 'Escape' && narrow && drawerOpen) {
 			drawerOpen = false;
 		} else if (e.key === 'Escape' && batch && !batch.ended) {
+			e.preventDefault();
 			stopBatch();
 		} else if (
 			batch &&
@@ -2180,7 +2213,7 @@
 		bind:this={sheet}
 		album={sheetAlbum}
 		detail={sheetDetail}
-		onclose={close}
+		onclose={leave}
 		{onsaved}
 		{customTagValues}
 		onimport={sheetAlbum.collection === 'inbox'
@@ -2361,6 +2394,7 @@
 
 <UploadsPanel onshow={batchShown ? undefined : showUploaded} />
 <Toasts />
+<Ask />
 
 <style>
 	/* Frosted behind an open album's sheet. A filter on the page rather than a

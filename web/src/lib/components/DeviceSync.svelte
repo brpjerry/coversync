@@ -16,6 +16,7 @@
 		SyncReason,
 		SyncResult
 	} from '#lib/api.ts';
+	import { ask } from '#lib/ask.svelte.ts';
 	import { ago, devices } from '#lib/devices.svelte.ts';
 	import { bytes, count } from '#lib/format.ts';
 	import ShowAll from './ShowAll.svelte';
@@ -28,9 +29,6 @@
 		manage: boolean;
 	}
 	let { id, sync, manage }: Props = $props();
-
-	/** Removing the files coversync didn't put there, waiting for its confirmation. */
-	let confirmRemove = $state(false);
 
 	const files = (n: number) => `${count(n)} ${n === 1 ? 'file' : 'files'}`;
 	/** "12 files (1.2 GB)", the size only when there is one. */
@@ -105,7 +103,20 @@
 	const FIRST = 3;
 
 	async function removeOther() {
-		if (await devices.syncAction(id, 'remove_other')) confirmRemove = false;
+		const device = id;
+		const amount = sized(sync.other);
+		const yes = await ask({
+			title: 'Remove unmanaged files?',
+			text: `${amount} not managed by coversync will be deleted from the device.`,
+			action: 'Remove',
+			danger: true,
+			// Not files a check finds while it asks.
+			still: () => {
+				const now = devices.syncStates[device];
+				return !!now && sized(now.other) === amount;
+			}
+		});
+		if (yes) await devices.syncAction(device, 'remove_other');
 	}
 </script>
 
@@ -308,20 +319,10 @@
 				{sized(sync.other)} not managed by coversync (currently kept).
 			</p>
 			{#if manage}
-				{#if confirmRemove}
-					<div class="actions" in:fade={{ duration: 150 }}>
-						<span class="muted">Remove unmanaged files from device?</span>
-						<button class="btn sm" onclick={() => (confirmRemove = false)}>Cancel</button>
-						<button class="btn sm danger" onclick={removeOther} disabled={!!busy}>
-							{#if busy === 'remove_other'}<span class="spin"><LoaderCircle size={14} /></span>{/if}
-							Remove
-						</button>
-					</div>
-				{:else}
-					<button class="btn sm" onclick={() => (confirmRemove = true)} disabled={!!busy}>
-						Remove them
-					</button>
-				{/if}
+				<button class="btn sm" onclick={removeOther} disabled={!!busy}>
+					{#if busy === 'remove_other'}<span class="spin"><LoaderCircle size={14} /></span>{/if}
+					Remove them
+				</button>
 			{/if}
 		</div>
 	{/if}

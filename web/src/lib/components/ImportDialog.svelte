@@ -604,6 +604,7 @@
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
+			e.preventDefault();
 			e.stopPropagation();
 			onclose();
 		} else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
