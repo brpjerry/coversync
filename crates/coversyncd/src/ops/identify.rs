@@ -39,8 +39,8 @@ where
             Snapshot::Failed { error } => {
                 return Err(coversync_core::Error::Invalid(error).into());
             }
-            Snapshot::Running { stage, done, total } => {
-                on_progress(stage, done, total).await;
+            Snapshot::Running(step) => {
+                on_progress(step.stage, step.done, step.total).await;
             }
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {

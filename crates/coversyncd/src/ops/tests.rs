@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use coversync_core::Collection;
+use coversync_core::identify::{Stage, Step};
 use coversync_core::rules::{CustomTag, CustomTagScope};
 
 use super::albums::{
@@ -19,7 +20,7 @@ use crate::Shared;
 use crate::events::Notice;
 use crate::samples::flac;
 use crate::scan_now;
-use crate::suggest::IdentifyRequest;
+use crate::suggest::{IdentifyRequest, Snapshot};
 
 fn setup_state(dir: &Path) -> Shared {
     let inbox = dir.join("inbox");
@@ -595,7 +596,12 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
     let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let album_id = "album-replaced".to_string();
-    state.identify.running(&album_id);
+    let step = Step {
+        stage: Stage::Reading,
+        done: 0,
+        total: 1,
+    };
+    state.identify.stand_in(&album_id, Snapshot::Running(step));
 
     let s = state.clone();
     let id_c = album_id.clone();

@@ -366,11 +366,7 @@ impl Client<'_> {
 
     /// A release with its tracks, credits, labels and genres.
     pub fn release(&self, id: &str) -> Result<Answer<Release>> {
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         self.get(
             &format!("{MUSICBRAINZ_URL}/release/{id}"),
             RELEASE_QUERY,
@@ -823,6 +819,17 @@ pub fn is_mbid(id: &str) -> bool {
         })
 }
 
+/// An error unless `id` is a MusicBrainz id.
+pub fn check_mbid(id: &str) -> Result<()> {
+    if is_mbid(id) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "'{id}' isn't a valid MusicBrainz ID."
+        )))
+    }
+}
+
 /// The body of MusicBrainz's answer to a request.
 fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
     if cfg!(test) {
@@ -935,11 +942,7 @@ pub fn front_cover(
     ];
     for (path, id, from) in places {
         let Some(id) = id else { continue };
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         for size in ["front", "front-1200"] {
             match fetch_image(
                 &format!("{COVER_ART_URL}/{path}/{id}/{size}"),
