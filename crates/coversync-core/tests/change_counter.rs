@@ -326,8 +326,7 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
     let old_album = s.import(&s.inbox_album()).album_id;
     assert_eq!(s.library().generation, 1);
 
-    // What the tag editor's save does: write the files, index them again,
-    // and drop covers of albums left without tracks.
+    // What the tag editor's save does: write the files and index them again.
     let tracks = s.lib.album(&old_album).unwrap().unwrap().tracks;
     let mut stats = Vec::new();
     for t in tracks {
@@ -336,7 +335,6 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
         stats.push(scan::stat(path, &root, Collection::Library).unwrap());
     }
     scan::index_files(&s.lib, stats, &s.progress).unwrap();
-    s.lib.remove_paths(&[]).unwrap();
 
     assert_eq!(s.library().generation, 2);
     // The album's id changed with its title; its tracks, at the same

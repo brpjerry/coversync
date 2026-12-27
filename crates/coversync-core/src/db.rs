@@ -442,19 +442,6 @@ fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Forget the covers of albums with no track left. Not while no Library is
-/// open: all its albums look gone then, and once it's back, devices would
-/// delete their covers until a scan had found them again.
-fn forget_orphans(conn: &Connection) -> Result<()> {
-    if library_root(conn)?.is_some() {
-        conn.execute(
-            "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
-            [],
-        )?;
-    }
-    Ok(())
-}
-
 /// Give the Library database in `schema` a new id if its counter is lower
 /// than this installation has seen it reach. It was restored from an older
 /// copy, so the generations clients saw beyond its counter will be reused
@@ -1583,7 +1570,7 @@ impl Library {
     /// away from leaves its files out. Each database that takes a row counts
     /// one change, which every row it took carries.
     pub fn upsert(&self, batch: &[IndexedFile]) -> Result<()> {
-        self.write_rows(batch, &[], None, false)
+        self.upsert_moving(batch, &[], None)
     }
 
     /// [`upsert`](Self::upsert), after giving the Library tracks at each
@@ -1592,23 +1579,12 @@ impl Library {
     /// it had (see [`moves_schema`]). Tracks can trade paths. A row already at
     /// a path a track moves to, for a file gone meanwhile, goes. With
     /// `batch_id`, the record of those moves (see [`Self::record_moves`])
-    /// goes in the same transaction. For a tag save: the covers of albums
-    /// left with no track (a new title is a new id) go too.
+    /// goes in the same transaction.
     pub fn upsert_moving(
         &self,
         batch: &[IndexedFile],
         moved: &[(PathBuf, PathBuf)],
         batch_id: Option<&str>,
-    ) -> Result<()> {
-        self.write_rows(batch, moved, batch_id, true)
-    }
-
-    fn write_rows(
-        &self,
-        batch: &[IndexedFile],
-        moved: &[(PathBuf, PathBuf)],
-        batch_id: Option<&str>,
-        tidy_covers: bool,
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -1805,10 +1781,6 @@ impl Library {
         if lib_wrote {
             put_setting(&tx, "lib", GENERATION, &lib_next)?;
         }
-        // Albums a save left with no track (a new title is a new id).
-        if tidy_covers {
-            forget_orphans(&tx)?;
-        }
         tx.commit()?;
         if lib_wrote {
             remember_library(&conn);
@@ -1859,7 +1831,6 @@ impl Library {
         if lib_gone > 0 {
             bump(&tx)?;
         }
-        forget_orphans(&tx)?;
         tx.commit()?;
         if lib_gone > 0 {
             remember_library(&conn);
@@ -2581,12 +2552,6 @@ impl Library {
         Ok(())
     }
 
-    /// Forget the covers of albums with no track left (a tag save's new
-    /// title is a new id), as [`Self::upsert_moving`] does with its rows.
-    pub fn forget_orphan_covers(&self) -> Result<()> {
-        forget_orphans(&self.conn())
-    }
-
     /// Forget recorded moves: `seqs` of `batch`, or all of it.
     pub fn forget_moves(&self, batch: &str, seqs: Option<&[i64]>) -> Result<()> {
         let conn = self.conn();
@@ -2658,9 +2623,18 @@ impl Library {
 
     /// Albums whose cover data is missing or stale: their tracks changed, or
     /// their image files did, going by `images`, which a scan found in each
-    /// folder.
+    /// folder. Forgets the covers of albums with no track left first.
     pub fn cover_jobs(&self, images: Option<&HashMap<PathBuf, u64>>) -> Result<Vec<CoverJob>> {
         let conn = self.conn();
+        // Not while no Library is open: all its albums look gone then, and
+        // once it's back, devices would delete their covers until a scan had
+        // found them again.
+        if library_root(&conn)?.is_some() {
+            conn.execute(
+                "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
+                [],
+            )?;
+        }
         let mut stmt = conn.prepare(
             "SELECT t.album_id, t.album_dir, MIN(t.path),
                     MAX(t.mtime) || ':' || COUNT(*)

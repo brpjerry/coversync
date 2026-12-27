@@ -149,8 +149,8 @@ async fn the_engine_follows_the_library() {
     assert_eq!((r.files, r.deleted), (0, 1));
     assert_eq!(folders(&root), ["Album One"]);
 
-    // A Library restored from a backup: the same bytes, new files and new
-    // track ids. Nothing downloads again.
+    // A Library restored from a backup: the same bytes in new files. Nothing
+    // downloads again.
     let before = tree(&root);
     let backup = d.dir.join("backup");
     std::fs::rename(&d.library, &backup).unwrap();
