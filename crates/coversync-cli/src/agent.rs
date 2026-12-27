@@ -246,9 +246,8 @@ fn summary(report: &Report) -> String {
     };
     let said = report.message.as_deref().filter(|m| !m.is_empty());
     match (report.outcome, said) {
-        // They come with the server's next target.
         (Some(Outcome::Complete), _) if report.preparing > 0 => format!(
-            "Waiting for the server to prepare files ({} left).",
+            "Synced what was ready. The server was still preparing files ({} left).",
             report.preparing
         ),
         (Some(Outcome::Complete), _) if did.is_empty() => "Up to date.".to_owned(),
@@ -832,7 +831,7 @@ mod tests {
         report.preparing = 2;
         assert_eq!(
             summary(&report),
-            "Waiting for the server to prepare files (2 left)."
+            "Synced what was ready. The server was still preparing files (2 left)."
         );
         report.outcome = Some(Outcome::Partial);
         assert_eq!(

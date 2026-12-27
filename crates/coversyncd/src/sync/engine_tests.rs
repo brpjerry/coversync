@@ -752,7 +752,8 @@ async fn a_file_that_grew_on_the_server_doesnt_hold_up_the_others() {
 
 // Bugs caught: 1, False positives: 1
 // (The scan the server starts when a download finds its file changed ran at
-// the same time as the test's own, and dropped the hashes that had just made.)
+// the same time as the test's own, and dropped the hashes the test had just
+// made.)
 #[tokio::test]
 async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     let d = Daemon::new();

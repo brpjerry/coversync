@@ -324,10 +324,8 @@ async fn files_edited_during_a_sync_follow_once_the_server_has_hashed_them() {
     d.scan();
     crate::spawn_hashes(d.state.clone());
     drop(moving);
-    until(&a.lines, "waiting for the server", || {
-        a.lines
-            .said("Waiting for the server to prepare files (3 left)")
-            > 0
+    until(&a.lines, "the sync ending without the edited files", || {
+        a.lines.said("still preparing files (3 left)") > 0
     })
     .await;
     assert_eq!(a.syncs(), before);
