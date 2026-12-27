@@ -3085,32 +3085,6 @@ impl Library {
         Ok(self.conn().execute("DELETE FROM hidden", [])? as u32)
     }
 
-    /// Inbox tracks with a value longer than its limit in `limits` (kind,
-    /// characters), as (album id, track id), the most shortened first.
-    pub fn overlong(&self, limits: &[(String, usize)]) -> Result<Vec<(String, i64)>> {
-        let mut out: Vec<(usize, String, i64)> = self
-            .all_tracks(Collection::Inbox)?
-            .into_iter()
-            .filter_map(|r| {
-                let values: HashMap<String, String> =
-                    serde_json::from_str(&r.values).unwrap_or_default();
-                let cut: usize = limits
-                    .iter()
-                    .filter_map(|(kind, max)| {
-                        let len = values.get(kind.as_str())?.trim().chars().count();
-                        Some(len.saturating_sub(*max))
-                    })
-                    .sum();
-                (cut > 0).then_some((cut, r.track.album_id, r.track.id))
-            })
-            .collect();
-        out.sort_by_key(|(cut, _, _)| std::cmp::Reverse(*cut));
-        Ok(out
-            .into_iter()
-            .map(|(_, album, track)| (album, track))
-            .collect())
-    }
-
     /// Check indexed Library and Inbox albums against `template` (with optional
     /// `collection_override` for preview scenarios). Returns
     /// `Some((album_count, sample_title, sample_folders))` when any album whose

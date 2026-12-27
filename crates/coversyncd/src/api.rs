@@ -614,7 +614,8 @@ pub(crate) struct PreviewQuery {
     pub separator: Option<String>,
     /// Optional collection override for preview ("" simulates no collection).
     pub collection: Option<String>,
-    /// True when previewing a device's folder structure (skips Library split warning).
+    /// True for a device's own folder structure: files with missing tags get
+    /// their path, too, and a split album gives no warning.
     #[serde(default)]
     #[schemars(skip)]
     pub device: bool,
@@ -668,31 +669,8 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                 });
             }
         };
-        // With length limits, albums with values a limit cuts come first, so
-        // the preview shows what gets cut.
-        let limits = t.limits();
-        let overlong = if limits.is_empty() {
-            Vec::new()
-        } else {
-            s.lib.overlong(&limits)?
-        };
-        let cut: std::collections::HashSet<i64> = overlong.iter().map(|(_, t)| *t).collect();
-        let mut albums: Vec<String> = Vec::new();
-        for (album, _) in &overlong {
-            if albums.len() == 6 {
-                break;
-            }
-            if !albums.contains(album) {
-                albums.push(album.clone());
-            }
-        }
-        for col in [Collection::Inbox, Collection::Library] {
-            for id in s.lib.album_ids(col, Some(24))? {
-                if !albums.contains(&id) {
-                    albums.push(id);
-                }
-            }
-        }
+        let mut albums = s.lib.album_ids(Collection::Inbox, Some(24))?;
+        albums.extend(s.lib.album_ids(Collection::Library, Some(24))?);
         let warning = if q.device {
             None
         } else {
@@ -712,11 +690,9 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
         };
         let mut examples = Vec::new();
         for album_id in &albums {
-            let Some(mut detail) = s.lib.album(album_id)? else {
+            let Some(detail) = s.lib.album(album_id)? else {
                 continue;
             };
-            // Shortened tracks first; otherwise in album order.
-            detail.tracks.sort_by_key(|t| !cut.contains(&t.id));
             let mut found = Vec::new();
             for track in detail.tracks.iter().take(3) {
                 let Some(path) = s.lib.track_path(track.id)? else {
@@ -739,20 +715,19 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     .extension()
                     .map(|e| e.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let (to, missing) = match t.render(&values, &ext) {
-                    Ok(p) => (Some(p.display().to_string()), vec![]),
-                    Err(m) => (None, m),
-                };
+                let (to, missing) = t.render_partial(&values, &ext);
+                // A sync leaves missing values out; an import needs them.
+                let goes = q.device || missing.is_empty();
                 found.push(PreviewExample {
                     from: track.rel_path.clone(),
-                    to,
+                    to: goes.then(|| to.display().to_string()),
                     missing,
                 });
             }
             if found.is_empty() {
                 continue;
             }
-            let complete = found.iter().all(|e| e.to.is_some());
+            let complete = found.iter().all(|e| e.missing.is_empty());
             if complete || examples.is_empty() {
                 examples = found;
             }
@@ -4423,6 +4398,51 @@ mod tests {
             "{:?}",
             cleared.examples
         );
+    }
+
+    // A device gets its files even when they lack tags, so its preview shows
+    // the paths the sync gives them. The Library's says what an import needs.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_devices_preview_gives_files_with_missing_tags_their_synced_path() {
+        let (state, _, _dir) = editing_daemon();
+        let structure = "{album_artist}/{year} - {album}/{title}";
+        let preview = |device| {
+            structure_preview(
+                State(state.clone()),
+                Query(PreviewQuery {
+                    structure: structure.into(),
+                    device,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let settings = coversync_core::sync::DeviceSettings {
+            structure: Some(structure.into()),
+            ..Default::default()
+        };
+        let sync = coversync_core::sync::DeviceSync {
+            version: 1,
+            settings,
+        };
+        let template = Template::parse(structure, &[]).unwrap();
+        let catalog = state.lib.sync_catalog(true).unwrap().unwrap();
+        let synced: HashMap<String, String> =
+            coversync_core::sync::device_paths(catalog, &sync, Some(template))
+                .files
+                .into_iter()
+                .map(|f| (f.source, f.path))
+                .collect();
+        let Json(device) = preview(true).await.unwrap();
+        assert!(!device.examples.is_empty());
+        for e in &device.examples {
+            assert_eq!(e.to.as_ref(), synced.get(&e.from));
+        }
+
+        let Json(library) = preview(false).await.unwrap();
+        assert_eq!(library.examples[0].to, None);
+        assert_eq!(library.examples[0].missing, ["year"]);
     }
 
     // Bugs caught: 1, False positives: 3
