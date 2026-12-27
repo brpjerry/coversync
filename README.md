@@ -1101,9 +1101,9 @@ device**.
   (detected via UPower, i.e., not on battery). An active automatic sync stops if
   these conditions stop being met—due to network, power, or settings changes—and
   resumes once they are met again. **Sync now** always runs immediately
-  regardless of conditions. Machines without NetworkManager or UPower are
-  treated as unmetered and on AC power, and so is one where they don't respond
-  within 10 seconds of the agent's start.
+  regardless of conditions. Without NetworkManager, the network counts as
+  unmetered, and without UPower, the computer as on AC power. The same goes for
+  a service that takes over 10 seconds to respond when the agent starts.
 - **Server and network outages** are retried automatically. Failed syncs retry
   after 30 seconds with doubling intervals up to 10 minutes (or 5 minutes up to
   1 hour for local folder errors).

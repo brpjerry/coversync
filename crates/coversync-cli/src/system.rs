@@ -60,9 +60,9 @@ impl System {
         )
     }
 
-    /// The desktop's services, listened to from here on. Waits for what
-    /// they say first, so that no sync starts before the network is known
-    /// to be metered or not.
+    /// The desktop's services, listened to from here on. Waits for each
+    /// one's first answer, or for its time to be up, so that no sync starts
+    /// before NetworkManager could say that the network is metered.
     pub async fn desktop() -> System {
         let (system, Feed { conditions, wakes }) = System::manual(Conditions::FINE);
         let bus = match within(Connection::system()).await {
