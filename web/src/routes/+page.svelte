@@ -1214,7 +1214,7 @@
 	async function startImport(album: Album, edits?: ImportEdits) {
 		// Taken as off until Inbox setup has loaded: the editor's Import
 		// still brings suggestions, if they're on, in the dialog.
-		if (!edits && !inboxSetup.saved.suggestions) {
+		if (!edits && !inboxSetup.saved.suggestions.enabled) {
 			await open(album);
 			sheet?.edit();
 			return;
@@ -1340,7 +1340,7 @@
 			return false;
 		}
 		batch?.close();
-		const b = new ImportBatch(list, inboxSetup.saved.suggestions);
+		const b = new ImportBatch(list, inboxSetup.saved.suggestions.enabled);
 		batch = b;
 		void b.loadPlans();
 		void showBatchItem(0);
