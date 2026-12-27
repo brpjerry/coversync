@@ -818,6 +818,7 @@
 
 	.result {
 		display: grid;
+		align-content: start;
 		justify-items: center;
 		gap: 6px;
 		padding: 28px 30px 8px;
