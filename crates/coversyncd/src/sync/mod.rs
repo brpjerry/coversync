@@ -185,7 +185,11 @@ pub fn preparing_now(state: &Shared) -> bool {
 /// The watcher relies on that: it takes another target for a change. Files
 /// it lacks start being made. Blocking.
 pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
-    let sync = state.auth.device_sync(device)?.ok_or(NoTarget::NoDevice)?;
+    let sync = state
+        .auth
+        .store
+        .device_sync(device)?
+        .ok_or(NoTarget::NoDevice)?;
     let capabilities = state.sync.store.device(device)?.capabilities;
     // Read before what they stand for, so a change meanwhile is seen next time.
     let covers_seen = state.sync.covers.load(Ordering::SeqCst);
@@ -371,6 +375,7 @@ fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
         .collect();
     let widths: HashSet<u32> = state
         .auth
+        .store
         .device_syncs()?
         .into_values()
         .map(|sync| sync.settings.art)
@@ -396,7 +401,7 @@ fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
 
 /// Every device's sync may look different now: Sync setup reads them again.
 fn tell_browsers(state: &Shared) {
-    if let Ok(devices) = state.auth.device_syncs() {
+    if let Ok(devices) = state.auth.store.device_syncs() {
         for device in devices.into_keys() {
             state
                 .events
@@ -456,7 +461,7 @@ fn look(state: &Shared, seen: &mut Seen) -> bool {
             seen.art = Some(art);
         }
         let mut targets = BTreeMap::new();
-        for device in state.auth.device_syncs()?.into_keys() {
+        for device in state.auth.store.device_syncs()?.into_keys() {
             let target = target(state, device);
             if let Err(NoTarget::Failed(e) | NoTarget::BadStructure(e)) = &target {
                 errors.push(format!("device {device}: {e}"));

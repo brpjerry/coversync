@@ -166,28 +166,6 @@ impl Store {
         // those in full.
         conn.execute_batch("PRAGMA synchronous = NORMAL")?;
         conn.execute_batch(SCHEMA)?;
-        // Tables made before files recorded what they're of.
-        for column in ["track INTEGER", "album TEXT"] {
-            let name = column.split(' ').next().expect("a name");
-            let has: bool = conn
-                .prepare("SELECT 1 FROM pragma_table_info('sync_inventory') WHERE name = ?1")?
-                .exists([name])?;
-            if !has {
-                conn.execute_batch(&format!("ALTER TABLE sync_inventory ADD COLUMN {column}"))?;
-            }
-        }
-        // A build that was never released recorded files a check couldn't
-        // match as the device's, with content "unknown": they're files of
-        // the user's own, like any other.
-        conn.execute_batch(
-            "BEGIN;
-             UPDATE sync_devices SET remove_other = 0 WHERE device_id IN
-                (SELECT device_id FROM sync_inventory WHERE hash = 'unknown');
-             INSERT OR REPLACE INTO sync_other (device_id, path, size)
-                SELECT device_id, path, size FROM sync_inventory WHERE hash = 'unknown';
-             DELETE FROM sync_inventory WHERE hash = 'unknown';
-             COMMIT;",
-        )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

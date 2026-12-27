@@ -123,7 +123,7 @@ impl Daemon {
     pub(super) fn device(&self, scope: Scope) -> (i64, String) {
         self.state
             .auth
-            .store()
+            .store
             .add_device("Test device", scope, coversync_core::now())
             .unwrap()
     }
@@ -131,7 +131,7 @@ impl Daemon {
     pub(super) fn settings(&self, device: i64, settings: DeviceSettings) {
         self.state
             .auth
-            .store()
+            .store
             .set_device_sync(device, &settings.normalize(&[]).unwrap())
             .unwrap();
         self.state.sync.changed();
@@ -1008,7 +1008,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
     );
     // A removed device is turned away at once; the others aren't.
     let (_, other) = d.device(Scope::Sync);
-    d.state.auth.store().remove_device(id).unwrap();
+    d.state.auth.store.remove_device(id).unwrap();
     let res = d
         .call("GET", "/api/sync/v1/status", &token, None, &[])
         .await;
@@ -1044,7 +1044,7 @@ async fn the_watcher_sees_what_moves_a_target() {
             structure: Some(structure.into()),
             ..Default::default()
         };
-        d.state.auth.store().set_device_sync(id, &settings).unwrap();
+        d.state.auth.store.set_device_sync(id, &settings).unwrap();
     };
     let rules = |change: &dyn Fn(&mut coversync_core::rules::Rules)| {
         let mut setup = d.state.lib.library_setup().unwrap();

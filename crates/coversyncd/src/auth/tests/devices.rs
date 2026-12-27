@@ -131,9 +131,6 @@ async fn pairing_by_typed_code_and_by_link() {
     assert!(token.starts_with("cst_") && token.len() == 47, "{token}");
     assert_eq!(b["name"], "Pixel 8");
     assert_eq!(b["scope"], "manage");
-    assert_eq!(b["server"]["version"], env!("CARGO_PKG_VERSION"));
-    assert!(b["server"]["name"].is_string());
-    assert_eq!(b["library_id"], Value::Null);
 
     // The dialog shows who it was.
     let status = app.pairing(&cookie, id).await;
@@ -763,7 +760,7 @@ async fn using_a_token_notes_where_from_and_the_app_version() {
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    app.state.auth.store().forget_last_seen(device).unwrap();
+    app.state.auth.store.forget_last_seen(device).unwrap();
     let mut req = bearer("/api/status", &token);
     req.headers_mut()
         .insert("coversync-app-version", "0.2.0".parse().unwrap());
@@ -773,7 +770,7 @@ async fn using_a_token_notes_where_from_and_the_app_version() {
     );
     // Written in the background.
     for _ in 0..250 {
-        let d = app.state.auth.store().device_info(device).unwrap().unwrap();
+        let d = app.state.auth.store.device_info(device).unwrap().unwrap();
         if d.last_seen_at.is_some() {
             assert_eq!(d.last_ip.as_deref(), Some("192.168.1.77"));
             assert_eq!(d.app_version.as_deref(), Some("0.2.0"));
@@ -803,7 +800,7 @@ async fn what_a_device_says_about_itself_is_trimmed_and_optional() {
             .pair_from(LOCAL, request("POST", "/api/pair", None, Some(body)))
             .await;
         let (device, _) = paired(res).await;
-        let d = app.state.auth.store().device_info(device).unwrap().unwrap();
+        let d = app.state.auth.store.device_info(device).unwrap().unwrap();
         assert_eq!(
             [d.platform, d.app_version, d.hostname]
                 .each_ref()

@@ -29,7 +29,7 @@ fn setup_mcp_state(dir: &Path) -> (Shared, Client) {
     std::fs::create_dir_all(&inbox).unwrap();
     std::fs::create_dir_all(&library).unwrap();
     let state = test_state(dir);
-    let store = state.auth.store();
+    let store = &state.auth.store;
     store
         .set_password_hash("$argon2id$v=19$m=19456,t=2,p=1$fake$hash", 1)
         .unwrap();
@@ -140,7 +140,7 @@ fn album_id(list: &Value, index: usize) -> String {
 async fn mcp_requires_manage_auth_and_enforces_origin() {
     let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
-    let store = state.auth.store();
+    let store = &state.auth.store;
     let (id, manage) = store.add_device("other", Scope::Manage, 1).unwrap();
     let (_, sync) = store.add_device("sync-only", Scope::Sync, 1).unwrap();
     let init = json!({

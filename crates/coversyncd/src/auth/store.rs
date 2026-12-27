@@ -39,13 +39,30 @@ CREATE TABLE IF NOT EXISTS pairing_setup (
     ca_path    TEXT,
     allow_http INTEGER NOT NULL DEFAULT 0
 );
-"#;
-
-/// Each device's sync settings (`DeviceSettings` as JSON) and their
-/// version, which goes up with each change. The trigger removes them with
-/// their device, whichever build removes it. Made after [`migrate`], since
-/// rebuilding the devices table drops its triggers.
-const SYNC_SCHEMA: &str = r#"
+-- Apps and devices, each with its own token; only the token's SHA-256 is
+-- kept. Older servers could revoke a device (revoked_at), which refuses its
+-- token but keeps its entry. Ids are never reused (AUTOINCREMENT), so a page
+-- or app holding a removed device's id can't reach another device with it.
+CREATE TABLE IF NOT EXISTS devices (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT NOT NULL,
+    scope        TEXT NOT NULL CHECK (scope IN ('manage', 'sync')),
+    token_hash   BLOB NOT NULL UNIQUE,
+    created_at   INTEGER NOT NULL,
+    last_seen_at INTEGER,
+    revoked_at   INTEGER,
+    -- What the device said about itself when it paired, and since.
+    platform     TEXT,
+    hostname     TEXT,
+    app_version  TEXT,
+    -- The address its token was last used from.
+    last_ip      TEXT,
+    -- When its current token was issued: pairing again replaces it.
+    paired_at    INTEGER
+);
+-- Each device's sync settings (DeviceSettings as JSON) and their version,
+-- which goes up with each change. The trigger removes them with their
+-- device, whichever build removes it.
 CREATE TABLE IF NOT EXISTS device_sync (
     device_id INTEGER PRIMARY KEY,
     version   INTEGER NOT NULL,
@@ -54,53 +71,6 @@ CREATE TABLE IF NOT EXISTS device_sync (
 CREATE TRIGGER IF NOT EXISTS device_sync_removed AFTER DELETE ON devices
 BEGIN DELETE FROM device_sync WHERE device_id = OLD.id; END;
 "#;
-
-/// The devices table, made as `name`: `devices`, or the copy [`migrate`]
-/// rebuilds an older one in.
-///
-/// Apps and devices, each with its own token; only the token's SHA-256 is
-/// kept. Older servers could revoke a device (`revoked_at`), which refuses its
-/// token but keeps its entry. Ids are never
-/// reused (AUTOINCREMENT), so a page or app holding a removed device's id
-/// can't reach another device with it.
-fn devices_table(name: &str) -> String {
-    format!(
-        "CREATE TABLE IF NOT EXISTS {name} (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            name         TEXT NOT NULL,
-            scope        TEXT NOT NULL CHECK (scope IN ('manage', 'sync')),
-            token_hash   BLOB NOT NULL UNIQUE,
-            created_at   INTEGER NOT NULL,
-            last_seen_at INTEGER,
-            revoked_at   INTEGER,
-            -- What the device said about itself when it paired, and since.
-            platform     TEXT,
-            hostname     TEXT,
-            app_version  TEXT,
-            -- The address its token was last used from.
-            last_ip      TEXT,
-            -- When its current token was issued: pairing again replaces it.
-            paired_at    INTEGER
-        );"
-    )
-}
-
-/// The table's columns, in order. Before devices could pair, it had the
-/// first seven, and no AUTOINCREMENT.
-const DEVICE_COLUMNS: &[&str] = &[
-    "id",
-    "name",
-    "scope",
-    "token_hash",
-    "created_at",
-    "last_seen_at",
-    "revoked_at",
-    "platform",
-    "hostname",
-    "app_version",
-    "last_ip",
-    "paired_at",
-];
 
 /// A session ends after this long without a request (90 days).
 pub const SESSION_IDLE: i64 = 90 * 24 * 3600;
@@ -243,7 +213,7 @@ pub struct DeviceInfo {
 }
 
 const DEVICE_INFO: &str = "SELECT id, name, scope, platform, hostname, app_version, created_at,
-        COALESCE(paired_at, created_at), last_seen_at, last_ip, revoked_at FROM devices";
+        paired_at, last_seen_at, last_ip, revoked_at FROM devices";
 
 fn device_info(r: &rusqlite::Row) -> rusqlite::Result<DeviceInfo> {
     Ok(DeviceInfo {
@@ -293,11 +263,8 @@ impl Store {
     /// Open the login tables in the local database at `path`, creating them
     /// if need be.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
-        let mut conn = Connection::open(path)?;
+        let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(&devices_table("devices"))?;
-        migrate(&mut conn)?;
-        conn.execute_batch(SYNC_SCHEMA)?;
         let uses = Connection::open(path)?;
         // Losing the last of these to a power cut costs nothing.
         uses.execute_batch("PRAGMA synchronous = NORMAL")?;
@@ -675,51 +642,6 @@ fn sync_row(version: Option<i64>, settings: Option<String>) -> DeviceSync {
     }
 }
 
-/// Rebuild a `devices` table from before pairing: it lacks the later columns,
-/// and without AUTOINCREMENT a removed device's id could be given to the
-/// next one. Its rows are copied over, ids and all. In one write transaction,
-/// so `set-password` run while the service starts can't do it twice.
-fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    /// The columns the table has, if it needs rebuilding.
-    fn outdated(conn: &Connection) -> rusqlite::Result<Option<Vec<String>>> {
-        let sql: String = conn.query_row(
-            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'devices'",
-            [],
-            |r| r.get(0),
-        )?;
-        let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('devices')")?;
-        let present: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        let current = sql.to_ascii_uppercase().contains("AUTOINCREMENT")
-            && DEVICE_COLUMNS
-                .iter()
-                .all(|c| present.iter().any(|p| p == c));
-        Ok((!current).then_some(present))
-    }
-    if outdated(conn)?.is_none() {
-        return Ok(());
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(present) = outdated(&tx)? {
-        let columns = DEVICE_COLUMNS
-            .iter()
-            .filter(|c| present.iter().any(|p| p == *c))
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        tx.execute_batch(&format!(
-            "DROP TABLE IF EXISTS devices_rebuilt;
-             {}
-             INSERT INTO devices_rebuilt ({columns}) SELECT {columns} FROM devices;
-             DROP TABLE devices;
-             ALTER TABLE devices_rebuilt RENAME TO devices;",
-            devices_table("devices_rebuilt")
-        ))?;
-    }
-    tx.commit()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1061,65 +983,5 @@ mod tests {
             .unwrap();
         assert_eq!(left, [b]);
         assert_eq!(s.set_device_sync(a, &own).unwrap(), None);
-    }
-
-    #[test]
-    fn a_devices_table_from_before_pairing_is_rebuilt_in_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let path = dir.join("inbox.sqlite3");
-        // The table from before pairing, with two devices.
-        let old = Connection::open(&path).unwrap();
-        old.execute_batch(
-            "CREATE TABLE devices (
-                id INTEGER PRIMARY KEY, name TEXT NOT NULL,
-                scope TEXT NOT NULL CHECK (scope IN ('manage', 'sync')),
-                token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL,
-                last_seen_at INTEGER, revoked_at INTEGER);",
-        )
-        .unwrap();
-        let tokens = [new_token(), new_token()];
-        for (i, token) in tokens.iter().enumerate() {
-            old.execute(
-                "INSERT INTO devices (id, name, scope, token_hash, created_at, last_seen_at)
-                 VALUES (?1, 'Old', 'manage', ?2, 5, 7)",
-                params![i as i64 + 1, &digest(token)[..]],
-            )
-            .unwrap();
-        }
-        drop(old);
-
-        let s = Store::open(&path).unwrap();
-        let sql: String = s
-            .conn()
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE name = 'devices'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(sql.contains("AUTOINCREMENT"), "{sql}");
-        // The rows came along, ids and all.
-        let d = s.device(&tokens[1], 10).unwrap().unwrap();
-        assert_eq!(d.id, 2);
-        let info = s.device_info(2).unwrap().unwrap();
-        assert_eq!(
-            (info.created_at, info.paired_at, info.last_seen_at),
-            (5, 5, Some(7))
-        );
-        assert_eq!(info.platform, None);
-        s.touch_device(2, 10, Some("192.168.1.9"), None).unwrap();
-        assert_eq!(
-            s.device_info(2).unwrap().unwrap().last_ip.as_deref(),
-            Some("192.168.1.9")
-        );
-        // From here on, the highest id isn't handed out again.
-        s.remove_device(2).unwrap();
-        let (next, _) = s.add_device("New", Scope::Manage, 20).unwrap();
-        assert_eq!(next, 3);
-        // Opening it again changes nothing.
-        drop(s);
-        let s = Store::open(&path).unwrap();
-        assert_eq!(s.devices().unwrap().len(), 2);
     }
 }

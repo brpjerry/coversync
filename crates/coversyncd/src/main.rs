@@ -493,7 +493,7 @@ mod tests {
         let (_dir, state) = with_track(32 << 20);
         let (_, token) = state
             .auth
-            .store()
+            .store
             .add_device("Player", auth::store::Scope::Manage, 0)
             .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

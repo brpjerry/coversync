@@ -189,7 +189,7 @@ async fn a_structure_that_stops_working_moves_nothing() {
         structure: Some("{series}/{album}/{title}".into()),
         ..Default::default()
     };
-    d.state.auth.store().set_device_sync(id, &settings).unwrap();
+    d.state.auth.store.set_device_sync(id, &settings).unwrap();
     covers_made(&d, &token).await;
     let (root, storage) = folder(&d, "laptop");
     let e = engine(serve(&d).await, &token, storage, options());
@@ -1124,7 +1124,7 @@ async fn a_sync_notes_the_apps_version() {
     sync(&e).await;
     // Written in the background.
     for _ in 0..250 {
-        let device = d.state.auth.store().device_info(id).unwrap().unwrap();
+        let device = d.state.auth.store.device_info(id).unwrap().unwrap();
         if device.last_seen_at.is_some() {
             assert_eq!(device.app_version.as_deref(), Some("9.8.7"));
             return;

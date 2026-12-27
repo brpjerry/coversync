@@ -88,8 +88,8 @@ impl Target {
     /// whose new content isn't ready: its copy stays meanwhile, wherever it
     /// is. A file also stays where a track or cover that isn't ready goes, as
     /// its track or album may have a new id since. A file the server doesn't
-    /// know the owner of (one recorded before owners were, or of content that
-    /// has since left the target) stays while anything is being prepared.
+    /// know the owner of (its content has since left the target) stays while
+    /// anything is being prepared.
     pub fn waits(&self, path: &str, held: &Held) -> bool {
         match (held.track, &held.album) {
             (Some(track), _) => {

@@ -557,10 +557,9 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
   `/sync/state`; everything else returns 403).
 - **All endpoints under `/api` require authentication**, except `GET /api/hello`
-  (server name, `coversyncd` version, and supported API versions for client
-  discovery), login and logout endpoints, and `POST /api/pair`. Static UI assets
-  remain unauthenticated since they contain only application code and no user
-  data.
+  (`coversyncd` version and supported API versions for client discovery), login
+  and logout endpoints, and `POST /api/pair`. Static UI assets remain
+  unauthenticated since they contain only application code and no user data.
 - **Failed logins are rate-limited.** Each client gets 5 attempts, then 1 per
   minute; any client with remaining attempts is always checked, so the correct
   password always succeeds. Globally, 20 failures are allowed, then 1 every 6
@@ -667,8 +666,8 @@ without affecting other devices, and only the browser ever handles the password.
    for a token via `POST /api/pair` with `{"code", "platform", "app_version",
    "hostname"}` (all fields except `code` are optional). The code can be entered
    in any case, with or without the hyphen. The response includes `device_id`,
-   `token`, `name`, `scope`, `server` (name and version), and `library_id`. The
-   dialog then displays the paired device with a **Didn't request this? Remove** button.
+   `token`, `name`, and `scope`. The dialog then displays the paired device with
+   a **Didn't request this? Remove** button.
 
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping

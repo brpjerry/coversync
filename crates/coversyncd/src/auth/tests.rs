@@ -44,7 +44,7 @@ impl App {
         let hash = store::hash_password(password).unwrap();
         self.state
             .auth
-            .store()
+            .store
             .set_password_hash(&hash, now())
             .unwrap();
     }
@@ -52,7 +52,7 @@ impl App {
     fn device(&self, scope: Scope) -> (i64, String) {
         self.state
             .auth
-            .store()
+            .store
             .add_device("Test device", scope, now())
             .unwrap()
     }
@@ -436,7 +436,7 @@ async fn app_tokens_open_the_api_by_scope() {
             "{bad:?}"
         );
     }
-    app.state.auth.store().remove_device(id).unwrap();
+    app.state.auth.store.remove_device(id).unwrap();
     let res = app.send(bearer("/api/status", &token)).await;
     assert_eq!(
         code(res).await,
@@ -629,27 +629,6 @@ async fn what_a_login_is_served_stays_in_the_browser() {
             "{path}"
         );
     }
-    // Responses that set their own policy keep it, made private.
-    let res = |cache: Option<&'static str>| {
-        let mut r = StatusCode::OK.into_response();
-        if let Some(c) = cache {
-            r.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(c));
-        }
-        keep_private(&mut r);
-        r.headers()[header::CACHE_CONTROL]
-            .to_str()
-            .unwrap()
-            .to_owned()
-    };
-    assert_eq!(res(None), "private, no-cache");
-    assert_eq!(res(Some("no-cache")), "private, no-cache");
-    assert_eq!(
-        res(Some("private, max-age=31536000, immutable")),
-        "private, max-age=31536000, immutable"
-    );
-    assert_eq!(res(Some("public, max-age=60")), "private, max-age=60");
-    assert_eq!(res(Some("no-store")), "no-store");
 }
 
 #[tokio::test]
@@ -662,7 +641,6 @@ async fn hello_needs_no_login() {
     assert_eq!(b["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(b["api"], serde_json::json!(["1"]));
     assert_eq!(b["sync"], serde_json::json!(["1"]));
-    assert!(b["name"].is_string());
 }
 
 #[test]
@@ -792,6 +770,6 @@ fn set_password_works_on_a_new_state_directory() {
     assert!(!store.set_password_hash(&hash, now()).unwrap());
     // The service, started afterwards, finds it.
     let auth = Auth::open(&dir).unwrap();
-    let stored = auth.store().password_hash().unwrap().unwrap();
+    let stored = auth.store.password_hash().unwrap().unwrap();
     assert!(store::verify_password(PASSWORD, &stored));
 }
