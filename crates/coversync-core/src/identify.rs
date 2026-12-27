@@ -63,6 +63,12 @@ pub struct Step {
     pub total: u32,
 }
 
+impl Step {
+    pub fn new(stage: Stage, done: u32, total: u32) -> Self {
+        Self { stage, done, total }
+    }
+}
+
 /// How the release was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,28 +147,12 @@ pub struct Suggestion {
 }
 
 /// Romanized tags, for a release whose titles or names don't sort A–Z.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Romanization {
     /// The suggestions are romanized (otherwise in the original script).
     pub applied: bool,
-    /// People's names from Chinese, Japanese or Korean put the family name first.
-    pub family_first: bool,
-    /// The release whose Latin track titles were used, if one was.
-    pub tracklist: Option<Tracklist>,
-    /// Album, disc and track titles romanized; 0 when not applied.
-    pub titles: u32,
-    /// Artist and label names romanized.
-    pub names: u32,
-    /// Titles and names MusicBrainz has nothing Latin for.
+    /// Titles and names MusicBrainz has nothing Latin for; 0 when not applied.
     pub left: u32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Tracklist {
-    pub id: String,
-    pub title: String,
-    /// An English translation rather than a transliteration.
-    pub translated: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -314,7 +304,7 @@ impl Evidence {
     }
 
     /// A Latin-script tracklist of `release`: a linked one, else one among
-    /// the candidates sharing its recordings.
+    /// the candidates sharing its recordings. Three are tried.
     fn tracklist(
         &self,
         cache: &LookupCache,
@@ -333,14 +323,10 @@ impl Evidence {
                     && sorts_az(&c.title)
                     && c.track_count.is_some_and(|n| n == total || n == listed)
             })
-            .map(|c| c.id.clone())
+            .map(|c| &c.id)
+            .filter(|id| !linked.contains(id))
             .take(2);
-        let ids: Vec<String> = if linked.is_empty() {
-            others.collect()
-        } else {
-            linked
-        };
-        ids.iter().take(3).find_map(|id| {
+        linked.iter().chain(others).take(3).find_map(|id| {
             let list = self
                 .release(cache, id)
                 .inspect_err(|e| tracing::warn!("tracklist {id}: {e}"))
@@ -407,7 +393,7 @@ impl Evidence {
                 .inspect_err(|e| tracing::warn!("official release {id}: {e}"))
                 .ok()?
                 .value;
-            let same = linked.contains(id) || shares_recordings(source, &found);
+            let same = linked.contains(id) || romanize::shares_recordings(source, &found);
             (same && unofficial(&found).is_none()).then_some(found)
         })
     }
@@ -417,12 +403,6 @@ impl Evidence {
 /// pseudo-release, a withdrawn one or a bootleg, for example.
 fn unofficial(release: &Release) -> Option<&str> {
     release.status.as_deref().filter(|s| *s != "Official")
-}
-
-fn shares_recordings(a: &Release, b: &Release) -> bool {
-    let target = romanize::recordings(b);
-    let shared = romanize::recordings(a).intersection(&target).count();
-    !target.is_empty() && shared * 2 >= target.len()
 }
 
 #[derive(Debug, Deserialize)]
@@ -480,7 +460,7 @@ fn fold(v: &str) -> String {
 }
 
 /// Titles compared loosely: case, punctuation and spacing ignored.
-fn title_key(v: &str) -> String {
+pub(crate) fn title_key(v: &str) -> String {
     v.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -732,14 +712,11 @@ fn audio_candidates(
     // Tracks AcoustID linked to recordings, as identify counts them.
     let recognized = results
         .iter()
-        .filter(|r| {
-            r.iter()
-                .any(|x| x.score >= MIN_SCORE && !x.recordings.is_empty())
-        })
+        .filter(|r| r.iter().any(|x| !x.recordings.is_empty()))
         .count();
     let mut tallies: HashMap<&str, Tally> = HashMap::new();
     for (i, found) in results.iter().enumerate() {
-        for result in found.iter().filter(|r| r.score >= MIN_SCORE) {
+        for result in found {
             for rec in &result.recordings {
                 let credit = printed(&rec.artists);
                 let names =
@@ -1005,11 +982,9 @@ fn tag_candidates(
         saved = oldest(saved, search.saved);
         found = well_matched(tracks, search.value);
         if let (true, Some(artist)) = (found.is_empty(), artist) {
-            // That matched artists by name, so "Ushio Reira" missed 汐れいら,
-            // whose sort name it is, and compound credits like
-            // "Kanata; Kanemoto Hisako" missed 金元寿子. Look up the artist
-            // (and individual parts of a split credit) by sort name and alias
-            // too, and search by the resolved artist ids.
+            // That matched artists by name, so "Ushio Reira" missed 汐れいら, whose
+            // sort name it is. Look each artist of the credit up by sort name and
+            // alias too, and search by their ids.
             let parts = split.parts("artist", artist);
             let compound = parts.len() > 1;
             let queries: Vec<&str> = if compound {
@@ -1039,16 +1014,14 @@ fn tag_candidates(
                 }
             }
             if !alias_ids.is_empty() {
-                let id_refs: Vec<&str> = alias_ids.iter().map(String::as_str).collect();
-                let search = client.search_releases_by(album, &id_refs)?;
+                let search = client.search_releases_by(album, &alias_ids)?;
                 saved = oldest(saved, search.saved);
                 found = well_matched(tracks, search.value);
             }
             // Nearly any words match some Various Artists compilation.
             all_ids.retain(|id| id != mb::VARIOUS_ARTISTS);
             if found.is_empty() && !all_ids.is_empty() {
-                let id_refs: Vec<&str> = all_ids.iter().map(String::as_str).collect();
-                let mut search = client.search_releases_by_terms(album, &id_refs)?;
+                let mut search = client.search_releases_by_terms(album, &all_ids)?;
                 saved = oldest(saved, search.saved);
                 // One shared word is enough to be returned, so keep only titles
                 // whose words are a subset of the album's or vice versa.
@@ -1082,11 +1055,7 @@ pub fn identify(
 ) -> Result<Evidence> {
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let n = detail.tracks.len() as u32;
-    step(Step {
-        stage: Stage::Reading,
-        done: 0,
-        total: n,
-    });
+    step(Step::new(Stage::Reading, 0, n));
     let inbox = lib.inbox_setup()?;
     let read = import::read_album(lib, &detail, &inbox.autofill, false, split)?;
     let mut tracks: Vec<Local> = detail
@@ -1110,22 +1079,14 @@ pub fn identify(
     match (key, fpcalc_version()) {
         (Some(key), Some(_)) => {
             let done = AtomicU32::new(0);
-            step(Step {
-                stage: Stage::Fingerprinting,
-                done: 0,
-                total: n,
-            });
+            step(Step::new(Stage::Fingerprinting, 0, n));
             let prints: Vec<Option<Fingerprint>> = read
                 .par_iter()
                 .map(|t| {
                     let print = fingerprint(&t.path)
                         .inspect_err(|e| tracing::warn!("fingerprint: {e}"))
                         .ok();
-                    step(Step {
-                        stage: Stage::Fingerprinting,
-                        done: done.fetch_add(1, Ordering::Relaxed) + 1,
-                        total: n,
-                    });
+                    step(Step::new(Stage::Fingerprinting, done.fetch_add(1, Ordering::Relaxed) + 1, n));
                     print
                 })
                 .collect();
@@ -1145,15 +1106,12 @@ pub fn identify(
                     tracks.len()
                 ));
             }
-            step(Step {
-                stage: Stage::Acoustid,
-                done: 0,
-                total: fingerprinted,
-            });
+            step(Step::new(Stage::Acoustid, 0, fingerprinted));
             let prints: Vec<(u32, &str)> = sent.iter().map(|(_, d, f)| (*d, *f)).collect();
             let found = client.lookup(key, &prints)?;
             saved = found.saved;
-            for ((i, _, _), found) in sent.iter().zip(found.value) {
+            for ((i, _, _), mut found) in sent.iter().zip(found.value) {
+                found.retain(|r| r.score >= MIN_SCORE);
                 results[*i] = found;
             }
         }
@@ -1165,7 +1123,7 @@ pub fn identify(
         ),
     }
     for (track, found) in tracks.iter_mut().zip(&results) {
-        for result in found.iter().filter(|r| r.score >= MIN_SCORE) {
+        for result in found {
             for rec in &result.recordings {
                 track
                     .recordings
@@ -1182,11 +1140,7 @@ pub fn identify(
     // A search by title helps when the fingerprints don't settle it, or
     // point to a release with other tracks too (a box set, a compilation).
     if !trusted || !candidates.first().is_some_and(complete) {
-        step(Step {
-            stage: Stage::Searching,
-            done: 0,
-            total: 1,
-        });
+        step(Step::new(Stage::Searching, 0, 1));
         // The barcode, or the UPC some stores tag files with instead.
         let barcode = consensus(&tracks, "barcode")
             .and_then(as_barcode)
@@ -1227,7 +1181,7 @@ pub fn identify(
                 method = found_by;
                 let audio = std::mem::take(&mut candidates);
                 candidates = tagged.into_iter().map(|(_, c)| c).chain(audio).collect();
-            } else if let (true, Some(i)) = (trusted, exact) {
+            } else if let Some(i) = exact {
                 let bigger = candidates
                     .first()
                     .map(|c| c.title.clone())
@@ -1277,11 +1231,7 @@ pub fn identify(
         saved,
         releases: Mutex::default(),
     };
-    step(Step {
-        stage: Stage::Release,
-        done: 0,
-        total: 1,
-    });
+    step(Step::new(Stage::Release, 0, 1));
     evidence.prefer_official(client.cache)?;
     Ok(evidence)
 }
@@ -1316,51 +1266,26 @@ pub fn suggest(
     split: &Splitter,
     step: &(dyn Fn(Step) + Sync),
 ) -> Result<Identification> {
-    step(Step {
-        stage: Stage::Release,
-        done: 0,
-        total: 1,
-    });
+    step(Step::new(Stage::Release, 0, 1));
     let found = evidence.release(cache, release_id)?;
     let release = found.value;
     let mut saved = oldest(evidence.saved, found.saved);
     let (shown, romanization) = if !romanize::needs_romanizing(&release) {
         (None, None)
     } else if let Some(options) = romanize {
-        step(Step {
-            stage: Stage::Romanizing,
-            done: 0,
-            total: 1,
-        });
+        step(Step::new(Stage::Romanizing, 0, 1));
         let list = evidence.tracklist(cache, &release).map(|list| {
             saved = oldest(saved, list.saved);
             list.value
         });
-        let (romanized, counts) = romanize::romanize(&release, list.as_deref(), options);
-        let tracklist = list.map(|l| Tracklist {
-            id: l.id.clone(),
-            title: l.title.clone(),
-            translated: romanize::is_translation(&l, &release),
-        });
-        let info = Romanization {
+        let (romanized, left) = romanize::romanize(&release, list.as_deref(), options);
+        let note = Romanization {
             applied: true,
-            family_first: options.family_first,
-            tracklist,
-            titles: counts.titles,
-            names: counts.names,
-            left: counts.left,
+            left,
         };
-        (Some(romanized), Some(info))
+        (Some(romanized), Some(note))
     } else {
-        let info = Romanization {
-            applied: false,
-            family_first: false,
-            tracklist: None,
-            titles: 0,
-            names: 0,
-            left: 0,
-        };
-        (None, Some(info))
+        (None, Some(Romanization::default()))
     };
     let mut candidates = evidence.candidates.clone();
     // The picked release as fetched, and suggested: AcoustID's or a search's
@@ -1726,118 +1651,77 @@ fn joined(values: impl IntoIterator<Item = String>, separator: &str) -> Option<S
     (!seen.is_empty()).then(|| seen.join(separator))
 }
 
-fn push(out: &mut Vec<(&'static str, String)>, kind: &'static str, value: Option<String>) {
-    if let Some(v) = value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-    {
-        out.push((kind, v));
-    }
+/// The tags with a value, trimmed.
+fn filled<const N: usize>(
+    tags: [(&'static str, Option<String>); N],
+) -> Vec<(&'static str, String)> {
+    tags.into_iter()
+        .filter_map(|(kind, value)| Some((kind, value?.trim().to_string())))
+        .filter(|(_, value)| !value.is_empty())
+        .collect()
 }
 
 /// Values every track of the release shares; several of one kind are
 /// joined by `separator`.
 fn release_values(r: &Release, separator: &str) -> Vec<(&'static str, String)> {
-    let mut out = Vec::new();
-    let rg = r.release_group.as_ref();
-    push(&mut out, "album", Some(r.title.clone()));
-    push(
-        &mut out,
-        "album_artist",
-        Some(mb::credit_name(&r.artist_credit)),
-    );
-    push(
-        &mut out,
-        "album_artists",
-        joined(r.artist_credit.iter().map(|c| c.name.clone()), separator),
-    );
-    push(
-        &mut out,
-        "album_artist_sort",
-        Some(mb::credit_sort(&r.artist_credit)),
-    );
-    push(&mut out, "date", r.date.clone());
-    push(
-        &mut out,
-        "original_date",
-        rg.and_then(|g| g.first_release_date.clone()),
-    );
-    let genres = if r.genres.is_empty() {
-        rg.map(|g| g.genres.as_slice()).unwrap_or_default()
-    } else {
-        &r.genres
-    };
+    let credit = &r.artist_credit;
+    let names = credit.iter().map(|c| c.name.clone());
+    let ids = credit.iter().map(|c| c.artist.id.clone());
+    let various = credit
+        .first()
+        .is_some_and(|c| c.artist.id == mb::VARIOUS_ARTISTS);
+    let group = r.release_group.as_ref();
+    let mut genres: Vec<_> = r.genres.iter().collect();
+    if genres.is_empty() {
+        genres.extend(group.iter().flat_map(|g| &g.genres));
+    }
     // The most voted first; ties keep MusicBrainz's order.
-    let mut genres: Vec<_> = genres.iter().collect();
     genres.sort_by_key(|g| std::cmp::Reverse(g.count));
-    push(
-        &mut out,
-        "genre",
-        joined(genres.iter().map(|g| genre_case(&g.name)), separator),
-    );
-    let label = r.label_info.iter().find(|l| {
-        l.label.as_ref().is_some_and(|l| l.name != "[no label]") || l.catalog_number.is_some()
+    let release_type = group.and_then(|g| {
+        let primary = g.primary_type.as_ref()?.to_lowercase();
+        let rest = g.secondary_types.iter().map(|t| t.to_lowercase());
+        joined(std::iter::once(primary).chain(rest), separator)
     });
-    push(
-        &mut out,
-        "label",
-        label
-            .and_then(|l| l.label.as_ref())
-            .map(|l| l.name.clone())
-            .filter(|n| n != "[no label]"),
-    );
-    push(
-        &mut out,
-        "catalog_number",
-        label
-            .and_then(|l| l.catalog_number.clone())
-            .filter(|c| !c.eq_ignore_ascii_case("[none]")),
-    );
-    push(&mut out, "barcode", r.barcode.clone());
-    push(&mut out, "release_country", r.country.clone());
-    push(
-        &mut out,
-        "release_type",
-        rg.and_then(|g| {
-            let primary = g.primary_type.as_ref()?.to_lowercase();
-            let rest = g.secondary_types.iter().map(|t| t.to_lowercase());
-            joined(std::iter::once(primary).chain(rest), separator)
-        }),
-    );
-    push(
-        &mut out,
-        "disc_total",
-        (!r.media.is_empty()).then(|| r.media.len().to_string()),
-    );
-    push(&mut out, "mb_release_id", Some(r.id.clone()));
-    push(&mut out, "mb_release_group_id", rg.map(|g| g.id.clone()));
-    push(
-        &mut out,
-        "mb_release_artist_id",
-        joined(
-            r.artist_credit.iter().map(|c| c.artist.id.clone()),
-            separator,
+    let named =
+        |l: &mb::LabelInfo| Some(l.label.as_ref()?.name.clone()).filter(|n| n != "[no label]");
+    let label = r
+        .label_info
+        .iter()
+        .find(|l| named(l).is_some() || l.catalog_number.is_some());
+    let catalog_number = label
+        .and_then(|l| l.catalog_number.clone())
+        .filter(|c| !c.eq_ignore_ascii_case("[none]"));
+    let text = r.text.as_ref();
+    filled([
+        ("album", Some(r.title.clone())),
+        ("album_artist", Some(mb::credit_name(credit))),
+        ("album_artists", joined(names, separator)),
+        ("album_artist_sort", Some(mb::credit_sort(credit))),
+        ("date", r.date.clone()),
+        (
+            "original_date",
+            group.and_then(|g| g.first_release_date.clone()),
         ),
-    );
-    let first = r.artist_credit.first().map(|c| &c.artist.id);
-    push(
-        &mut out,
-        "compilation",
-        first
-            .filter(|id| *id == mb::VARIOUS_ARTISTS)
-            .map(|_| "1".to_string()),
-    );
-    push(
-        &mut out,
-        "script",
-        r.text.as_ref().and_then(|t| t.script.clone()),
-    );
-    push(
-        &mut out,
-        "language",
-        r.text.as_ref().and_then(|t| t.language.clone()),
-    );
-    out
+        (
+            "genre",
+            joined(genres.iter().map(|g| genre_case(&g.name)), separator),
+        ),
+        ("label", label.and_then(named)),
+        ("catalog_number", catalog_number),
+        ("barcode", r.barcode.clone()),
+        ("release_country", r.country.clone()),
+        ("release_type", release_type),
+        (
+            "disc_total",
+            (!r.media.is_empty()).then(|| r.media.len().to_string()),
+        ),
+        ("mb_release_id", Some(r.id.clone())),
+        ("mb_release_group_id", group.map(|g| g.id.clone())),
+        ("mb_release_artist_id", joined(ids, separator)),
+        ("compilation", various.then(|| "1".to_string())),
+        ("script", text.and_then(|t| t.script.clone())),
+        ("language", text.and_then(|t| t.language.clone())),
+    ])
 }
 
 /// Values for one track of the release; several of one kind are joined by
@@ -1849,60 +1733,34 @@ fn track_values(
     acoustid: Option<&str>,
     separator: &str,
 ) -> Vec<(&'static str, String)> {
-    let mut out = Vec::new();
     let credit = if track.artist_credit.is_empty() {
         &r.artist_credit
     } else {
         &track.artist_credit
     };
+    let names = credit.iter().map(|c| c.name.clone());
+    let ids = credit.iter().map(|c| c.artist.id.clone());
     // "[unknown]" is MusicBrainz's placeholder for a title it doesn't know:
     // the file's own stays. ("[untitled]" is a track released without one.)
     let known = !track.title.trim().eq_ignore_ascii_case("[unknown]");
-    push(&mut out, "title", known.then(|| track.title.clone()));
-    push(&mut out, "artist", Some(mb::credit_name(credit)));
-    push(
-        &mut out,
-        "artists",
-        joined(credit.iter().map(|c| c.name.clone()), separator),
-    );
-    push(&mut out, "artist_sort", Some(mb::credit_sort(credit)));
-    push(
-        &mut out,
-        "track_number",
-        track.position.map(|p| p.to_string()),
-    );
-    push(
-        &mut out,
-        "track_total",
-        Some(
-            medium
-                .track_count
-                .unwrap_or(medium.tracks.len() as u32)
-                .to_string(),
-        ),
-    );
-    push(
-        &mut out,
-        "disc_number",
-        medium.position.map(|p| p.to_string()),
-    );
-    push(&mut out, "media", medium.format.clone());
-    push(&mut out, "disc_subtitle", medium.title.clone());
-    push(&mut out, "mb_track_id", Some(track.id.clone()));
+    let total = medium.track_count.unwrap_or(medium.tracks.len() as u32);
     let recording = track.recording.as_ref();
-    push(&mut out, "mb_recording_id", recording.map(|r| r.id.clone()));
-    push(
-        &mut out,
-        "mb_artist_id",
-        joined(credit.iter().map(|c| c.artist.id.clone()), separator),
-    );
-    push(
-        &mut out,
-        "isrc",
-        recording.and_then(|r| r.isrcs.first().cloned()),
-    );
-    push(&mut out, "acoustid", acoustid.map(str::to_string));
-    out
+    filled([
+        ("title", known.then(|| track.title.clone())),
+        ("artist", Some(mb::credit_name(credit))),
+        ("artists", joined(names, separator)),
+        ("artist_sort", Some(mb::credit_sort(credit))),
+        ("track_number", track.position.map(|p| p.to_string())),
+        ("track_total", Some(total.to_string())),
+        ("disc_number", medium.position.map(|p| p.to_string())),
+        ("media", medium.format.clone()),
+        ("disc_subtitle", medium.title.clone()),
+        ("mb_track_id", Some(track.id.clone())),
+        ("mb_recording_id", recording.map(|r| r.id.clone())),
+        ("mb_artist_id", joined(ids, separator)),
+        ("isrc", recording.and_then(|r| r.isrcs.first().cloned())),
+        ("acoustid", acoustid.map(str::to_string)),
+    ])
 }
 
 /// Suggestions from `release`, its tracks paired with `tracks` as `map_tracks`
@@ -3816,6 +3674,12 @@ mod tests {
         }
         let ev = evidence(&[&astray, &other, &single, &unrelated], &[], None);
         assert_eq!(picked(&ev), pseudo_id);
+
+        // The linked release can't be fetched: a listed one romanizes instead.
+        let latin = unlinked(&pseudo, "ffff6666-6666-4666-8666-666666666666", "Official");
+        let ev = evidence(&[&official, &latin], &[], None);
+        let got = suggested(&ev, official_id, false, true);
+        assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
     }
 
     // Bugs caught: 0, False positives: 0

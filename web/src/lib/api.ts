@@ -501,14 +501,6 @@ export interface Identification {
 	romanization: {
 		/** Suggestions are romanized, rather than in the original script. */
 		applied: boolean;
-		/** People's names from Chinese, Japanese or Korean put the family name first. */
-		family_first: boolean;
-		/** The release Latin track titles came from, if any. */
-		tracklist: { id: string; title: string; translated: boolean } | null;
-		/** Album, disc and track titles romanized. */
-		titles: number;
-		/** Artist and label names romanized. */
-		names: number;
 		/** Titles and names MusicBrainz has nothing Latin for. */
 		left: number;
 	} | null;
