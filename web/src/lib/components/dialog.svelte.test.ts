@@ -30,13 +30,16 @@ afterEach(() => {
 const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')!;
 
 // Bugs caught: 0, False positives: 0
-it('closes on Escape, which the page never sees, and on a click beside it', async () => {
+it('closes on Escape, which goes nowhere else, and on a click beside it', async () => {
 	const page = vi.fn();
 	window.addEventListener('keydown', page);
 	expect(document.activeElement).toBe(dialog());
-	dialog().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+	const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+	dialog().dispatchEvent(escape);
 	expect(onclose).toHaveBeenCalledTimes(1);
 	expect(page).not.toHaveBeenCalled();
+	// The browser would close a question that onclose() asks with the same key.
+	expect(escape.defaultPrevented).toBe(true);
 	window.removeEventListener('keydown', page);
 	document.querySelector<HTMLElement>('.body')!.click();
 	expect(onclose).toHaveBeenCalledTimes(1);
