@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { ClassValue, HTMLInputAttributes } from 'svelte/elements';
+	import { measure } from '#lib/anchored.ts';
 	import { filterSuggestions } from '#lib/autocomplete.ts';
 
 	interface Props extends HTMLInputAttributes {
@@ -20,22 +21,9 @@
 	const uid = $props.id();
 	const listboxId = `ac-list-${uid}`;
 
-	let inputEl = $state<HTMLInputElement>();
 	let menuEl = $state<HTMLUListElement>();
 	let open = $state(false);
 	let highlighted = $state<string>();
-	let pos = $state<{ top: number; left: number; width: number; maxHeight: number; above: boolean }>(
-		{
-			top: 0,
-			left: 0,
-			width: 200,
-			maxHeight: 220,
-			above: false
-		}
-	);
-
-	let menuAccent = $state('');
-
 	const MAX_SHOWN = 100;
 	let filtered = $derived(filterSuggestions(options, value).slice(0, MAX_SHOWN));
 	let active = $derived(highlighted === undefined ? -1 : filtered.indexOf(highlighted));
@@ -53,46 +41,6 @@
 				} as const)
 			: {}
 	);
-
-	function updatePos() {
-		if (!inputEl) return;
-		const r = inputEl.getBoundingClientRect();
-		const gap = 4;
-		const spaceBelow = window.innerHeight - r.bottom - gap - 12;
-		const spaceAbove = r.top - gap - 12;
-		const above = spaceBelow < 160 && spaceAbove > spaceBelow;
-		const maxHeight = Math.max(96, Math.min(240, above ? spaceAbove : spaceBelow));
-		const width = Math.max(r.width, 160);
-		const top = above ? r.top - gap : r.bottom + gap;
-		const left = Math.max(8, Math.min(r.left, window.innerWidth - width - 8));
-		if (
-			top !== pos.top ||
-			left !== pos.left ||
-			width !== pos.width ||
-			maxHeight !== pos.maxHeight ||
-			above !== pos.above
-		) {
-			pos = { top, left, width, maxHeight, above };
-		}
-		const accent = getComputedStyle(inputEl).getPropertyValue('--accent').trim();
-		if (accent !== menuAccent) menuAccent = accent;
-	}
-
-	function portal(node: HTMLElement) {
-		document.body.appendChild(node);
-		return () => node.remove();
-	}
-
-	// Follow the input while open: scrolls, transitions, and reflows all move it.
-	$effect(() => {
-		if (!shown) return;
-		updatePos();
-		let frame = requestAnimationFrame(function follow() {
-			updatePos();
-			frame = requestAnimationFrame(follow);
-		});
-		return () => cancelAnimationFrame(frame);
-	});
 
 	function close() {
 		open = false;
@@ -136,8 +84,8 @@
 <input
 	{...rest}
 	{...combobox}
-	bind:this={inputEl}
 	class={['input', className]}
+	style:anchor-name="--{uid}"
 	{value}
 	{readonly}
 	autocomplete="off"
@@ -150,16 +98,17 @@
 
 {#if shown}
 	<ul
-		{@attach portal}
+		{@attach (list) => list.showPopover?.()}
+		{@attach (list) => {
+			void filtered;
+			measure(list, 240);
+		}}
 		bind:this={menuEl}
 		id={listboxId}
-		class={['ac-menu', { above: pos.above }]}
+		class="ac-menu anchored"
+		style:position-anchor="--{uid}"
 		role="listbox"
-		style:top="{pos.top}px"
-		style:left="{pos.left}px"
-		style:width="{pos.width}px"
-		style:max-height="{pos.maxHeight}px"
-		style:--accent={menuAccent || undefined}
+		popover="manual"
 		onmousedown={(e) => e.preventDefault()}
 	>
 		{#each filtered as opt, idx (opt)}
@@ -179,21 +128,16 @@
 
 <style>
 	.ac-menu {
-		position: fixed;
-		z-index: 1000;
-		margin: 0;
+		width: max(anchor-size(width), 160px);
 		padding: 4px;
 		list-style: none;
-		overflow-y: auto;
 		border-radius: var(--radius-sm);
 		border: 1px solid var(--border-strong);
 		background: var(--bg-raised);
 		color: var(--text);
 		box-shadow: var(--shadow);
 		font-size: 14px;
-	}
-	.ac-menu.above {
-		transform: translateY(-100%);
+		font-weight: 400;
 	}
 	.ac-option {
 		padding: 7px 10px;

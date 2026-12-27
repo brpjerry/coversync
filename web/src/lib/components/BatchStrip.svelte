@@ -47,12 +47,7 @@
 	}
 
 	let button = $state<HTMLButtonElement>();
-	let menu = $state<{ x: number; y: number } | null>(null);
-	function list() {
-		if (menu || !button) return (menu = null);
-		const r = button.getBoundingClientRect();
-		menu = { x: r.left, y: r.bottom + 6 };
-	}
+	let open = $state(false);
 
 	// The current album's cover stays in view as the batch moves on.
 	let strip = $state<HTMLElement>();
@@ -68,9 +63,9 @@
 	<button
 		bind:this={button}
 		class="where tabular"
-		onclick={list}
+		onclick={() => (open = !open)}
 		aria-haspopup="menu"
-		aria-expanded={!!menu}
+		aria-expanded={open}
 	>
 		{batch.index + 1} of {batch.items.length}
 		<ChevronDown size={14} />
@@ -110,10 +105,8 @@
 	</ol>
 </nav>
 
-{#if menu}
+{#if open}
 	<ContextMenu
-		x={menu.x}
-		y={menu.y}
 		title="Albums in this import"
 		items={batch.items.map((item, i) => ({
 			label: `${i + 1}. ${item.album.title} · ${standing(item).text}`,
@@ -121,7 +114,7 @@
 			run: () => onjump(i)
 		}))}
 		anchor={button}
-		onclose={() => (menu = null)}
+		onclose={() => (open = false)}
 	/>
 {/if}
 
