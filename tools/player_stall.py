@@ -227,7 +227,7 @@ class Run:
     def seek(self, ahead):
         self.mark("seek")
         self.d.js(
-            "const b = document.querySelector('.player .bar'); b.focus();"
+            "const b = document.querySelector('.player [role=slider]'); b.focus();"
             "for (let i = 0; i < arguments[0] / 5; i++)"
             "  b.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));",
             ahead,
