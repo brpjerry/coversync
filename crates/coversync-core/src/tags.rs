@@ -2005,8 +2005,8 @@ mod tests {
             }
         }
     }
-    // Bugs caught: 0, False positives: 0
 
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn the_collection_and_custom_tags_are_held_in_each_formats_own_way() {
         use lofty::file::AudioFile;

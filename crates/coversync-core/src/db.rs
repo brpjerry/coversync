@@ -3024,6 +3024,12 @@ mod tests {
         (dir, lib)
     }
 
+    /// The albums of `collection`, with none of the extras `albums` can add.
+    fn listed(lib: &Library, collection: Collection) -> Vec<Album> {
+        lib.albums(collection, &[], &[], &Splitter::default(), &[], None)
+            .unwrap()
+    }
+
     fn file(path: &str, album: &str, keys: &[&'static str]) -> IndexedFile {
         let stat = FileStat {
             mtime_ns: -1,
@@ -3078,8 +3084,7 @@ mod tests {
         );
         assert!(get("b").sort_values.is_empty());
         assert!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
+            listed(&lib, Collection::Inbox)
                 .iter()
                 .all(|x| x.sort_values.is_empty())
         );
@@ -3207,9 +3212,7 @@ mod tests {
             |list: &[Album], id: &str| list.iter().find(|x| x.id == id).unwrap().attention.clone();
         assert!(flag(&plain, "c").is_some());
         assert_eq!(flag(&filled, "c"), None);
-        let none = lib
-            .albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-            .unwrap();
+        let none = listed(&lib, Collection::Inbox);
         assert!(none.iter().all(|x| x.attention.is_none()));
     }
 
@@ -3344,29 +3347,14 @@ mod tests {
                 albums: 1
             }
         );
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
         assert!(lib.album("a").unwrap().is_none());
         assert_eq!(lib.tag_coverage().unwrap().tracks, 1);
         // Hiding is by path, so it survives the file being re-indexed.
         lib.upsert(&[file("/m/a/1.flac", "a", &["title"])]).unwrap();
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
         assert_eq!(lib.unhide_all().unwrap(), 3);
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 2);
         assert_eq!(lib.hidden_stats().unwrap(), HiddenStats::default());
     }
 
@@ -3447,16 +3435,7 @@ mod tests {
         ])
         .unwrap();
 
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!(albums.len(), 1);
         let detail = lib.album(&albums[0].id).unwrap().unwrap();
         assert_eq!(detail.dir, root.join("A").display().to_string());
@@ -3469,12 +3448,7 @@ mod tests {
             lib.file_stats().unwrap()[&root.join("A/1.flac")],
             (7_000_000_000, 1, Collection::Library)
         );
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
 
         // The local database holds only the Inbox; the Library's stores
         // paths relative to its folder, and its own setup.
@@ -3507,26 +3481,14 @@ mod tests {
 
     #[test]
     fn library_albums_count_as_added_when_imported() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         let imported = |rel: &str, album: &str, mtime: i64, at: i64| {
             let mut f = library_file(&root, rel, album, mtime);
             f.0.added = Some(at);
             f
         };
         let added = |title: &str| {
-            let albums = lib
-                .albums(
-                    Collection::Library,
-                    &[],
-                    &[],
-                    &Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap();
+            let albums = listed(&lib, Collection::Library);
             let album = albums.iter().find(|a| a.title == title).unwrap();
             let detail = lib.album(&album.id).unwrap().unwrap();
             assert_eq!(detail.album.added_at, album.added_at);
@@ -3546,6 +3508,10 @@ mod tests {
         lib.upsert(&[library_file(&root, "B/1.flac", "B", 300)])
             .unwrap();
         assert_eq!(added("B"), 300);
+        // Deleted by hand and imported again before a scan noticed: the row is
+        // still there, but the import's time counts.
+        lib.upsert(&[imported("B/1.flac", "B", 900, 900)]).unwrap();
+        assert_eq!(added("B"), 900);
 
         // The Inbox goes by its newest file.
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), {
@@ -3554,9 +3520,7 @@ mod tests {
             f
         }])
         .unwrap();
-        let inbox = lib
-            .albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-            .unwrap();
+        let inbox = listed(&lib, Collection::Inbox);
         assert_eq!(inbox[0].added_at, 40);
     }
 
@@ -3940,32 +3904,6 @@ mod tests {
     }
 
     #[test]
-    fn an_import_over_a_stale_row_takes_the_import_time() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
-            .unwrap();
-        // The file was deleted by hand and the album imported again before
-        // a scan noticed: the row is still there.
-        let mut again = library_file(&root, "A/1.flac", "A", 900);
-        again.0.added = Some(900);
-        lib.upsert(&[again]).unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(albums[0].added_at, 900);
-    }
-
-    #[test]
     fn a_moved_library_keeps_its_index_and_rules() {
         let (_temp, dir) = temp_dir(&["old", "new", "Lib"]);
         let root = dir.join("Lib");
@@ -3974,18 +3912,7 @@ mod tests {
             .unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
-        let id = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
+        let id = listed(&lib, Collection::Library)[0].id.clone();
         drop(lib);
 
         // Another machine, where the folder has another path.
@@ -4003,30 +3930,12 @@ mod tests {
             lib.file_stats().unwrap()[&moved.join("A/1.flac")],
             (7_000_000_000, 1, Collection::Library)
         );
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!(albums[0].id, id);
         // A file added after the move joins the same album.
         lib.upsert(&[library_file(&moved, "A/2.flac", "A", 8)])
             .unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!((albums.len(), albums[0].track_count), (1, 2));
 
         // Later edits go to the Library's own setup.
@@ -4043,10 +3952,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn covers_are_found_again_after_the_library_moves() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let jobs = lib.cover_jobs(None).unwrap();
@@ -4089,10 +3995,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn a_track_a_save_moves_keeps_its_id_and_its_albums_cover_is_found_again() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let job = lib.cover_jobs(None).unwrap().remove(0);
@@ -4144,11 +4047,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn originals_stay_linked_to_their_copies_as_these_move() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
-            .unwrap();
-        let root = lib.library_folder().unwrap().unwrap();
+        let (_temp, dir, root, lib) = new_library();
         let copies = || {
             [
                 library_file(&root, "A/1.flac", "A", 7),
@@ -4158,18 +4057,7 @@ mod tests {
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
             .unwrap();
         lib.upsert(&copies()).unwrap();
-        let album = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
+        let album = listed(&lib, Collection::Library)[0].id.clone();
         let undoable = |lib: &Library| lib.album(&album).unwrap().unwrap().undo_import;
         assert!(!undoable(&lib), "not an import's");
         let copied = [
@@ -4277,12 +4165,7 @@ mod tests {
     fn albums_carry_their_recorded_cover_version() {
         let (_dir, lib) = temp_index();
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        let version = |lib: &Library| {
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()[0]
-                .cover_version
-                .clone()
-        };
+        let version = |lib: &Library| listed(lib, Collection::Inbox)[0].cover_version.clone();
         assert_eq!(version(&lib), None);
         let source = CoverSource::File("/m/a/cover.jpg".into());
         let job = lib.cover_jobs(None).unwrap().remove(0);
@@ -4453,32 +4336,28 @@ mod tests {
 
     #[test]
     fn files_of_another_library_folder_are_left_out() {
-        let (_temp, dir) = temp_dir(&["state", "Lib", "Other"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
-            .unwrap();
-        lib.upsert(&[library_file(&dir.join("Other"), "A/1.flac", "A", 1)])
+        let (_temp, dir, root, lib) = new_library();
+        let other = dir.join("Other");
+        std::fs::create_dir(&other).unwrap();
+        lib.upsert(&[library_file(&other, "A/1.flac", "A", 1)])
             .unwrap();
         assert!(lib.file_stats().unwrap().is_empty());
         // Removing paths only touches the attached folder's rows.
-        lib.upsert(&[library_file(&dir.join("Lib"), "A/1.flac", "A", 1)])
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
-        lib.remove_paths(&[dir.join("Other/A/1.flac")]).unwrap();
+        lib.remove_paths(&[other.join("A/1.flac")]).unwrap();
         assert_eq!(lib.file_stats().unwrap().len(), 1);
-        lib.remove_paths(&[dir.join("Lib/A/1.flac")]).unwrap();
+        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
         assert!(lib.file_stats().unwrap().is_empty());
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn custom_tag_values_lists_each_value_once() {
-        let (_temp, dir) = temp_dir(&["state", "Lib"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let root = dir.join("Lib");
-        let mut setup = with_folder(&root, &[]);
-        lib.set_library_setup(setup.clone()).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         assert!(lib.custom_tag_values().unwrap().is_empty());
 
+        let mut setup = with_folder(&root, &[]);
         setup.rules.custom_tags = ["series", "event"]
             .map(|id| crate::rules::CustomTag {
                 id: id.into(),

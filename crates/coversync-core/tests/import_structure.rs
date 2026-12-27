@@ -10,8 +10,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use coversync_core::cover::CoverCache;
-use coversync_core::import::{self, Edits, ImportPlan};
+use coversync_core::import::{self, Edits, ImportPlan, ImportResult};
+use coversync_core::model::Album;
 use coversync_core::scan::{self, Progress};
+use coversync_core::split::Splitter;
 use coversync_core::substitute::Substitution;
 use coversync_core::{
     Collection, HiddenStats, InboxSetup, IngestMode, Library, LibrarySetup, tags,
@@ -21,6 +23,7 @@ struct Setup {
     _dir: tempfile::TempDir,
     root: PathBuf,
     lib: Library,
+    covers: CoverCache,
     album: String,
     /// The album's two tracks' ids, in order.
     tracks: [i64; 2],
@@ -56,27 +59,23 @@ fn setup(structure: &str) -> Setup {
         (root.clone(), Collection::Library),
     ];
     scan::scan(&lib, &covers, &roots, &Progress::default()).unwrap();
-    let album = lib
-        .albums(
-            Collection::Inbox,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap()[0]
-        .id
-        .clone();
+    let album = listed(&lib, Collection::Inbox)[0].id.clone();
     let detail = lib.album(&album).unwrap().unwrap();
     let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
     Setup {
         _dir: temp,
         root,
         lib,
+        covers,
         album,
         tracks: [ids[0], ids[1]],
     }
+}
+
+/// The albums of `collection`.
+fn listed(lib: &Library, collection: Collection) -> Vec<Album> {
+    lib.albums(collection, &[], &[], &Splitter::default(), &[], None)
+        .unwrap()
 }
 
 /// A tiny FLAC tagged with `title`, album "Record" and track `n`.
@@ -91,21 +90,23 @@ fn track(path: &Path, title: &str, n: u32) {
 }
 
 impl Setup {
+    /// Each track's `edits`, by its id.
+    fn edits(&self, edits: [&[(&str, &str)]; 2]) -> Edits {
+        let values = |pairs: &[(&str, &str)]| {
+            let pairs = pairs.iter();
+            pairs.map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let tracks = self.tracks.iter().zip(edits);
+        tracks.map(|(id, pairs)| (*id, values(pairs))).collect()
+    }
+
     /// The plan with each track's `edits`.
     fn plan(&self, edits: [&[(&str, &str)]; 2]) -> ImportPlan {
-        let edits: Edits = self
-            .tracks
-            .iter()
-            .zip(edits)
-            .map(|(id, pairs)| {
-                let values: HashMap<String, String> = pairs
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect();
-                (*id, values)
-            })
-            .collect();
-        import::plan(&self.lib, &self.album, &edits, None).unwrap()
+        import::plan(&self.lib, &self.album, &self.edits(edits), None).unwrap()
+    }
+
+    fn import(&self, edits: Edits) -> ImportResult {
+        import::execute(&self.lib, &self.covers, &self.album, &edits, None).unwrap()
     }
 
     /// Where each track would go, under the Library folder.
@@ -316,8 +317,7 @@ fn names_are_split_at_library_setups_phrases() {
     assert_eq!(plan.split, ["album_artist"]);
 
     // The copies get the names split.
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    let done = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
+    let done = s.import(Edits::new());
     assert_eq!(done.files, 2);
     let copy =
         |name: &str| tags::read_kinds(&s.root.join("Ado/Record").join(name), false, &[]).unwrap();
@@ -384,8 +384,7 @@ fn substitutions_change_tags_on_import_once_names_are_split() {
     let plan = s.plan([&[("title", "One (Live)")], &[]]);
     assert_eq!(plan.substituted, ["artist", "album_artist"]);
 
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
+    s.import(Edits::new());
     let copy = tags::read_kinds(&s.root.join("ADO/Record/01 - One.flac"), false, &[]).unwrap();
     assert_eq!(copy.values["title"], "One");
     assert_eq!(copy.values["artist"], "ADO;Eve");
@@ -408,12 +407,6 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
         ["Saga/Record/01 - One.flac", "Saga/Record/02 - Two.flac"]
     );
 
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    let edits: Edits = s
-        .tracks
-        .iter()
-        .map(|id| (*id, HashMap::from([("collection".into(), "Saga".into())])))
-        .collect();
     // A comment coversync has no kind for.
     let original = s.root.parent().unwrap().join("Inbox/Record/1.flac");
     samples::flac(
@@ -428,7 +421,7 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
         fs::Permissions::from_mode(0o444),
     )
     .unwrap();
-    import::execute(&s.lib, &covers, &s.album, &edits, None).unwrap();
+    s.import(s.edits([saga, saga]));
     let kept = tags::file_tags(&s.root.join("Saga/Record/01 - One.flac"), ";", &[]).unwrap();
     assert_eq!(kept.values["collection"], "Saga");
     assert_eq!(kept.other, [("CDTOC".into(), "1+96".into())]);
@@ -446,13 +439,8 @@ fn a_collection_picked_on_import_is_a_folder_and_none_is_none() {
 fn an_undone_import_leaves_the_library_and_shows_in_the_inbox_again() {
     let s = setup("{collection}/{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
-    let edits: Edits = s
-        .tracks
-        .iter()
-        .map(|id| (*id, HashMap::from([("collection".into(), "Saga".into())])))
-        .collect();
-    let done = import::execute(&s.lib, &covers, &s.album, &edits, None).unwrap();
+    let saga: &[(&str, &str)] = &[("collection", "Saga")];
+    let done = s.import(s.edits([saga, saga]));
     // A cover, as the art rule may place one.
     fs::write(s.root.join("Saga/Record/cover.jpg"), "art").unwrap();
     assert!(s.lib.album(&done.album_id).unwrap().unwrap().undo_import);
@@ -465,14 +453,14 @@ fn an_undone_import_leaves_the_library_and_shows_in_the_inbox_again() {
     let original = dir.join("Inbox/Record/1.flac");
     let aside = dir.join("1.flac");
     fs::rename(&original, &aside).unwrap();
-    let err = import::undo(&s.lib, &covers, &done.album_id)
+    let err = import::undo(&s.lib, &s.covers, &done.album_id)
         .unwrap_err()
         .to_string();
     assert!(err.contains("only copy"), "{err}");
     assert!(s.root.join("Saga/Record/01 - One.flac").exists());
     fs::rename(&aside, &original).unwrap();
 
-    let undone = import::undo(&s.lib, &covers, &done.album_id).unwrap();
+    let undone = import::undo(&s.lib, &s.covers, &done.album_id).unwrap();
     assert_eq!(
         (undone.inbox_id.as_str(), undone.files),
         (s.album.as_str(), 2)
@@ -490,16 +478,16 @@ fn an_undone_import_leaves_the_library_and_shows_in_the_inbox_again() {
     assert_eq!(back.tracks.len(), 2);
     assert!(!back.undo_import);
     // Nothing left to undo.
-    assert!(import::undo(&s.lib, &covers, &done.album_id).is_err());
+    assert!(import::undo(&s.lib, &s.covers, &done.album_id).is_err());
 }
 
 /// Imports the album in Move mode, with a trash folder at `trash`.
-fn move_import(s: &Setup, covers: &CoverCache, trash: &Path) -> import::ImportResult {
+fn move_import(s: &Setup, trash: &Path) -> ImportResult {
     let mut inbox = s.lib.inbox_setup().unwrap();
     inbox.ingest = IngestMode::Move;
     inbox.trash = Some(trash.display().to_string());
     s.lib.set_inbox_setup(inbox).unwrap();
-    import::execute(&s.lib, covers, &s.album, &Edits::new(), None).unwrap()
+    s.import(Edits::new())
 }
 
 // A Move import's originals wait in the trash folder, and undoing it puts
@@ -509,7 +497,6 @@ fn move_import(s: &Setup, covers: &CoverCache, trash: &Path) -> import::ImportRe
 fn an_undone_move_brings_the_originals_back_from_the_trash() {
     let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
     let (inbox, trash) = (dir.join("Inbox/Record"), dir.join("Trash"));
     image::RgbImage::new(8, 8)
         .save(inbox.join("cover.png"))
@@ -519,7 +506,7 @@ fn an_undone_move_brings_the_originals_back_from_the_trash() {
     assert!(s.lib.cover_source(&s.album).unwrap().is_some());
     let was = fs::read(inbox.join("1.flac")).unwrap();
 
-    let done = move_import(&s, &covers, &trash);
+    let done = move_import(&s, &trash);
     assert_eq!((done.mode, done.not_moved), (IngestMode::Move, None));
     assert!(!inbox.join("1.flac").exists());
     assert!(inbox.join("cover.png").exists(), "only the tracks go");
@@ -532,7 +519,7 @@ fn an_undone_move_brings_the_originals_back_from_the_trash() {
     // Refused, with nothing changed, while another file has an original's
     // place, or once the trash folder has lost one.
     let refused = || {
-        let err = import::undo(&s.lib, &covers, &done.album_id).unwrap_err();
+        let err = import::undo(&s.lib, &s.covers, &done.album_id).unwrap_err();
         assert!(s.root.join("Record/01 - One.flac").exists());
         assert!(trash.join("Record/1.flac").exists());
         err.to_string()
@@ -545,7 +532,7 @@ fn an_undone_move_brings_the_originals_back_from_the_trash() {
     assert!(refused().contains("only copy"));
     fs::rename(dir.join("2.flac"), trash.join("Record/2.flac")).unwrap();
 
-    let undone = import::undo(&s.lib, &covers, &done.album_id).unwrap();
+    let undone = import::undo(&s.lib, &s.covers, &done.album_id).unwrap();
     assert_eq!((undone.inbox_id, undone.files), (s.album.clone(), 2));
     assert!(s.lib.album(&done.album_id).unwrap().is_none());
     assert_eq!(fs::read(inbox.join("1.flac")).unwrap(), was);
@@ -563,7 +550,6 @@ fn an_undone_move_brings_the_originals_back_from_the_trash() {
 fn an_undo_stopped_part_way_can_be_done_again() {
     let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
     // Two discs, and a file takes the place of the second's folder.
     let inbox = dir.join("Inbox/Record");
     for n in [1, 2] {
@@ -572,10 +558,10 @@ fn an_undo_stopped_part_way_can_be_done_again() {
         fs::rename(inbox.join(&name), inbox.join(format!("CD{n}/{name}"))).unwrap();
     }
     rescan(&s);
-    let done = move_import(&s, &covers, &dir.join("Trash"));
+    let done = move_import(&s, &dir.join("Trash"));
     fs::remove_dir(inbox.join("CD2")).unwrap();
     fs::write(inbox.join("CD2"), "in the way").unwrap();
-    let undo = || import::undo(&s.lib, &covers, &done.album_id);
+    let undo = || import::undo(&s.lib, &s.covers, &done.album_id);
     assert!(undo().unwrap_err().to_string().contains("wasn't undone"));
     let library = s.lib.album(&done.album_id).unwrap().unwrap();
     assert_eq!((library.tracks.len(), library.undo_import), (2, true));
@@ -593,8 +579,7 @@ fn an_undo_stopped_part_way_can_be_done_again() {
 fn a_move_without_its_trash_folder_is_a_copy() {
     let s = setup("{album}/<{track_number} - >{title}");
     let dir = s.root.parent().unwrap().to_path_buf();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
-    let done = move_import(&s, &covers, &dir.join("Unmounted/Trash"));
+    let done = move_import(&s, &dir.join("Unmounted/Trash"));
     assert_eq!(done.mode, IngestMode::Copy);
     let why = done.not_moved.expect("says why");
     assert!(why.contains("Unmounted"), "{why}");
@@ -670,8 +655,7 @@ fn lossless_audio_that_isnt_flac_is_converted_with_its_tags() {
     let converted: Vec<bool> = plan.tracks.iter().map(|t| t.to_flac).collect();
     assert_eq!(converted, [false, true, true]);
 
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
+    s.import(Edits::new());
     for (name, title) in [
         ("02 - Track 2.flac", "Track 2"),
         ("03 - Track 3.flac", "Track 3"),
@@ -729,8 +713,7 @@ fn float_audio_isnt_imported() {
     ];
     tags::write(&inbox.join("2.wav"), &edit, &[]).unwrap();
     rescan(&s);
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    let refused = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None)
+    let refused = import::execute(&s.lib, &s.covers, &s.album, &Edits::new(), None)
         .unwrap_err()
         .to_string();
     assert!(refused.contains("losslessly"), "{refused}");
@@ -816,8 +799,7 @@ fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
     let plan = s.plan([&[("date", "2010-08-25")], &[]]);
     assert!(plan.ready(), "{:?}", plan.problems);
 
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
+    s.import(Edits::new());
     let copy = fs::read(s.root.join("Record/01 - One.mp3")).unwrap();
     assert!(copy.windows(10).any(|w| w == b"2010/08/25"));
     assert!(!copy.windows(4).any(|w| w == b"2012"));
@@ -839,12 +821,11 @@ fn touch_and_rescan(s: &Setup, times: [u64; 2]) {
 
 fn rescan(s: &Setup) {
     let dir = s.root.parent().unwrap();
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
     let roots = [
         (dir.join("Inbox"), Collection::Inbox),
         (s.root.clone(), Collection::Library),
     ];
-    scan::scan(&s.lib, &covers, &roots, &Progress::default()).unwrap();
+    scan::scan(&s.lib, &s.covers, &roots, &Progress::default()).unwrap();
 }
 
 #[test]
@@ -861,34 +842,13 @@ fn preserve_modification_date_keeps_the_albums_inbox_date() {
     inbox.keep_added = true;
     s.lib.set_inbox_setup(inbox).unwrap();
     assert_eq!(s.plan([&[], &[]]).added, Some(inbox_date));
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
-    let library = s
-        .lib
-        .albums(
-            Collection::Library,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap();
+    s.import(Edits::new());
+    let library = listed(&s.lib, Collection::Library);
     assert_eq!(library.len(), 1);
     assert_eq!(library[0].added_at, inbox_date);
     // A rescan keeps it.
     touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
-    let library = s
-        .lib
-        .albums(
-            Collection::Library,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap();
+    let library = listed(&s.lib, Collection::Library);
     assert_eq!(library[0].added_at, inbox_date);
 }
 
@@ -900,19 +860,8 @@ fn without_it_an_import_is_added_when_it_happens() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
-    let library = s
-        .lib
-        .albums(
-            Collection::Library,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap();
+    s.import(Edits::new());
+    let library = listed(&s.lib, Collection::Library);
     assert!(library[0].added_at >= before, "{}", library[0].added_at);
 }
 
@@ -929,19 +878,8 @@ fn with_no_inbox_date_it_falls_back_to_the_import_time() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    let covers = CoverCache::new(s.root.parent().unwrap().join("cache")).unwrap();
-    import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
-    let library = s
-        .lib
-        .albums(
-            Collection::Library,
-            &[],
-            &[],
-            &coversync_core::split::Splitter::default(),
-            &[],
-            None,
-        )
-        .unwrap();
+    s.import(Edits::new());
+    let library = listed(&s.lib, Collection::Library);
     assert!(library[0].added_at >= before, "{}", library[0].added_at);
 }
 
@@ -1446,8 +1384,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
             "Macross/Record/02 - Two.flac"
         ]
     );
-    let covers = CoverCache::new(dir.join("cache")).unwrap();
-    let done = import::execute(&s.lib, &covers, &s.album, &Edits::new(), None).unwrap();
+    let done = s.import(Edits::new());
     assert_eq!(done.files, 2);
     assert!(s.root.join("Macross/Record/01 - One.flac").exists());
     assert!(s.root.join("Macross/Record/02 - Two.flac").exists());
