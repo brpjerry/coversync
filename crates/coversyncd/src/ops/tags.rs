@@ -118,21 +118,12 @@ pub async fn dry_run_album_tags(
                 let mut pairs: Vec<(String, String)> =
                     kmap.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 pairs.sort();
-                for (kind, value) in &pairs {
-                    if !rules::is_known(kind, custom) {
-                        return Err(coversync_core::Error::Invalid(format!(
-                            "unknown tag kind '{kind}'"
-                        )));
-                    }
-                    tags::validate_kind(kind, value)?;
-                }
                 if !pairs.is_empty() {
                     edits.push((track_id, pairs));
                 }
             }
         }
 
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
         for (track_id, pairs) in &edits {
             let path = s.lib.track_file(*track_id)?;
             let refs: Vec<(&str, String)> =
@@ -196,7 +187,7 @@ pub async fn update_album_tags(
     track_tags: HashMap<i64, HashMap<String, String>>,
 ) -> Result<TagWriteResult, TagWriteError> {
     let body = TagWrite {
-        version: Some(version),
+        version,
         base_tracks: None,
         album_kinds: album_tags,
         kinds: track_tags,
