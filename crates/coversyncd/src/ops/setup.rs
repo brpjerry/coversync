@@ -249,18 +249,16 @@ pub(crate) fn apply_inbox_setup(
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutofillPatch {
-    pub album_artist_from_artist: Option<bool>,
-    pub various_artists: Option<bool>,
-    pub artist_from_album_artist: Option<bool>,
+    /// Artist and album artist from each other ("Various Artists" when the tracks' artists differ).
+    pub artists_from_each_other: Option<bool>,
+    /// Album-wide tags some tracks have, copied to the rest when they agree.
     pub album_tags_from_tracks: Option<bool>,
-    pub single_track: Option<bool>,
-    pub single_disc: Option<bool>,
-    pub disc_from_folder: Option<bool>,
-    pub totals: Option<bool>,
-    pub track_from_file_name: Option<bool>,
-    pub title_from_file_name: Option<bool>,
-    pub album_from_folder: Option<bool>,
-    pub year_from_folder: Option<bool>,
+    /// Track 1 of 1, disc 1 of 1, disc numbers from CD1 / Disc 2 folders, and totals.
+    pub numbers_and_totals: Option<bool>,
+    /// Track and disc number and title from the file name.
+    pub number_and_title_from_file_name: Option<bool>,
+    /// Album and year from the album folder's name.
+    pub album_and_year_from_folder: Option<bool>,
 }
 
 /// Changes to the Smart suggestions toggles; omitted fields stay unchanged.
@@ -314,18 +312,11 @@ pub async fn patch_inbox_setup(
         if let Some(autofill) = patch.autofill {
             apply!(
                 autofill => setup.autofill,
-                album_artist_from_artist,
-                various_artists,
-                artist_from_album_artist,
+                artists_from_each_other,
                 album_tags_from_tracks,
-                single_track,
-                single_disc,
-                disc_from_folder,
-                totals,
-                track_from_file_name,
-                title_from_file_name,
-                album_from_folder,
-                year_from_folder,
+                numbers_and_totals,
+                number_and_title_from_file_name,
+                album_and_year_from_folder,
             );
         }
         if let Some(suggestions) = patch.suggestions {

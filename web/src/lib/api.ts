@@ -341,18 +341,11 @@ export type IngestMode = 'copy' | 'move';
 
 /** Assumptions import may make to fill empty tags (see Inbox setup). */
 export interface Autofill {
-	album_artist_from_artist: boolean;
-	various_artists: boolean;
-	artist_from_album_artist: boolean;
+	artists_from_each_other: boolean;
 	album_tags_from_tracks: boolean;
-	single_track: boolean;
-	single_disc: boolean;
-	disc_from_folder: boolean;
-	totals: boolean;
-	track_from_file_name: boolean;
-	title_from_file_name: boolean;
-	album_from_folder: boolean;
-	year_from_folder: boolean;
+	numbers_and_totals: boolean;
+	number_and_title_from_file_name: boolean;
+	album_and_year_from_folder: boolean;
 }
 
 export interface InboxSetup {
