@@ -88,10 +88,16 @@ it('keeps the chosen sort over a reload', async () => {
 		filterable: [],
 		groups: []
 	};
-	localStorage.setItem('coversync.sort', 'artist');
+	const chosen = (page: HTMLElement) => page.querySelector<HTMLElement>('.sort-btn')!;
 	const page = await shown();
-	expect(page.querySelector('.sort-btn')?.textContent).toContain('Artist');
-	expect(localStorage.getItem('coversync.sort')).toBe('artist');
+	expect(chosen(page).textContent).toContain('Album');
+	chosen(page).click();
+	flushSync();
+	[...page.querySelectorAll<HTMLElement>('[role^=menuitem]')]
+		.find((e) => e.textContent?.includes('Artist'))!
+		.click();
+	await unmount(component!);
+	expect(chosen(await shown()).textContent).toContain('Artist');
 });
 
 /** How often each list of albums was asked for since the last look. */
