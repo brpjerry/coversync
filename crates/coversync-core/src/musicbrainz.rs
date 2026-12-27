@@ -1166,32 +1166,17 @@ mod tests {
         }
 
         // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent or invalid.
-        let capped = ureq::http::Response::builder()
-            .status(429)
-            .header("retry-after", "3600")
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&capped, Duration::from_secs(2)),
-            MAX_RETRY_AFTER
-        );
-        let missing = ureq::http::Response::builder()
-            .status(429)
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&missing, Duration::from_secs(2)),
-            Duration::from_secs(2)
-        );
-        let invalid = ureq::http::Response::builder()
-            .status(429)
-            .header("retry-after", "not-a-number")
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&invalid, Duration::from_secs(2)),
-            Duration::from_secs(2)
-        );
+        let delay = |retry_after: Option<&str>| {
+            let mut answer = ureq::http::Response::builder().status(429);
+            if let Some(wait) = retry_after {
+                answer = answer.header("retry-after", wait);
+            }
+            let body = ureq::Body::builder().data(b"" as &[u8]);
+            retry_delay(&answer.body(body).unwrap(), Duration::from_secs(2))
+        };
+        assert_eq!(delay(Some("3600")), MAX_RETRY_AFTER);
+        assert_eq!(delay(None), Duration::from_secs(2));
+        assert_eq!(delay(Some("not-a-number")), Duration::from_secs(2));
 
         // Throttle::backoff delays the next wait, and a shorter backoff never
         // pulls an existing later slot earlier.

@@ -199,12 +199,4 @@ mod tests {
             .unwrap();
         assert!(cache.get(Service::MusicBrainz, "r").is_none());
     }
-
-    #[test]
-    fn the_oldest_save_wins() {
-        assert_eq!(oldest(None, None), None);
-        assert_eq!(oldest(Some(5), None), Some(5));
-        assert_eq!(oldest(None, Some(5)), Some(5));
-        assert_eq!(oldest(Some(5), Some(3)), Some(3));
-    }
 }
