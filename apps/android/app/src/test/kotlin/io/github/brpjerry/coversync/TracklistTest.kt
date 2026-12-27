@@ -11,7 +11,7 @@ class TracklistTest {
         Track(id = 0, title = "", artist = "", number = number, disc = disc, discs = discs, duration = 0, format = "FLAC")
 
     private fun album(vararg tracks: Track, incomplete: Incomplete? = null) = Album(
-        id = "", title = "", artist = "", duration = 0, addedAt = 0, format = "FLAC",
+        id = "", title = "", artist = "", duration = 0, addedAt = 0,
         incomplete = incomplete, tracks = tracks.toList(),
     )
 

@@ -26,9 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -129,21 +127,19 @@ fun WithPlayer(player: PlayerModel, onAlbum: (Album) -> Unit, page: @Composable 
     CompositionLocalProvider(LocalPlayerRoom provides room) {
         Box(if (open) Modifier.semantics { hideFromAccessibility() } else Modifier) { page() }
     }
-    ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
-        now?.let {
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { size -> height = size.height }
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.4f to MaterialTheme.colorScheme.background))
-                    // It stays behind the keyboard, which leaves little room as it is.
-                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 8.dp),
-                Alignment.Center,
-            ) {
-                PlayerBar(player, it)
-            }
+    now?.let {
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { size -> height = size.height }
+                .background(Brush.verticalGradient(0f to Color.Transparent, 0.4f to MaterialTheme.colorScheme.background))
+                // It stays behind the keyboard, which leaves little room as it is.
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 8.dp),
+            Alignment.Center,
+        ) {
+            PlayerBar(player, it)
         }
-        AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player, onAlbum) }
     }
+    AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player, onAlbum) }
 }
 
 const val WAITING = "Waiting for the server"

@@ -7,16 +7,10 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,8 +19,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brpjerry.coversync.Check
@@ -106,29 +98,17 @@ fun FolderButton(model: MainModel, enabled: Boolean = true) {
 
     problem?.let { Note(it, error = true) }
     OutlinedButton({ pick.launch(null) }, Modifier.fillMaxWidth(), enabled) {
-        Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Change folder")
+        IconText(R.drawable.ic_folder, "Change folder")
     }
 
     asking?.let {
-        AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text("Use a folder with files in it?") },
-            text = {
-                Text(
-                    "Syncing replaces a file in ${folderName(it, internal)} that has the same path and " +
-                        "name as one in the Library. Other files stay as they are.",
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    asking = null
-                    model.setFolder(it)
-                }) { Text("Use folder") }
-            },
-            dismissButton = { TextButton({ asking = null }) { Text("Cancel") } },
-        )
+        Confirm(
+            "Use a folder with files in it?",
+            "Syncing replaces a file in ${folderName(it, internal)} that has the same path and " +
+                "name as one in the Library. Other files stay as they are.",
+            "Use folder",
+            { asking = null },
+        ) { model.setFolder(it) }
     }
 }
 
@@ -142,22 +122,13 @@ private fun ServerSection(model: MainModel, pairing: Pairing, enabled: Boolean) 
     OutlinedButton({ asking = true }, Modifier.fillMaxWidth(), enabled) { Text("Unpair") }
 
     if (asking) {
-        AlertDialog(
-            onDismissRequest = { asking = false },
-            title = { Text("Unpair this phone?") },
-            text = {
-                Text(
-                    "It stops syncing. The music in the folder stays. To carry on later, choose " +
-                        "Replace an existing device when you add it again.",
-                )
-            },
-            confirmButton = {
-                TextButton({
-                    asking = false
-                    model.unpair()
-                }) { Text("Unpair") }
-            },
-            dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+        Confirm(
+            "Unpair this phone?",
+            "It stops syncing. The music in the folder stays. To carry on later, choose " +
+                "Replace an existing device when you add it again.",
+            "Unpair",
+            { asking = false },
+            model::unpair,
         )
     }
 }

@@ -15,8 +15,7 @@ import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackOptions
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import java.io.File
 import java.io.IOException
@@ -103,7 +102,6 @@ class TrackSource(private val library: Library, private val store: Store) : Data
     }
 
     override fun getUri(): Uri? = open?.uri
-    override fun getResponseHeaders(): Map<String, List<String>> = open?.responseHeaders.orEmpty()
 
     override fun addTransferListener(transferListener: TransferListener) {
         files.addTransferListener(transferListener)
@@ -122,7 +120,7 @@ class TrackSource(private val library: Library, private val store: Store) : Data
  * as long as it waits at all: ten minutes. Meanwhile what's buffered plays on.
  * What other errors lead to is up to [PlaybackService].
  */
-class Patience : LoadErrorHandlingPolicy {
+class Patience : DefaultLoadErrorHandlingPolicy(Int.MAX_VALUE) {
     /** Whether to wait before a track's beginning, too. */
     @Volatile
     var always = false
@@ -130,10 +128,6 @@ class Patience : LoadErrorHandlingPolicy {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
         val error = loadErrorInfo.exception
         val waits = error is AwayException && !error.refused && (error.midway || always)
-        return if (waits) minOf(loadErrorInfo.errorCount - 1, 5) * 1000L else C.TIME_UNSET
+        return if (waits) super.getRetryDelayMsFor(loadErrorInfo) else C.TIME_UNSET
     }
-
-    override fun getMinimumLoadableRetryCount(dataType: Int) = Int.MAX_VALUE
-
-    override fun getFallbackSelectionFor(fallbackOptions: FallbackOptions, loadErrorInfo: LoadErrorInfo) = null
 }
