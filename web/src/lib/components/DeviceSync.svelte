@@ -189,7 +189,7 @@
 				})}
 				{@render act('check', 'Check files', FolderSearch, {
 					disabled: sync.check_requested,
-					title:
+					'data-tip':
 						'Scan the entire device folder on the next sync to detect modified or deleted files.'
 				})}
 			</div>

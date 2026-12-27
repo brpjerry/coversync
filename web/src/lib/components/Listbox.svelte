@@ -15,7 +15,7 @@
 		/** Another option was chosen. The value shown stays `value`. */
 		onchoose: (value: V) => void;
 		id?: string;
-		title?: string;
+		tip?: string;
 		/** `changed` and `elsewhere` mark it as they do inputs; `bare` leaves the box to what it's in. */
 		class?: ClassValue;
 		/** Its value has to change before saving. */
@@ -27,7 +27,7 @@
 		options,
 		onchoose,
 		id,
-		title,
+		tip,
 		class: className,
 		invalid = false
 	}: Props = $props();
@@ -183,7 +183,7 @@
 	bind:this={button}
 	type="button"
 	{id}
-	{title}
+	data-tip={tip}
 	class={['listbox', className, { invalid }]}
 	role="combobox"
 	aria-label={label}

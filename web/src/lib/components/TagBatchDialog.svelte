@@ -3,6 +3,7 @@
 	import { fade, fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import { SvelteMap } from 'svelte/reactivity';
+	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
@@ -223,7 +224,7 @@
 			</h2>
 			<div class="covers" aria-hidden="true">
 				{#each albums.slice(0, COVERS) as album (album.id)}
-					<span class="art" title={album.title}>
+					<span class="art" data-tip={album.title}>
 						{#if album.has_cover}<img
 								src={coverUrl(album, 256)}
 								alt=""
@@ -291,6 +292,7 @@
 							{:else if sum.more > 0}
 								<details class="note tabular">
 									<summary>
+										<ChevronRight size={13} />
 										{changed(kind) ? 'Was ' : ''}{sum.shown} · +{count(sum.more)} more
 									</summary>
 									{sum.rest}
@@ -320,7 +322,7 @@
 					class="btn primary"
 					onclick={save}
 					disabled={reading || !edited.length || blocked}
-					title="Save (Ctrl+Enter)"
+					data-tip="Ctrl+Enter"
 				>
 					Save {count(albums.length)}
 					{albums.length === 1 ? 'album' : 'albums'}
@@ -437,9 +439,6 @@
 		font-size: 12.5px;
 		color: var(--text-3);
 		overflow-wrap: anywhere;
-	}
-	summary {
-		cursor: pointer;
 	}
 	summary:hover {
 		color: var(--text-2);

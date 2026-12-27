@@ -2028,7 +2028,7 @@
 					onclick={() => (selecting ? stopSelecting() : (selecting = true))}
 					aria-pressed={selecting}
 					aria-label="Select albums"
-					title={view === 'inbox' ? 'Select albums to import' : 'Select albums to edit'}
+					data-tip={view === 'inbox' ? 'Select albums to import' : 'Select albums to edit'}
 				>
 					<ListChecks size={18} />
 				</button>
@@ -2285,7 +2285,6 @@
 				disabled={!selected.size}
 				aria-haspopup="menu"
 				aria-expanded={!!collectionMenu}
-				title="Move selected albums to a collection"
 			>
 				<FolderTree size={15} /> Collection <ChevronDown size={14} />
 			</button>

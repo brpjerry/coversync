@@ -523,7 +523,7 @@
 		<button
 			class="icon-btn sm"
 			style:--size="22px"
-			title="Reset to MusicBrainz value"
+			data-tip="Reset to MusicBrainz value"
 			aria-label="Reset {name} to MusicBrainz value"
 			onclick={() => update(row, suggestedFor(row, ids), false)}
 			transition:fade={{ duration: 120 }}
@@ -542,7 +542,7 @@
 			size="1"
 			placeholder={row.suggested[ids[0]]}
 			aria-label={name}
-			title={row.original ? `${value} (${row.original})` : value}
+			data-tip
 			spellcheck="false"
 			oninput={(e) => update(row, typed(ids, e.currentTarget.value), true)}
 			onchange={(e) => {
@@ -569,7 +569,7 @@
 		<span class="kind">Album art</span>
 		<span class="diff">
 			{#if original}
-				<button class="thumb" onclick={() => (viewing = 0)} title="View original art full size">
+				<button class="thumb" onclick={() => (viewing = 0)}>
 					<img src={original.thumb} alt="Original album art" />
 				</button>
 				<span class="was tabular">{pixels(original.width, original.height)}</span>
@@ -578,11 +578,7 @@
 			{/if}
 			<ArrowRight size={13} />
 			{#if c.art}
-				<button
-					class="thumb"
-					onclick={() => (viewing = original ? 1 : 0)}
-					title="View MusicBrainz cover full size"
-				>
+				<button class="thumb" onclick={() => (viewing = original ? 1 : 0)}>
 					<img src={musicbrainzArtUrl(c.release)} alt="MusicBrainz cover" />
 				</button>
 				<span class="now tabular">{pixels(c.art.width, c.art.height)}</span>
@@ -610,13 +606,12 @@
 				<span class={['was', { empty: row.fill }]}>{row.fill ? 'empty' : 'differs'}</span>
 				<ArrowRight size={13} />
 				{#if others > 0}
-					<span class={['now', { mono: ID_KINDS.test(row.kind) }]} title={row.value}>
+					<span class={['now', { mono: ID_KINDS.test(row.kind) }]} data-tip>
 						{row.value}
 					</span>
 					<button
 						class="others tabular"
 						aria-expanded={open}
-						title={open ? 'Hide per-track values' : 'Edit per-track values'}
 						onclick={() => (open ? opened.delete(row.key) : opened.add(row.key))}
 					>
 						+{others} more <span class={['chev', { open }]}><ChevronDown size={11} /></span>
@@ -629,10 +624,10 @@
 				{#if row.fill}
 					<span class="was empty">empty</span>
 				{:else}
-					<s class="was" title={row.current ?? ''}>{row.mixed ? 'varies' : row.current}</s>
+					<s class="was" data-tip>{row.mixed ? 'varies' : row.current}</s>
 				{/if}
 				<ArrowRight size={13} />
-				{#if row.original}<span class="roman" title="Romanized from {row.original}">
+				{#if row.original}<span class="roman" data-tip="Romanized from {row.original}">
 						<Languages size={12} />
 					</span>{/if}
 				{@render editor(row, row.ids, label(row.kind))}
@@ -652,7 +647,7 @@
 					<span class="pos tabular">
 						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
 					</span>
-					<span class="track-title truncate" title={name}>{name}</span>
+					<span class="track-title truncate" data-tip>{name}</span>
 					<span class="diff">{@render editor(row, [id], `${label(row.kind)}, ${name}`)}</span>
 				</div>
 			{/each}
@@ -729,14 +724,13 @@
 					href="https://musicbrainz.org/release/{result.release.id}"
 					target="_blank"
 					rel="noreferrer"
-					title="Open release on MusicBrainz"
 				>
 					MusicBrainz <ExternalLink size={13} />
 				</a>
 				<button
 					class="btn sm square"
 					onclick={() => relook(true)}
-					title="Look up again"
+					data-tip="Look up again"
 					aria-label="Look up again"
 				>
 					<RefreshCw size={14} />

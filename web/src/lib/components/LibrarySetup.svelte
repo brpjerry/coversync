@@ -253,7 +253,7 @@
 					class="btn"
 					onclick={() => setup.moveAll()}
 					disabled={!!moveBlocked || setup.moving}
-					title={moveBlocked ?? undefined}
+					data-tip={moveBlocked ?? undefined}
 				>
 					{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
 					{:else}<FolderSync size={16} /> Move files to match{/if}
@@ -604,7 +604,7 @@
 						</button>
 						<label
 							class="all"
-							title={state.all ? 'Require none in this group' : 'Require all in this group'}
+							data-tip={state.all ? 'Require none in this group' : 'Require all in this group'}
 						>
 							<input
 								type="checkbox"
@@ -637,7 +637,7 @@
 											onchange={(e) => setup.toggle(k.id, e.currentTarget.checked)}
 										/>
 										<span class="kind-label">{k.label}</span>
-										<span class="share" title={shareTitle(k)}>
+										<span class="share" data-tip={shareTitle(k)}>
 											<span class="share-bar"><i style:width="{p * 100}%"></i></span>
 											<span class={['share-pct tabular', { none: p === 0 }]}>
 												{shareLabel(p)}

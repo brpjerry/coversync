@@ -29,12 +29,7 @@
 	aria-label="Selected albums"
 	transition:fly={{ y: 24, duration: 320, easing: cubicOut }}
 >
-	<button
-		class="icon-btn"
-		onclick={onclose}
-		aria-label="Stop selecting"
-		title="Stop selecting (Esc)"
-	>
+	<button class="icon-btn" onclick={onclose} aria-label="Stop selecting">
 		<X size={18} />
 	</button>
 	<span class="summary tabular" aria-live="polite">

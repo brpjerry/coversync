@@ -203,7 +203,7 @@
 										options={Object.entries(SCOPES).map(([id, s]) => ({
 											value: id as Scope,
 											label: s.label,
-											title: s.description
+											tip: s.description
 										}))}
 										bind:value={draftScope}
 									/>
@@ -268,10 +268,11 @@
 							{#if draft && syncing === d.id && devices.canManage}
 								<form
 									class="sync-edit"
+									novalidate
 									transition:slide={{ duration: 220, easing: cubicOut }}
 									onsubmit={(e) => {
 										e.preventDefault();
-										saveSync(d);
+										if (e.currentTarget.checkValidity()) saveSync(d);
 									}}
 								>
 									<fieldset>
@@ -375,6 +376,7 @@
 											/>
 											<span class="muted">pixels</span>
 										</label>
+										<p class="range" role="alert">Enter a whole number from 16 to 16384.</p>
 										<p class="help">
 											Scales down larger cover art while preserving aspect ratio; smaller art is
 											unchanged. Applies to cover files and to art embedded in Opus files (art
@@ -402,6 +404,7 @@
 												/>
 												<span class="muted">seconds, to batch multiple edits into one sync</span>
 											</label>
+											<p class="range" role="alert">Enter a whole number from 0 to 3600.</p>
 											<Toggle bind:checked={draft.auto.wifi_only} label="Only on Wi-Fi" nested />
 											<Toggle
 												bind:checked={draft.auto.charging_only}
@@ -598,6 +601,16 @@
 	.inline-field .input {
 		width: 160px;
 	}
+	/* What the number field above takes, while it holds something else. */
+	.range {
+		display: none;
+		margin: 0;
+		font-size: 12.5px;
+		color: var(--danger);
+	}
+	.inline-field:has(:user-invalid) + .range {
+		display: block;
+	}
 	.inline-field .muted,
 	.choices .muted {
 		font-size: 13px;
@@ -607,7 +620,8 @@
 		gap: 6px;
 	}
 	/* Under the switch's label, like its nested options. */
-	.auto .inline-field {
+	.auto .inline-field,
+	.auto .range {
 		padding: 4px 14px 4px 38px;
 	}
 

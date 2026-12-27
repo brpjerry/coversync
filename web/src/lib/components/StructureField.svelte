@@ -349,12 +349,7 @@
 	<div class="insert-groups">
 		<div class="core-vars" role="group" aria-label="Insert a core variable">
 			{#each coreVars as v (v.id)}
-				<button
-					type="button"
-					class="var-chip"
-					onclick={() => insert(v.id)}
-					title="Insert {`{${v.id}}`} ({v.label})"
-				>
+				<button type="button" class="var-chip" onclick={() => insert(v.id)}>
 					{`{${v.id}}`}
 				</button>
 			{/each}
@@ -364,7 +359,7 @@
 				type="button"
 				class="cond-chip"
 				onclick={() => insertCondition('collection')}
-				title="Insert a multi-line collection condition"
+				data-tip="Insert a multi-line collection condition"
 			>
 				{'{% if collection == "…" %}'}
 			</button>
@@ -372,7 +367,7 @@
 				type="button"
 				class="cond-chip"
 				onclick={() => insertCondition('multi_disc')}
-				title="Insert a multi-disc prefix condition"
+				data-tip="Insert a multi-disc prefix condition"
 			>
 				{'{% if multi_disc %}'}
 			</button>
@@ -380,7 +375,7 @@
 				type="button"
 				class="cond-chip"
 				onclick={() => insertCondition('not_single')}
-				title="Insert a track-number prefix unless the album is a single"
+				data-tip="Insert a track-number prefix unless the album is a single"
 			>
 				{'{% if not single %}'}
 			</button>
@@ -388,7 +383,7 @@
 				type="button"
 				class="cond-chip"
 				onclick={insertDeclaration}
-				title="Declare a reusable path fragment at the top of the structure"
+				data-tip="Declare a reusable path fragment at the top of the structure"
 			>
 				{'{% set name = … %}'}
 			</button>
@@ -399,7 +394,7 @@
 		<input class="input" placeholder="Filter variables" bind:value={varFilter} />
 		<div class="var-grid">
 			{#each shownVars as v (v.id)}
-				<button type="button" class="var" onclick={() => insert(v.id)} title="Insert {`{${v.id}}`}">
+				<button type="button" class="var" onclick={() => insert(v.id)}>
 					<code>{`{${v.id}}`}</code><span>{v.label}</span>
 				</button>
 			{/each}

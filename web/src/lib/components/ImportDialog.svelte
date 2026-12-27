@@ -970,7 +970,7 @@
 											<button
 												class="mini"
 												onclick={numberTracks}
-												title="Number the tracks 1 to {tracks.length}"
+												data-tip="Number the tracks 1 to {tracks.length}"
 											>
 												<ListOrdered size={13} /> 1–{tracks.length}
 											</button>
@@ -978,7 +978,7 @@
 											<button
 												class="mini"
 												onclick={() => fillBlanks(k)}
-												title="Copy the first value into empty cells"
+												data-tip="Copy the first value into empty cells"
 											>
 												<ArrowDownToLine size={13} /> Fill blanks
 											</button>
@@ -1023,7 +1023,7 @@
 								size={13}
 							/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
 					</span>
-					<span class="dest-path" title={destDir ?? ''}>
+					<span class="dest-path" data-tip>
 						{#if planning}<span class="spin"><LoaderCircle size={13} /></span>{/if}
 						{destDir ?? 'Destination appears once required folder-structure tags are filled in'}
 					</span>
