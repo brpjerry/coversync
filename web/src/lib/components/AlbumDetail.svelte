@@ -88,6 +88,9 @@
 	});
 	/** The tag editor has edits that weren't sent. */
 	let unsaved = false;
+	async function showTracks() {
+		if (!unsaved || (await discardTagEdits())) mode = 'tracks';
+	}
 	let editor = $state<ReturnType<typeof TagEditor>>();
 	function reload() {
 		editor?.revert();
@@ -235,9 +238,7 @@
 							<button
 								aria-pressed={mode === 'tracks'}
 								class={{ on: mode === 'tracks' }}
-								onclick={async () => {
-									if (!unsaved || (await discardTagEdits())) mode = 'tracks';
-								}}
+								onclick={showTracks}
 							>
 								<ListMusic size={15} /> Tracks
 							</button>
@@ -383,7 +384,7 @@
 						outdated={changed}
 						{onrefused}
 						{onreload}
-						oncancel={() => (mode = 'tracks')}
+						oncancel={showTracks}
 						{showHidden}
 						ontogglehidden={() => (showHidden = !showHidden)}
 					/>

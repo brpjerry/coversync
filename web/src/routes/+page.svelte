@@ -673,7 +673,10 @@
 
 	/** A save was refused, as the album (`now`; null: gone) changed since the sheet's copy. */
 	function onrefused(now: Detail | null, id: string) {
-		if (detail?.id === id) changedAs = now?.id ?? id;
+		if (detail?.id !== id) return;
+		changedAs = now?.id ?? id;
+		// Its notice was missed.
+		loadAlbums();
 	}
 
 	/** An album was edited, here or elsewhere: show it as it is now. */
