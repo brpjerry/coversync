@@ -105,9 +105,10 @@ async fn the_watcher_sees_opus_files_made() {
 }
 
 // A device that changes to Opus gets every FLAC as Opus, and other files
-// as they are; a tag edit reaches it with nothing encoded; another bitrate
-// replaces the files; and back on the originals it has exactly the
-// Library's files, with nothing left in the server's cache.
+// as they are; a tag edit reaches it with nothing encoded, unless the file
+// made before is damaged; another bitrate replaces the files; and back on
+// the originals it has exactly the Library's files, with nothing left in the
+// server's cache.
 // Bugs caught: 0, False positives: 0
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_takes_opus_and_goes_back() {
@@ -168,9 +169,23 @@ async fn a_device_takes_opus_and_goes_back() {
     let cache = d.dir.join("cache/sync-opus");
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 2);
 
+    // Its audio isn't taken from a file that was damaged since.
+    let mut cached = std::fs::read_dir(&cache).unwrap().map(|f| {
+        let path = f.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let new = |bytes: &[u8]| bytes.windows(9).any(|w| w == b"TITLE=New");
+    let (path, mut bytes) = cached.find(|(_, bytes)| new(bytes)).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(path, bytes).unwrap();
+    write("2.flac", 400, "Red");
+    d.rescan();
+    assert_eq!(made(&d, id).await, 3, "it was encoded again");
+
     let before = tree(&root);
     d.settings(id, takes_opus(256));
-    assert_eq!(made(&d, id).await, 4);
+    assert_eq!(made(&d, id).await, 5);
     let r = sync(&e).await;
     assert_eq!((r.files, r.deleted), (2, 0), "{r:?}");
     let after = tree(&root);
