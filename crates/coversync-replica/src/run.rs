@@ -53,36 +53,42 @@ pub(crate) async fn sync(
         .map_err(|e| Error::Storage(e.to_string()))?;
     // A sync that never got to its end (a crash, the power cut) may have
     // changed the folder without the server hearing of it, or without the
-    // changes reaching the disk: the folder is checked.
+    // changes reaching the disk, and one cut off may have moved or deleted a
+    // file unheard: the folder is checked.
     let s = storage.clone();
     let unfinished = blocking(move || s.begin_changes())
         .await?
         .map_err(|e| Error::Storage(format!("couldn't write sync state marker: {e}")))?;
     if unfinished {
-        tracing::info!("the last sync never finished: checking the folder");
+        tracing::info!("the last sync left something unsettled: checking the folder");
     }
     let mut check = unfinished;
-    // A check this sync owes: the last one never finished, or the facts
-    // journal couldn't be read. Until one happens, the note stays.
+    // A check is owed: until one happens, the note stays.
     let mut owed = unfinished;
-    let mut checked = false;
-    // Facts the journal couldn't keep and the server never confirmed: the
-    // folder can't be trusted to match what the server knows.
-    let mut lost = false;
     let result = loop {
-        let mut flags = Flags::default();
+        let facts = Arc::new(Facts::default());
         let session = session(
-            &api, &storage, &options, reason, check, &observer, &cancel, began, &mut flags,
+            &api,
+            &storage,
+            &options,
+            reason,
+            check,
+            &observer,
+            &cancel,
+            began,
+            facts.clone(),
         )
         .await;
+        if session.as_ref().is_ok_and(|(r, _)| r.reconciled.is_some()) {
+            owed = false;
+        }
         // Whatever ended the session, the token refused included.
-        lost |= flags.lost;
-        owed |= flags.damaged;
+        let s = storage.clone();
+        owed |= blocking(move || facts.check_owed(s.free_bytes().ok().flatten())).await?;
         let (report, refused) = match session {
             Ok(r) => r,
             Err(e) => break Err(e),
         };
-        checked |= report.reconciled.is_some();
         // A step the folder refused (a file that wasn't what the server
         // thought): the server's idea of the folder is wrong, so check it.
         if refused && !check && !cancel.is_cancelled() {
@@ -92,18 +98,17 @@ pub(crate) async fn sync(
         }
         break Ok(report);
     };
-    // Everything this sync did is made durable before the note goes, unless
-    // a check it owed didn't happen, or facts were lost: then the note stays
-    // and the next sync checks the folder.
-    if (!owed || checked) && !lost {
+    // Everything this sync did is made durable before the note goes. With a
+    // check still owed it stays, and the next sync checks the folder.
+    if !owed {
         let s = storage.clone();
         match blocking(move || s.end_changes()).await {
             Ok(Ok(())) => {}
             Ok(Err(e)) => tracing::warn!("couldn't flush the folder: {e}"),
             Err(e) => tracing::warn!("couldn't flush the folder: {e}"),
         }
-    } else if lost {
-        tracing::warn!("facts couldn't be journaled: the next sync checks the folder");
+    } else {
+        tracing::info!("the next sync checks the folder");
     }
     // The flush is part of the sync's time.
     result.map(|mut report| {
@@ -175,7 +180,7 @@ struct Ctx {
     api: Arc<Api>,
     storage: Arc<dyn Storage>,
     observer: Arc<dyn Observer>,
-    facts: Facts,
+    facts: Arc<Facts>,
     /// `/api/sync/v1/sessions/{s}`
     base: String,
     /// The user's: stop at once.
@@ -325,23 +330,13 @@ impl Ctx {
                             self.stop(Stop::Network(e.to_string()));
                         }
                     }
-                    // The session gone (expired, or ended by another): the
-                    // facts stay journaled for the next.
+                    // The session gone (expired, or ended by another).
                     e => self.stop(Stop::Network(e.to_string())),
                 }
                 Err(e)
             }
         }
     }
-}
-
-/// What a session leaves the sync to know, however it ended.
-#[derive(Default)]
-struct Flags {
-    /// Facts the journal couldn't keep never reached the server.
-    lost: bool,
-    /// The facts journal couldn't be read whole: a check is owed.
-    damaged: bool,
 }
 
 /// One session. Returns its report and whether a step was refused.
@@ -355,11 +350,11 @@ async fn session(
     observer: &Arc<dyn Observer>,
     cancel: &CancellationToken,
     began: Instant,
-    flags: &mut Flags,
+    facts: Arc<Facts>,
 ) -> Result<(Report, bool), Error> {
     observer.phase(Phase::Starting);
     let s = storage.clone();
-    let (marker, free, spare, facts) = blocking(move || {
+    let (marker, free, spare) = blocking(move || {
         let marker = s
             .read_marker()
             .ok()
@@ -367,13 +362,9 @@ async fn session(
             .and_then(|b| serde_json::from_slice::<Marker>(&b).ok());
         let free = s.free_bytes().ok().flatten();
         let spare: HashMap<String, u64> = s.partials().unwrap_or_default().into_iter().collect();
-        (marker, free, spare, Facts::load(s))
+        (marker, free, spare)
     })
     .await?;
-    // A journal that couldn't be read whole may have lost facts of what an
-    // earlier sync did: the folder is checked.
-    flags.damaged = facts.damaged();
-    let check = check || flags.damaged;
     // Partial files are room the engine can take back: counted as free, so
     // that a download cut short still fits the plan when only its rest does.
     let free = free.map(|f| f.saturating_add(spare.values().sum()));
@@ -414,7 +405,6 @@ async fn session(
     };
 
     let ran = run(&ctx, &started, &mut report).await;
-    flags.lost = ctx.facts.lost();
     let stop = ctx.stop.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let s = &ctx.stats;
     report.files = s.puts.load(Ordering::Relaxed);
@@ -494,11 +484,9 @@ async fn session(
 
     observer.phase(Phase::Ending);
     // What's left to tell the server, then the end report. Neither can
-    // reach it when the network is what stopped the sync: the facts stay
-    // journaled for next time.
+    // reach it when the network is what stopped the sync.
     let reachable = !matches!(stop, Some(Stop::Network(_)))
         && !matches!(&ran, Err(e) if e.is_transient() && e.code() != Some("preparing"));
-    // Cancelled, the user wants it over: what's left is tried briefly.
     let (files, bytes) = (report.files, report.bytes);
     let ending = async {
         let _ = ctx.send(true, &CancellationToken::new()).await;
@@ -526,19 +514,9 @@ async fn session(
         }
     };
     if reachable {
-        // Cancelled before or during these, they get a few seconds more.
-        let brief = Duration::from_secs(5);
-        if cancelled {
-            let _ = tokio::time::timeout(brief, ending).await;
-        } else {
-            tokio::pin!(ending);
-            tokio::select! {
-                _ = &mut ending => {}
-                _ = cancel.cancelled() => {
-                    let _ = tokio::time::timeout(brief, ending).await;
-                }
-            }
-        }
+        // Cancelled, the user wants it over: what's left is tried briefly.
+        let limit = Duration::from_secs(if cancelled { 5 } else { 30 });
+        let _ = tokio::time::timeout(limit, ending).await;
     }
     // The plan ran to its end, so nothing is under way and no later page
     // wants a partial file: leftovers are of contents that left the target,
@@ -555,16 +533,10 @@ async fn session(
         }
     }
     tracing::info!(?report, "sync session ended");
-    flags.lost = ctx.facts.lost();
     Ok((report, matches!(stop, Some(Stop::Refused))))
 }
 
 async fn run(ctx: &Arc<Ctx>, started: &SessionStarted, report: &mut Report) -> Result<(), Error> {
-    if started.reconcile {
-        // The server rebuilds what it knows from the folder: facts from
-        // before are moot.
-        ctx.facts.forget();
-    }
     // Facts every couple of seconds while the plan runs, and something at
     // least every minute (a long reconcile included), so the server keeps
     // the session.
@@ -617,12 +589,6 @@ async fn run_plans(
             .map_err(|e| Error::Storage(format!("couldn't write device marker: {e}")))?;
         ctx.observer.phase(Phase::Marked);
         report.reconciled = Some(done);
-        report.caught_up = true;
-    } else if ctx.facts.waiting() > 0 {
-        report.caught_up = true;
-        // Facts an earlier sync couldn't send go first, so this plan
-        // doesn't repeat their work.
-        ctx.send(true, &ctx.cancel).await?;
     }
 
     let mut result = Ok(());

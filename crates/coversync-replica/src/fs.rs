@@ -11,7 +11,6 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
-use std::sync::Mutex;
 
 use coversync_protocol::{CLIENT_DIR, Capabilities, Listed, valid_path};
 use rustix::fs::{
@@ -23,8 +22,8 @@ use crate::storage::{Entry, Partial, Source, Storage};
 
 /// The marker's name in the client's folder.
 const MARKER: &str = "device.json";
-/// The facts journal's.
-const JOURNAL: &str = "facts";
+/// Where versions up to 0.2.3 kept what the server hadn't confirmed.
+const OLD_FACTS: &str = "facts";
 /// Partial downloads' folder in the client's folder.
 const PARTIAL: &str = "partial";
 /// There while a sync changes the folder.
@@ -80,8 +79,6 @@ pub struct FsStorage {
     /// `<root>/.coversync-replica/partial`
     partial: OwnedFd,
     capabilities: Capabilities,
-    /// The journal, kept open for appending.
-    journal: Mutex<Option<File>>,
 }
 
 /// The folder `name` in `at`, opened without following a link.
@@ -139,7 +136,6 @@ impl FsStorage {
             root,
             own,
             partial,
-            journal: Mutex::new(None),
         })
     }
 
@@ -165,15 +161,6 @@ impl FsStorage {
 
     fn fd<'a>(&'a self, at: &'a Option<OwnedFd>) -> BorrowedFd<'a> {
         at.as_ref().map_or(self.root.as_fd(), |f| f.as_fd())
-    }
-
-    fn with_journal<T>(&self, f: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
-        let mut journal = self.journal.lock().unwrap_or_else(|e| e.into_inner());
-        if journal.is_none() {
-            let fd = openat(&self.own, JOURNAL, WRITE | OFlags::APPEND, file_mode())?;
-            *journal = Some(File::from(fd));
-        }
-        f(journal.as_mut().expect("opened above"))
     }
 
     /// One of the client's own small files, if it's there.
@@ -413,7 +400,10 @@ impl Storage for FsStorage {
         let f = File::from(openat(&self.own, DIRTY, WRITE, file_mode())?);
         f.sync_all()?;
         rustix::fs::fsync(&self.own)?;
-        Ok(was)
+        // With the note on the disk, the old file can go.
+        let old = statat(&self.own, OLD_FACTS, AtFlags::SYMLINK_NOFOLLOW);
+        let _ = unlinkat(&self.own, OLD_FACTS, AtFlags::empty());
+        Ok(was || old.is_ok_and(|st| st.st_size > 0))
     }
 
     fn end_changes(&self) -> io::Result<()> {
@@ -427,13 +417,7 @@ impl Storage for FsStorage {
         // along. ext4 may leave some of them for later, but the note's
         // own removal then waits behind them: both keep to the order.
         #[cfg(target_os = "android")]
-        {
-            let journal = self.journal.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(journal) = &*journal {
-                journal.sync_data()?;
-            }
-            rustix::fs::fsync(&self.root)?;
-        }
+        rustix::fs::fsync(&self.root)?;
         match unlinkat(&self.own, DIRTY, AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => Ok(()),
             Err(e) => Err(e.into()),
@@ -450,22 +434,6 @@ impl Storage for FsStorage {
         f.write_all(bytes)?;
         f.sync_data()?;
         Ok(renameat(&self.own, tmp, &self.own, MARKER)?)
-    }
-
-    fn read_journal(&self) -> io::Result<Vec<u8>> {
-        Ok(self.read_own(JOURNAL)?.unwrap_or_default())
-    }
-
-    fn append_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.with_journal(|f| f.write_all(bytes))
-    }
-
-    fn replace_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.with_journal(|f| {
-            // Appending, so the write lands at the new end: the start.
-            f.set_len(0)?;
-            f.write_all(bytes)
-        })
     }
 }
 
@@ -552,12 +520,6 @@ mod tests {
             s.read_marker().unwrap().unwrap(),
             br#"{"device":1,"epoch":"e"}"#
         );
-        s.append_journal(b"one\n").unwrap();
-        s.append_journal(b"two\n").unwrap();
-        assert_eq!(s.read_journal().unwrap(), b"one\ntwo\n");
-        s.replace_journal(b"two\n").unwrap();
-        s.append_journal(b"three\n").unwrap();
-        assert_eq!(s.read_journal().unwrap(), b"two\nthree\n");
         // One program at a time, where the storage has locks.
         let held = s.lock().unwrap();
         assert!(held.is_some());

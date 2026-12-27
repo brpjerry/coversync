@@ -98,13 +98,14 @@ pub trait Storage: Send + Sync + 'static {
     fn partials(&self) -> io::Result<Vec<(String, u64)>>;
 
     /// A sync is about to change the folder: note it durably. Returns
-    /// whether an earlier sync noted it and never finished (a crash, or the
-    /// power cut), after which the folder may not be what the server was
-    /// told, so it gets checked.
+    /// whether the folder may not be what the server was told, so that it
+    /// gets checked: an earlier sync noted it and never finished (a crash,
+    /// or the power cut), or left word of something the server never
+    /// confirmed.
     fn begin_changes(&self) -> io::Result<bool>;
 
     /// The sync is done changing the folder: make everything it did durable
-    /// (renames, removals and the facts journal alike), then clear the note.
+    /// (renames and removals alike), then clear the note.
     fn end_changes(&self) -> io::Result<()>;
 
     // The client's own small files.
@@ -114,16 +115,4 @@ pub trait Storage: Send + Sync + 'static {
 
     /// Replace the marker, all at once.
     fn write_marker(&self, bytes: &[u8]) -> io::Result<()>;
-
-    /// The facts journal: facts not yet confirmed by the server.
-    fn read_journal(&self) -> io::Result<Vec<u8>>;
-
-    /// Add to the journal's end. Called once per finished operation, so it
-    /// should be cheap: no flush is needed, as `end_changes` flushes the
-    /// journal with the folder, and a sync that never gets there has the
-    /// next one check the folder.
-    fn append_journal(&self, bytes: &[u8]) -> io::Result<()>;
-
-    /// Replace the journal's contents.
-    fn replace_journal(&self, bytes: &[u8]) -> io::Result<()>;
 }
