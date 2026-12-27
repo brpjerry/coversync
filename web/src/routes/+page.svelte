@@ -147,7 +147,7 @@
 	let direction = $state(1);
 	async function setView(next: View) {
 		drawerOpen = false;
-		if (next === view) return;
+		if (next === view || !(await mayLeave())) return;
 		direction = VIEWS.indexOf(next) > VIEWS.indexOf(view) ? 1 : -1;
 		query = '';
 		const url = new URL(page.url.href);
@@ -466,7 +466,7 @@
 	}
 
 	async function open(album: Album, cover: HTMLElement | null = gridCover(album.id)) {
-		if (openId === album.id) return;
+		if (openId === album.id || !(await mayLeave())) return;
 		await morph(
 			cover,
 			async () => {
@@ -527,9 +527,19 @@
 		});
 	}
 
-	/** Close the album when the user says so: unsaved tag edits are asked about first. */
+	/** Whether the open album can go: unsaved tag edits are asked about first. */
+	async function mayLeave() {
+		if (draft === 'draft') {
+			if (!(await discardTagEdits())) return false;
+			// The editor says so only once it has faded out.
+			draft = 'none';
+		}
+		return true;
+	}
+
+	/** Close the album when the user says so. */
 	async function leave() {
-		if (draft !== 'draft' || (await discardTagEdits())) await close();
+		if (await mayLeave()) await close();
 	}
 
 	async function playAlbum(album: Album) {
@@ -1231,9 +1241,10 @@
 	 * whose sheets it closes itself.
 	 */
 	const leavingHere = new Set<string>();
-	// Leaving the page can stop requests the browser hasn't sent yet: ask first.
+	// Leaving the page loses unsaved tag edits, and can stop requests the browser
+	// hasn't sent yet: ask first.
 	function onbeforeunload(e: BeforeUnloadEvent) {
-		if (leavingHere.size || tagSaves.running) e.preventDefault();
+		if (leavingHere.size || unsavedTags) e.preventDefault();
 	}
 
 	/**
@@ -1463,6 +1474,7 @@
 	// Several Library albums' tags edited together (Edit tags…, Collection ▾):
 	// saved one album after another, in the background.
 	const tagSaves = new TagSaves({ progress: savesProgress, finished: savesFinished });
+	let unsavedTags = $derived(draft !== 'none' || tagSaves.running);
 	/** The progress toast of the saves running. */
 	let savesToast: number | null = null;
 	/** The Edit tags dialog, for these albums. */
@@ -1713,14 +1725,16 @@
 
 	async function showIn(where: 'inbox' | 'library', id: string) {
 		await setView(where);
-		const sheet = openId;
+		// Unsaved tag edits can keep it from changing.
+		if (view !== where) return;
+		const seen = openings;
 		// Just imported (or back), the list may still be on its way, or not have
 		// been asked for with the stream down. If another view or album is opened
 		// meanwhile, that stays.
 		if (!byId.get(id)) {
 			await gridsSettled();
 			if (!byId.get(id)) await loadAlbums();
-			if (view !== where || openId !== sheet) return;
+			if (view !== where || openings !== seen) return;
 		}
 		await tick();
 		const album = byId.get(id);
@@ -1949,7 +1963,7 @@
 				appearance: appearance.changes > 0,
 				'sync-setup': syncSetup.changes > 0
 			}}
-			unsaved={draft !== 'none' || tagSaves.running}
+			unsaved={unsavedTags}
 			onview={setView}
 		/>
 
