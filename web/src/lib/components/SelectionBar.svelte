@@ -38,7 +38,7 @@
 		<X size={18} />
 	</button>
 	<span class="summary tabular" aria-live="polite">
-		{#key selected}<b in:fly={{ y: 6, duration: 200 }}>{count(selected)}</b>{/key} selected
+		<b>{count(selected)}</b> selected
 		{#if hidden}<span class="hidden"> · {count(hidden)} hidden by search or filters</span>{/if}
 	</span>
 	<div class="buttons">

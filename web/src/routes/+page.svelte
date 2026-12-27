@@ -2057,9 +2057,7 @@
 						</div>
 					{:else if view === 'library' && library.length === 0}
 						<div class="empty">
-							<div class="fan" aria-hidden="true">
-								<span></span><span></span><span><LibraryBig size={30} strokeWidth={1.4} /></span>
-							</div>
+							<span class="empty-icon"><LibraryBig size={44} strokeWidth={1.2} /></span>
 							{#if setup.libraryProblem}
 								<h2>Library not available</h2>
 								<p>{setup.libraryProblem}</p>
@@ -2533,66 +2531,8 @@
 		gap: 10px;
 		margin-top: 18px;
 	}
-	/* Three empty sleeves fanning out: the library waiting to be filled. */
-	.fan {
-		position: relative;
-		width: 96px;
-		height: 96px;
-		margin-bottom: 22px;
-	}
-	.fan span {
-		position: absolute;
-		inset: 0;
-		display: grid;
-		place-items: center;
-		border-radius: 18px;
-		border: 1.5px dashed var(--border-strong);
-		background: var(--bg-raised);
-		color: var(--text-3);
-		animation: fan-out 900ms var(--ease-spring) 120ms both;
-	}
-	.fan span:nth-child(1) {
-		--to: translateX(-40px) rotate(-12deg) scale(0.88);
-		opacity: 0.8;
-	}
-	.fan span:nth-child(2) {
-		--to: translateX(40px) rotate(12deg) scale(0.88);
-		opacity: 0.8;
-	}
-	.fan span:nth-child(3) {
-		--to: translateY(-2px);
-		border-style: solid;
-		border-color: color-mix(in oklab, var(--accent) 45%, transparent);
-		color: var(--accent);
-		box-shadow: 0 18px 40px -16px color-mix(in oklab, var(--accent) 50%, transparent);
-		animation:
-			fan-out 900ms var(--ease-spring) 120ms both,
-			float 4s ease-in-out 1.1s infinite alternate;
-	}
-	@keyframes fan-out {
-		from {
-			transform: none;
-		}
-		to {
-			transform: var(--to);
-		}
-	}
-	@keyframes float {
-		from {
-			transform: var(--to);
-		}
-		to {
-			transform: translateY(-8px);
-		}
-	}
 	.empty-icon {
 		color: var(--text-3);
-		animation: spin 6s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	@media (max-width: 600px) {
 		main {

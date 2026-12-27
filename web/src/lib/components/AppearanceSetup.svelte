@@ -67,9 +67,7 @@
 					/>
 					<span class="end" aria-hidden="true"><Image size={22} /></span>
 					<output class="readout" aria-live="polite">
-						{#key grid.cols}
-							<b in:fly={{ y: 6, duration: 220 }}>{perRow}</b>
-						{/key}
+						<b>{perRow}</b>
 						<span>in this window, {Math.round(grid.cellWidth)} px wide</span>
 					</output>
 					<button

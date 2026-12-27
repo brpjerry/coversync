@@ -31,7 +31,7 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import { onDestroy, untrack } from 'svelte';
-	import { fly, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		api,
@@ -656,8 +656,9 @@
 						]}
 					>
 						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
-								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
+									class="dot warn"
+								></i>{/if}
 							{@render toggle(kind)}
 						</span>
 						{@render input(null, kind, label(kind))}
@@ -672,7 +673,7 @@
 						]}
 					>
 						<span class="label">
-							Collection{#if anyChanged(COLLECTION)}<i class="dot" in:fly={{ y: -4 }}
+							Collection{#if anyChanged(COLLECTION)}<i class="dot"
 								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}
 						</span>
 						<Listbox
@@ -703,8 +704,9 @@
 						]}
 					>
 						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
-								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
+									class="dot warn"
+								></i>{/if}
 							{@render toggle(kind)}
 						</span>
 						{@render input(null, kind, label(kind))}
@@ -725,8 +727,9 @@
 				{#each trackCustom as kind (kind)}
 					<div class="per-track-block">
 						<h4>
-							{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
-								></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
+									class="dot warn"
+								></i>{/if}
 						</h4>
 						{@render tracksOf(kind)}
 					</div>
@@ -806,7 +809,7 @@
 								data-kind={kind}
 							>
 								<span class="label">
-									{label(kind)}{#if anyChanged(kind)}<i class="dot" in:fly={{ y: -4 }}
+									{label(kind)}{#if anyChanged(kind)}<i class="dot"
 										></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
 								</span>
 								{@render input(null, kind, label(kind))}
@@ -879,7 +882,7 @@
 	<div class={['savebar', { dirty: changes > 0 }]}>
 		<span class="summary tabular">
 			{#if changes > 0}
-				{#key changes}<b in:fly={{ y: 6, duration: 200 }}>{changes}</b>{/key}
+				<b>{changes}</b>
 				{changes === 1 ? 'change' : 'changes'}{onimport ? '' : ' unsaved'}
 				{#if onimport}<span class="hint">· applied to Library copy on import</span>{/if}
 			{:else}

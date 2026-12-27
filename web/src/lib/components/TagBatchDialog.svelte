@@ -264,7 +264,7 @@
 						{const sum = $derived(summary(kind))}
 						<div class={['field', { changed: changed(kind), invalid: emptied(kind) }]}>
 							<label class="label" for="{uid}-{kind}">
-								{labelOf(kind)}{#if changed(kind)}<i class="dot" in:fly={{ y: -4 }}></i>{/if}
+								{labelOf(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
 							</label>
 							{#if kind === 'collection'}
 								<Listbox

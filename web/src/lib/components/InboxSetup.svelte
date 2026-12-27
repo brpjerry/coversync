@@ -4,8 +4,6 @@
 	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import Copy from '@lucide/svelte/icons/copy';
 	import Move from '@lucide/svelte/icons/move';
-	import Inbox from '@lucide/svelte/icons/inbox';
-	import LibraryBig from '@lucide/svelte/icons/library-big';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import Eye from '@lucide/svelte/icons/eye';
 	import FolderSearch from '@lucide/svelte/icons/folder-search';
@@ -131,15 +129,8 @@
 			<div class="card-body">
 				<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
 					{#each modes as m (m.id)}
-						<label class={['mode', m.id, { on: inboxSetup.ingest === m.id }]}>
+						<label class={['mode', { on: inboxSetup.ingest === m.id }]}>
 							<input type="radio" name="ingest" value={m.id} bind:group={inboxSetup.ingest} />
-							<span class="diagram" aria-hidden="true">
-								<span class="box from"><Inbox size={15} /></span>
-								<span class="path"></span>
-								<span class="box to"><LibraryBig size={15} /></span>
-								<span class="ghost"></span>
-								<span class="chip"></span>
-							</span>
 							<span class="mode-title">
 								<m.icon size={16} />
 								{m.label}
@@ -410,6 +401,7 @@
 	.mode {
 		position: relative;
 		display: grid;
+		align-content: start;
 		gap: 6px;
 		padding: 16px 18px 18px;
 		border-radius: 16px;
@@ -474,104 +466,6 @@
 	.mode-desc {
 		font-size: 13.5px;
 		color: var(--text-2);
-	}
-
-	/* A file travelling from Inbox to Library; Copy leaves a hidden ghost behind. */
-	.diagram {
-		position: relative;
-		height: 52px;
-		margin: 2px 26px 8px 0;
-	}
-	.box {
-		position: absolute;
-		top: 6px;
-		display: grid;
-		place-items: center;
-		width: 40px;
-		height: 40px;
-		border-radius: 11px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg-raised);
-		color: var(--text-3);
-		z-index: 1;
-		transition:
-			color 200ms,
-			border-color 200ms;
-	}
-	.from {
-		left: 0;
-	}
-	.to {
-		right: 0;
-	}
-	.on .box {
-		color: var(--text-2);
-	}
-	.path {
-		position: absolute;
-		left: 48px;
-		right: 48px;
-		top: 26px;
-		border-top: 1.5px dashed var(--border-strong);
-	}
-	.chip,
-	.ghost {
-		position: absolute;
-		top: 19px;
-		left: 12px;
-		width: 16px;
-		height: 14px;
-		border-radius: 4px;
-		z-index: 2;
-	}
-	/* The file only appears on the chosen mode, so idle cards show both folders. */
-	.chip {
-		opacity: 0;
-		background: var(--accent);
-	}
-	.ghost {
-		border: 1.5px dashed var(--text-3);
-		opacity: 0;
-	}
-	.on .chip {
-		background: var(--accent);
-		box-shadow: 0 4px 12px -2px color-mix(in oklab, var(--accent) 60%, transparent);
-		animation: travel 3.2s var(--ease-out) infinite;
-	}
-	.copy.on .ghost {
-		border-color: var(--accent);
-		animation: ghost 3.2s linear infinite;
-	}
-	@keyframes travel {
-		0%,
-		12% {
-			left: 12px;
-			opacity: 1;
-		}
-		55%,
-		82% {
-			left: calc(100% - 28px);
-			opacity: 1;
-		}
-		95%,
-		100% {
-			left: calc(100% - 28px);
-			opacity: 0;
-		}
-	}
-	@keyframes ghost {
-		0%,
-		20% {
-			opacity: 0;
-		}
-		35%,
-		82% {
-			opacity: 0.5;
-		}
-		95%,
-		100% {
-			opacity: 0;
-		}
 	}
 
 	.warn {
