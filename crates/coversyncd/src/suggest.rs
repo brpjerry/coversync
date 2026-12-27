@@ -107,7 +107,7 @@ pub struct IdentifyRequest {
     pub release_id: Option<String>,
     /// Override Inbox setup's Prefer English / romanization toggle for this lookup.
     pub romanize: Option<bool>,
-    /// Re-run identification even if a recent result is cached in memory.
+    /// Re-run identification even if a result is kept in memory, however old.
     #[serde(default)]
     pub refresh: bool,
     /// Query AcoustID and MusicBrainz fresh instead of using saved lookup cache (implies refresh).
@@ -115,7 +115,7 @@ pub struct IdentifyRequest {
     pub fresh: bool,
 }
 
-/// Start identifying an album, or reuse an in-flight / recent job. The
+/// Start identifying an album, or reuse its running or finished job. The
 /// receiver has the job's current snapshot, and yields every update through
 /// completion.
 pub fn start_job(state: &Shared, req: IdentifyRequest) -> ApiResult<watch::Receiver<Snapshot>> {
@@ -509,7 +509,7 @@ mod tests {
                 .await
                 .unwrap();
             match snap {
-                Snapshot::Running { .. } => {
+                Snapshot::Running(_) => {
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
                 Snapshot::Done { result } => break result,
