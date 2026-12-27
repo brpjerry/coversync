@@ -10,10 +10,10 @@
 //! - Paths stay the same. A server at `https://n5pro.internal/coversync/` is
 //!   served at `http://127.0.0.1:<port>/coversync/`, where a UI built with
 //!   `BASE_PATH=/coversync` expects to be.
-//! - The servers' cookies stay in the proxy ([`Cookies`]), apart for each
-//!   server, and go with requests as a browser would send them to the server
-//!   itself. The app's `Authorization` header goes on every request once
-//!   there is one ([`Upstream::with_authorization`]).
+//! - The servers' session cookies stay in the proxy ([`Cookies`]), apart for
+//!   each server, and go with every request to it. So does the app's
+//!   `Authorization` header, once there is one
+//!   ([`Upstream::with_authorization`]).
 //! - Every answer names the server it came from in a `Coversync-Server`
 //!   header ([`SERVER_HEADER`]), since the page's own address is the
 //!   proxy's: the UI gives other devices that one (pairing).
@@ -91,7 +91,7 @@ pub struct Options {
     /// sidebar) belong to the origin, port included, so a server keeps them
     /// on its own port. A random port is used when this one is taken.
     pub port: Option<u16>,
-    /// The servers' cookies, which proxies can share.
+    /// The servers' session cookies, which proxies can share.
     pub cookies: Cookies,
     /// How long a page load waits for the server to start answering before
     /// it counts as unreachable (15 seconds by default). Other requests, and
@@ -207,29 +207,23 @@ impl Proxy {
 
     /// Whether `upstream` is a coversync server the app can use: its
     /// `/api/hello` (open without a login) says `"app": "coversync"`. A
-    /// redirect, an error, or anything else is refused, saying why. The
-    /// server's cookies go with it, and any it sets are kept, as for a page
-    /// load. Doesn't change which server the proxy uses.
+    /// redirect, an error, or anything else is refused, saying why. Doesn't
+    /// change which server the proxy uses.
     pub async fn check(&self, upstream: &Upstream) -> Result<(), Unreachable> {
         let shared = &self.shared;
-        let cookies = &shared.options.cookies;
-        let uri = upstream.api("/api/hello");
-        let url = Url::parse(&uri.to_string()).expect("read as a URL before");
-        let mut req = Request::get(uri).header(ACCEPT, "application/json");
+        let hello = upstream.api("/api/hello");
+        let mut req = Request::get(&hello).header(ACCEPT, "application/json");
         if let Some(authorization) = upstream.authorization() {
             req = req.header(AUTHORIZATION, authorization);
         }
-        if let Some(cookies) = cookies.header(upstream.origin(), &url) {
-            req = req.header(COOKIE, cookies);
-        }
         let req = req.body(Body::empty()).expect("a valid request");
-        let mut res = ask(&shared.client, upstream, req, shared.page_timeout()).await?;
-        cookies.take(upstream.origin(), &url, res.headers_mut());
+        let res = ask(&shared.client, upstream, req, shared.page_timeout()).await?;
         let status = res.status();
         if status.is_redirection() {
             // An http:// address its server sends on to https://, say: the
             // window would follow it out of the proxy.
             let location = res.headers().get(LOCATION).and_then(|l| l.to_str().ok());
+            let url = Url::parse(&hello.to_string()).expect("read as a URL before");
             return Err(match location.and_then(|l| url.join(l).ok()) {
                 // The address to enter, without the path asked for here.
                 Some(to) => {
@@ -345,10 +339,11 @@ impl Shared {
         parts.version = Version::HTTP_11;
         headers::to_upstream(&mut parts.headers, &self.origin, upstream);
         // The webview's cookies are only ever the proxy's own; the server's
-        // come from the jar.
+        // is kept here.
         parts.headers.remove(COOKIE);
-        if let Some(cookies) = self.options.cookies.header(upstream.origin(), &url) {
-            parts.headers.insert(COOKIE, cookies);
+        let (server, cookies) = (upstream.url(), &self.options.cookies);
+        if let Some(session) = cookies.header(&server) {
+            parts.headers.insert(COOKIE, session);
         }
         let method = parts.method.clone();
         let sent = self.client.request(Request::from_parts(parts, body));
@@ -375,8 +370,7 @@ impl Shared {
         };
         tracing::debug!("{method} {url} -> {}", res.status());
         let (mut parts, body) = res.into_parts();
-        let cookies = &self.options.cookies;
-        cookies.take(upstream.origin(), &url, &mut parts.headers);
+        cookies.take(&server, &mut parts.headers);
         // The app's token, refused: the device was removed on the server.
         if parts.status == StatusCode::UNAUTHORIZED
             && upstream.authorization().is_some()
@@ -385,7 +379,7 @@ impl Shared {
             && let Ok(challenge) = challenge.to_str()
             && challenge.contains(r#"error="invalid_token""#)
         {
-            tracing::warn!("{} refused the app's token", upstream.url());
+            tracing::warn!("{server} refused the app's token");
             handler(upstream.clone());
         }
         if document {

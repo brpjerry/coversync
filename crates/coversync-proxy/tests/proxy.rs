@@ -787,47 +787,6 @@ async fn check_wants_coversync() {
 }
 
 #[tokio::test]
-async fn check_uses_the_servers_cookies() {
-    let log = Log::default();
-    let router = Router::new().fallback({
-        let log = log.clone();
-        move |req: Request| {
-            log.record(&req);
-            async move {
-                // A server that rotates its session on every answer.
-                let session = if req.uri().path().ends_with("/api/hello") {
-                    "session=from-check; Path=/"
-                } else {
-                    "session=from-page; Path=/"
-                };
-                ([(SET_COOKIE, session)], hello()).into_response()
-            }
-        }
-    });
-    let addr = serve(router).await;
-    let up = upstream(addr, "/coversync/");
-    let window = Window::open_with(Options {
-        upstream: Some(up.clone()),
-        ..Options::default()
-    })
-    .await;
-
-    window.get("/coversync/").await;
-    assert!(window.proxy.check(&up).await.is_ok());
-    assert_eq!(
-        log.last().headers[COOKIE],
-        "session=from-page",
-        "the check sends the jar's cookies"
-    );
-    window.get("/coversync/api/status").await;
-    assert_eq!(
-        log.last().headers[COOKIE],
-        "session=from-check",
-        "and keeps the one its answer set"
-    );
-}
-
-#[tokio::test]
 async fn another_proxys_page_cant_use_this_one() {
     // Two servers, a proxy each, in one window: B's page is the same site as
     // A's proxy, so the window would send A's cookie with B's requests.
@@ -902,7 +861,7 @@ async fn an_answer_after_a_switch_keeps_its_cookies_with_its_server() {
                 if let Some(held) = held {
                     held.await.unwrap();
                 }
-                ([(SET_COOKIE, "session=a; Path=/")], "late").into_response()
+                ([(SET_COOKIE, "coversync_session=a; Path=/")], "late").into_response()
             }
         }
     }))
@@ -931,7 +890,7 @@ async fn an_answer_after_a_switch_keeps_its_cookies_with_its_server() {
     );
     window.proxy.set_upstream(Some(upstream(a, "/coversync/")));
     window.get("/coversync/api/status").await;
-    assert_eq!(log_a.last().headers[COOKIE], "session=a");
+    assert_eq!(log_a.last().headers[COOKIE], "coversync_session=a");
 }
 
 #[tokio::test]
