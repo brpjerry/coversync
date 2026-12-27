@@ -32,8 +32,12 @@ beforeEach(() => {
 			disconnect() {}
 		}
 	);
-	setup.kinds = ['title', 'album', 'series'].map((id) => ({ id, label: id, group: 'core' }));
-	setup.albumKinds = ['album', 'series', 'collection'];
+	setup.kinds = ['title', 'album', 'date', 'genre', 'series'].map((id) => ({
+		id,
+		label: id,
+		group: 'core'
+	}));
+	setup.albumKinds = ['album', 'date', 'genre', 'series', 'collection'];
 	setup.saved.collections = ['Main', 'Live'];
 	setup.saved.custom_tags = [{ id: 'series', label: 'series', scope: 'album' }] as never;
 });
@@ -88,6 +92,26 @@ async function open(tags: Record<string, string>[], plan: Partial<ImportPlan> = 
 			onimport: async () => null
 		}
 	});
+	await settle();
+}
+
+/** What MusicBrainz suggests for `kind`: a value for each track, or null where it has none. */
+function suggest(kind: string, ...values: (string | null)[]) {
+	daemon.lookup = {
+		method: 'tags',
+		release: null,
+		candidates: [],
+		missing: [],
+		notes: [],
+		tracks: values.map((value, i) => ({
+			id: i + 1,
+			suggestions: value ? [{ kind, current: 'A', value }] : []
+		}))
+	} as unknown as Identification;
+}
+/** Tick the suggestion, or take it back. */
+async function tick() {
+	document.querySelector<HTMLInputElement>('.sugg input[type=checkbox]')!.click();
 	await settle();
 }
 
@@ -151,23 +175,11 @@ it('starts a field the tracks differ in on what most have, but not in another co
 
 // Bugs caught: 0, False positives: 0
 it('puts back what a field had when a suggestion is taken back', async () => {
-	const suggest = (kind: string, value: string) => ({ kind, current: 'A', value });
-	daemon.lookup = {
-		method: 'tags',
-		release: null,
-		candidates: [],
-		missing: [],
-		notes: [],
-		tracks: [1, 2, 3].map((id) => ({ id, suggestions: [suggest('album', 'MB')] }))
-	} as unknown as Identification;
+	suggest('album', 'MB', 'MB', 'MB');
 	await open([{ album: 'A' }, { album: 'A' }, { album: 'B' }], {
 		disagree: ['album'],
 		suggest: true
 	});
-	const tick = async () => {
-		document.querySelector<HTMLInputElement>('.sugg input[type=checkbox]')!.click();
-		await settle();
-	};
 	await tick();
 	expect(asked.at(-1)).toEqual({ 1: { album: 'MB' }, 2: { album: 'MB' }, 3: { album: 'MB' } });
 	await tick();
@@ -186,4 +198,43 @@ it('puts back what a field had when a suggestion is taken back', async () => {
 	expect(field('album').value).toBe('Typed');
 	const typed = { album: 'Typed' };
 	expect(asked.at(-1)).toEqual({ 1: typed, 2: typed, 3: typed });
+});
+
+// Bugs caught: 0, False positives: 0
+it('fills the album field with a suggestion the other tracks already agree with', async () => {
+	suggest('album', 'B', 'B', null);
+	await open([{ album: 'A' }, { album: 'A' }, { album: 'B' }], {
+		disagree: ['album'],
+		suggest: true
+	});
+	await tick();
+	expect(field('album').value).toBe('B');
+	expect(asked.at(-1)).toEqual({ 1: { album: 'B' }, 2: { album: 'B' } });
+	await tick();
+	expect(field('album').value).toBe('A');
+	expect(asked.at(-1)).toEqual({ 3: { album: 'A' } });
+});
+
+// Bugs caught: 0, False positives: 0
+it('gives the whole album a suggested date that one track has only the year of', async () => {
+	suggest('date', '2010-08-25', '2010-08-25', null);
+	await open([{ date: '2009' }, { date: '2009' }, { date: '2010' }], {
+		disagree: ['date'],
+		suggest: true
+	});
+	await tick();
+	const full = { date: '2010-08-25' };
+	expect(asked.at(-1)).toEqual({ 1: full, 2: full, 3: full });
+});
+
+// Bugs caught: 0, False positives: 0
+it('keeps what a track has instead of a suggestion for the others', async () => {
+	suggest('genre', 'Jazz-Funk', 'Jazz-Funk', null);
+	await open([{}, {}, { genre: 'Jazz' }], { failing: ['genre'], suggest: true });
+	await pickCollection('Live');
+	await tick();
+	expect(field('genre').value).toBe('');
+	const live = { collection: 'Live' };
+	const funk = { ...live, genre: 'Jazz-Funk' };
+	expect(asked.at(-1)).toEqual({ 1: funk, 2: funk, 3: live });
 });

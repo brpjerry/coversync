@@ -47,6 +47,7 @@
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
 	import {
 		buildSuggestionRows,
+		fillsAlbumField,
 		linkedSortRowsToSync,
 		shouldAutoTick,
 		type Row
@@ -223,11 +224,7 @@
 				if (row.field) continue;
 				if (track.includes(row.kind)) {
 					row.field = 'track';
-				} else if (
-					album.includes(row.kind) &&
-					row.scope === 'album' &&
-					row.ids.length === tracks.length
-				) {
+				} else if (album.includes(row.kind) && fillsAlbumField(row, tracks)) {
 					row.field = 'album';
 				} else {
 					continue;
