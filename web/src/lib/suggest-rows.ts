@@ -54,11 +54,16 @@ export function sameSuggestionValue(kind: string, a: string, b: string): boolean
 }
 
 /**
- * Whether an album row fills the dialog's album field, which every track gets.
- * The tracks it leaves out agree with it, but a track total may be another disc's.
+ * Whether an album row fills the dialog's album field, which every track gets:
+ * the tracks it leaves out have the value already, or a date's year.
  */
-export const fillsAlbumField = (row: Pick<Row, 'kind' | 'scope' | 'ids'>, tracks: number) =>
-	row.scope === 'album' && (row.kind !== 'track_total' || row.ids.length === tracks);
+export function fillsAlbumField(row: Row, tracks: readonly ImportTrack[]) {
+	const value = row.suggested[row.ids[0]];
+	const has = (own = '') => own === value || value.startsWith(`${own}-`);
+	return (
+		row.scope === 'album' && tracks.every((t) => row.ids.includes(t.id) || has(t.values[row.kind]))
+	);
+}
 
 export interface BuildRowsOptions {
 	tracks: readonly ImportTrack[];
@@ -135,12 +140,11 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 			const values = () => Object.fromEntries(list.map((e) => [e.id, e.value]));
 			const same = (get: (e: Entry) => string | null) => new Set(list.map(get)).size === 1;
 			const mixed = !same((e) => e.current);
-			const ids = list.map((e) => e.id);
-			return {
+			const made: Row = {
 				key,
 				kind,
 				scope,
-				ids,
+				ids: list.map((e) => e.id),
 				values: values(),
 				suggested: values(),
 				value: list[0].value,
@@ -148,12 +152,13 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 				mixed,
 				fill: list.every((e) => !e.current),
 				core,
-				field:
-					field === 'album' && !fillsAlbumField({ kind, scope, ids }, tracks.length) ? null : field,
+				field,
 				original: same((e) => e.original) ? list[0].original : null,
 				romanizes: list.every((e) => e.romanizes),
 				followsArtist: list[0].followsArtist
 			};
+			if (field === 'album' && !fillsAlbumField(made, tracks)) made.field = null;
+			return made;
 		};
 		const all = row(`album:${kind}`, 'album', entries);
 		// One row for the album when every track gets the same value: album
