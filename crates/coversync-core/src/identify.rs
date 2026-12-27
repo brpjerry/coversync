@@ -382,19 +382,23 @@ impl Evidence {
 
     /// The Official release that `source` is linked to as its tracklist in
     /// another script, or one listed that shares its recordings. Three are
-    /// tried, those with as many tracks first.
+    /// tried, the best listed with as many tracks first.
     fn official_for(&self, cache: &LookupCache, source: &Release) -> Option<Arc<Release>> {
         let size: u32 = source.media.iter().map(Medium::size).sum();
-        let mut same_size: Vec<&Candidate> = self
+        let matched = self.candidates.iter().find(|c| c.id == source.id)?.matched;
+        let mut alike: Vec<&Candidate> = self
             .candidates
             .iter()
-            .filter(|c| c.id != source.id && c.track_count == Some(size))
+            .filter(|c| c.id != source.id && c.track_count == Some(size) && c.matched == matched)
             .collect();
         // Undated ones are often pseudo-releases.
-        same_size.sort_by_key(|c| c.date.is_none());
+        alike.sort_by_key(|c| c.date.is_none());
         let mut linked = romanize::linked_originals(source);
-        linked.sort_by_key(|id| same_size.iter().all(|c| c.id != *id));
-        let others = same_size
+        linked.sort_by_key(|id| {
+            let listed = alike.iter().position(|c| c.id == *id);
+            listed.unwrap_or(alike.len())
+        });
+        let others = alike
             .iter()
             .map(|c| &c.id)
             .filter(|id| !linked.contains(id));
@@ -4040,7 +4044,7 @@ mod tests {
         let pseudo: Release = serde_json::from_str(&pseudo_json).unwrap();
 
         let cand = |r: &Release| Candidate {
-            matched: 2,
+            matched: romanize::recordings(r).len() as u32,
             ..summary_candidate(r)
         };
         // An album whose best match is the first of `listed`.
@@ -4128,22 +4132,29 @@ mod tests {
             assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
         }
 
-        // Of several linked, the one with as many tracks.
+        // Of several linked, the best match with as many tracks.
         let mut deluxe = unlinked(
             &official,
             "cccc3333-3333-4333-8333-333333333333",
             "Official",
         );
         deluxe.media.extend(official.media.clone());
-        let mut twice = pseudo.clone();
-        let mut link = twice.relations[0].clone();
-        link.release.as_mut().unwrap().id = deluxe.id.clone();
-        twice.relations.insert(0, link);
-        let ev = evidence(&[&twice, &deluxe, &official], &[], None);
+        let reissue = unlinked(
+            &official,
+            "dddd4444-4444-4444-8444-444444444444",
+            "Official",
+        );
+        let mut several = pseudo.clone();
+        for r in [&reissue, &deluxe] {
+            let mut link = pseudo.relations[0].clone();
+            link.release.as_mut().unwrap().id = r.id.clone();
+            several.relations.insert(0, link);
+        }
+        let ev = evidence(&[&several, &deluxe, &official, &reissue], &[], None);
         assert_eq!(picked(&ev), official_id);
 
         // Linked to another pseudo-release, with an Official one listed that
-        // has other recordings: nothing better.
+        // has another B-side: nothing better.
         let other = unlinked(
             &pseudo,
             "aaaa1111-1111-4111-8111-111111111111",
@@ -4151,11 +4162,9 @@ mod tests {
         );
         let mut astray = pseudo.clone();
         astray.relations[0].release.as_mut().unwrap().id = other.id.clone();
-        let mut unrelated = official_alone.clone();
-        for t in &mut unrelated.media[0].tracks {
-            t.recording.as_mut().unwrap().id = "other-rec".into();
-        }
-        let ev = evidence(&[&astray, &other, &unrelated], &[], None);
+        let mut single = official_alone.clone();
+        single.media[0].tracks[1].recording = None;
+        let ev = evidence(&[&astray, &other, &single], &[], None);
         assert_eq!(picked(&ev), pseudo_id);
     }
 
