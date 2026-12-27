@@ -603,27 +603,20 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
     };
     state.identify.stand_in(&album_id, Snapshot::Running(step));
 
-    let s = state.clone();
-    let id_c = album_id.clone();
-    let waiter = tokio::spawn(async move {
-        identify_and_wait(
-            &s,
-            IdentifyRequest {
-                album_id: id_c,
-                release_id: None,
-                romanize: None,
-                refresh: false,
-                fresh: false,
-            },
-            Duration::from_secs(5),
-            |_, _, _| async {},
-        )
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    state.identify.forget(&album_id);
-
-    let err = waiter.await.unwrap().expect_err("must fail when forgotten");
+    let err = identify_and_wait(
+        &state,
+        IdentifyRequest {
+            album_id: album_id.clone(),
+            release_id: None,
+            romanize: None,
+            refresh: false,
+            fresh: false,
+        },
+        Duration::from_secs(5),
+        |_, _, _| async { state.identify.forget(&album_id) },
+    )
+    .await
+    .expect_err("must fail when forgotten");
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
 
