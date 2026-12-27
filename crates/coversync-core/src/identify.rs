@@ -395,8 +395,9 @@ impl Evidence {
         alike.sort_by_key(|c| c.date.is_none());
         let mut linked = romanize::linked_originals(source);
         linked.sort_by_key(|id| {
-            let listed = alike.iter().position(|c| c.id == *id);
-            listed.unwrap_or(alike.len())
+            let at = self.candidates.iter().position(|c| c.id == *id);
+            let same_size = at.is_some_and(|i| self.candidates[i].track_count == Some(size));
+            (!same_size, at.unwrap_or(usize::MAX))
         });
         let others = alike
             .iter()
@@ -4150,11 +4151,13 @@ mod tests {
             link.release.as_mut().unwrap().id = r.id.clone();
             several.relations.insert(0, link);
         }
-        let ev = evidence(&[&several, &deluxe, &official, &reissue], &[], None);
+        let mut undated = official.clone();
+        undated.date = None;
+        let ev = evidence(&[&several, &deluxe, &undated, &reissue], &[], None);
         assert_eq!(picked(&ev), official_id);
 
-        // Linked to another pseudo-release, with an Official one listed that
-        // has another B-side: nothing better.
+        // Linked to another pseudo-release, with Official ones listed that have
+        // another B-side or other recordings: nothing better.
         let other = unlinked(
             &pseudo,
             "aaaa1111-1111-4111-8111-111111111111",
@@ -4164,7 +4167,12 @@ mod tests {
         astray.relations[0].release.as_mut().unwrap().id = other.id.clone();
         let mut single = official_alone.clone();
         single.media[0].tracks[1].recording = None;
-        let ev = evidence(&[&astray, &other, &single], &[], None);
+        let mut unrelated = official_alone.clone();
+        unrelated.id = "eeee5555-5555-4555-8555-555555555555".into();
+        for t in &mut unrelated.media[0].tracks {
+            t.recording.as_mut().unwrap().id.push_str("-other");
+        }
+        let ev = evidence(&[&astray, &other, &single, &unrelated], &[], None);
         assert_eq!(picked(&ev), pseudo_id);
     }
 
