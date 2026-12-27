@@ -750,7 +750,9 @@ async fn a_file_that_grew_on_the_server_doesnt_hold_up_the_others() {
     assert_eq!(tree(&root), files);
 }
 
-// Bugs caught: 1, False positives: 0
+// Bugs caught: 1, False positives: 1
+// (The scan the server starts when a download finds its file changed ran at
+// the same time as the test's own, and dropped the hashes that had just made.)
 #[tokio::test]
 async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     let d = Daemon::new();
@@ -758,9 +760,11 @@ async fn the_library_changing_mid_sync_is_followed_to_the_end() {
     let addr = ready(&d, &token).await;
     let root = d.dir.join("laptop");
     // While the first download is put in place, every track is retagged and
-    // hashed again: the rest of the plan is out of date.
+    // hashed again: the rest of the plan is out of date. As in the app, no
+    // scan runs during the edit.
     let (state, library) = (d.state.clone(), d.library.clone());
     let storage = Tight::hooked(&root, move || {
+        let _edit = state.jobs.blocking_lock();
         write_tracks(&library, &["GENRE=Edited"]);
         rescan(&state);
     });
