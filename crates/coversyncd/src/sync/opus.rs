@@ -18,7 +18,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,6 +25,7 @@ use coversync_core::hashes;
 use coversync_core::opus::{Error, Flac, Made, unavailable};
 use coversync_core::scan::is_gone;
 use coversync_core::sync::{AudioFormat, DeviceSettings};
+use parking_lot::{Mutex, MutexGuard};
 
 use super::store::Store;
 use super::target;
@@ -139,10 +139,6 @@ impl Opus {
         }
     }
 
-    fn jobs(&self) -> std::sync::MutexGuard<'_, Jobs> {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -160,7 +156,7 @@ impl Opus {
     }
 
     pub fn running(&self) -> bool {
-        self.jobs().workers > 0
+        self.jobs.lock().workers > 0
     }
 
     /// The files a device with these settings can have, by their FLAC's
@@ -176,7 +172,7 @@ impl Opus {
         files.retain(|_, m| {
             std::fs::metadata(self.file(&m.hash)).is_ok_and(|f| f.is_file() && f.len() == m.size)
         });
-        Ok((files, self.jobs().failed.clone()))
+        Ok((files, self.jobs.lock().failed.clone()))
     }
 
     fn file(&self, hash: &str) -> PathBuf {
@@ -185,7 +181,7 @@ impl Opus {
 
     /// How far a device's files are now, which its target may be behind.
     pub fn progress(&self, device: i64, target: &target::Opus) -> Progress {
-        let jobs = self.jobs();
+        let jobs = self.jobs.lock();
         let wanted = jobs.wanted.get(&device).map_or(0, Vec::len) as u64;
         Progress {
             total: target.total,
@@ -205,7 +201,7 @@ fn kind(settings: &DeviceSettings) -> (u32, u32) {
 
 /// Set what a device lacks, and have it made.
 pub fn want(state: &Shared, device: i64, files: Vec<Job>) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     if files.is_empty() {
         jobs.wanted.remove(&device);
         return;
@@ -217,14 +213,14 @@ pub fn want(state: &Shared, device: i64, files: Vec<Job>) {
 /// Forget what devices that are gone lacked, and see to the files no device
 /// takes any more.
 pub fn keep_devices(state: &Shared, devices: HashSet<i64>) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     jobs.wanted.retain(|device, _| devices.contains(device));
     start(state, jobs, 1);
 }
 
 /// Try again what couldn't be done, once it's time.
 pub fn retry(state: &Shared) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     if jobs.retry.is_some_and(|at| at <= Instant::now()) {
         jobs.retry = None;
         jobs.problem = None;
@@ -235,7 +231,7 @@ pub fn retry(state: &Shared) {
 
 /// Have as many workers as there are files to make, up to one a core, and
 /// `least` at least.
-fn start(state: &Shared, mut jobs: std::sync::MutexGuard<Jobs>, least: usize) {
+fn start(state: &Shared, mut jobs: MutexGuard<Jobs>, least: usize) {
     // Whoever is tidying sees to it after.
     if jobs.tidying {
         jobs.tidy_again |= least > 0;
@@ -265,7 +261,7 @@ fn start(state: &Shared, mut jobs: std::sync::MutexGuard<Jobs>, least: usize) {
 fn work(state: &Shared) {
     let opus = &state.sync.opus;
     loop {
-        let mut jobs = opus.jobs();
+        let mut jobs = opus.jobs.lock();
         if state.closing.load(Ordering::Relaxed) {
             jobs.workers -= 1;
             return;
@@ -288,7 +284,7 @@ fn work(state: &Shared) {
         if let Err(e) = tidy(state) {
             tracing::warn!("removing Opus files no device takes: {e}");
         }
-        let mut jobs = opus.jobs();
+        let mut jobs = opus.jobs.lock();
         jobs.tidying = false;
         let again = std::mem::take(&mut jobs.tidy_again);
         if !again && jobs.ready().next().is_none() {
@@ -336,7 +332,7 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
 
 fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
     let opus = &state.sync.opus;
-    let mut jobs = opus.jobs();
+    let mut jobs = opus.jobs.lock();
     jobs.making.retain(|m| !m.same(job));
     match made {
         Ok(()) => {}

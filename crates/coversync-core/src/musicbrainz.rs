@@ -5,9 +5,10 @@
 //! from AcoustID and MusicBrainz are saved in a [`LookupCache`] and used
 //! instead of asking again (see [`Client`]).
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -50,7 +51,7 @@ impl Throttle {
 
     /// Wait for the next request slot.
     fn wait(&self) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self.next.lock();
         if let Some(at) = *next {
             let now = Instant::now();
             if at > now {
@@ -62,7 +63,7 @@ impl Throttle {
 
     /// Push the next request slot out by at least `delay` (for Retry-After).
     fn backoff(&self, delay: Duration) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self.next.lock();
         let until = Instant::now() + delay;
         if next.is_none_or(|at| until > at) {
             *next = Some(until);

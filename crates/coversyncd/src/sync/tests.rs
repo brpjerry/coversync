@@ -606,7 +606,7 @@ async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
     let after = phone.sync().await;
     mode(0o755);
     if locked {
-        assert_eq!(d.state.progress.read().unwrap().errors, 1);
+        assert_eq!(d.state.progress.read().errors, 1);
     }
     assert!(ran.ops.is_empty(), "{:?}", ran.ops);
     assert_eq!(
@@ -672,7 +672,7 @@ async fn a_cover_that_failed_is_made_after_an_hour() {
     covers_made(&d, &token).await;
     assert!(cover_files(&d).is_empty());
 
-    for at in d.state.sync.failed_covers.lock().unwrap().values_mut() {
+    for at in d.state.sync.failed_covers.lock().values_mut() {
         *at -= super::COVER_RETRY;
     }
     super::retry_covers(&d.state);
@@ -752,7 +752,7 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
     // A scan that can't report its progress waits: held here, it stays
     // where it is.
     let held = loop {
-        let p = progress.read().unwrap();
+        let p = progress.read();
         if p.files_read > 0 {
             break p;
         }

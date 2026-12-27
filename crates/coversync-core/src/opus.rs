@@ -10,7 +10,6 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -22,6 +21,7 @@ use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OggPictureStorage, OpusFile};
 use lofty::picture::{MimeType, Picture, PictureInformation};
 use lofty::tag::TagExt;
+use parking_lot::Mutex;
 
 use crate::art::Art;
 

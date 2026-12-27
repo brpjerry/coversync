@@ -18,6 +18,7 @@ coversync-protocol = { path = "../coversync-protocol" }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 libc = "0.2.191"
+parking_lot = "0.12.5"
 rayon = "1.12.0"
 rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "base64", "transport-streamable-http-server"] }
 rpassword = "7.5.4"

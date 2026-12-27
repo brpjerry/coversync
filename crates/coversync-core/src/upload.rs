@@ -24,9 +24,10 @@ use std::io::{self, ErrorKind};
 use std::num::NonZeroU64;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use parking_lot::{Mutex, RwLock};
 use rustix::fs::{Advice, fadvise, statvfs, syncfs};
 use serde::{Deserialize, Serialize};
 
@@ -204,12 +205,6 @@ struct Staged {
     ranges: Mutex<Ranges>,
 }
 
-impl Staged {
-    fn ranges(&self) -> MutexGuard<'_, Ranges> {
-        self.ranges.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
 /// One upload under way.
 pub struct Upload {
     id: String,
@@ -284,13 +279,13 @@ impl Upload {
     /// Bytes still to come.
     fn remaining(&self) -> u64 {
         self.files.iter().fold(0u64, |total, f| {
-            total.saturating_add(f.size - covered(&f.ranges()))
+            total.saturating_add(f.size - covered(&f.ranges.lock()))
         })
     }
 
     /// Move from `from` to `to`, once writes under way are done.
     fn turn(&self, from: Phase, to: Phase) -> Result<()> {
-        let mut phase = self.phase.write().unwrap_or_else(|e| e.into_inner());
+        let mut phase = self.phase.write();
         if *phase != from {
             return Err(closed(*phase));
         }
@@ -316,7 +311,7 @@ impl Upload {
 
     pub fn file_status(&self, index: usize) -> Result<FileStatus> {
         let f = self.staged(index)?;
-        let ranges = f.ranges();
+        let ranges = f.ranges.lock();
         Ok(FileStatus {
             index,
             path: f.path.clone(),
@@ -346,7 +341,7 @@ impl Upload {
         if offset > size {
             return Err(beyond(&self.files[index]));
         }
-        let phase = self.phase.read().unwrap_or_else(|e| e.into_inner());
+        let phase = self.phase.read();
         if *phase != Phase::Open {
             return Err(closed(*phase));
         }
@@ -393,7 +388,7 @@ impl ChunkWriter {
             return Err(beyond(staged));
         }
         {
-            let phase = self.upload.phase.read().unwrap_or_else(|e| e.into_inner());
+            let phase = self.upload.phase.read();
             if *phase != Phase::Open {
                 return Err(closed(*phase));
             }
@@ -401,7 +396,7 @@ impl ChunkWriter {
                 .write_all_at(buf, self.pos)
                 .map_err(|e| folder_error(e, self.upload.uploads_folder(), "uploads"))?;
         }
-        insert(&mut staged.ranges(), self.pos, end);
+        insert(&mut staged.ranges.lock(), self.pos, end);
         self.upload.updated_at.fetch_max(now(), Ordering::Relaxed);
         self.pos = end;
         Ok(())
@@ -457,14 +452,10 @@ struct Inner {
 }
 
 impl Uploads {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The uploads folder, if there is one, as the scan sees it (see
     /// [`resolved`](crate::inbox::resolved)).
     pub fn folder(&self) -> Option<PathBuf> {
-        self.lock().folder.clone()
+        self.inner.lock().folder.clone()
     }
 
     /// Take uploads into `folder` from now on (`None`: no uploads). Uploads
@@ -474,7 +465,7 @@ impl Uploads {
     /// were cancelled.
     pub fn set_folder(&self, folder: Option<PathBuf>) -> usize {
         let folder = folder.as_deref().map(crate::inbox::resolved);
-        let mut inner = self.lock();
+        let mut inner = self.inner.lock();
         if inner.folder == folder {
             return 0;
         }
@@ -527,7 +518,7 @@ impl Uploads {
         };
         // The space check and taking the upload on happen together, so two
         // uploads starting at once can't both count on the same free space.
-        let mut inner = self.lock();
+        let mut inner = self.inner.lock();
         let pending = inner
             .uploads
             .values()
@@ -558,7 +549,12 @@ impl Uploads {
     }
 
     pub fn get(&self, id: &str) -> Result<Arc<Upload>> {
-        self.lock().uploads.get(id).cloned().ok_or(Error::NotFound)
+        self.inner
+            .lock()
+            .uploads
+            .get(id)
+            .cloned()
+            .ok_or(Error::NotFound)
     }
 
     /// Move a complete upload into the uploads folder. An incomplete one is
@@ -566,18 +562,24 @@ impl Uploads {
     /// already (within [`IDLE_LIMIT`], since coversyncd started), or being
     /// finished by another request, gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
-        let before = || self.lock().finished.get(id).map(|(done, _)| done.clone());
+        let before = || {
+            self.inner
+                .lock()
+                .finished
+                .get(id)
+                .map(|(done, _)| done.clone())
+        };
         let Ok(upload) = self.get(id) else {
             return before().ok_or(Error::NotFound);
         };
-        let _finishing = upload.finishing.lock().unwrap_or_else(|e| e.into_inner());
+        let _finishing = upload.finishing.lock();
         if let Some(done) = before() {
             return Ok(done);
         }
         let unfinished: Vec<&Staged> = upload
             .files
             .iter()
-            .filter(|f| !complete(&f.ranges(), f.size))
+            .filter(|f| !complete(&f.ranges.lock(), f.size))
             .collect();
         if let Some(first) = unfinished.first() {
             return Err(Error::Conflict(format!(
@@ -606,7 +608,7 @@ impl Uploads {
                 .unwrap_or_default(),
             path: dest.display().to_string(),
         };
-        let mut inner = self.lock();
+        let mut inner = self.inner.lock();
         inner.uploads.remove(id);
         inner.finished.insert(id.to_string(), (done.clone(), now()));
         drop(inner);
@@ -618,14 +620,14 @@ impl Uploads {
     pub fn cancel(&self, id: &str) -> Result<()> {
         let upload = self.get(id)?;
         upload.turn(Phase::Open, Phase::Closed)?;
-        self.lock().uploads.remove(id);
+        self.inner.lock().uploads.remove(id);
         remove_staged(&upload.dir)
     }
 
     /// Remove uploads no chunk has reached for [`IDLE_LIMIT`].
     pub fn expire(&self, now: i64) {
         let idle: Vec<Arc<Upload>> = {
-            let mut inner = self.lock();
+            let mut inner = self.inner.lock();
             inner.finished.retain(|_, (_, at)| *at + IDLE_LIMIT > now);
             let uploads = inner.uploads.values();
             uploads
@@ -1151,7 +1153,7 @@ mod tests {
             std::thread::spawn(move || u.finish(&id))
         };
         // As while another request is finishing it.
-        let finishing = up.finishing.lock().unwrap();
+        let finishing = up.finishing.lock();
         up.turn(Phase::Open, Phase::Finishing).unwrap();
         let (first, second) = (finish(&u), finish(&u));
         std::thread::sleep(std::time::Duration::from_millis(100));

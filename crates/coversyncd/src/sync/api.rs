@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::fs::File;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
@@ -23,6 +23,7 @@ use coversync_protocol::{
     ReconcileDone, SampleRequest, Sampled, SessionStart, SessionStarted, Status, TargetEvent,
 };
 use futures_util::stream::{self, StreamExt};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tower_http::services::ServeFile;
 
@@ -169,13 +170,9 @@ pub struct Running {
 }
 
 impl Sessions {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Session>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Run `f` on a device's own session.
     fn with<T>(&self, id: &str, device: i64, f: impl FnOnce(&mut Session) -> T) -> Answer<T> {
-        let mut sessions = self.lock();
+        let mut sessions = self.0.lock();
         let session = sessions
             .get_mut(&device)
             .filter(|s| s.id == id)
@@ -186,7 +183,8 @@ impl Sessions {
 
     /// The session under way on a device, as Sync setup shows it.
     pub fn running(&self, device: i64) -> Option<Running> {
-        self.lock()
+        self.0
+            .lock()
             .get(&device)
             .filter(|s| s.touched.elapsed() < SESSION_QUIET)
             .map(|s| Running {
@@ -198,7 +196,7 @@ impl Sessions {
 
     /// The free space a device last reported in a session under way.
     pub fn free_bytes(&self, device: i64) -> Option<u64> {
-        self.lock().get(&device)?.free_bytes
+        self.0.lock().get(&device)?.free_bytes
     }
 }
 
@@ -247,7 +245,7 @@ async fn start(
         touched: Instant::now(),
         noticed: None,
     };
-    state.sync.sessions.lock().insert(device, session);
+    state.sync.sessions.0.lock().insert(device, session);
     state.events.publish(Notice::DeviceSync { device });
     tracing::info!(
         device,
@@ -714,7 +712,7 @@ async fn end(
 ) -> Answer<StatusCode> {
     let device = device(&access)?;
     let session = {
-        let mut sessions = state.sync.sessions.lock();
+        let mut sessions = state.sync.sessions.0.lock();
         match sessions.get(&device) {
             Some(s) if s.id == id => sessions.remove(&device),
             _ => None,

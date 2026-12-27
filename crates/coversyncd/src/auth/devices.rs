@@ -341,7 +341,11 @@ async fn create(
         return Err(no_device());
     }
     let at = state.auth.instant();
-    let (id, code) = state.auth.pairings().create(name, req.scope, replace, at);
+    let (id, code) = state
+        .auth
+        .pairings
+        .lock()
+        .create(name, req.scope, replace, at);
     tracing::info!(scope = req.scope.as_str(), replace, "made a pairing code");
     Ok(secret(Created {
         id,
@@ -357,7 +361,7 @@ async fn status(
     Path(id): Path<String>,
 ) -> Answer {
     password_only(&access)?;
-    let status = state.auth.pairings().status(&id, state.auth.instant());
+    let status = state.auth.pairings.lock().status(&id, state.auth.instant());
     let status = status.ok_or_else(|| {
         Refusal::new(
             StatusCode::NOT_FOUND,
@@ -380,7 +384,7 @@ async fn close(
     Path(id): Path<String>,
 ) -> Answer {
     password_only(&access)?;
-    state.auth.pairings().close(&id);
+    state.auth.pairings.lock().close(&id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -499,7 +503,7 @@ async fn pair(
     let allow_http = db(&state, |s| s.pairing_setup()).await?.allow_http;
     if !allow_http && !private_transport(peer, &headers) {
         // Whoever saw the code on the way mustn't get to use it over HTTPS.
-        state.auth.pairings().cancel(&code);
+        state.auth.pairings.lock().cancel(&code);
         tracing::warn!(client = ?client, "pairing refused: plain http");
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
@@ -514,7 +518,7 @@ async fn pair(
         tracing::info!(client = ?client, "pairing refused: too many failed attempts");
         return Ok(super::too_many(wait));
     }
-    let redeemed = auth.pairings().redeem(&code, auth.instant());
+    let redeemed = auth.pairings.lock().redeem(&code, auth.instant());
     let claim = redeemed.inspect_err(|why| {
         auth.failed(&auth.pair_tries, limited);
         tracing::warn!(client = ?client, "failed pairing: {why:?}");
@@ -541,7 +545,7 @@ async fn pair(
             Ok(Some((device, _))) => pairing::State::Paired(*device),
             _ => pairing::State::Failed,
         };
-        s.auth.pairings().set_state(&id, state);
+        s.auth.pairings.lock().set_state(&id, state);
         Ok(issued?)
     })
     .await?;

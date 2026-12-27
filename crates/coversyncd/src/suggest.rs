@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Json;
@@ -18,6 +18,7 @@ use coversync_core::art::{self, Art};
 use coversync_core::identify::{self, Evidence, Identification, Stage, Step};
 use coversync_core::musicbrainz::{CoverFrom, check_mbid};
 use coversync_core::{musicbrainz, romanize};
+use parking_lot::Mutex;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -31,21 +32,17 @@ use crate::{AppState, Shared};
 pub struct Jobs(Mutex<HashMap<String, Job>>);
 
 impl Jobs {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Job>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Forget every result, e.g. when the AcoustID key changes. A job still
     /// running finishes for the dialog waiting on it, but isn't reused.
     pub fn clear(&self) {
-        self.lock().retain(|_, j| {
+        self.0.lock().retain(|_, j| {
             j.stale = true;
             matches!(*j.state.borrow(), Snapshot::Running(_))
         });
     }
 
     pub fn forget(&self, album_id: &str) {
-        self.lock().remove(album_id);
+        self.0.lock().remove(album_id);
     }
 }
 
@@ -53,11 +50,11 @@ impl Jobs {
 impl Jobs {
     /// An identification of `album_id` standing in for a real one.
     pub fn stand_in(&self, album_id: &str, state: Snapshot) {
-        self.lock().insert(album_id.into(), Job::stand_in(state));
+        self.0.lock().insert(album_id.into(), Job::stand_in(state));
     }
 
     pub fn count(&self) -> usize {
-        self.lock().len()
+        self.0.lock().len()
     }
 }
 
@@ -132,7 +129,7 @@ pub async fn start_job(
     let refresh = req.refresh || req.fresh;
     let album = req.album_id.clone();
     let version = blocking(state, move |s| Ok(s.lib.album(&album)?.map(|a| a.version))).await?;
-    let mut jobs = state.identify.lock();
+    let mut jobs = state.identify.0.lock();
     let previous = jobs.get(&req.album_id);
     let reusable = previous.filter(|j| !refresh && !j.stale && j.version == version);
     if let Some(job) = reusable.filter(|j| {
@@ -263,6 +260,7 @@ pub async fn start(
 fn update(state: &Shared, album_id: &str, generation: u64, f: impl FnOnce(&mut Job)) -> bool {
     state
         .identify
+        .0
         .lock()
         .get_mut(album_id)
         .filter(|j| j.generation == generation)
@@ -275,7 +273,7 @@ pub async fn status(
     State(state): State<Shared>,
     Path(album_id): Path<String>,
 ) -> ApiResult<Json<Snapshot>> {
-    let jobs = state.identify.lock();
+    let jobs = state.identify.0.lock();
     let job = jobs.get(&album_id).ok_or(coversync_core::Error::NotFound)?;
     let snapshot = job.state.borrow().clone();
     Ok(Json(snapshot))
@@ -330,7 +328,7 @@ fn fetch_art(
     front: bool,
 ) -> coversync_core::Result<Option<(MbArt, PathBuf)>> {
     check_mbid(release)?;
-    let _one = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = FETCHING.lock();
     let dir = &state.mb_art;
     if let Some(hit) = cached(dir, release) {
         return Ok(Some(hit));
@@ -413,15 +411,16 @@ mod tests {
         let state = crate::test_state(dir);
         state
             .identify
+            .0
             .lock()
             .insert("album".into(), Job::stand_in(failed()));
         // A job replaced by a newer one (generation 3) changes nothing, and
         // its end isn't published (`start` publishes only when this is true).
         assert!(!update(&state, "album", 2, |j| j.stale = true));
-        assert!(!state.identify.lock()["album"].stale);
+        assert!(!state.identify.0.lock()["album"].stale);
         assert!(!update(&state, "other", 3, |_| {}));
         assert!(update(&state, "album", 3, |j| j.stale = true));
-        assert!(state.identify.lock()["album"].stale);
+        assert!(state.identify.0.lock()["album"].stale);
     }
 
     #[test]
@@ -431,7 +430,7 @@ mod tests {
         jobs.stand_in("running", Snapshot::Running(step));
         jobs.stand_in("failed", failed());
         jobs.clear();
-        let kept = jobs.lock();
+        let kept = jobs.0.lock();
         assert!(!kept.contains_key("failed"));
         // Still there for the dialog polling it, and for its generation.
         let running = &kept["running"];
@@ -543,7 +542,7 @@ mod tests {
         });
         cached.evidence = Some(Arc::new(ev));
         cached.version = Some(state.lib.album(&album_id).unwrap().unwrap().version);
-        state.identify.lock().insert(album_id.clone(), cached);
+        state.identify.0.lock().insert(album_id.clone(), cached);
 
         // Follow-up non-manual request (different romanize option, release_id: None)
         // must reuse the cached Evidence and NOT auto-select candidates[0].

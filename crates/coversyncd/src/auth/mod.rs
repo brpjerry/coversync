@@ -22,7 +22,7 @@ use std::convert::Infallible;
 use std::io::{BufRead, IsTerminal};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
@@ -33,6 +33,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use coversync_core::now;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
@@ -101,14 +102,10 @@ impl Auth {
     /// The time the rate limits count by.
     fn instant(&self) -> Instant {
         #[cfg(test)]
-        if let Some(at) = *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(at) = *self.stopped.lock() {
             return at;
         }
         Instant::now()
-    }
-
-    fn pairings(&self) -> MutexGuard<'_, pairing::Pairings> {
-        lock(&self.pairings)
     }
 
     /// Take one of `client`'s tries (`logins` or `pair_tries`), or say how
@@ -118,36 +115,32 @@ impl Auth {
         tries: &Mutex<Limiter>,
         client: limit::Client,
     ) -> Result<(), std::time::Duration> {
-        lock(tries).take(client, self.instant())
+        tries.lock().take(client, self.instant())
     }
 
     /// Give back a try that succeeded.
     fn give_back(&self, tries: &Mutex<Limiter>, client: limit::Client) {
-        lock(tries).refund(client, self.instant());
+        tries.lock().refund(client, self.instant());
     }
 
     /// Count a try that failed against the overall limit.
     fn failed(&self, tries: &Mutex<Limiter>, client: limit::Client) {
-        lock(tries).failed(client, self.instant());
+        tries.lock().failed(client, self.instant());
     }
 
     /// Stop the clock that rate limits and pairing codes count by: no bucket
     /// refills, and no code expires, from here on.
     #[cfg(test)]
     pub fn stop_clock(&self) {
-        *self.stopped.lock().unwrap() = Some(Instant::now());
+        *self.stopped.lock() = Some(Instant::now());
     }
 
     /// Move the stopped clock on.
     #[cfg(test)]
     pub fn advance_clock(&self, by: std::time::Duration) {
-        let mut stopped = self.stopped.lock().unwrap();
+        let mut stopped = self.stopped.lock();
         *stopped = Some(stopped.expect("the clock is stopped first") + by);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Why a request was turned away; the API's `code` for it.
@@ -438,7 +431,7 @@ impl Seen {
 /// Note a use in the background: a request never waits for the write, which
 /// can queue behind a scan's.
 fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
-    if !lock(&state.auth.touching).insert(touch) {
+    if !state.auth.touching.lock().insert(touch) {
         return;
     }
     let state = state.clone();
@@ -453,7 +446,7 @@ fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
         if let Err(e) = result {
             tracing::debug!("couldn't note a login's use: {e}");
         }
-        lock(&state.auth.touching).remove(&touch);
+        state.auth.touching.lock().remove(&touch);
     });
 }
 
