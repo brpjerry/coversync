@@ -155,19 +155,15 @@ const DATA_COLUMNS: &[&str] = &[
     "mtime_ns",
 ];
 
-/// Change counters, under these keys in each database's settings, the
-/// Library's and the Inbox's. A counter only goes up. Each transaction that
-/// writes tracks raises it by one, and the rows it writes take the new value as
-/// their `generation`, which an album's version is made from. Removing tracks
-/// from the Library raises its counter too.
+/// Change counters, one in each database's settings. Each transaction that
+/// writes tracks, or removes some from the Library, raises it by one, and the
+/// rows it writes take the new value as their `generation`.
 const GENERATION: &str = "generation";
 const INBOX_GENERATION: &str = "inbox_generation";
 
-/// The Library database's own id: a random UUID created with its counter.
-/// A different id is a different Library, whose counter means nothing to a
-/// client that knew another. Separate from the track id prefix (see
-/// [`ID_SPAN`]), which only has to tell Libraries apart within one
-/// installation and is too short to be unique everywhere.
+/// The Library database's own id, a random UUID. Under a different id the
+/// counter means nothing to a client that knew another. (The track id prefix,
+/// see [`ID_SPAN`], is too short to be unique everywhere.)
 const LIBRARY_ID: &str = "library_id";
 
 /// A random (version 4) UUID, from SQLite's generator, which the operating
@@ -419,12 +415,10 @@ fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Give the Library database in `schema` a new id if its counter is lower
-/// than this installation has seen it reach. It was restored from an older
-/// copy, so the generations clients saw beyond its counter will be reused
-/// for other changes. Under a new id, clients start over. Raising the
-/// counter instead wouldn't do: the generations between, which clients saw,
-/// would still name other changes than the ones this copy holds.
+/// Give the Library in `schema` a new id if its counter is lower than this
+/// installation has seen: it was restored from an older copy, and generations
+/// clients saw will be used again for other changes. Raising the counter
+/// instead wouldn't do: those between would still name changes this copy lacks.
 fn renew_if_restored(conn: &Connection, schema: &str) -> Result<()> {
     let Some(id) = get_setting::<String>(conn, schema, LIBRARY_ID)? else {
         return Ok(());
@@ -482,12 +476,9 @@ fn hash_trigger(schema: &str) -> String {
     )
 }
 
-/// What a tag save that moves an album's files needs (see
-/// `relocate`). A moved track keeps its row, and so its id, at its new
-/// path; `moved_from` keeps the paths it had, for a client that still knows
-/// one. `moves` records a save's moves before it makes them, so files left
-/// half moved (by a crash, say) can be put back; the index writes the new
-/// paths and clears the record in one transaction.
+/// What a save that moves files needs (see `relocate`): `moved_from` keeps the
+/// paths a moved track had, for clients that still know one; `moves` records a
+/// save's moves before it makes them, so ones left half done can be put back.
 fn moves_schema(schema: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {schema}.moved_from (
@@ -515,11 +506,10 @@ fn moves_schema(schema: &str) -> String {
     )
 }
 
-/// The tag saves that can be undone, by the tracks each wrote or moved:
-/// where each was and what the save took from it (see
-/// [`crate::kept`]; null when it only moved), and where and as what the save
-/// left it. A save can be undone while they're all still so; a track gone
-/// since is no part of it any more.
+/// The tag saves that can be undone: where each track was, what the save took
+/// from it (see [`crate::kept`]; null when it only moved), and how it left it.
+/// A save can be undone while its tracks, but for ones gone since, are all
+/// still so.
 fn saves_schema(schema: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {schema}.saved_tracks (
@@ -974,19 +964,11 @@ fn needs(album: &Album, custom: &[rules::CustomTag]) -> Vec<String> {
     out
 }
 
-/// An album's version (see [`AlbumDetail::version`]) from its tracks' ids
-/// and content generations. Hash publication advances the sync counter but
-/// preserves this value, so backfilling a digest cannot cause a tag-save
-/// conflict. Every content write to a track gives it a higher generation,
-/// and a track leaving or joining the album changes the ids, so the
-/// digest changes with either, whichever of the tracks it was. (The
-/// highest generation alone wouldn't: a track removed that wasn't the
-/// latest written leaves it as it was.) Ids are unique across the Inbox
-/// and Library, and in each the generation is that database's counter.
-/// A Library album's also takes in the Library's id (`library`), which a
-/// Library restored from an older copy is given anew: its counter goes
-/// over the same generations again, so the same tracks can come back to
-/// the same ids and generations with other contents.
+/// An album's version (see [`AlbumDetail::version`]), from its tracks' ids and
+/// content generations, which publishing a file's hash doesn't change. The
+/// highest generation alone wouldn't do: removing another track leaves it as it
+/// was. A Library album's takes in the Library's id (`library`), as one
+/// restored from an older copy goes over the same generations again.
 fn album_version(mut tracks: Vec<(i64, i64)>, library: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     tracks.sort_unstable();
@@ -1480,22 +1462,18 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Store indexed files, each in its collection's database. Library files
-    /// are stored relative to the folder they were found in, which must be
-    /// the attached one: a scan of a folder Library setup has since moved
-    /// away from leaves its files out. Each database that takes a row counts
-    /// one change, which every row it took carries.
+    /// Store indexed files, each in its collection's database, as one change to
+    /// each. Library files outside the attached folder are left out.
     pub fn upsert(&self, batch: &[IndexedFile]) -> Result<()> {
         self.upsert_moving(batch, &[], None)
     }
 
-    /// [`upsert`](Self::upsert), after giving the Library tracks at each
-    /// `moved` pair's first path the second (absolute paths, in the attached
-    /// Library): a track moved keeps its row and id, and remembers the path
-    /// it had (see [`moves_schema`]). Tracks can trade paths. A row already at
-    /// a path a track moves to, for a file gone meanwhile, goes. With
-    /// `batch_id`, the record of those moves (see [`Self::record_moves`])
-    /// goes in the same transaction.
+    /// [`upsert`](Self::upsert), after moving the Library tracks at each
+    /// `moved` pair's first path to its second (both absolute): they keep their
+    /// row and id (see [`moves_schema`]), and can trade paths. A row left at a
+    /// path a track moves to, for a file gone meanwhile, goes. The record of
+    /// the moves (`batch_id`, see [`Self::record_moves`]) goes in the same
+    /// transaction.
     pub fn upsert_moving(
         &self,
         batch: &[IndexedFile],
@@ -1806,13 +1784,10 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Albums of a collection. `sort_keys` are tag kinds whose album-wide
-    /// value (what most tracks agree on) each album should carry;
-    /// `filter_keys` are kinds whose every value, on any track, it should
-    /// carry, with values that hold several split as `split` says. Albums with
-    /// tracks missing any `required` kind are flagged for attention, after
-    /// `autofill` fills what it can (as an import would). `art::ART` among
-    /// them requires album art.
+    /// Albums of a collection, each with its value of `sort_keys` (what most
+    /// tracks agree on) and all values its tracks have of `filter_keys`, split
+    /// as `split` says. One with a track missing a `required` kind that
+    /// `autofill` can't fill is flagged (`art::ART`: one without art).
     pub fn albums(
         &self,
         collection: Collection,
@@ -2080,10 +2055,9 @@ impl Library {
     }
 
     /// The Inbox originals of Library album `album_id`'s tracks, when its
-    /// import can be undone: every one of its tracks is the copy an import
-    /// made of an Inbox file, either hidden and indexed there still (not
-    /// shown again by Show hidden files), or put in the trash folder (which
-    /// may have been emptied of it since). None otherwise.
+    /// import can be undone: every track is a copy whose original is still
+    /// indexed and hidden in the Inbox, or went into the trash folder (which
+    /// may be emptied by now).
     pub fn import_links(&self, album_id: &str) -> Result<Option<Vec<ImportLink>>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
@@ -2268,13 +2242,11 @@ impl Library {
         Ok(())
     }
 
-    /// The album most of `tracks` (ids, with their `rel_path`s) are in now
-    /// (the earliest listed on a tie), counting those still indexed and
-    /// shown under the same id and at the same path, or one a save moved
-    /// them from: a database restored from an older copy can give a removed
-    /// track's id to a new file. None
-    /// when none of them is. An album's tracks can be found this way after
-    /// an edit elsewhere has given it a new id, as a new title does.
+    /// The album most of `tracks` (ids, with their `rel_path`s) are in now, of
+    /// those still shown, the earliest listed on a tie: how to find one that an
+    /// edit elsewhere, such as a new title, gave a new id. The path has to
+    /// match too (now, or before a save moved it), as a database restored from
+    /// an older copy can give a removed track's id to a new file.
     pub fn album_of_tracks(&self, tracks: &[(i64, String)]) -> Result<Option<String>> {
         let conn = self.conn.lock();
         let mut inbox = conn.prepare_cached(&format!(
@@ -2823,11 +2795,9 @@ impl Library {
         Ok(self.conn.lock().execute("DELETE FROM hidden", [])? as u32)
     }
 
-    /// Check indexed Library and Inbox albums against `template` (with optional
-    /// `collection_override` for preview scenarios). Returns
-    /// `Some((album_count, sample_title, sample_folders))` when any album whose
-    /// album-wide tags agree would still scatter into multiple `scan::album_dir`
-    /// folders.
+    /// How many albums whose album-wide tags agree `template` would still
+    /// scatter into several album directories (`scan::album_dir`), with the
+    /// title of one and how many it has. `collection_override` is for previews.
     pub fn splitting_albums(
         &self,
         template: &crate::template::Template,

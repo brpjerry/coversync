@@ -459,10 +459,9 @@ impl Uploads {
     }
 
     /// Take uploads into `folder` from now on (`None`: no uploads). Uploads
-    /// under way into another folder are cancelled, and what was staged in
-    /// this folder before coversyncd restarted is removed. Another spelling of
-    /// the same folder (through a link, say) changes nothing. Returns how many
-    /// were cancelled.
+    /// under way into another folder are cancelled; returns how many. What was
+    /// staged in this one before a restart is removed. Another spelling of the
+    /// same folder changes nothing.
     pub fn set_folder(&self, folder: Option<PathBuf>) -> usize {
         let folder = folder.as_deref().map(crate::inbox::resolved);
         let mut inner = self.inner.lock();
@@ -558,9 +557,9 @@ impl Uploads {
     }
 
     /// Move a complete upload into the uploads folder. An incomplete one is
-    /// refused, and stays as it is for the rest to be sent. One finished
-    /// already (within [`IDLE_LIMIT`], since coversyncd started), or being
-    /// finished by another request, gives the same answer.
+    /// refused, and stays for the rest to be sent. One being finished, or
+    /// finished already (within [`IDLE_LIMIT`] and since coversyncd started),
+    /// gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
         let before = || {
             self.inner
