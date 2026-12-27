@@ -16,10 +16,7 @@ use coversync_desktop_core::bridge::{Commands, Feature, Features, Host};
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{self, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
-use coversync_desktop_core::{
-    ConfigLock, EarlyLaunches, PairLink, Problem, Save, Shell, Store, config, server_arg,
-    with_env_server,
-};
+use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Store, server_arg};
 use coversync_proxy::{AboutApp, Cookies, Upstream};
 use serde::Serialize;
 use tokio::runtime::Handle;
@@ -97,18 +94,12 @@ struct Status {
     remembered: Vec<String>,
 }
 
-/// What the window opens with.
-pub struct Start {
-    /// The first page.
-    pub first_url: String,
-    /// Clear the web view's HTTP cache before it loads.
-    pub clear_cache: bool,
-}
-
 pub struct App {
     runtime: Handle,
     shell: Arc<Shell>,
-    early: Mutex<EarlyLaunches<Launch>>,
+    /// The launches that came in before the first page was on its way, until
+    /// it is.
+    early: Mutex<Option<Vec<Launch>>>,
     /// The pairing link the app was started with, until the window is there
     /// to ask about it.
     first_link: Mutex<Option<PairLink>>,
@@ -132,23 +123,22 @@ pub struct App {
 
 impl App {
     /// The app, once [`App::start`] has set it up.
-    pub fn get() -> Option<&'static App> {
-        APP.get()
+    pub fn get() -> &'static App {
+        APP.get().expect("the app is set up before Qt starts")
     }
 
-    /// The first launch: takes the settings' lock and works out the first
-    /// page. `env_server` is the launch's `COVERSYNC_SERVER`.
+    /// The first launch: takes the settings' lock and returns the first
+    /// page's URL. `env_server` is the launch's `COVERSYNC_SERVER`.
     pub fn start(
         runtime: Handle,
         args: Vec<String>,
         env_server: Option<String>,
-    ) -> Result<Start, String> {
+    ) -> Result<String, String> {
         let config_dir = paths::config_dir();
         // Before anything reads the settings or the cookies.
         let lock = ConfigLock::take(&config_dir)?;
         let config = Store::open(config_dir.clone());
         let saved = config.get();
-        let clear_cache = saved.needs_cache_clear();
         let first_link = PairLink::among(args.iter().skip(1).cloned());
         let server = server_arg(args.into_iter().skip(1))
             .or(env_server)
@@ -161,34 +151,23 @@ impl App {
         let desktop = Desktop {
             notifications: found,
         };
-        let shell = Arc::new(
-            Shell::new(
-                config,
-                Cookies::open(Some(config_dir.join("cookies.json"))),
-                Url::parse(FALLBACK).expect("the fallback page's URL is valid"),
-                // The proxy logs it.
-                Arc::new(|unreachable| {
-                    if let Some(app) = App::get() {
-                        app.show_fallback(Problem::unreachable(unreachable));
-                    }
-                }),
-            )
-            .with_commands(Arc::new(Commands::new(Arc::new(desktop))))
-            .with_local_files(local.clone())
-            .with_pairing(
-                Arc::new(Keychain::new(APP_ID)),
-                AboutApp {
+        let shell = Arc::new(Shell::new(
+            config,
+            Cookies::open(Some(config_dir.join("cookies.json"))),
+            // The proxy logs it.
+            Arc::new(|unreachable| App::get().show_fallback(Problem::unreachable(unreachable))),
+            Arc::new(Commands::new(Arc::new(desktop))),
+            local.clone(),
+            Pairing {
+                tokens: Arc::new(Keychain::new(APP_ID)),
+                about: AboutApp {
                     platform: "linux".to_owned(),
                     app_version: env!("CARGO_PKG_VERSION").to_owned(),
                     hostname: hostname(),
                 },
-                Arc::new(|refused| {
-                    if let Some(app) = App::get() {
-                        app.token_refused(refused);
-                    }
-                }),
-            ),
-        );
+                on_rejected: Arc::new(|refused| App::get().token_refused(refused)),
+            },
+        ));
         // Straight to the server's UI when there's a server; the fallback
         // page takes over if it can't be reached.
         let first_url = match server.map(|server| runtime.block_on(shell.open(&server))) {
@@ -200,10 +179,10 @@ impl App {
             None => FALLBACK.to_owned(),
         };
 
-        let app = App {
+        APP.get_or_init(|| App {
             runtime,
             shell,
-            early: Mutex::new(EarlyLaunches::default()),
+            early: Mutex::new(Some(Vec::new())),
             first_link: Mutex::new(first_link),
             questions: Mutex::new(HashMap::new()),
             folders: Mutex::new(HashMap::new()),
@@ -212,14 +191,8 @@ impl App {
             local,
             notifications,
             _lock: lock,
-        };
-        if APP.set(app).is_err() {
-            return Err("App was initialized more than once.".to_owned());
-        }
-        Ok(Start {
-            first_url,
-            clear_cache,
-        })
+        });
+        Ok(first_url)
     }
 
     /// Shows the fallback page, saying what went wrong. Any thread.
@@ -228,34 +201,13 @@ impl App {
         qt::load(FALLBACK);
     }
 
-    /// The first builds served every server from one port, so a web view's
-    /// HTTP cache may hold several servers' answers under that origin.
-    /// Settings from before [`config::VERSION`] 1 get it cleared before the
-    /// first page loads. Only a clear that succeeds is recorded: one that
-    /// fails is tried again at the next start.
-    pub fn cache_cleared(&self, cleared: bool) {
-        if !cleared {
-            tracing::warn!("couldn't clear the HTTP cache");
-            return;
-        }
-        tracing::info!("cleared the HTTP cache the servers shared");
-        if let Err(err) = self
-            .shell
-            .config
-            .update(|settings| settings.version = config::VERSION)
-        {
-            tracing::warn!("couldn't record the cleared cache: {err}");
-        }
-    }
-
-    /// The app has started (see [`EarlyLaunches`]): handles the launches that
-    /// waited for it.
+    /// The first page is on its way: handles the launches that waited for it.
     pub fn started(&'static self) {
-        let waiting = self.early.lock().unwrap().release();
+        let waiting = self.early.lock().unwrap().take();
         if let Some(link) = self.first_link.lock().unwrap().take() {
             self.pair_from_link(link);
         }
-        for launch in waiting {
+        for launch in waiting.into_iter().flatten() {
             self.launched_again(launch);
         }
     }
@@ -382,16 +334,15 @@ impl App {
     pub fn launched_again(&'static self, launch: Launch) {
         // Whole, token and all: a launch that waits can still bring the
         // window to the front once it is handled.
-        let Some(launch) = self.early.lock().unwrap().hold(launch) else {
-            return;
-        };
+        if let Some(waiting) = self.early.lock().unwrap().as_mut() {
+            return waiting.push(launch);
+        }
         qt::raise(launch.activation_token.as_deref().unwrap_or_default());
         // A pairing link is the whole of what its launch asks.
         if let Some(link) = PairLink::among(launch.args.iter().skip(1).cloned()) {
             return self.pair_from_link(link);
         }
-        let args = with_env_server(launch.args, launch.env_server);
-        let Some(server) = server_arg(args.into_iter().skip(1)) else {
+        let Some(server) = server_arg(launch.args.into_iter().skip(1)).or(launch.env_server) else {
             return;
         };
         self.runtime.spawn(async move {
@@ -440,13 +391,7 @@ impl App {
             } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    let switched = match (server, without_token) {
-                        (Some(server), true) => {
-                            self.shell.switch_without_token(server, Save::Yes).await
-                        }
-                        (server, _) => self.shell.switch(server, Save::Yes).await,
-                    };
-                    match switched {
+                    match self.shell.switch(server, !without_token).await {
                         Ok(proxy) => {
                             // Under the lock, so a later switch can't open first.
                             qt::load(&proxy.entry_url());

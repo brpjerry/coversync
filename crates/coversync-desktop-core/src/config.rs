@@ -13,16 +13,9 @@ use serde::{Deserialize, Serialize};
 /// How many recently shown servers keep their ports, besides the saved one.
 pub const KEEP_RECENT: usize = 8;
 
-/// The settings' version. 1: the HTTP cache the first builds' servers
-/// shared (one port, so one origin) has been cleared.
-pub const VERSION: u32 = 1;
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Which of the changes behind [`VERSION`] are done; 0 for settings from
-    /// before it.
-    pub version: u32,
     /// The server's URL, as the fallback page last saved it.
     pub server: Option<String>,
     /// The proxy's port for each server (by its URL), kept so each server
@@ -38,9 +31,6 @@ pub struct Config {
     /// The servers this computer is paired with, by URL: what each calls
     /// it. The tokens themselves are in the keychain, never here.
     pub paired: BTreeMap<String, Device>,
-    /// The one port the first builds kept, for every server; read once.
-    #[serde(skip_serializing)]
-    port: Option<u16>,
 }
 
 /// This computer, as a server it's paired with lists it among its devices.
@@ -118,35 +108,6 @@ impl Config {
             self.retired.push(port);
         }
     }
-
-    /// Reads what earlier builds wrote: the first builds' single `port` goes
-    /// to the saved server, unless it has one already (then it's retired),
-    /// and servers in `ports` that `recent` doesn't list (it came later) go
-    /// at its end, so none is dropped as if unused.
-    fn migrate(&mut self) {
-        if let Some(port) = self.port.take() {
-            match &self.server {
-                Some(server) if !self.ports.contains_key(server) => {
-                    self.ports.insert(server.clone(), port);
-                }
-                _ if self.ports.values().any(|&kept| kept == port) => {}
-                _ => self.retire(port),
-            }
-        }
-        let missing: Vec<String> = self
-            .ports
-            .keys()
-            .filter(|server| !self.recent.contains(server))
-            .cloned()
-            .collect();
-        self.recent.extend(missing);
-    }
-
-    /// Whether the webview's HTTP cache still has to be cleared once: the
-    /// settings come from a build before [`VERSION`] 1.
-    pub fn needs_cache_clear(&self) -> bool {
-        self.version < 1
-    }
 }
 
 pub struct Store {
@@ -159,22 +120,18 @@ impl Store {
     /// defaults.
     pub fn open(dir: PathBuf) -> Self {
         let path = dir.join("config.json");
-        let mut current: Config = match fs::read(&path) {
+        let current = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
                 tracing::warn!("ignoring {}: {err}", path.display());
                 Config::default()
             }),
-            // A first run: nothing from earlier builds to deal with.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Config {
-                version: VERSION,
-                ..Config::default()
-            },
             Err(err) => {
-                tracing::warn!("couldn't read {}: {err}", path.display());
+                if err.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!("couldn't read {}: {err}", path.display());
+                }
                 Config::default()
             }
         };
-        current.migrate();
         Self {
             path,
             current: Mutex::new(current),
@@ -331,61 +288,23 @@ mod tests {
         assert_eq!(config.taken_except(&server(1)), [1000]);
     }
 
-    fn open_with(json: &str) -> (Store, tempfile::TempDir) {
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn settings_from_version_0_2_3_still_load() {
         let dir = tempfile::tempdir().unwrap();
+        let json = r#"{
+            "version": 1,
+            "server": "http://a/",
+            "ports": {"http://a/": 4000},
+            "recent": ["http://a/"],
+            "retired": [4001],
+            "paired": {"http://a/": {"id": 7, "name": "Laptop"}}
+        }"#;
         fs::write(dir.path().join("config.json"), json).unwrap();
-        (Store::open(dir.path().into()), dir)
-    }
-
-    #[test]
-    fn reads_the_first_builds_port() {
-        // Kept for the saved server.
-        let (store, dir) = open_with(r#"{"server": "http://a/", "port": 4000}"#);
-        assert!(store.get().needs_cache_clear());
-        assert_eq!(store.get().ports.get("http://a/"), Some(&4000));
-        assert_eq!(store.get().recent, ["http://a/"]);
-        store.update(|_| ()).unwrap();
-        let written = fs::read_to_string(dir.path().join("config.json")).unwrap();
-        assert!(!written.contains("\"port\""), "{written}");
-        assert!(
-            Store::open(dir.path().into()).get().needs_cache_clear(),
-            "until the clear is recorded"
-        );
-        store.update(|config| config.version = VERSION).unwrap();
-        assert!(!Store::open(dir.path().into()).get().needs_cache_clear());
-
-        // An entry in `ports` wins, and the old port is retired.
-        let (store, _dir) =
-            open_with(r#"{"server": "http://a/", "port": 4000, "ports": {"http://a/": 5000}}"#);
-        assert_eq!(store.get().ports.get("http://a/"), Some(&5000));
-        assert_eq!(store.get().retired, [4000]);
-    }
-
-    #[test]
-    fn keeps_every_server_of_a_ports_only_config() {
-        // What the build before `recent` wrote: `ports`, nothing else.
-        let ports: Vec<String> = (1..=4)
-            .map(|n| format!("\"{}\": {}", server(n), 4000 + n))
-            .collect();
-        let json = format!(
-            r#"{{"server": "{}", "ports": {{{}}}}}"#,
-            server(1),
-            ports.join(", ")
-        );
-        let (store, _dir) = open_with(&json);
-        let mut config = store.get();
-        assert!(config.needs_cache_clear(), "its cache may be shared too");
-        assert_eq!(config.recent.len(), 4);
-        let dropped = config.shown(&server(2), 4002);
-        assert!(dropped.is_empty(), "{dropped:?}");
-        assert_eq!(config.ports.len(), 4);
-    }
-
-    #[test]
-    fn a_first_run_has_nothing_to_clear() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().join("new");
-        assert!(!Store::open(dir).get().needs_cache_clear());
+        let config = Store::open(dir.path().into()).get();
+        assert_eq!(config.server.as_deref(), Some("http://a/"));
+        assert_eq!(config.ports["http://a/"], 4000);
+        assert_eq!(config.paired["http://a/"].name, "Laptop");
     }
 
     #[test]

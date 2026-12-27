@@ -10,7 +10,6 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
 #include <QtCore/QPointer>
-#include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtQml/QQmlApplicationEngine>
 #include <QtQml/QQmlContext>
@@ -23,13 +22,9 @@
 #include <QtWebEngineQuick/QtWebEngineQuick>
 
 #include <cstdio>
-#include <memory>
 #include <mutex>
 
 namespace {
-
-// How long the HTTP cache clear may take before the first page opens without it.
-constexpr int kCacheClearTimeoutMs = 5000;
 
 // The application while run() is in its event loop, for work handed over from other threads.
 std::mutex g_lock;
@@ -352,26 +347,8 @@ int run(const Options &options)
             QMetaObject::invokeMethod(&app, [] { QCoreApplication::quit(); }, Qt::QueuedConnection);
     }
 
-    const QUrl first(qstring(options.first_url));
-    const auto open = [view, first] {
-        view->setProperty("url", first);
-        started();
-    };
-    if (options.clear_cache) {
-        // The clear reports only that it's done; if it never does, the page opens anyway.
-        const auto reported = std::make_shared<bool>(false);
-        const auto finish = [reported, open](bool cleared) {
-            if (std::exchange(*reported, true))
-                return;
-            cache_cleared(cleared);
-            open();
-        };
-        QObject::connect(profile, &QQuickWebEngineProfile::clearHttpCacheCompleted, &app, [finish] { finish(true); });
-        QTimer::singleShot(kCacheClearTimeoutMs, &app, [finish] { finish(false); });
-        profile->clearHttpCache();
-    } else {
-        open();
-    }
+    view->setProperty("url", QUrl(qstring(options.first_url)));
+    started();
 
     const int status = app.exec();
     {

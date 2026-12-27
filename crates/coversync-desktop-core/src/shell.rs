@@ -32,16 +32,12 @@ pub type RejectedHandler = Arc<dyn Fn(Upstream) + Send + Sync>;
 pub struct Shell {
     pub config: Store,
     cookies: Cookies,
-    /// The fallback page's URL.
-    pub fallback: Url,
     on_unreachable: UnreachableHandler,
     /// What the servers' pages may ask of the app, through their proxies.
-    commands: Option<Arc<dyn AppCommands>>,
+    commands: Arc<dyn AppCommands>,
     /// What this computer holds of a server's Library, for every proxy.
-    local: Option<Arc<dyn LocalFiles>>,
-    /// Where the servers' tokens are kept, and what the app says of itself
-    /// as it pairs. Without them the app can't pair.
-    pairing: Option<Pairing>,
+    local: Arc<dyn LocalFiles>,
+    pairing: Pairing,
     /// A proxy for each server used in this run, by its URL.
     proxies: Mutex<HashMap<String, Proxy>>,
     /// The server the window shows. A proxy's report reaches the window only
@@ -55,10 +51,15 @@ pub struct Shell {
     pub navigation: tokio::sync::Mutex<()>,
 }
 
-struct Pairing {
-    tokens: Arc<dyn Tokens>,
-    about: AboutApp,
-    on_rejected: RejectedHandler,
+/// What the app pairs with servers with.
+pub struct Pairing {
+    /// Where the servers' tokens are kept.
+    pub tokens: Arc<dyn Tokens>,
+    /// What a server is told of the app.
+    pub about: AboutApp,
+    /// Hears when a server refuses a token it gave, and should call
+    /// [`Shell::rejected`].
+    pub on_rejected: RejectedHandler,
 }
 
 /// An address that passed the check: a coversync server the app can use.
@@ -145,66 +146,27 @@ impl Problem {
     }
 }
 
-/// Whether a server chosen now is saved as the one to use from then on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Save {
-    Yes,
-    /// Shown for this run only.
-    No,
-}
-
 impl Shell {
     pub fn new(
         config: Store,
         cookies: Cookies,
-        fallback: Url,
         on_unreachable: UnreachableHandler,
+        commands: Arc<dyn AppCommands>,
+        local: Arc<dyn LocalFiles>,
+        pairing: Pairing,
     ) -> Self {
         Self {
             config,
             cookies,
-            fallback,
             on_unreachable,
-            commands: None,
-            local: None,
-            pairing: None,
+            commands,
+            local,
+            pairing,
             proxies: Mutex::new(HashMap::new()),
             current: Arc::new(Mutex::new(None)),
             problem: Mutex::new(None),
             navigation: tokio::sync::Mutex::new(()),
         }
-    }
-
-    /// Gives the servers' pages the app's commands: every proxy started from
-    /// now on answers them (see [`crate::bridge::Commands`]).
-    pub fn with_commands(mut self, commands: Arc<dyn AppCommands>) -> Self {
-        self.commands = Some(commands);
-        self
-    }
-
-    /// Lets every proxy started from here on play the tracks this computer
-    /// holds from its own copy (see [`crate::local`]).
-    pub fn with_local_files(mut self, local: Arc<dyn LocalFiles>) -> Self {
-        self.local = Some(local);
-        self
-    }
-
-    /// Lets the app pair with servers: their tokens are kept in `tokens`,
-    /// `about` is what a server is told of the app, and `on_rejected` hears
-    /// when a server refuses a token it gave (it should call
-    /// [`Shell::rejected`]).
-    pub fn with_pairing(
-        mut self,
-        tokens: Arc<dyn Tokens>,
-        about: AboutApp,
-        on_rejected: RejectedHandler,
-    ) -> Self {
-        self.pairing = Some(Pairing {
-            tokens,
-            about,
-            on_rejected,
-        });
-        self
     }
 
     pub fn current(&self) -> Option<Proxy> {
@@ -230,18 +192,11 @@ impl Shell {
         }
         let config = self.config.get();
         let (current, on_unreachable) = (self.current.clone(), self.on_unreachable.clone());
-        let mut builder = Proxy::builder();
-        if let Some(commands) = &self.commands {
-            builder = builder.app_commands(commands.clone());
-        }
-        if let Some(local) = &self.local {
-            builder = builder.local_files(local.clone());
-        }
-        if let Some(pairing) = &self.pairing {
-            let on_rejected = pairing.on_rejected.clone();
-            builder = builder.on_rejected(move |upstream| on_rejected(upstream));
-        }
-        let proxy = builder
+        let on_rejected = self.pairing.on_rejected.clone();
+        let proxy = Proxy::builder()
+            .app_commands(self.commands.clone())
+            .local_files(self.local.clone())
+            .on_rejected(move |upstream| on_rejected(upstream))
             .upstream(Some(upstream.clone()))
             .preferred_port(config.ports.get(&url).copied())
             .avoid_ports(config.taken_except(&url))
@@ -354,15 +309,12 @@ impl Shell {
     /// computer can be paired again.
     async fn with_token(&self, upstream: Upstream) -> Result<Upstream, Problem> {
         let url = upstream.url();
-        let Some(pairing) = &self.pairing else {
-            return Ok(upstream);
-        };
         if !self.config.get().paired.contains_key(&url) {
             return Ok(upstream);
         }
         // The ways on are the pairing form's: pair again, the server's own
         // login, or forgetting the server.
-        let token = pairing.tokens.load(&url).await.map_err(|why| {
+        let token = self.pairing.tokens.load(&url).await.map_err(|why| {
             Problem {
                 pair: true,
                 ..Problem::new("Can't read device token", why)
@@ -454,13 +406,6 @@ impl Shell {
     async fn try_pair(&self, server: &str, code: &str) -> Result<Proxy, Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
-        let Some(pairing) = &self.pairing else {
-            return Err(Problem::new(
-                "Couldn't pair with server",
-                "Pairing isn't available in this build.",
-            )
-            .about(&upstream));
-        };
         let code = code.trim();
         if code.is_empty() || code.len() > MAX_CODE || !code.chars().all(is_code_char) {
             return Err(Problem::new(
@@ -472,13 +417,13 @@ impl Shell {
         }
         let proxy = self.checked(&upstream).await?;
         // Before the code is spent: it works once.
-        pairing
+        self.pairing
             .tokens
             .ready()
             .await
             .map_err(|why| Problem::new("Can't store device token", why).about(&upstream))?;
         let paired = proxy
-            .pair(&upstream, code, &pairing.about)
+            .pair(&upstream, code, &self.pairing.about)
             .await
             .map_err(|err| Problem::pairing(err).about(&upstream))?;
         let listed = if paired.name.is_empty() {
@@ -496,7 +441,7 @@ impl Shell {
             )
             .about(&upstream));
         }
-        pairing
+        self.pairing
             .tokens
             .save(&url, &paired.token)
             .await
@@ -553,9 +498,7 @@ impl Shell {
         }
         proxy.set_upstream(Some(now.clone().with_authorization(None)));
         self.unpair(&url);
-        if let Some(pairing) = &self.pairing
-            && let Err(why) = pairing.tokens.forget(&url).await
-        {
+        if let Err(why) = self.pairing.tokens.forget(&url).await {
             tracing::warn!("couldn't remove {url}'s token from the keychain: {why}");
         }
         let shown = self
@@ -576,10 +519,7 @@ impl Shell {
     pub async fn forget_server(&self, server: &str) -> Result<(), Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
-        let token = match &self.pairing {
-            Some(pairing) => pairing.tokens.forget(&url).await,
-            None => Ok(()),
-        };
+        let token = self.pairing.tokens.forget(&url).await;
         if let Err(err) = self.config.update(|config| config.forget(&url)) {
             tracing::warn!("couldn't save the settings: {err}");
         }
@@ -618,44 +558,26 @@ impl Shell {
     }
 
     /// Picks `server`, or with `None` tries the current one again, and checks
-    /// that it's a coversync server. Only then is a new server shown (and,
-    /// with [`Save::Yes`], saved), so a typo can't replace an address that
-    /// works. A failed retry of the current server becomes the page's
-    /// problem. Refusals are logged, and a refused new address's cookies
-    /// (the check may have stored some) are forgotten.
-    pub async fn switch(&self, server: Option<String>, save: Save) -> Result<Proxy, Problem> {
-        self.switch_as(server, save, true).await
-    }
-
-    /// [`Shell::switch`] to `server` without this computer's token for it,
-    /// whether or not it's paired: the server's own login shows. This is
-    /// the way in when the token can't be had (a keychain that can't be
-    /// read) or is no use (the device was removed). The pairing itself
-    /// stays as it is.
-    pub async fn switch_without_token(&self, server: String, save: Save) -> Result<Proxy, Problem> {
-        self.switch_as(Some(server), save, false).await
-    }
-
-    async fn switch_as(
-        &self,
-        server: Option<String>,
-        save: Save,
-        with_token: bool,
-    ) -> Result<Proxy, Problem> {
+    /// that it's a coversync server. Only then is a new server shown and
+    /// saved, so a typo can't replace an address that works. A failed retry
+    /// of the current server becomes the page's problem. Refusals are
+    /// logged, and a refused new address's cookies (the check may have
+    /// stored some) are forgotten.
+    ///
+    /// Without `with_token`, a paired server gets no token and its own login
+    /// shows. This is the way in when the token can't be had (a keychain
+    /// that can't be read) or is no use (the device was removed). The
+    /// pairing itself stays as it is.
+    pub async fn switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
         let address = server.clone();
-        let result = self.try_switch(server, save, with_token).await;
+        let result = self.try_switch(server, with_token).await;
         if let Err(problem) = &result {
             log_refusal(address.as_deref(), problem);
         }
         result
     }
 
-    async fn try_switch(
-        &self,
-        server: Option<String>,
-        save: Save,
-        with_token: bool,
-    ) -> Result<Proxy, Problem> {
+    async fn try_switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
         let (upstream, new) = match server {
             Some(url) => {
                 let upstream = Upstream::parse(&url).map_err(|err| Problem::invalid(err, &url))?;
@@ -685,7 +607,6 @@ impl Shell {
             return Err(problem);
         }
         if new
-            && save == Save::Yes
             && let Err(err) = self
                 .config
                 .update(|config| config.server = Some(upstream.url()))
@@ -742,7 +663,11 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
 
+    use coversync_proxy::{Asker, LocalFile};
+
     use super::*;
+    use crate::bridge::{Commands, Feature, Features, Host};
+    use crate::tokens::Memory;
 
     /// A server that answers every request with `status`, and coversync's
     /// `/api/hello` body when it's a success.
@@ -792,6 +717,46 @@ mod tests {
         format!("http://{addr}/")
     }
 
+    struct Notifies;
+
+    impl Host for Notifies {
+        fn features(&self) -> Features {
+            Box::pin(async { vec![Feature::Notify] })
+        }
+
+        fn open_settings(&self) {}
+    }
+
+    /// This computer holds no tracks.
+    struct NoFiles;
+
+    impl LocalFiles for NoFiles {
+        fn track(&self, _: i64, _: &Asker) -> Option<LocalFile> {
+            None
+        }
+    }
+
+    /// A shell as the app sets it up. The servers that refuse its token go
+    /// to `refused`.
+    fn shell(config: Store, tokens: Arc<Memory>, refused: Arc<Mutex<Vec<Upstream>>>) -> Shell {
+        Shell::new(
+            config,
+            Cookies::default(),
+            Arc::new(|unreachable| REPORTS.lock().unwrap().push(unreachable.server)),
+            Arc::new(Commands::new(Arc::new(Notifies))),
+            Arc::new(NoFiles),
+            super::Pairing {
+                tokens,
+                about: AboutApp {
+                    platform: "linux".into(),
+                    app_version: "0.1.0".into(),
+                    hostname: "thinkpad".into(),
+                },
+                on_rejected: Arc::new(move |upstream| refused.lock().unwrap().push(upstream)),
+            },
+        )
+    }
+
     struct Fixture {
         shell: Shell,
         dir: tempfile::TempDir,
@@ -805,12 +770,7 @@ mod tests {
             config
                 .update(|config| config.server = Some(url(current)))
                 .unwrap();
-            let shell = Shell::new(
-                config,
-                Cookies::default(),
-                Url::parse("coversync://app/index.html").unwrap(),
-                Arc::new(|unreachable| REPORTS.lock().unwrap().push(unreachable.server)),
-            );
+            let shell = shell(config, Arc::default(), Arc::default());
             let upstream = Upstream::parse(&url(current)).unwrap();
             let proxy = block(shell.proxy_for(&upstream)).unwrap();
             shell.show(proxy);
@@ -847,17 +807,8 @@ mod tests {
     fn saves_a_new_server_once_it_answers() {
         let (old, new) = (server("200 OK"), server("200 OK"));
         let fixture = Fixture::new(old);
-        block(fixture.shell.switch(Some(url(new)), Save::Yes)).unwrap();
+        block(fixture.shell.switch(Some(url(new)), true)).unwrap();
         assert_eq!(fixture.saved_server(), Some(url(new)));
-        assert_eq!(fixture.shown(), url(new));
-    }
-
-    #[test]
-    fn a_server_for_this_run_isnt_saved() {
-        let (old, new) = (server("200 OK"), server("200 OK"));
-        let fixture = Fixture::new(old);
-        block(fixture.shell.switch(Some(url(new)), Save::No)).unwrap();
-        assert_eq!(fixture.saved_server(), Some(url(old)));
         assert_eq!(fixture.shown(), url(new));
     }
 
@@ -908,7 +859,7 @@ mod tests {
             url(server("404 Not Found")),
             "not a :// url".to_owned(),
         ] {
-            let problem = block(fixture.shell.switch(Some(bad.clone()), Save::Yes)).unwrap_err();
+            let problem = block(fixture.shell.switch(Some(bad.clone()), true)).unwrap_err();
             assert!(!problem.message.is_empty(), "{bad}");
             assert_eq!(fixture.saved_server(), Some(url(old)), "{bad}");
             assert_eq!(fixture.shown(), url(old), "{bad}");
@@ -925,7 +876,7 @@ mod tests {
     #[test]
     fn a_failed_retry_becomes_the_problem() {
         let fixture = Fixture::new(closed());
-        let problem = block(fixture.shell.switch(None, Save::Yes)).unwrap_err();
+        let problem = block(fixture.shell.switch(None, true)).unwrap_err();
         assert_eq!(problem.title, "Can't connect to server");
         assert!(fixture.shell.problem().is_some());
     }
@@ -935,7 +886,7 @@ mod tests {
         let (a, b) = (server("200 OK"), server("200 OK"));
         let fixture = Fixture::new(a);
         let port_a = fixture.shell.current().unwrap().addr().port();
-        let proxy_b = block(fixture.shell.switch(Some(url(b)), Save::Yes)).unwrap();
+        let proxy_b = block(fixture.shell.switch(Some(url(b)), true)).unwrap();
         let port_b = proxy_b.addr().port();
         assert_ne!(port_a, port_b, "another server, another origin");
 
@@ -944,7 +895,7 @@ mod tests {
         assert_eq!(ports.get(&url(b)), Some(&port_b));
 
         // Back to A: the same proxy, so the same origin.
-        let again = block(fixture.shell.switch(Some(url(a)), Save::Yes)).unwrap();
+        let again = block(fixture.shell.switch(Some(url(a)), true)).unwrap();
         assert_eq!(again.addr().port(), port_a);
     }
 
@@ -972,33 +923,30 @@ mod tests {
     fn a_refusal_names_the_address() {
         let fixture = Fixture::new(server("200 OK"));
         let typo = url(server("404 Not Found"));
-        let problem = block(fixture.shell.switch(Some(typo.clone()), Save::Yes)).unwrap_err();
+        let problem = block(fixture.shell.switch(Some(typo.clone()), true)).unwrap_err();
         assert_eq!(problem.server.as_deref(), Some(typo.as_str()));
-        let invalid = block(
-            fixture
-                .shell
-                .switch(Some("not a :// url".into()), Save::Yes),
-        )
-        .unwrap_err();
+        let invalid = block(fixture.shell.switch(Some("not a :// url".into()), true)).unwrap_err();
         assert_eq!(invalid.server.as_deref(), Some("not a :// url"));
     }
 
+    // Bugs caught: 0, False positives: 1
+    // (It showed the servers without saving them, which the app can't do.)
     #[test]
     fn servers_long_unused_lose_their_ports_and_cookies() {
         let fixture = Fixture::new(server("200 OK"));
         let servers: Vec<SocketAddr> = (0..10).map(|_| server("200 OK")).collect();
         for addr in &servers {
-            block(fixture.shell.switch(Some(url(*addr)), Save::No)).unwrap();
+            block(fixture.shell.switch(Some(url(*addr)), true)).unwrap();
         }
         let config = Store::open(fixture.dir.path().into()).get();
         assert_eq!(config.ports.len(), 1 + crate::config::KEEP_RECENT);
         let origin = |addr: SocketAddr| format!("http://{addr}");
         let origins = fixture.shell.cookies.origins();
-        for dropped in &servers[..2] {
+        for dropped in &servers[..1] {
             assert!(!config.ports.contains_key(&url(*dropped)));
             assert!(!origins.contains(&origin(*dropped)), "its cookies go too");
         }
-        for kept in &servers[2..] {
+        for kept in &servers[1..] {
             assert!(config.ports.contains_key(&url(*kept)));
             assert!(origins.contains(&origin(*kept)));
         }
@@ -1009,7 +957,7 @@ mod tests {
         let fixture = Fixture::new(server("200 OK"));
         // It sets a cookie as it refuses.
         let refused = server("404 Not Found");
-        block(fixture.shell.switch(Some(url(refused)), Save::No)).unwrap_err();
+        block(fixture.shell.switch(Some(url(refused)), true)).unwrap_err();
         let origins = fixture.shell.cookies.origins();
         assert!(
             !origins.contains(&format!("http://{refused}")),
@@ -1029,8 +977,8 @@ mod tests {
             }
         });
         let (a, b) = (format!("http://{host}/a/"), format!("http://{host}/b/"));
-        block(fixture.shell.switch(Some(a), Save::No)).unwrap();
-        block(fixture.shell.switch(Some(b), Save::No)).unwrap_err();
+        block(fixture.shell.switch(Some(a), true)).unwrap();
+        block(fixture.shell.switch(Some(b), true)).unwrap_err();
         let origins = fixture.shell.cookies.origins();
         assert!(
             origins.contains(&format!("http://{host}")),
@@ -1237,49 +1185,25 @@ mod tests {
     /// proxies reported as refused.
     struct Pairing {
         fixture: Fixture,
-        tokens: Arc<crate::tokens::Memory>,
+        tokens: Arc<Memory>,
         refused: Arc<Mutex<Vec<Upstream>>>,
     }
 
     impl Pairing {
         fn new() -> Self {
-            let tokens = Arc::new(crate::tokens::Memory::default());
-            let refused: Arc<Mutex<Vec<Upstream>>> = Arc::default();
-            let mut fixture = Fixture::new(server("200 OK"));
-            fixture.shell = Self::shell(fixture.dir.path(), &tokens, &refused);
-            Self {
-                fixture,
-                tokens,
-                refused,
-            }
+            let mut pairing = Self {
+                fixture: Fixture::new(server("200 OK")),
+                tokens: Arc::default(),
+                refused: Arc::default(),
+            };
+            pairing.fixture.shell = pairing.restarted();
+            pairing
         }
 
-        /// A shell over the settings in `dir`, as after a restart.
-        fn shell(
-            dir: &std::path::Path,
-            tokens: &Arc<crate::tokens::Memory>,
-            refused: &Arc<Mutex<Vec<Upstream>>>,
-        ) -> Shell {
-            let refused = refused.clone();
-            Shell::new(
-                Store::open(dir.join("pairing")),
-                Cookies::default(),
-                Url::parse("coversync://app/index.html").unwrap(),
-                Arc::new(|_| {}),
-            )
-            .with_pairing(
-                tokens.clone(),
-                AboutApp {
-                    platform: "linux".into(),
-                    app_version: "0.1.0".into(),
-                    hostname: "thinkpad".into(),
-                },
-                Arc::new(move |upstream| refused.lock().unwrap().push(upstream)),
-            )
-        }
-
+        /// A shell over the same settings, as after a restart.
         fn restarted(&self) -> Shell {
-            Self::shell(self.fixture.dir.path(), &self.tokens, &self.refused)
+            let config = Store::open(self.fixture.dir.path().join("pairing"));
+            shell(config, self.tokens.clone(), self.refused.clone())
         }
 
         fn settings(&self) -> crate::config::Config {
@@ -1376,7 +1300,7 @@ mod tests {
             let shell = pairing.restarted();
             let proxy = match way {
                 "open" => block(shell.open(&server.url())),
-                _ => block(shell.switch(Some(server.url()), Save::Yes)),
+                _ => block(shell.switch(Some(server.url()), true)),
             }
             .unwrap();
             assert_eq!(token_of(&proxy).as_deref(), Some("cst_first"), "{way}");
@@ -1552,7 +1476,7 @@ mod tests {
         assert_eq!(shell.remembered(), [server.url()], "it can be forgotten");
 
         // The server's own login, without the token.
-        let proxy = block(shell.switch_without_token(server.url(), Save::Yes)).unwrap();
+        let proxy = block(shell.switch(Some(server.url()), false)).unwrap();
         assert_eq!(token_of(&proxy), None);
         assert!(fetch(&proxy, "/api/status").contains("200"));
         assert!(
@@ -1617,7 +1541,7 @@ mod tests {
         let pairing = Pairing::new();
         let shell = &pairing.fixture.shell;
         let proxy_a = block(shell.pair(&a.url(), "K7QM4ZTD")).unwrap();
-        block(shell.switch(Some(b.url()), Save::No)).unwrap();
+        block(shell.switch(Some(b.url()), true)).unwrap();
 
         assert!(block(shell.rejected(proxy_a.upstream().unwrap())).is_none());
         assert!(shell.problem().is_none(), "B's page stays");
@@ -1691,31 +1615,10 @@ mod tests {
 
     #[test]
     fn every_servers_proxy_answers_the_apps_commands() {
-        use crate::bridge::{Commands, Feature, Features, Host};
-
-        struct Notifies;
-        impl Host for Notifies {
-            fn features(&self) -> Features {
-                Box::pin(async { vec![Feature::Notify] })
-            }
-
-            fn open_settings(&self) {}
-        }
-
         let (a, b) = (server("200 OK"), server("200 OK"));
-        let mut fixture = Fixture::new(a);
-        // As the app sets its shell up: before any server is shown.
-        let dir = fixture.dir.path().join("with-commands");
-        fixture.shell = Shell::new(
-            Store::open(dir),
-            Cookies::default(),
-            Url::parse("coversync://app/index.html").unwrap(),
-            Arc::new(|_| {}),
-        )
-        .with_commands(Arc::new(Commands::new(Arc::new(Notifies))));
-
+        let fixture = Fixture::new(a);
         for addr in [a, b] {
-            let proxy = block(fixture.shell.switch(Some(url(addr)), Save::No)).unwrap();
+            let proxy = block(fixture.shell.switch(Some(url(addr)), true)).unwrap();
             let cookie = enter(&proxy);
             let answer = send(
                 &proxy,
@@ -1760,7 +1663,7 @@ mod tests {
 
         page_load(&proxy_a);
         assert_eq!(reports_of_a(), 1, "while A is shown, its failure shows");
-        block(fixture.shell.switch(Some(url(b)), Save::No)).unwrap();
+        block(fixture.shell.switch(Some(url(b)), true)).unwrap();
         page_load(&proxy_a);
         assert_eq!(
             reports_of_a(),

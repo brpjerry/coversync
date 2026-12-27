@@ -18,8 +18,6 @@ pub mod qt {
         storage_dir: String,
         /// Where it keeps its HTTP cache.
         cache_dir: String,
-        /// Clear the HTTP cache before the first page loads.
-        clear_cache: bool,
         /// Print pages' console messages (debug builds).
         console: bool,
         /// The script that passes the commands of the app's own pages on.
@@ -155,10 +153,6 @@ pub mod qt {
         /// open a new window, or nothing if it isn't one for the browser.
         fn browser_url(uri: &str) -> String;
 
-        /// The HTTP cache clear that [`Options::clear_cache`] asked for has
-        /// ended.
-        fn cache_cleared(cleared: bool);
-
         /// The first page is on its way.
         fn started();
 
@@ -212,19 +206,11 @@ fn app_page_body(path: &str) -> &'static [u8] {
 }
 
 fn bridge_request(id: u64, initiator: &str, page: &str, body: &[u8]) {
-    match App::get() {
-        Some(app) => app.on_request(id, initiator, page, body),
-        None => crate::bridge::Reply::new(id).err(coversync_desktop_core::Problem::new(
-            "Not ready",
-            "The app is still starting.",
-        )),
-    }
+    App::get().on_request(id, initiator, page, body);
 }
 
 fn render_terminated(status: i32, exit_code: i32) {
-    if let Some(app) = App::get() {
-        app.render_terminated(status, exit_code);
-    }
+    App::get().render_terminated(status, exit_code);
 }
 
 fn browser_url(uri: &str) -> String {
@@ -237,42 +223,28 @@ fn browser_url(uri: &str) -> String {
     }
 }
 
-fn cache_cleared(cleared: bool) {
-    if let Some(app) = App::get() {
-        app.cache_cleared(cleared);
-    }
-}
-
 fn started() {
-    if let Some(app) = App::get() {
-        app.started();
-    }
+    App::get().started();
 }
 
 fn answered(id: u64, accepted: bool) {
-    if let Some(app) = App::get() {
-        app.answered(id, accepted);
-    }
+    App::get().answered(id, accepted);
 }
 
 fn folder_chosen(id: u64, path: &str, available: bool) {
-    if let Some(app) = App::get() {
-        app.folder_chosen(id, path, available);
-    }
+    App::get().folder_chosen(id, path, available);
 }
 
 fn may_notify(origin: &str) -> bool {
-    App::get().is_some_and(|app| app.may_notify(origin))
+    App::get().may_notify(origin)
 }
 
 fn shows_notification(origin: &str, window_active: bool) -> bool {
-    App::get().is_some_and(|app| app.shows_notification(origin, window_active))
+    App::get().shows_notification(origin, window_active)
 }
 
 fn notifications_found(available: bool) {
-    if let Some(app) = App::get() {
-        app.notifications_found(available);
-    }
+    App::get().notifications_found(available);
 }
 
 fn momentum_looks_like_lift_flush(samples: &[qt::Sample], dx: f64, dy: f64, now: f64) -> bool {
