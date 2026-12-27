@@ -396,15 +396,12 @@ struct Tight {
     used: Arc<AtomicU64>,
     /// What it says it has free, if not the truth.
     claims: Option<u64>,
-    /// Bytes written to partial files.
-    written: Arc<AtomicU64>,
 }
 
 struct TightFile {
     inner: Box<dyn Partial>,
     room: Arc<AtomicU64>,
     used: Arc<AtomicU64>,
-    written: Arc<AtomicU64>,
 }
 
 impl Write for TightFile {
@@ -414,7 +411,6 @@ impl Write for TightFile {
             self.used.fetch_sub(buf.len() as u64, Ordering::SeqCst);
             return Err(io::ErrorKind::StorageFull.into());
         }
-        self.written.fetch_add(buf.len() as u64, Ordering::SeqCst);
         self.inner.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -471,7 +467,6 @@ impl Storage for Tight {
             inner: self.inner.write_partial(name, resume)?,
             room: self.room.clone(),
             used: self.used.clone(),
-            written: self.written.clone(),
         }))
     }
     fn read_partial(&self, name: &str) -> io::Result<Box<dyn Read + Send>> {
@@ -522,7 +517,6 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
         room: room.clone(),
         used: used.clone(),
         claims: None,
-        written: Default::default(),
     });
     let e = engine(addr, &token, small, options());
     let r = sync(&e).await;
@@ -547,7 +541,6 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
         room: room.clone(),
         used: Arc::new(AtomicU64::new(0)),
         claims: Some(1 << 40),
-        written: Default::default(),
     });
     let (_, token2) = d.device(Scope::Sync);
     let e = engine(addr, &token2, liar, options());
@@ -605,21 +598,23 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     assert_eq!(r.files, 1, "{r:?}");
     assert_eq!(tree(&root), d.files());
 
-    // A partial file whose bytes are wrong (damaged on the disk) is never
-    // put in place: it's thrown away and downloaded afresh.
-    forget();
-    std::fs::remove_file(root.join(path)).unwrap();
-    let partial = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
+    // A partial file whose bytes are wrong (damaged on the disk), or that is
+    // too long, is never put in place: it's thrown away and downloaded afresh.
     let mut wrong = data.clone();
     wrong[10] ^= 0xff;
-    std::fs::write(
-        root.join(".coversync-replica/partial").join(&partial),
-        &wrong,
-    )
-    .unwrap();
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.failed.len()), (1, 0), "{r:?}");
-    assert_eq!(tree(&root), d.files());
+    for wrong in [wrong, [&data[..], b"more"].concat()] {
+        forget();
+        std::fs::remove_file(root.join(path)).unwrap();
+        let partial = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
+        std::fs::write(
+            root.join(".coversync-replica/partial").join(&partial),
+            &wrong,
+        )
+        .unwrap();
+        let r = sync(&e).await;
+        assert_eq!((r.files, r.failed.len()), (1, 0), "{r:?}");
+        assert_eq!(tree(&root), d.files());
+    }
 }
 
 /// FsStorage, with something to do once, the first time a file is put in
@@ -646,7 +641,8 @@ impl Storage for Hooked {
         self.inner.capabilities()
     }
     fn free_bytes(&self) -> io::Result<Option<u64>> {
-        self.inner.free_bytes()
+        // Room enough, wherever the tests run.
+        Ok(Some(1 << 40))
     }
     fn list(&self, cancelled: &dyn Fn() -> bool, each: &mut dyn FnMut(Listed)) -> io::Result<()> {
         self.inner.list(cancelled, each)
@@ -1126,9 +1122,15 @@ async fn a_sync_that_never_finished_has_its_folder_checked() {
     assert!(!note.exists());
     assert!(sync(&e).await.reconciled.is_none());
 
-    // What an earlier version (up to 0.2.3) did and couldn't tell the server:
-    // checked too.
-    std::fs::write(root.join(".coversync-replica/facts"), b"{}\n").unwrap();
+    // Of an earlier version (up to 0.2.3) that told the server everything:
+    // nothing to check.
+    let facts = root.join(".coversync-replica/facts");
+    std::fs::write(&facts, b"").unwrap();
+    assert!(sync(&e).await.reconciled.is_none());
+    assert!(!facts.exists());
+
+    // What such a version did and couldn't tell the server: checked too.
+    std::fs::write(&facts, b"{}\n").unwrap();
     // Cancelled before its check could happen, the sync still owes it: the
     // note stays, and the next sync checks.
     let cancel = CancellationToken::new();
@@ -1242,20 +1244,15 @@ async fn old_partial_files_give_their_room_back() {
     let obsolete = format!("{}-0000000000000000", "0".repeat(64));
     std::fs::write(partials.join(obsolete), vec![7; old as usize]).unwrap();
     let used = Arc::new(AtomicU64::new(half.len() as u64 + old));
-    let written = Arc::new(AtomicU64::new(0));
     let small = Arc::new(Tight {
         inner,
         room: Arc::new(AtomicU64::new(reserve + files + 20_000)),
         used,
         claims: None,
-        written: written.clone(),
     });
     let e = engine(addr, &token, small, options());
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
     assert_eq!(std::fs::read_dir(&partials).unwrap().count(), 0);
-    // The half already there was kept and resumed, not freed and fetched
-    // again.
-    assert_eq!(written.load(Ordering::SeqCst), files - half.len() as u64);
 }

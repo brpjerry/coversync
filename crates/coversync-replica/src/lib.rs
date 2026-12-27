@@ -197,8 +197,8 @@ impl Engine {
     }
 
     /// Sync the folder now, or once a cancelled sync that's still ending has
-    /// ended. Cancelling stops at once, keeping partial downloads for next
-    /// time.
+    /// ended. Cancelling stops the downloads at once, keeping what came for
+    /// next time; what the sync did is reported before it ends, in seconds.
     pub async fn sync(
         &self,
         reason: Reason,
