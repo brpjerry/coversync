@@ -360,12 +360,7 @@ pub(crate) async fn save_exclusively<T: Send + 'static>(
 }
 
 async fn inbox_coverage(State(state): State<Shared>) -> ApiResult<Json<TagCoverage>> {
-    blocking(&state, |s| {
-        let autofill = s.lib.inbox_setup()?.autofill;
-        s.lib.tag_coverage(Some(&autofill))
-    })
-    .await
-    .map(Json)
+    blocking(&state, |s| s.lib.tag_coverage()).await.map(Json)
 }
 
 #[derive(Serialize)]

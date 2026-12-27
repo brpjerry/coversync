@@ -454,11 +454,7 @@ impl CoversyncMcp {
         open_world_hint = false
     ))]
     async fn get_inbox_coverage(&self) -> ToolResult {
-        let coverage = blocking(&self.state, |s| {
-            let autofill = s.lib.inbox_setup()?.autofill;
-            s.lib.tag_coverage(Some(&autofill))
-        });
-        json_ok(&coverage.await?)
+        json_ok(&blocking(&self.state, |s| s.lib.tag_coverage()).await?)
     }
 
     /// Identify an Inbox album on MusicBrainz (via Chromaprint/AcoustID when

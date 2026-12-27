@@ -1387,7 +1387,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
     }
     rescan(&s);
     // Not configured yet, so `series` isn't in coverage or indexed values.
-    let cov_before = s.lib.tag_coverage(None).unwrap();
+    let cov_before = s.lib.tag_coverage().unwrap();
     assert!(!cov_before.kinds.iter().any(|k| k.id == "series"));
 
     // Configure `series` (Album) + `mood_note` (Track) and a folder structure using `{series}`.
@@ -1416,7 +1416,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
 
     // Rescan without modifying file mtimes: other custom tags force a re-read.
     rescan(&s);
-    let cov_after = s.lib.tag_coverage(None).unwrap();
+    let cov_after = s.lib.tag_coverage().unwrap();
     assert_eq!(cov_after.tracks, 2);
     assert_eq!(
         cov_after
@@ -1492,7 +1492,7 @@ fn custom_tags_end_to_end_scan_coverage_import_and_appearance() {
         .set_library_setup(stripped.normalize().unwrap())
         .unwrap();
     rescan(&s);
-    let cov_stripped = s.lib.tag_coverage(None).unwrap();
+    let cov_stripped = s.lib.tag_coverage().unwrap();
     assert!(!cov_stripped.kinds.iter().any(|k| k.id == "series"));
     let pruned = s.lib.appearance().unwrap();
     assert_eq!(pruned.sort_tabs, ["album_artist"]);

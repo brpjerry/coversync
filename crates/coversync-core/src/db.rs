@@ -31,14 +31,12 @@ use crate::sync::{Catalog, CatalogTrack, Content, SyncSetup};
 use crate::tags::TrackTags;
 use crate::{Error, Result};
 
-/// The local database's tables, the Inbox's tracks among them. A removed
+/// The track columns both databases have (see [`DATA_COLUMNS`]). A removed
 /// track's id is never given to another file (AUTOINCREMENT): clients keep
 /// track ids, and one given out again would point them at the wrong file.
-const LOCAL_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS tracks (
+const TRACK_SCHEMA: &str = "
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     path         TEXT NOT NULL UNIQUE,
-    root         TEXT NOT NULL,
     mtime        INTEGER NOT NULL,
     size         INTEGER NOT NULL,
     album_id     TEXT NOT NULL,
@@ -60,12 +58,19 @@ CREATE TABLE IF NOT EXISTS tracks (
     bitrate      INTEGER,
     format       TEXT NOT NULL,
     tag_keys     TEXT NOT NULL DEFAULT '',
-    collection   TEXT NOT NULL DEFAULT 'inbox',
     tag_values   TEXT NOT NULL DEFAULT '{}',
-    -- The Inbox's change counter when the row was last written (see GENERATION).
+    -- The change counter when the row was last written (see GENERATION).
     generation   INTEGER NOT NULL DEFAULT 0,
     -- Modification time in nanoseconds; -1 when unknown.
-    mtime_ns     INTEGER NOT NULL DEFAULT -1
+    mtime_ns     INTEGER NOT NULL DEFAULT -1";
+
+/// The local database's tables, the Inbox's tracks among them.
+fn local_schema() -> String {
+    format!(
+        "
+CREATE TABLE IF NOT EXISTS tracks ({TRACK_SCHEMA},
+    root         TEXT NOT NULL,
+    collection   TEXT NOT NULL DEFAULT 'inbox'
 );
 CREATE INDEX IF NOT EXISTS tracks_album ON tracks (album_id);
 -- Inbox files already copied into the Library; kept by path so rescans keep them hidden.
@@ -111,7 +116,9 @@ DROP TRIGGER IF EXISTS main.tracks_stamp_update;
 DROP TRIGGER IF EXISTS main.tracks_pending_delete;
 DROP TRIGGER IF EXISTS main.hidden_pending_insert;
 DROP TRIGGER IF EXISTS main.hidden_pending_delete;
-";
+"
+    )
+}
 
 /// The local database's file name, in the state directory.
 pub const LOCAL_DB: &str = "inbox.sqlite3";
@@ -193,44 +200,14 @@ fn bump(conn: &Connection) -> Result<()> {
 }
 
 /// The Library database's tables, in the database attached as `schema`, and
-/// its `id` if it has none. A removed track's id is never given to another
-/// file (AUTOINCREMENT): clients keep track ids, and one given out again
-/// would point them at the wrong file.
+/// its `id` if it has none.
 fn library_schema(schema: &str, id: &str) -> String {
     format!(
         r#"
-CREATE TABLE IF NOT EXISTS {schema}.tracks (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    path         TEXT NOT NULL UNIQUE,
-    mtime        INTEGER NOT NULL,
-    size         INTEGER NOT NULL,
-    album_id     TEXT NOT NULL,
-    album_dir    TEXT NOT NULL,
-    title        TEXT NOT NULL,
-    artist       TEXT NOT NULL,
-    album        TEXT NOT NULL,
-    album_artist TEXT,
-    track_no     INTEGER,
-    track_total  INTEGER,
-    disc_no      INTEGER,
-    disc_total   INTEGER,
-    year         INTEGER,
-    genre        TEXT,
-    duration_ms  INTEGER NOT NULL,
-    sample_rate  INTEGER,
-    bit_depth    INTEGER,
-    channels     INTEGER,
-    bitrate      INTEGER,
-    format       TEXT NOT NULL,
-    tag_keys     TEXT NOT NULL DEFAULT '',
-    tag_values   TEXT NOT NULL DEFAULT '{{}}',
+CREATE TABLE IF NOT EXISTS {schema}.tracks ({TRACK_SCHEMA},
     -- When the file joined the Library (Unix seconds): the import that
     -- wrote it, or for a file found there by a scan, its modification time.
     added_at     INTEGER NOT NULL DEFAULT 0,
-    -- The change counter when the row was last written (see GENERATION).
-    generation   INTEGER NOT NULL DEFAULT 0,
-    -- Modification time in nanoseconds; -1 when unknown.
-    mtime_ns     INTEGER NOT NULL DEFAULT -1,
     -- The file's digest, and the size and modification time it was taken at.
     hash         TEXT,
     hash_size    INTEGER,
@@ -847,37 +824,40 @@ fn rel_path(path: &str, root: &str) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
-fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String)> {
-    let path: String = row.get("path")?;
-    let root: String = row.get("root")?;
-    let rel = rel_path(&path, &root);
-    Ok((
-        Track {
-            id: row.get("id")?,
-            album_id: row.get("album_id")?,
-            title: row.get("title")?,
-            artist: row.get("artist")?,
-            album: row.get("album")?,
-            album_artist: row.get("album_artist")?,
-            track_no: row.get("track_no")?,
-            track_total: row.get("track_total")?,
-            disc_no: row.get("disc_no")?,
-            disc_total: row.get("disc_total")?,
-            year: row.get("year")?,
-            genre: row.get("genre")?,
-            duration_ms: row.get::<_, i64>("duration_ms")? as u64,
-            sample_rate: row.get("sample_rate")?,
-            bit_depth: row.get("bit_depth")?,
-            channels: row.get("channels")?,
-            bitrate: row.get("bitrate")?,
-            format: row.get("format")?,
-            rel_path: rel,
-            collection: Collection::parse(&row.get::<_, String>("collection")?),
-            moved_from: Vec::new(),
-            hidden: false,
-        },
-        row.get("album_dir")?,
-    ))
+/// The columns [`track_from_row`] reads, in its order.
+const TRACK_COLUMNS: &str = "id, path, root, album_dir, collection, album_id, title, artist, \
+    album, album_artist, track_no, track_total, disc_no, disc_total, year, genre, duration_ms, \
+    sample_rate, bit_depth, channels, bitrate, format, added_at";
+
+/// A track, its album folder and when it was added.
+fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String, i64)> {
+    let path: String = row.get(1)?;
+    let root: String = row.get(2)?;
+    let track = Track {
+        id: row.get(0)?,
+        rel_path: rel_path(&path, &root),
+        collection: Collection::parse(&row.get::<_, String>(4)?),
+        album_id: row.get(5)?,
+        title: row.get(6)?,
+        artist: row.get(7)?,
+        album: row.get(8)?,
+        album_artist: row.get(9)?,
+        track_no: row.get(10)?,
+        track_total: row.get(11)?,
+        disc_no: row.get(12)?,
+        disc_total: row.get(13)?,
+        year: row.get(14)?,
+        genre: row.get(15)?,
+        duration_ms: row.get::<_, i64>(16)? as u64,
+        sample_rate: row.get(17)?,
+        bit_depth: row.get(18)?,
+        channels: row.get(19)?,
+        bitrate: row.get(20)?,
+        format: row.get(21)?,
+        moved_from: Vec::new(),
+        hidden: false,
+    };
+    Ok((track, row.get(3)?, row.get(22)?))
 }
 
 /// The value most tracks agree on, preferring earlier tracks on ties.
@@ -1033,20 +1013,14 @@ fn album_version(mut tracks: Vec<(i64, i64)>, library: Option<&str>) -> String {
     crate::hex(&h.finalize()[..8])
 }
 
-fn sort_tracks(tracks: &mut [Track]) {
-    // Disc 0 is no disc: with the tracks that say none.
-    tracks.sort_by(|a, b| {
-        (
-            a.disc_no.unwrap_or(1).max(1),
-            a.track_no.unwrap_or(u32::MAX),
-            &a.rel_path,
-        )
-            .cmp(&(
-                b.disc_no.unwrap_or(1).max(1),
-                b.track_no.unwrap_or(u32::MAX),
-                &b.rel_path,
-            ))
-    });
+/// What an album's tracks are sorted by. Disc 0 is no disc: with the tracks
+/// that say none.
+fn track_order(t: &Track) -> (u32, u32, &str) {
+    (
+        t.disc_no.unwrap_or(1).max(1),
+        t.track_no.unwrap_or(u32::MAX),
+        &t.rel_path,
+    )
 }
 
 /// A track as album listings load it.
@@ -1061,8 +1035,7 @@ struct TrackRow {
     keys: String,
 }
 
-/// The kinds each track of an album (`idx` into `rows`) would have once
-/// imported: what it has, plus whatever `autofill` fills in.
+/// The tracks of an album (`idx` into `rows`) as autofill sees them.
 fn track_infos(
     rows: &[TrackRow],
     idx: &[usize],
@@ -1091,118 +1064,69 @@ fn track_infos(
         .collect()
 }
 
+/// The kinds each track of an album (`idx` into `rows`) would have once
+/// imported: what it has, plus whatever `autofill` fills in. Also the tracks
+/// with their values filled, if there's autofill or `with_values` asks for
+/// them: only then is `values` sure to hold any.
 fn after_autofill<'a>(
     rows: &[TrackRow],
     idx: &[usize],
     values: &[HashMap<String, String>],
     present: &[HashSet<&'a str>],
     autofill: Option<&Autofill>,
-) -> Vec<HashSet<&'a str>> {
+    with_values: bool,
+) -> (Vec<HashSet<&'a str>>, Vec<TrackInfo>) {
     let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
-    if let Some(opts) = autofill {
-        let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-        let mut infos = track_infos(rows, idx, values);
-        let album_folder = name(&rows[idx[0]].dir);
-        for (h, filled) in have
-            .iter_mut()
-            .zip(autofill::fill(opts, &album_folder, &mut infos))
-        {
-            h.extend(filled);
-        }
+    if autofill.is_none() && !with_values {
+        return (have, Vec::new());
     }
-    have
-}
-
-/// What an album still lacks after autofill, if anything.
-fn attention(have: &[HashSet<&str>], required: &[&str]) -> Option<Attention> {
-    let lacking = have
-        .iter()
-        .filter(|h| required.iter().any(|k| !h.contains(k)))
-        .count() as u32;
-    (lacking > 0).then(|| Attention {
-        missing: required
-            .iter()
-            .filter(|k| have.iter().any(|h| !h.contains(*k)))
-            .map(|k| k.to_string())
-            .collect(),
-        tracks: lacking,
-    })
-}
-
-/// Like [`attention`], also evaluating conditional branches of `structure`
-/// against each track's indexed values (after autofill and splitter rewrites).
-#[allow(clippy::too_many_arguments)]
-fn attention_with_structure(
-    rows: &[TrackRow],
-    idx: &[usize],
-    values: &[HashMap<String, String>],
-    present: &[HashSet<&str>],
-    has_cover: bool,
-    required: &[&str],
-    autofill: Option<&Autofill>,
-    split: &Splitter,
-    structure: &crate::template::Template,
-) -> Option<Attention> {
-    let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
     let mut infos = track_infos(rows, idx, values);
     if let Some(opts) = autofill {
-        let album_folder = rows[idx[0]]
-            .dir
-            .rsplit('/')
-            .next()
-            .unwrap_or(&rows[idx[0]].dir);
-        for (h, filled) in have
-            .iter_mut()
-            .zip(autofill::fill(opts, album_folder, &mut infos))
-        {
+        let dir = &rows[idx[0]].dir;
+        let album_folder = dir.rsplit('/').next().unwrap_or(dir);
+        let filled = autofill::fill(opts, album_folder, &mut infos);
+        for (h, filled) in have.iter_mut().zip(filled) {
             h.extend(filled);
         }
     }
-    if has_cover {
-        for h in &mut have {
-            h.insert(crate::art::ART);
-        }
-    }
-    let mut lacking = 0u32;
-    let mut extra_missing: Vec<String> = Vec::new();
-    for (h, info) in have.iter_mut().zip(&mut infos) {
-        if autofill.is_some() {
-            split.rewrite_all(&mut info.values);
-        }
-        let branch_missing = structure.missing_kinds(&info.values);
-        for k in &branch_missing {
-            if required.contains(&k.as_str()) {
-                h.remove(k.as_str());
-            } else if !extra_missing.contains(k) {
-                extra_missing.push(k.clone());
-            }
-        }
-        let static_missing = required.iter().any(|k| !h.contains(k));
-        if static_missing || !branch_missing.is_empty() {
-            lacking += 1;
-        }
-    }
-    (lacking > 0).then(|| {
-        let mut missing: Vec<String> = required
+    (have, infos)
+}
+
+/// What an album still lacks, if anything: the `required` kinds its tracks
+/// don't `have`, and those the branches of a conditional `structure` need for
+/// their values (`infos`, only read with a structure).
+fn attention(
+    have: &[HashSet<&str>],
+    infos: &[TrackInfo],
+    required: &[&str],
+    structure: Option<&crate::template::Template>,
+) -> Option<Attention> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut tracks = 0;
+    for (i, have) in have.iter().enumerate() {
+        let branch = structure.map_or_else(Vec::new, |s| s.missing_kinds(&infos[i].values));
+        let mut lacks = required
             .iter()
-            .filter(|k| have.iter().any(|h| !h.contains(*k)))
-            .map(|k| k.to_string())
-            .collect();
-        for k in rules::CATALOG.iter().map(|k| k.id) {
-            if extra_missing.iter().any(|x| x == k) {
-                missing.push(k.to_string());
+            .copied()
+            .filter(|k| !have.contains(k))
+            .chain(branch.iter().map(String::as_str))
+            .peekable();
+        tracks += u32::from(lacks.peek().is_some());
+        for kind in lacks {
+            if !missing.iter().any(|m| m == kind) {
+                missing.push(kind.to_string());
             }
         }
-        for k in &extra_missing {
-            if !missing.contains(k) {
-                missing.push(k.clone());
-            }
-        }
-        Attention {
-            missing,
-            tracks: lacking,
-        }
-    })
+    }
+    // As the rules list them, then the structure's own in catalog order.
+    missing.sort_by_cached_key(|kind| {
+        let rule = required.iter().position(|r| r == kind);
+        rule.unwrap_or_else(|| {
+            let place = rules::CATALOG.iter().position(|k| k.id == kind);
+            required.len() + place.unwrap_or(rules::CATALOG.len())
+        })
+    });
+    (tracks > 0).then_some(Attention { missing, tracks })
 }
 
 /// Once a Library's own database is attached: take its setup over the copy
@@ -1271,7 +1195,7 @@ impl Library {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        create_tables(&conn, "main", LOCAL_DB, 9..=9, LOCAL_SCHEMA)?;
+        create_tables(&conn, "main", LOCAL_DB, 9..=9, &local_schema())?;
         conn.execute_batch(&temp_schema())?;
         attach_none(&conn)?;
         Ok(Self {
@@ -1425,20 +1349,17 @@ impl Library {
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        let tracks = if hider.is_active() {
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |(t, _)| t.album_id.as_str(),
-                |(_, s)| s.as_str(),
-            );
-            rows.into_iter()
-                .zip(hidden)
-                .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
-                .collect()
-        } else {
-            rows.into_iter().map(|(t, _)| t).collect()
-        };
+        let hidden = hidden_flags(
+            &hider,
+            &rows,
+            |(t, _)| t.album_id.as_str(),
+            |(_, title)| title.as_str(),
+        );
+        let tracks = rows
+            .into_iter()
+            .zip(hidden)
+            .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
+            .collect();
         Ok(Some(Catalog {
             library,
             root,
@@ -1867,24 +1788,38 @@ impl Library {
         Ok(())
     }
 
-    /// Visible tracks of a collection, with what album listings need beyond `Track`.
+    /// Visible tracks of a collection, with what album listings need beyond
+    /// `Track`, and those Library setup hides marked so.
     fn all_tracks(&self, collection: Collection) -> Result<Vec<TrackRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(&format!(
-            "SELECT * FROM {} WHERE {VISIBLE}",
+            "SELECT {TRACK_COLUMNS}, tag_values, tag_keys FROM {} WHERE {VISIBLE}",
             source(collection)
         ))?;
-        let rows = stmt.query_map([], |r| {
-            let (track, dir) = track_from_row(r)?;
-            Ok(TrackRow {
-                track,
-                dir,
-                added: r.get("added_at")?,
-                values: r.get("tag_values")?,
-                keys: r.get("tag_keys")?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt
+            .query_map([], |r| {
+                let (track, dir, added) = track_from_row(r)?;
+                Ok(TrackRow {
+                    track,
+                    dir,
+                    added,
+                    values: r.get(23)?,
+                    keys: r.get(24)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if collection == Collection::Library {
+            let hidden = hidden_flags(
+                &library_setup_on(&conn)?.rules.hide_tracks.matcher(),
+                &rows,
+                |r| r.track.album_id.as_str(),
+                |r| r.track.title.as_str(),
+            );
+            for (row, hidden) in rows.iter_mut().zip(hidden) {
+                row.track.hidden = hidden;
+            }
+        }
+        Ok(rows)
     }
 
     fn covers(&self) -> Result<HashMap<String, CoverRow>> {
@@ -1947,7 +1882,7 @@ impl Library {
         autofill: Option<&Autofill>,
         structure: Option<&crate::template::Template>,
     ) -> Result<Vec<(Album, Vec<Track>)>> {
-        let mut rows = self.all_tracks(collection)?;
+        let rows = self.all_tracks(collection)?;
         let covers = self.covers()?;
         let conditional = structure.filter(|t| t.has_conditionals());
         // Only parse the stored values when a sort tab, filter, autofill or
@@ -1963,26 +1898,6 @@ impl Library {
         } else {
             Vec::new()
         };
-        let lib_setup = (collection == Collection::Library
-            || filter_keys.contains(&crate::appearance::ATTENTION))
-        .then(|| self.library_setup().ok())
-        .flatten();
-        if collection == Collection::Library
-            && let Some(hider) = lib_setup
-                .as_ref()
-                .map(|s| s.rules.hide_tracks.matcher())
-                .filter(|h| h.is_active())
-        {
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |r| r.track.album_id.as_str(),
-                |r| r.track.title.as_str(),
-            );
-            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
-                row.track.hidden = is_hidden;
-            }
-        }
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, r) in rows.iter().enumerate() {
             groups.entry(r.track.album_id.as_str()).or_default().push(i);
@@ -1990,99 +1905,76 @@ impl Library {
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
         let custom = if filter_keys.contains(&crate::appearance::ATTENTION) {
-            lib_setup.map(|s| s.rules.custom_tags).unwrap_or_default()
+            self.library_setup()?.rules.custom_tags
         } else {
             Vec::new()
         };
         let mut albums: Vec<(Album, Vec<usize>)> = groups
             .into_iter()
-            .map(|(id, idx)| {
-                let mut ts: Vec<&Track> = idx.iter().map(|i| &rows[*i].track).collect();
-                // As `sort_tracks` sorts them, so the album's summary is the same.
-                ts.sort_by_key(|t| {
-                    (
-                        t.disc_no.unwrap_or(1).max(1),
-                        t.track_no.unwrap_or(u32::MAX),
-                        t.rel_path.as_str(),
-                    )
-                });
-                let visible_idx: Vec<usize> = idx
-                    .iter()
-                    .copied()
-                    .filter(|&i| !rows[i].track.hidden)
-                    .collect();
-                let shown_idx: &[usize] = if visible_idx.is_empty() {
-                    &idx
-                } else {
-                    &visible_idx
-                };
+            .map(|(id, mut idx)| {
+                idx.sort_by_key(|i| track_order(&rows[*i].track));
+                let ts: Vec<&Track> = idx.iter().map(|i| &rows[*i].track).collect();
+                let mut shown = idx.clone();
+                shown.retain(|i| !rows[*i].track.hidden);
                 let added = album_added(collection, idx.iter().map(|i| rows[*i].added));
                 let mut album = summarize(id, &ts, added, covers.get(id));
                 for key in sort_keys {
-                    let found = shown_idx
+                    let found = shown
                         .iter()
                         .filter_map(|i| values[*i].get(*key).map(String::as_str));
                     if let Some(v) = consensus(found) {
                         album.sort_values.insert(key.to_string(), v.to_string());
                     }
                 }
-                if let Some(tmpl) = conditional {
-                    album.attention = attention_with_structure(
+                if conditional.is_some() || !required.is_empty() {
+                    let (mut have, mut infos) = after_autofill(
                         &rows,
                         &idx,
                         &values,
                         &present,
-                        album.has_cover,
-                        required,
                         autofill,
-                        split,
-                        tmpl,
+                        conditional.is_some(),
                     );
-                } else if !required.is_empty() {
-                    let mut have = after_autofill(&rows, &idx, &values, &present, autofill);
                     if album.has_cover {
                         for h in &mut have {
                             h.insert(crate::art::ART);
                         }
                     }
-                    album.attention = attention(&have, required);
+                    if conditional.is_some() && autofill.is_some() {
+                        for t in &mut infos {
+                            split.rewrite_all(&mut t.values);
+                        }
+                    }
+                    album.attention = attention(&have, &infos, required, conditional);
                 }
                 for key in filter_keys {
                     // Empty too: the page tells no value from a key not asked for.
                     let found = filter_values(
                         key,
                         &album,
-                        shown_idx.iter().map(|i| &values[*i]),
+                        shown.iter().map(|i| &values[*i]),
                         split,
                         &custom,
                     );
                     album.filter_values.insert(key.to_string(), found);
                 }
-                (album, shown_idx.to_vec())
+                (album, shown)
             })
             .collect();
         // The ID keeps two editions of an album in the same order each time.
-        albums.sort_by(|(a, _), (b, _)| {
+        albums.sort_by_cached_key(|(a, _)| {
             (
                 a.artist.to_lowercase(),
                 a.year,
                 a.title.to_lowercase(),
-                &a.id,
+                a.id.clone(),
             )
-                .cmp(&(
-                    b.artist.to_lowercase(),
-                    b.year,
-                    b.title.to_lowercase(),
-                    &b.id,
-                ))
         });
         let mut tracks: Vec<Option<Track>> = rows.into_iter().map(|r| Some(r.track)).collect();
         Ok(albums
             .into_iter()
             .map(|(album, shown)| {
-                let mut shown: Vec<Track> =
-                    shown.iter().filter_map(|i| tracks[*i].take()).collect();
-                sort_tracks(&mut shown);
+                let shown = shown.iter().filter_map(|i| tracks[*i].take()).collect();
                 (album, shown)
             })
             .collect())
@@ -2096,19 +1988,7 @@ impl Library {
     pub fn search_album_ids(&self, collection: Collection, query: &str) -> Result<HashSet<String>> {
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
-        let mut rows = self.all_tracks(collection)?;
-        if collection == Collection::Library {
-            let hider = self.library_setup()?.rules.hide_tracks.matcher();
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |r| r.track.album_id.as_str(),
-                |r| r.track.title.as_str(),
-            );
-            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
-                row.track.hidden = is_hidden;
-            }
-        }
+        let rows = self.all_tracks(collection)?;
         // The words not found yet, by album.
         let mut missing: HashMap<String, Vec<&str>> = HashMap::new();
         for r in rows.into_iter().filter(|r| !r.track.hidden) {
@@ -2151,7 +2031,8 @@ impl Library {
         let (mut tracks, dir, added, version) = {
             let conn = self.conn();
             let mut stmt = conn.prepare(&format!(
-                "SELECT * FROM temp.indexed_tracks WHERE album_id = ?1 AND {VISIBLE}"
+                "SELECT {TRACK_COLUMNS}, content_generation FROM temp.indexed_tracks
+                    WHERE album_id = ?1 AND {VISIBLE}"
             ))?;
             let mut dir = String::new();
             let mut added = Vec::new();
@@ -2159,10 +2040,10 @@ impl Library {
             let mut tracks = Vec::new();
             let mut rows = stmt.query([id])?;
             while let Some(r) = rows.next()? {
-                let (t, d) = track_from_row(r)?;
+                let (t, d, at) = track_from_row(r)?;
                 dir = d;
-                added.push(r.get::<_, i64>("added_at")?);
-                generations.push((t.id, r.get::<_, i64>("content_generation")?));
+                added.push(at);
+                generations.push((t.id, r.get(23)?));
                 tracks.push(t);
             }
             // Read with the tracks, so a Library attached meanwhile can't
@@ -2191,7 +2072,7 @@ impl Library {
                     .collect::<rusqlite::Result<_>>()?;
             }
         }
-        sort_tracks(&mut tracks);
+        tracks.sort_by(|a, b| track_order(a).cmp(&track_order(b)));
         if collection == Collection::Library {
             let hider = self.library_setup()?.rules.hide_tracks.matcher();
             let mask = hider.hidden_mask(tracks.iter().map(|t| t.title.as_str()));
@@ -3076,19 +2957,17 @@ impl Library {
             .collect())
     }
 
-    /// How common each kind is in the Inbox, counting what `autofill` would
+    /// How common each kind is in the Inbox, counting what autofill would
     /// fill in on import.
-    pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
+    pub fn tag_coverage(&self) -> Result<TagCoverage> {
+        let autofill = self.inbox_setup()?.autofill;
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);
         let rows = self.all_tracks(Collection::Inbox)?;
-        let values: Vec<HashMap<String, String>> = if autofill.is_some() {
-            rows.iter()
-                .map(|r| serde_json::from_str(&r.values).unwrap_or_default())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let values: Vec<HashMap<String, String>> = rows
+            .iter()
+            .map(|r| serde_json::from_str(&r.values).unwrap_or_default())
+            .collect();
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -3102,17 +2981,21 @@ impl Library {
             .collect();
         let n = all_kinds.len();
         let mut track_counts = vec![0u32; n];
-        // Per album: how many tracks it has, and per kind how many have it.
-        let mut albums: HashMap<String, (u32, Vec<u32>)> = HashMap::new();
+        let mut album_counts = vec![0u32; n];
+        // Per album, the kinds all its tracks have.
+        let mut album_kinds: HashMap<String, Vec<u16>> = HashMap::new();
         for (album_id, idx) in &groups {
-            let album = albums
-                .entry(album_id.to_string())
-                .or_insert_with(|| (0, vec![0; n]));
-            for have in after_autofill(&rows, idx, &values, &present, autofill) {
-                album.0 += 1;
-                for i in have.iter().filter_map(|k| index.get(k)) {
-                    track_counts[*i] += 1;
-                    album.1[*i] += 1;
+            let (have, _) = after_autofill(&rows, idx, &values, &present, Some(&autofill), false);
+            let mut counts = vec![0; n];
+            for i in have.iter().flatten().filter_map(|k| index.get(k)) {
+                counts[*i] += 1;
+            }
+            let complete = album_kinds.entry(album_id.to_string()).or_default();
+            for (i, count) in counts.into_iter().enumerate() {
+                track_counts[i] += count;
+                if count == idx.len() as u32 {
+                    album_counts[i] += 1;
+                    complete.push(i as u16);
                 }
             }
         }
@@ -3121,20 +3004,6 @@ impl Library {
             .keys()
             .filter(|id| covers.get(**id).is_none_or(|c| c.0.is_none()))
             .count() as u32;
-        let mut album_counts = vec![0u32; n];
-        let album_kinds = albums
-            .into_iter()
-            .map(|(id, (tracks, per_kind))| {
-                let complete: Vec<u16> = (0..n)
-                    .filter(|i| per_kind[*i] == tracks)
-                    .map(|i| i as u16)
-                    .collect();
-                for i in &complete {
-                    album_counts[*i as usize] += 1;
-                }
-                (id, complete)
-            })
-            .collect::<HashMap<_, _>>();
         Ok(TagCoverage {
             tracks: rows.len() as u32,
             albums: album_kinds.len() as u32,
@@ -3429,7 +3298,7 @@ mod tests {
         };
         assert!(needs("a").is_empty());
         assert_eq!(needs("b"), ["Title", "Album art", "Incomplete"]);
-        assert_eq!(lib.tag_coverage(None).unwrap().without_art, 1);
+        assert_eq!(lib.tag_coverage().unwrap().without_art, 1);
     }
 
     #[test]
@@ -3441,7 +3310,18 @@ mod tests {
             file("/m/b/1.flac", "b", &["title", "genre"]),
         ])
         .unwrap();
-        let cov = lib.tag_coverage(None).unwrap();
+        lib.set_inbox_setup(InboxSetup {
+            autofill: Autofill {
+                artists_from_each_other: false,
+                album_tags_from_tracks: false,
+                numbers_and_totals: false,
+                number_and_title_from_file_name: false,
+                album_and_year_from_folder: false,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        let cov = lib.tag_coverage().unwrap();
         let get = |id: &str| cov.kinds.iter().find(|k| k.id == id).unwrap();
         assert_eq!((cov.tracks, cov.albums), (3, 2));
         assert_eq!((get("title").tracks, get("title").albums), (3, 2));
@@ -3456,7 +3336,8 @@ mod tests {
             .position(|k| k.id == "track_number")
             .unwrap() as u16;
         assert!(!cov.album_kinds["b"].contains(&track));
-        let filled = lib.tag_coverage(Some(&Autofill::default())).unwrap();
+        lib.set_inbox_setup(InboxSetup::default()).unwrap();
+        let filled = lib.tag_coverage().unwrap();
         assert_eq!(filled.tracks, 3);
         assert!(filled.album_kinds["b"].contains(&track));
     }
@@ -3510,7 +3391,7 @@ mod tests {
             1
         );
         assert!(lib.album("a").unwrap().is_none());
-        assert_eq!(lib.tag_coverage(None).unwrap().tracks, 1);
+        assert_eq!(lib.tag_coverage().unwrap().tracks, 1);
         // Hiding is by path, so it survives the file being re-indexed.
         lib.upsert(&[file("/m/a/1.flac", "a", &["title"])]).unwrap();
         assert_eq!(
