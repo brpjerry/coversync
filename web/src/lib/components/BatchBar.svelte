@@ -11,9 +11,8 @@
 		onjump: (index: number) => void;
 		onskip: () => void;
 		onstop: () => void;
-		label: (kind: string) => string;
 	}
-	let { batch, onjump, onskip, onstop, label }: Props = $props();
+	let { batch, onjump, onskip, onstop }: Props = $props();
 </script>
 
 <div
@@ -22,7 +21,7 @@
 	aria-label="Batch import"
 	transition:fly={{ y: -16, duration: 280, easing: cubicOut }}
 >
-	<BatchStrip {batch} {onjump} {label} />
+	<BatchStrip {batch} {onjump} />
 	<div class="buttons">
 		<button class="btn sm" onclick={onstop}>Stop</button>
 		<button class="btn sm" onclick={onskip}>Skip</button>

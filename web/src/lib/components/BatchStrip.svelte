@@ -5,15 +5,15 @@
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import { ART, coverUrl } from '#lib/api.ts';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import ContextMenu from './ContextMenu.svelte';
 
 	interface Props {
 		batch: ImportBatch;
 		/** Go to the album at this place in the batch. */
 		onjump: (index: number) => void;
-		label: (kind: string) => string;
 	}
-	let { batch, onjump, label }: Props = $props();
+	let { batch, onjump }: Props = $props();
 
 	type Mark = 'looking' | 'needs' | 'importing' | 'imported' | 'skipped' | 'failed' | null;
 
@@ -38,8 +38,8 @@
 		const p = item.plan;
 		if (!p) return { mark: null, text: 'Waiting' };
 		const needs = [
-			...[...p.failing, ...p.disagree].map((k) => label(k)),
-			...(p.art.missing ? [label(ART)] : [])
+			...[...p.failing, ...p.disagree].map((k) => setup.label(k)),
+			...(p.art.missing ? [setup.label(ART)] : [])
 		];
 		if (needs.length) return { mark: 'needs', text: `Needs ${needs.join(', ')}` };
 		if (p.problems.length) return { mark: 'needs', text: p.problems[0] };

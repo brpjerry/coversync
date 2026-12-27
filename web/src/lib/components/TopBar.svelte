@@ -133,18 +133,13 @@
 
 	<div
 		class={['tabs', { none: tab === null }]}
-		role="tablist"
+		role="group"
 		aria-label="Collection"
 		style:--index={tab === 'library' ? 1 : 0}
 	>
 		<span class="thumb" aria-hidden="true"></span>
 		{#each views as v (v.id)}
-			<button
-				role="tab"
-				aria-selected={tab === v.id}
-				class={{ on: tab === v.id }}
-				onclick={() => onview(v.id)}
-			>
+			<button aria-pressed={tab === v.id} class={{ on: tab === v.id }} onclick={() => onview(v.id)}>
 				<v.icon size={15} strokeWidth={1.9} />
 				{v.label}
 				{#if counts[v.id] !== null}

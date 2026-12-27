@@ -7,9 +7,10 @@
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
-	import { api, coverUrl, type Album, type AlbumTags, type CustomTag } from '#lib/api.ts';
+	import { api, coverUrl, type Album, type AlbumTags } from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
 	import { count } from '#lib/format.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import Listbox from './Listbox.svelte';
@@ -17,35 +18,19 @@
 	interface Props {
 		/** The albums to edit, in the grid's order. */
 		albums: Album[];
-		/** Library setup's collections. */
-		collections: string[];
-		/** Album-scoped custom tags configured in Library setup. */
-		customTags?: CustomTag[];
 		/** Values to suggest for the text fields, by tag: those already in the Library. */
 		suggestions: Record<string, string[]>;
-		/** Library setup needs the tag (a required tag, or in the folder structure): it can't be emptied. */
-		needed: (kind: string) => boolean;
-		/** The tag is in the folder structure: changing it moves files. */
-		moves: (kind: string) => boolean;
 		onsave: (jobs: SaveJob[]) => void;
 		onclose: () => void;
 	}
-	let {
-		albums,
-		collections,
-		customTags = [],
-		suggestions,
-		needed,
-		moves,
-		onsave,
-		onclose
-	}: Props = $props();
+	let { albums, suggestions, onsave, onclose }: Props = $props();
 
 	const BUILTIN_LABELS: Record<string, string> = {
 		collection: 'Collection',
 		album_artist: 'Album artist',
 		genre: 'Genre'
 	};
+	let customTags = $derived(setup.saved.custom_tags.filter((c) => c.scope === 'album'));
 	const allKinds = $derived([...BATCH_KINDS, ...customTags.map((c) => c.id)]);
 	const labelOf = (kind: string) =>
 		BUILTIN_LABELS[kind] ?? customTags.find((c) => c.id === kind)?.label ?? kind;
@@ -136,16 +121,18 @@
 		return !(mixed[kind] && kind !== 'collection' && !value);
 	}
 	/** Emptied (or None), though Library setup needs it. */
-	const emptied = (kind: string) => changed(kind) && !clean(values[kind] ?? null) && needed(kind);
+	const emptied = (kind: string) =>
+		changed(kind) && !clean(values[kind] ?? null) && setup.needs(kind);
 
 	let edited = $derived(allKinds.filter(changed));
 	let blocked = $derived(allKinds.some(emptied));
-	let moving = $derived(edited.filter(moves).map(labelOf));
+	/** Tags in the folder structure: changing them moves files. */
+	let moving = $derived(edited.filter((k) => setup.structureUses.includes(k)).map(labelOf));
 
 	/** The collections to pick from: Library setup's, then any a track is in. */
 	let choices = $derived([
 		...new Set([
-			...collections,
+			...setup.saved.collections,
 			...[...read.values()].flatMap((tags) =>
 				tags.tracks.map((t) => t.values.collection).filter(Boolean)
 			)
