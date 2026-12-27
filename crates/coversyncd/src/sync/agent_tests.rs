@@ -346,6 +346,32 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     assert_eq!(a.stop().await, Ok(()));
 }
 
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn sync_now_during_a_sync_brings_another_right_after_it() {
+    let d = Daemon::new();
+    let (id, token) = quick(&d, Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
+    let a = start(&d, addr, &token, "laptop");
+    a.caught_up(&d, 0, "the first sync").await;
+    a.at_rest().await;
+    let before = a.syncs();
+    let requests = d.state.sync.requests.clone();
+    a.lines.as_a_sync_starts(move || {
+        requests.send(id).unwrap();
+    });
+    edit(&d, 1);
+    until(
+        &a.lines,
+        "the sync for the change and the one asked for",
+        || a.syncs() == before + 2,
+    )
+    .await;
+    assert_eq!(a.stop().await, Ok(()));
+}
+
 // Bugs caught: 1, False positives: 1
 // (A network change heard while a sync ran was forgotten, so the server
 // wasn't asked again once the sync was over.)

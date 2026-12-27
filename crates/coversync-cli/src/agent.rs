@@ -156,24 +156,17 @@ struct Pending {
 }
 
 impl Pending {
-    /// A sync is wanted for `reason`, on top of any wanted already.
+    /// A sync is wanted for `reason`, on top of any wanted already, and as
+    /// soon as it may.
     fn want(&mut self, reason: Reason) {
         self.reason = Some(stronger(self.reason, reason));
+        self.not_before = None;
     }
 
     /// The same sync again, `wait` from `now`.
     fn retry(&mut self, reason: Reason, wait: Duration, now: Instant) {
         self.want(reason);
         self.not_before = Some(now + wait);
-    }
-
-    /// Whatever it was waiting out may be over: as soon as it may.
-    fn hurry(&mut self) {
-        self.not_before = None;
-    }
-
-    fn clear(&mut self) {
-        *self = Self::default();
     }
 
     /// The sync to try now, if there is one and its time has come. A
@@ -390,14 +383,6 @@ impl Observer for Progressing {
     }
 }
 
-/// How one stretch with the token ended.
-enum Ended {
-    /// The agent was told to stop.
-    Stopped,
-    /// The server refused the token.
-    Refused,
-}
-
 /// Runs the agent until `shutdown`, or until it can't go on.
 pub async fn run(
     settings: Settings,
@@ -427,12 +412,14 @@ pub async fn run(
             shutdown: &shutdown,
             memory: &mut memory,
             watch,
+            pending: Pending::default(),
+            failures: 0,
         };
-        match session.run().await? {
-            Ended::Stopped => return Ok(()),
+        match session.run().await {
             // Looked up again: a newer token (the app paired again) carries
             // on, the same one ends it.
-            Ended::Refused => refused = Some(token),
+            Err(Stop::Refused) => refused = Some(token),
+            ended => return ended,
         }
     }
 }
@@ -481,28 +468,19 @@ struct Session<'a> {
     shutdown: &'a CancellationToken,
     memory: &'a mut Memory,
     watch: Watch,
-}
-
-/// What a sync that ran leaves to do.
-enum Next {
-    /// Nothing until the watch speaks.
-    Rest,
-    /// The same sync again, this long from now.
-    Retry(Reason, Duration),
-    /// The same sync, once conditions allow.
-    Wait(Reason),
-    End(Ended),
+    pending: Pending,
+    /// Syncs in a row that got nowhere.
+    failures: u32,
 }
 
 impl Session<'_> {
-    async fn run(&mut self) -> Result<Ended, Stop> {
-        let mut pending = Pending::default();
-        let mut failures = 0u32;
+    /// Until the agent is told to stop, or can't go on with this token.
+    async fn run(&mut self) -> Result<(), Stop> {
         // Why it waits, as last said.
         let mut held: Option<Hold> = None;
         // Whether the status says auto sync is off.
         let mut off_shown = false;
-        loop {
+        while !self.shutdown.is_cancelled() {
             // Auto sync is switched in Sync setup, and the watch hears of
             // it without giving a reason to sync: the status says which it
             // is. (Turned on again, the watch asks the server for what was
@@ -526,7 +504,7 @@ impl Session<'_> {
             let settled = self.watch.auto().is_some();
             // Nothing says when a folder, or what was in it, is back.
             let mut look = None;
-            if let Some(reason) = pending.due(now)
+            if let Some(reason) = self.pending.due(now)
                 && (reason == Reason::User || settled)
             {
                 let conditions = *self.system.conditions.borrow();
@@ -537,27 +515,8 @@ impl Session<'_> {
                 match folder {
                     Ok(storage) => {
                         held = None;
-                        pending.clear();
-                        let engine = Engine::new(&self.server, storage.clone(), Options::default())
-                            .map_err(cant_start)?;
-                        let (next, queued) =
-                            self.sync(&engine, storage, reason, &mut failures).await;
-                        match next {
-                            Next::Rest => {}
-                            Next::Retry(reason, wait) => {
-                                pending.retry(reason, wait, Instant::now());
-                            }
-                            Next::Wait(reason) => pending.want(reason),
-                            Next::End(ended) => return Ok(ended),
-                        }
-                        // What the watch said meanwhile. Someone asking
-                        // doesn't wait out a failure's interval.
-                        if let Some(queued) = queued {
-                            pending.want(queued);
-                            if queued == Reason::User {
-                                pending.hurry();
-                            }
-                        }
+                        self.pending = Pending::default();
+                        self.sync(storage, reason).await?;
                         continue;
                     }
                     // With auto sync off it waits like any other: what was
@@ -578,45 +537,32 @@ impl Session<'_> {
                 }
             }
             // Wait for word: from the watch, the desktop, or the clock.
-            let look = pending.not_before.or(look);
+            let look = self.pending.not_before.or(look);
             tokio::select! {
-                _ = self.shutdown.cancelled() => return Ok(Ended::Stopped),
+                _ = self.shutdown.cancelled() => {}
                 due = self.watch.next() => match due {
                     Ok(Some(reason)) => {
                         tracing::debug!(?reason, "time to sync");
-                        pending.want(reason);
-                        // The server is there, and has something.
-                        pending.hurry();
+                        self.pending.want(reason);
                     }
                     // The device's settings: looked at above.
                     Ok(None) => {}
                     // The one thing the watch doesn't wait out itself.
-                    Err(_) => return Ok(Ended::Refused),
+                    Err(_) => return Err(Stop::Refused),
                 },
                 Ok(()) = self.system.conditions.changed() => {}
+                // A new watch: its first check is the device waking, and
+                // its stream a new connection (the old one died in its
+                // sleep).
                 Some(()) = self.system.wakes.recv() => {
-                    self.woke()?;
+                    tracing::info!("woke from sleep: checking the server");
+                    self.watch = Watch::new(&self.server).map_err(cant_start)?;
                     // Whatever kept a sync from working may be over.
-                    pending.hurry();
+                    self.pending.not_before = None;
                 }
                 _ = tokio::time::sleep_until(look.unwrap_or(now)), if look.is_some() => {}
             }
         }
-    }
-
-    /// Whether the server has nothing more for this device and nobody has
-    /// asked. False when it can't be told.
-    async fn nothing_left(engine: &Engine) -> bool {
-        engine.status().await.is_ok_and(|status| {
-            status.pending.files == 0 && status.preparing == 0 && !status.requested
-        })
-    }
-
-    /// A new watch: its first check is the device waking, and its stream a
-    /// new connection (the old one died in its sleep).
-    fn woke(&mut self) -> Result<(), Stop> {
-        tracing::info!("woke from sleep: checking the server");
-        self.watch = Watch::new(&self.server).map_err(cant_start)?;
         Ok(())
     }
 
@@ -645,18 +591,12 @@ impl Session<'_> {
         }
     }
 
-    /// Runs one sync, listening on meanwhile. Returns what's next, and the
-    /// reason for another sync if the watch gave one while this one ran.
-    async fn sync(
-        &mut self,
-        engine: &Engine,
-        storage: Arc<FsStorage>,
-        reason: Reason,
-        failures: &mut u32,
-    ) -> (Next, Option<Reason>) {
+    /// Runs one sync, and leaves in `pending` what's to be done after it.
+    /// What the server says meanwhile waits in the watch's connection, and
+    /// waking in its queue.
+    async fn sync(&mut self, storage: Arc<FsStorage>, reason: Reason) -> Result<(), Stop> {
         tracing::info!(?reason, "syncing");
         self.shows.status("Syncing.");
-        let cancel = CancellationToken::new();
         let marked = Arc::new(tokio::sync::Notify::new());
         let observer = Arc::new(Progressing {
             shows: self.shows.clone(),
@@ -664,61 +604,27 @@ impl Session<'_> {
             last: AtomicU64::new(u64::MAX),
             marked: marked.clone(),
         });
+        let engine =
+            Engine::new(&self.server, storage.clone(), Options::default()).map_err(cant_start)?;
+        let cancel = self.shutdown.child_token();
         let sync = engine.sync(reason, observer, cancel.clone());
         tokio::pin!(sync);
-        let mut queued: Option<Reason> = None;
-        let mut stopping = false;
-        let mut refused = false;
-        let mut hold: Option<Hold> = None;
-        let mut woke = false;
-        // When the device's settings are next looked at: kept across the
-        // loop's turns, so that other things happening often can't put it
-        // off for ever.
-        let mut look = Instant::now() + self.settings.look_again;
+        let mut hold = None;
         let result = loop {
             tokio::select! {
                 result = &mut sync => break result,
-                _ = self.shutdown.cancelled(), if !stopping => {
-                    stopping = true;
-                    cancel.cancel();
-                }
-                due = self.watch.next(), if !refused => match due {
-                    Ok(Some(reason)) => queued = Some(stronger(queued, reason)),
-                    Ok(None) => {}
-                    Err(_) => {
-                        refused = true;
-                        cancel.cancel();
-                    }
-                },
-                Ok(()) = self.system.conditions.changed() => {
+                // An auto sync goes on only while its conditions hold.
+                Ok(()) = self.system.conditions.changed(), if hold.is_none() => {
                     let conditions = *self.system.conditions.borrow();
-                    // An auto sync goes on only while its conditions hold.
-                    if hold.is_none()
-                        && let Some(why) = must_stop(reason, self.watch.auto(), conditions)
-                    {
+                    hold = must_stop(reason, self.watch.auto(), conditions);
+                    if let Some(why) = &hold {
                         tracing::info!("stopping the sync: {}", why.text());
-                        hold = Some(why);
-                        cancel.cancel();
-                    }
-                }
-                // The device's settings can change under a sync as well
-                // (the watch hears of it without a word): looked at now
-                // and then, like the desktop's.
-                _ = tokio::time::sleep_until(look), if hold.is_none() => {
-                    look = Instant::now() + self.settings.look_again;
-                    let conditions = *self.system.conditions.borrow();
-                    if let Some(why) = must_stop(reason, self.watch.auto(), conditions) {
-                        tracing::info!("stopping the sync: {}", why.text());
-                        hold = Some(why);
                         cancel.cancel();
                     }
                 }
                 // Remembered now, before the plan and the downloads: a power
                 // cut or a kill ends a sync without another word.
                 _ = marked.notified(), if !self.memory.marked_before => self.memory.marked(),
-                // The engine deals with its own connections; the watch is
-                // seen to once the sync is over.
-                Some(()) = self.system.wakes.recv() => woke = true,
             }
         };
         // However the sync ended, even stopped part-way: a folder it put
@@ -727,88 +633,50 @@ impl Session<'_> {
         if matches!(marked, Ok(Ok(Some(_)))) {
             self.memory.marked();
         }
-        let cancelled = match &result {
-            Ok(report) => report.outcome == Some(Outcome::Cancelled),
-            Err(e) => matches!(e, Error::Cancelled),
-        };
-        // A change heard while this sync ran may be one it took along (a
-        // sync longer than the quiet period hears of its own target that
-        // way): after a sync that ended whole, the server says whether
-        // anything is left, which costs less than a sync that finds
-        // nothing. Someone asking, and a wake's look at the folder, stand.
-        // Being told to stop doesn't wait for the answer.
-        let whole = matches!(&result, Ok(report) if report.outcome == Some(Outcome::Complete));
-        if whole && !stopping && matches!(queued, Some(Reason::Event | Reason::Timer)) {
-            tokio::select! {
-                _ = self.shutdown.cancelled() => stopping = true,
-                nothing = Self::nothing_left(engine) => {
-                    if nothing {
-                        queued = None;
-                    }
-                }
-            }
+        if self.shutdown.is_cancelled() {
+            return Ok(());
         }
-        let next = if stopping {
-            Next::End(Ended::Stopped)
-        } else if refused || matches!(result, Err(Error::Unauthorized)) {
-            Next::End(Ended::Refused)
-        } else if cancelled && hold.is_some() {
+        match result {
+            Err(Error::Unauthorized) => return Err(Stop::Refused),
             // Stopped for the conditions: it waits for them.
-            Next::Wait(reason)
-        } else {
-            match result {
-                Ok(report) => {
-                    tracing::info!(
-                        outcome = ?report.outcome,
-                        files = report.files,
-                        bytes = report.bytes,
-                        moved = report.moved,
-                        deleted = report.deleted,
-                        failed = report.failed.len(),
-                        preparing = report.preparing,
-                        seconds = report.seconds,
-                        again = ?report.again,
-                        "synced"
-                    );
-                    self.shows.status(&summary(&report));
-                    // Only a target fully reached is nothing new when the
-                    // server tells of it again.
-                    if report.outcome == Some(Outcome::Complete) {
-                        self.watch.synced(report.target.as_deref());
-                    }
-                    match follow_up(&report, failures) {
-                        Some(wait) => Next::Retry(reason, wait),
-                        // The watch says when: the server's next target.
-                        None => Next::Rest,
-                    }
+            Err(Error::Cancelled) => self.pending.want(reason),
+            Ok(report) if report.outcome == Some(Outcome::Cancelled) => self.pending.want(reason),
+            Ok(report) => {
+                tracing::info!(
+                    outcome = ?report.outcome,
+                    files = report.files,
+                    bytes = report.bytes,
+                    moved = report.moved,
+                    deleted = report.deleted,
+                    failed = report.failed.len(),
+                    preparing = report.preparing,
+                    seconds = report.seconds,
+                    again = ?report.again,
+                    "synced"
+                );
+                self.shows.status(&summary(&report));
+                // Only a target fully reached is nothing new when the
+                // server tells of it again.
+                if report.outcome == Some(Outcome::Complete) {
+                    self.watch.synced(report.target.as_deref());
                 }
-                // The computer slept under the sync, which is likely what
-                // failed it: once more, now.
-                Err(e) if e.is_transient() && woke && *failures == 0 => {
-                    *failures += 1;
-                    tracing::info!("sync failed after waking ({e}); retrying");
-                    Next::Retry(reason, Duration::ZERO)
-                }
-                Err(e) => {
-                    *failures += 1;
-                    let wait = backoff(&e, *failures);
-                    tracing::warn!("sync failed: {e}; retrying in {}", wait_text(wait));
-                    self.shows.status(&format!(
-                        "Last sync failed: {e}. Retrying in {}.",
-                        wait_text(wait)
-                    ));
-                    Next::Retry(reason, wait)
+                // Otherwise the watch says when: the server's next target.
+                if let Some(wait) = follow_up(&report, &mut self.failures) {
+                    self.pending.retry(reason, wait, Instant::now());
                 }
             }
-        };
-        // Only now, with this sync's target told to the watch that saw it
-        // start: a watch made for a wake owes a look of its own, at the
-        // folder as it is after the sleep, and this sync's end mustn't
-        // settle that.
-        if woke && let Err(stop) = self.woke() {
-            tracing::warn!("{stop}");
+            Err(e) => {
+                self.failures += 1;
+                let wait = backoff(&e, self.failures);
+                tracing::warn!("sync failed: {e}; retrying in {}", wait_text(wait));
+                self.shows.status(&format!(
+                    "Last sync failed: {e}. Retrying in {}.",
+                    wait_text(wait)
+                ));
+                self.pending.retry(reason, wait, Instant::now());
+            }
         }
-        (next, queued)
+        Ok(())
     }
 }
 
@@ -883,7 +751,7 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_retry_waits_out_its_time_unless_something_cuts_it_short() {
+    fn a_retry_waits_out_its_time_unless_someone_asks() {
         let start = Instant::now();
         let later = |secs| start + Duration::from_secs(secs);
         let mut pending = Pending::default();
@@ -896,14 +764,11 @@ mod tests {
         assert_eq!(pending.not_before, None);
         assert_eq!(pending.due(later(61)), Some(Reason::Event));
 
-        // Someone asking, or waking, cuts a wait short.
+        // Someone asking cuts a wait short.
         pending.retry(Reason::Event, Duration::from_secs(600), later(61));
         assert_eq!(pending.due(later(61)), None);
         pending.want(Reason::User);
-        pending.hurry();
         assert_eq!(pending.due(later(61)), Some(Reason::User));
-        pending.clear();
-        assert_eq!(pending.due(later(61)), None);
     }
 
     // Bugs caught: 0, False positives: 0
