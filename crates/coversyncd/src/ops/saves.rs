@@ -111,15 +111,16 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
             Ok(())
         })
         .map_err(|e| named(&file.to, e))?;
-        prepared.push((*id, root.clone(), copy));
+        prepared.push((*id, copy));
     }
     let done = put_in_place(
         s,
         Placing {
+            root,
             tracks: saved.iter().map(|t| t.id).collect(),
             prepared,
             recorded,
-            plan: Some(plan),
+            plan,
             kept: None,
             undoes: Some(id),
         },
