@@ -54,9 +54,7 @@ function show(overview) {
 
 	// What stands in the way of turning it on, most basic first.
 	let blocked = null;
-	if (overview.agent_reads)
-		blocked = `Sync is managed by the default app profile. The sync agent uses ${overview.agent_reads}, while this window uses a separate settings profile.`;
-	else if (!overview.installed)
+	if (!overview.installed)
 		blocked = "The sync agent isn't installed. Install the coversync-agent package.";
 	else if (overview.unpaired)
 		blocked =
@@ -68,11 +66,10 @@ function show(overview) {
 	notice.textContent = blocked ?? '';
 
 	const ready =
-		!overview.agent_reads &&
 		overview.installed &&
 		(on || (overview.server && overview.paired && overview.folder));
 	toggle.disabled = working || !ready;
-	chooseButton.disabled = working || Boolean(overview.agent_reads);
+	chooseButton.disabled = working;
 	if (on && overview.running) status.textContent = overview.status || 'Starting.';
 	else if (on)
 		status.textContent = overview.unpaired ? '' : 'Sync is enabled, but the agent is not running.';
