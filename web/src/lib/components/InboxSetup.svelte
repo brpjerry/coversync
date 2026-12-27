@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { fly, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import Copy from '@lucide/svelte/icons/copy';
@@ -21,6 +21,7 @@
 	import { count } from '#lib/format.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 
 	interface Props {
@@ -80,14 +81,12 @@
 </script>
 
 <SetupPane {back} store={inboxSetup} title="Inbox setup">
-	<section class="card" aria-labelledby="folder-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head">
-			<span class="card-icon"><FolderSearch size={20} /></span>
-			<div>
-				<h2 id="folder-title">Inbox folder</h2>
-				<p>Scanned for unmanaged music. Changing this folder triggers a rescan.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="folder-title"
+		icon={FolderSearch}
+		title="Inbox folder"
+		description="Scanned for unmanaged music. Changing this folder triggers a rescan."
+	>
 		<div class="card-body folders">
 			<FolderField
 				id="inbox-folder"
@@ -111,16 +110,15 @@
 				Inbox without deleting them from disk.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="ingest-title" in:fly={{ y: 12, duration: 420, delay: 60 }}>
-		<header class="card-head">
-			<span class="card-icon"><FolderInput size={20} /></span>
-			<div>
-				<h2 id="ingest-title">Ingest</h2>
-				<p>How files are transferred from the Inbox to the Library.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="ingest-title"
+		icon={FolderInput}
+		title="Ingest"
+		description="How files are transferred from the Inbox to the Library."
+		delay={60}
+	>
 		<div class="card-body">
 			<div class="modes" role="radiogroup" aria-labelledby="ingest-title">
 				{#each modes as m (m.id)}
@@ -157,23 +155,15 @@
 				/>
 			</div>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="autofill-title"
-		in:fly={{ y: 12, duration: 420, delay: 90 }}
+	<SetupCard
+		id="autofill-title"
+		icon={WandSparkles}
+		title="Autofill empty tags"
+		description="Fill empty tags on import using safe defaults. Existing tags are never overwritten, and manual edits take precedence."
+		delay={90}
 	>
-		<header class="card-head">
-			<span class="card-icon"><WandSparkles size={20} /></span>
-			<div>
-				<h2 id="autofill-title">Autofill empty tags</h2>
-				<p>
-					Fill empty tags on import using safe defaults. Existing tags are never overwritten, and
-					manual edits take precedence.
-				</p>
-			</div>
-		</header>
 		<div class="card-body toggles">
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.artists_from_each_other}
@@ -201,23 +191,15 @@
 				description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
 			/>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="suggest-title"
-		in:fly={{ y: 12, duration: 420, delay: 100 }}
+	<SetupCard
+		id="suggest-title"
+		icon={Sparkles}
+		title="Smart suggestions"
+		description="Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when available) to suggest tag fixes and fill missing values."
+		delay={100}
 	>
-		<header class="card-head">
-			<span class="card-icon"><Sparkles size={20} /></span>
-			<div>
-				<h2 id="suggest-title">Smart suggestions</h2>
-				<p>
-					Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when
-					available) to suggest tag fixes and fill missing values.
-				</p>
-			</div>
-		</header>
 		<div class="card-body toggles">
 			<Toggle
 				bind:checked={inboxSetup.draft.suggestions.enabled}
@@ -286,20 +268,15 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="trash-title" in:fly={{ y: 12, duration: 420, delay: 70 }}>
-		<header class="card-head">
-			<span class="card-icon"><Trash2 size={20} /></span>
-			<div>
-				<h2 id="trash-title">Trash</h2>
-				<p>
-					Deleted albums and the originals of Move imports are moved here and automatically purged
-					after the retention period (checked hourly). Tag saves are kept for the same period so
-					they can be undone, with or without a trash folder.
-				</p>
-			</div>
-		</header>
+	<SetupCard
+		id="trash-title"
+		icon={Trash2}
+		title="Trash"
+		description="Deleted albums and the originals of Move imports are moved here and automatically purged after the retention period (checked hourly). Tag saves are kept for the same period so they can be undone, with or without a trash folder."
+		delay={70}
+	>
 		<div class="card-body folders">
 			<FolderField
 				id="trash-folder"
@@ -328,18 +305,15 @@
 				folders. Changing it leaves previously trashed albums in the old location.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="hidden-title" in:fly={{ y: 12, duration: 420, delay: 80 }}>
-		<header class="card-head">
-			<span class="card-icon"><EyeOff size={20} /></span>
-			<div>
-				<h2 id="hidden-title">Hidden files</h2>
-				<p>
-					Inbox files already copied into the Library are hidden so only unimported albums appear.
-				</p>
-			</div>
-		</header>
+	<SetupCard
+		id="hidden-title"
+		icon={EyeOff}
+		title="Hidden files"
+		description="Inbox files already copied into the Library are hidden so only unimported albums appear."
+		delay={80}
+	>
 		<div class="card-body hidden-row">
 			<p class="hidden-stat tabular">
 				<b>{count(inboxSetup.hidden.files)}</b>
@@ -362,7 +336,7 @@
 				Unhide all
 			</button>
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>
