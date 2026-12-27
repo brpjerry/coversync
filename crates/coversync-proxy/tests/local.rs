@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::io::Write;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use axum::http::header::{
@@ -12,14 +12,14 @@ use axum::http::header::{
 };
 use axum::http::{HeaderValue, Method, StatusCode};
 use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{Asker, LOCAL_HEADER, LocalFile, LocalFiles, Options};
+use coversync_proxy::{Asker, LOCAL_HEADER, LocalFiles, Options};
 
 const AUDIO: &[u8] = b"0123456789abcdefghij";
 
 /// A copy holding one track, number 7, which notes who asked.
 struct Copy {
     _dir: tempfile::TempDir,
-    file: std::path::PathBuf,
+    file: PathBuf,
     asked: Mutex<Vec<i64>>,
     asker: Mutex<Option<Asker>>,
 }
@@ -28,10 +28,7 @@ impl Copy {
     fn new() -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("07.flac");
-        std::fs::File::create(&file)
-            .unwrap()
-            .write_all(AUDIO)
-            .unwrap();
+        std::fs::write(&file, AUDIO).unwrap();
         Arc::new(Self {
             _dir: dir,
             file,
@@ -42,14 +39,10 @@ impl Copy {
 }
 
 impl LocalFiles for Copy {
-    fn track(&self, id: i64, ask: &Asker) -> Option<LocalFile> {
+    fn track(&self, id: i64, ask: &Asker) -> Option<PathBuf> {
         self.asked.lock().unwrap().push(id);
         *self.asker.lock().unwrap() = Some(ask.clone());
-        (id == 7).then(|| LocalFile {
-            file: std::fs::File::open(&self.file).unwrap(),
-            len: AUDIO.len() as u64,
-            content_type: "audio/flac",
-        })
+        (id == 7).then(|| self.file.clone())
     }
 }
 
@@ -106,9 +99,11 @@ async fn a_track_this_computer_holds_is_played_from_its_copy() {
         let res = ranged("bytes=-3").await;
         assert_eq!(res.headers()[CONTENT_RANGE], "bytes 17-19/20");
         assert_eq!(text(res).await, "hij");
-        let res = ranged("bytes=20-").await;
-        assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE);
-        assert_eq!(res.headers()[CONTENT_RANGE], "bytes */20");
+        for bad in ["bytes=20-", "bytes=5-1"] {
+            let res = ranged(bad).await;
+            assert_eq!(res.status(), StatusCode::RANGE_NOT_SATISFIABLE, "{bad}");
+            assert_eq!(res.headers()[CONTENT_RANGE], "bytes */20");
+        }
 
         // Its headers alone.
         let res = window
