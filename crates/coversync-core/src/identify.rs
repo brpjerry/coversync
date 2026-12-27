@@ -245,6 +245,8 @@ pub struct Evidence {
     /// Release chosen automatically for this evidence; None when nothing
     /// matched or audio candidates were too weak to auto-select.
     auto_release: Option<String>,
+    /// Says that `auto_release` replaces one that isn't Official.
+    swapped: Option<String>,
     method: Method,
     fingerprinted: u32,
     recognized: u32,
@@ -349,129 +351,69 @@ impl Evidence {
         })
     }
 
-    /// Replace an automatically picked MusicBrainz release with an undesirable
-    /// status (Pseudo-Release, Withdrawn, Bootleg, Promotion, Cancelled, or
-    /// Expunged) with an official release it transliterates/translates, or a
-    /// candidate holding the same recordings (trying at most 3 candidates to
-    /// bound MusicBrainz requests).
-    fn resolve_official(
-        &self,
-        cache: &LookupCache,
-        source: &Release,
-    ) -> Option<mb::Answer<Arc<Release>>> {
-        let source_tracks: u32 = source.media.iter().map(Medium::size).sum();
-        let linked = if is_pseudo(source) {
-            romanize::linked_originals(source)
-        } else {
-            Vec::new()
+    /// When the automatic pick isn't an Official release, pick the Official one
+    /// it stands for, if there is one. A release the album's tags name stays.
+    fn prefer_official(&mut self, cache: &LookupCache) -> Result<()> {
+        let tagged = consensus(&self.tracks, "mb_release_id");
+        let Some(id) = self.auto_release.as_deref().filter(|id| tagged != Some(id)) else {
+            return Ok(());
         };
-        let linked_set: HashSet<&str> = linked.iter().map(String::as_str).collect();
-        let top_matched = self
+        let picked = self.release(cache, id)?.value;
+        let Some(status) = unofficial(&picked) else {
+            return Ok(());
+        };
+        let Some(official) = self.official_for(cache, &picked) else {
+            return Ok(());
+        };
+        let entry = match self.candidates.iter().position(|c| c.id == official.id) {
+            Some(at) => self.candidates.remove(at),
+            None => summary_candidate(&official),
+        };
+        self.candidates.insert(0, entry);
+        self.candidates.truncate(MAX_CANDIDATES);
+        self.auto_release = Some(official.id.clone());
+        self.swapped = Some(format!(
+            "\"{}\" is marked {} on MusicBrainz, so a matching release was suggested instead.",
+            picked.title,
+            status.to_ascii_lowercase()
+        ));
+        Ok(())
+    }
+
+    /// The Official release that `source` is linked to as its tracklist in
+    /// another script, or one listed that shares its recordings. Three are
+    /// tried, those with as many tracks first.
+    fn official_for(&self, cache: &LookupCache, source: &Release) -> Option<Arc<Release>> {
+        let size: u32 = source.media.iter().map(Medium::size).sum();
+        let mut same_size: Vec<&Candidate> = self
             .candidates
             .iter()
-            .find(|c| c.id == source.id)
-            .map(|c| c.matched);
-
-        let mut order: Vec<(String, bool)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::from([source.id.clone()]);
-        let mut push = |id: &str, is_linked: bool| {
-            if seen.insert(id.to_string()) {
-                order.push((id.to_string(), is_linked));
-            }
-        };
-        for c in &self.candidates {
-            if linked_set.contains(c.id.as_str())
-                && (source_tracks == 0 || c.track_count == Some(source_tracks))
-            {
-                push(&c.id, true);
-            }
-        }
-        for c in &self.candidates {
-            if linked_set.contains(c.id.as_str()) {
-                push(&c.id, true);
-            }
-        }
-        for id in &linked {
-            push(id, true);
-        }
-        // Dated candidates first: undated ones are often pseudo-releases.
-        for dated in [true, false] {
-            for c in &self.candidates {
-                let same_match = top_matched.is_none_or(|m| c.matched == m);
-                let same_count = source_tracks > 0 && c.track_count == Some(source_tracks);
-                if c.date.is_some() == dated && same_match && same_count {
-                    push(&c.id, false);
-                }
-            }
-        }
-
-        order.into_iter().take(3).find_map(|(id, is_linked)| {
+            .filter(|c| c.id != source.id && c.track_count == Some(size))
+            .collect();
+        // Undated ones are often pseudo-releases.
+        same_size.sort_by_key(|c| c.date.is_none());
+        let mut linked = romanize::linked_originals(source);
+        linked.sort_by_key(|id| same_size.iter().all(|c| c.id != *id));
+        let others = same_size
+            .iter()
+            .map(|c| &c.id)
+            .filter(|id| !linked.contains(id));
+        linked.iter().chain(others).take(3).find_map(|id| {
             let found = self
-                .release(cache, &id)
+                .release(cache, id)
                 .inspect_err(|e| tracing::warn!("official release {id}: {e}"))
-                .ok()?;
-            if is_undesirable_status(&found.value) {
-                return None;
-            }
-            let total: u32 = found.value.media.iter().map(Medium::size).sum();
-            let listed: u32 = found
-                .value
-                .media
-                .iter()
-                .map(|m| m.tracks.len() as u32)
-                .sum();
-            let same_tracks =
-                source_tracks > 0 && (total == source_tracks || listed == source_tracks);
-            let overlap = shares_recordings(source, &found.value);
-            let ok = if is_linked {
-                overlap || same_tracks
-            } else {
-                overlap
-            };
-            ok.then_some(found)
+                .ok()?
+                .value;
+            let same = linked.contains(id) || shares_recordings(source, &found);
+            (same && unofficial(&found).is_none()).then_some(found)
         })
     }
-
-    /// Move `picked_id` to the front of `candidates` (inserting a summary from
-    /// `releases` if it wasn't listed yet) and make it `auto_release`, so
-    /// subsequent automatic re-suggests (such as toggling Prefer English) stay
-    /// on the resolved release.
-    fn promote_candidate(&mut self, picked_id: &str) {
-        self.auto_release = Some(picked_id.to_string());
-        if let Some(pos) = self.candidates.iter().position(|c| c.id == picked_id) {
-            if pos > 0 {
-                let entry = self.candidates.remove(pos);
-                self.candidates.insert(0, entry);
-            }
-        } else if let Some(cached) = self
-            .releases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(picked_id)
-            .cloned()
-        {
-            self.candidates.insert(0, summary_candidate(&cached.value));
-            self.candidates.truncate(MAX_CANDIDATES);
-        }
-    }
 }
 
-fn is_pseudo(release: &Release) -> bool {
-    release
-        .status
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("Pseudo-Release"))
-}
-
-fn is_undesirable_status(release: &Release) -> bool {
-    release.status.as_deref().is_some_and(|s| {
-        s.eq_ignore_ascii_case("Pseudo-Release")
-            || s.eq_ignore_ascii_case("Withdrawn")
-            || s.eq_ignore_ascii_case("Bootleg")
-            || s.eq_ignore_ascii_case("Promotion")
-            || s.eq_ignore_ascii_case("Cancelled")
-            || s.eq_ignore_ascii_case("Expunged")
-    })
+/// The release's status, when it has one that isn't Official: a
+/// pseudo-release, a withdrawn one or a bootleg, for example.
+fn unofficial(release: &Release) -> Option<&str> {
+    release.status.as_deref().filter(|s| *s != "Official")
 }
 
 fn shares_recordings(a: &Release, b: &Release) -> bool {
@@ -1156,19 +1098,18 @@ fn tag_candidates(
     done(Method::Tags, found, saved)
 }
 
-/// Read, fingerprint and look up `album_id`, then suggest tags from the
-/// release that fits best. `key` is the AcoustID API key; without it (or
-/// fpcalc) the album is matched by its tags alone. Lookups made before are
-/// answered from `client`'s cache unless it asks for fresh ones.
+/// Read, fingerprint and look up `album_id`, and pick the release that fits
+/// best, for [`suggest`] to suggest tags from. `key` is the AcoustID API key;
+/// without it (or fpcalc) the album is matched by its tags alone. Lookups made
+/// before are answered from `client`'s cache unless it asks for fresh ones.
 pub fn identify(
     lib: &Library,
     client: mb::Client,
     album_id: &str,
     key: Option<&str>,
-    romanize: Option<romanize::Options>,
     split: &Splitter,
     step: &(dyn Fn(Step) + Sync),
-) -> Result<(Evidence, Identification)> {
+) -> Result<Evidence> {
     let detail = lib.album(album_id)?.ok_or(Error::NotFound)?;
     let n = detail.tracks.len() as u32;
     step(Step {
@@ -1357,6 +1298,7 @@ pub fn identify(
         tracks,
         candidates,
         auto_release,
+        swapped: None,
         method,
         fingerprinted,
         recognized,
@@ -1365,27 +1307,13 @@ pub fn identify(
         saved,
         releases: Mutex::default(),
     };
-    let result = match evidence.auto_release.clone() {
-        Some(best_id) => {
-            let result = suggest(
-                &evidence,
-                client.cache,
-                &best_id,
-                false,
-                romanize,
-                split,
-                step,
-            )?;
-            if let Some(picked) = &result.release
-                && picked.id != best_id
-            {
-                evidence.promote_candidate(&picked.id);
-            }
-            result
-        }
-        None => evidence.unmatched(),
-    };
-    Ok((evidence, result))
+    step(Step {
+        stage: Stage::Release,
+        done: 0,
+        total: 1,
+    });
+    evidence.prefer_official(client.cache)?;
+    Ok(evidence)
 }
 
 /// Whether the top candidate is strong enough to auto-select without asking the
@@ -1424,18 +1352,8 @@ pub fn suggest(
         total: 1,
     });
     let found = evidence.release(cache, release_id)?;
-    // Picked by hand, or already the album's tagged release: kept as is.
-    let keep = chosen || consensus(&evidence.tracks, "mb_release_id") == Some(release_id);
-    let (release, release_saved, replaced) = if !keep && is_undesirable_status(&found.value) {
-        if let Some(official) = evidence.resolve_official(cache, &found.value) {
-            (official.value, official.saved, Some(found))
-        } else {
-            (found.value, found.saved, None)
-        }
-    } else {
-        (found.value, found.saved, None)
-    };
-    let mut saved = oldest(evidence.saved, release_saved);
+    let release = found.value;
+    let mut saved = oldest(evidence.saved, found.saved);
     let (shown, romanization) = if !romanize::needs_romanizing(&release) {
         (None, None)
     } else if let Some(options) = romanize {
@@ -1444,20 +1362,10 @@ pub fn suggest(
             done: 0,
             total: 1,
         });
-        let list = evidence
-            .tracklist(cache, &release)
-            .or_else(|| {
-                replaced
-                    .as_ref()
-                    .filter(|p| {
-                        is_pseudo(&p.value) && romanize::is_tracklist_for(&p.value, &release)
-                    })
-                    .cloned()
-            })
-            .map(|list| {
-                saved = oldest(saved, list.saved);
-                list.value
-            });
+        let list = evidence.tracklist(cache, &release).map(|list| {
+            saved = oldest(saved, list.saved);
+            list.value
+        });
         let (romanized, counts) = romanize::romanize(&release, list.as_deref(), options);
         let tracklist = list.map(|l| Tracklist {
             id: l.id.clone(),
@@ -1485,12 +1393,7 @@ pub fn suggest(
         (None, Some(info))
     };
     let mut candidates = evidence.candidates.clone();
-    if let Some(pos) = candidates.iter().position(|c| c.id == release.id) {
-        if replaced.is_some() && pos > 0 {
-            let picked = candidates.remove(pos);
-            candidates.insert(0, picked);
-        }
-    } else {
+    if candidates.iter().all(|c| c.id != release.id) {
         candidates.insert(0, summary_candidate(&release));
     }
     // The picked release's entry as fetched, and suggested: AcoustID's or a
@@ -1519,29 +1422,16 @@ pub fn suggest(
         Some(romanized) => (romanized, Some(&release)),
         None => (&release, None),
     };
-    let vouched = keep || evidence.method != Method::Acoustid;
+    // Picked by hand, named by the album's tags or found by them.
+    let vouched = chosen
+        || consensus(&evidence.tracks, "mb_release_id") == Some(release_id)
+        || evidence.method != Method::Acoustid;
     let mapped = map_tracks(&evidence.tracks, displayed, original, vouched);
     let (missing, missing_discs) = unpaired(displayed, &mapped);
     let other_artist = other_artist(&evidence.tracks, &release, &shown, &mapped, split);
     let mut notes = evidence.notes.clone();
-    if let Some(p) = &replaced {
-        if is_pseudo(&p.value) {
-            notes.push(format!(
-                "\"{}\" is a MusicBrainz pseudo-release, so a matching release was suggested instead.",
-                p.value.title
-            ));
-        } else {
-            let status = p
-                .value
-                .status
-                .as_deref()
-                .unwrap_or("non-official")
-                .to_ascii_lowercase();
-            notes.push(format!(
-                "\"{}\" is marked {status} on MusicBrainz, so a matching release was suggested instead.",
-                p.value.title
-            ));
-        }
+    if !chosen {
+        notes.extend(evidence.swapped.clone());
     }
     if let Some(by) = &other_artist {
         let own = consensus(&evidence.tracks, "album_artist")
@@ -4103,7 +3993,7 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn auto_pick_replaces_pseudo_release_with_official_and_keeps_romanization() {
+    fn an_unofficial_pick_is_replaced_by_the_official_release() {
         let cache = LookupCache::in_memory();
         let pseudo_id = "f109dcbc-6632-4ecb-b545-788e71605bf1";
         let official_id = "398c02bd-5042-40e7-bbd5-abac7258deb7";
@@ -4149,299 +4039,124 @@ mod tests {
         let official: Release = serde_json::from_str(&official_json).unwrap();
         let pseudo: Release = serde_json::from_str(&pseudo_json).unwrap();
 
-        let make_evidence = |candidates: Vec<Candidate>, stored: Vec<Release>| {
-            let mut releases = HashMap::new();
-            for r in stored {
-                releases.insert(
-                    r.id.clone(),
-                    mb::Answer {
-                        value: Arc::new(r),
-                        saved: None,
-                    },
+        let cand = |r: &Release| Candidate {
+            matched: 2,
+            ..summary_candidate(r)
+        };
+        // An album whose best match is the first of `listed`.
+        let evidence = |listed: &[&Release], others: &[&Release], tagged: Option<&str>| {
+            let track = |n: i64| {
+                let mut t = local(
+                    n,
+                    &[("album", "Luminous"), ("track_number", &n.to_string())],
                 );
-            }
-            let mut t1 = local(1, &[("album", "Luminous"), ("track_number", "1")]);
-            t1.recordings.push(("rec-1".into(), "a1".into(), 1.0));
-            let mut t2 = local(2, &[("album", "Luminous"), ("track_number", "2")]);
-            t2.recordings.push(("rec-2".into(), "a2".into(), 1.0));
-            let auto_release = candidates.first().map(|c| c.id.clone());
-            Evidence {
-                tracks: vec![t1, t2],
-                candidates,
-                auto_release,
+                t.recordings
+                    .push((format!("rec-{n}"), format!("a{n}"), 1.0));
+                if let Some(id) = tagged {
+                    t.values.insert("mb_release_id".into(), id.into());
+                }
+                t
+            };
+            let known = listed.iter().chain(others).map(|r| {
+                let value = Arc::new((*r).clone());
+                (r.id.clone(), mb::Answer { value, saved: None })
+            });
+            let mut ev = Evidence {
+                tracks: vec![track(1), track(2)],
+                candidates: listed.iter().map(|r| cand(r)).collect(),
+                auto_release: Some(listed[0].id.clone()),
+                swapped: None,
                 method: Method::Acoustid,
                 fingerprinted: 2,
                 recognized: 2,
                 notes: Vec::new(),
                 fresh: false,
                 saved: None,
-                releases: Mutex::new(releases),
+                releases: Mutex::new(known.collect()),
+            };
+            ev.prefer_official(&cache).unwrap();
+            ev
+        };
+        let suggested = |ev: &Evidence, id: &str, chosen, romanized: bool| {
+            let options = romanized.then(romanize::Options::default);
+            let split = Splitter::default();
+            suggest(ev, &cache, id, chosen, options, &split, &|_| {}).unwrap()
+        };
+        let picked = |ev: &Evidence| ev.auto_release().unwrap().to_string();
+
+        // Linked to the Official release, listed or not: that one is picked,
+        // first in the list, and the pseudo-release romanizes its titles.
+        for ev in [
+            evidence(&[&pseudo, &official], &[], None),
+            evidence(&[&pseudo], &[&official], None),
+        ] {
+            assert_eq!(picked(&ev), official_id);
+            for (romanized, title) in [(true, "Luminous"), (false, "ルミナス")] {
+                let got = suggested(&ev, official_id, false, romanized);
+                assert_eq!(got.release.unwrap().id, official_id);
+                assert_eq!(find(&got.tracks[0], "title").unwrap().value, title);
+                assert!(got.notes[0].contains("marked pseudo-release"));
             }
-        };
-        let cand = |id: &str, title: &str, date: Option<&str>| Candidate {
-            id: id.into(),
-            title: title.into(),
-            artist: Some("ClariS".into()),
-            date: date.map(str::to_string),
-            country: date.map(|_| "JP".into()),
-            format: Some("CD".into()),
-            track_count: Some(2),
-            matched: 2,
-        };
-        let split = Splitter::default();
-        let noop = |_: Step| {};
-
-        // 1. Backward-linked Official release in candidates: auto-pick switches to
-        // Official, promotes it to candidates[0], and romanizes via the Pseudo-Release.
-        let ev = make_evidence(
-            vec![
-                cand(pseudo_id, "Luminous", None),
-                cand(official_id, "ルミナス", Some("2012-10-10")),
-            ],
-            vec![pseudo.clone(), official.clone()],
-        );
-        let got = suggest(
-            &ev,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, official_id);
-        assert_eq!(got.candidates[0].id, official_id);
-        assert!(
-            got.notes.iter().any(|n| n.contains("pseudo-release")),
-            "notes={:?}",
-            got.notes
-        );
-        assert_eq!(
-            got.romanization
-                .as_ref()
-                .and_then(|r| r.tracklist.as_ref())
-                .map(|t| t.id.as_str()),
-            Some(pseudo_id)
-        );
-        assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
-        assert_eq!(
-            find(&got.tracks[0], "catalog_number").unwrap().value,
-            "SECL-1193"
-        );
-        // With Prefer English off, auto-pick still picks Official (in original script).
-        let raw = suggest(&ev, &cache, pseudo_id, false, None, &split, &noop).unwrap();
-        assert_eq!(raw.release.as_ref().unwrap().id, official_id);
-        assert_eq!(find(&raw.tracks[0], "title").unwrap().value, "ルミナス");
-
-        // 2. Manual selection (chosen=true) respects the user picking the Pseudo-Release.
-        let manual = suggest(
-            &ev,
-            &cache,
-            pseudo_id,
-            true,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(manual.release.as_ref().unwrap().id, pseudo_id);
-        assert!(manual.notes.is_empty());
-
-        // 2b. An album whose own mb_release_id tag already names the Pseudo-Release keeps it.
-        let mut ev_tagged = make_evidence(
-            vec![
-                cand(pseudo_id, "Luminous", None),
-                cand(official_id, "ルミナス", Some("2012-10-10")),
-            ],
-            vec![pseudo.clone(), official.clone()],
-        );
-        for t in &mut ev_tagged.tracks {
-            t.values.insert("mb_release_id".into(), pseudo_id.into());
+            // The other one picked by hand is kept, and the Official release
+            // stays listed.
+            let got = suggested(&ev, pseudo_id, true, true);
+            assert_eq!(got.release.unwrap().id, pseudo_id);
+            assert!(got.notes.is_empty());
+            let ids: Vec<&str> = got.candidates.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, [official_id, pseudo_id]);
         }
-        let kept = suggest(
-            &ev_tagged,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(kept.release.as_ref().unwrap().id, pseudo_id);
 
-        // 3. Backward-linked Official release not in candidates still resolves and inserts at 0,
-        // and promote_candidate keeps subsequent Prefer English toggles on Official.
-        let mut ev_missing = make_evidence(
-            vec![cand(pseudo_id, "Luminous", None)],
-            vec![pseudo.clone(), official.clone()],
+        // Named by the album's own tags, it's kept.
+        let ev = evidence(&[&pseudo, &official], &[], Some(pseudo_id));
+        assert_eq!(picked(&ev), pseudo_id);
+
+        // Not linked: an Official release with the same recordings, whatever
+        // the first one's status, but no other bootleg.
+        let unlinked = |r: &Release, id: &str, status: &str| Release {
+            id: id.into(),
+            status: Some(status.into()),
+            relations: Vec::new(),
+            ..r.clone()
+        };
+        let official_alone = unlinked(&official, official_id, "Official");
+        let bootleg = unlinked(&official, "11111111-1111-4111-8111-111111111111", "Bootleg");
+        for status in ["Pseudo-Release", "Withdrawn"] {
+            let first = unlinked(&pseudo, pseudo_id, status);
+            let ev = evidence(&[&first, &bootleg, &official_alone], &[], None);
+            assert_eq!(picked(&ev), official_id);
+            let got = suggested(&ev, official_id, false, true);
+            assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
+        }
+
+        // Of several linked, the one with as many tracks.
+        let mut deluxe = unlinked(
+            &official,
+            "cccc3333-3333-4333-8333-333333333333",
+            "Official",
         );
-        let got = suggest(
-            &ev_missing,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, official_id);
-        assert_eq!(got.candidates[0].id, official_id);
-        assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
-        ev_missing.promote_candidate(official_id);
-        assert_eq!(ev_missing.candidates[0].id, official_id);
-        assert_eq!(ev_missing.candidates[0].title, "ルミナス");
-        let toggled = suggest(
-            &ev_missing,
-            &cache,
-            &ev_missing.candidates[0].id,
-            false,
-            None,
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(toggled.release.as_ref().unwrap().id, official_id);
-        assert_eq!(find(&toggled.tracks[0], "title").unwrap().value, "ルミナス");
+        deluxe.media.extend(official.media.clone());
+        let mut twice = pseudo.clone();
+        let mut link = twice.relations[0].clone();
+        link.release.as_mut().unwrap().id = deluxe.id.clone();
+        twice.relations.insert(0, link);
+        let ev = evidence(&[&twice, &deluxe, &official], &[], None);
+        assert_eq!(picked(&ev), official_id);
 
-        // 4. Unlinked Pseudo-Release falls back to a dated Official candidate sharing recordings,
-        // and still reuses the Pseudo-Release for romanization.
-        let mut unlinked_pseudo = pseudo.clone();
-        unlinked_pseudo.relations.clear();
-        let mut unlinked_official = official.clone();
-        unlinked_official.relations.clear();
-        let ev_unlinked = make_evidence(
-            vec![
-                cand(pseudo_id, "Luminous", None),
-                cand(official_id, "ルミナス", Some("2012-10-10")),
-            ],
-            vec![unlinked_pseudo.clone(), unlinked_official.clone()],
+        // Linked to another pseudo-release, with an Official one listed that
+        // has other recordings: nothing better.
+        let other = unlinked(
+            &pseudo,
+            "aaaa1111-1111-4111-8111-111111111111",
+            "Pseudo-Release",
         );
-        let got = suggest(
-            &ev_unlinked,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, official_id);
-        assert_eq!(find(&got.tracks[0], "title").unwrap().value, "Luminous");
-
-        // 4b. A backward-linked Pseudo-Release target or an unlinked dated candidate
-        // sharing fewer than half the recordings is rejected, keeping the Pseudo-Release.
-        let mut other_pseudo = pseudo.clone();
-        other_pseudo.id = "aaaa1111-1111-4111-8111-111111111111".into();
-        other_pseudo.relations.clear();
-        let mut pseudo_to_pseudo = pseudo.clone();
-        pseudo_to_pseudo.relations[0].release.as_mut().unwrap().id = other_pseudo.id.clone();
-        let mut unrelated_official = unlinked_official.clone();
-        unrelated_official.id = "bbbb2222-2222-4222-8222-222222222222".into();
-        for t in &mut unrelated_official.media[0].tracks {
+        let mut astray = pseudo.clone();
+        astray.relations[0].release.as_mut().unwrap().id = other.id.clone();
+        let mut unrelated = official_alone.clone();
+        for t in &mut unrelated.media[0].tracks {
             t.recording.as_mut().unwrap().id = "other-rec".into();
         }
-        let ev_rejected = make_evidence(
-            vec![
-                cand(pseudo_id, "Luminous", None),
-                cand(&other_pseudo.id, "Luminous", None),
-                cand(&unrelated_official.id, "Other", Some("2012-10-10")),
-            ],
-            vec![pseudo_to_pseudo, other_pseudo, unrelated_official],
-        );
-        let got = suggest(
-            &ev_rejected,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, pseudo_id);
-
-        // 4c. Multiple backward-linked originals: the candidate whose track count matches
-        // is tried before a larger edition, and at most 3 targets are tried.
-        let mut deluxe = official.clone();
-        deluxe.id = "cccc3333-3333-4333-8333-333333333333".into();
-        let mut multi_pseudo = pseudo.clone();
-        multi_pseudo.relations = serde_json::from_str(&format!(
-            r#"[
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "{}", "title": "Deluxe"}}}},
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "{official_id}", "title": "ルミナス"}}}}
-            ]"#,
-            deluxe.id
-        ))
-        .unwrap();
-        let mut deluxe_cand = cand(&deluxe.id, "Deluxe", Some("2012-10-10"));
-        deluxe_cand.track_count = Some(4);
-        let ev_multi = make_evidence(
-            vec![
-                cand(pseudo_id, "Luminous", None),
-                deluxe_cand,
-                cand(official_id, "ルミナス", Some("2012-10-10")),
-            ],
-            vec![multi_pseudo, deluxe, official.clone()],
-        );
-        let got = suggest(
-            &ev_multi,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, official_id);
-
-        // 4d. At most 3 replacement candidates are tried (4th official target is not fetched).
-        let mut capped_pseudo = pseudo.clone();
-        capped_pseudo.relations = serde_json::from_str(&format!(
-            r#"[
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "dddd1111-1111-4111-8111-111111111111", "title": "P1"}}}},
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "dddd2222-2222-4222-8222-222222222222", "title": "P2"}}}},
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "dddd3333-3333-4333-8333-333333333333", "title": "P3"}}}},
-                {{"type": "transl-tracklisting", "direction": "backward", "release": {{"id": "{official_id}", "title": "ルミナス"}}}}
-            ]"#
-        ))
-        .unwrap();
-        let ev_capped = make_evidence(
-            vec![cand(pseudo_id, "Luminous", None)],
-            vec![capped_pseudo, official],
-        );
-        let got = suggest(
-            &ev_capped,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, pseudo_id);
-
-        // 5. Solo Pseudo-Release with no links or alternatives stays as-is.
-        let ev_solo = make_evidence(
-            vec![cand(pseudo_id, "Luminous", None)],
-            vec![unlinked_pseudo],
-        );
-        let got = suggest(
-            &ev_solo,
-            &cache,
-            pseudo_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, pseudo_id);
+        let ev = evidence(&[&astray, &other, &unrelated], &[], None);
+        assert_eq!(picked(&ev), pseudo_id);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -4538,6 +4253,7 @@ mod tests {
             tracks: tracks.clone(),
             candidates: candidates.clone(),
             auto_release: None,
+            swapped: None,
             method: Method::Acoustid,
             fingerprinted: 11,
             recognized: 2,
@@ -4786,6 +4502,7 @@ mod tests {
                 matched: 1,
             }],
             auto_release: None,
+            swapped: None,
             method: Method::Acoustid,
             fingerprinted: 4,
             recognized: 1,
@@ -4875,197 +4592,6 @@ mod tests {
         let mut half = tracks.clone();
         half[0].values.insert("artist".into(), "YUC'e".into());
         assert_eq!(other_artist(&half, &solo, &None, &mapped, &split), None);
-    }
-
-    // Bugs caught: 0, False positives: 1
-    #[test]
-    fn auto_pick_replaces_withdrawn_and_other_non_official_releases() {
-        let cache = LookupCache::in_memory();
-        let withdrawn_id = "53b4035a-d519-4644-a97b-28c5f6da94bb";
-        let bootleg_id = "11111111-1111-4111-8111-111111111111";
-        let official_id = "69558e9d-4c27-4e3a-9114-3e9c09bf9c03";
-        let make_rel = |id: &str,
-                        status: &str,
-                        country: &str,
-                        cat: &str,
-                        title: &str,
-                        t2: &str|
-         -> Release {
-            serde_json::from_str(&format!(
-                    r#"{{
-                    "id": "{id}",
-                    "title": "{title}",
-                    "status": "{status}",
-                    "date": "2014-05-28",
-                    "country": "{country}",
-                    "artist-credit": [{{"name": "Petit Rabbit's", "artist": {{"id": "pr", "sort-name": "Petit Rabbit's"}}}}],
-                    "label-info": [{{"catalog-number": "{cat}", "label": {{"name": "NBCUniversal"}}}}],
-                    "media": [{{"position": 1, "format": "CD", "track-count": 2, "tracks": [
-                        {{"id": "{id}-t1", "position": 1, "title": "Daydream café", "recording": {{"id": "rec-1"}}}},
-                        {{"id": "{id}-t2", "position": 2, "title": "{t2}", "recording": {{"id": "rec-2"}}}}
-                    ]}}]
-                }}"#
-                ))
-                .unwrap()
-        };
-        let mut withdrawn = make_rel(
-            withdrawn_id,
-            "Withdrawn",
-            "XW",
-            "GNCA-0330",
-            "ご注文はうさぎですか?",
-            "Nichijou Decoration",
-        );
-        // Mark script=Latn with a Latin track title so the test verifies the
-        // replaced-pseudo tracklist fallback does NOT reuse a Withdrawn release.
-        withdrawn.text = Some(mb::TextRepresentation {
-            language: Some("jpn".into()),
-            script: Some("Latn".into()),
-        });
-        let bootleg = make_rel(
-            bootleg_id,
-            "Bootleg",
-            "XW",
-            "BOOT-01",
-            "ご注文はうさぎですか?",
-            "日常デコレーション",
-        );
-        let official = make_rel(
-            official_id,
-            "Official",
-            "JP",
-            "GNCA-0331",
-            "ご注文はうさぎですか?",
-            "日常デコレーション",
-        );
-
-        let make_ev =
-            |candidates: Vec<Candidate>, stored: Vec<Release>, tagged_id: Option<&str>| {
-                let mut releases = HashMap::new();
-                for r in stored {
-                    releases.insert(
-                        r.id.clone(),
-                        mb::Answer {
-                            value: Arc::new(r),
-                            saved: None,
-                        },
-                    );
-                }
-                let mut t1 = local(1, &[("album", "Daydream café"), ("track_number", "1")]);
-                t1.recordings.push(("rec-1".into(), "a1".into(), 1.0));
-                let mut t2 = local(2, &[("album", "Daydream café"), ("track_number", "2")]);
-                t2.recordings.push(("rec-2".into(), "a2".into(), 1.0));
-                if let Some(id) = tagged_id {
-                    t1.values.insert("mb_release_id".into(), id.into());
-                    t2.values.insert("mb_release_id".into(), id.into());
-                }
-                let auto_release = candidates.first().map(|c| c.id.clone());
-                Evidence {
-                    tracks: vec![t1, t2],
-                    candidates,
-                    auto_release,
-                    method: Method::Acoustid,
-                    fingerprinted: 2,
-                    recognized: 2,
-                    notes: Vec::new(),
-                    fresh: false,
-                    saved: None,
-                    releases: Mutex::new(releases),
-                }
-            };
-        let cand = |id: &str, country: &str| Candidate {
-            id: id.into(),
-            title: "ご注文はうさぎですか?".into(),
-            artist: Some("Petit Rabbit's".into()),
-            date: Some("2014-05-28".into()),
-            country: Some(country.into()),
-            format: Some("CD".into()),
-            track_count: Some(2),
-            matched: 2,
-        };
-        let split = Splitter::default();
-        let noop = |_: Step| {};
-
-        // 1. Withdrawn top pick skips Bootleg candidate and switches to Official,
-        // promoting Official to candidates[0] with an explanatory note.
-        let ev = make_ev(
-            vec![
-                cand(withdrawn_id, "XW"),
-                cand(bootleg_id, "XW"),
-                cand(official_id, "JP"),
-            ],
-            vec![withdrawn.clone(), bootleg.clone(), official.clone()],
-            None,
-        );
-        let got = suggest(
-            &ev,
-            &cache,
-            withdrawn_id,
-            false,
-            Some(romanize::Options::default()),
-            &split,
-            &noop,
-        )
-        .unwrap();
-        assert_eq!(got.release.as_ref().unwrap().id, official_id);
-        assert_eq!(got.candidates[0].id, official_id);
-        assert!(
-            got.notes.iter().any(|n| n.contains("marked withdrawn")),
-            "notes={:?}",
-            got.notes
-        );
-        assert_eq!(
-            find(&got.tracks[0], "catalog_number").unwrap().value,
-            "GNCA-0331"
-        );
-        // Withdrawn release is never reused via the replaced-pseudo tracklist fallback.
-        assert!(
-            got.romanization
-                .as_ref()
-                .and_then(|r| r.tracklist.as_ref())
-                .is_none()
-        );
-
-        // 2. Manual selection (chosen=true) respects picking the Withdrawn release.
-        let manual = suggest(&ev, &cache, withdrawn_id, true, None, &split, &noop).unwrap();
-        assert_eq!(manual.release.as_ref().unwrap().id, withdrawn_id);
-        assert!(manual.notes.is_empty());
-
-        // 3. Existing mb_release_id tag keeps the Withdrawn release.
-        let ev_tagged = make_ev(
-            vec![cand(withdrawn_id, "XW"), cand(official_id, "JP")],
-            vec![withdrawn.clone(), official.clone()],
-            Some(withdrawn_id),
-        );
-        let kept = suggest(&ev_tagged, &cache, withdrawn_id, false, None, &split, &noop).unwrap();
-        assert_eq!(kept.release.as_ref().unwrap().id, withdrawn_id);
-
-        // 4. Solo Withdrawn release with no Official alternative stays as-is.
-        let ev_solo = make_ev(vec![cand(withdrawn_id, "XW")], vec![withdrawn], None);
-        let solo = suggest(&ev_solo, &cache, withdrawn_id, false, None, &split, &noop).unwrap();
-        assert_eq!(solo.release.as_ref().unwrap().id, withdrawn_id);
-
-        // 5. Promotion, Cancelled, Expunged, and Bootleg also redirect to Official,
-        // including when the Official replacement candidate is undated.
-        for status in ["Promotion", "Cancelled", "Expunged", "Bootleg"] {
-            let bad = make_rel(
-                bootleg_id,
-                status,
-                "XW",
-                "BAD-1",
-                "ご注文はうさぎですか?",
-                "日常デコレーション",
-            );
-            let mut undated_official_cand = cand(official_id, "JP");
-            undated_official_cand.date = None;
-            let ev_bad = make_ev(
-                vec![cand(bootleg_id, "XW"), undated_official_cand],
-                vec![bad, official.clone()],
-                None,
-            );
-            let res = suggest(&ev_bad, &cache, bootleg_id, false, None, &split, &noop).unwrap();
-            assert_eq!(res.release.as_ref().unwrap().id, official_id);
-        }
     }
 
     // Bugs caught: 0, False positives: 1
