@@ -397,11 +397,14 @@ describe('an open album with its tags being edited', () => {
 		answers.writeTags = () => new Promise(() => {});
 		type('Jazz');
 		await click('Save');
-		type('Jazz, Live');
-		await escape();
-		expect(asking.question?.title).toBe('Discard tag changes?');
-		asking.question!.answer(false);
-		await settled();
+		for (const leave of [escape, () => click('Done')]) {
+			type('Pop');
+			await leave();
+			expect(asking.question?.title).toBe('Discard tag changes?');
+			asking.question!.answer(false);
+			await settled();
+		}
+		expect(genre().value).toBe('Pop');
 		expect(back).not.toHaveBeenCalled();
 		type('Jazz');
 		await escape();

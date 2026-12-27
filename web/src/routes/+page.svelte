@@ -318,18 +318,21 @@
 	let openId = $derived(page.state.album ?? null);
 	/** The open album's tracks, once read. */
 	let detail = $state.raw<Detail | null>(null);
-	/** What the album sheet shows: the grids can lose the album (renamed, say) before it does. */
-	let sheetAlbum = $derived(openId ? (byId.get(openId) ?? detail) : null);
-	let sheet = $state<ReturnType<typeof AlbumDetail>>();
-	/** The open album's tag editor has edits that weren't sent. */
-	let unsaved = $state(false);
-	/** It's saving. */
-	let saving = $state(false);
 	/**
 	 * The id the open album has now, once it changed elsewhere while its tags had unsaved
 	 * edits here: they stay, but can't be saved, until the user reloads it.
 	 */
 	let changedAs = $state<string | null>(null);
+	/**
+	 * What the album sheet shows: the album as it was once it changed under unsaved edits.
+	 * The grids can lose it (renamed, say) before the sheet does.
+	 */
+	let sheetAlbum = $derived(openId ? ((changedAs ? null : byId.get(openId)) ?? detail) : null);
+	let sheet = $state<ReturnType<typeof AlbumDetail>>();
+	/** The open album's tag editor has edits that weren't sent. */
+	let unsaved = $state(false);
+	/** It's saving. */
+	let saving = $state(false);
 
 	// Another album was opened, or none (not just a new id for the one read): before the sheet shows it.
 	$effect.pre(() => {
