@@ -3,11 +3,11 @@
 //! A logged-in browser's Add device makes a code (`POST /api/pairings`) and
 //! watches it (`GET /api/pairings/{id}`) while the device trades it for its
 //! own token at `POST /api/pair`, which is open without a login. Sync setup
-//! lists the devices, renames, re-scopes and revokes them, and holds the
+//! lists the devices, renames, re-scopes and removes them, and holds the
 //! pairing setup: whether plain http may carry a token.
 //!
 //! Only a password login may change any of it: an app's token can list the
-//! devices but not add, change or revoke them, so a lost phone can't add
+//! devices but not add, change or remove them, so a lost phone can't add
 //! devices or lock out the others.
 //!
 //! Each device also has sync settings, and the paths its Library
@@ -49,7 +49,6 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/devices", get(list))
         .route("/api/devices/{id}", put(update).delete(remove))
-        .route("/api/devices/{id}/revoke", post(revoke))
         .route(
             "/api/devices/{id}/sync/settings",
             get(sync_settings).put(save_sync_settings),
@@ -140,7 +139,7 @@ fn password_only(access: &Access) -> Result<(), Refusal> {
     Err(Refusal::new(
         StatusCode::FORBIDDEN,
         "password_required",
-        "Managing devices requires a password login. App tokens can't add, edit, or revoke devices.",
+        "Managing devices requires a password login. App tokens can't add, edit, or remove devices.",
     ))
 }
 
@@ -383,25 +382,7 @@ async fn update(
     Ok(Json(device).into_response())
 }
 
-/// Revoke a device: its token gets 401 from its next request.
-async fn revoke(
-    State(state): State<Shared>,
-    Extension(access): Extension<Access>,
-    Path(id): Path<i64>,
-) -> Answer {
-    password_only(&access)?;
-    let at = now();
-    let device = db(&state, move |s| match s.revoke_device(id, at)? {
-        true => s.device_info(id),
-        false => Ok(None),
-    })
-    .await?
-    .ok_or_else(Refusal::no_device)?;
-    tracing::info!(device = id, "revoked a device");
-    Ok(Json(device).into_response())
-}
-
-/// Forget a device, revoking it if it wasn't.
+/// Forget a device: its token gets 401 from its next request.
 async fn remove(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,

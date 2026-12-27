@@ -78,7 +78,7 @@ impl fmt::Display for Stop {
                  `coversync pair`.",
             ),
             Stop::Refused => f.write_str(
-                "The server rejected this device's token. It may have been revoked or removed in \
+                "The server rejected this device's token. The device may have been removed in \
                  Sync setup. Pair again in the coversync app or with `coversync pair`.",
             ),
             Stop::Setup(why) => f.write_str(why),

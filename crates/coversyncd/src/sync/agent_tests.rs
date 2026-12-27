@@ -343,7 +343,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     assert_eq!(a.stop().await, Ok(()));
 }
 
-// Bugs caught: 1, False positives: 0
+// Bugs caught: 1, False positives: 1
 // (A network change heard while a sync ran was forgotten, so the server
 // wasn't asked again once the sync was over.)
 #[tokio::test]
@@ -361,15 +361,16 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     let (second, newer) = quick(&d, Scope::Manage);
     std::fs::write(&a.token_file, &newer).unwrap();
     let store = d.state.auth.store();
-    assert!(store.revoke_device(first, coversync_core::now()).unwrap());
+    assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
+    // The server tells a removed device nothing more, and closes its stream
+    // within half a minute; the agent asks sooner when the network changes.
+    a.feed.nudges.send(Nudge::NetworkBack).unwrap();
     until(&a.lines, "carrying on as the new device", || a.in_step(&d)).await;
     assert!(!a.task.is_finished());
 
-    // Revoked with nothing newer to find: it ends, saying why. The server
-    // tells a revoked device nothing more, and closes its stream within
-    // half a minute; the agent asks sooner when the network changes.
-    assert!(store.revoke_device(second, coversync_core::now()).unwrap());
+    // Removed with nothing newer to find: it ends, saying why.
+    assert!(store.remove_device(second).unwrap());
     a.feed.nudges.send(Nudge::NetworkBack).unwrap();
     until(&a.lines, "the agent ending", || a.task.is_finished()).await;
     assert_eq!(a.task.await.unwrap(), Err(Stop::Refused));

@@ -9,7 +9,6 @@
 	import Music from '@lucide/svelte/icons/music';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Pencil from '@lucide/svelte/icons/pencil';
-	import ShieldX from '@lucide/svelte/icons/shield-x';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
@@ -46,8 +45,8 @@
 	let editing = $state<number | null>(null);
 	let draftName = $state('');
 	let draftScope = $state<Scope>('manage');
-	/** A revoke or remove waiting for its confirmation. */
-	let confirming = $state<{ id: number; action: 'revoke' | 'remove' } | null>(null);
+	/** The device whose removal waits for its confirmation. */
+	let confirming = $state<number | null>(null);
 
 	/** Bumped each time an editor opens, the same device's again included. */
 	let opened = 0;
@@ -165,13 +164,9 @@
 			.join(' · ');
 	}
 
-	async function confirm(d: Device) {
-		const asked = confirming;
-		if (!asked || asked.id !== d.id) return;
-		const done =
-			asked.action === 'remove' ? await devices.remove(d.id) : await devices.revoke(d.id);
-		// A confirmation opened meanwhile, for this device or another, stays.
-		if (done && confirming === asked) confirming = null;
+	async function remove(d: Device) {
+		// A question opened meanwhile, for another device, stays.
+		if ((await devices.remove(d.id)) && confirming === d.id) confirming = null;
 	}
 
 	function icon(d: Device) {
@@ -206,7 +201,7 @@
 				<span class="card-icon"><MonitorSmartphone size={20} /></span>
 				<div class="head-text">
 					<h2 id="devices-title">Devices</h2>
-					<p>Paired apps and players. Each device has its own revocable token.</p>
+					<p>Paired apps and players. Each device has its own token.</p>
 				</div>
 				{#if devices.canManage}
 					<button class="btn primary add" onclick={() => (adding = true)}>
@@ -217,7 +212,7 @@
 			<div class="card-body devices">
 				{#if devices.loaded && !devices.canManage}
 					<p class="locked" role="note">
-						<Lock size={15} /> Adding, editing, and revoking devices requires a password login in a browser.
+						<Lock size={15} /> Adding, editing, and removing devices requires a password login in a browser.
 						Device tokens can't manage devices.
 					</p>
 				{/if}
@@ -235,8 +230,7 @@
 					<ul class="list">
 						{#each devices.list as d (d.id)}
 							{const Icon = $derived(icon(d))}
-							{const revoked = $derived(d.revoked_at !== null)}
-							<li class={['device', { revoked }]} transition:slide={{ duration: 220 }}>
+							<li class="device" transition:slide={{ duration: 220 }}>
 								<span class="dev-icon" aria-hidden="true">
 									<Icon size={18} strokeWidth={1.8} />
 								</span>
@@ -281,12 +275,9 @@
 											<b>{d.name}</b>
 											<span class="tag">{SCOPES[d.scope].label}</span>
 											{#if devices.thisDevice === d.id}<span class="tag this">This app</span>{/if}
-											{#if revoked}<span class="tag bad">Revoked</span>{/if}
 										</p>
 										<p class="meta tabular">
-											{#if revoked && d.revoked_at}
-												Revoked {ago(d.revoked_at)}
-											{:else if d.last_seen_at}
+											{#if d.last_seen_at}
 												Last seen {ago(d.last_seen_at)}{d.last_ip ? ` from ${d.last_ip}` : ''}
 											{:else}
 												Not used yet
@@ -298,59 +289,46 @@
 										{/if}
 									</div>
 									{#if devices.canManage}
-										{#if confirming?.id === d.id}
+										{#if confirming === d.id}
 											<div class="actions confirm" in:fade={{ duration: 150 }}>
 												<span>
-													{confirming.action === 'revoke'
-														? 'Revoking immediately invalidates this token.'
-														: 'Remove this device and its settings?'}
+													Remove this device and its sync settings? It can't connect again until
+													it's paired.
 												</span>
 												<button class="btn sm" onclick={() => (confirming = null)}>Cancel</button>
 												<button
 													class="btn sm danger"
-													onclick={() => confirm(d)}
+													onclick={() => remove(d)}
 													disabled={devices.busy[d.id]}
 												>
 													{#if devices.busy[d.id]}<span class="spin">
 															<LoaderCircle size={14} />
 														</span>{/if}
-													{confirming.action === 'revoke' ? 'Revoke' : 'Remove'}
+													Remove
 												</button>
 											</div>
 										{:else}
 											<div class="actions">
-												{#if !revoked}
-													{#if d.sync}
-														<button
-															class="btn sm"
-															onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
-															aria-expanded={syncing === d.id}
-														>
-															<SlidersHorizontal size={14} /> Sync settings
-														</button>
-													{/if}
-													<button class="btn sm" onclick={() => edit(d)}>
-														<Pencil size={14} /> Edit
-													</button>
-													<button
-														class="btn sm danger"
-														onclick={() => (confirming = { id: d.id, action: 'revoke' })}
-													>
-														<ShieldX size={14} /> Revoke
-													</button>
-												{:else}
+												{#if d.sync}
 													<button
 														class="btn sm"
-														onclick={() => (confirming = { id: d.id, action: 'remove' })}
+														onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
+														aria-expanded={syncing === d.id}
 													>
-														<Trash2 size={14} /> Remove
+														<SlidersHorizontal size={14} /> Sync settings
 													</button>
 												{/if}
+												<button class="btn sm" onclick={() => edit(d)}>
+													<Pencil size={14} /> Edit
+												</button>
+												<button class="btn sm danger" onclick={() => (confirming = d.id)}>
+													<Trash2 size={14} /> Remove
+												</button>
 											</div>
 										{/if}
 									{/if}
 								{/if}
-								{#if devices.syncStates[d.id] && !revoked}
+								{#if devices.syncStates[d.id]}
 									<DeviceSync
 										id={d.id}
 										sync={devices.syncStates[d.id]}
@@ -635,10 +613,6 @@
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}
-	.revoked .dev-icon,
-	.revoked .info {
-		opacity: 0.55;
-	}
 	.info p {
 		margin: 0;
 	}
@@ -664,10 +638,6 @@
 		color: var(--accent);
 		background: color-mix(in oklab, var(--accent) 14%, transparent);
 	}
-	.tag.bad {
-		color: var(--danger);
-		background: color-mix(in oklab, var(--danger) 14%, transparent);
-	}
 	.meta {
 		font-size: 13px;
 		color: var(--text-3);
@@ -683,7 +653,9 @@
 		flex-wrap: wrap;
 		gap: 8px;
 	}
+	/* Two lines, so the device's name and details keep their room. */
 	.confirm span {
+		max-width: 270px;
 		font-size: 13px;
 		color: var(--text-2);
 	}

@@ -255,9 +255,9 @@
 
 		<section class="sync" aria-labelledby="sidebar-sync-title">
 			<h2 class="section" id="sidebar-sync-title">Sync</h2>
-			{#if devices.active.length}
+			{#if devices.list.length}
 				<ul class="paired">
-					{#each devices.active as d (d.id)}
+					{#each devices.list as d (d.id)}
 						<li>
 							<button
 								class="device"

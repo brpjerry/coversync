@@ -687,9 +687,8 @@ async fn event_streams_end_with_their_devices() {
     assert!(!still_valid(&app.state, &by_token).await);
     let by_new = bearer_of(&new);
     assert!(still_valid(&app.state, &by_new).await);
-    // Revoked: they end at the next check, as the browser's own doesn't.
-    app.call("POST", &format!("{path}/revoke"), &cookie, None)
-        .await;
+    // Removed: they end at the next check, as the browser's own doesn't.
+    app.call("DELETE", &path, &cookie, None).await;
     assert!(!still_valid(&app.state, &by_new).await);
     assert!(still_valid(&app.state, &cookie_header(&cookie)).await);
 }
@@ -883,7 +882,6 @@ async fn a_token_cant_manage_devices() {
             format!("/api/devices/{device}"),
             Some(json!({ "scope": "sync" })),
         ),
-        ("POST", format!("/api/devices/{device}/revoke"), None),
         ("DELETE", format!("/api/devices/{device}"), None),
         ("GET", format!("/api/pairings/{pending}"), None),
         ("DELETE", format!("/api/pairings/{pending}"), None),
@@ -907,7 +905,6 @@ async fn a_token_cant_manage_devices() {
         (d["name"].clone(), d["scope"].clone()),
         (json!("Pixel 8"), json!("manage"))
     );
-    assert_eq!(d["revoked_at"], Value::Null);
     assert_eq!(app.pairing(&cookie, &pending).await["state"], "waiting");
     assert_eq!(
         body(app.call("GET", "/api/pairing/setup", &cookie, None).await).await["setup"]["allow_http"],
@@ -916,45 +913,26 @@ async fn a_token_cant_manage_devices() {
 }
 
 #[tokio::test]
-async fn revoking_locks_the_device_out_at_once() {
+async fn removing_locks_the_device_out_at_once() {
     let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
     let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
 
-    let res = app
-        .call(
-            "POST",
-            &format!("/api/devices/{device}/revoke"),
-            &cookie,
-            None,
-        )
-        .await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert!(body(res).await["revoked_at"].is_i64());
+    let path = format!("/api/devices/{device}");
+    let res = app.call("DELETE", &path, &cookie, None).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let res = app.send(bearer("/api/status", &token)).await;
     assert_eq!(
         code_of(res).await,
         (StatusCode::UNAUTHORIZED, "invalid_token".into())
     );
-    // It's listed as revoked until removed.
-    let list = app.devices(&cookie).await;
-    assert!(list["devices"][0]["revoked_at"].is_i64());
-    let res = app
-        .call("DELETE", &format!("/api/devices/{device}"), &cookie, None)
-        .await;
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert_eq!(app.devices(&cookie).await["devices"], json!([]));
-    for (method, path) in [
-        ("DELETE", format!("/api/devices/{device}")),
-        ("POST", format!("/api/devices/{device}/revoke")),
-    ] {
-        let res = app.call(method, &path, &cookie, None).await;
-        assert_eq!(
-            code_of(res).await,
-            (StatusCode::NOT_FOUND, "no_device".into())
-        );
-    }
+    let res = app.call("DELETE", &path, &cookie, None).await;
+    assert_eq!(
+        code_of(res).await,
+        (StatusCode::NOT_FOUND, "no_device".into())
+    );
 }
 
 #[tokio::test]
@@ -985,14 +963,7 @@ async fn replacing_a_device_keeps_its_id() {
     assert_eq!(list["devices"].as_array().unwrap().len(), 1);
     assert_eq!(list["devices"][0]["created_at"], created);
 
-    // A revoked one comes back the same way, with the name and scope chosen.
-    app.call(
-        "POST",
-        &format!("/api/devices/{device}/revoke"),
-        &cookie,
-        None,
-    )
-    .await;
+    // It gets the name and scope chosen.
     let (_, code) = app
         .new_code(
             &cookie,
@@ -1003,12 +974,8 @@ async fn replacing_a_device_keeps_its_id() {
     assert_eq!(same, device);
     let d = &app.devices(&cookie).await["devices"][0];
     assert_eq!(
-        (
-            d["name"].clone(),
-            d["scope"].clone(),
-            d["revoked_at"].clone()
-        ),
-        (json!("Pixel 9"), json!("sync"), Value::Null)
+        (d["name"].clone(), d["scope"].clone()),
+        (json!("Pixel 9"), json!("sync"))
     );
 
     // There's nothing to replace.
@@ -1067,7 +1034,6 @@ async fn a_removed_devices_id_never_reaches_another() {
             format!("/api/devices/{second}"),
             Some(json!({ "name": "stale" })),
         ),
-        ("POST", format!("/api/devices/{second}/revoke"), None),
         ("DELETE", format!("/api/devices/{second}"), None),
     ] {
         let res = app.call(method, &path, &cookie, body).await;

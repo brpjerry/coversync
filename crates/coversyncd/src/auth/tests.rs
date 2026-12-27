@@ -437,7 +437,7 @@ async fn app_tokens_open_the_api_by_scope() {
             "{bad:?}"
         );
     }
-    app.state.auth.store().revoke_device(id, now()).unwrap();
+    app.state.auth.store().remove_device(id).unwrap();
     let res = app.send(bearer("/api/status", &token)).await;
     assert_eq!(
         code(res).await,

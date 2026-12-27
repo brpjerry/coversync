@@ -1006,13 +1006,9 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         settings.starts_with("event: settings") && settings.contains(r#""quiet_seconds":5"#),
         "{settings}"
     );
-    // A revoked device is turned away at once; the others aren't.
+    // A removed device is turned away at once; the others aren't.
     let (_, other) = d.device(Scope::Sync);
-    d.state
-        .auth
-        .store()
-        .revoke_device(id, coversync_core::now())
-        .unwrap();
+    d.state.auth.store().remove_device(id).unwrap();
     let res = d
         .call("GET", "/api/sync/v1/status", &token, None, &[])
         .await;
