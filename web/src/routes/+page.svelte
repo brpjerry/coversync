@@ -615,7 +615,7 @@
 			loaded = true;
 			lastAlbums = Date.now();
 			// Finished uploads' albums may be among them.
-			void uploads.albumsLoaded(inbox);
+			if (read.includes('inbox')) void uploads.albumsLoaded(inbox);
 		} catch (e) {
 			for (const of of read) stale.add(of);
 			toast((e as Error).message, 'error');
