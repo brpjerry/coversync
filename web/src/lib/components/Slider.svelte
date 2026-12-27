@@ -70,7 +70,8 @@
 		}[e.key];
 		if (to === undefined) return;
 		e.preventDefault();
-		onchange?.(move(to));
+		const next = move(to);
+		onchange?.(next);
 	}
 </script>
 

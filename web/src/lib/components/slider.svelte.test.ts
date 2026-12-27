@@ -23,7 +23,7 @@ function slider(start: number) {
 			heard.push(['input', to]);
 			props.value = to;
 		},
-		onchange: (to: number) => heard.push(['change', to])
+		onchange: ((to) => heard.push(['change', to])) as ((to: number) => void) | undefined
 	});
 	const heard: [string, number][] = [];
 	component = mount(Slider, { target: document.body, props });
@@ -38,7 +38,7 @@ function slider(start: number) {
 		el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 		flushSync();
 	};
-	return { el, heard, at, press };
+	return { props, el, heard, at, press };
 }
 
 // Bugs caught: 0, False positives: 0
@@ -73,7 +73,7 @@ it('stays where it is when the knob is grabbed beside its middle', () => {
 
 // Bugs caught: 0, False positives: 0
 it('moves with the keys of a slider, never past its ends', () => {
-	const { heard, press } = slider(150);
+	const { props, heard, press } = slider(150);
 	for (const key of ['ArrowRight', 'ArrowDown', 'PageUp', 'PageDown', 'End', 'ArrowUp', 'Home'])
 		press(key);
 	press('ArrowLeft');
@@ -82,4 +82,8 @@ it('moves with the keys of a slider, never past its ends', () => {
 	expect(heardAs('change')).toEqual([155, 150, 160, 150, 200, 200, 100, 100]);
 	// Only what changed: at an end, a key doesn't set the value again.
 	expect(heardAs('input')).toEqual([155, 150, 160, 150, 200, 100]);
+	// With no one to hear where a change ends, too.
+	props.onchange = undefined;
+	press('End');
+	expect(heard.at(-1)).toEqual(['input', 200]);
 });
