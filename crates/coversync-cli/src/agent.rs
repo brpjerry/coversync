@@ -190,9 +190,8 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
             *failures = 0;
             None
         }
-        // The engine asks for another go (the network or the server was
-        // away, or the Library kept changing). Its interval is for a try
-        // that got somewhere; ones that don't are spaced out.
+        // The engine asks for another go. Its interval is for a try that got
+        // somewhere; ones that don't are spaced out.
         (_, Some(wait)) => {
             *failures = if moved_on { 0 } else { *failures + 1 };
             Some(backoff(wait.as_secs(), 600, *failures))

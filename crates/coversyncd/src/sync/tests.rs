@@ -18,6 +18,7 @@ use coversync_protocol::{
 use futures_util::StreamExt;
 use tower::ServiceExt;
 
+use super::store::Flag;
 use crate::Shared;
 use crate::auth::store::Scope;
 use crate::samples::{self, PNG};
@@ -135,6 +136,13 @@ impl Daemon {
             .set_device_sync(device, &settings.normalize(&[]).unwrap())
             .unwrap();
         self.state.sync.changed();
+    }
+
+    /// Sync now, as in Sync setup.
+    pub(super) fn sync_now(&self, device: i64) {
+        let sync = &self.state.sync;
+        sync.store.set_flag(device, Flag::Sync, true).unwrap();
+        let _ = sync.requests.send(device);
     }
 
     /// The Library's files, by path, as a device following its structure
@@ -1014,7 +1022,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         "{moved}"
     );
     // Sync now, from Sync setup.
-    let _ = d.state.sync.requests.send(id);
+    d.sync_now(id);
     assert!(next_event(&mut stream).await.starts_with("event: sync"));
     // When it syncs by itself can change while its files don't.
     d.settings(
