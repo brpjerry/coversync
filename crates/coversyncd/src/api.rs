@@ -1626,9 +1626,14 @@ mod tests {
         previewed.unwrap().0
     }
 
-    /// Save Library setup as the web UI does.
+    /// Save Library setup as the web UI does, and wait for the scan that new
+    /// custom tags start: beside a test's own, it could store older tags last.
     async fn save_setup(state: &Shared, setup: LibrarySetup) -> SetupResponse {
         let saved = save_library_setup(State(state.clone()), Json(setup)).await;
+        while state.rescan.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        let _scanned = state.jobs.lock().await;
         saved.unwrap().0
     }
 
@@ -4096,7 +4101,7 @@ mod tests {
         );
     }
 
-    // Bugs caught: 0, False positives: 2
+    // Bugs caught: 0, False positives: 3
     #[tokio::test]
     async fn custom_tag_values_and_optional_import_plan_values() {
         let (state, lib_root, _dir) = editing_daemon();
