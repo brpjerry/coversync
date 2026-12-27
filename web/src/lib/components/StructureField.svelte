@@ -5,9 +5,9 @@
 	import Eye from '@lucide/svelte/icons/eye';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
-	import { api, type StructurePreview, type TagKind } from '#lib/api.ts';
+	import { api, type TagKind } from '#lib/api.ts';
 	import { fold } from '#lib/format.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 	import {
 		editEnter,
 		editTab,
@@ -20,8 +20,8 @@
 
 	interface Props {
 		value: string;
-		/** Library setup's separator: names take the first of a tag's values. */
-		separator: string;
+		/** Library setup's separator: names take the first of a tag's values. A device's go by the saved one. */
+		separator?: string;
 		/** The library folder, shown in front of the previewed paths. */
 		folder: string;
 		suggestions: string[];
@@ -45,8 +45,6 @@
 
 	const keyHintId = $props.id();
 	let textarea = $state<HTMLTextAreaElement>();
-	let preview = $state<StructurePreview | null>(null);
-	let previewError = $state<string | null>(null);
 	let varFilter = $state('');
 	/**
 	 * Collection scenario for `/api/library/preview`:
@@ -59,14 +57,10 @@
 	let tabMovesFocus = $state(false);
 
 	let lines = $derived(tokenizeStructure(value));
-	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
 
-	/** Configured collections (trimmed like Rust `str::trim()`, non-empty) plus any collection strings referenced in `{% if %}` conditions. */
-	let cleanCollections = $derived(
-		collections.map((c) => c.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')).filter(Boolean)
-	);
+	/** The configured collections, and those the structure's conditions name. */
 	let scenarioCollections = $derived([
-		...new Set([...cleanCollections, ...extractTemplateCollections(value)])
+		...new Set([...collections, ...extractTemplateCollections(value)])
 	]);
 	let showScenarios = $derived(scenarioCollections.length > 0 || /\bcollection\b/.test(value));
 	let effectivePreviewCollection = $derived(
@@ -75,34 +69,14 @@
 			: previewCollection
 	);
 
-	// Again after signing back in, if the last preview was refused.
-	// Send raw `value` (untrimmed) so `error_line` / `error_column` match the editor's lines.
-	$effect(() => {
-		void session.generation;
+	// The text goes as typed, not trimmed, so that an error's line and column match the editor's.
+	const asked = new LiveAnswer(() => {
 		void variables;
-		const structure = value;
-		const sep = separator;
-		const col = effectivePreviewCollection;
-		let current = true;
-		const timer = setTimeout(async () => {
-			try {
-				// A device's goes by the daemon's saved separator, which this page may not have yet.
-				const p = await api.preview(structure, device ? undefined : sep, col, device);
-				if (!current) return;
-				preview = p;
-				previewError = null;
-			} catch (e) {
-				// The preview is a convenience; saving still validates.
-				if (!current) return;
-				preview = null;
-				previewError = (e as Error).message;
-			}
-		}, 250);
-		return () => {
-			current = false;
-			clearTimeout(timer);
-		};
+		const [structure, sep, collection] = [value, separator, effectivePreviewCollection];
+		return () => api.preview(structure, sep, collection, device);
 	});
+	let preview = $derived(asked.value);
+	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
 
 	async function applyEdit(res: EditResult) {
 		const el = textarea;
@@ -142,7 +116,7 @@
 		const start = textarea?.selectionStart ?? text.length;
 		const end = textarea?.selectionEnd ?? text.length;
 		if (kind === 'collection') {
-			const sample = cleanCollections[0] || 'Soundtracks';
+			const sample = collections[0] || 'Soundtracks';
 			const quotes = sample.includes('"') ? "''" : '""';
 			const snippet = [
 				`{% if collection == ${quotes} %}`,
@@ -297,8 +271,8 @@
 			</div>
 		{/if}
 
-		{#if previewError}
-			<p class="muted">{previewError}</p>
+		{#if asked.error}
+			<p class="muted">{asked.error}</p>
 		{:else if preview?.error}
 			<p class="error icon-line">
 				<CircleX size={14} />

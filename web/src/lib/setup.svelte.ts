@@ -20,7 +20,7 @@ import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 import { undoAction } from './undo-saves';
 
-const sameList = (a: string[], b: string[]) =>
+export const sameList = (a: string[], b: string[]) =>
 	a.length === b.length && a.every((v, i) => v === b[i]);
 const copySubs = (subs: Substitution[]) => subs.map((s) => ({ ...s, tags: [...s.tags] }));
 const sameSubs = (a: Substitution[], b: Substitution[]) => JSON.stringify(a) === JSON.stringify(b);
@@ -29,10 +29,6 @@ const sameCustom = (a: CustomTag[], b: CustomTag[]) => JSON.stringify(a) === JSO
 const copyHide = (h: HideTracks): HideTracks => ({ enabled: h.enabled, patterns: [...h.patterns] });
 const sameHide = (a: HideTracks, b: HideTracks) =>
 	a.enabled === b.enabled && sameList(a.patterns, b.patterns);
-const defaultHide = (defaults: string[]): HideTracks => ({
-	enabled: false,
-	patterns: [...defaults]
-});
 
 class LibrarySetupStore extends SetupStore<SetupResponse> {
 	groups = $state<TagGroup[]>([]);
@@ -112,7 +108,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			this.notEditable = r.not_editable;
 			this.suggestions = r.suggestions;
 			this.artFileNames = r.art_file_names;
-			this.hideTrackDefaults = r.hide_track_defaults ?? [];
+			this.hideTrackDefaults = r.hide_track_defaults;
 		}
 		// With unsaved edits, the setup as saved (elsewhere, say) still moves
 		// under them, so Revert goes back to it.
@@ -137,10 +133,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.kinds = r.kinds;
 		this.albumKinds = r.album_kinds;
 		this.variables = r.variables;
-		const customTags = s.rules.custom_tags ?? [];
-		const hideTracks = s.rules.hide_tracks
-			? copyHide(s.rules.hide_tracks)
-			: defaultHide(r.hide_track_defaults ?? this.hideTrackDefaults);
 		this.saved = {
 			required: s.rules.required_tags,
 			folder: s.folder ?? '',
@@ -150,8 +142,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			splitAt: s.rules.split_at,
 			substitutions: s.rules.substitutions,
 			collections: s.rules.collections,
-			customTags,
-			hideTracks,
+			customTags: s.rules.custom_tags,
+			hideTracks: s.rules.hide_tracks,
 			structureUses: r.structure_uses,
 			structureRequires: r.structure_requires
 		};
@@ -173,8 +165,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		if (sameSubs(this.substitutions, was.substitutions))
 			this.substitutions = copySubs(s.rules.substitutions);
 		if (sameList(this.collections, was.collections)) this.collections = [...s.rules.collections];
-		if (sameCustom(this.customTags, was.customTags)) this.customTags = copyCustom(customTags);
-		if (sameHide(this.hideTracks, was.hideTracks)) this.hideTracks = copyHide(hideTracks);
+		if (sameCustom(this.customTags, was.customTags))
+			this.customTags = copyCustom(s.rules.custom_tags);
+		if (sameHide(this.hideTracks, was.hideTracks)) this.hideTracks = copyHide(s.rules.hide_tracks);
 		this.libraryProblem = r.library_problem;
 	}
 
@@ -190,8 +183,8 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		this.splitAt = [...s.rules.split_at];
 		this.substitutions = copySubs(s.rules.substitutions);
 		this.collections = [...s.rules.collections];
-		this.customTags = copyCustom(s.rules.custom_tags ?? []);
-		this.hideTracks = copyHide(this.saved.hideTracks);
+		this.customTags = copyCustom(s.rules.custom_tags);
+		this.hideTracks = copyHide(s.rules.hide_tracks);
 	}
 
 	label(id: string) {
@@ -210,18 +203,13 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 
 	removeCustomTag(index: number) {
 		const [removed] = this.customTags.splice(index, 1);
-		if (!removed?.id) return;
+		if (!removed.id) return;
 		this.required.delete(removed.id);
-		const next: Substitution[] = [];
-		for (const sub of this.substitutions) {
-			if (!sub.tags.includes(removed.id)) {
-				next.push(sub);
-				continue;
-			}
+		// A substitution that changed only this tag goes with it.
+		this.substitutions = this.substitutions.flatMap((sub) => {
 			const tags = sub.tags.filter((t) => t !== removed.id);
-			if (tags.length > 0) next.push({ ...sub, tags });
-		}
-		this.substitutions = next;
+			return tags.length || !sub.tags.length ? [{ ...sub, tags }] : [];
+		});
 	}
 
 	revert() {

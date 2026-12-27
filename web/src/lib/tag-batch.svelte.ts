@@ -7,7 +7,7 @@ import { api, ApiError, TagConflict, type Album, type AlbumTags } from './api';
 /** The built-in tags the batch sets: Collection, Album artist and Genre. */
 export const BATCH_KINDS = ['collection', 'album_artist', 'genre'] as const;
 /** The value to give each kind set; a kind left out keeps each album's own. '' clears (None). */
-export type BatchSet = Partial<Record<string, string>>;
+export type BatchSet = Record<string, string>;
 
 /** The value every track of the album has for `kind` ('' for none), or null when they differ. */
 export function albumValue(tags: AlbumTags, kind: string): string | null {
@@ -51,7 +51,7 @@ export function batchEdits(tags: AlbumTags, set: BatchSet): Record<number, Recor
 	const out: Record<number, Record<string, string>> = {};
 	for (const t of tags.tracks)
 		for (const [kind, value] of Object.entries(set))
-			if (value !== undefined && (t.values[kind] ?? '') !== value) (out[t.id] ??= {})[kind] = value;
+			if ((t.values[kind] ?? '') !== value) (out[t.id] ??= {})[kind] = value;
 	return out;
 }
 

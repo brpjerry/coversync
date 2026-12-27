@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
-	import { Tween } from 'svelte/motion';
 	import { fly, slide } from 'svelte/transition';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
@@ -28,7 +27,7 @@
 	import Toggle from './Toggle.svelte';
 	import type { ArtPlacement, TagKind } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
-	import { setup } from '#lib/setup.svelte.ts';
+	import { sameList, setup } from '#lib/setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 
 	interface Props {
@@ -55,10 +54,6 @@
 		if (!setup.coverage) return null;
 		const required = [...setup.required].map((id) => coverage.get(id)?.i ?? -1);
 		return albumSets.filter((s) => required.every((i) => s.has(i))).length;
-	});
-	const shown = new Tween(0, { duration: 600, easing: cubicOut });
-	$effect(() => {
-		if (meeting !== null) shown.target = meeting;
 	});
 	let ratio = $derived(setup.coverage?.albums ? (meeting ?? 0) / setup.coverage.albums : 0);
 
@@ -95,22 +90,14 @@
 		).length
 	);
 
-	// Core, Custom, and any group with required tags start open; after that, the user decides.
-	let open = $state<Record<string, boolean>>({});
-	let seeded = false;
-	$effect(() => {
-		if (!setup.loaded) return;
-		if (!seeded) {
-			seeded = true;
-			for (const g of setup.groups)
-				open[g.id] =
-					g.id === 'core' ||
-					g.id === 'custom' ||
-					setup.kinds.some((k) => k.group === g.id && setup.required.has(k.id));
-		} else if (setup.groups.some((g) => g.id === 'custom') && open['custom'] === undefined) {
-			open['custom'] = true;
-		}
-	});
+	/** The groups opened or closed by hand. */
+	let toggled = $state<Record<string, boolean>>({});
+	/** Until then, Core, Custom and any group with a required tag, as saved, are open. */
+	const isOpen = (g: (typeof groups)[number]) =>
+		toggled[g.id] ??
+		(g.id === 'core' ||
+			g.id === 'custom' ||
+			g.kinds.some((k) => setup.saved.required.includes(k.id)));
 
 	/** The cover file name as it will be saved (the daemon trims the same way). */
 	let artName = $derived(
@@ -129,17 +116,10 @@
 		['feat.', 'Ado feat. Eve', 'Ado|Eve'],
 		['(CV', 'Rin (CV. Riho)', 'Rin|Riho']
 	];
+	let morePhrases = $derived(PHRASES.filter((p) => !setup.splitAt.includes(p)));
 	let phrase = $state('');
-	/** As the daemon tells phrases apart: full-width ASCII and ASCII case aside. */
-	const phraseKey = (p: string) =>
-		p
-			.trim()
-			.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
-			.replace(/\u3000/g, ' ')
-			.replace(/[A-Z]/g, (c) => c.toLowerCase());
-	const hasPhrase = (p: string) => setup.splitAt.some((q) => phraseKey(q) === phraseKey(p));
 	let phraseExamples = $derived(
-		PHRASE_EXAMPLES.filter(([p]) => hasPhrase(p)).map(([, from, to]) => ({
+		PHRASE_EXAMPLES.filter(([p]) => setup.splitAt.includes(p)).map(([, from, to]) => ({
 			from,
 			to: to.replace('|', () => setup.separator)
 		}))
@@ -147,7 +127,7 @@
 	function addPhrase(p: string) {
 		const t = p.trim();
 		if (!t) return;
-		if (!hasPhrase(t)) setup.splitAt = [...setup.splitAt, t];
+		if (!setup.splitAt.includes(t)) setup.splitAt = [...setup.splitAt, t];
 		phrase = '';
 	}
 	const removePhrase = (p: string) => (setup.splitAt = setup.splitAt.filter((q) => q !== p));
@@ -187,8 +167,7 @@
 	}
 
 	let hidePatternsAtDefault = $derived(
-		setup.hideTracks.patterns.length === setup.hideTrackDefaults.length &&
-			setup.hideTracks.patterns.every((p, i) => p === setup.hideTrackDefaults[i])
+		sameList(setup.hideTracks.patterns, setup.hideTrackDefaults)
 	);
 </script>
 
@@ -239,9 +218,7 @@
 				folder={setup.folder}
 				suggestions={setup.suggestions}
 				variables={setup.variables}
-				collections={setup.collections
-					.map((name) => name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, ''))
-					.filter(Boolean)}
+				collections={setup.collections.map((name) => name.trim()).filter(Boolean)}
 				label={(id) => setup.label(id)}
 			/>
 			<div class="restructure">
@@ -352,9 +329,9 @@
 					</li>
 				</ul>
 			</div>
-			{#if PHRASES.some((p) => !hasPhrase(p))}
+			{#if morePhrases.length}
 				<div class="name-suggestions" role="group" aria-label="Common phrases">
-					{#each PHRASES.filter((p) => !hasPhrase(p)) as p (p)}
+					{#each morePhrases as p (p)}
 						<button class="suggestion joined" onclick={() => addPhrase(p)}>+ {p}</button>
 					{/each}
 				</div>
@@ -572,7 +549,7 @@
 					<span class="impact-text muted">Checking Inbox…</span>
 				{:else}
 					<span class="impact-text">
-						<b class="tabular">{count(Math.round(shown.current))}</b>
+						<b class="tabular">{count(meeting)}</b>
 						of {count(setup.coverage?.albums ?? 0)} Inbox albums
 						{setup.required.size
 							? 'have all required tags (including autofill)'
@@ -588,13 +565,14 @@
 
 			{#snippet tagGroup(g: (typeof groups)[number])}
 				{const state = $derived(groupState(g.kinds))}
-				<div class={['group', { open: open[g.id] }]}>
+				{const open = $derived(isOpen(g))}
+				<div class={['group', { open }]}>
 					<div class="group-head">
 						<button
 							class="group-toggle"
-							aria-expanded={open[g.id]}
+							aria-expanded={open}
 							aria-controls="group-{g.id}"
-							onclick={() => (open[g.id] = !open[g.id])}
+							onclick={() => (toggled[g.id] = !open)}
 						>
 							<span class="chevron"><ChevronRight size={16} /></span>
 							<span class="group-label">{g.label}</span>
@@ -609,9 +587,7 @@
 							<input
 								type="checkbox"
 								checked={state.all}
-								{@attach (el: HTMLInputElement) => {
-									el.indeterminate = state.some;
-								}}
+								indeterminate={state.some}
 								onchange={(e) =>
 									setup.setAll(
 										g.kinds.map((k) => k.id),
@@ -621,7 +597,7 @@
 							/>
 						</label>
 					</div>
-					{#if open[g.id]}
+					{#if open}
 						<ul
 							id="group-{g.id}"
 							class="kinds"
@@ -907,7 +883,6 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font: inherit;
 		text-align: right;
 	}
 	.ext {

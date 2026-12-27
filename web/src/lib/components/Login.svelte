@@ -27,7 +27,6 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!password || busy) return;
 		busy = true;
 		problem = await session.login(password);
 		busy = false;

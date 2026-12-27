@@ -189,7 +189,6 @@
 		/* Over the player (40), under dialogs (45). */
 		z-index: 44;
 		width: 380px;
-		max-width: calc(100vw - 32px);
 		display: grid;
 		grid-template-rows: auto minmax(0, 1fr);
 		max-height: min(460px, calc(100dvh - var(--topbar-h) - var(--dock, 0px) - 48px));
@@ -310,7 +309,6 @@
 			right: 12px;
 			left: 12px;
 			width: auto;
-			max-width: none;
 			bottom: calc(var(--dock, 0px) + 12px);
 		}
 	}

@@ -100,11 +100,8 @@
 
 	/** What a device's sync settings come to, in a line. */
 	function syncSummary(s: DeviceSettings) {
-		const structure = s.structure
-			?.replace(/[ \t\r\n]+/g, (run) => (/[\r\n]/.test(run) ? ' ' : run))
-			.trim();
 		return [
-			structure ? `Structure: ${structure}` : 'Library folders',
+			s.structure ? `Structure: ${s.structure}` : 'Library folders',
 			s.audio.format === 'opus' && `Opus ${s.audio.bitrate} kbit/s`,
 			s.art.cover_file ? `cover file “${s.art.cover_name}”` : 'no cover file',
 			s.art.max_width && `max cover width ${s.art.max_width} px`,
@@ -290,7 +287,6 @@
 										{#if own}
 											<StructureField
 												bind:value={draft.structure}
-												separator={setup.saved.separator}
 												folder=""
 												suggestions={setup.suggestions}
 												variables={setup.variables}
@@ -573,7 +569,6 @@
 
 	.sync-summary {
 		color: var(--text-2);
-		white-space: pre-wrap;
 	}
 	.sync-edit {
 		grid-column: 2 / -1;
