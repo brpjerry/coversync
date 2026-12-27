@@ -21,8 +21,6 @@
 //!   and a program that isn't a browser all lack one or the other;
 //! - a POST of `application/json`, which a form can't send.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -52,26 +50,13 @@ const V1: &str = "/v1/";
 /// More than a command's arguments ever come to.
 const BODY_LIMIT: usize = 64 * 1024;
 
-/// Why a command wasn't run.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AppError {
-    /// The app has no such command: an older app, asked by a newer UI.
-    Unknown,
-    /// Its arguments aren't what the command takes.
-    Invalid(String),
-    /// It was tried and didn't work.
-    Failed(String),
-}
-
-/// A command's answer, once it has one: any JSON.
-pub type AppAnswer = Pin<Box<dyn Future<Output = Result<Value, AppError>> + Send>>;
-
 /// The app's commands for a server's pages.
 pub trait AppCommands: Send + Sync {
     /// Runs `command` with `args` (the request's JSON body) for a page of
-    /// `server`'s UI. Whatever it does must be safe for any script on that
-    /// page to ask for.
-    fn call(&self, server: &Upstream, command: &str, args: Value) -> AppAnswer;
+    /// `server`'s UI, and returns its answer; `None` if the app has no such
+    /// command (an older app, asked by a newer UI). Whatever it does must be
+    /// safe for any script on that page to ask for.
+    fn call(&self, server: &Upstream, command: &str, args: Value) -> Option<Value>;
 }
 
 /// Whether `path` is the app's, never the server's.
@@ -124,7 +109,6 @@ pub(crate) async fn answer(
     let Some(command) = path
         .strip_prefix(RESERVED)
         .and_then(|rest| rest.strip_prefix(V1))
-        .filter(|command| is_command_name(command))
         .map(str::to_owned)
     else {
         return unknown();
@@ -146,11 +130,9 @@ pub(crate) async fn answer(
     let Ok(args) = serde_json::from_slice::<Value>(&body) else {
         return error(StatusCode::BAD_REQUEST, "invalid", "Invalid JSON payload.");
     };
-    match commands.call(upstream, &command, args).await {
-        Ok(value) => json_response(StatusCode::OK, &value),
-        Err(AppError::Unknown) => unknown(),
-        Err(AppError::Invalid(why)) => error(StatusCode::BAD_REQUEST, "invalid", &why),
-        Err(AppError::Failed(why)) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", &why),
+    match commands.call(upstream, &command, args) {
+        Some(value) => json_response(StatusCode::OK, &value),
+        None => unknown(),
     }
 }
 
@@ -169,16 +151,6 @@ fn is_json(headers: &HeaderMap) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"))
-}
-
-/// A command's name: letters, digits, `-` and `_`, so nothing in it reads
-/// as another path.
-fn is_command_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// An error in the server's own shape (`{"error": …}`), with a `code` the
@@ -221,16 +193,6 @@ mod tests {
             "/api/hello",
         ] {
             assert!(!reserved(servers), "{servers}");
-        }
-    }
-
-    #[test]
-    fn a_command_name_is_one_path_segment() {
-        for name in ["capabilities", "open-settings", "media_keys", "v2"] {
-            assert!(is_command_name(name), "{name}");
-        }
-        for name in ["", "a/b", "..", "a%2fb", "a b", "é", &"a".repeat(65)] {
-            assert!(!is_command_name(name), "{name}");
         }
     }
 

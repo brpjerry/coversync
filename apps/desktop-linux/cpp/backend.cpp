@@ -166,13 +166,11 @@ void Backend::settingChanged(const QString &group, const QString &key, const QDB
 
 void Backend::openInBrowser(const QUrl &url)
 {
-    const QByteArray uri = url.toString(QUrl::FullyEncoded).toUtf8();
-    const rust::String target = browser_url(rust::Str(uri.constData(), static_cast<std::size_t>(uri.size())));
-    if (target.empty())
+    // Only web links: a page mustn't be able to have the system open a file or another app.
+    if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
         return;
-    const QUrl address(QString::fromUtf8(target.data(), static_cast<qsizetype>(target.size())));
-    if (!QDesktopServices::openUrl(address))
-        std::fprintf(stderr, "coversync: couldn't open %s in the browser\n", uri.constData());
+    if (!QDesktopServices::openUrl(url))
+        std::fprintf(stderr, "coversync: couldn't open %s in the browser\n", url.toEncoded().constData());
 }
 
 void Backend::renderTerminated(int status, int exitCode)

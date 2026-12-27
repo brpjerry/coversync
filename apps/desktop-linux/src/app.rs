@@ -12,13 +12,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use coversync_desktop_core::bridge::{Commands, Feature, Host};
 use coversync_desktop_core::local::Local;
-use coversync_desktop_core::sync::{self, Panel, Systemd};
+use coversync_desktop_core::sync::{self, Overview, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
 use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Store, server_arg};
-use coversync_proxy::{AboutApp, Cookies, Upstream};
+use coversync_proxy::{AboutApp, AppCommands, Cookies, Upstream};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use url::Url;
@@ -38,17 +38,29 @@ const TERMINATED_KILLED: i32 = 3;
 
 static APP: OnceLock<App> = OnceLock::new();
 
-/// The app, as the commands for the servers' pages see it
-/// ([`coversync_desktop_core::bridge`]).
+/// The app's commands for the servers' pages, which come through their
+/// proxies (see [`AppCommands`] for who may ask).
+///
+/// The interface only grows: a command or a feature is added, never changed,
+/// so an older app works with a newer UI and the other way round. The UI asks
+/// `capabilities` once and uses only what's listed.
 struct Desktop;
 
-impl Host for Desktop {
-    fn features(&self) -> Vec<Feature> {
-        vec![Feature::Notify, Feature::Settings]
-    }
-
-    fn open_settings(&self) {
-        qt::open_settings();
+impl AppCommands for Desktop {
+    fn call(&self, _server: &Upstream, command: &str, _args: Value) -> Option<Value> {
+        match command {
+            // `notify`: the page's notifications (the web's `Notification`)
+            // are shown as the desktop's, without asking the user first.
+            // `settings`: the app has a settings page of its own.
+            "capabilities" => Some(json!({ "version": 1, "features": ["notify", "settings"] })),
+            // Over the server's page, which learns nothing from it and can't
+            // reach into it.
+            "open-settings" => {
+                qt::open_settings();
+                Some(json!({}))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -127,7 +139,7 @@ impl App {
             Cookies::open(Some(config_dir.join("cookies.json"))),
             // The proxy logs it.
             Arc::new(|unreachable| App::get().show_fallback(Problem::unreachable(unreachable))),
-            Arc::new(Commands::new(Arc::new(Desktop))),
+            Arc::new(Desktop),
             local.clone(),
             Pairing {
                 tokens: Arc::new(Keychain::new(APP_ID)),
@@ -144,6 +156,7 @@ impl App {
         let first_url = match server.map(|server| runtime.block_on(shell.open(&server))) {
             Some(Ok(proxy)) => proxy.entry_url(),
             Some(Err(problem)) => {
+                problem.log();
                 shell.set_problem(Some(problem));
                 FALLBACK.to_owned()
             }
@@ -250,12 +263,9 @@ impl App {
     }
 
     /// What the settings page shows, as the answer to one of its commands.
-    fn settings(&self, reply: Reply) {
+    fn settings(&self) -> Result<Overview, Problem> {
         let (server, paired) = self.shown_server();
-        match self.sync.overview(server.as_deref(), paired) {
-            Ok(overview) => reply.ok(overview),
-            Err(problem) => reply.err(problem),
-        }
+        self.sync.overview(server.as_deref(), paired)
     }
 
     /// A pairing link was opened (`coversync://pair?server=…&code=…`, from
@@ -289,6 +299,7 @@ impl App {
             match self.shell.pair(&server, &link.code).await {
                 Ok(proxy) => qt::load(&proxy.entry_url()),
                 Err(problem) => {
+                    problem.log();
                     let message = format!("{}\n\n{}", problem.title, problem.message);
                     self.ask(&message, "OK", "").await;
                 }
@@ -324,7 +335,10 @@ impl App {
             }
             match self.shell.open(&server).await {
                 Ok(proxy) => qt::load(&proxy.entry_url()),
-                Err(problem) => self.show_fallback(problem),
+                Err(problem) => {
+                    problem.log();
+                    self.show_fallback(problem);
+                }
             }
         });
     }
@@ -347,11 +361,7 @@ impl App {
         };
         match request {
             Request::Status {} => reply.ok(Status {
-                server: self
-                    .shell
-                    .current()
-                    .and_then(|proxy| proxy.upstream())
-                    .map(|upstream| upstream.url()),
+                server: self.shown_server().0,
                 problem: self.shell.problem(),
                 remembered: self.shell.remembered(),
             }),
@@ -361,49 +371,34 @@ impl App {
             } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    match self.shell.switch(server, !without_token).await {
-                        Ok(proxy) => {
-                            // Under the lock, so a later switch can't open first.
-                            qt::load(&proxy.entry_url());
-                            reply.ok(());
-                        }
-                        Err(problem) => reply.err(problem),
-                    }
+                    let opened = self.shell.switch(server, !without_token).await;
+                    // Under the lock, so a later switch can't open first.
+                    reply.result(opened.map(|proxy| qt::load(&proxy.entry_url())));
                 });
             }
             Request::Check { server } => {
                 self.runtime.spawn(async move {
-                    match self.shell.probe(&server).await {
-                        Ok(probe) => reply.ok(probe),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(self.shell.probe(&server).await);
                 });
             }
             Request::Pair { server, code } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    match self.shell.pair(&server, &code).await {
-                        Ok(proxy) => {
-                            qt::load(&proxy.entry_url());
-                            reply.ok(());
-                        }
-                        Err(problem) => reply.err(problem),
-                    }
+                    let opened = self.shell.pair(&server, &code).await;
+                    reply.result(opened.map(|proxy| qt::load(&proxy.entry_url())));
                 });
             }
             Request::Forget { server } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    match self.shell.forget_server(&server).await {
-                        Ok(()) => reply.ok(()),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(self.shell.forget_server(&server).await);
                 });
             }
             // systemctl is waited for off the main thread, which is where
             // commands arrive.
             Request::Settings {} => {
-                self.runtime.spawn_blocking(move || self.settings(reply));
+                self.runtime
+                    .spawn_blocking(move || reply.result(self.settings()));
             }
             Request::SyncTurn { on } => {
                 self.runtime.spawn_blocking(move || {
@@ -411,10 +406,7 @@ impl App {
                     let turned = self.sync.turn(on, server.as_deref(), paired);
                     // Whether tracks play from the copy follows.
                     self.local.forget();
-                    match turned {
-                        Ok(()) => self.settings(reply),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(turned.and_then(|()| self.settings()));
                 });
             }
             Request::SyncChooseFolder {} => {
@@ -422,7 +414,8 @@ impl App {
                     let folder = match self.choose_folder().await {
                         Chosen::Folder(folder) => folder,
                         Chosen::Nothing => {
-                            self.runtime.spawn_blocking(move || self.settings(reply));
+                            self.runtime
+                                .spawn_blocking(move || reply.result(self.settings()));
                             return;
                         }
                         Chosen::Unavailable => {
@@ -437,10 +430,7 @@ impl App {
                     self.runtime.spawn_blocking(move || {
                         let set = self.sync.set_folder(folder.as_ref());
                         self.local.forget();
-                        match set {
-                            Ok(()) => self.settings(reply),
-                            Err(problem) => reply.err(problem),
-                        }
+                        reply.result(set.and_then(|()| self.settings()));
                     });
                 });
             }
@@ -482,4 +472,21 @@ fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|name| name.trim().to_owned())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_servers_ui_hears_what_the_app_can_do() {
+        let server = Upstream::parse("https://music.example/coversync/").unwrap();
+        let ask = |command| Desktop.call(&server, command, json!({}));
+        assert_eq!(
+            ask("capabilities"),
+            Some(json!({ "version": 1, "features": ["notify", "settings"] }))
+        );
+        assert_eq!(ask("connect"), None, "the fallback page's, not a server's");
+    }
 }

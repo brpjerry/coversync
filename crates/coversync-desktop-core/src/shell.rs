@@ -5,7 +5,7 @@
 //! between runs, to keep the webview's HTTP cache and local storage (sort,
 //! sidebar). A random port can be one that another server had. The proxies
 //! share one cookie jar, which keeps each server's cookies apart, and the
-//! app's commands for the servers' pages ([`crate::bridge`]).
+//! app's commands for the servers' pages ([`AppCommands`]).
 //!
 //! A server the app has paired with gets the app's token with every request
 //! ([`Shell::pair`]), from the keychain ([`crate::tokens`]). One it hasn't is
@@ -116,6 +116,16 @@ impl Problem {
             server: Some(server.url()),
             ..self
         }
+    }
+
+    /// Logs it: for where it ends up, such as the page's answer.
+    pub fn log(&self) {
+        let about = |part: &Option<String>| {
+            let part = part.as_ref();
+            part.map(|part| format!(" ({part})")).unwrap_or_default()
+        };
+        let (server, detail) = (about(&self.server), about(&self.detail));
+        tracing::warn!("{}{server}: {}{detail}", self.title, self.message);
     }
 
     fn no_proxy(err: std::io::Error, server: &Upstream) -> Self {
@@ -256,19 +266,12 @@ impl Shell {
     /// (one behind a login of its own, say). If it can't be reached, its
     /// page load says so.
     pub async fn open(&self, server: &str) -> Result<Proxy, Problem> {
-        let result = async {
-            let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
-            let upstream = self.with_token(upstream).await?;
-            let proxy = self.started_proxy(&upstream).await?;
-            self.show(proxy.clone());
-            self.set_problem(None);
-            Ok(proxy)
-        }
-        .await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
+        let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
+        let upstream = self.with_token(upstream).await?;
+        let proxy = self.started_proxy(&upstream).await?;
+        self.show(proxy.clone());
+        self.set_problem(None);
+        Ok(proxy)
     }
 
     /// Whether the window shows `server`'s UI, with nothing wrong: a launch
@@ -355,20 +358,13 @@ impl Shell {
     /// showing what it shows. A refused address's cookies (the check may
     /// have stored some) are forgotten.
     pub async fn probe(&self, server: &str) -> Result<Probe, Problem> {
-        let result = async {
-            let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
-            self.checked(&upstream).await?;
-            let url = upstream.url();
-            Ok(Probe {
-                paired: self.config.get().paired.contains_key(&url),
-                server: url,
-            })
-        }
-        .await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
+        let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
+        self.checked(&upstream).await?;
+        let url = upstream.url();
+        Ok(Probe {
+            paired: self.config.get().paired.contains_key(&url),
+            server: url,
+        })
     }
 
     /// The proxy for `upstream`, once its server has answered as coversync.
@@ -391,25 +387,8 @@ impl Shell {
     /// request to that server. The server is shown and saved, as after
     /// [`Shell::switch`]. Nothing is changed unless all of it worked.
     pub async fn pair(&self, server: &str, code: &str) -> Result<Proxy, Problem> {
-        let result = self.try_pair(server, code).await;
-        if let Err(problem) = &result {
-            log_refusal(Some(server), problem);
-        }
-        result
-    }
-
-    async fn try_pair(&self, server: &str, code: &str) -> Result<Proxy, Problem> {
         let upstream = Upstream::parse(server).map_err(|err| Problem::invalid(err, server))?;
         let url = upstream.url();
-        let code = code.trim();
-        if code.is_empty() || code.len() > MAX_CODE || !code.chars().all(is_code_char) {
-            return Err(Problem::new(
-                "Invalid pairing code",
-                "Enter an 8-character pairing code (such as K7QM-4ZTD) from Add device in \
-                 the server's Sync setup.",
-            )
-            .about(&upstream));
-        }
         let proxy = self.checked(&upstream).await?;
         // Before the code is spent: it works once.
         self.pairing
@@ -418,20 +397,16 @@ impl Shell {
             .await
             .map_err(|why| Problem::new("Can't store device token", why).about(&upstream))?;
         let paired = proxy
-            .pair(&upstream, code, &self.pairing.about)
+            .pair(&upstream, code.trim(), &self.pairing.about)
             .await
             .map_err(|err| Problem::pairing(err).about(&upstream))?;
-        let listed = if paired.name.is_empty() {
-            "the newly added device".to_owned()
-        } else {
-            format!("\"{}\"", paired.name)
-        };
         if !paired.manages {
             return Err(Problem::new(
                 "Sync-only pairing code",
                 format!(
                     "The desktop app requires a Manage and sync code. Create one in Add \
-                     device, and remove {listed} from the server's devices."
+                     device, and remove \"{}\" from the server's devices.",
+                    paired.name
                 ),
             )
             .about(&upstream));
@@ -447,8 +422,9 @@ impl Shell {
                         "Couldn't save device token",
                         format!(
                             "Pairing succeeded, but the token couldn't be saved to the \
-                             keychain. Remove {listed} from the server's devices and pair \
-                             again."
+                             keychain. Remove \"{}\" from the server's devices and pair \
+                             again.",
+                            paired.name
                         ),
                     )
                 }
@@ -555,24 +531,14 @@ impl Shell {
     /// Picks `server`, or with `None` tries the current one again, and checks
     /// that it's a coversync server. Only then is a new server shown and
     /// saved, so a typo can't replace an address that works. A failed retry
-    /// of the current server becomes the page's problem. Refusals are
-    /// logged, and a refused new address's cookies (the check may have
-    /// stored some) are forgotten.
+    /// of the current server becomes the page's problem. A refused new
+    /// address's cookies (the check may have stored some) are forgotten.
     ///
     /// Without `with_token`, a paired server gets no token and its own login
     /// shows. This is the way in when the token can't be had (a keychain
     /// that can't be read) or is no use (the device was removed). The
     /// pairing itself stays as it is.
     pub async fn switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
-        let address = server.clone();
-        let result = self.try_switch(server, with_token).await;
-        if let Err(problem) = &result {
-            log_refusal(address.as_deref(), problem);
-        }
-        result
-    }
-
-    async fn try_switch(&self, server: Option<String>, with_token: bool) -> Result<Proxy, Problem> {
         let (upstream, new) = match server {
             Some(url) => {
                 let upstream = Upstream::parse(&url).map_err(|err| Problem::invalid(err, &url))?;
@@ -626,33 +592,6 @@ impl Shell {
     }
 }
 
-/// More than a pairing code comes to, however it's written.
-const MAX_CODE: usize = 32;
-
-/// What a pairing code is written with: the server reads it leniently
-/// (`k7qm 4ztd`, `K7QM-4ZTD`), so only what could never be one is refused
-/// here.
-fn is_code_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == ' '
-}
-
-fn log_refusal(address: Option<&str>, problem: &Problem) {
-    tracing::warn!(
-        "not showing {}: {}{}",
-        problem
-            .server
-            .as_deref()
-            .or(address)
-            .unwrap_or("the server"),
-        problem.message,
-        problem
-            .detail
-            .as_ref()
-            .map(|detail| format!(" ({detail})"))
-            .unwrap_or_default()
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
@@ -661,7 +600,6 @@ mod tests {
     use coversync_proxy::{Asker, LocalFile};
 
     use super::*;
-    use crate::bridge::{Commands, Feature, Host};
     use crate::tokens::Memory;
 
     /// A server that answers every request with `status`, and coversync's
@@ -717,12 +655,10 @@ mod tests {
 
     struct Notifies;
 
-    impl Host for Notifies {
-        fn features(&self) -> Vec<Feature> {
-            vec![Feature::Notify]
+    impl AppCommands for Notifies {
+        fn call(&self, _: &Upstream, _: &str, _: serde_json::Value) -> Option<serde_json::Value> {
+            Some(serde_json::json!({ "features": ["notify"] }))
         }
-
-        fn open_settings(&self) {}
     }
 
     /// This computer holds no tracks.
@@ -741,7 +677,7 @@ mod tests {
             config,
             Cookies::default(),
             Arc::new(|unreachable| REPORTS.lock().unwrap().push(unreachable.server)),
-            Arc::new(Commands::new(Arc::new(Notifies))),
+            Arc::new(Notifies),
             Arc::new(NoFiles),
             super::Pairing {
                 tokens,
@@ -1323,12 +1259,6 @@ mod tests {
         assert_eq!(refused.title, "Couldn't pair with server");
         assert_eq!(refused.message, "That pairing code isn't right.");
         assert_eq!(refused.server, Some(server.url()));
-        // What could never be a code isn't sent at all.
-        for junk in ["", "   ", "K7QM4ZTD; rm -rf", &"A".repeat(40), "ｋ７ｑｍ"] {
-            let refused = block(shell.pair(&server.url(), junk)).unwrap_err();
-            assert_eq!(refused.title, "Invalid pairing code", "{junk:?}");
-        }
-        assert_eq!(server.asked("/api/pair").len(), 1);
 
         assert!(pairing.tokens.servers().is_empty());
         assert_eq!(pairing.settings_text(), before);
@@ -1638,7 +1568,7 @@ mod tests {
             let body = answer.split_once("\r\n\r\n").unwrap().1;
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(body).unwrap(),
-                serde_json::json!({ "version": 1, "features": ["notify"] })
+                serde_json::json!({ "features": ["notify"] })
             );
         }
     }

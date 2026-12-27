@@ -11,14 +11,12 @@ use axum::extract::Request;
 use axum::http::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{Method, StatusCode, request};
 use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{
-    APP_HEADER, APP_PATH, AppAnswer, AppCommands, AppError, Cookies, Proxy, Upstream,
-};
+use coversync_proxy::{APP_HEADER, APP_PATH, AppCommands, Cookies, Proxy, Upstream};
 use serde_json::{Value, json};
 
 const CAPABILITIES: &str = "/__coversync-app/v1/capabilities";
 
-/// An app with two commands, which records what it was asked.
+/// An app with one command, which records what it was asked.
 #[derive(Default)]
 struct App {
     asked: Mutex<Vec<(String, String, Value)>>,
@@ -31,21 +29,12 @@ impl App {
 }
 
 impl AppCommands for App {
-    fn call(&self, server: &Upstream, command: &str, args: Value) -> AppAnswer {
+    fn call(&self, server: &Upstream, command: &str, args: Value) -> Option<Value> {
         self.asked
             .lock()
             .unwrap()
-            .push((server.url(), command.to_owned(), args.clone()));
-        let answer = match command {
-            "capabilities" => Ok(json!({ "version": 1, "features": ["notify"] })),
-            "check" => match args["n"].as_i64() {
-                Some(1) => Ok(json!(null)),
-                Some(_) => Err(AppError::Failed("It didn't work.".into())),
-                None => Err(AppError::Invalid("n has to be a number.".into())),
-            },
-            _ => Err(AppError::Unknown),
-        };
-        Box::pin(async move { answer })
+            .push((server.url(), command.to_owned(), args));
+        (command == "capabilities").then(|| json!({ "version": 1, "features": ["notify"] }))
     }
 }
 
@@ -374,27 +363,6 @@ async fn an_older_app_says_what_it_doesnt_know() {
             .await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
     }
-    assert_eq!(
-        app.asked().len(),
-        1,
-        "only the well-formed one was the app's to refuse"
-    );
-
-    // What a command makes of its arguments.
-    let check = |body: &'static str| {
-        let req = command(&window, "/__coversync-app/v1/check");
-        window.send(req.body(body.into()).unwrap())
-    };
-    assert_eq!(check(r#"{"n":1}"#).await.status(), StatusCode::OK);
-    let invalid = check(r#"{"n":"x"}"#).await;
-    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        json_of(invalid).await,
-        json!({ "error": "n has to be a number.", "code": "invalid" })
-    );
-    let failed = check(r#"{"n":2}"#).await;
-    assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_of(failed).await["code"], "failed");
     assert_eq!(log.len(), 0);
 }
 

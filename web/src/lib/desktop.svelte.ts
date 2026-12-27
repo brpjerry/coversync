@@ -7,9 +7,9 @@
 // it would reach the server.
 //
 // What the app offers is a list of features, asked for once
-// (crates/coversync-desktop-core/src/bridge.rs). Whatever depends on one is
-// used only when it's listed: an older app lists fewer, and a newer one may
-// list some this UI doesn't know.
+// (apps/desktop-linux/src/app.rs). Whatever depends on one is used only when
+// it's listed: an older app lists fewer, and a newer one may list some this
+// UI doesn't know.
 
 import { hello } from './api';
 
