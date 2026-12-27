@@ -991,52 +991,11 @@ pub(crate) async fn write_tags_inner(
     // write: everything that writes tracks, or shows or hides them, takes
     // it. The write, once begun, goes on if the request is dropped.
     let saved = exclusively(state, move |s| {
-        // The album the edits are for, as it is now: found by its tracks, at
-        // the paths the editor had them or ones a save moved them from. With
-        // none of them left, the one its id names, whose version then can't
-        // match: other tracks make another digest.
-        let current = match &body.base_tracks {
-            Some(tracks) => {
-                let tracks: Vec<(i64, String)> =
-                    tracks.iter().map(|t| (t.id, t.rel_path.clone())).collect();
-                match s.lib.album_of_tracks(&tracks)? {
-                    Some(album) => s.lib.album(&album)?,
-                    None => s.lib.album(&id)?,
-                }
-            }
-            None => s.lib.album(&id)?,
+        let (current, edits) = match find_edits(s, &id, &body)? {
+            Ok(found) => found,
+            Err(refused) => return Ok(Err(refused)),
         };
-        // Inbox files are read-only: an album's tags are edited on its way
-        // into the Library, and there.
-        if current
-            .as_ref()
-            .is_some_and(|d| d.album.collection == Collection::Inbox)
-        {
-            return Err(coversync_core::Error::ReadOnly(
-                "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-            ));
-        }
-        if current.as_ref().map(|d| &d.version) != Some(&body.version) {
-            return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
-                error: "This album has changed since it was loaded, so nothing was saved.",
-                album: current,
-            }))));
-        }
-        let current = current.ok_or(coversync_core::Error::NotFound)?;
         let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
-        let by_track = expand_unified_kinds(&ids, &body.album_kinds, &body.kinds)?;
-        let edits: Vec<(i64, Vec<(&str, String)>)> = ids
-            .iter()
-            .filter_map(|t| {
-                let mut kinds: Vec<(&str, String)> = by_track
-                    .get(t)?
-                    .iter()
-                    .map(|(id, v)| (id.as_str(), v.clone()))
-                    .collect();
-                kinds.sort();
-                Some((*t, kinds))
-            })
-            .collect();
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
         reclaim_copies(&s.lib)?;
@@ -1054,9 +1013,10 @@ pub(crate) async fn write_tags_inner(
         let mut kept = Some(HashMap::new());
         for (track, kinds) in &edits {
             let path = s.lib.track_file(*track)?;
+            let kinds: Vec<_> = kinds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             // Recorded as soon as it exists, so one left by coversyncd
             // stopping before it's in place or gone is found again.
-            let copy = tags::prepare_owned(&path, kinds, custom, |copy, file| {
+            let copy = tags::prepare_owned(&path, &kinds, custom, |copy, file| {
                 record_copy(&s.lib, copy, file)?;
                 recorded.extend(copy.to_str().map(String::from));
                 Ok(())
@@ -1076,50 +1036,14 @@ pub(crate) async fn write_tags_inner(
             }
             prepared.push((*track, copy));
         }
-        // Where the folder structure puts the album's files, with their tags
-        // as saved (the edited ones read from their copies), refused too.
-        let copies: HashMap<i64, &FsPath> = prepared
-            .iter()
-            .map(|(id, copy)| (*id, copy.copy.as_path()))
-            .collect();
-        let mut placed = Vec::new();
-        let mut pre_edit_dirs = std::collections::BTreeSet::new();
-        for t in &ids {
-            let path = s.lib.track_file(*t)?;
-            let ext = template::extension(&path);
-            let values = match copies.get(t).copied() {
-                Some(saved) => {
-                    if let Ok(before) = tags::read_kinds(&path, false, custom)
-                        && let Ok(dest) = template.render(&before.values, ext)
-                    {
-                        pre_edit_dirs.insert(scan::album_dir(&dest));
-                    }
-                    tags::read_kinds(saved, false, custom)?.values
-                }
-                None => {
-                    let v = tags::read_kinds(&path, false, custom)?.values;
-                    if let Ok(dest) = template.render(&v, ext) {
-                        pre_edit_dirs.insert(scan::album_dir(&dest));
-                    }
-                    v
-                }
-            };
-            placed.push((path, values));
-        }
-        // Refuse to split an album on Move all (no tag edits) or when
-        // the structure already split it before this edit (so unrelated
-        // tag edits can't split an album Move all just refused). An
-        // edit that itself causes the split (e.g. changing one track's
-        // album title) remains allowed.
-        let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
-        let plan = relocate::plan(&template, &root, &placed, custom, keep_together).map_err(
-            |e| match e {
-                coversync_core::Error::Invalid(m) => {
-                    coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                }
-                e => e,
-            },
-        )?;
+        // Where the album's files go, with their tags as saved, refused too.
+        let edited = prepared.iter().map(|(id, copy)| {
+            let saved = tags::read_kinds(&copy.copy, false, custom)?;
+            Ok((*id, saved.values))
+        });
+        let edited = edited.collect::<coversync_core::Result<_>>()?;
+        let closing = "Nothing was saved.";
+        let plan = plan_moves(s, &template, &root, custom, &ids, edited, closing)?;
         put_in_place(
             s,
             Placing {
@@ -1137,6 +1061,98 @@ pub(crate) async fn write_tags_inner(
     .await;
     crate::release_memory();
     saved?
+}
+
+/// An album's edits: tag kinds and their values, by track.
+type Edits = Vec<(i64, Vec<(String, String)>)>;
+
+/// The album `body`'s edits are for, as it is now, and the edits; or why
+/// nothing can be saved.
+pub(crate) fn find_edits(
+    s: &crate::AppState,
+    id: &str,
+    body: &TagWrite,
+) -> coversync_core::Result<Result<(AlbumDetail, Edits), TagWriteError>> {
+    // Found by its tracks, at the paths the editor had them or ones a save
+    // moved them from. With none of them left, the one its id names, whose
+    // version then can't match: other tracks make another digest.
+    let current = match &body.base_tracks {
+        Some(tracks) => {
+            let tracks: Vec<(i64, String)> =
+                tracks.iter().map(|t| (t.id, t.rel_path.clone())).collect();
+            match s.lib.album_of_tracks(&tracks)? {
+                Some(album) => s.lib.album(&album)?,
+                None => s.lib.album(id)?,
+            }
+        }
+        None => s.lib.album(id)?,
+    };
+    // Inbox files are read-only: an album's tags are edited on its way
+    // into the Library, and there.
+    if current
+        .as_ref()
+        .is_some_and(|d| d.album.collection == Collection::Inbox)
+    {
+        return Err(coversync_core::Error::ReadOnly(
+            "Inbox files are read-only. Import the album to edit its Library copy.".into(),
+        ));
+    }
+    if current.as_ref().map(|d| &d.version) != Some(&body.version) {
+        return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
+            error: "This album has changed since it was loaded, so nothing was saved.",
+            album: current,
+        }))));
+    }
+    let current = current.ok_or(coversync_core::Error::NotFound)?;
+    let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
+    let mut by_track = expand_unified_kinds(&ids, &body.album_kinds, &body.kinds)?;
+    let edits = ids.iter().filter_map(|t| {
+        let mut kinds: Vec<_> = by_track.remove(t)?.into_iter().collect();
+        kinds.sort();
+        Some((*t, kinds))
+    });
+    let edits = edits.collect();
+    Ok(Ok((current, edits)))
+}
+
+/// Where the folder structure puts an album's files `ids`, with the tag
+/// values `edited` gives for those with edits. Refused as [`relocate::plan`]
+/// does, with `closing` at the end.
+pub(crate) fn plan_moves(
+    s: &crate::AppState,
+    template: &Template,
+    root: &FsPath,
+    custom: &[rules::CustomTag],
+    ids: &[i64],
+    mut edited: HashMap<i64, HashMap<String, String>>,
+    closing: &str,
+) -> coversync_core::Result<relocate::Plan> {
+    let unedited = edited.is_empty();
+    let mut placed = Vec::new();
+    let mut pre_edit_dirs = std::collections::BTreeSet::new();
+    for t in ids {
+        let path = s.lib.track_file(*t)?;
+        let before = tags::read_kinds(&path, false, custom).map(|k| k.values);
+        if let Ok(before) = &before
+            && let Ok(dest) = template.render(before, template::extension(&path))
+        {
+            pre_edit_dirs.insert(scan::album_dir(&dest));
+        }
+        let values = edited.remove(t).map_or(before, Ok)?;
+        placed.push((path, values));
+    }
+    // Refuse to split an album on Move all (no tag edits) or when
+    // the structure already split it before this edit (so unrelated
+    // tag edits can't split an album Move all just refused). An
+    // edit that itself causes the split (e.g. changing one track's
+    // album title) remains allowed.
+    let keep_together = unedited || pre_edit_dirs.len() > 1;
+    relocate::plan(template, root, &placed, custom, keep_together).map_err(|e| match e {
+        coversync_core::Error::Invalid(m) => {
+            coversync_core::Error::Invalid(format!("{m} {closing}"))
+        }
+        e => e,
+    })
 }
 
 /// Files ready to be put in place by a save, or by undoing one: every one
@@ -1541,21 +1557,19 @@ pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::R
     for copy in lib.recorded_copies()? {
         let path = FsPath::new(&copy.path);
         let settled = match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() && m.dev() == copy.dev && m.ino() == copy.ino => {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {
-                        tracing::info!(path = copy.path, "removed a copy a stopped save left");
-                        true
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            path = copy.path,
-                            "couldn't remove a copy a stopped save left: {e}"
-                        );
-                        false
-                    }
+            Ok(m) if m.is_file() && m.ino() == copy.ino => match std::fs::remove_file(path) {
+                Ok(()) => {
+                    tracing::info!(path = copy.path, "removed a copy a stopped save left");
+                    true
                 }
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        path = copy.path,
+                        "couldn't remove a copy a stopped save left: {e}"
+                    );
+                    false
+                }
+            },
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => {
@@ -1887,6 +1901,7 @@ mod tests {
         assert_eq!(ids(&now), ids(&base));
     }
 
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_copy_a_stopped_save_left_goes_and_nothing_else_by_its_name() {
         let (state, root, _dir) = editing_daemon();
@@ -1900,6 +1915,10 @@ mod tests {
         let copy = left.copy.clone();
         std::mem::forget(left);
         assert!(copy.is_file());
+        // The disk has another number since, as a restart can give it.
+        let mut recorded = state.lib.recorded_copies().unwrap().remove(0);
+        recorded.dev += 1;
+        state.lib.record_copy(recorded).unwrap();
         // A recorded name that's another file now, and one named like a copy.
         let other = root.join("Record/.coversync-tmp-dead-1.flac");
         std::fs::write(&other, "someone's").unwrap();

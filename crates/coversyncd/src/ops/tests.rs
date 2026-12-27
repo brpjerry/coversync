@@ -15,10 +15,10 @@ use super::import::{ImportParams, execute_import_unified};
 use super::setup::{
     HideTracksPatch, InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
 };
-use super::tags::update_album_tags;
+use super::tags::{dry_run_album_tags, update_album_tags};
 use crate::Shared;
 use crate::events::Notice;
-use crate::samples::flac;
+use crate::samples::{flac, mp3};
 use crate::scan_now;
 use crate::suggest::{IdentifyRequest, Snapshot};
 
@@ -745,4 +745,86 @@ async fn hide_tracks_imports_copies_hides_and_edits() {
             .map(String::as_str),
         Some("J-Pop")
     );
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_dry_run_plans_the_moves_the_save_makes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = setup_state(tmp.path());
+    let mut setup = state.lib.library_setup().unwrap();
+    setup.structure = "{genre}/{album}/{disc_number}-{track_number} - {title}".into();
+    state.lib.set_library_setup(setup).unwrap();
+    let (one, two) = (
+        tmp.path().join("inbox/A/1.flac"),
+        tmp.path().join("inbox/A/2.mp3"),
+    );
+    flac(&one, &[]);
+    mp3(&two);
+    for (file, number) in [(one, "1"), (two, "2")] {
+        let kinds = [
+            ("title", "Song"),
+            ("artist", "Solo"),
+            ("album_artist", "Solo"),
+            ("album", "Drift"),
+            ("genre", "Pop"),
+            ("disc_number", "1"),
+            ("track_number", number),
+        ];
+        let kinds = kinds.map(|(kind, value)| (kind, value.to_string()));
+        coversync_core::tags::write(&file, &kinds, &[]).unwrap();
+    }
+    scan_now(&state);
+    let all = ListAlbumsParams {
+        collection: Collection::Inbox,
+        ..Default::default()
+    };
+    let import = ImportParams {
+        album_id: list_albums(&state, all).await.unwrap().albums[0].id.clone(),
+        ..Default::default()
+    };
+    let mut id = execute_import_unified(&state, import)
+        .await
+        .unwrap()
+        .album_id;
+    let ids: Vec<i64> = {
+        let album = state.lib.album(&id).unwrap().unwrap();
+        album.tracks.iter().map(|t| t.id).collect()
+    };
+    let root = state.lib.library_folder().unwrap().unwrap();
+    let places = || {
+        let place = |id: &i64| state.lib.track_file(*id).unwrap();
+        ids.iter().map(place).collect::<Vec<_>>()
+    };
+
+    let kinds = |pairs: &[(&str, &str)]| {
+        let pairs = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        pairs.collect::<HashMap<_, _>>()
+    };
+    for (album_tags, second) in [
+        (&[("disc_number", "02")][..], &[("track_number", "007")][..]),
+        (&[("disc_number", "3/4")], &[("track_number", "8/9")]),
+        (&[("album", " Renamed ")], &[("title", "Intro")]),
+        // An MP3's genre by its number, which reads as its name.
+        (&[], &[("genre", "17")]),
+    ] {
+        let version = state.lib.album(&id).unwrap().unwrap().version;
+        let edit = (kinds(album_tags), HashMap::from([(ids[1], kinds(second))]));
+        let (album, tracks) = edit.clone();
+        let plan = dry_run_album_tags(&state, id.clone(), version.clone(), album, tracks)
+            .await
+            .unwrap();
+        let planned = |file: &std::path::PathBuf| {
+            let mut moves = plan.planned_moves.iter();
+            let here = moves.find(|m| root.join(&m.from) == *file);
+            here.map_or(file.clone(), |m| root.join(&m.to))
+        };
+        let expected: Vec<_> = places().iter().map(planned).collect();
+        let saved = update_album_tags(&state, id, version, edit.0, edit.1)
+            .await
+            .unwrap();
+        assert_eq!(places(), expected);
+        assert_eq!(saved.files_moved, plan.planned_moves.len());
+        id = saved.album_id;
+    }
 }
