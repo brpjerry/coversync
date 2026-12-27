@@ -433,14 +433,14 @@ fn companions(
 }
 
 /// Remove each of `dirs` (relative to the Library folder) and the folders
-/// above it, short of the Library folder, while they're empty.
+/// above it, short of the Library folder, while they're empty or gone.
 fn prune(root: BorrowedFd<'_>, dirs: &[PathBuf]) {
     for dir in dirs {
         let mut d = dir.as_path();
         while let Ok((parent, name)) = split(d) {
-            let removed = open_dir(root, parent)
-                .is_ok_and(|fd| unlinkat(&fd, name, AtFlags::REMOVEDIR).is_ok());
-            if !removed {
+            let removed =
+                open_dir(root, parent).and_then(|fd| io(unlinkat(&fd, name, AtFlags::REMOVEDIR)));
+            if removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
                 break;
             }
             d = parent;
@@ -512,29 +512,18 @@ pub fn remove(
     dirs.dedup();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for dir in &dirs {
-        let (Ok(fd), Ok((parent, name))) = (open_dir(root_fd, dir), split(dir)) else {
-            continue;
-        };
-        let Ok(entries) = list(fd.as_fd()) else {
-            continue;
-        };
-        let only_covers = entries.iter().all(|(name, what)| {
-            *what == FileType::RegularFile && !own(name) && is_cover(&name.to_string_lossy())
-        });
-        if only_covers {
+        if let Ok(fd) = open_dir(root_fd, dir)
+            && let Ok(entries) = list(fd.as_fd())
+            && entries.iter().all(|(name, what)| {
+                *what == FileType::RegularFile && !own(name) && is_cover(&name.to_string_lossy())
+            })
+        {
             for (name, _) in &entries {
                 let _ = unlinkat(&fd, name.as_os_str(), AtFlags::empty());
             }
         }
-        if let Ok(parent) = open_dir(root_fd, parent) {
-            let _ = unlinkat(&parent, name, AtFlags::REMOVEDIR);
-        }
+        prune(root_fd, std::slice::from_ref(dir));
     }
-    let above: Vec<PathBuf> = dirs
-        .iter()
-        .filter_map(|d| d.parent().map(Path::to_path_buf))
-        .collect();
-    prune(root_fd, &above);
     (deleted.len(), failed)
 }
 
@@ -695,14 +684,15 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
 /// traded places trade back), and remove the folders that leaves empty. Gives
 /// the moves settled: their files are at neither their new places nor aside.
 fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord]) -> Vec<i64> {
-    // Whether the file is at `path`; an error when that can't be told.
+    // Whether the file is at `path`, by its inode alone: the disk can have
+    // another number after a restart. An error when that can't be told.
     let at = |r: &MoveRecord, path: &Path| -> io::Result<bool> {
         let (dir, name) = split(path)?;
         let fd = match open_dir(root, dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
             fd => fd?,
         };
-        Ok(entry(fd.as_fd(), name)?.is_some_and(|st| st.st_dev == r.dev && st.st_ino == r.ino))
+        Ok(entry(fd.as_fd(), name)?.is_some_and(|st| st.st_ino == r.ino))
     };
     let back = |r: &MoveRecord, from: &Path, to: &Path| {
         if !matches!(at(r, from), Ok(true)) {
@@ -721,9 +711,10 @@ fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord]) -> Vec<i64> {
         let name = r.staged.as_ref()?;
         Some(Path::new(&r.from).with_file_name(name))
     };
-    // From their new places aside (or, for files that didn't wait aside,
-    // straight back), then from aside back.
-    for r in records {
+    // From their new places aside (or, for covers, which didn't wait aside,
+    // straight back, the last first: it can be where an earlier one was),
+    // then from aside back.
+    for r in records.iter().rev() {
         let from = aside(r).unwrap_or_else(|| PathBuf::from(&r.from));
         back(r, Path::new(&r.to), &from);
     }
@@ -1116,21 +1107,29 @@ mod tests {
         }
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 1, False positives: 0
     #[test]
     fn a_stop_at_any_step_is_put_back() {
-        let (one, two, cover) = ("A/Old/1.flac", "A/Old/2.flac", "A/Old/cover.jpg");
-        for steps in 0..=5 {
+        // Two tracks trade places, and a cover takes the one another leaves.
+        let moves = [
+            ("A/Disc 2/1.flac", "A/Disc 2/2.flac"),
+            ("A/Disc 2/2.flac", "A/Disc 2/1.flac"),
+            ("A/Disc 2/cover.jpg", "B/Disc 1/cover.jpg"),
+            ("A/Disc 3/cover.jpg", "A/Disc 2/cover.jpg"),
+        ];
+        for steps in 0..=6 {
             let s = scratch();
-            for file in [one, two, cover] {
-                touch(&s.root.join(file), file);
+            for (from, _) in moves {
+                touch(&s.root.join(from), from);
             }
-            let staged = |seq| Some(staged_name("00000000000000aa", seq));
-            let records = [
-                record_of(&s, 0, one, staged(0), two),
-                record_of(&s, 1, two, staged(1), one),
-                record_of(&s, 2, cover, None, "A/New/cover.jpg"),
-            ];
+            let mut records = Vec::new();
+            for (seq, (from, to)) in (0..).zip(moves) {
+                let staged = (seq < 2).then(|| staged_name("00000000000000aa", seq));
+                let mut r = record_of(&s, seq, from, staged, to);
+                // Another number for the disk, as a restart can give it.
+                r.dev += 1;
+                records.push(r);
+            }
             s.lib.record_moves("00000000000000aa", &records).unwrap();
             let root = open_root(&s.root).unwrap();
             let aside = records[..2].iter().map(|r| (r, true));
@@ -1138,11 +1137,11 @@ mod tests {
                 step(root.as_fd(), r, aside).unwrap();
             }
             assert_eq!(recover(&s.lib).unwrap(), 0, "{steps}");
-            for file in [one, two, cover] {
-                assert_eq!(read(&s.root.join(file)), file, "{steps}");
+            for (from, _) in moves {
+                assert_eq!(read(&s.root.join(from)), from, "{steps}");
             }
-            assert_eq!(fs::read_dir(s.root.join("A/Old")).unwrap().count(), 3);
-            assert!(!s.root.join("A/New").exists(), "{steps}");
+            assert_eq!(fs::read_dir(s.root.join("A/Disc 2")).unwrap().count(), 3);
+            assert!(!s.root.join("B").exists(), "{steps}");
             assert!(s.lib.recorded_moves().unwrap().is_empty(), "{steps}");
         }
     }

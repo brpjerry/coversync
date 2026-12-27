@@ -584,6 +584,7 @@ pub struct MoveRecord {
     pub staged: Option<String>,
     /// Relative to the Library folder.
     pub to: String,
+    /// Not what tells the file: its disk can have another after a restart.
     pub dev: u64,
     pub ino: u64,
 }
