@@ -10,9 +10,6 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-/// How many recently shown servers keep their ports, besides the saved one.
-pub const KEEP_RECENT: usize = 8;
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -22,12 +19,6 @@ pub struct Config {
     /// has an origin of its own, the same in every run: its cache and the
     /// UI's settings in local storage are its own.
     pub ports: BTreeMap<String, u16>,
-    /// The servers in `ports`, the most recently shown first.
-    pub recent: Vec<String>,
-    /// Ports given up: one taken by something else when its server started,
-    /// or a server's dropped from `ports`. Their origins may still hold that
-    /// server's cache, so no other server ever gets them.
-    pub retired: Vec<u16>,
     /// The servers this computer is paired with, by URL: what each calls
     /// it. The tokens themselves are in the keychain, never here.
     pub paired: BTreeMap<String, Device>,
@@ -43,70 +34,14 @@ pub struct Device {
 }
 
 impl Config {
-    /// Records `url` as shown, on `port`: keeps the port for it (retiring the
-    /// one it had, if another), and drops the ports of servers that are
-    /// neither the saved one nor among the [`KEEP_RECENT`] most recently
-    /// shown, retiring them too. Returns the servers dropped.
-    pub fn shown(&mut self, url: &str, port: u16) -> Vec<String> {
-        if let Some(old) = self.ports.insert(url.to_owned(), port)
-            && old != port
-        {
-            self.retire(old);
-        }
-        self.recent.retain(|server| server != url);
-        self.recent.insert(0, url.to_owned());
-        let saved = self.server.as_ref();
-        let kept: Vec<&String> = self
-            .recent
-            .iter()
-            .filter(|server| Some(*server) != saved)
-            .take(KEEP_RECENT)
-            .chain(saved)
-            .collect();
-        let dropped: Vec<String> = self
-            .ports
-            .keys()
-            .filter(|server| !kept.contains(server))
-            .cloned()
-            .collect();
-        for server in &dropped {
-            if let Some(port) = self.ports.remove(server) {
-                self.retire(port);
-            }
-        }
-        let ports = &self.ports;
-        self.recent.retain(|server| ports.contains_key(server));
-        dropped
-    }
-
-    /// The ports `url`'s server mustn't get: other servers' and retired
-    /// ones.
-    pub fn taken_except(&self, url: &str) -> Vec<u16> {
-        self.ports
-            .iter()
-            .filter(|(server, _)| *server != url)
-            .map(|(_, port)| *port)
-            .chain(self.retired.iter().copied())
-            .collect()
-    }
-
-    /// Forgets `url`'s server: it's no longer the saved one, paired, or
-    /// among those shown, and its port is retired.
+    /// Forgets `url`'s server: it's no longer the saved one or paired, and
+    /// has no port.
     pub fn forget(&mut self, url: &str) {
         if self.server.as_deref() == Some(url) {
             self.server = None;
         }
         self.paired.remove(url);
-        self.recent.retain(|server| server != url);
-        if let Some(port) = self.ports.remove(url) {
-            self.retire(port);
-        }
-    }
-
-    fn retire(&mut self, port: u16) {
-        if !self.retired.contains(&port) {
-            self.retired.push(port);
-        }
+        self.ports.remove(url);
     }
 }
 
@@ -216,78 +151,6 @@ impl ConfigLock {
 mod tests {
     use super::*;
 
-    fn server(n: usize) -> String {
-        format!("http://server-{n}/")
-    }
-
-    #[test]
-    fn forgets_a_server_whole() {
-        let mut config = Config {
-            server: Some(server(0)),
-            ..Config::default()
-        };
-        config.shown(&server(0), 4000);
-        config.shown(&server(1), 4001);
-        for n in [0, 1] {
-            let device = Device {
-                id: n as i64,
-                name: "Laptop".into(),
-            };
-            config.paired.insert(server(n), device);
-        }
-        config.forget(&server(0));
-        assert_eq!(config.server, None);
-        assert_eq!(config.recent, [server(1)]);
-        assert_eq!(config.ports.keys().collect::<Vec<_>>(), [&server(1)]);
-        assert_eq!(config.paired.keys().collect::<Vec<_>>(), [&server(1)]);
-        assert!(
-            config.taken_except(&server(2)).contains(&4000),
-            "its port goes to no other server"
-        );
-        // One it never knew: nothing changes.
-        let before = serde_json::to_string(&config).unwrap();
-        config.forget(&server(9));
-        assert_eq!(serde_json::to_string(&config).unwrap(), before);
-    }
-
-    #[test]
-    fn keeps_the_saved_server_and_the_recent_ones() {
-        let mut config = Config {
-            server: Some(server(0)),
-            ..Config::default()
-        };
-        config.shown(&server(0), 1000);
-        let mut dropped = Vec::new();
-        for n in 1..=10 {
-            dropped.extend(config.shown(&server(n), 1000 + n as u16));
-        }
-        assert_eq!(dropped, [server(1), server(2)]);
-        assert_eq!(config.ports.len(), 1 + KEEP_RECENT);
-        assert_eq!(
-            config.ports.get(&server(0)),
-            Some(&1000),
-            "the saved one stays"
-        );
-        assert_eq!(config.recent.first(), Some(&server(10)));
-        assert_eq!(
-            config.retired,
-            [1001, 1002],
-            "dropped ports are never reused"
-        );
-        assert!(config.taken_except(&server(11)).contains(&1001));
-    }
-
-    #[test]
-    fn a_server_moved_off_its_port_retires_it() {
-        let mut config = Config::default();
-        config.shown(&server(1), 1000);
-        config.shown(&server(1), 2000);
-        assert_eq!(config.ports.get(&server(1)), Some(&2000));
-        assert_eq!(config.retired, [1000]);
-        assert_eq!(config.taken_except(&server(2)), [2000, 1000]);
-        assert_eq!(config.taken_except(&server(1)), [1000]);
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn settings_from_version_0_2_3_still_load() {
@@ -305,21 +168,6 @@ mod tests {
         assert_eq!(config.server.as_deref(), Some("http://a/"));
         assert_eq!(config.ports["http://a/"], 4000);
         assert_eq!(config.paired["http://a/"].name, "Laptop");
-    }
-
-    #[test]
-    fn reopening_the_saved_server_keeps_eight_others() {
-        let mut config = Config {
-            server: Some(server(0)),
-            ..Config::default()
-        };
-        for n in 0..=KEEP_RECENT {
-            config.shown(&server(n), 1000 + n as u16);
-        }
-        assert_eq!(config.ports.len(), 1 + KEEP_RECENT);
-        let dropped = config.shown(&server(0), 1000);
-        assert!(dropped.is_empty(), "{dropped:?}");
-        assert_eq!(config.ports.len(), 1 + KEEP_RECENT);
     }
 
     #[test]

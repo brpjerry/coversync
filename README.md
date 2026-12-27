@@ -880,11 +880,9 @@ network traffic from the window goes through a local proxy inside the app on
   served at `http://127.0.0.1:<port>/coversync/`.
 - Each server is assigned a persistent port across runs, giving it an isolated
   browser origin for cached pages, covers, and UI settings (sort order, sidebar
-  state). Ports are retained for the saved server and the 8 other most recently
-  used servers; an evicted server loses its cookies too, and its port is never
-  reassigned to another server. Rejected addresses also retain no cookies.
-  Retained server origins keep their cookies regardless of path prefix, and one
-  server's pages cannot send requests through another server's proxy.
+  state). A server keeps its port and cookies until you forget it. Rejected
+  addresses retain no cookies, unless a server you use is at the same origin.
+  One server's pages cannot send requests through another server's proxy.
 - The proxy stores each server's cookies separately and sends them just like a
   browser, so logins work normally and cookies never leak between servers.
   Persistent cookies (such as logins) are saved in `cookies.json` in the app's
