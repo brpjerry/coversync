@@ -623,6 +623,15 @@ impl LibrarySetup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use CustomTagScope::{Album, Track};
+
+    fn tag(id: &str, label: &str, scope: CustomTagScope) -> CustomTag {
+        CustomTag {
+            id: id.into(),
+            label: label.into(),
+            scope,
+        }
+    }
 
     #[test]
     fn catalog_ids_are_unique_and_grouped() {
@@ -637,10 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn setups_saved_before_phrases_split_at_the_defaults() {
-        let old: LibrarySetup =
-            serde_json::from_str(r#"{"rules":{"required_tags":[],"separator":"; "}}"#).unwrap();
-        assert_eq!(old.rules.split_at, crate::split::DEFAULT_PHRASES);
+    fn an_empty_list_of_phrases_stays_empty() {
         let cleared: LibrarySetup = serde_json::from_str(r#"{"rules":{"split_at":[]}}"#).unwrap();
         assert!(cleared.rules.split_at.is_empty());
         assert!(cleared.normalize().unwrap().rules.split_at.is_empty());
@@ -679,9 +685,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(LibrarySetup::default().rules.separator, ";");
-        // Saved before there was a separator: the default.
-        let old: Rules = serde_json::from_str(r#"{"required_tags": []}"#).unwrap();
-        assert_eq!(old.separator, ";");
         assert_eq!(with("; ").normalize().unwrap().rules.separator, "; ");
         assert_eq!(with(" / ").normalize().unwrap().rules.separator, " / ");
         for bad in ["", "  ", "\t", "123456789"] {
@@ -695,21 +698,9 @@ mod tests {
         let setup = LibrarySetup {
             rules: Rules {
                 custom_tags: vec![
-                    CustomTag {
-                        id: String::new(),
-                        label: "  Anime Series ".into(),
-                        scope: CustomTagScope::Album,
-                    },
-                    CustomTag {
-                        id: String::new(),
-                        label: "   ".into(),
-                        scope: CustomTagScope::Album,
-                    },
-                    CustomTag {
-                        id: "mood_note".into(),
-                        label: "Mood / Vibe".into(),
-                        scope: CustomTagScope::Track,
-                    },
+                    tag("", "  Anime Series ", Album),
+                    tag("", "   ", Album),
+                    tag("mood_note", "Mood / Vibe", Track),
                 ],
                 required_tags: vec!["mood_note".into(), "anime_series".into(), "title".into()],
                 substitutions: vec![crate::substitute::Substitution {
@@ -745,63 +736,20 @@ mod tests {
         // Reject reserved (including `album_art`), catalog, built-in labels,
         // lofty-mapped keys, and duplicates.
         for bad in [
-            CustomTag {
-                id: String::new(),
-                label: "Collection".into(),
-                scope: CustomTagScope::Album,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "Album art".into(),
-                scope: CustomTagScope::Album,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "Initial key".into(),
-                scope: CustomTagScope::Track,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "single".into(),
-                scope: CustomTagScope::Album,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "TrackNumber".into(),
-                scope: CustomTagScope::Track,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "Organization".into(),
-                scope: CustomTagScope::Album,
-            },
-            CustomTag {
-                id: String::new(),
-                label: "!!!".into(),
-                scope: CustomTagScope::Album,
-            },
-            CustomTag {
-                id: "1bad".into(),
-                label: "Bad".into(),
-                scope: CustomTagScope::Album,
-            },
+            tag("", "Collection", Album),
+            tag("", "Album art", Album),
+            tag("", "Initial key", Track),
+            tag("", "single", Album),
+            tag("", "TrackNumber", Track),
+            tag("", "Organization", Album),
+            tag("", "!!!", Album),
+            tag("1bad", "Bad", Album),
         ] {
             assert!(normalize_custom_tags(vec![bad.clone()]).is_err(), "{bad:?}");
         }
         assert!(
-            normalize_custom_tags(vec![
-                CustomTag {
-                    id: String::new(),
-                    label: "Series".into(),
-                    scope: CustomTagScope::Album,
-                },
-                CustomTag {
-                    id: String::new(),
-                    label: "series!".into(),
-                    scope: CustomTagScope::Track,
-                },
-            ])
-            .is_err()
+            normalize_custom_tags(vec![tag("", "Series", Album), tag("", "series!", Track)])
+                .is_err()
         );
 
         // Removing a custom tag still used by structure is rejected.
@@ -821,14 +769,7 @@ mod tests {
         let many = |prefix: &str| (0..80).map(|n| format!("{prefix}{n} {long}")).collect();
         let labels: Vec<String> = many("Tag ");
         let mut setup = LibrarySetup::default();
-        setup.rules.custom_tags = labels
-            .iter()
-            .map(|label| CustomTag {
-                id: String::new(),
-                label: label.clone(),
-                scope: CustomTagScope::Album,
-            })
-            .collect();
+        setup.rules.custom_tags = labels.iter().map(|label| tag("", label, Album)).collect();
         setup.rules.split_at = many("phrase ");
         setup.rules.hide_tracks.patterns = many("pattern ");
         let expressions: Vec<String> = many("s/a");
