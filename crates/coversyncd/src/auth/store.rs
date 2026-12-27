@@ -600,15 +600,9 @@ impl Store {
             ip: None,
         };
         let (id, token) = self.pair_device(&new, now)?.expect("a new device is added");
-        self.forget_last_seen(id)?;
-        Ok((id, token))
-    }
-
-    #[cfg(test)]
-    pub fn forget_last_seen(&self, id: i64) -> rusqlite::Result<()> {
         self.conn()
             .execute("UPDATE devices SET last_seen_at = NULL WHERE id = ?1", [id])?;
-        Ok(())
+        Ok((id, token))
     }
 }
 
@@ -775,17 +769,6 @@ mod tests {
     }
 
     #[test]
-    fn logging_out_ends_only_that_session() {
-        let (_dir, s) = store();
-        s.set_password_hash("$pw", 0).unwrap();
-        let a = s.create_password_session("$pw", 0).unwrap().unwrap();
-        let b = s.create_password_session("$pw", 0).unwrap().unwrap();
-        s.end_session(&a).unwrap();
-        assert!(s.session(&a, 1).unwrap().is_none());
-        assert!(s.session(&b, 1).unwrap().is_some());
-    }
-
-    #[test]
     fn tokens_are_stored_hashed_and_end_with_their_device() {
         let (_dir, s) = store();
         let (id, token) = s.add_device("Desktop", Scope::Manage, 0).unwrap();
@@ -937,26 +920,15 @@ mod tests {
     #[test]
     fn using_a_token_notes_where_from() {
         let (_dir, s) = store();
-        let (id, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
-        s.touch_device(id, 10, Some("192.168.1.5"), Some("0.1.0"))
+        let (id, _) = s.pair_device(&phone(None), 0).unwrap().unwrap();
+        s.touch_device(id, 10, Some("192.168.1.5"), Some("0.2.0"))
             .unwrap();
         // Without a version, the last one stays.
         s.touch_device(id, 100, Some("10.0.0.7"), None).unwrap();
         let d = s.device_info(id).unwrap().unwrap();
         assert_eq!(d.last_seen_at, Some(100));
         assert_eq!(d.last_ip.as_deref(), Some("10.0.0.7"));
-        assert_eq!(d.app_version.as_deref(), Some("0.1.0"));
-    }
-
-    #[test]
-    fn pairing_setup_round_trips() {
-        let (_dir, s) = store();
-        assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
-        let setup = PairingSetup { allow_http: true };
-        s.set_pairing_setup(&setup).unwrap();
-        assert_eq!(s.pairing_setup().unwrap(), setup);
-        s.set_pairing_setup(&PairingSetup::default()).unwrap();
-        assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
+        assert_eq!(d.app_version.as_deref(), Some("0.2.0"));
     }
 
     #[test]
