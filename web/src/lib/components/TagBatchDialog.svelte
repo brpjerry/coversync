@@ -141,7 +141,7 @@
 
 	/** A value as the counts name it. */
 	function named(kind: string, value: string | null) {
-		if (value === null) return 'varies within album';
+		if (value === null) return 'tracks differ';
 		if (value === '') return kind === 'collection' ? 'None' : 'empty';
 		return value;
 	}
@@ -267,7 +267,7 @@
 									class={{ changed: changed(kind), invalid: emptied(kind) }}
 									bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
 									options={suggestions[kind]}
-									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
+									placeholder={mixed[kind] ? 'Tracks differ (leave blank to keep)' : ''}
 								/>
 							{/if}
 							{#if emptied(kind)}

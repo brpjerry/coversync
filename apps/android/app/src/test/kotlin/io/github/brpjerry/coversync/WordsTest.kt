@@ -44,7 +44,7 @@ class WordsTest {
         val track = Track(id = 1, title = "", artist = "", duration = 0, format = "FLAC")
         assertEquals("FLAC · 16/44.1", track.copy(bitDepth = 16, sampleRate = 44_100, bitrate = 900).quality())
         assertEquals("FLAC · 24/96", track.copy(bitDepth = 24, sampleRate = 96_000).quality())
-        assertEquals("MP3 · 320 kbps", track.copy(format = "MP3", sampleRate = 44_100, bitrate = 320).quality())
+        assertEquals("MP3 · 320 kbit/s", track.copy(format = "MP3", sampleRate = 44_100, bitrate = 320).quality())
         assertEquals("FLAC", track.quality())
     }
 

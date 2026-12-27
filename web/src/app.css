@@ -459,6 +459,9 @@ textarea.input {
 .input::placeholder {
 	color: var(--text-3);
 }
+.input:placeholder-shown {
+	text-overflow: ellipsis;
+}
 .input:hover:where(:read-write) {
 	border-color: var(--border-strong);
 }

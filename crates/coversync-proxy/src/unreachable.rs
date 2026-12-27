@@ -169,7 +169,7 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
     }
     // hyper-util's name for a failed name lookup.
     if causes.iter().any(|e| e.to_string() == "dns error") {
-        return with_raw("Could not resolve hostname.");
+        return with_raw("Couldn't resolve hostname.");
     }
     let kind = causes
         .iter()
@@ -218,7 +218,7 @@ mod tests {
         let lookup =
             io::Error::other("failed to lookup address information: Name or service not known");
         let (reason, detail) = describe(&Lookup(lookup));
-        assert_eq!(reason, "Could not resolve hostname.");
+        assert_eq!(reason, "Couldn't resolve hostname.");
         assert_eq!(
             detail.as_deref(),
             Some("failed to lookup address information: Name or service not known")

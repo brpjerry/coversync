@@ -582,7 +582,7 @@ pub fn execute(
         if !plan.disagree.is_empty() {
             let labels: Vec<String> = plan.disagree.iter().map(|k| label_of(k)).collect();
             reasons.push(format!(
-                "Tracks have different values for {}, which the folder structure requires to match across the album.",
+                "Tracks differ in {}, which the folder structure requires to match across the album.",
                 labels.join(", ")
             ));
         }

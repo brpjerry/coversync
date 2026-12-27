@@ -161,7 +161,7 @@ pub async fn pair(
     timeout: Duration,
 ) -> Result<Paired, PairError> {
     let client = crate::client()
-        .map_err(|e| PairError::new(format!("Failed to initialize HTTP client: {e}.")))?;
+        .map_err(|e| PairError::new(format!("Couldn't initialize HTTP client: {e}.")))?;
     let mut body = json!({ "code": code });
     for (name, value) in [
         ("platform", &about.platform),

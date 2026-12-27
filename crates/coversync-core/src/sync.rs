@@ -114,7 +114,7 @@ impl DeviceSettings {
         }
         if !AutoSync::QUIET_RANGE.contains(&self.auto.quiet_seconds) {
             return Err(Error::Invalid(format!(
-                "Auto-sync delay must be between {} and {} seconds.",
+                "Wait after changes must be between {} and {} seconds.",
                 AutoSync::QUIET_RANGE.start(),
                 AutoSync::QUIET_RANGE.end()
             )));
@@ -123,7 +123,7 @@ impl DeviceSettings {
             && !ART_WIDTHS.contains(&width)
         {
             return Err(Error::Invalid(format!(
-                "Max art width must be between {} and {} pixels, or left empty for no limit.",
+                "Max cover art width must be between {} and {} pixels, or left empty for no limit.",
                 ART_WIDTHS.start(),
                 ART_WIDTHS.end()
             )));

@@ -11,7 +11,7 @@
 		allTags: boolean;
 		/** Fields open per track. */
 		perTrack: string[];
-		/** Other tags in the files whose "Differs per track" is open. */
+		/** Other tags in the files whose "Tracks differ" is open. */
 		otherTags: string[];
 	}
 
@@ -218,7 +218,7 @@
 			if (!latest()) return;
 			// The tag list always has kinds once it's loaded.
 			if (!setup.kinds.length) {
-				failed = 'Could not load tag catalog.';
+				failed = "Couldn't load tag catalog.";
 				return;
 			}
 			// Read from the album as it is now: tracks and values from another
@@ -390,7 +390,7 @@
 	);
 	/**
 	 * Every track goes in the collection; None ('') takes them out of theirs;
-	 * null ("Differs per track") keeps each one's.
+	 * null ("Tracks differ") keeps each one's.
 	 */
 	function setCollection(value: string | null) {
 		for (const id of ids) (form[id] ??= {})[COLLECTION] = value ?? valueOf(base, id, COLLECTION);
@@ -441,8 +441,8 @@
 			return 'Cleared on all tracks';
 		if (now !== null) return '';
 		return ids.some((id) => changed(form, base, id, kind))
-			? 'Differs per track'
-			: 'Mixed (leave blank to keep)';
+			? 'Tracks differ'
+			: 'Tracks differ (leave blank to keep)';
 	}
 
 	function revert() {
@@ -596,7 +596,7 @@
 							{value}
 							options={[
 								...(value === null || shared(base, ids, COLLECTION) === null
-									? [{ value: null, label: 'Differs per track' }]
+									? [{ value: null, label: 'Tracks differ' }]
 									: []),
 								{ value: '', label: 'None' },
 								...collections.map((c) => ({ value: c, label: c }))
@@ -738,7 +738,7 @@
 											ontoggle={(e) =>
 												e.currentTarget.open ? otherOpen.add(o.key) : otherOpen.delete(o.key)}
 										>
-											<summary><ChevronRight size={13} /> Differs per track</summary>
+											<summary><ChevronRight size={13} /> Tracks differ</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
 													{const track = $derived(tracks.find((x) => x.id === t.id))}
