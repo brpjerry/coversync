@@ -15,8 +15,11 @@ beforeEach(() => {
 	HTMLDialogElement.prototype.showModal = function () {
 		this.open = true;
 	};
-	HTMLDialogElement.prototype.close = function () {
+	HTMLDialogElement.prototype.close = function (value = '') {
+		if (!this.open) return;
 		this.open = false;
+		this.returnValue = value;
+		queueMicrotask(() => this.dispatchEvent(new Event('close')));
 	};
 	component = mount(Ask, { target: document.body });
 });
@@ -46,9 +49,8 @@ it('answers yes only to its own button', async () => {
 	await vi.waitFor(() => expect(dialog()).toBeNull());
 	expect(await answered(() => click('Cancel'))).toBe(false);
 	await vi.waitFor(() => expect(dialog()).toBeNull());
-	// As Escape and Android's Back do.
-	const cancel = new Event('cancel', { cancelable: true });
-	expect(await answered(() => dialog()!.dispatchEvent(cancel))).toBe(false);
+	// As the browser does on Escape and Android on Back.
+	expect(await answered(() => dialog()!.close())).toBe(false);
 });
 
 // Bugs caught: 0, False positives: 0

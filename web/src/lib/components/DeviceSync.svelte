@@ -104,12 +104,17 @@
 
 	async function removeOther() {
 		const device = id;
+		const amount = sized(sync.other);
 		const yes = await ask({
 			title: 'Remove unmanaged files?',
-			text: `${sized(sync.other)} not managed by coversync will be deleted from the device.`,
+			text: `${amount} not managed by coversync will be deleted from the device.`,
 			action: 'Remove',
 			danger: true,
-			still: () => !!devices.syncStates[device]?.other.files
+			// Not files a check finds while it asks.
+			still: () => {
+				const now = devices.syncStates[device];
+				return !!now && sized(now.other) === amount;
+			}
 		});
 		if (yes) await devices.syncAction(device, 'remove_other');
 	}
