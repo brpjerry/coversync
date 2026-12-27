@@ -446,6 +446,7 @@ async fn app_tokens_open_the_api_by_scope() {
     {
         for method in ["GET", "POST", "PUT", "DELETE"] {
             let res = app.call(method, path, &token, Some(json!({}))).await;
+            assert_ne!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
             let refused = res.status() == StatusCode::FORBIDDEN;
             let open = path == "/api/session"
                 || path.starts_with("/api/sync/v1/")
@@ -510,8 +511,13 @@ async fn the_event_stream_needs_a_login_and_ends_with_it() {
     app.call("POST", "/api/logout", &cookie, None).await;
     assert!(!still_valid(&app.state, &headers(&cookie)).await);
     assert!(still_valid(&app.state, &headers(&other)).await);
-    app.set_password("a brand new password");
+    let replacement = "a brand new password";
+    app.set_password(replacement);
     assert!(!still_valid(&app.state, &headers(&other)).await);
+    let res = app.login_from(LAN, PASSWORD).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app.login_from(LAN, replacement).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     assert!(!still_valid(&app.state, &HeaderMap::new()).await);
     // An app made sync-only may no longer listen.
     let (device, token) = app.device(Scope::Manage);

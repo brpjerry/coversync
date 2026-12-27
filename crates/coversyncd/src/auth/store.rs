@@ -920,15 +920,15 @@ mod tests {
     #[test]
     fn using_a_token_notes_where_from() {
         let (_dir, s) = store();
-        let (id, _) = s.add_device("Phone", Scope::Manage, 0).unwrap();
-        s.touch_device(id, 10, Some("192.168.1.5"), Some("0.1.0"))
+        let (id, _) = s.pair_device(&phone(None), 0).unwrap().unwrap();
+        s.touch_device(id, 10, Some("192.168.1.5"), Some("0.2.0"))
             .unwrap();
         // Without a version, the last one stays.
         s.touch_device(id, 100, Some("10.0.0.7"), None).unwrap();
         let d = s.device_info(id).unwrap().unwrap();
         assert_eq!(d.last_seen_at, Some(100));
         assert_eq!(d.last_ip.as_deref(), Some("10.0.0.7"));
-        assert_eq!(d.app_version.as_deref(), Some("0.1.0"));
+        assert_eq!(d.app_version.as_deref(), Some("0.2.0"));
     }
 
     #[test]
