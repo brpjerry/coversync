@@ -1022,8 +1022,6 @@ Currently it configures sync:
   computer and never sent to the server.
 - What the computer syncs and its automatic sync schedule are configured under
   the device's settings in the server's Sync setup.
-- If the app is launched with a custom `XDG_CONFIG_HOME`, sync settings are
-  disabled with a notice because the agent reads the default config directory.
 
 While sync is enabled, tracks that exist locally are played directly from the
 local copy: the app's proxy serves audio requests from the sync folder without

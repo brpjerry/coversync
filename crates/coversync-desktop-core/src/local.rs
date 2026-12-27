@@ -110,11 +110,6 @@ impl Local {
     async fn ask(file: PathBuf, service: Arc<dyn Service>, asker: Asker) -> Result<Held, String> {
         let server = asker.server().url();
         let settings = tokio::task::spawn_blocking(move || {
-            // An agent that goes by other settings than this app's keeps
-            // a copy this app knows nothing of.
-            if !service.reads().is(&file) {
-                return Err("sync agent uses a different settings file".to_owned());
-            }
             let config = Config::load(&file)?;
             let on = service.state().enabled;
             Ok::<_, String>((config, on))
