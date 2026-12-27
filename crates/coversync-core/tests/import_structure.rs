@@ -4,7 +4,6 @@
 #[path = "common/mod.rs"]
 mod samples;
 
-use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -25,13 +24,18 @@ struct Setup {
     lib: Library,
     covers: CoverCache,
     album: String,
-    /// The album's two tracks' ids, in order.
-    tracks: [i64; 2],
+    /// The album's tracks' ids, in order.
+    tracks: Vec<i64>,
 }
 
 /// An Inbox album "Record" of two tracks, One and Two, numbered 1 and 2,
 /// and a Library folder with `structure`.
 fn setup(structure: &str) -> Setup {
+    setup_of(&["One", "Two"], structure)
+}
+
+/// The same with these tracks.
+fn setup_of(titles: &[&str], structure: &str) -> Setup {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
     for sub in ["Inbox", "Lib", "cache"] {
@@ -50,7 +54,7 @@ fn setup(structure: &str) -> Setup {
         ..Default::default()
     })
     .unwrap();
-    for (n, title) in [(1, "One"), (2, "Two")] {
+    for (n, title) in (1..).zip(titles) {
         track(&inbox.join(format!("Record/{n}.flac")), title, n);
     }
     let covers = CoverCache::new(dir.join("cache")).unwrap();
@@ -60,16 +64,20 @@ fn setup(structure: &str) -> Setup {
     ];
     scan::scan(&lib, &covers, &roots, &Progress::default()).unwrap();
     let album = listed(&lib, Collection::Inbox)[0].id.clone();
-    let detail = lib.album(&album).unwrap().unwrap();
-    let ids: Vec<i64> = detail.tracks.iter().map(|t| t.id).collect();
+    let tracks = track_ids(&lib, &album);
     Setup {
         _dir: temp,
         root,
         lib,
         covers,
         album,
-        tracks: [ids[0], ids[1]],
+        tracks,
     }
+}
+
+fn track_ids(lib: &Library, album: &str) -> Vec<i64> {
+    let detail = lib.album(album).unwrap().unwrap();
+    detail.tracks.iter().map(|t| t.id).collect()
 }
 
 /// The albums of `collection`.
@@ -91,7 +99,8 @@ fn track(path: &Path, title: &str, n: u32) {
 
 impl Setup {
     /// Each track's `edits`, by its id.
-    fn edits(&self, edits: [&[(&str, &str)]; 2]) -> Edits {
+    fn edits<const N: usize>(&self, edits: [&[(&str, &str)]; N]) -> Edits {
+        assert_eq!(N, self.tracks.len(), "edits for every track");
         let values = |pairs: &[(&str, &str)]| {
             let pairs = pairs.iter();
             pairs.map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -101,8 +110,24 @@ impl Setup {
     }
 
     /// The plan with each track's `edits`.
-    fn plan(&self, edits: [&[(&str, &str)]; 2]) -> ImportPlan {
+    fn plan<const N: usize>(&self, edits: [&[(&str, &str)]; N]) -> ImportPlan {
         import::plan(&self.lib, &self.album, &self.edits(edits), None).unwrap()
+    }
+
+    /// Checks what the plan with each track's `edits` says: `Ok` with where
+    /// the tracks go, or `Err` with the tags that differ and have to match.
+    #[track_caller]
+    fn check<const N: usize>(
+        &self,
+        edits: [&[(&str, &str)]; N],
+        expected: Result<[&str; N], &[&str]>,
+    ) {
+        let plan = self.plan(edits);
+        assert_eq!(plan.disagree, expected.err().unwrap_or_default());
+        assert_eq!(plan.ready(), expected.is_ok(), "{plan:?}");
+        if let Ok(dests) = expected {
+            assert_eq!(self.dests(&plan), dests);
+        }
     }
 
     fn import(&self, edits: Edits) -> ImportResult {
@@ -121,27 +146,26 @@ impl Setup {
     }
 }
 
+/// Date the Inbox files as another tagger can (a typed date that can't be
+/// read would be refused), and rescan.
+fn date_and_rescan(s: &Setup, dates: [&str; 2]) {
+    use lofty::prelude::*;
+    let inbox = s.root.parent().unwrap().join("Inbox/Record");
+    for (n, date) in (1..).zip(dates) {
+        let path = inbox.join(format!("{n}.flac"));
+        let mut file = lofty::read_from_path(&path).unwrap();
+        let tag = file.primary_tag_mut().unwrap();
+        tag.insert_text(lofty::tag::ItemKey::RecordingDate, date.into());
+        file.save_to_path(&path, lofty::config::WriteOptions::default())
+            .unwrap();
+    }
+    rescan(s);
+}
+
 #[test]
 fn a_date_with_no_year_leaves_a_required_year_unplaced() {
-    // As another tagger can leave it: a typed one would be refused.
-    let undated = |s: &Setup| {
-        use lofty::prelude::*;
-        for n in [1, 2] {
-            let path = s
-                .root
-                .parent()
-                .unwrap()
-                .join(format!("Inbox/Record/{n}.flac"));
-            let mut file = lofty::read_from_path(&path).unwrap();
-            let tag = file.primary_tag_mut().unwrap();
-            tag.insert_text(lofty::tag::ItemKey::RecordingDate, "03.05.99".into());
-            file.save_to_path(&path, lofty::config::WriteOptions::default())
-                .unwrap();
-        }
-        rescan(s);
-    };
     let s = setup("{year}/{album}/{title}");
-    undated(&s);
+    date_and_rescan(&s, ["03.05.99"; 2]);
     let plan = s.plan([&[], &[]]);
     assert!(!plan.ready());
     // The dialog offers the date to fill in again.
@@ -152,37 +176,26 @@ fn a_date_with_no_year_leaves_a_required_year_unplaced() {
     );
     // Optional, it's left out.
     let s = setup("{album}< ({year})>/{title}");
-    undated(&s);
-    let plan = s.plan([&[], &[]]);
-    assert!(plan.ready(), "{:?}", plan.problems);
-    assert_eq!(s.dests(&plan), ["Record/One.flac", "Record/Two.flac"]);
+    date_and_rescan(&s, ["03.05.99"; 2]);
+    s.check([&[], &[]], Ok(["Record/One.flac", "Record/Two.flac"]));
 }
 
 #[test]
 fn optional_album_wide_values_have_to_agree() {
     let s = setup("{album}< ({genre})>/<{track_number} - >{title}");
+    let rock = &[("genre", "Rock")];
     // Not required: an album without a genre goes in one folder.
-    let plan = s.plan([&[], &[]]);
-    assert!(plan.failing.is_empty() && plan.disagree.is_empty());
-    assert_eq!(
-        s.dests(&plan),
-        ["Record/01 - One.flac", "Record/02 - Two.flac"]
+    s.check(
+        [&[], &[]],
+        Ok(["Record/01 - One.flac", "Record/02 - Two.flac"]),
     );
-    let plan = s.plan([&[("genre", "Rock")], &[("genre", "Rock")]]);
-    assert!(plan.disagree.is_empty());
-    assert_eq!(
-        s.dests(&plan),
-        ["Record (Rock)/01 - One.flac", "Record (Rock)/02 - Two.flac"]
+    s.check(
+        [rock, rock],
+        Ok(["Record (Rock)/01 - One.flac", "Record (Rock)/02 - Two.flac"]),
     );
     // Two genres, or one on one track only, would split the album.
-    for edits in [
-        [&[("genre", "Rock")][..], &[("genre", "Pop")][..]],
-        [&[("genre", "Rock")], &[]],
-    ] {
-        let plan = s.plan(edits);
-        assert_eq!(plan.disagree, ["genre"], "{edits:?}");
-        assert!(!plan.ready());
-    }
+    s.check([rock, &[("genre", "Pop")]], Err(&["genre"]));
+    s.check([rock, &[]], Err(&["genre"]));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -199,46 +212,35 @@ fn tracks_that_would_share_a_file_name_arent_imported() {
 fn values_only_in_parts_every_track_leaves_out_needn_t_agree() {
     let s = setup("{album}< ({genre} {label})>/<{track_number} - >{title}");
     // No track has a label: the part goes on both, whatever their genres.
-    let plan = s.plan([&[("genre", "Rock")], &[("genre", "Pop")]]);
-    assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
-    assert_eq!(
-        s.dests(&plan),
-        ["Record/01 - One.flac", "Record/02 - Two.flac"]
+    s.check(
+        [&[("genre", "Rock")], &[("genre", "Pop")]],
+        Ok(["Record/01 - One.flac", "Record/02 - Two.flac"]),
     );
     // A label on one track keeps the part there: then they differ.
-    let plan = s.plan([&[("genre", "Rock"), ("label", "L")], &[("genre", "Rock")]]);
-    assert_eq!(plan.disagree, ["label"]);
+    s.check(
+        [&[("genre", "Rock"), ("label", "L")], &[("genre", "Rock")]],
+        Err(&["label"]),
+    );
 }
 
 #[test]
 fn an_albums_discs_have_to_count_alike() {
     let s = setup("{album}/<{disc_number}-><{track_number} - >{title}");
-    let disc = |n: &'static str, total: &'static str| -> [(&'static str, &'static str); 2] {
-        [("disc_number", n), ("disc_total", total)]
-    };
+    let disc = |n: &'static str, total: &'static str| [("disc_number", n), ("disc_total", total)];
     // Totals spelt differently but the same: one disc, no disc numbers.
-    let plan = s.plan([&disc("1", "1"), &disc("1", "01")]);
-    assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
-    assert_eq!(
-        s.dests(&plan),
-        ["Record/01 - One.flac", "Record/02 - Two.flac"]
+    s.check(
+        [&disc("1", "1"), &disc("1", "01")],
+        Ok(["Record/01 - One.flac", "Record/02 - Two.flac"]),
     );
     // Two discs: both numbered.
-    let plan = s.plan([&disc("1", "2"), &disc("2", "2")]);
-    assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
-    assert_eq!(
-        s.dests(&plan),
-        ["Record/1-01 - One.flac", "Record/2-02 - Two.flac"]
+    s.check(
+        [&disc("1", "2"), &disc("2", "2")],
+        Ok(["Record/1-01 - One.flac", "Record/2-02 - Two.flac"]),
     );
     // "1 of 1" and "2 of 2", as separate totals or in the disc numbers
     // alone: the first disc would go without its number.
-    for edits in [
-        [disc("1", "1"), disc("2", "2")],
-        [disc("1/1", ""), disc("2/2", "")],
-    ] {
-        let plan = s.plan([&edits[0], &edits[1]]);
-        assert_eq!(plan.disagree, ["disc_total"], "{edits:?}");
-    }
+    s.check([&disc("1", "1"), &disc("2", "2")], Err(&["disc_total"]));
+    s.check([&disc("1/1", ""), &disc("2/2", "")], Err(&["disc_total"]));
 }
 
 /// The import dialog lists each problem once, and can't show two equal lines:
@@ -312,6 +314,15 @@ fn names_are_split_at_library_setups_phrases() {
         s.dests(&plan),
         ["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]
     );
+    // So only that one has to match.
+    s.check(
+        [&[("album_artist", "Ado;Rin")], &[]],
+        Ok(["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]),
+    );
+    s.check(
+        [&[("album_artist", "Eve;Ado")], &[]],
+        Err(&["album_artist"]),
+    );
     // What's typed in the dialog stays as typed.
     let plan = s.plan([&[("artist", "Ado feat. Eve")], &[("artist", "Rin")]]);
     assert_eq!(plan.split, ["album_artist"]);
@@ -324,25 +335,6 @@ fn names_are_split_at_library_setups_phrases() {
     assert_eq!(copy("01 - One.flac").values["artist"], "Ado;Eve");
     assert_eq!(copy("02 - Two.flac").values["artist"], "Rin;Riho");
     assert_eq!(copy("02 - Two.flac").values["album_artist"], "Ado;Eve");
-}
-
-#[test]
-fn tracks_need_only_the_first_album_artist_alike() {
-    let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
-    let inbox = s.root.parent().unwrap().join("Inbox/Record");
-    for (n, credit) in [(1, "Ado;Eve"), (2, "Ado;Rin")] {
-        let edit = [("album_artist", credit.into())];
-        tags::write(&inbox.join(format!("{n}.flac")), &edit, &[]).unwrap();
-    }
-    let plan = s.plan([&[], &[]]);
-    assert!(plan.disagree.is_empty(), "{:?}", plan.disagree);
-    assert_eq!(
-        s.dests(&plan),
-        ["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]
-    );
-    // Not when the first differs.
-    let plan = s.plan([&[], &[("album_artist", "Eve;Ado")]]);
-    assert_eq!(plan.disagree, ["album_artist"]);
 }
 
 #[test]
@@ -723,20 +715,6 @@ fn float_audio_isnt_imported() {
 }
 
 #[test]
-fn no_phrases_split_nothing() {
-    let s = setup("{album}/<{track_number} - >{title}");
-    let mut setup = s.lib.library_setup().unwrap();
-    setup.rules.split_at.clear();
-    s.lib.set_library_setup(setup).unwrap();
-    let inbox = s.root.parent().unwrap().join("Inbox/Record");
-    let edit = [("artist", "Ado feat. Eve".into())];
-    tags::write(&inbox.join("1.flac"), &edit, &[]).unwrap();
-    let plan = s.plan([&[], &[]]);
-    assert!(plan.split.is_empty());
-    assert!(!plan.tracks[0].autofilled.contains_key("artist"));
-}
-
-#[test]
 fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
     let s = setup("{album_artist}/{album}/<{track_number} - >{title}");
     let inbox = s.root.parent().unwrap().join("Inbox/Record");
@@ -757,6 +735,13 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
         s.dests(&plan),
         ["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]
     );
+    // Nothing is split once the phrases are cleared.
+    let mut setup = s.lib.library_setup().unwrap();
+    setup.rules.split_at.clear();
+    s.lib.set_library_setup(setup).unwrap();
+    let plan = s.plan([&[], &[]]);
+    assert!(plan.split.is_empty(), "{:?}", plan.split);
+    assert!(!plan.tracks[0].autofilled.contains_key("artist"));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -785,11 +770,7 @@ fn autofill_leaves_a_date_that_cant_be_read_to_the_user() {
         fs::remove_file(inbox.join(format!("{n}.flac"))).unwrap();
     }
     rescan(&s);
-    let ids: Vec<i64> = s.lib.album(&s.album).unwrap().unwrap().tracks[..]
-        .iter()
-        .map(|t| t.id)
-        .collect();
-    s.tracks = [ids[0], ids[1]];
+    s.tracks = track_ids(&s.lib, &s.album);
 
     // Not the other track's date, nor the folder's year.
     let plan = s.plan([&[], &[]]);
@@ -830,57 +811,35 @@ fn rescan(s: &Setup) {
 
 #[test]
 fn preserve_modification_date_keeps_the_albums_inbox_date() {
-    let s = setup("{album}/<{track_number} - >{title}");
-    touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
-    // The Inbox's date: its newest file's.
-    let inbox_date = s.lib.album(&s.album).unwrap().unwrap().album.added_at;
-    assert_eq!(inbox_date, 1_600_000_000);
-    // Off: the import time.
-    assert_eq!(s.plan([&[], &[]]).added, None);
+    // Switched off, or with files dated January 1, 1970, the import time counts.
+    for (keep_added, times, kept) in [
+        (true, [1_500_000_000, 1_600_000_000], Some(1_600_000_000)),
+        (false, [1_500_000_000, 1_600_000_000], None),
+        (true, [0, 0], None),
+    ] {
+        let s = setup("{album}/<{track_number} - >{title}");
+        touch_and_rescan(&s, times);
+        // The Inbox's date: its newest file's.
+        let inbox_date = listed(&s.lib, Collection::Inbox)[0].added_at;
+        assert_eq!(inbox_date, times[1] as i64);
+        let mut inbox = s.lib.inbox_setup().unwrap();
+        inbox.keep_added = keep_added;
+        s.lib.set_inbox_setup(inbox).unwrap();
+        assert_eq!(s.plan([&[], &[]]).added, kept);
 
-    let mut inbox = s.lib.inbox_setup().unwrap();
-    inbox.keep_added = true;
-    s.lib.set_inbox_setup(inbox).unwrap();
-    assert_eq!(s.plan([&[], &[]]).added, Some(inbox_date));
-    s.import(Edits::new());
-    let library = listed(&s.lib, Collection::Library);
-    assert_eq!(library.len(), 1);
-    assert_eq!(library[0].added_at, inbox_date);
-    // A rescan keeps it.
-    touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
-    let library = listed(&s.lib, Collection::Library);
-    assert_eq!(library[0].added_at, inbox_date);
-}
-
-#[test]
-fn without_it_an_import_is_added_when_it_happens() {
-    let s = setup("{album}/<{track_number} - >{title}");
-    touch_and_rescan(&s, [1_500_000_000, 1_600_000_000]);
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    s.import(Edits::new());
-    let library = listed(&s.lib, Collection::Library);
-    assert!(library[0].added_at >= before, "{}", library[0].added_at);
-}
-
-#[test]
-fn with_no_inbox_date_it_falls_back_to_the_import_time() {
-    let s = setup("{album}/<{track_number} - >{title}");
-    touch_and_rescan(&s, [0, 0]);
-    assert_eq!(s.lib.album(&s.album).unwrap().unwrap().album.added_at, 0);
-    let mut inbox = s.lib.inbox_setup().unwrap();
-    inbox.keep_added = true;
-    s.lib.set_inbox_setup(inbox).unwrap();
-    assert_eq!(s.plan([&[], &[]]).added, None);
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
-    s.import(Edits::new());
-    let library = listed(&s.lib, Collection::Library);
-    assert!(library[0].added_at >= before, "{}", library[0].added_at);
+        let before = coversync_core::now();
+        s.import(Edits::new());
+        let library = listed(&s.lib, Collection::Library);
+        assert_eq!(library.len(), 1);
+        let added = library[0].added_at;
+        match kept {
+            Some(date) => assert_eq!(added, date),
+            None => assert!(added >= before, "{added}"),
+        }
+        // A rescan keeps it.
+        touch_and_rescan(&s, times);
+        assert_eq!(listed(&s.lib, Collection::Library)[0].added_at, added);
+    }
 }
 
 // Conditional folder structures only require and enforce agreement on the
@@ -888,37 +847,25 @@ fn with_no_inbox_date_it_falls_back_to_the_import_time() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement() {
-    let structure = r#"
+    let s = setup(
+        r#"
 {% if collection == "Soundtracks" %}
   {collection}/{album}
 {% else %}
   {album_artist}/{album}
 {% endif %}
 /{title}
-"#;
-    let s = setup(structure);
+"#,
+    );
+    let soundtracks = ("collection", "Soundtracks");
 
     // Soundtracks branch: album_artist is neither required nor checked for agreement.
-    let ost = s.plan([
-        &[
-            ("collection", "Soundtracks"),
-            ("album_artist", "Composer A"),
+    s.check(
+        [
+            &[soundtracks, ("album_artist", "Composer A")],
+            &[soundtracks, ("album_artist", "Composer B")],
         ],
-        &[
-            ("collection", "Soundtracks"),
-            ("album_artist", "Composer B"),
-        ],
-    ]);
-    assert!(
-        ost.ready(),
-        "{:?} {:?} {:?}",
-        ost.problems,
-        ost.failing,
-        ost.disagree
-    );
-    assert_eq!(
-        ost.tracks[0].dest.as_deref(),
-        Some(s.root.join("Soundtracks/Record/One.flac").to_str().unwrap())
+        Ok(["Soundtracks/Record/One.flac", "Soundtracks/Record/Two.flac"]),
     );
 
     // Else branch (no collection): album_artist is surfaced in `failing` and `kinds`
@@ -930,24 +877,23 @@ fn conditional_structures_surface_branch_missing_tags_and_condition_disagreement
     assert_eq!(plain.tracks[0].missing, ["album_artist"]);
 
     // Tracks disagreeing on the condition variable itself (`collection`) are flagged.
-    let split_col = s.plan([
-        &[("collection", "Soundtracks"), ("album_artist", "Band")],
-        &[("album_artist", "Band")],
-    ]);
-    assert!(
-        split_col.disagree.iter().any(|k| k == "collection"),
-        "{:?}",
-        split_col.disagree
+    s.check(
+        [
+            &[soundtracks, ("album_artist", "Band")],
+            &[("album_artist", "Band")],
+        ],
+        Err(&["collection"]),
     );
 }
 
 // Predicate disagreement catches multi-value splits (same first genre, different
 // second genre), `single` flag disagreements (`track_total`), and ignores disc
-// flags in branches no track takes; Needs attention matches branch requirements.
+// flags in branches no track takes.
 // Bugs caught: 0, False positives: 0
 #[test]
-fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
-    let structure = r#"
+fn predicate_agreement_follows_the_selected_branch() {
+    let s = setup(
+        r#"
 {% if genre == "Rock" %}
   Rock/{album_artist}/{album}/{% if not single %}{track_number} - {% endif %}{title}
 {% elif collection == "Untaken" %}
@@ -955,8 +901,8 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
 {% else %}
   Other/{album}/{% if not single %}{track_number} - {% endif %}{title}
 {% endif %}
-"#;
-    let s = setup(structure);
+"#,
+    );
     // Use `; ` as separator so multi-value genres split.
     let mut ls = s.lib.library_setup().unwrap();
     ls.rules.separator = "; ".into();
@@ -964,342 +910,188 @@ fn predicate_agreement_and_needs_attention_follow_the_selected_branch() {
 
     // Same first genre ("Pop"), different second genre ("Rock" vs "Jazz"):
     // tracks take different branches -> must flag `genre`.
-    let split_genre = s.plan([
-        &[("genre", "Pop; Rock"), ("album_artist", "Band")],
-        &[("genre", "Pop; Jazz"), ("album_artist", "Band")],
-    ]);
-    assert!(
-        split_genre.disagree.iter().any(|k| k == "genre"),
-        "{:?}",
-        split_genre.disagree
+    s.check(
+        [
+            &[("genre", "Pop; Rock"), ("album_artist", "Band")],
+            &[("genre", "Pop; Jazz"), ("album_artist", "Band")],
+        ],
+        Err(&["genre"]),
     );
-
     // Same disc_total=1, different track_total (1 vs 2) -> `single` disagrees -> flags `track_total`.
-    let split_single = s.plan([
-        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "1")],
-        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "2")],
-    ]);
-    assert!(
-        split_single.disagree.iter().any(|k| k == "track_total"),
-        "{:?}",
-        split_single.disagree
-    );
-    assert!(
-        !split_single.disagree.iter().any(|k| k == "disc_total"),
-        "{:?}",
-        split_single.disagree
-    );
-
+    let jazz = |discs: &'static str, tracks: &'static str| {
+        [
+            ("genre", "Jazz"),
+            ("disc_total", discs),
+            ("track_total", tracks),
+        ]
+    };
+    s.check([&jazz("1", "1"), &jazz("1", "2")], Err(&["track_total"]));
     // `multi_disc` only appears in the untaken `collection == "Untaken"` branch:
     // differing disc_total (when `single` isn't affected: track_total=2 on both) doesn't spuriously block.
-    let untaken_disc = s.plan([
-        &[("genre", "Jazz"), ("disc_total", "1"), ("track_total", "2")],
-        &[("genre", "Jazz"), ("disc_total", "2"), ("track_total", "2")],
-    ]);
-    assert!(
-        untaken_disc.disagree.is_empty(),
-        "{:?}",
-        untaken_disc.disagree
+    s.check(
+        [&jazz("1", "2"), &jazz("2", "2")],
+        Ok(["Other/Record/01 - One.flac", "Other/Record/02 - Two.flac"]),
     );
-
-    // Needs attention: evaluate conditional branches against indexed Inbox tracks.
-    let mut ls = s.lib.library_setup().unwrap();
-    ls.structure =
-        r#"{% if collection == "Soundtracks" %}{collection}/{album}{% else %}{album_artist}/{album}{% endif %}/{title}"#
-            .into();
-    s.lib.set_library_setup(ls.clone()).unwrap();
-    let tmpl = ls.template().unwrap();
-    let req = import::required_kinds(&ls.rules, Some(&tmpl));
-    assert!(!req.iter().any(|k| k == "album_artist"));
-    let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
-    let albums = s
-        .lib
-        .albums_and_tracks(
-            Collection::Inbox,
-            &[],
-            &[],
-            &ls.rules.splitter(),
-            &req_refs,
-            None,
-            Some(&tmpl),
-        )
-        .unwrap();
-    let att = albums[0].0.attention.as_ref().expect("needs album_artist");
-    assert!(att.missing.contains(&"album_artist".to_string()), "{att:?}");
 }
 
 // Compound conditions attribute branch splits only to the atomic operands that
-// actually differed across tracks, and Needs attention reports statically
-// required tags that cannot satisfy `{year}` instead of returning empty missing.
+// actually differed across tracks.
 // Bugs caught: 1, False positives: 2
 #[test]
-fn compound_condition_attribution_and_unparseable_year_attention() {
-    // 1. `single or track_number == "01"` on a 2-track, 1-disc album: `single`
-    // is false on both tracks; only `track_number` differs (allowed per track).
-    let s1 = setup(r#"{album}/{% if single or track_number == "01" %}Lead - {% endif %}{title}"#);
-    let ok = s1.plan([
-        &[("disc_total", "1"), ("track_total", "2")],
-        &[("disc_total", "1"), ("track_total", "2")],
-    ]);
-    assert_eq!(s1.dests(&ok), ["Record/Lead - One.flac", "Record/Two.flac"]);
-    assert!(ok.disagree.is_empty(), "{:?}", ok.disagree);
-    assert!(
-        ok.ready(),
-        "{:?} {:?} {:?}",
-        ok.problems,
-        ok.failing,
-        ok.disagree
+fn compound_conditions_name_only_the_tags_that_split_the_album() {
+    let totals = |discs: &'static str, tracks: &'static str| {
+        [("disc_total", discs), ("track_total", tracks)]
+    };
+    // On a 2-track, 1-disc album `single` is false on both tracks; only
+    // `track_number` differs (allowed per track).
+    let s = setup(r#"{album}/{% if single or track_number == "01" %}Lead - {% endif %}{title}"#);
+    s.check(
+        [&totals("1", "2"), &totals("1", "2")],
+        Ok(["Record/Lead - One.flac", "Record/Two.flac"]),
     );
-
-    // When `single` itself actually disagrees (track_total 1 vs 2), flag `track_total`.
-    let bad_single = s1.plan([
-        &[("disc_total", "1"), ("track_total", "1")],
-        &[("disc_total", "1"), ("track_total", "2")],
-    ]);
-    assert_eq!(bad_single.disagree, ["track_total"]);
-
-    // When one disc has disc_total=1, track_total=1 and another has disc_total=2, track_total=2,
-    // `single` short-circuits before checking track_total on disc 2 -> flag only `disc_total`.
-    let mixed_discs = s1.plan([
-        &[("disc_total", "1"), ("track_total", "1")],
-        &[("disc_total", "2"), ("track_total", "2")],
-    ]);
-    assert_eq!(mixed_discs.disagree, ["disc_total"]);
-
-    // 2. `year == "2020" and track_number == "01"` where tracks have different
-    // months in 2020: the `year` atom is true on both, so `date` is not flagged.
-    let s2 = setup(
-        r#"{album}/{% if year == "2020" and track_number == "01" %}First - {% endif %}{title}"#,
+    // `single` itself disagrees (track_total 1 vs 2).
+    s.check(
+        [&totals("1", "1"), &totals("1", "2")],
+        Err(&["track_total"]),
     );
-    let same_year = s2.plan([&[("date", "2020-01")], &[("date", "2020-02")]]);
-    assert_eq!(
-        s2.dests(&same_year),
-        ["Record/First - One.flac", "Record/Two.flac"]
-    );
-    assert!(same_year.disagree.is_empty(), "{:?}", same_year.disagree);
-    assert!(same_year.ready(), "{:?}", same_year.problems);
+    // `single` short-circuits before checking track_total on disc 2.
+    s.check([&totals("1", "1"), &totals("2", "2")], Err(&["disc_total"]));
 
-    // 2b. `track_number == "01" or (genre == "Live" and title == "Encore")` with 3 tracks:
-    // track 01 short-circuits without reading genre; tracks 02 & 03 differ in genre but both
-    // take the false branch, so `genre` must not be flagged.
-    let s2b = setup(
+    // Different months in 2020: the `year` atom is true on both.
+    setup(r#"{album}/{% if year == "2020" and track_number == "01" %}First - {% endif %}{title}"#)
+        .check(
+            [&[("date", "2020-01")], &[("date", "2020-02")]],
+            Ok(["Record/First - One.flac", "Record/Two.flac"]),
+        );
+
+    let three = ["One", "Two", "Three"];
+    let (live, rock, pop) = (("genre", "Live"), ("genre", "Rock"), ("genre", "Pop"));
+    let intro = ("title", "Intro");
+    // Track 01 short-circuits without reading genre; tracks 02 & 03 differ in genre but both
+    // take the false branch.
+    setup_of(
+        &three,
         r#"{album}/{% if track_number == "01" or (genre == "Live" and title == "Encore") %}Special - {% endif %}{title}"#,
+    )
+    .check(
+        [&[rock], &[live], &[rock]],
+        Ok(["Record/Special - One.flac", "Record/Two.flac", "Record/Three.flac"]),
     );
-    track(
-        &s2b.root.parent().unwrap().join("Inbox/Record/3.flac"),
-        "Three",
-        3,
-    );
-    rescan(&s2b);
-    let ids: Vec<i64> = s2b
-        .lib
-        .album(&s2b.album)
-        .unwrap()
-        .unwrap()
-        .tracks
-        .iter()
-        .map(|t| t.id)
-        .collect();
-    let edits: Edits = [
-        (ids[0], HashMap::from([("genre".into(), "Rock".into())])),
-        (ids[1], HashMap::from([("genre".into(), "Live".into())])),
-        (ids[2], HashMap::from([("genre".into(), "Rock".into())])),
-    ]
-    .into();
-    let sc_plan = import::plan(&s2b.lib, &s2b.album, &edits, None).unwrap();
-    assert_eq!(
-        s2b.dests(&sc_plan),
-        [
-            "Record/Special - One.flac",
-            "Record/Two.flac",
-            "Record/Three.flac"
-        ]
-    );
-    assert!(sc_plan.disagree.is_empty(), "{:?}", sc_plan.disagree);
-
-    // 2c. `(genre == "Live" and title == "Encore") or track_number == "01"`:
-    // the `and` sub-expression is false on both tracks even though genre differs;
-    // only track_number selects the branch -> `genre` must not be flagged.
-    let s2c = setup(
+    // The `and` sub-expression is false on both tracks even though genre differs;
+    // only track_number selects the branch.
+    setup(
         r#"{album}/{% if (genre == "Live" and title == "Encore") or track_number == "01" %}Special - {% endif %}{title}"#,
+    )
+    .check(
+        [&[live], &[rock]],
+        Ok(["Record/Special - One.flac", "Record/Two.flac"]),
     );
-    let false_and = s2c.plan([&[("genre", "Live")], &[("genre", "Rock")]]);
-    assert_eq!(
-        s2c.dests(&false_and),
-        ["Record/Special - One.flac", "Record/Two.flac"]
-    );
-    assert!(false_and.disagree.is_empty(), "{:?}", false_and.disagree);
-    assert!(false_and.ready(), "{:?}", false_and.problems);
-
-    // 2d. `(track_number == "01" or genre == "Live") and title == "Intro"` with 3 tracks:
-    // track 01 is Intro (true); tracks 02 and 03 differ in genre and neither is Intro (both false).
-    // Only 02 & 03 inspect genre and both take the false branch -> `genre` must not be flagged.
-    let s2d = setup(
+    // Track 01 is Intro (true); only 02 & 03 inspect genre, and neither is Intro (both false).
+    setup_of(
+        &three,
         r#"{album}/{% if (track_number == "01" or genre == "Live") and title == "Intro" %}Special - {% endif %}{title}"#,
+    )
+    .check(
+        [&[intro, rock], &[live], &[pop]],
+        Ok(["Record/Special - Intro.flac", "Record/Two.flac", "Record/Three.flac"]),
     );
-    track(
-        &s2d.root.parent().unwrap().join("Inbox/Record/3.flac"),
-        "Three",
-        3,
-    );
-    rescan(&s2d);
-    let ids2d: Vec<i64> = s2d
-        .lib
-        .album(&s2d.album)
-        .unwrap()
-        .unwrap()
-        .tracks
-        .iter()
-        .map(|t| t.id)
-        .collect();
-    let edits2d: Edits = [
-        (
-            ids2d[0],
-            HashMap::from([
-                ("title".into(), "Intro".into()),
-                ("genre".into(), "Rock".into()),
-            ]),
-        ),
-        (ids2d[1], HashMap::from([("genre".into(), "Live".into())])),
-        (ids2d[2], HashMap::from([("genre".into(), "Pop".into())])),
-    ]
-    .into();
-    let plan2d = import::plan(&s2d.lib, &s2d.album, &edits2d, None).unwrap();
-    assert_eq!(
-        s2d.dests(&plan2d),
-        [
-            "Record/Special - Intro.flac",
-            "Record/Two.flac",
-            "Record/Three.flac"
-        ]
-    );
-    assert!(plan2d.disagree.is_empty(), "{:?}", plan2d.disagree);
-
-    // 2e. Same album folder tag rendered in separate branches of a per-track condition:
-    // differing `label` across branches must still be flagged so one album isn't split.
-    let s2e = setup(
-        r#"{% if track_number == "01" %}{label}/Lead - {% else %}{label}/{% endif %}{title}"#,
-    );
-    let split_label = s2e.plan([&[("label", "Sony")], &[("label", "Warner")]]);
-    assert_eq!(split_label.disagree, ["label"]);
-
-    // 2f. Nested `((track_number == "01" or genre == "Live") and title == "Intro") or track_number == "02"`:
-    // tracks 02 & 03 differ in genre and in outer predicate outcome, but their enclosing `and` is
-    // false for both -> `genre` must not be flagged.
-    let s2f = setup(
+    // Tracks 02 & 03 differ in genre and in outer predicate outcome, but their enclosing `and`
+    // is false for both.
+    setup_of(
+        &three,
         r#"{album}/{% if ((track_number == "01" or genre == "Live") and title == "Intro") or track_number == "02" %}Hit - {% endif %}{title}"#,
+    )
+    .check(
+        [&[intro], &[live], &[rock]],
+        Ok(["Record/Hit - Intro.flac", "Record/Hit - Two.flac", "Record/Three.flac"]),
     );
-    track(
-        &s2f.root.parent().unwrap().join("Inbox/Record/3.flac"),
-        "Three",
-        3,
-    );
-    rescan(&s2f);
-    let ids2f: Vec<i64> = s2f
-        .lib
-        .album(&s2f.album)
-        .unwrap()
-        .unwrap()
-        .tracks
-        .iter()
-        .map(|t| t.id)
-        .collect();
-    let edits2f: Edits = [
-        (ids2f[0], HashMap::from([("title".into(), "Intro".into())])),
-        (ids2f[1], HashMap::from([("genre".into(), "Live".into())])),
-        (ids2f[2], HashMap::from([("genre".into(), "Rock".into())])),
-    ]
-    .into();
-    let plan2f = import::plan(&s2f.lib, &s2f.album, &edits2f, None).unwrap();
-    assert_eq!(
-        s2f.dests(&plan2f),
-        [
-            "Record/Hit - Intro.flac",
-            "Record/Hit - Two.flac",
-            "Record/Three.flac"
-        ]
-    );
-    assert!(plan2f.disagree.is_empty(), "{:?}", plan2f.disagree);
 
-    // 2g. Length-limited tag agreeing after truncation across branches (`Sony US` / `Sony UK` -> `Sony`),
-    // while a label only one track has is named, even where the other's folder has that text.
-    let s2g = setup(
+    // The same album folder tag in both branches of a per-track condition: differing labels
+    // would still split the album.
+    setup(r#"{% if track_number == "01" %}{label}/Lead - {% else %}{label}/{% endif %}{title}"#)
+        .check(
+            [&[("label", "Sony")], &[("label", "Warner")]],
+            Err(&["label"]),
+        );
+    // Not when they agree once cut to length.
+    setup(
         r#"{% if track_number == "01" %}{label:4}/Lead - {% else %}{label:4}/{% endif %}{title}"#,
+    )
+    .check(
+        [&[("label", "Sony US")], &[("label", "Sony UK")]],
+        Ok(["Sony/Lead - One.flac", "Sony/Two.flac"]),
     );
-    let same_prefix = s2g.plan([&[("label", "Sony US")], &[("label", "Sony UK")]]);
-    assert!(
-        same_prefix.disagree.is_empty(),
-        "{:?}",
-        same_prefix.disagree
-    );
-    let s2h = setup(
+    // A label only one track has is named, even where the other's folder has that text.
+    setup(
         r#"{% if track_number == "01" %}Indie<{disc_number}-{label}>/Lead - {% else %}{label}/{% endif %}{title}"#,
+    )
+    .check(
+        [
+            &[("disc_total", "1")],
+            &[("disc_total", "1"), ("label", "Indie")],
+        ],
+        Err(&["label"]),
     );
-    let suppressed = s2h.plan([
-        &[("disc_total", "1")],
-        &[("disc_total", "1"), ("label", "Indie")],
-    ]);
-    assert_eq!(suppressed.disagree, ["label"]);
 
-    // 2h. `{album:6}` still flags distinct album titles (`Record US` vs `Record UK`) so the index
-    // doesn't split one folder into two Library albums; `<{track_number} of {track_total} - >`
-    // flags disagreeing `track_total` (1 vs 2) even when track 1 hides the optional as a single.
-    let s2i = setup("{album:6}/{title}");
-    let album_split = s2i.plan([&[("album", "Record US")], &[("album", "Record UK")]]);
-    assert_eq!(album_split.disagree, ["album"]);
-    let s2j = setup("{album}/<{track_number} of {track_total} - >{title}");
-    let opt_total = s2j.plan([
-        &[("disc_total", "1"), ("track_total", "1")],
-        &[("disc_total", "1"), ("track_total", "2")],
-    ]);
-    assert_eq!(opt_total.disagree, ["track_total"]);
+    // Albums that agree once cut are still two, so the index doesn't split one folder into
+    // two Library albums.
+    setup("{album:6}/{title}").check(
+        [&[("album", "Record US")], &[("album", "Record UK")]],
+        Err(&["album"]),
+    );
+    // Totals that differ are named even when track 1 hides the optional part as a single.
+    setup("{album}/<{track_number} of {track_total} - >{title}").check(
+        [&totals("1", "1"), &totals("1", "2")],
+        Err(&["track_total"]),
+    );
+}
 
-    // 3. Needs attention: `date` is statically required AND `{year}` is used in a
-    // conditional; an unparseable date ("03.05.99") on disk must appear in `att.missing`
+// Needs attention names the tags an indexed Inbox album lacks in the branch it
+// takes, and a required date that has no year to use.
+// Bugs caught: 0, False positives: 0
+#[test]
+fn needs_attention_follows_the_selected_branch() {
+    let attention = |s: &Setup| {
+        let ls = s.lib.library_setup().unwrap();
+        let tmpl = ls.template().unwrap();
+        let required = import::required_kinds(&ls.rules, Some(&tmpl));
+        let refs: Vec<&str> = required.iter().map(String::as_str).collect();
+        let splitter = ls.rules.splitter();
+        let albums = s
+            .lib
+            .albums_and_tracks(
+                Collection::Inbox,
+                &[],
+                &[],
+                &splitter,
+                &refs,
+                None,
+                Some(&tmpl),
+            )
+            .unwrap();
+        let attention = albums[0].0.attention.clone().expect("needs attention");
+        (required, attention)
+    };
+    let album_artist = "album_artist".to_string();
+    let s = setup(
+        r#"{% if collection == "Soundtracks" %}{collection}/{album}{% else %}{album_artist}/{album}{% endif %}/{title}"#,
+    );
+    let (required, att) = attention(&s);
+    assert!(!required.contains(&album_artist));
+    assert!(att.missing.contains(&album_artist), "{att:?}");
+
+    // `date` is required and `{year}` used: an unparseable date on disk is named
     // (never `missing: []` with `tracks: 1`).
-    let s3 = setup(r#"{% if collection %}{collection}/{% endif %}{year}/{album}/{title}"#);
-    let mut ls = s3.lib.library_setup().unwrap();
-    ls.rules.required_tags = vec!["date".into()];
-    s3.lib.set_library_setup(ls.clone()).unwrap();
-    {
-        use lofty::prelude::*;
-        for (n, date) in [(1, "03.05.99"), (2, "2020")] {
-            let path = s3
-                .root
-                .parent()
-                .unwrap()
-                .join(format!("Inbox/Record/{n}.flac"));
-            let mut file = lofty::read_from_path(&path).unwrap();
-            let tag = file.primary_tag_mut().unwrap();
-            tag.insert_text(lofty::tag::ItemKey::RecordingDate, date.into());
-            file.save_to_path(&path, lofty::config::WriteOptions::default())
-                .unwrap();
-        }
-    }
-    rescan(&s3);
-    let tmpl = ls.template().unwrap();
-    let req = import::required_kinds(&ls.rules, Some(&tmpl));
-    assert!(req.iter().any(|k| k == "date"));
-    let req_refs: Vec<&str> = req.iter().map(String::as_str).collect();
-    let albums = s3
-        .lib
-        .albums_and_tracks(
-            Collection::Inbox,
-            &[],
-            &[],
-            &ls.rules.splitter(),
-            &req_refs,
-            None,
-            Some(&tmpl),
-        )
-        .unwrap();
-    let att = albums[0]
-        .0
-        .attention
-        .as_ref()
-        .expect("unparseable date needs attention");
+    let date = "date".to_string();
+    let s = setup(r#"{% if collection %}{collection}/{% endif %}{year}/{album}/{title}"#);
+    let mut ls = s.lib.library_setup().unwrap();
+    ls.rules.required_tags = vec![date.clone()];
+    s.lib.set_library_setup(ls).unwrap();
+    date_and_rescan(&s, ["03.05.99", "2020"]);
+    let (required, att) = attention(&s);
+    assert!(required.contains(&date));
     assert_eq!(att.tracks, 1, "{att:?}");
-    assert!(att.missing.contains(&"date".to_string()), "{att:?}");
+    assert!(att.missing.contains(&date), "{att:?}");
 }
 
 // Bugs caught: 2, False positives: 0
