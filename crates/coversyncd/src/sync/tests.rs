@@ -1020,6 +1020,12 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         settings.starts_with("event: settings") && settings.contains(r#""quiet_seconds":5"#),
         "{settings}"
     );
+    // The stream goes on past a few looks at its token.
+    tokio::time::pause();
+    let minute = Duration::from_secs(60);
+    let end = async { while stream.next().await.is_some() {} };
+    tokio::pin!(end);
+    assert!(tokio::time::timeout(minute, &mut end).await.is_err());
     // A removed device is turned away at once; the others aren't.
     let (_, other) = d.device(Scope::Sync);
     d.state.auth.store.remove_device(id).unwrap();
@@ -1032,9 +1038,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         .await;
     assert_eq!(res.status(), StatusCode::OK);
     // Its open stream ends at the next look at its token.
-    tokio::time::pause();
-    let end = async { while stream.next().await.is_some() {} };
-    let ended = tokio::time::timeout(Duration::from_secs(60), end).await;
+    let ended = tokio::time::timeout(minute, end).await;
     ended.expect("the stream ends");
 }
 
