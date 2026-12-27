@@ -91,7 +91,6 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.isComposing) return;
 		const chord = e.ctrlKey || e.metaKey;
 		const letter = e.key.length === 1 && !chord && !e.altKey;
 		if (e.repeat && ['Enter', ' ', 'Escape'].includes(e.key)) {
@@ -319,7 +318,6 @@
 	.layer {
 		position: fixed;
 		inset: 0;
-		z-index: 1000;
 		width: auto;
 		height: auto;
 		margin: 0;
