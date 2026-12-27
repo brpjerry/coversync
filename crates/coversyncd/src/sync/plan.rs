@@ -392,6 +392,8 @@ fn order_moves(mut moves: Vec<Move>, at: &At, names: Names) -> Vec<Move> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
 
     fn entry(path: &str, hash: &str, size: u64) -> Entry {
@@ -421,28 +423,39 @@ mod tests {
             .collect()
     }
 
+    /// A device that holds `inventory` and has told of nothing else.
+    fn device(inventory: &HashMap<String, Held>) -> Device<'_> {
+        static NOTHING: LazyLock<HashMap<String, u64>> = LazyLock::new(HashMap::new);
+        static NONE: LazyLock<HashSet<(String, String)>> = LazyLock::new(HashSet::new);
+        Device {
+            inventory,
+            other: &NOTHING,
+            held_back: &NONE,
+            remove_other: false,
+            free_bytes: None,
+            keep: &|_, _| false,
+            fold_case: false,
+        }
+    }
+
     /// The plan's operations, written short: "put a/1 (replace)", "move x>y".
+    fn planned(target: &[Entry], device: Device) -> Vec<String> {
+        plan(target, 0, &device).ops.iter().map(short).collect()
+    }
+
     fn ops(
         target: &[Entry],
         inventory: &[(&str, &str, u64)],
         other: &[(&str, u64)],
     ) -> Vec<String> {
-        let inventory = held(inventory);
         let other = other.iter().map(|(p, s)| (p.to_string(), *s)).collect();
-        let plan = plan(
+        planned(
             target,
-            0,
-            &Device {
-                inventory: &inventory,
+            Device {
                 other: &other,
-                held_back: &HashSet::new(),
-                remove_other: false,
-                free_bytes: None,
-                keep: &|_, _| false,
-                fold_case: false,
+                ..device(&held(inventory))
             },
-        );
-        plan.ops.iter().map(short).collect()
+        )
     }
 
     fn short(op: &Op) -> String {
@@ -541,25 +554,13 @@ mod tests {
             ["delete new", "move old>new", "put put (replace)"]
         );
         // Asked to, the rest go too.
-        let inventory = held(&[]);
-        let other: HashMap<String, u64> = [("mine.mp3".to_string(), 7)].into();
-        let plan = plan(
-            &[],
-            0,
-            &Device {
-                inventory: &inventory,
-                other: &other,
-                held_back: &HashSet::new(),
-                remove_other: true,
-                free_bytes: None,
-                keep: &|_, _| false,
-                fold_case: false,
-            },
-        );
-        assert_eq!(
-            plan.ops.iter().map(short).collect::<Vec<_>>(),
-            ["delete mine.mp3"]
-        );
+        let (none, mine) = (held(&[]), HashMap::from([("mine.mp3".to_string(), 7)]));
+        let device = Device {
+            other: &mine,
+            remove_other: true,
+            ..device(&none)
+        };
+        assert_eq!(planned(&[], device), ["delete mine.mp3"]);
     }
 
     #[test]
@@ -571,20 +572,12 @@ mod tests {
             entry("b", "h2", 50 * mb),
             entry("c", "h3", mb),
         ];
-        let plan = plan(
-            &target,
-            2,
-            &Device {
-                inventory: &inventory,
-                other: &HashMap::new(),
-                held_back: &HashSet::new(),
-                remove_other: false,
-                // With the delete, 30 MB free after the 64 MB reserve.
-                free_bytes: Some(84 * mb),
-                keep: &|_, _| false,
-                fold_case: false,
-            },
-        );
+        let device = Device {
+            // With the delete, 30 MB free after the 64 MB reserve.
+            free_bytes: Some(84 * mb),
+            ..device(&inventory)
+        };
+        let plan = plan(&target, 2, &device);
         // Order is kept: c would fit, but not before b.
         assert_eq!(
             plan.ops.iter().map(short).collect::<Vec<_>>(),
@@ -609,42 +602,25 @@ mod tests {
             ("a".to_string(), "h1".to_string()),
             ("c".to_string(), "h3".to_string()),
         ]);
-        let plan = plan(
-            &target,
-            0,
-            &Device {
-                inventory: &inventory,
-                other: &HashMap::new(),
-                held_back: &held_back,
-                remove_other: false,
-                free_bytes: None,
-                keep: &|_, _| false,
-                fold_case: false,
-            },
-        );
+        let device = Device {
+            held_back: &held_back,
+            ..device(&inventory)
+        };
         assert_eq!(
-            plan.ops.iter().map(short).collect::<Vec<_>>(),
+            planned(&target, device),
             ["move old/c>c", "rmdir old", "put b"]
         );
     }
 
     /// The plan's operations for a device whose storage ignores case.
     fn folded(target: &[Entry], inventory: &[(&str, &str, u64)]) -> Vec<String> {
-        let inventory = held(inventory);
-        let plan = plan(
+        planned(
             target,
-            0,
-            &Device {
-                inventory: &inventory,
-                other: &HashMap::new(),
-                held_back: &HashSet::new(),
-                remove_other: false,
-                free_bytes: None,
-                keep: &|_, _| false,
+            Device {
                 fold_case: true,
+                ..device(&held(inventory))
             },
-        );
-        plan.ops.iter().map(short).collect()
+        )
     }
 
     #[test]
@@ -674,19 +650,11 @@ mod tests {
         // copy it has, at its old path, rather than losing it meanwhile.
         let mut inventory = held(&[("A/a.flac", "old", 5), ("Gone/g.flac", "h", 5)]);
         inventory.get_mut("A/a.flac").unwrap().track = Some(7);
-        let plan = plan(
-            &[],
-            1,
-            &Device {
-                inventory: &inventory,
-                other: &HashMap::new(),
-                held_back: &HashSet::new(),
-                remove_other: false,
-                free_bytes: None,
-                keep: &|_, h| h.track == Some(7),
-                fold_case: false,
-            },
-        );
+        let device = Device {
+            keep: &|_, h| h.track == Some(7),
+            ..device(&inventory)
+        };
+        let plan = plan(&[], 1, &device);
         assert_eq!(
             plan.ops.iter().map(short).collect::<Vec<_>>(),
             ["delete Gone/g.flac", "rmdir Gone"]
@@ -697,20 +665,12 @@ mod tests {
     fn a_replacement_needs_room_beside_the_file_it_replaces() {
         let mb = 1 << 20;
         let inventory = held(&[("a", "old", 100 * mb)]);
-        let plan = plan(
-            &[entry("a", "new", 100 * mb)],
-            0,
-            &Device {
-                inventory: &inventory,
-                other: &HashMap::new(),
-                held_back: &HashSet::new(),
-                remove_other: false,
-                // Only the reserve is free.
-                free_bytes: Some(64 * mb),
-                keep: &|_, _| false,
-                fold_case: false,
-            },
-        );
+        let device = Device {
+            // Only the reserve is free.
+            free_bytes: Some(64 * mb),
+            ..device(&inventory)
+        };
+        let plan = plan(&[entry("a", "new", 100 * mb)], 0, &device);
         assert!(plan.ops.is_empty());
         assert_eq!(plan.totals.short_bytes, 100 * mb);
     }
