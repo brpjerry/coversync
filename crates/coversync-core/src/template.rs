@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Serialize;
 
 use crate::{Error, Result, rules, split};
 
@@ -70,7 +71,7 @@ pub const MAX_LIMIT: usize = 180;
 const MAX_DEPTH: usize = 32;
 
 /// A template parse error with its 1-based line and column in the source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParseError {
     pub message: String,
     pub line: usize,
