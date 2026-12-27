@@ -31,7 +31,6 @@
 		type ImportEdits,
 		type ImportPlan
 	} from '#lib/api.ts';
-	import { accent, shade } from '#lib/color.ts';
 	import { readPref, writePref } from '#lib/browse.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
@@ -652,14 +651,13 @@
 	transition:fade={{ duration: 200 * motion }}
 >
 	<div
-		class={['dialog', { batched: !!batch, done }]}
+		class={['dialog cover-colors', { batched: !!batch, done }]}
 		role="dialog"
 		aria-modal="true"
 		aria-labelledby="import-title-{uid}"
 		tabindex="-1"
 		bind:this={dialog}
-		style:--accent={accent(album.color)}
-		style:--tint={shade(album.color, 16)}
+		style:--cover={album.color}
 		transition:fly={{ y: 24, duration: 360 * motion, easing: cubicOut }}
 	>
 		{#if batch && !hidden}
@@ -1074,6 +1072,7 @@
 		backdrop-filter: blur(10px);
 	}
 	.dialog {
+		--accent: var(--glow);
 		width: min(960px, 100%);
 		max-height: calc(100dvh - 48px);
 		display: grid;

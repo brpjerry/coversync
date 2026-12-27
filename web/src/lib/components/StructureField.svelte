@@ -179,7 +179,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.isComposing || e.keyCode === 229) return;
+		if (e.isComposing) return;
 		if (e.key === 'Escape') {
 			if (!tabMovesFocus) {
 				tabMovesFocus = true;
@@ -454,7 +454,7 @@
 			box-shadow 200ms;
 	}
 	@media (prefers-color-scheme: light) {
-		:global(:root:not([data-theme='dark'])) .editor {
+		.editor {
 			--hl-kw: hsl(330 68% 42%);
 			--hl-str: hsl(152 60% 30%);
 			--hl-op: hsl(32 82% 36%);
