@@ -8,7 +8,7 @@
 import type { FinishedUpload, ServerUpload } from './api';
 import type { Picked } from './upload-files';
 
-export type Phase =
+type Phase =
 	/** Waiting for the uploads ahead of it. */
 	| 'queued'
 	| 'starting'
@@ -42,10 +42,6 @@ export interface Options {
 	parallel: number;
 	/** Bytes in flight at once, beyond the first chunk. */
 	budget?: number;
-	/** Bytes per chunk. */
-	chunk: number;
-	/** Something about `upload` changed; `progress`: only how far it got. */
-	changed: (upload: Upload, progress: boolean) => void;
 	/** Waits before each try after a failure in a row, in ms; the last one repeats. */
 	delays?: number[];
 }
@@ -82,16 +78,25 @@ const unlimited = (status: number) => status === 401 || lost(status);
 /** No answer from coversyncd: the connection dropped, or it's restarting. */
 const lost = (status: number) => status === 0 || status === 502 || status === 503 || status === 504;
 
+/** One upload, as the panel shows it and the uploader sends it. */
 export class Upload {
-	phase: Phase = 'queued';
+	phase = $state<Phase>('queued');
+	/** Why it failed, or the last failure while it retries. */
+	error = $state<string | null>(null);
+	/** When it tries again (ms since the epoch), while retrying. */
+	retryAt = $state<number | null>(null);
+	result = $state<FinishedUpload | null>(null);
+	/** `received` and its rate in bytes a second, brought up to date a few times a second. */
+	sent = $state(0);
+	rate = $state(0);
+	/** The Inbox albums found in it, once scanned. */
+	albums = $state<string[]>([]);
+	/** The Inbox has been scanned since it was done. */
+	scanned = $state(false);
+
+	readonly size: number;
 	/** The server's id for it, once started. */
 	id: string | null = null;
-	/** Why it failed, or the last failure while it retries. */
-	error: string | null = null;
-	/** When it tries again (ms since the epoch), while retrying. */
-	retryAt: number | null = null;
-	result: FinishedUpload | null = null;
-	readonly size: number;
 	/** Bytes the server has said it has, or acknowledged since. */
 	confirmed = 0;
 	pending: Chunk[] = [];
@@ -99,7 +104,7 @@ export class Upload {
 	/** Failures in a row, for the waits between tries. */
 	failures = 0;
 	/** What failed, to try again: starting, sending (after asking how far it got) or finishing. */
-	step: 'start' | 'resume' | 'finish' = 'start';
+	step = $state<'start' | 'resume' | 'finish'>('start');
 	/**
 	 * The most it has been shown to have sent, so the progress shown doesn't
 	 * go back when bytes on their way are lost to a dropped connection.
@@ -111,8 +116,17 @@ export class Upload {
 	lost = false;
 	timer: ReturnType<typeof setTimeout> | undefined;
 
-	constructor(readonly picked: Picked) {
+	constructor(
+		readonly picked: Picked,
+		/** Bytes per chunk. */
+		readonly chunk: number
+	) {
 		this.size = picked.files.reduce((total, f) => total + f.file.size, 0);
+	}
+
+	/** The folder it goes into, '' for loose files; once done, the one it went into. */
+	get folder() {
+		return this.result?.folder ?? this.picked.folder;
 	}
 
 	/** Bytes sent: those the server has, and those of chunks on their way. */
@@ -148,7 +162,12 @@ export class Upload {
 }
 
 export class Uploader {
-	#uploads: Upload[] = [];
+	/** Uploads waiting, under way and over, until they're dismissed. */
+	items = $state<Upload[]>([]);
+	/** Something is still under way. */
+	busy = $derived(this.items.some((u) => u.active));
+	/** Called when an upload moved to another phase, or got further. */
+	changed: (upload: Upload) => void = () => {};
 	/** Chunks in flight. */
 	#busy = 0;
 	/** Their bytes. */
@@ -159,11 +178,11 @@ export class Uploader {
 		private options: Options
 	) {}
 
-	/** Queue an upload of `picked`. */
-	add(picked: Picked): Upload {
-		const upload = new Upload(picked);
-		this.#uploads.push(upload);
-		this.#changed(upload);
+	/** Queue an upload of `picked`, sent in chunks of `chunk` bytes. */
+	add(picked: Picked, chunk: number): Upload {
+		const upload = new Upload(picked, chunk);
+		this.items.push(upload);
+		this.changed(upload);
 		this.#pump();
 		return upload;
 	}
@@ -175,7 +194,7 @@ export class Uploader {
 		// Being started: the start's answer is dropped when it comes.
 		this.#halt(u, 'cancelled');
 		if (id) this.#drop(id);
-		this.#changed(u);
+		this.changed(u);
 		this.#pump();
 	}
 
@@ -187,16 +206,17 @@ export class Uploader {
 
 	/** The connection is back: every upload waiting to retry tries now. */
 	retryAll() {
-		for (const u of this.#uploads) if (u.phase === 'retrying') this.#again(u);
+		for (const u of this.items) if (u.phase === 'retrying') this.#again(u);
 	}
 
-	/** Forget an upload that's over. */
-	forget(u: Upload) {
-		if (!u.active) this.#uploads = this.#uploads.filter((x) => x !== u);
+	/** Take an upload that's over off the list. */
+	dismiss(u: Upload) {
+		this.items = this.items.filter((x) => x !== u);
 	}
 
-	#changed(u: Upload, progress = false) {
-		this.options.changed(u, progress);
+	/** Take every upload that's over off the list. */
+	clear() {
+		this.items = this.items.filter((u) => u.active);
 	}
 
 	/** Queue it again, from the start. */
@@ -204,10 +224,10 @@ export class Uploader {
 		this.#halt(u, 'queued');
 		u.id = null;
 		u.error = null;
-		u.confirmed = 0;
+		u.confirmed = u.sent = u.rate = 0;
 		u.failures = 0;
 		u.lost = false;
-		this.#changed(u);
+		this.changed(u);
 		this.#pump();
 	}
 
@@ -217,7 +237,7 @@ export class Uploader {
 	 */
 	#pump() {
 		while (this.#busy < this.options.parallel) {
-			const u = this.#uploads.find((x) => x.phase === 'sending' && x.pending.length);
+			const u = this.items.find((x) => x.phase === 'sending' && x.pending.length);
 			if (!u) break;
 			if (this.#busy && this.#load + u.pending[0].length > (this.options.budget ?? Infinity)) break;
 			void this.#send(u, u.pending.shift()!);
@@ -227,14 +247,14 @@ export class Uploader {
 			x.phase === 'starting' ||
 			(x.phase === 'sending' && x.pending.length) ||
 			x.phase === 'retrying';
-		if (this.#uploads.some(waiting)) return;
-		const next = this.#uploads.find((x) => x.phase === 'queued');
+		if (this.items.some(waiting)) return;
+		const next = this.items.find((x) => x.phase === 'queued');
 		if (next) void this.#start(next);
 	}
 
 	async #start(u: Upload) {
 		u.phase = 'starting';
-		this.#changed(u);
+		this.changed(u);
 		const files = u.picked.files.map((f) => ({ path: f.path, size: f.file.size }));
 		try {
 			const started = await this.transport.start(u.picked.folder, files);
@@ -249,7 +269,7 @@ export class Uploader {
 		} catch (e) {
 			if (u.phase === 'starting') this.#trouble(u, 'start', e);
 		} finally {
-			this.#changed(u);
+			this.changed(u);
 			this.#settle(u);
 			this.#pump();
 		}
@@ -257,7 +277,7 @@ export class Uploader {
 
 	/** The chunks the server lacks, from each file's ranges. */
 	#plan(u: Upload, server: ServerUpload) {
-		const chunk = this.options.chunk;
+		const chunk = u.chunk;
 		u.pending = [];
 		u.confirmed = 0;
 		for (const f of server.files) {
@@ -290,7 +310,7 @@ export class Uploader {
 				body,
 				(sent) => {
 					flight.sent = Math.min(sent, chunk.length);
-					this.#changed(u, true);
+					this.changed(u);
 				},
 				flight.stop.signal
 			);
@@ -298,7 +318,7 @@ export class Uploader {
 				u.inflight.delete(chunk);
 				u.confirmed += chunk.length;
 				u.failures = 0;
-				this.#changed(u, true);
+				this.changed(u);
 			}
 		} catch (e) {
 			// Stopped on purpose (cancelled, or another chunk's failure): nothing to say.
@@ -364,7 +384,7 @@ export class Uploader {
 		const wait = delays[Math.min(u.failures, delays.length) - 1];
 		u.retryAt = Date.now() + wait;
 		u.timer = setTimeout(() => this.#again(u), wait);
-		this.#changed(u);
+		this.changed(u);
 	}
 
 	/** Try again what failed. */
@@ -372,7 +392,7 @@ export class Uploader {
 		if (u.phase !== 'retrying' || u.asking) return;
 		clearTimeout(u.timer);
 		u.retryAt = null;
-		this.#changed(u);
+		this.changed(u);
 		if (u.step === 'start') return this.#start(u);
 		if (u.step === 'finish') return this.#finish(u);
 		u.asking = true;
@@ -390,7 +410,7 @@ export class Uploader {
 		this.#plan(u, server);
 		u.phase = 'sending';
 		u.error = null;
-		this.#changed(u);
+		this.changed(u);
 		this.#settle(u);
 		this.#pump();
 	}
@@ -403,7 +423,7 @@ export class Uploader {
 	async #finish(u: Upload) {
 		u.phase = 'finishing';
 		u.error = null;
-		this.#changed(u);
+		this.changed(u);
 		try {
 			u.result = await this.transport.finish(u.id!);
 			u.phase = 'done';
@@ -411,7 +431,7 @@ export class Uploader {
 		} catch (e) {
 			this.#trouble(u, 'finish', e);
 		}
-		this.#changed(u);
+		this.changed(u);
 		// Uploads queued while it retried go on.
 		this.#pump();
 	}
@@ -423,7 +443,7 @@ export class Uploader {
 		u.error = error;
 		u.id = null;
 		if (id) this.#drop(id);
-		this.#changed(u);
+		this.changed(u);
 		this.#pump();
 	}
 
