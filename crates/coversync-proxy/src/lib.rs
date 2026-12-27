@@ -57,7 +57,7 @@ use hyper_util::rt::{TokioExecutor, TokioTimer};
 use tokio::net::TcpListener;
 use url::Url;
 
-pub use app::{AppAnswer, AppCommands, AppError, HEADER as APP_HEADER, RESERVED as APP_PATH};
+pub use app::{AppCommands, HEADER as APP_HEADER, RESERVED as APP_PATH};
 pub use headers::SERVER as SERVER_HEADER;
 pub use jar::Cookies;
 pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFile, LocalFiles};

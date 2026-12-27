@@ -146,10 +146,6 @@ pub mod qt {
         /// `RenderProcessTerminationStatus`.
         fn render_terminated(status: i32, exit_code: i32);
 
-        /// The address to hand to the default browser for a link that would
-        /// open a new window, or nothing if it isn't one for the browser.
-        fn browser_url(uri: &str) -> String;
-
         /// The first page is on its way.
         fn started();
 
@@ -200,16 +196,6 @@ fn bridge_request(id: u64, initiator: &str, page: &str, body: &[u8]) {
 
 fn render_terminated(status: i32, exit_code: i32) {
     App::get().render_terminated(status, exit_code);
-}
-
-fn browser_url(uri: &str) -> String {
-    match coversync_desktop_core::links::for_browser(uri) {
-        Some(url) => url.into(),
-        None => {
-            tracing::info!("not opening {uri}: only web links go to the browser");
-            String::new()
-        }
-    }
 }
 
 fn started() {
