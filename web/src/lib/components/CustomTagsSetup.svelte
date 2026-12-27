@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { fly, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import Folders from '@lucide/svelte/icons/folders';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Tags from '@lucide/svelte/icons/tags';
 	import X from '@lucide/svelte/icons/x';
 	import type { CustomTag } from '#lib/api.ts';
 	import { setup } from '#lib/setup.svelte.ts';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import Segmented from './Segmented.svelte';
 
@@ -79,14 +80,12 @@
 	description="Collections and custom file tags for imports, filters, and folder structures."
 	name="Library setup"
 >
-	<section class="card" aria-labelledby="collections-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head">
-			<span class="card-icon"><Folders size={20} /></span>
-			<div>
-				<h2 id="collections-title">Collections</h2>
-				<p>Named album groups offered during import and stored in the Collection tag.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="collections-title"
+		icon={Folders}
+		title="Collections"
+		description="Named album groups offered during import and stored in the Collection tag."
+	>
 		<div class="card-body list">
 			{#each setup.draft.collections as _, i}
 				<div class="row" in:slide={{ duration: 160 }}>
@@ -120,23 +119,13 @@
 				editor.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="custom-tags-title"
-		in:fly={{ y: 12, duration: 420, delay: 60 }}
-	>
-		<header class="card-head">
-			<span class="card-icon"><Tags size={20} /></span>
-			<div>
-				<h2 id="custom-tags-title">Custom tags</h2>
-				<p>
-					Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library
-					setup rules, the tag editor, filters, substitutions, and folder structures.
-				</p>
-			</div>
-		</header>
+	<SetupCard id="custom-tags-title" icon={Tags} title="Custom tags" delay={60}>
+		{#snippet description()}
+			Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library setup
+			rules, the tag editor, filters, substitutions, and folder structures.
+		{/snippet}
 		<div class="card-body list">
 			{#each setup.draft.custom_tags as tag, i (tag.id || i)}
 				{const id = $derived(effectiveId(tag))}
@@ -194,7 +183,7 @@
 				values show up right away.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>

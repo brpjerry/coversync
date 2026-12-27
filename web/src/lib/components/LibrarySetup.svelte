@@ -28,6 +28,7 @@
 	import type { ArtPlacement, TagKind } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 
 	interface Props {
@@ -175,17 +176,11 @@
 </script>
 
 <SetupPane {back} store={setup} title="Library setup">
-	<section class="card" aria-labelledby="location-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head">
-			<span class="card-icon"><HardDrive size={20} /></span>
-			<div>
-				<h2 id="location-title">Library folder</h2>
-				<p>
-					Imported albums are saved here, with rules and index stored inside
-					<code>.coversync</code> so the folder stays portable. Cannot be inside the Inbox folder.
-				</p>
-			</div>
-		</header>
+	<SetupCard id="location-title" icon={HardDrive} title="Library folder">
+		{#snippet description()}
+			Imported albums are saved here, with rules and index stored inside <code>.coversync</code> so the
+			folder stays portable. Cannot be inside the Inbox folder.
+		{/snippet}
 		<div class="card-body">
 			<FolderField
 				id="library-folder"
@@ -197,23 +192,13 @@
 				bind:value={setup.draft.folder}
 			/>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="structure-title"
-		in:fly={{ y: 12, duration: 420, delay: 60 }}
-	>
-		<header class="card-head">
-			<span class="card-icon"><FolderTree size={20} /></span>
-			<div>
-				<h2 id="structure-title">Folder structure</h2>
-				<p>
-					Path template inside the Library folder. Use <code>/</code> for folders and
-					<code>{'{variables}'}</code> for tags; file extensions are added automatically.
-				</p>
-			</div>
-		</header>
+	<SetupCard id="structure-title" icon={FolderTree} title="Folder structure" delay={60}>
+		{#snippet description()}
+			Path template inside the Library folder. Use <code>/</code> for folders and
+			<code>{'{variables}'}</code> for tags; file extensions are added automatically.
+		{/snippet}
 		<div class="card-body">
 			<StructureField
 				bind:value={setup.draft.structure}
@@ -253,23 +238,15 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="separator-title"
-		in:fly={{ y: 12, duration: 420, delay: 90 }}
+	<SetupCard
+		id="separator-title"
+		icon={Combine}
+		title="Multiple values"
+		description="Separator used to join multi-value MusicBrainz tags (such as artists, genres, or release types) and split artist names for filtering."
+		delay={90}
 	>
-		<header class="card-head">
-			<span class="card-icon"><Combine size={20} /></span>
-			<div>
-				<h2 id="separator-title">Multiple values</h2>
-				<p>
-					Separator used to join multi-value MusicBrainz tags (such as artists, genres, or release
-					types) and split artist names for filtering.
-				</p>
-			</div>
-		</header>
 		<div class="card-body art-name">
 			<label class="name-field">
 				<span class="name-label">Separator</span>
@@ -353,19 +330,15 @@
 				{/if}
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="subs-title" in:fly={{ y: 12, duration: 420, delay: 105 }}>
-		<header class="card-head">
-			<span class="card-icon"><Replace size={20} /></span>
-			<div>
-				<h2 id="subs-title">Substitutions</h2>
-				<p>
-					Regular expressions applied to tags in order on import and in MusicBrainz suggestions,
-					after name splitting. Manual edits in the import dialog are not modified.
-				</p>
-			</div>
-		</header>
+	<SetupCard
+		id="subs-title"
+		icon={Replace}
+		title="Substitutions"
+		description="Regular expressions applied to tags in order on import and in MusicBrainz suggestions, after name splitting. Manual edits in the import dialog are not modified."
+		delay={105}
+	>
 		<div class="card-body subs">
 			{#each setup.draft.substitutions as sub, i}
 				<div class="sub" in:slide={{ duration: 160 }}>
@@ -451,24 +424,15 @@
 				tags are processed per value. Rules that would empty a tag are skipped.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="hide-tracks-title"
-		in:fly={{ y: 12, duration: 420, delay: 112 }}
+	<SetupCard
+		id="hide-tracks-title"
+		icon={EyeOff}
+		title="Hide tracks"
+		description="Hide matching tracks (such as off-vocal or instrumental versions) in the Library and exclude them from device sync. Files stay in the Library folder; turning this off shows them again."
+		delay={112}
 	>
-		<header class="card-head">
-			<span class="card-icon"><EyeOff size={20} /></span>
-			<div>
-				<h2 id="hide-tracks-title">Hide tracks</h2>
-				<p>
-					Hide matching tracks (such as off-vocal or instrumental versions) in the Library and
-					exclude them from device sync. Files stay in the Library folder; turning this off shows
-					them again.
-				</p>
-			</div>
-		</header>
 		<div class="card-body subs">
 			<Toggle
 				bind:checked={setup.draft.hide_tracks.enabled}
@@ -516,17 +480,15 @@
 				Hidden tracks can still be revealed per album from the album sheet.
 			</p>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="rules-title" in:fly={{ y: 12, duration: 420, delay: 120 }}>
-		<header class="card-head">
-			<span class="card-icon"><ShieldCheck size={20} /></span>
-			<div>
-				<h2 id="rules-title">Rules</h2>
-				<p>Requirements files must meet before importing into the Library.</p>
-			</div>
-		</header>
-
+	<SetupCard
+		id="rules-title"
+		icon={ShieldCheck}
+		title="Rules"
+		description="Requirements files must meet before importing into the Library."
+		delay={120}
+	>
 		<div class="rule card-body">
 			<div class="rule-head">
 				<span class="rule-icon"><Tags size={17} /></span>
@@ -728,7 +690,7 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>

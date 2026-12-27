@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { fly, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
@@ -22,6 +22,7 @@
 	import { ago, devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import Segmented from './Segmented.svelte';
 	import Toggle from './Toggle.svelte';
@@ -141,19 +142,19 @@
 </script>
 
 <SetupPane {back} store={syncSetup} title="Sync setup">
-	<section class="card" aria-labelledby="devices-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head with-action">
-			<span class="card-icon"><MonitorSmartphone size={20} /></span>
-			<div class="head-text">
-				<h2 id="devices-title">Devices</h2>
-				<p>Paired apps and players. Each device has its own token.</p>
-			</div>
+	<SetupCard
+		id="devices-title"
+		icon={MonitorSmartphone}
+		title="Devices"
+		description="Paired apps and players. Each device has its own token."
+	>
+		{#snippet action()}
 			{#if devices.canManage}
 				<button class="btn primary add" onclick={onadd}>
 					<Plus size={16} /> Add device
 				</button>
 			{/if}
-		</header>
+		{/snippet}
 		<div class="card-body devices">
 			{#if devices.loaded && !devices.canManage}
 				<p class="locked icon-line" role="note">
@@ -429,19 +430,9 @@
 				</ul>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="pairing-title"
-		in:fly={{ y: 12, duration: 420, delay: 60 }}
-	>
-		<header class="card-head">
-			<span class="card-icon"><KeyRound size={20} /></span>
-			<div>
-				<h2 id="pairing-title">Pairing</h2>
-			</div>
-		</header>
+	<SetupCard id="pairing-title" icon={KeyRound} title="Pairing" delay={60}>
 		<div class="card-body pairing">
 			<Toggle
 				bind:checked={syncSetup.draft.allow_http}
@@ -459,17 +450,10 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>
-	/* The button wraps under the text when there's no room beside it. */
-	.with-action {
-		flex-wrap: wrap;
-	}
-	.head-text {
-		flex: 1 1 260px;
-	}
 	.add {
 		flex: none;
 		margin-left: auto;
