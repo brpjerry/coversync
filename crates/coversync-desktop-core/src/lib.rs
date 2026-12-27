@@ -25,5 +25,5 @@ pub const APP_ID: &str = "io.github.brpjerry.coversync";
 
 pub use config::{ConfigLock, Store};
 pub use coversync_proxy::PairLink;
-pub use launch::{EarlyLaunches, SERVER_ENV, log_filter, server_arg, with_env_server};
-pub use shell::{Probe, Problem, Save, Shell};
+pub use launch::{SERVER_ENV, log_filter, server_arg};
+pub use shell::{Pairing, Probe, Problem, Shell};

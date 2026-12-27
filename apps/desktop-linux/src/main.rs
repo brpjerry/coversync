@@ -131,8 +131,8 @@ fn main() -> ExitCode {
         .build()
         .expect("the app's runtime");
 
-    let start = match App::start(runtime.handle().clone(), args, env_server) {
-        Ok(start) => start,
+    let first_url = match App::start(runtime.handle().clone(), args, env_server) {
+        Ok(url) => url,
         Err(message) => {
             tracing::error!("{message}");
             drop(listening);
@@ -140,8 +140,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let (Some(listening), Some(app)) = (listening.as_mut(), App::get()) {
-        listening.serve(runtime.handle(), |launch| app.launched_again(launch));
+    if let Some(listening) = &mut listening {
+        listening.serve(runtime.handle(), |launch| App::get().launched_again(launch));
     }
     // Asked to end (a session logging out, Ctrl+C): close the window, so the
     // run ends as it does when the user closes it.
@@ -167,10 +167,9 @@ fn main() -> ExitCode {
 
     let options = qt::Options {
         app_id: APP_ID.to_owned(),
-        first_url: start.first_url,
+        first_url,
         storage_dir: paths::storage_dir().to_string_lossy().into_owned(),
         cache_dir: paths::cache_dir().to_string_lossy().into_owned(),
-        clear_cache: start.clear_cache,
         // Pages' console messages on stdout.
         console: cfg!(debug_assertions),
         relay_script: include_str!("relay.js").to_owned(),
