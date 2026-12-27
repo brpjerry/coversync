@@ -225,7 +225,7 @@ async fn a_restart_carries_on() {
 // The Library's disk goes away, with coversyncd running and over a restart: a
 // device keeps its files, and the server what it made for it. Once the disk
 // is back, nothing is made or sent again.
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 1, False positives: 0
 #[tokio::test(flavor = "multi_thread")]
 async fn a_library_whose_disk_is_away_costs_a_device_nothing() {
     if coversync_core::opus::unavailable().is_some() {
@@ -267,7 +267,9 @@ async fn a_library_whose_disk_is_away_costs_a_device_nothing() {
             }
             let e = engine(serve(&d).await, &token, storage.clone(), options());
             let sync = e.sync(Reason::User, Arc::new(()), CancellationToken::new());
-            eprintln!("restarted {restarted}, scanned {scanned}: {:?}", sync.await);
+            if let Err(e) = sync.await {
+                assert_eq!(e.code(), Some("no_library"));
+            }
             let state = d.state.clone();
             let tidied = tokio::task::spawn_blocking(move || {
                 look(&state, &mut Seen::default());
@@ -275,6 +277,9 @@ async fn a_library_whose_disk_is_away_costs_a_device_nothing() {
                 tidy_covers(&state)
             });
             tidied.await.unwrap().unwrap();
+            while d.state.sync.opus.running() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             assert_eq!(tree(&root), on_device);
             assert_eq!(stored(&d), on_server);
         }
@@ -282,14 +287,20 @@ async fn a_library_whose_disk_is_away_costs_a_device_nothing() {
 
     std::fs::remove_dir(&d.library).unwrap();
     std::fs::rename(&elsewhere, &d.library).unwrap();
-    d.rescan();
-    assert_eq!(made(&d, id).await, 0);
-    let e = engine(serve(&d).await, &token, storage, options());
-    let r = sync(&e).await;
-    assert_eq!(r.outcome, Some(Outcome::Complete));
-    assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
-    assert_eq!(tree(&root), on_device);
-    assert_eq!(stored(&d), on_server);
+    // As the scan that finds it back begins, and after.
+    d.state.lib.refresh_library().unwrap();
+    for scanned in [false, true] {
+        if scanned {
+            d.rescan();
+        }
+        assert_eq!(made(&d, id).await, 0);
+        let e = engine(serve(&d).await, &token, storage.clone(), options());
+        let r = sync(&e).await;
+        assert_eq!(r.outcome, Some(Outcome::Complete));
+        assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0), "{r:?}");
+        assert_eq!(tree(&root), on_device);
+        assert_eq!(stored(&d), on_server);
+    }
 }
 
 // A sync killed while it changes a device to Opus has the next one check

@@ -220,6 +220,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_copied_folder_is_adopted_where_it_lies() {
     let d = Daemon::new();

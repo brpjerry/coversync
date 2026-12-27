@@ -2186,6 +2186,7 @@ mod tests {
             .unwrap()
     }
 
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
     async fn moved_tracks_keep_their_ids_dates_and_rows_and_a_stale_editor_finds_them() {
         let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
@@ -2278,6 +2279,7 @@ mod tests {
         assert_eq!(scanned.version, now.version);
     }
 
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
     async fn a_new_structure_moves_the_tracks_a_save_left_alone() {
         let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;

@@ -282,7 +282,7 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
 
 /// A structure an earlier version accepted may stop parsing: albums are then
 /// judged by the rules alone.
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
     let tmp = tempfile::tempdir().unwrap();

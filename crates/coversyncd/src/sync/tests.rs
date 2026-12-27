@@ -723,7 +723,7 @@ async fn cover_files_no_device_takes_are_removed() {
 
 // The first scan of a new index stores the tracks a batch at a time: those
 // it hasn't got to yet haven't left the Library.
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[test]
 fn a_sync_amid_the_first_scan_deletes_nothing() {
     let rt = tokio::runtime::Runtime::new().unwrap();
