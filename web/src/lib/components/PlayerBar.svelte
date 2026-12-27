@@ -8,7 +8,6 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fly, scale } from 'svelte/transition';
 	import { coverUrl } from '#lib/api.ts';
-	import { accent } from '#lib/color.ts';
 	import { duration, quality } from '#lib/format.ts';
 	import { player } from '#lib/player.svelte.ts';
 
@@ -49,8 +48,8 @@
 
 {#if track}
 	<div
-		class="player"
-		style:--accent={accent(player.album?.color ?? null)}
+		class="player cover-colors"
+		style:--cover={player.album?.color}
 		transition:fly={{ y: 100, duration: 520, opacity: 1 }}
 		role="region"
 		aria-label="Player"
@@ -157,6 +156,7 @@
 
 <style>
 	.player {
+		--accent: var(--glow);
 		position: fixed;
 		inset: auto 12px 12px;
 		z-index: 40;

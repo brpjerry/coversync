@@ -364,10 +364,6 @@
 		.option {
 			min-height: 44px;
 		}
-		/* Safari on phones only clicks what has a pointer. */
-		.layer {
-			cursor: pointer;
-		}
 	}
 	.option.at {
 		background: var(--surface-hover);

@@ -127,7 +127,7 @@
 
 	function icon(d: Device) {
 		const p = d.platform?.toLowerCase() ?? '';
-		if (p === 'android' || p === 'ios') return Smartphone;
+		if (p === 'android') return Smartphone;
 		if (['linux', 'windows', 'macos'].includes(p)) return Laptop;
 		if (p === 'rockbox' || d.scope === 'sync') return Music;
 		return MonitorSmartphone;

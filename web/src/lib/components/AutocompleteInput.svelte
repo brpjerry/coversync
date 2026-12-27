@@ -59,7 +59,7 @@
 	}
 
 	async function onkeydown(e: KeyboardEvent) {
-		if (e.isComposing || e.keyCode === 229) return;
+		if (e.isComposing) return;
 		const choice = shown ? filtered[active] : undefined;
 		if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !readonly && filtered.length) {
 			e.preventDefault();

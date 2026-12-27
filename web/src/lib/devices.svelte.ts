@@ -180,7 +180,6 @@ export const devices = new DevicesStore();
 
 const PLATFORMS: Record<string, string> = {
 	android: 'Android',
-	ios: 'iOS',
 	linux: 'Linux',
 	windows: 'Windows',
 	macos: 'macOS',
