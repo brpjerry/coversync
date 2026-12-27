@@ -4,8 +4,6 @@
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import Eye from '@lucide/svelte/icons/eye';
-	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import { onDestroy, untrack } from 'svelte';
 	import { slide } from 'svelte/transition';
 	import { SvelteSet } from 'svelte/reactivity';
@@ -15,6 +13,7 @@
 		type AlbumDetail,
 		type AlbumTags,
 		type ImportEdits,
+		type TagKind,
 		type TagWriteResult
 	} from '#lib/api.ts';
 	import { setup } from '#lib/setup.svelte.ts';
@@ -38,6 +37,7 @@
 		type Values
 	} from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
+	import HiddenToggle from './HiddenToggle.svelte';
 	import Listbox from './Listbox.svelte';
 	import ShowAll from './ShowAll.svelte';
 
@@ -52,22 +52,20 @@
 		 */
 		onimport?: (edits: ImportEdits) => void;
 		/** Hears whether there are edits that weren't sent, and whether some are being saved. */
-		ondraft?: (unsaved: boolean, saving: boolean) => void;
+		ondraft: (unsaved: boolean, saving: boolean) => void;
 		/** The album changed elsewhere since `detail`: the edits can't be saved. */
-		outdated?: boolean;
+		outdated: boolean;
 		/**
 		 * A save was refused, as the album changed elsewhere since `detail`. `now` is the
 		 * album as it is now (null when it's gone), and `id` the album's id as it was.
 		 */
-		onrefused?: (now: AlbumDetail | null, id: string) => void;
+		onrefused: (now: AlbumDetail | null, id: string) => void;
 		/** Read the album again: it changed while its tags were read, perhaps. */
-		onreload?: () => void;
+		onreload: () => void;
 		/** Distinct values currently used in the Library for each custom tag. */
-		customTagValues?: Record<string, string[]>;
+		customTagValues: Record<string, string[]>;
 		/** Show tracks hidden by Library setup's hide-tracks rules in per-track rows. */
-		showHidden?: boolean;
-		/** Toggle showing hidden tracks in this album sheet. */
-		ontogglehidden?: () => void;
+		showHidden: boolean;
 	}
 	let {
 		detail,
@@ -75,10 +73,9 @@
 		oncancel,
 		onimport,
 		ondraft,
-		outdated = false,
-		customTagValues = {},
-		showHidden = false,
-		ontogglehidden,
+		outdated,
+		customTagValues,
+		showHidden = $bindable(),
 		onrefused,
 		onreload
 	}: Props = $props();
@@ -110,11 +107,13 @@
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
 
-	// Those of the album whose tags it shows, which a newer one's replace once read.
-	// svelte-ignore state_referenced_locally
-	let tracks = $state(detail.tracks);
+	/**
+	 * The album whose values the form holds: Save and Import wait while a newer one's
+	 * tags are read, as the form's tracks are still the older's.
+	 */
+	let showing = $state.raw<AlbumDetail | null>(null);
+	let tracks = $derived((showing ?? detail).tracks);
 	let ids = $derived(tracks.map((t) => t.id));
-	let hiddenCount = $derived(tracks.filter((t) => t.hidden).length);
 	let shownTracks = $derived(showHidden ? tracks : tracks.filter((t) => !t.hidden));
 
 	let failed = $state<string | null>(null);
@@ -129,11 +128,6 @@
 	let allTags = $state(false);
 	/** The values being saved. */
 	let sent = $state.raw<Values | null>(null);
-	/**
-	 * The album whose values the form holds: Save and Import wait while a newer one's
-	 * tags are read, as the form's tracks are still the older's.
-	 */
-	let showing = $state.raw<AlbumDetail | null>(null);
 	let loading = $derived(!showing && !failed);
 	/** Reads started: only the latest one's answer counts. */
 	let reads = 0;
@@ -161,15 +155,11 @@
 				failed = 'This album was modified while loading its tags. Try again to reload.';
 				return;
 			}
-			const upfront = [...CORE, ...setup.saved.custom_tags.map((c) => c.id)];
+			// Every field up front exists on every track, so inputs can bind to it.
+			const upfront = Object.fromEntries(upfrontAll.map((k) => [k, '']));
 			const values: Values = {};
-			for (const t of shown.tracks) {
-				const read = tags.tracks.find((x) => x.id === t.id)?.values ?? {};
-				// Every field up front exists on every track, so inputs can bind to it.
-				values[t.id] = { ...Object.fromEntries(upfront.map((k) => [k, ''])), ...read };
-			}
+			for (const t of tags.tracks) values[t.id] = { ...upfront, ...t.values };
 			const typed = edits(form, base, ids);
-			tracks = shown.tracks;
 			base = structuredClone(values);
 			form = values;
 			let gone = 0;
@@ -195,7 +185,7 @@
 	});
 	/** The album may have changed since, too. */
 	function retry() {
-		onreload?.();
+		onreload();
 		load();
 	}
 
@@ -211,39 +201,25 @@
 	let changes = $derived(changeCount(form, base, ids));
 	let errors = $derived(ids.some((id) => Object.keys(form[id] ?? {}).some((k) => wrong(id, k))));
 
-	/** The other kinds the album has, or was given, in catalog order. */
+	/** The kinds that aren't up front, in catalog order. */
+	let rest = $derived(
+		setup.kinds.filter(({ id }) => !upfrontAll.includes(id) && id !== COLLECTION)
+	);
+	/** Those of them the album has, or was given. */
 	let extra = $derived.by(() => {
 		const present = kindsIn(base, form);
-		const all = setup.kinds.length ? setup.kinds.map((k) => k.id) : [...present].sort();
-		return all.filter(
-			(k) => !upfrontAll.includes(k) && k !== COLLECTION && (present.has(k) || added.has(k))
-		);
+		return rest.filter(({ id }) => present.has(id) || added.has(id));
 	});
-	let extraGroups = $derived(
-		setup.groups
-			.map((g) => ({
-				...g,
-				kinds: extra.filter((k) => setup.kinds.find((x) => x.id === k)?.group === g.id)
-			}))
-			.filter((g) => g.kinds.length)
-	);
-	let extraChanged = $derived(extra.filter(anyChanged).length);
+	let extraChanged = $derived(extra.filter(({ id }) => anyChanged(id)).length);
 	/** Kinds "Add a tag" offers: those not shown, that can be typed. */
 	let addable = $derived(
-		setup.groups
-			.map((g) => ({
-				...g,
-				kinds: setup.kinds.filter(
-					(k) =>
-						k.group === g.id &&
-						!upfrontAll.includes(k.id) &&
-						k.id !== COLLECTION &&
-						!extra.includes(k.id) &&
-						!setup.notEditable.includes(k.id)
-				)
-			}))
-			.filter((g) => g.kinds.length)
+		rest.filter((k) => !extra.includes(k) && !setup.notEditable.includes(k.id))
 	);
+	/** The groups that have some of these kinds, each with those. */
+	const grouped = (kinds: TagKind[]) =>
+		setup.groups
+			.map((g) => ({ ...g, kinds: kinds.filter((k) => k.group === g.id) }))
+			.filter((g) => g.kinds.length);
 	let others = $derived(otherTags(other));
 	/**
 	 * A Library album's collections to pick from: Library setup's, and any
@@ -264,29 +240,24 @@
 	 * null ("Differs per track") keeps each one's.
 	 */
 	function setCollection(value: string | null) {
-		for (const id of ids) (form[id] ??= {})[COLLECTION] = value ?? valueOf(base, id, COLLECTION);
+		for (const id of ids) form[id][COLLECTION] = value ?? valueOf(base, id, COLLECTION);
 	}
 
 	function addKind(kind: string) {
-		if (!kind) return;
 		added.add(kind);
 		requestAnimationFrame(() =>
 			document.querySelector<HTMLElement>(`[data-kind="${kind}"] .all`)?.focus()
 		);
 	}
 
-	$effect(() => ondraft?.(changeCount(form, sent ?? base, ids) > 0, sent !== null));
-	onDestroy(() => ondraft?.(false, false));
+	$effect(() => ondraft(changeCount(form, sent ?? base, ids) > 0, sent !== null));
+	onDestroy(() => ondraft(false, false));
 
 	/** What an album-wide field says when it shows no single value. */
 	function placeholder(kind: string): string {
 		const now = shared(form, ids, kind);
-		if (now === '' && ids.some((id) => valueOf(base, id, kind) !== '') && anyChanged(kind))
-			return 'Cleared on all tracks';
-		if (now !== null) return '';
-		return ids.some((id) => changed(form, base, id, kind))
-			? 'Differs per track'
-			: 'Mixed (leave blank to keep)';
+		if (now === null) return anyChanged(kind) ? 'Differs per track' : 'Mixed (leave blank to keep)';
+		return now === '' && anyChanged(kind) ? 'Cleared on all tracks' : '';
 	}
 
 	export function revert() {
@@ -332,13 +303,18 @@
 					'error',
 					8000
 				);
-				onrefused?.(e.album, id);
+				onrefused(e.album, id);
 			} else toast((e as Error).message, 'error', 6000);
 		} finally {
 			sent = null;
 		}
 	}
 </script>
+
+<!-- A tag's name, with a dot when it was edited. -->
+{#snippet name(kind: string)}
+	{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
+{/snippet}
 
 <!-- The field for `kind`: one track's, or the album's, which sets every track's. -->
 {#snippet input(id: number | null, kind: string, aria: string)}
@@ -356,7 +332,7 @@
 	{:else}
 		<AutocompleteInput
 			{...field}
-			options={customTagValues[kind] ?? []}
+			options={customTagValues[kind]}
 			inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
 			bind:value={get, set}
 		/>
@@ -372,6 +348,16 @@
 	>
 		<ChevronRight size={13} /> Per track
 	</button>
+{/snippet}
+
+{#snippet albumField(kind: string)}
+	<div class={['field', { wide: WIDE.has(kind) }]}>
+		<span class="label">
+			{@render name(kind)}
+			{@render toggle(kind)}
+		</span>
+		{@render input(null, kind, label(kind))}
+	</div>
 {/snippet}
 
 {#snippet tracksOf(kind: string)}
@@ -401,20 +387,12 @@
 			<h3 class="eyebrow">Album</h3>
 			<div class="album-grid">
 				{#each ALBUM_CORE as kind (kind)}
-					<div class={['field', { wide: WIDE.has(kind) }]}>
-						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
-							{@render toggle(kind)}
-						</span>
-						{@render input(null, kind, label(kind))}
-					</div>
+					{@render albumField(kind)}
 				{/each}
 				{#if collections.length}
 					{const value = $derived(shared(form, ids, COLLECTION))}
 					<div class="field">
-						<span class="label">
-							Collection{#if anyChanged(COLLECTION)}<i class="dot"></i>{/if}
-						</span>
+						<span class="label">{@render name(COLLECTION)}</span>
 						<Listbox
 							class={marks(COLLECTION, ids)}
 							label="Collection"
@@ -431,13 +409,7 @@
 					</div>
 				{/if}
 				{#each albumCustom as kind (kind)}
-					<div class="field">
-						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
-							{@render toggle(kind)}
-						</span>
-						{@render input(null, kind, label(kind))}
-					</div>
+					{@render albumField(kind)}
 				{/each}
 			</div>
 			{#each upfrontAlbum.filter((k) => perTrack.has(k)) as kind (kind)}
@@ -453,9 +425,7 @@
 				<h3 class="eyebrow">Custom track tags</h3>
 				{#each trackCustom as kind (kind)}
 					<div class="per-track-block">
-						<h4>
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
-						</h4>
+						<h4>{@render name(kind)}</h4>
 						{@render tracksOf(kind)}
 					</div>
 				{/each}
@@ -465,20 +435,7 @@
 		<section>
 			<div class="tracks-head">
 				<h3 class="eyebrow">Tracks</h3>
-				{#if hiddenCount > 0 && ontogglehidden}
-					<button
-						type="button"
-						class="hidden-toggle"
-						aria-pressed={showHidden}
-						onclick={ontogglehidden}
-					>
-						{#if showHidden}
-							<EyeOff size={13} /> Hide {hiddenCount} hidden
-						{:else}
-							<Eye size={13} /> Show {hiddenCount} hidden
-						{/if}
-					</button>
-				{/if}
+				<HiddenToggle {tracks} bind:shown={showHidden} />
 			</div>
 			<div class="table" role="group" aria-label="Track tags">
 				<div class="thead">
@@ -509,14 +466,12 @@
 			bind:open={allTags}
 		>
 			<div class="all-tags">
-				{#each extraGroups as g (g.id)}
+				{#each grouped(extra) as g (g.id)}
 					<div class="group">
 						<h4>{g.label}</h4>
-						{#each g.kinds as kind (kind)}
+						{#each g.kinds as { id: kind } (kind)}
 							<div class="row" data-kind={kind}>
-								<span class="label">
-									{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
-								</span>
+								<span class="label">{@render name(kind)}</span>
 								{@render input(null, kind, label(kind))}
 								{#if tracks.length > 1}{@render toggle(kind)}{/if}
 							</div>
@@ -532,7 +487,7 @@
 							value=""
 							options={[
 								{ value: '', label: 'Choose a tag…', disabled: true },
-								...addable.map((g) => ({
+								...grouped(addable).map((g) => ({
 									label: g.label,
 									options: g.kinds.map((k) => ({ value: k.id, label: k.label }))
 								}))
@@ -559,11 +514,11 @@
 											<summary><ChevronRight size={13} /> Differs per track</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
-													{const track = $derived(tracks.find((x) => x.id === t.id))}
+													{const track = $derived(tracks.find((x) => x.id === t.id)!)}
 													<li>
 														<span class="which tabular">
-															<b>{track?.track_no ?? '–'}</b>
-															{track?.title ?? ''}
+															<b>{track.track_no ?? '–'}</b>
+															{track.title}
 														</span>
 														{#each t.values as v, n (n)}<span class="value">{v}</span>{/each}
 													</li>
@@ -605,8 +560,7 @@
 						/>{/if}
 					Save
 				</button>
-			{/if}
-			{#if onimport}
+			{:else}
 				<button
 					class="btn primary"
 					onclick={() => onimport(edits(form, base, ids))}
@@ -691,27 +645,6 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-	}
-	.hidden-toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		padding: 3px 10px;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		font-size: 12px;
-		font-weight: 540;
-		color: var(--text-2);
-		transition:
-			background 140ms,
-			border-color 140ms,
-			color 140ms;
-	}
-	.hidden-toggle:hover {
-		background: var(--surface-hover);
-		border-color: var(--border-strong);
-		color: var(--text);
 	}
 	@keyframes row-in {
 		from {

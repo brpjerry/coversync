@@ -14,26 +14,15 @@
 		/** A warning badge for a card, if any: short text plus a tooltip. */
 		flag?: (album: Album) => { text: string; title: string } | null;
 		/** Albums are being selected (see AlbumCard). */
-		selecting?: boolean;
+		selecting: boolean;
 		/** The ids of those selected. */
-		selected?: ReadonlySet<string>;
-		/** Where albums can be selected. */
-		onselect?: (album: Album, e: MouseEvent) => void;
+		selected: ReadonlySet<string>;
+		onselect: (album: Album, e: MouseEvent) => void;
 		/** Whether an album's tags are being saved, or it's waiting its turn. */
 		busy?: (album: Album) => 'waiting' | 'saving' | null;
 	}
-	let {
-		albums,
-		size,
-		onopen,
-		onplay,
-		onmenu,
-		flag,
-		selecting = false,
-		selected,
-		onselect,
-		busy
-	}: Props = $props();
+	let { albums, size, onopen, onplay, onmenu, flag, selecting, selected, onselect, busy }: Props =
+		$props();
 
 	// Only the rows near the viewport are in the DOM, each card placed by
 	// transform. Reordering then touches a few dozen elements instead of every
@@ -136,7 +125,6 @@
 	aria-label="{albums.length} albums"
 >
 	{#each shown as { album, index } (album.id)}
-		{const f = $derived(flag?.(album) ?? null)}
 		<div
 			class="cell"
 			{@attach entrance}
@@ -153,12 +141,11 @@
 				{onopen}
 				{onplay}
 				{onmenu}
-				flag={f?.text}
-				flagTitle={f?.title}
+				flag={flag?.(album)}
 				{selecting}
-				checked={selected?.has(album.id) ?? false}
+				checked={selected.has(album.id)}
 				{onselect}
-				busy={busy?.(album) ?? null}
+				busy={busy?.(album)}
 			/>
 		</div>
 	{/each}
