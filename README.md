@@ -902,11 +902,10 @@ app's config directory
 one instance runs at a time: launching the app again focuses the existing window
 and switches to the server given by `--server` or `COVERSYNC_SERVER` if set (a
 server that is already open isn't reloaded). Links that open a new window, such
-as MusicBrainz links, open in your default browser. A lockfile in the config
-directory prevents a second process from modifying settings even when the
-single-instance handoff (over a socket in `$XDG_RUNTIME_DIR`) isn't available;
-on filesystems that don't support locking, the app logs a warning and continues
-without a lock.
+as MusicBrainz links, open in your default browser. A lock in the config
+directory tells a launch that the app is running, and a socket beside it hands
+the launch over. If the config directory can't be written, the app says so and
+doesn't start.
 
 On Arch Linux, install the `coversync-desktop` package from a
 [release](https://github.com/brpjerry/coversync/releases):

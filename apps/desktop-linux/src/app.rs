@@ -15,9 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{self, Overview, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
-use coversync_desktop_core::{
-    ConfigLock, PairLink, Pairing, Problem, Shell, Store, config_dir, server_arg,
-};
+use coversync_desktop_core::{PairLink, Pairing, Problem, Shell, Store, config_dir, server_arg};
 use coversync_proxy::{AboutApp, AppCommands, Cookies, Upstream};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -105,8 +103,6 @@ pub struct App {
     sync: Panel,
     /// This computer's copy, as the proxies play from it.
     local: Arc<Local>,
-    /// Held for the whole run: see [`ConfigLock`].
-    _lock: ConfigLock,
 }
 
 impl App {
@@ -115,16 +111,10 @@ impl App {
         APP.get().expect("the app is set up before Qt starts")
     }
 
-    /// The first launch: takes the settings' lock and returns the first
+    /// The first launch, which has the settings' lock: returns the first
     /// page's URL. `env_server` is the launch's `COVERSYNC_SERVER`.
-    pub fn start(
-        runtime: Handle,
-        args: Vec<String>,
-        env_server: Option<String>,
-    ) -> Result<String, String> {
+    pub fn start(runtime: Handle, args: Vec<String>, env_server: Option<String>) -> String {
         let config_dir = config_dir();
-        // Before anything reads the settings or the cookies.
-        let lock = ConfigLock::take(&config_dir)?;
         let config = Store::open(config_dir.clone());
         let saved = config.get();
         let first_link = PairLink::among(args.iter().skip(1).cloned());
@@ -174,9 +164,8 @@ impl App {
             next_question: AtomicU64::new(1),
             sync: Panel::new(sync::file(), Arc::new(Systemd)),
             local,
-            _lock: lock,
         });
-        Ok(first_url)
+        first_url
     }
 
     /// Shows the fallback page, saying what went wrong. Any thread.
