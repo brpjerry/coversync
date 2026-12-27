@@ -6,16 +6,14 @@
 //! puts, moves, deletes, the marker and partial files alike. A link inside the
 //! folder can't send a write anywhere else, even one made while a sync runs.
 
-use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Mutex;
 
-use coversync_protocol::{BASIC_OPS, CLIENT_DIR, Capabilities, Listed, valid_path};
+use coversync_protocol::{CLIENT_DIR, Capabilities, Listed, valid_path};
 use rustix::fs::{
     AtFlags, Dir, FileType, Mode, OFlags, fstatvfs, mkdirat, openat, renameat, statat, unlinkat,
 };
@@ -55,21 +53,6 @@ fn split(path: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn base_capabilities(root: &Path, case_insensitive: bool, max_name: Option<u32>) -> Capabilities {
-    // The longest whole path the system takes (PATH_MAX), less the folder's
-    // own path and the slash after it.
-    const SYSTEM_MAX_PATH: usize = 4095;
-    let root_len = root.as_os_str().len() + 1;
-    Capabilities {
-        max_path_bytes: SYSTEM_MAX_PATH
-            .checked_sub(root_len)
-            .and_then(|n| u32::try_from(n).ok()),
-        max_name_bytes: max_name,
-        case_insensitive,
-        ops: BASIC_OPS.iter().map(|s| s.to_string()).collect(),
-    }
-}
-
 const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -101,52 +84,18 @@ pub struct FsStorage {
     journal: Mutex<Option<File>>,
 }
 
-/// The sync folders this process is syncing, on file systems without
-/// `flock` ([`InUse`]).
-static IN_USE: Mutex<BTreeSet<(u64, u64)>> = Mutex::new(BTreeSet::new());
-
-/// Holds a sync folder within this process, by its lock file: Android's
-/// shared storage has no `flock`, and the app that syncs there is one
-/// process.
-struct InUse {
-    key: (u64, u64),
-    _file: File,
+/// The folder `name` in `at`, opened without following a link.
+fn open_dir(at: BorrowedFd<'_>, name: &str) -> io::Result<OwnedFd> {
+    Ok(openat(at, name, DIR, Mode::empty())?)
 }
 
-impl InUse {
-    fn take(file: File) -> io::Result<Self> {
-        let meta = file.metadata()?;
-        let key = (meta.dev(), meta.ino());
-        let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        if !in_use.insert(key) {
-            return Err(busy());
-        }
-        Ok(Self { key, _file: file })
-    }
-}
-
-impl Drop for InUse {
-    fn drop(&mut self) {
-        let mut in_use = IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-        in_use.remove(&self.key);
-    }
-}
-
-fn busy() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::WouldBlock,
-        "another sync is running in this folder",
-    )
-}
-
-/// The folder `name` in `at`, made if it's missing, opened without
-/// following a link.
+/// [`open_dir`], with the folder made if it's missing.
 fn make_dir(at: BorrowedFd<'_>, name: &str) -> io::Result<OwnedFd> {
     match mkdirat(at, name, dir_mode()) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
     }
-    Ok(openat(at, name, DIR, Mode::empty())?)
+    open_dir(at, name)
 }
 
 fn entry(st: &rustix::fs::Stat) -> Entry {
@@ -159,23 +108,9 @@ fn entry(st: &rustix::fs::Stat) -> Entry {
     }
 }
 
-struct PartialFile(File);
-
-impl Write for PartialFile {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
-    }
-    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
-        self.0.write_all(buf)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Partial for PartialFile {
+impl Partial for File {
     fn sync(&mut self) -> io::Result<()> {
-        self.0.sync_data()
+        self.sync_data()
     }
 }
 
@@ -183,21 +118,24 @@ impl FsStorage {
     /// The sync folder at `root`, which must exist. The folder itself
     /// may be reached through a link; nothing in it is.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let root_path = std::fs::canonicalize(root)?;
         let root = rustix::fs::open(
-            &root_path,
+            root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
         let own = make_dir(root.as_fd(), CLIENT_DIR)?;
         let partial = make_dir(own.as_fd(), PARTIAL)?;
         let case_insensitive = probe_case(own.as_fd())?;
-        let max_name = fstatvfs(&root)
+        let max_name_bytes = fstatvfs(&root)
             .ok()
             .and_then(|v| u32::try_from(v.f_namemax).ok())
             .filter(|&n| n > 0);
         Ok(Self {
-            capabilities: base_capabilities(&root_path, case_insensitive, max_name),
+            capabilities: Capabilities {
+                max_name_bytes,
+                case_insensitive,
+                ..Default::default()
+            },
             root,
             own,
             partial,
@@ -209,16 +147,20 @@ impl FsStorage {
     /// that name. None stands for the sync folder itself.
     fn parent<'p>(&self, path: &'p str) -> io::Result<(Option<OwnedFd>, &'p str)> {
         let (dirs, name) = split(checked(path)?);
-        Ok((dirs.map(|d| self.walk(d)).transpose()?, name))
+        Ok((dirs.map(|d| self.walk(d, open_dir)).transpose()?, name))
     }
 
-    fn walk(&self, dirs: &str) -> io::Result<OwnedFd> {
-        let mut at: Option<OwnedFd> = None;
+    /// The folder `dirs`, each name on the way opened with `open`.
+    fn walk(
+        &self,
+        dirs: &str,
+        open: fn(BorrowedFd<'_>, &str) -> io::Result<OwnedFd>,
+    ) -> io::Result<OwnedFd> {
+        let mut at = None;
         for name in dirs.split('/') {
-            let base = at.as_ref().map_or(self.root.as_fd(), |f| f.as_fd());
-            at = Some(openat(base, name, DIR, Mode::empty()).map_err(link_error)?);
+            at = Some(open(self.fd(&at), name)?);
         }
-        at.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
+        Ok(at.expect("a path has a name"))
     }
 
     fn fd<'a>(&'a self, at: &'a Option<OwnedFd>) -> BorrowedFd<'a> {
@@ -233,17 +175,17 @@ impl FsStorage {
         }
         f(journal.as_mut().expect("opened above"))
     }
-}
 
-/// A folder that is a link reads as ELOOP (or ENOTDIR): say so.
-fn link_error(e: Errno) -> io::Error {
-    if e == Errno::LOOP {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path traverses a symbolic link",
-        )
-    } else {
-        e.into()
+    /// One of the client's own small files, if it's there.
+    fn read_own(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut file = match openat(&self.own, name, READ, Mode::empty()) {
+            Ok(fd) => File::from(fd),
+            Err(Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let mut out = Vec::new();
+        file.read_to_end(&mut out)?;
+        Ok(Some(out))
     }
 }
 
@@ -251,7 +193,6 @@ fn link_error(e: Errno) -> io::Error {
 fn probe_case(own: BorrowedFd<'_>) -> io::Result<bool> {
     let lower = "case-probe";
     let upper = "CASE-PROBE";
-    let _ = unlinkat(own, upper, AtFlags::empty());
     drop(openat(own, lower, WRITE, file_mode())?);
     let insensitive = statat(own, upper, AtFlags::SYMLINK_NOFOLLOW).is_ok();
     let _ = unlinkat(own, lower, AtFlags::empty());
@@ -264,15 +205,17 @@ fn not_found(e: &Errno) -> bool {
 
 impl Storage for FsStorage {
     fn lock(&self) -> io::Result<Option<Box<dyn Send>>> {
-        let fd = openat(&self.own, "lock", WRITE, file_mode()).map_err(link_error)?;
+        let fd = openat(&self.own, "lock", WRITE, file_mode())?;
         let file = File::from(fd);
         match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Some(Box::new(file))),
-            Err(Errno::WOULDBLOCK) => Err(busy()),
-            // Elsewhere another process may be the one syncing.
-            Err(Errno::NOSYS) if cfg!(target_os = "android") => {
-                Ok(Some(Box::new(InUse::take(file)?)))
-            }
+            Err(Errno::WOULDBLOCK) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another sync is running in this folder",
+            )),
+            // Android's shared storage has no `flock`, and the app that
+            // syncs there is one process: the engine's own lock will do.
+            Err(Errno::NOSYS) if cfg!(target_os = "android") => Ok(Some(Box::new(file))),
             Err(e) => Err(e.into()),
         }
     }
@@ -319,17 +262,14 @@ impl Storage for FsStorage {
                     format!("{prefix}/{name}")
                 };
                 let kind = match e.file_type() {
-                    FileType::Unknown => match statat(&dir, raw, AtFlags::SYMLINK_NOFOLLOW) {
-                        Ok(st) => entry(&st),
-                        Err(e) if not_found(&e) => continue,
-                        Err(e) => return Err(e.into()),
-                    },
                     FileType::Directory => Entry::Dir,
-                    FileType::RegularFile => match statat(&dir, raw, AtFlags::SYMLINK_NOFOLLOW) {
-                        Ok(st) => entry(&st),
-                        Err(e) if not_found(&e) => continue,
-                        Err(e) => return Err(e.into()),
-                    },
+                    FileType::Unknown | FileType::RegularFile => {
+                        match statat(&dir, raw, AtFlags::SYMLINK_NOFOLLOW) {
+                            Ok(st) => entry(&st),
+                            Err(e) if not_found(&e) => continue,
+                            Err(e) => return Err(e.into()),
+                        }
+                    }
                     _ => Entry::Other,
                 };
                 match kind {
@@ -337,7 +277,7 @@ impl Storage for FsStorage {
                     Entry::Dir => match openat(&dir, raw, DIR, Mode::empty()) {
                         Ok(sub) => walk(sub, &path, cancelled, each)?,
                         // Gone meanwhile, or swapped for a link.
-                        Err(e) if not_found(&e) || e == Errno::LOOP => {}
+                        Err(e) if not_found(&e) => {}
                         Err(e) => return Err(e.into()),
                     },
                     Entry::Other => {}
@@ -371,16 +311,7 @@ impl Storage for FsStorage {
     }
 
     fn create_dirs(&self, path: &str) -> io::Result<()> {
-        checked(path)?;
-        let mut at: Option<OwnedFd> = None;
-        for name in path.split('/') {
-            let base = at.as_ref().map_or(self.root.as_fd(), |f| f.as_fd());
-            at = Some(make_dir(base, name).map_err(|e| match e.raw_os_error() {
-                Some(n) if n == Errno::LOOP.raw_os_error() => link_error(Errno::LOOP),
-                _ => e,
-            })?);
-        }
-        Ok(())
+        self.walk(checked(path)?, make_dir).map(drop)
     }
 
     fn remove_dir(&self, path: &str) -> io::Result<()> {
@@ -404,7 +335,7 @@ impl Storage for FsStorage {
 
     fn open(&self, path: &str) -> io::Result<Box<dyn Source>> {
         let (at, name) = self.parent(path)?;
-        let fd = openat(self.fd(&at), name, READ, Mode::empty()).map_err(link_error)?;
+        let fd = openat(self.fd(&at), name, READ, Mode::empty())?;
         Ok(Box::new(File::from(fd)))
     }
 
@@ -425,12 +356,12 @@ impl Storage for FsStorage {
         } else {
             WRITE | OFlags::TRUNC
         };
-        let fd = openat(&self.partial, name, how, file_mode()).map_err(link_error)?;
-        Ok(Box::new(PartialFile(File::from(fd))))
+        let fd = openat(&self.partial, name, how, file_mode())?;
+        Ok(Box::new(File::from(fd)))
     }
 
     fn read_partial(&self, name: &str) -> io::Result<Box<dyn Read + Send>> {
-        let fd = openat(&self.partial, name, READ, Mode::empty()).map_err(link_error)?;
+        let fd = openat(&self.partial, name, READ, Mode::empty())?;
         Ok(Box::new(File::from(fd)))
     }
 
@@ -441,7 +372,7 @@ impl Storage for FsStorage {
         }
     }
 
-    fn publish(&self, name: &str, path: &str, _replace: bool) -> io::Result<()> {
+    fn publish(&self, name: &str, path: &str) -> io::Result<()> {
         let (at, to) = match self.parent(path) {
             Ok(p) => p,
             // Its folder went (removed by hand mid-sync): made again.
@@ -479,7 +410,7 @@ impl Storage for FsStorage {
 
     fn begin_changes(&self) -> io::Result<bool> {
         let was = statat(&self.own, DIRTY, AtFlags::SYMLINK_NOFOLLOW).is_ok();
-        let f = File::from(openat(&self.own, DIRTY, WRITE, file_mode()).map_err(link_error)?);
+        let f = File::from(openat(&self.own, DIRTY, WRITE, file_mode())?);
         f.sync_all()?;
         rustix::fs::fsync(&self.own)?;
         Ok(was)
@@ -509,32 +440,8 @@ impl Storage for FsStorage {
         }
     }
 
-    fn clear_partials(&self) -> io::Result<()> {
-        let mut entries = Dir::read_from(&self.partial)?;
-        while let Some(e) = entries.read() {
-            let e = e?;
-            let name = e.file_name();
-            if matches!(name.to_bytes(), b"." | b"..") {
-                continue;
-            }
-            match unlinkat(&self.partial, name, AtFlags::empty()) {
-                Ok(()) | Err(Errno::NOENT) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Ok(())
-    }
-
     fn read_marker(&self) -> io::Result<Option<Vec<u8>>> {
-        match openat(&self.own, MARKER, READ, Mode::empty()) {
-            Ok(fd) => {
-                let mut out = Vec::new();
-                File::from(fd).read_to_end(&mut out)?;
-                Ok(Some(out))
-            }
-            Err(Errno::NOENT) => Ok(None),
-            Err(e) => Err(link_error(e)),
-        }
+        self.read_own(MARKER)
     }
 
     fn write_marker(&self, bytes: &[u8]) -> io::Result<()> {
@@ -546,15 +453,7 @@ impl Storage for FsStorage {
     }
 
     fn read_journal(&self) -> io::Result<Vec<u8>> {
-        match openat(&self.own, JOURNAL, READ, Mode::empty()) {
-            Ok(fd) => {
-                let mut out = Vec::new();
-                File::from(fd).read_to_end(&mut out)?;
-                Ok(out)
-            }
-            Err(Errno::NOENT) => Ok(Vec::new()),
-            Err(e) => Err(link_error(e)),
-        }
+        Ok(self.read_own(JOURNAL)?.unwrap_or_default())
     }
 
     fn append_journal(&self, bytes: &[u8]) -> io::Result<()> {
@@ -586,7 +485,7 @@ mod tests {
         p.sync().unwrap();
         drop(p);
         assert_eq!(s.partial_len("x").unwrap(), Some(5));
-        s.publish("x", "A/B/one.flac", false).unwrap();
+        s.publish("x", "A/B/one.flac").unwrap();
         assert_eq!(
             s.stat("A/B/one.flac").unwrap(),
             Some(Entry::File { size: 5 })
@@ -597,7 +496,7 @@ mod tests {
         let mut p = s.write_partial("y", false).unwrap();
         p.write_all(b"hi").unwrap();
         drop(p);
-        s.publish("y", "New/Album/two.flac", true).unwrap();
+        s.publish("y", "New/Album/two.flac").unwrap();
         assert_eq!(
             std::fs::read(dir.join("New/Album/two.flac")).unwrap(),
             b"hi"
@@ -644,7 +543,7 @@ mod tests {
             assert!(s.rename("A/one.flac", bad).is_err_and(invalid), "{bad}");
             assert!(s.rename(bad, "A/new.flac").is_err_and(invalid), "{bad}");
             drop(s.write_partial("z", false).unwrap());
-            assert!(s.publish("z", bad, false).is_err_and(invalid), "{bad}");
+            assert!(s.publish("z", bad).is_err_and(invalid), "{bad}");
             assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0, "{bad}");
         }
 
@@ -659,12 +558,11 @@ mod tests {
         s.replace_journal(b"two\n").unwrap();
         s.append_journal(b"three\n").unwrap();
         assert_eq!(s.read_journal().unwrap(), b"two\nthree\n");
-        s.clear_partials().unwrap();
-
-        // One sync in a folder at a time.
+        // One program at a time, where the storage has locks.
         let held = s.lock().unwrap();
         assert!(held.is_some());
         let other = FsStorage::open(dir).unwrap();
+        #[cfg(not(target_os = "android"))]
         assert!(other.lock().is_err());
         drop(held);
         assert!(other.lock().unwrap().is_some());
@@ -677,23 +575,9 @@ mod tests {
         s.end_changes().unwrap();
     }
 
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_folder_without_flock_is_held_once_until_its_let_go() {
-        let [dir, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-        let hold = |dir: &Path| {
-            let lock = std::fs::File::create(dir.join("lock")).unwrap();
-            InUse::take(lock)
-        };
-        let held = hold(dir.path()).unwrap();
-        let refused = hold(dir.path()).err().unwrap();
-        assert_eq!(refused.kind(), std::io::ErrorKind::WouldBlock);
-        assert!(hold(other.path()).is_ok());
-        drop(held);
-        assert!(hold(dir.path()).is_ok());
-    }
-
+    // Android's shared storage holds no links.
     // Bugs caught: 0, False positives: 1
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn links_in_the_folder_are_never_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -702,17 +586,7 @@ mod tests {
         let outside = outside.path();
         std::fs::write(outside.join("victim"), b"keep me").unwrap();
         let s = FsStorage::open(dir).unwrap();
-        // Android's shared storage holds no links at all.
-        match std::os::unix::fs::symlink(outside, dir.join("Linked")) {
-            Err(e)
-                if cfg!(target_os = "android")
-                    && e.kind() == std::io::ErrorKind::PermissionDenied =>
-            {
-                eprintln!("skipped: {e}");
-                return;
-            }
-            made => made.unwrap(),
-        }
+        std::os::unix::fs::symlink(outside, dir.join("Linked")).unwrap();
         std::os::unix::fs::symlink(outside.join("victim"), dir.join("file-link")).unwrap();
 
         // Through a linked folder: refused, whatever the operation.
@@ -723,7 +597,7 @@ mod tests {
         let mut p = s.write_partial("z", false).unwrap();
         p.write_all(b"new").unwrap();
         drop(p);
-        assert!(s.publish("z", "Linked/victim", true).is_err());
+        assert!(s.publish("z", "Linked/victim").is_err());
         assert!(s.open("file-link").is_err());
         // A link itself is something else, not a file.
         assert_eq!(s.stat("file-link").unwrap(), Some(Entry::Other));
