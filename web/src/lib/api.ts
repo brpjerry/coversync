@@ -247,10 +247,8 @@ export interface SetupResponse {
 }
 
 export interface StructurePreview {
-	error: string | null;
-	/** 1-based line and column of `error`, if any. */
-	error_line: number | null;
-	error_column: number | null;
+	/** `line` and `column` start at 1. */
+	error: { message: string; line: number; column: number } | null;
 	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];

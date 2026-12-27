@@ -14,7 +14,7 @@ use coversync_core::db::{CoverSource, FileStat, PreparedCopy, SavedFile};
 use coversync_core::import::{self, ImportPlan, ImportResult};
 use coversync_core::kept::{self, Kept};
 use coversync_core::scan;
-use coversync_core::template::{self, Template};
+use coversync_core::template::{self, ParseError, Template};
 use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
     relocate, rules, tags, upload,
@@ -550,10 +550,7 @@ pub(crate) struct PreviewExample {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Preview {
-    pub error: Option<String>,
-    /// 1-based line and column of `error`, if any.
-    pub error_line: Option<usize>,
-    pub error_column: Option<usize>,
+    pub error: Option<ParseError>,
     /// Non-blocking warning for valid structures that would split an indexed album.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -582,9 +579,7 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
             }),
             Err(e) => {
                 return Ok(Preview {
-                    error: Some(e.message),
-                    error_line: Some(e.line),
-                    error_column: Some(e.column),
+                    error: Some(e),
                     ..Default::default()
                 });
             }
@@ -3893,9 +3888,8 @@ mod tests {
 
         // Parse error carries line and column for the multi-line editor.
         let broken = "{album}/\n  {% if nope %}{title}{% endif %}/{title}";
-        let bad = preview(&state, broken, None).await;
-        assert!(bad.error.is_some());
-        assert_eq!((bad.error_line, bad.error_column), (Some(2), Some(9)));
+        let bad = preview(&state, broken, None).await.error.unwrap();
+        assert_eq!((bad.line, bad.column), (2, 9));
 
         // Library-only installation (empty Inbox) falls back to Library tracks,
         // skips unreadable files, and distinguishes omitted vs cleared collection.
@@ -4153,9 +4147,9 @@ mod tests {
 
         // Preview of an accidental duplicated template fails statically with line/col.
         let twice = "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}";
-        let bad = preview(&state, twice, None).await;
-        assert!(bad.error.as_deref().is_some_and(|e| e.contains("{title}")));
-        assert_eq!(bad.error_line, Some(1));
+        let bad = preview(&state, twice, None).await.error.unwrap();
+        assert!(bad.message.contains("{title}"));
+        assert_eq!(bad.line, 1);
 
         // Preview of `{artist:10}/{album}/{title}` warns that Record splits.
         let by_artist = "{artist:10}/{album}/{title}";
