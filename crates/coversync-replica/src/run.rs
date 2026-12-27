@@ -859,10 +859,11 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
                 Err(_) => Err(Halt::Cancelled),
             };
         }
-        // What it still owed, it won't now.
+        // What it still owed, it won't now. One that grew on the server brought
+        // more than it owed, which is taken back.
         c.stats
             .owed
-            .fetch_sub(size - counted.min(size), Ordering::Relaxed);
+            .fetch_sub(size.wrapping_sub(counted), Ordering::Relaxed);
         c.stats.downloading.lock().retain(|path| *path != put.path);
         match result {
             Ok(()) => {}
