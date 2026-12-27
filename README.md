@@ -1036,8 +1036,9 @@ and size (as the sync engine does) without re-hashing on playback, so a file
 modified locally without changing its size plays as modified until **Check
 files** in Sync setup catches it. A track changed on the server plays as it was
 until the next sync. Fetching the device inventory requires pairing the app with
-the server rather than signing in with a password. Disabling sync (from the
-settings page or a terminal) stops local playback within 10 seconds.
+the server rather than signing in with a password. Disabling sync or changing
+its folder stops local playback from the old folder at once when you do it on
+the settings page, and within about 5 minutes when you do it in a terminal.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
 app implements scroll momentum directly (`cpp/momentum.h` documents the
