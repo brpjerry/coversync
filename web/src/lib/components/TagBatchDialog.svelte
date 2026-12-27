@@ -19,10 +19,8 @@
 		collections: string[];
 		/** Album-scoped custom tags configured in Library setup. */
 		customTags?: CustomTag[];
-		/** Distinct values currently used in the Library for each custom tag. */
-		customTagValues?: Record<string, string[]>;
-		/** Values to suggest for the text fields: those already in the Library. */
-		suggestions: Record<'album_artist' | 'genre', string[]>;
+		/** Values to suggest for the text fields, by tag: those already in the Library. */
+		suggestions: Record<string, string[]>;
 		/** Library setup needs the tag (a required tag, or in the folder structure): it can't be emptied. */
 		needed: (kind: string) => boolean;
 		/** The tag is in the folder structure: changing it moves files. */
@@ -34,7 +32,6 @@
 		albums,
 		collections,
 		customTags = [],
-		customTagValues = {},
 		suggestions,
 		needed,
 		moves,
@@ -153,12 +150,6 @@
 		])
 	]);
 
-	function fieldSuggestions(kind: string): string[] {
-		if (kind === 'album_artist' || kind === 'genre') return suggestions[kind];
-		const fromSelected = (counts[kind] ?? []).map((c) => c.value).filter((v): v is string => !!v);
-		return [...new Set([...(customTagValues[kind] ?? []), ...fromSelected])];
-	}
-
 	/** A value as the counts name it. */
 	function named(kind: string, value: string | null) {
 		if (value === null) return 'varies within album';
@@ -262,7 +253,7 @@
 				<div class="fields">
 					{#each allKinds as kind (kind)}
 						{const sum = $derived(summary(kind))}
-						<div class={['field', { changed: changed(kind), invalid: emptied(kind) }]}>
+						<div class="field">
 							<label class="label" for="{uid}-{kind}">
 								{labelOf(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
 							</label>
@@ -280,30 +271,12 @@
 									onchoose={(v) => (values.collection = v)}
 									invalid={emptied(kind)}
 								/>
-							{:else if kind === 'album_artist' || kind === 'genre'}
-								<input
-									id="{uid}-{kind}"
-									bind:value={values[kind]}
-									list="{uid}-{kind}-values"
-									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
-									spellcheck="false"
-									autocomplete="off"
-								/>
-								<datalist id="{uid}-{kind}-values">
-									{#each fieldSuggestions(kind) as v (v)}<option value={v}></option>{/each}
-								</datalist>
 							{:else}
 								<AutocompleteInput
 									id="{uid}-{kind}"
-									class={[
-										'italic-placeholder',
-										changed(kind) && 'changed',
-										emptied(kind) && 'invalid'
-									]
-										.filter(Boolean)
-										.join(' ')}
+									class={{ changed: changed(kind), invalid: emptied(kind) }}
 									bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
-									options={fieldSuggestions(kind)}
+									options={suggestions[kind]}
 									placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
 								/>
 							{/if}
@@ -440,7 +413,6 @@
 	.field {
 		display: grid;
 		gap: 6px;
-		--ac-height: 40px;
 	}
 	.label {
 		display: flex;
@@ -456,40 +428,8 @@
 		border-radius: 999px;
 		background: var(--accent);
 	}
-	input {
-		width: 100%;
-		height: 40px;
-		padding: 0 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		outline: none;
-		transition:
-			border-color 160ms,
-			background 160ms,
-			box-shadow 200ms;
-	}
-	input::placeholder {
-		color: var(--text-3);
+	.fields :global(.input)::placeholder {
 		font-style: italic;
-	}
-	input:hover {
-		border-color: var(--border-strong);
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	.changed input {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-	}
-	.invalid input {
-		border-color: var(--danger);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
 	}
 	.note {
 		font-size: 12.5px;

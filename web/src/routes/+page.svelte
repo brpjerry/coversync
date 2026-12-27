@@ -2278,8 +2278,7 @@
 		albums={d.albums}
 		collections={setup.saved.collections}
 		customTags={setup.saved.customTags.filter((c) => c.scope === 'album')}
-		{customTagValues}
-		suggestions={tagSuggestions}
+		suggestions={{ ...tagSuggestions, ...customTagValues }}
 		{needed}
 		moves={inStructure}
 		onsave={saveTags}

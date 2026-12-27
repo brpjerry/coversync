@@ -347,6 +347,7 @@
 				<label class="field">
 					<span class="label">Name</span>
 					<input
+						class="input"
 						data-focus
 						bind:value={name}
 						placeholder="Pixel 8"
@@ -581,26 +582,11 @@
 		--listbox-radius: 12px;
 		--listbox-font-size: 14.5px;
 	}
-	.field input {
-		width: 100%;
+	.field .input {
 		height: 44px;
 		padding: 0 14px;
 		border-radius: 12px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
 		font-size: 14.5px;
-		outline: 0;
-		transition:
-			border-color 160ms,
-			background 160ms,
-			box-shadow 200ms;
-	}
-	.field input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	.scopes {
 		display: grid;

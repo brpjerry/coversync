@@ -159,7 +159,6 @@
 	let trackCustom = $derived(
 		setup.saved.customTags.filter((c) => c.scope === 'track').map((c) => c.id)
 	);
-	let customIdSet = $derived(new Set(setup.saved.customTags.map((c) => c.id)));
 	let upfrontAlbum = $derived([...ALBUM_CORE, ...albumCustom]);
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
@@ -327,6 +326,12 @@
 	const anyElsewhere = (kind: string) => ids.some((id) => elsewhere[id]?.[kind] !== undefined);
 	const wrong = (id: number, kind: string) =>
 		changed(form, base, id, kind) && invalid(kind, valueOf(form, id, kind));
+	/** How the field for `kind` on the tracks `of` looks. */
+	const marks = (kind: string, of: number[]) => ({
+		changed: of.some((id) => changed(form, base, id, kind)),
+		elsewhere: of.some((id) => elsewhere[id]?.[kind] !== undefined),
+		invalid: of.some((id) => wrong(id, kind))
+	});
 
 	let changes = $derived(loading ? 0 : changeCount(form, base, ids));
 	let errors = $derived(ids.some((id) => Object.keys(form[id] ?? {}).some((k) => wrong(id, k))));
@@ -511,96 +516,26 @@
 	}
 </script>
 
+<!-- The field for `kind`: one track's, or the album's, which sets every track's. -->
 {#snippet input(id: number | null, kind: string, aria: string)}
-	{const readonly = $derived(setup.notEditable.includes(kind))}
-	{const isCustom = $derived(customIdSet.has(kind))}
-	{#if id === null}
-		{const value = $derived(shared(form, ids, kind) ?? '')}
-		{#if MULTILINE.has(kind)}
-			<textarea
-				class="all"
-				rows="3"
-				{value}
-				{readonly}
-				title={albumNote(kind)}
-				placeholder={placeholder(kind)}
-				aria-label={aria}
-				spellcheck="false"
-				oninput={(e) => setAll(form, base, ids, kind, e.currentTarget.value)}></textarea>
-		{:else if isCustom}
-			<AutocompleteInput
-				class={[
-					'all',
-					'italic-placeholder',
-					anyChanged(kind) && 'changed',
-					anyElsewhere(kind) && 'elsewhere',
-					ids.some((i) => wrong(i, kind)) && 'invalid'
-				]
-					.filter(Boolean)
-					.join(' ')}
-				{value}
-				options={customTagValues[kind] ?? []}
-				{readonly}
-				title={albumNote(kind)}
-				placeholder={placeholder(kind)}
-				ariaLabel={aria}
-				onchangeValue={(v) => setAll(form, base, ids, kind, v)}
-			/>
-		{:else}
-			<input
-				class="all"
-				{value}
-				{readonly}
-				title={albumNote(kind)}
-				placeholder={placeholder(kind)}
-				aria-label={aria}
-				inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
-				spellcheck="false"
-				oninput={(e) => setAll(form, base, ids, kind, e.currentTarget.value)}
-			/>
-		{/if}
-	{:else if MULTILINE.has(kind)}
-		<textarea
-			class={{
-				changed: changed(form, base, id, kind),
-				elsewhere: elsewhere[id]?.[kind] !== undefined,
-				invalid: wrong(id, kind)
-			}}
-			title={trackNote(id, kind)}
-			rows="3"
-			{readonly}
-			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
-			aria-label={aria}
-			spellcheck="false"></textarea>
-	{:else if isCustom}
-		<AutocompleteInput
-			class={[
-				'italic-placeholder',
-				changed(form, base, id, kind) && 'changed',
-				elsewhere[id]?.[kind] !== undefined && 'elsewhere',
-				wrong(id, kind) && 'invalid'
-			]
-				.filter(Boolean)
-				.join(' ')}
-			options={customTagValues[kind] ?? []}
-			title={trackNote(id, kind)}
-			{readonly}
-			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
-			ariaLabel={aria}
-		/>
+	{const of = $derived(id === null ? ids : [id])}
+	{const get = () => shared(form, of, kind) ?? ''}
+	{const set = (v: string) => setAll(form, base, of, kind, v)}
+	{const field = $derived({
+		class: ['input', id === null && 'all', marks(kind, of)],
+		readonly: setup.notEditable.includes(kind),
+		title: id === null ? albumNote(kind) : trackNote(id, kind),
+		placeholder: id === null ? placeholder(kind) : undefined,
+		'aria-label': aria
+	})}
+	{#if MULTILINE.has(kind)}
+		<textarea {...field} rows="3" spellcheck="false" bind:value={get, set}></textarea>
 	{:else}
-		<input
-			class={{
-				changed: changed(form, base, id, kind),
-				elsewhere: elsewhere[id]?.[kind] !== undefined,
-				invalid: wrong(id, kind)
-			}}
-			title={trackNote(id, kind)}
-			{readonly}
-			bind:value={() => form[id]?.[kind] ?? '', (v) => ((form[id] ??= {})[kind] = v)}
-			aria-label={aria}
+		<AutocompleteInput
+			{...field}
+			options={customTagValues[kind] ?? []}
 			inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
-			spellcheck="false"
+			bind:value={get, set}
 		/>
 	{/if}
 {/snippet}
@@ -644,17 +579,7 @@
 			<h3 class="eyebrow">Album</h3>
 			<div class="album-grid">
 				{#each ALBUM_CORE as kind (kind)}
-					<div
-						class={[
-							'field',
-							{
-								wide: WIDE.has(kind),
-								changed: anyChanged(kind),
-								elsewhere: anyElsewhere(kind),
-								invalid: ids.some((id) => wrong(id, kind))
-							}
-						]}
-					>
+					<div class={['field', { wide: WIDE.has(kind) }]}>
 						<span class="label">
 							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
 									class="dot warn"
@@ -666,18 +591,13 @@
 				{/each}
 				{#if collections.length}
 					{const value = $derived(shared(form, ids, COLLECTION))}
-					<div
-						class={[
-							'field',
-							{ changed: anyChanged(COLLECTION), elsewhere: anyElsewhere(COLLECTION) }
-						]}
-					>
+					<div class="field">
 						<span class="label">
 							Collection{#if anyChanged(COLLECTION)}<i class="dot"
 								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}
 						</span>
 						<Listbox
-							class={[anyChanged(COLLECTION) && 'changed', anyElsewhere(COLLECTION) && 'elsewhere']}
+							class={marks(COLLECTION, ids)}
 							label="Collection"
 							title={albumNote(COLLECTION)}
 							{value}
@@ -693,16 +613,7 @@
 					</div>
 				{/if}
 				{#each albumCustom as kind (kind)}
-					<div
-						class={[
-							'field',
-							{
-								changed: anyChanged(kind),
-								elsewhere: anyElsewhere(kind),
-								invalid: ids.some((id) => wrong(id, kind))
-							}
-						]}
-					>
+					<div class="field">
 						<span class="label">
 							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
 									class="dot warn"
@@ -765,15 +676,7 @@
 					<div class={['tr', { 'hidden-track': t.hidden }]} style:--i={Math.min(i, 24)}>
 						{#each TRACK_CORE as kind (kind)}
 							<input
-								class={[
-									'cell',
-									`col-${kind}`,
-									{
-										changed: changed(form, base, t.id, kind),
-										elsewhere: elsewhere[t.id]?.[kind] !== undefined,
-										invalid: wrong(t.id, kind)
-									}
-								]}
+								class={['input cell', `col-${kind}`, marks(kind, [t.id])]}
 								title={trackNote(t.id, kind)}
 								bind:value={form[t.id][kind]}
 								aria-label="{label(kind)}, track {i + 1}"
@@ -797,17 +700,7 @@
 					<div class="group">
 						<h4>{g.label}</h4>
 						{#each g.kinds as kind (kind)}
-							<div
-								class={[
-									'row',
-									{
-										changed: anyChanged(kind),
-										elsewhere: anyElsewhere(kind),
-										invalid: ids.some((id) => wrong(id, kind))
-									}
-								]}
-								data-kind={kind}
-							>
+							<div class="row" data-kind={kind}>
 								<span class="label">
 									{label(kind)}{#if anyChanged(kind)}<i class="dot"
 										></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
@@ -920,7 +813,6 @@
 
 <style>
 	.editor {
-		--ac-height: 40px;
 		display: grid;
 		gap: 26px;
 		padding: 4px 16px 0;
@@ -955,54 +847,11 @@
 		border-radius: 999px;
 		background: var(--accent);
 	}
-	input {
-		width: 100%;
-		height: 40px;
-		padding: 0 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		outline: none;
-		transition:
-			border-color 160ms,
-			background 160ms,
-			box-shadow 200ms;
-	}
-	input::placeholder {
-		color: var(--text-3);
+	.editor :global(.input)::placeholder {
 		font-style: italic;
-	}
-	input:hover {
-		border-color: var(--border-strong);
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	/* Changed elsewhere since kept edits were made (see TagDraft). */
-	.elsewhere input,
-	input.elsewhere {
-		border-color: var(--warn-border);
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
-	}
-	.changed input,
-	input.changed {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-	}
-	/* Edited here and changed elsewhere too: the edit is on top. */
-	.changed.elsewhere input,
-	input.changed.elsewhere {
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
 	.dot.warn {
 		background: var(--warn);
-	}
-	.invalid input,
-	input.invalid {
-		border-color: var(--danger);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
 	}
 
 	.table {
@@ -1159,34 +1008,6 @@
 		min-width: 1.6em;
 		color: var(--text-3);
 		font-weight: 500;
-	}
-	textarea {
-		width: 100%;
-		padding: 8px 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		outline: none;
-		font: inherit;
-		resize: vertical;
-	}
-	textarea:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	.changed textarea,
-	textarea.changed {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-	}
-	.invalid textarea,
-	textarea.invalid {
-		border-color: var(--danger);
-	}
-	input[readonly],
-	textarea[readonly] {
-		color: var(--text-3);
 	}
 
 	/* Show all tags. */

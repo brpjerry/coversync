@@ -36,6 +36,7 @@
 	import { session } from '#lib/session.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
 	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
+	import { NUMERIC } from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
@@ -933,31 +934,19 @@
 											{/if}
 										</span>
 									</span>
-									{#if isCustom}
-										<AutocompleteInput
-											class={empty ? 'missing' : ''}
-											bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
-											options={customTagValues[k] ?? []}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
-												? 'Read-only'
-												: isOptionalCustom && !tracksAgreeOn(tracks, k)
-													? 'Mixed (leave blank to keep)'
-													: isOptionalCustom
-														? `Optional · applies to all ${tracks.length} tracks`
-														: `Applies to all ${tracks.length} tracks`}
-										/>
-									{:else}
-										<input
-											class={{ missing: empty }}
-											bind:value={() => albumValues[k], (v) => setField(null, k, v)}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
-												? 'Read-only'
-												: `Applies to all ${tracks.length} tracks`}
-											spellcheck="false"
-										/>
-									{/if}
+									<AutocompleteInput
+										class={{ missing: empty }}
+										bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
+										options={customTagValues[k]}
+										disabled={notEditable.includes(k)}
+										placeholder={notEditable.includes(k)
+											? 'Read-only'
+											: isOptionalCustom && !tracksAgreeOn(tracks, k)
+												? 'Mixed (leave blank to keep)'
+												: isOptionalCustom
+													? `Optional · applies to all ${tracks.length} tracks`
+													: `Applies to all ${tracks.length} tracks`}
+									/>
 								</label>
 							{/each}
 						</div>
@@ -1001,36 +990,19 @@
 									</span>
 									{#each trackCols as k (k)}
 										{const neededHere = $derived(!!liveTrackById.get(t.id)?.missing.includes(k))}
-										{#if customIdSet.has(k)}
-											<AutocompleteInput
-												class={trackNeedsValue(t.id, k) ? 'missing' : ''}
-												bind:value={() => trackValues[t.id]?.[k] ?? '', (v) => setField(t.id, k, v)}
-												options={customTagValues[k] ?? []}
-												disabled={notEditable.includes(k)}
-												placeholder={notEditable.includes(k)
-													? 'Read-only'
-													: neededHere
-														? 'Required'
-														: 'Optional'}
-												ariaLabel="{label(k)}, {t.title}"
-											/>
-										{:else}
-											<input
-												class={{ missing: trackNeedsValue(t.id, k) }}
-												bind:value={trackValues[t.id][k]}
-												disabled={notEditable.includes(k)}
-												placeholder={notEditable.includes(k)
-													? 'Read-only'
-													: neededHere
-														? 'Required'
-														: 'Optional'}
-												aria-label="{label(k)}, {t.title}"
-												inputmode={k.endsWith('_number') || k.endsWith('_total')
-													? 'numeric'
-													: undefined}
-												spellcheck="false"
-											/>
-										{/if}
+										<AutocompleteInput
+											class={{ missing: trackNeedsValue(t.id, k) }}
+											bind:value={() => getField(t.id, k), (v) => setField(t.id, k, v)}
+											options={customTagValues[k]}
+											disabled={notEditable.includes(k)}
+											placeholder={notEditable.includes(k)
+												? 'Read-only'
+												: neededHere
+													? 'Required'
+													: 'Optional'}
+											aria-label="{label(k)}, {t.title}"
+											inputmode={NUMERIC.has(k) ? 'numeric' : undefined}
+										/>
 									{/each}
 								</div>
 							{/each}
@@ -1098,7 +1070,6 @@
 		backdrop-filter: blur(10px);
 	}
 	.dialog {
-		--ac-font-size: 14px;
 		width: min(960px, 100%);
 		max-height: calc(100dvh - 48px);
 		display: grid;
@@ -1404,42 +1375,10 @@
 		--listbox-height: 38px;
 		--listbox-font-size: 14px;
 	}
-	input {
-		width: 100%;
+
+	.dialog :global(.input) {
 		height: 38px;
-		padding: 0 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		outline: none;
 		font-size: 14px;
-		transition:
-			border-color 200ms,
-			background 200ms,
-			box-shadow 200ms;
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	/* Failures stand out, with one pulse when the dialog opens. */
-	input.missing {
-		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
-		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
-		animation: flag 1.2s var(--ease-out) 250ms 1;
-	}
-	input.missing::placeholder {
-		color: color-mix(in oklab, var(--danger) 70%, var(--text-3));
-	}
-	input:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-	@keyframes flag {
-		30% {
-			box-shadow: 0 0 0 5px color-mix(in oklab, var(--danger) 25%, transparent);
-		}
 	}
 
 	.table {

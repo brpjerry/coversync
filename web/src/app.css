@@ -402,6 +402,84 @@ input[type='checkbox']:disabled {
 	cursor: default;
 }
 
+/* A text field. */
+.input {
+	width: 100%;
+	min-width: 0;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	outline: none;
+	transition:
+		border-color 160ms,
+		background 160ms,
+		box-shadow 200ms;
+}
+textarea.input {
+	height: auto;
+	padding: 8px 12px;
+	resize: vertical;
+}
+/* On a setup card: smaller, and darker than the card. */
+.input.inset {
+	height: 36px;
+	border-color: var(--border-strong);
+	background: var(--bg);
+	font-size: 14px;
+}
+.input::placeholder {
+	color: var(--text-3);
+}
+.input:hover:where(:read-write) {
+	border-color: var(--border-strong);
+}
+.input:focus {
+	border-color: color-mix(in oklab, var(--accent) 70%, transparent);
+	background: var(--bg-raised);
+	box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+}
+/* Needs a value, with one pulse when it comes up. */
+.input.missing {
+	border-color: color-mix(in oklab, var(--danger) 70%, transparent);
+	background: color-mix(in oklab, var(--danger) 7%, var(--surface));
+	animation: flag 1.2s var(--ease-out) 250ms 1;
+}
+.input.missing::placeholder {
+	color: color-mix(in oklab, var(--danger) 70%, var(--text-3));
+}
+@keyframes flag {
+	30% {
+		box-shadow: 0 0 0 5px color-mix(in oklab, var(--danger) 25%, transparent);
+	}
+}
+.input.changed {
+	border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+}
+/* Changed elsewhere since kept edits were made (see TagDraft). One edited here
+   too keeps the edit's border. */
+.input.elsewhere {
+	background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
+}
+.input.elsewhere:not(.changed) {
+	border-color: var(--warn-border);
+}
+.input.invalid {
+	border-color: var(--danger);
+	box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
+}
+.input[readonly] {
+	color: var(--text-3);
+}
+.input:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
 /* Number fields without the browser's small arrows. */
 input[type='number'] {
 	appearance: textfield;
