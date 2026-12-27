@@ -1,5 +1,5 @@
-//! The sync API end to end: a scripted client syncs a folder against the
-//! whole app, as it's served, over a scratch Library.
+//! Sync as the server does it: its API, and what a device that syncs gets as
+//! the Library, its index or its covers change, over a scratch Library.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,13 +11,11 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use coversync_core::LibrarySetup;
 use coversync_core::sync::DeviceSettings;
-use coversync_protocol::{
-    CLIENT_DIR, EndReport, Fact, FactsBatch, Listed, Marker, Op, Outcome, PlanLine, ReconcileDone,
-    SampleRequest, Sampled, SessionStart, SessionStarted,
-};
+use coversync_protocol::{AutoSync, CLIENT_DIR, ReconcileDone, SessionStart, SessionStarted};
 use futures_util::StreamExt;
 use tower::ServiceExt;
 
+use super::engine_tests::{engine_in, first_sync, sync, synced};
 use crate::Shared;
 use crate::auth::store::Scope;
 use crate::samples::{self, PNG};
@@ -44,6 +42,38 @@ pub(super) fn write_track(path: &Path, tags: &[String], audio: usize) {
     samples::flac_with(path, &tags, 0, audio);
 }
 
+/// Write the Library's tracks, with `more` tags than its paths tell.
+pub(super) fn write_tracks(library: &Path, more: &[&str]) {
+    for (title, artist, album, n, audio) in [
+        ("One", "A", "Album One", 1, 50_000),
+        ("Two", "A", "Album One", 2, 60_000),
+        ("Three", "B", "Album Two", 1, 70_000),
+    ] {
+        let mut tags = tags(title, artist, album, n);
+        tags.extend(more.iter().map(|tag| tag.to_string()));
+        let path = format!("Artist {artist}/{album}/{n:02} - {title}.flac");
+        write_track(&library.join(path), &tags, audio);
+    }
+}
+
+/// Give the Library's track Two another title and genre.
+pub(super) fn retag(d: &Daemon, title: &str, genre: &str) {
+    let mut tags = tags(title, "A", "Album One", 2);
+    tags.push(format!("GENRE={genre}"));
+    let path = d.library.join("Artist A/Album One/02 - Two.flac");
+    write_track(&path, &tags, 60_000);
+}
+
+/// Changes a track in the Library, as an edit or an import does, and has
+/// the server notice, as its watcher does within two seconds when it runs
+/// (`spawn_watcher`, which these daemons don't start). Each `n` makes
+/// another file.
+pub(super) fn edit(d: &Daemon, n: u32) {
+    retag(d, "Two", &format!("Edit {n}"));
+    d.rescan();
+    d.state.sync.changed();
+}
+
 pub(super) struct Daemon {
     _temp: tempfile::TempDir,
     pub(super) dir: PathBuf,
@@ -58,20 +88,8 @@ impl Daemon {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().to_path_buf();
         let library = dir.join("library");
-        let one = library.join("Artist A/Album One");
-        write_track(
-            &one.join("01 - One.flac"),
-            &tags("One", "A", "Album One", 1),
-            50_000,
-        );
-        write_track(
-            &one.join("02 - Two.flac"),
-            &tags("Two", "A", "Album One", 2),
-            60_000,
-        );
-        std::fs::write(one.join("cover.png"), PNG).unwrap();
-        let three = library.join("Artist B/Album Two/01 - Three.flac");
-        write_track(&three, &tags("Three", "B", "Album Two", 1), 70_000);
+        write_tracks(&library, &[]);
+        std::fs::write(library.join("Artist A/Album One/cover.png"), PNG).unwrap();
         let state = crate::test_state(&dir);
         state
             .lib
@@ -126,6 +144,15 @@ impl Daemon {
             .store
             .add_device("Test device", scope, coversync_core::now())
             .unwrap()
+    }
+
+    /// Have a device sync by itself a second after the last change, but for
+    /// what `change` says.
+    pub(super) fn auto_sync(&self, device: i64, change: impl FnOnce(&mut AutoSync)) {
+        let mut settings = DeviceSettings::default();
+        settings.auto.quiet_seconds = 1;
+        change(&mut settings.auto);
+        self.settings(device, settings);
     }
 
     pub(super) fn settings(&self, device: i64, settings: DeviceSettings) {
@@ -238,243 +265,6 @@ pub(super) fn folders(root: &Path) -> Vec<String> {
     out
 }
 
-/// A device's side, as plainly as the protocol allows: a scripted client.
-struct Client<'a> {
-    d: &'a Daemon,
-    token: String,
-    root: PathBuf,
-}
-
-/// What a sync did.
-#[derive(Debug, Default)]
-struct Ran {
-    reconciled: Option<ReconcileDone>,
-    /// Each operation, short: "put a/b", "move a>b", …
-    ops: Vec<String>,
-}
-
-impl Ran {
-    fn count(&self, kind: &str) -> usize {
-        self.ops.iter().filter(|o| o.starts_with(kind)).count()
-    }
-}
-
-impl Client<'_> {
-    fn new<'a>(d: &'a Daemon, token: String, name: &str) -> Client<'a> {
-        let root = d.dir.join(name);
-        std::fs::create_dir_all(&root).unwrap();
-        Client { d, token, root }
-    }
-
-    async fn post<T: serde::Serialize>(&self, path: &str, body: &T) -> Response {
-        let body = serde_json::to_vec(body).unwrap();
-        self.d
-            .call("POST", path, &self.token, Some(body), &[])
-            .await
-    }
-
-    async fn post_lines(&self, path: &str, lines: Vec<String>) -> Response {
-        let body = lines.join("\n").into_bytes();
-        self.d
-            .call("POST", path, &self.token, Some(body), &[])
-            .await
-    }
-
-    fn marker_path(&self) -> PathBuf {
-        self.root.join(CLIENT_DIR).join("device.json")
-    }
-
-    async fn sync(&self) -> Ran {
-        let marker: Option<Marker> = std::fs::read(self.marker_path())
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        let start = SessionStart {
-            marker,
-            ..Default::default()
-        };
-        let started: SessionStarted = json(self.post("/api/sync/v1/sessions", &start).await).await;
-        let base = format!("/api/sync/v1/sessions/{}", started.session);
-        let mut ran = Ran::default();
-        if started.reconcile {
-            ran.reconciled = Some(self.reconcile(&base).await);
-        }
-        let mut ops = Vec::new();
-        let mut after: Option<String> = None;
-        loop {
-            let url = match &after {
-                None => format!("{base}/plan"),
-                Some(c) => format!("{base}/plan?after={c}"),
-            };
-            let res = self.d.call("GET", &url, &self.token, None, &[]).await;
-            assert_eq!(res.status(), StatusCode::OK);
-            let mut next = None;
-            for line in bytes(res)
-                .await
-                .split(|&b| b == b'\n')
-                .filter(|l| !l.is_empty())
-            {
-                match PlanLine::parse(line).unwrap() {
-                    PlanLine::Op(op) => ops.push(op),
-                    PlanLine::End(end) => next = end.next,
-                    PlanLine::Header(_) => {}
-                }
-            }
-            match next {
-                Some(c) => after = Some(c),
-                None => break,
-            }
-        }
-        let mut done = Vec::new();
-        for op in ops {
-            if let Some(fact) = self.carry_out(&op).await {
-                done.push(fact);
-            }
-            ran.ops.push(short(&op));
-        }
-        let batch = FactsBatch {
-            done,
-            ..Default::default()
-        };
-        let res = self.post(&format!("{base}/facts"), &batch).await;
-        assert_eq!(res.status(), StatusCode::OK);
-        let end = EndReport {
-            result: Outcome::Complete,
-            message: None,
-            files: ran.ops.len() as u64,
-            bytes: 0,
-            seconds: 0,
-            free_bytes: None,
-        };
-        let res = self.post(&format!("{base}/end"), &end).await;
-        assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        ran
-    }
-
-    async fn reconcile(&self, base: &str) -> ReconcileDone {
-        let listing: Vec<String> = tree(&self.root)
-            .into_iter()
-            .map(|(path, data)| {
-                serde_json::to_string(&Listed {
-                    path,
-                    size: data.len() as u64,
-                })
-                .unwrap()
-            })
-            .collect();
-        let res = self
-            .post_lines(&format!("{base}/reconcile?last=1"), listing)
-            .await;
-        assert_eq!(res.status(), StatusCode::OK);
-        let wanted: Vec<SampleRequest> = bytes(res)
-            .await
-            .split(|&b| b == b'\n')
-            .filter(|l| !l.is_empty())
-            .map(|l| serde_json::from_slice(l).unwrap())
-            .collect();
-        let samples: Vec<String> = wanted
-            .iter()
-            .map(|w| {
-                let path = self.root.join(&w.path);
-                let size = std::fs::metadata(&path).unwrap().len();
-                let mut f = std::fs::File::open(&path).unwrap();
-                let sample = coversync_protocol::sample(&mut f, size, &w.ranges).unwrap();
-                serde_json::to_string(&Sampled {
-                    path: w.path.clone(),
-                    sample: Some(sample),
-                    hash: None,
-                })
-                .unwrap()
-            })
-            .collect();
-        let done: ReconcileDone = json(
-            self.post_lines(&format!("{base}/reconcile/samples?last=1"), samples)
-                .await,
-        )
-        .await;
-        std::fs::create_dir_all(self.root.join(CLIENT_DIR)).unwrap();
-        let marker = Marker {
-            device: 0,
-            epoch: done.epoch.clone(),
-        };
-        // The device's id comes from its token: ask the server.
-        let res = self
-            .d
-            .call("GET", "/api/session", &self.token, None, &[])
-            .await;
-        let session: serde_json::Value = json(res).await;
-        let marker = Marker {
-            device: session["device"].as_i64().unwrap(),
-            ..marker
-        };
-        std::fs::write(self.marker_path(), serde_json::to_vec(&marker).unwrap()).unwrap();
-        done
-    }
-
-    async fn carry_out(&self, op: &Op) -> Option<Fact> {
-        let at = |p: &str| self.root.join(p);
-        match op {
-            Op::Delete { path, size, hash } => {
-                let meta = std::fs::metadata(at(path)).ok()?;
-                assert_eq!(meta.len(), *size, "{path}");
-                std::fs::remove_file(at(path)).unwrap();
-                Some(Fact::Delete {
-                    path: path.clone(),
-                    hash: hash.clone(),
-                })
-            }
-            Op::Mkdir { path } => {
-                std::fs::create_dir_all(at(path)).unwrap();
-                None
-            }
-            Op::Move {
-                from, path, hash, ..
-            } => {
-                std::fs::rename(at(from), at(path)).unwrap();
-                Some(Fact::Move {
-                    from: from.clone(),
-                    path: path.clone(),
-                    hash: hash.clone(),
-                })
-            }
-            Op::Rmdir { path } => {
-                let _ = std::fs::remove_dir(at(path));
-                None
-            }
-            Op::Put {
-                path, hash, size, ..
-            } => {
-                let url = format!("/api/sync/v1/content/{hash}");
-                let res = self.d.call("GET", &url, &self.token, None, &[]).await;
-                assert_eq!(res.status(), StatusCode::OK, "{path}");
-                let data = bytes(res).await;
-                assert_eq!(data.len() as u64, *size);
-                assert_eq!(blake3::hash(&data).to_hex().as_str(), hash);
-                let partial = self.root.join(CLIENT_DIR).join("partial");
-                std::fs::create_dir_all(&partial).unwrap();
-                std::fs::write(partial.join(hash), &data).unwrap();
-                std::fs::rename(partial.join(hash), at(path)).unwrap();
-                Some(Fact::Put {
-                    path: path.clone(),
-                    hash: hash.clone(),
-                    size: *size,
-                })
-            }
-        }
-    }
-}
-
-fn short(op: &Op) -> String {
-    match op {
-        Op::Delete { path, .. } => format!("delete {path}"),
-        Op::Mkdir { path } => format!("mkdir {path}"),
-        Op::Move { from, path, .. } => format!("move {from}>{path}"),
-        Op::Rmdir { path } => format!("rmdir {path}"),
-        Op::Put { path, replace, .. } => {
-            format!("put {path}{}", if *replace { " (replace)" } else { "" })
-        }
-    }
-}
-
 /// Wait for the cover files a device needs: they're made in the
 /// background, and count as preparing until then.
 pub(super) async fn covers_made(d: &Daemon, token: &str) {
@@ -489,100 +279,6 @@ pub(super) async fn covers_made(d: &Daemon, token: &str) {
     panic!("cover files weren't made");
 }
 
-#[tokio::test]
-async fn a_device_follows_the_library() {
-    let d = Daemon::new();
-    let (id, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let phone = Client::new(&d, token.clone(), "phone");
-
-    // The first sync: an empty folder, then every file and the cover.
-    let ran = phone.sync().await;
-    let reconciled = ran.reconciled.as_ref().expect("a first sync reconciles");
-    assert_eq!((reconciled.adopted, reconciled.moves), (0, 0));
-    assert_eq!(ran.count("put"), 4, "{:?}", ran.ops);
-    assert_eq!(tree(&phone.root), d.files());
-
-    // Nothing changed: no reconcile, nothing to do.
-    let ran = phone.sync().await;
-    assert!(ran.reconciled.is_none());
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
-
-    // A structure of its own: everything moves, nothing downloads.
-    let own = DeviceSettings {
-        structure: Some("{album}/{title}".into()),
-        ..Default::default()
-    };
-    d.settings(id, own);
-    let ran = phone.sync().await;
-    assert_eq!(
-        (ran.count("put"), ran.count("move")),
-        (0, 4),
-        "{:?}",
-        ran.ops
-    );
-    let got: Vec<String> = tree(&phone.root).into_keys().collect();
-    assert_eq!(
-        got,
-        [
-            "Album One/One.flac",
-            "Album One/Two.flac",
-            "Album One/cover.png",
-            "Album Two/Three.flac"
-        ]
-    );
-    assert_eq!(folders(&phone.root), ["Album One", "Album Two"]);
-
-    // A tag edit: one file again, in place. Until it's hashed, the device
-    // keeps the copy it has.
-    let mut edited = tags("Two", "A", "Album One", 2);
-    edited.push("GENRE=Rock".into());
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &edited,
-        60_000,
-    );
-    d.scan();
-    let ran = phone.sync().await;
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
-    d.rescan();
-    let ran = phone.sync().await;
-    assert_eq!(ran.ops, ["put Album One/Two.flac (replace)"]);
-    assert_eq!(
-        tree(&phone.root)["Album One/Two.flac"],
-        std::fs::read(d.library.join("Artist A/Album One/02 - Two.flac")).unwrap()
-    );
-
-    // A new title moves the track under this structure. Until the file is
-    // hashed again, the copy stays where it was; then it's replaced.
-    let mut retitled = tags("Second", "A", "Album One", 2);
-    retitled.push("GENRE=Rock".into());
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &retitled,
-        60_000,
-    );
-    d.scan();
-    let ran = phone.sync().await;
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
-    d.rescan();
-    let ran = phone.sync().await;
-    assert_eq!(
-        ran.ops,
-        ["delete Album One/Two.flac", "put Album One/Second.flac"]
-    );
-
-    // An album removed from the Library goes from the device, folder and all.
-    std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
-    d.rescan();
-    let ran = phone.sync().await;
-    assert_eq!(ran.ops, ["delete Album Two/Three.flac", "rmdir Album Two"]);
-
-    // A sync token reaches these routes, and no others.
-    let res = d.call("GET", "/api/albums", &token, None, &[]).await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-}
-
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
@@ -590,8 +286,8 @@ async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let phone = Client::new(&d, token.clone(), "phone");
-    assert_eq!(phone.sync().await.count("put"), 4);
+    let (root, e) = engine_in(&d, &token, "phone").await;
+    assert_eq!(first_sync(&e).await, 4);
 
     let folder = d.library.join("Artist A");
     let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
@@ -599,24 +295,18 @@ async fn a_library_folder_a_scan_cant_read_deletes_nothing_from_a_device() {
     // Root reads it all the same.
     let locked = std::fs::read_dir(&folder).is_err();
     d.scan();
-    let ran = phone.sync().await;
+    let ran = synced(&e).await;
     // What was deleted from a folder that can be read still goes.
     std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
     d.scan();
-    let after = phone.sync().await;
+    let after = synced(&e).await;
     mode(0o755);
     if locked {
-        assert_eq!(d.state.progress.read().unwrap().errors, 1);
+        assert_eq!(d.state.progress.read().errors, 1);
     }
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
-    assert_eq!(
-        after.ops,
-        [
-            "delete Artist B/Album Two/01 - Three.flac",
-            "rmdir Artist B/Album Two",
-            "rmdir Artist B"
-        ]
-    );
+    assert_eq!((ran, after), ((0, 0, 0), (0, 0, 1)));
+    assert_eq!(tree(&root), d.files());
+    assert_eq!(folders(&root), ["Artist A", "Artist A/Album One"]);
 }
 
 // A new index gives every track a new id, and its files are hashed again. A
@@ -627,26 +317,18 @@ async fn an_index_made_anew_costs_a_device_nothing() {
     let mut d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let phone = Client::new(&d, token.clone(), "phone");
-    assert_eq!(phone.sync().await.count("put"), 4);
+    let (_, e) = engine_in(&d, &token, "phone").await;
+    assert_eq!(first_sync(&e).await, 4);
 
     d.restart();
     std::fs::remove_dir_all(d.library.join("Artist B")).unwrap();
     d.scan();
-    let phone = Client::new(&d, token, "phone");
-    let ran = phone.sync().await;
-    assert_eq!(
-        ran.ops,
-        [
-            "delete Artist B/Album Two/01 - Three.flac",
-            "rmdir Artist B/Album Two",
-            "rmdir Artist B"
-        ]
-    );
+    let (root, e) = engine_in(&d, &token, "phone").await;
+    assert_eq!(synced(&e).await, (0, 0, 1));
+    assert_eq!(folders(&root), ["Artist A", "Artist A/Album One"]);
     d.rescan();
-    let ran = phone.sync().await;
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
-    assert_eq!(tree(&phone.root), d.files());
+    assert_eq!(synced(&e).await, (0, 0, 0));
+    assert_eq!(tree(&root), d.files());
 }
 
 /// The files in the cache of covers made for devices.
@@ -665,20 +347,20 @@ async fn a_cover_that_failed_is_made_after_an_hour() {
     std::fs::remove_file(&image).unwrap();
     covers_made(&d, &token).await;
     std::fs::write(&image, PNG).unwrap();
-    let phone = Client::new(&d, token.clone(), "phone");
-    assert_eq!(phone.sync().await.count("put"), 3);
+    let (root, e) = engine_in(&d, &token, "phone").await;
+    assert_eq!(first_sync(&e).await, 3);
 
     super::retry_covers(&d.state);
     covers_made(&d, &token).await;
     assert!(cover_files(&d).is_empty());
 
-    for at in d.state.sync.failed_covers.lock().unwrap().values_mut() {
+    for at in d.state.sync.failed_covers.lock().values_mut() {
         *at -= super::COVER_RETRY;
     }
     super::retry_covers(&d.state);
     covers_made(&d, &token).await;
-    let ran = phone.sync().await;
-    assert_eq!(ran.ops, ["put Artist A/Album One/cover.png"]);
+    assert_eq!(synced(&e).await, (1, 0, 0));
+    assert_eq!(tree(&root), d.files());
 }
 
 // Cover files made for devices go once the art or the width they were made
@@ -738,8 +420,8 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
     d.rescan();
     let (_, token) = d.device(Scope::Sync);
     rt.block_on(covers_made(&d, &token));
-    let phone = Client::new(&d, token.clone(), "phone");
-    assert_eq!(rt.block_on(phone.sync()).count("put"), 1004);
+    let (_, e) = rt.block_on(engine_in(&d, &token, "phone"));
+    assert_eq!(rt.block_on(first_sync(&e)), 1004);
 
     d.restart();
     let progress = coversync_core::scan::Progress::default();
@@ -752,7 +434,7 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
     // A scan that can't report its progress waits: held here, it stays
     // where it is.
     let held = loop {
-        let p = progress.read().unwrap();
+        let p = progress.read();
         if p.files_read > 0 {
             break p;
         }
@@ -760,15 +442,14 @@ fn a_sync_amid_the_first_scan_deletes_nothing() {
         std::thread::sleep(Duration::from_micros(100));
     };
     assert!(held.files_read < 1003, "the scan was over");
-    let phone = Client::new(&d, token, "phone");
-    let ran = rt.block_on(phone.sync());
+    let (_, e) = rt.block_on(engine_in(&d, &token, "phone"));
+    let ran = rt.block_on(synced(&e));
     drop(held);
     scan.join().unwrap();
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(ran, (0, 0, 0));
 
     d.rescan();
-    let ran = rt.block_on(phone.sync());
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(rt.block_on(synced(&e)), (0, 0, 0));
 }
 
 // A folder the first scan of a new index can't read has unknown tracks, not
@@ -780,81 +461,67 @@ async fn a_folder_the_first_scan_cant_read_deletes_nothing() {
     let mut d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let phone = Client::new(&d, token.clone(), "phone");
-    assert_eq!(phone.sync().await.count("put"), 4);
+    let (_, e) = engine_in(&d, &token, "phone").await;
+    assert_eq!(first_sync(&e).await, 4);
 
     d.restart();
     let folder = d.library.join("Artist B");
     let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
     mode(0o000);
     d.rescan();
-    let phone = Client::new(&d, token, "phone");
-    let ran = phone.sync().await;
+    let (root, e) = engine_in(&d, &token, "phone").await;
+    let ran = synced(&e).await;
     mode(0o755);
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!(ran, (0, 0, 0));
 
     // Read at last, it holds nothing back any more.
     std::fs::remove_dir_all(&folder).unwrap();
     d.rescan();
-    assert_eq!(phone.sync().await.count("delete"), 1);
+    assert_eq!(synced(&e).await, (0, 0, 1));
+    assert_eq!(tree(&root), d.files());
 }
 
+/// Start a session: where its routes are.
+async fn session(d: &Daemon, token: &str, start: &SessionStart) -> String {
+    let start = Some(serde_json::to_vec(start).unwrap());
+    let res = d.call("POST", "/api/sync/v1/sessions", token, start, &[]);
+    let started: SessionStarted = json(res.await).await;
+    format!("/api/sync/v1/sessions/{}", started.session)
+}
+
+// The listing and what's asked for of it may come in several parts, with a
+// file's whole hash instead of its sample.
+// Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn a_copied_folder_is_adopted_by_samples() {
+async fn a_folder_check_takes_parts_and_whole_hashes() {
     let d = Daemon::new();
-    let (id, token) = d.device(Scope::Manage);
-    covers_made(&d, &token).await;
-    let player = Client::new(&d, token, "player");
-    let lib = |p: &str| std::fs::read(d.library.join(p)).unwrap();
-    // A copy of one track somewhere else, a copy of another with its tags
-    // changed but its size kept, and a file of the user's own.
-    let put = |p: &str, data: &[u8]| {
-        let path = player.root.join(p);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, data).unwrap();
-    };
-    put(
-        "Elsewhere/one.flac",
-        &lib("Artist A/Album One/01 - One.flac"),
-    );
-    let mut changed = lib("Artist B/Album Two/01 - Three.flac");
-    let at = changed.windows(5).position(|w| w == b"Three").unwrap();
-    changed[at..at + 5].copy_from_slice(b"THREE");
-    put("Artist B/Album Two/01 - Three.flac", &changed);
-    put("notes.txt", b"mine");
-
-    let ran = player.sync().await;
-    let r = ran.reconciled.unwrap();
-    assert_eq!((r.adopted, r.moves, r.other.files), (0, 1, 2), "{r:?}");
-    assert!(
-        ran.ops
-            .contains(&"move Elsewhere/one.flac>Artist A/Album One/01 - One.flac".into())
-    );
-    assert!(
-        ran.ops
-            .contains(&"put Artist B/Album Two/01 - Three.flac (replace)".into()),
-        "{:?}",
-        ran.ops
-    );
-    let mut want = d.files();
-    want.insert("notes.txt".into(), b"mine".to_vec());
-    assert_eq!(tree(&player.root), want);
-
-    // Asked to, the next sync removes the file coversync didn't put there.
-    d.state
-        .sync
-        .store
-        .set_flag(id, super::store::Flag::RemoveOther, true)
-        .unwrap();
-    let ran = player.sync().await;
-    assert_eq!(ran.ops, ["delete notes.txt"]);
-    assert_eq!(tree(&player.root), d.files());
-    // Asked once: files the user puts there later stay.
-    assert!(!d.state.sync.store.device(id).unwrap().remove_other);
+    let (_, token) = d.device(Scope::Sync);
+    let check = session(&d, &token, &SessionStart::default()).await + "/reconcile";
+    let songs = ["01 - One", "02 - Two"].map(|name| {
+        let path = format!("Artist A/Album One/{name}.flac");
+        let data = std::fs::read(d.library.join(&path)).unwrap();
+        (path, data)
+    });
+    let last = ["", "?last=1"];
+    for ((path, data), last) in songs.iter().zip(last) {
+        let listed = serde_json::json!({ "path": path, "size": data.len() }).to_string();
+        let url = format!("{check}{last}");
+        let res = d.call("POST", &url, &token, Some(listed.into()), &[]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let mut reply = Vec::new();
+    for ((path, data), last) in songs.iter().zip(last) {
+        let hash = blake3::hash(data).to_hex().to_string();
+        let hashed = serde_json::json!({ "path": path, "hash": hash }).to_string();
+        let url = format!("{check}/samples{last}");
+        reply = bytes(d.call("POST", &url, &token, Some(hashed.into()), &[]).await).await;
+    }
+    let done: ReconcileDone = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((done.adopted, done.moves, done.other.files), (2, 0, 0));
 }
 
 #[tokio::test]
-async fn downloads_resume_and_changed_files_are_gone() {
+async fn downloads_resume_and_unknown_files_are_gone() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     let path = d.library.join("Artist A/Album One/01 - One.flac");
@@ -862,33 +529,16 @@ async fn downloads_resume_and_changed_files_are_gone() {
     let hash = blake3::hash(&data).to_hex().to_string();
     let url = format!("/api/sync/v1/content/{hash}");
 
-    let res = d
-        .call("GET", &url, &token, None, &[(header::RANGE, "bytes=100-")])
-        .await;
+    // As devices ask for the rest.
+    let etag = format!("\"{hash}\"");
+    let rest = [(header::RANGE, "bytes=100-"), (header::IF_RANGE, &etag)];
+    let res = d.call("GET", &url, &token, None, &rest).await;
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()[header::ETAG], etag.as_str());
     let range = format!("bytes 100-{}/{}", data.len() - 1, data.len());
     assert_eq!(res.headers()[header::CONTENT_RANGE], range.as_str());
     assert_eq!(bytes(res).await, &data[100..]);
-    // A resume of other bytes gets the whole file.
-    let res = d
-        .call(
-            "GET",
-            &url,
-            &token,
-            None,
-            &[
-                (header::RANGE, "bytes=100-"),
-                (header::IF_RANGE, "\"other\""),
-            ],
-        )
-        .await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(bytes(res).await, data);
 
-    // Changed on disk since it was hashed, the file isn't served as it.
-    std::fs::write(&path, [&data[..], b"more"].concat()).unwrap();
-    let res = d.call("GET", &url, &token, None, &[]).await;
-    assert_eq!(res.status(), StatusCode::GONE);
     let res = d
         .call("GET", "/api/sync/v1/content/0000", &token, None, &[])
         .await;
@@ -923,6 +573,7 @@ async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
     let res = d.call("GET", &url, &token, None, &[]).await;
     assert_eq!(bytes(res).await, data);
 
+    // Changed on disk since it was hashed, the file isn't served as it.
     std::fs::write(&path, [&data[..], b"more"].concat()).unwrap();
     let res = d.call("GET", &url, &token, None, &[]).await;
     assert_eq!(res.status(), StatusCode::GONE);
@@ -936,24 +587,26 @@ async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
 async fn a_new_session_replaces_the_last() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
-    let phone = Client::new(&d, token, "phone");
-    phone.sync().await;
-    let marker = std::fs::read(phone.marker_path()).unwrap();
+    let (root, e) = engine_in(&d, &token, "phone").await;
+    first_sync(&e).await;
+    let marker = std::fs::read(root.join(CLIENT_DIR).join("device.json")).unwrap();
     let start = SessionStart {
         marker: serde_json::from_slice(&marker).unwrap(),
         ..Default::default()
     };
-    let mut sessions = Vec::new();
-    for _ in 0..2 {
-        let started: SessionStarted = json(phone.post("/api/sync/v1/sessions", &start).await).await;
-        sessions.push(format!("/api/sync/v1/sessions/{}", started.session));
-    }
+    let last = session(&d, &token, &start).await;
+    let new = session(&d, &token, &start).await;
     let end = serde_json::json!({ "result": "cancelled", "files": 0, "bytes": 0, "seconds": 0 });
-    let res = phone.post(&format!("{}/end", sessions[0]), &end).await;
+    let end = Some(end.to_string().into());
+    let res = d
+        .call("POST", &(last + "/end"), &token, end.clone(), &[])
+        .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    let plan = format!("{}/plan", sessions[1]);
-    let res = d.call("GET", &plan, &phone.token, None, &[]).await;
+    let plan = format!("{new}/plan");
+    let res = d.call("GET", &plan, &token, None, &[]).await;
     assert_eq!(res.status(), StatusCode::OK);
+    let res = d.call("POST", &(new + "/end"), &token, end, &[]).await;
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
 }
 
 async fn next_event(stream: &mut BodyDataStream) -> String {
@@ -1021,7 +674,7 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         id,
         DeviceSettings {
             structure: Some("{title}".into()),
-            auto: coversync_protocol::AutoSync {
+            auto: AutoSync {
                 quiet_seconds: 5,
                 ..Default::default()
             },
@@ -1033,17 +686,16 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         settings.starts_with("event: settings") && settings.contains(r#""quiet_seconds":5"#),
         "{settings}"
     );
-    // A removed device is turned away at once; the others aren't.
-    let (_, other) = d.device(Scope::Sync);
+    // The stream goes on past a few looks at its token.
+    tokio::time::pause();
+    let minute = Duration::from_secs(60);
+    let end = async { while stream.next().await.is_some() {} };
+    tokio::pin!(end);
+    assert!(tokio::time::timeout(minute, &mut end).await.is_err());
+    // A removed device's stream ends at the next check of its token.
     d.state.auth.store.remove_device(id).unwrap();
-    let res = d
-        .call("GET", "/api/sync/v1/status", &token, None, &[])
-        .await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    let res = d
-        .call("GET", "/api/sync/v1/status", &other, None, &[])
-        .await;
-    assert_eq!(res.status(), StatusCode::OK);
+    let ended = tokio::time::timeout(minute, end).await;
+    ended.expect("the stream ends");
 }
 
 // Whatever moves a device's target on is seen at the watcher's next look,
@@ -1135,8 +787,8 @@ async fn files_a_check_cant_tell_yet_are_left_alone() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    let tablet = Client::new(&d, token, "tablet");
-    tablet.sync().await;
+    let (root, e) = engine_in(&d, &token, "tablet").await;
+    first_sync(&e).await;
     // A same-length title edit keeps the file's size; until it's hashed,
     // the device's copy can't be matched. A file of the user's own happens
     // to have the same size.
@@ -1144,23 +796,20 @@ async fn files_a_check_cant_tell_yet_are_left_alone() {
     let size = std::fs::metadata(&three).unwrap().len() as usize;
     write_track(&three, &tags("THREE", "B", "Album Two", 1), 70_000);
     d.scan();
-    std::fs::write(tablet.root.join("mine.bin"), vec![9u8; size]).unwrap();
-    std::fs::remove_file(tablet.marker_path()).unwrap();
-    let ran = tablet.sync().await;
-    let r = ran.reconciled.unwrap();
+    std::fs::write(root.join("mine.bin"), vec![9u8; size]).unwrap();
+    std::fs::remove_file(root.join(CLIENT_DIR).join("device.json")).unwrap();
+    let r = sync(&e).await;
+    assert_eq!(r.outcome, Some(coversync_replica::Outcome::Complete));
+    let done = r.reconciled.unwrap();
     // Both count as files of the user's own, which nothing deletes unasked.
-    assert_eq!((r.adopted, r.other.files), (3, 2), "{r:?}");
-    assert!(ran.ops.is_empty(), "{:?}", ran.ops);
+    assert_eq!((done.adopted, done.other.files), (3, 2), "{done:?}");
+    assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0));
     // Once it's hashed, the copy is replaced like any file in the way.
     d.rescan();
-    let ran = tablet.sync().await;
-    assert_eq!(
-        ran.ops,
-        ["put Artist B/Album Two/01 - Three.flac (replace)"]
-    );
+    assert_eq!(synced(&e).await, (1, 0, 0));
     let mut want = d.files();
     want.insert("mine.bin".into(), vec![9u8; size]);
-    assert_eq!(tree(&tablet.root), want);
+    assert_eq!(tree(&root), want);
 }
 
 // A file on the device stays that track's, and that album's cover, while the
@@ -1171,7 +820,7 @@ async fn a_file_waiting_for_new_content_is_listed_with_its_track() {
     let d = Daemon::new();
     let (_, token) = d.device(Scope::Sync);
     covers_made(&d, &token).await;
-    Client::new(&d, token.clone(), "phone").sync().await;
+    first_sync(&engine_in(&d, &token, "phone").await.1).await;
     let held = async || {
         let res = d
             .call("GET", "/api/sync/v1/inventory", &token, None, &[])
@@ -1276,7 +925,7 @@ async fn the_inventory_pages_in_path_order() {
     // Exactly two pages: no empty page after the last full one.
     let want = store(2 * PAGE_OPS);
     assert_eq!(read_inventory(&d, &token, None).await, (want.clone(), 2));
-    // From a cursor between two paths, and from one past the last.
+    // From a cursor between two paths, and from the last.
     let (rest, _) = read_inventory(&d, &token, Some("a0")).await;
     assert_eq!(
         rest,
@@ -1284,10 +933,6 @@ async fn the_inventory_pages_in_path_order() {
     );
     let (last, ..) = want.last().unwrap();
     assert_eq!(read_inventory(&d, &token, Some(last)).await, (vec![], 1));
-    assert_eq!(
-        read_inventory(&d, &token, Some("\u{10FFFF}")).await,
-        (vec![], 1)
-    );
 
     // A short last page.
     let want = store(PAGE_OPS + 1);

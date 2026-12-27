@@ -70,7 +70,6 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(move |(i, _)| &path[..i])
 }
 
-/// A move worked out from matching hashes.
 #[derive(Clone)]
 struct Move {
     from: String,
@@ -323,11 +322,9 @@ pub fn plan(target: &[Entry], preparing: u64, device: &Device) -> Plan {
     Plan { ops, totals }
 }
 
-/// Moves in an order where each goes into a free path: one whose file is
-/// still to move away waits for it. Moves that wait on each other in a
-/// circle (two files trading places, or a file whose name changes only by
-/// case on storage that ignores it) are untied by moving one to a temporary
-/// name first, which no file in `at` has.
+/// Moves in an order where each goes into a free path. Ones in a circle (two
+/// files trading places, or a new case on storage that ignores it) start with a
+/// move to a temporary name, which no file in `at` has.
 fn order_moves(mut moves: Vec<Move>, at: &At, names: Names) -> Vec<Move> {
     // The pending move whose file is at a path, and the one into a path.
     let mut leaving: HashMap<String, usize> = moves

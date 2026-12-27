@@ -9,11 +9,11 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
@@ -99,14 +99,11 @@ impl LookupCache {
         }
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The answer saved for `request`, if there is one that can be read.
     pub fn get(&self, service: Service, request: &str) -> Option<Saved> {
         let row = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT body, saved_at FROM answers WHERE service = ?1 AND request = ?2",
                 params![service.as_str(), request],
@@ -133,7 +130,7 @@ impl LookupCache {
             .and_then(|_| z.finish())
             .map_err(crate::Error::from)
             .and_then(|packed| {
-                self.conn().execute(
+                self.conn.lock().execute(
                     "INSERT OR REPLACE INTO answers (service, request, body, saved_at)
                      VALUES (?1, ?2, ?3, ?4)",
                     params![service.as_str(), request, packed, crate::now()],
@@ -147,7 +144,7 @@ impl LookupCache {
 
     /// Drop the answer saved for `request`, if there is one.
     pub fn forget(&self, service: Service, request: &str) {
-        if let Err(e) = self.conn().execute(
+        if let Err(e) = self.conn.lock().execute(
             "DELETE FROM answers WHERE service = ?1 AND request = ?2",
             params![service.as_str(), request],
         ) {
@@ -194,7 +191,8 @@ mod tests {
         assert_eq!(cache.get(Service::MusicBrainz, "r").unwrap().body, "{}");
 
         cache
-            .conn()
+            .conn
+            .lock()
             .execute("UPDATE answers SET body = x'00ff'", [])
             .unwrap();
         assert!(cache.get(Service::MusicBrainz, "r").is_none());
