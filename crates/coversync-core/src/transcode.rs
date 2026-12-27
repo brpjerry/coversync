@@ -200,24 +200,8 @@ mod tests {
         );
         // A second audio stream (another mix, say) would be lost.
         let two = path("two.m4a");
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-f", "lavfi",
-            ])
-            .args([
-                "-i",
-                "sine=d=1:f=880",
-                "-map",
-                "0",
-                "-map",
-                "1",
-                "-c:a",
-                "alac",
-            ])
-            .arg(&two)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        let args = "-f lavfi -i sine=d=1:f=880 -map 0 -map 1 -c:a alac";
+        make(&two, &args.split(' ').collect::<Vec<_>>());
         let refused = to_flac(&two, &path("out/two.flac"), &[])
             .unwrap_err()
             .to_string();

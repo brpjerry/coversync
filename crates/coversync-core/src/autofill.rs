@@ -1,7 +1,4 @@
 //! Filling empty tags with values that can safely be assumed, at import time.
-//!
-//! Only empty tags are filled; nothing a file already has is changed. Each
-//! group of rules can be turned off in Inbox setup.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

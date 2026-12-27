@@ -1,13 +1,8 @@
-//! Whether an album is missing tracks, by its own numbering: no MusicBrainz,
-//! just its tracks' numbers and totals. Track numbers below the last one (or
-//! up to the track total) that no track has are missing, and so are discs
-//! numbered below the last one it has that no track is on. Discs past the
-//! last one aren't: a disc total often counts a DVD or Blu-ray that holds no
-//! audio. The album's total on every disc isn't taken for each disc's.
-//!
-//! It says nothing when it can't tell: an album with a track that has no
-//! number (it could be any of the missing ones), or with some tracks on a
-//! numbered disc and some not.
+//! Whether an album is missing tracks, by its tracks' own numbers and totals.
+//! Discs past the highest number it has aren't missing: a disc total often counts
+//! a DVD or Blu-ray without audio. The album's total on every disc isn't taken
+//! for each disc's. When a track has no number, or only some are on a numbered
+//! disc, it says nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
