@@ -359,16 +359,20 @@ fn to_sample(target: &Target, listing: &[Listed]) -> Vec<(String, Arc<Wanted>)> 
     let by_size: HashMap<u64, Arc<Wanted>> = by_size
         .into_par_iter()
         .filter_map(|(size, hashes)| {
-            let areas = hashes.iter().filter_map(|hash| {
-                let mut file = source_file(target, hash)?;
-                ranges::ranges(&mut file, size).ok()
-            });
-            let ranges = ranges::merge(areas.flatten().collect(), size);
+            let read: Vec<(&str, Vec<_>)> = hashes
+                .into_iter()
+                .filter_map(|hash| {
+                    let mut file = source_file(target, hash)?;
+                    Some((hash, ranges::ranges(&mut file, size).ok()?))
+                })
+                .collect();
+            let areas = read.iter().flat_map(|(_, areas)| areas);
+            let ranges = ranges::merge(areas.copied().collect(), size);
             // The first of two contents with one sample wins.
-            let contents: HashMap<_, _> = hashes
+            let contents: HashMap<_, _> = read
                 .iter()
                 .rev()
-                .filter_map(|hash| {
+                .filter_map(|(hash, _)| {
                     let mut file = source_file(target, hash)?;
                     let sample = coversync_protocol::sample(&mut file, size, &ranges).ok()?;
                     Some((sample, hash.to_string()))

@@ -1,8 +1,9 @@
 //! The byte ranges a reconcile samples: 64 KiB at each end of a file, and
-//! every tag area in it. Tags live in those areas, so a tag edit changes the
-//! sample even when the file kept its size, as it does when FLAC's padding
-//! takes the edit. The audio between isn't read. The server picks the
-//! ranges from its own copy, so the device needn't understand any format.
+//! every tag area of a FLAC, MP3, Ogg or MP4 file. Tags live in those areas,
+//! so a tag edit changes the sample even when the file kept its size, as it
+//! does when FLAC's padding takes the edit. The audio between isn't read. The
+//! server picks the ranges from its own copy, so the device needn't
+//! understand any format.
 
 use std::io::{self, Read, Seek, SeekFrom};
 
