@@ -878,11 +878,12 @@ network traffic from the window goes through a local proxy inside the app on
   and seeking, uploads, and server-sent events work just as in a browser.
 - The server's path prefix is preserved: `https://n5pro.internal/coversync/` is
   served at `http://127.0.0.1:<port>/coversync/`.
-- Each server is assigned a persistent port across runs, giving it an isolated
-  browser origin for cached pages, covers, and UI settings (sort order, sidebar
-  state). A server keeps its port and cookies until you forget it. Rejected
-  addresses retain no cookies, unless a server you use is at the same origin.
-  One server's pages cannot send requests through another server's proxy.
+- The app remembers each server's port until you forget it and reuses it when
+  available. Cached pages, covers, and UI settings (sort order, sidebar state)
+  belong to the local port, so a random port can occasionally bring back those
+  of a server that used it before. Rejected addresses retain no cookies unless a
+  server you use is at the same origin. Pages from one running proxy cannot send
+  requests through another.
 - The proxy stores each server's cookies separately and sends them just like a
   browser, so logins work normally and cookies never leak between servers.
   Persistent cookies (such as logins) are saved in `cookies.json` in the app's

@@ -1,12 +1,11 @@
 //! The app's state, apart from the window: which server it shows, a proxy
 //! for each server it has used, and what went wrong.
 //!
-//! Each server gets a proxy of its own, on a port of its own that's kept
-//! between runs, so each has an origin of its own in the webview: its HTTP
-//! cache and the UI's local storage (sort, sidebar) aren't shared with
-//! another server's. The proxies share one cookie jar, which keeps each
-//! server's cookies apart, and the app's commands for the servers' pages
-//! ([`crate::bridge`]).
+//! Each server gets a proxy of its own. The app tries to reuse its port
+//! between runs, to keep the webview's HTTP cache and local storage (sort,
+//! sidebar). A random port can be one that another server had. The proxies
+//! share one cookie jar, which keeps each server's cookies apart, and the
+//! app's commands for the servers' pages ([`crate::bridge`]).
 //!
 //! A server the app has paired with gets the app's token with every request
 //! ([`Shell::pair`]), from the keychain ([`crate::tokens`]). One it hasn't is
@@ -686,11 +685,14 @@ mod tests {
                 } else {
                     ""
                 };
-                // Every server sets a cookie, so the jar has something of it.
+                let cookie = if status.starts_with('5') {
+                    ""
+                } else {
+                    "Set-Cookie: session=1; Path=/; Max-Age=3600\r\n"
+                };
                 let answer = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                     Set-Cookie: session=1; Path=/; Max-Age=3600\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                     {cookie}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 let _ = stream.write_all(answer.as_bytes());
@@ -949,7 +951,8 @@ mod tests {
             true => "502 Bad Gateway",
             false => "200 OK",
         });
-        let shell = Fixture::new(addr).shell;
+        let fixture = Fixture::new(addr);
+        let shell = &fixture.shell;
         block(shell.switch(None, true)).unwrap();
         let signed_in = || shell.cookies.origins().contains(&format!("http://{addr}"));
         assert!(signed_in());

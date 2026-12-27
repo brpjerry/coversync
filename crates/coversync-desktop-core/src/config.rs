@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// The server's URL, as the fallback page last saved it.
     pub server: Option<String>,
-    /// The proxy's port for each server (by its URL), kept so each server
-    /// has an origin of its own, the same in every run: its cache and the
-    /// UI's settings in local storage are its own.
+    /// The last proxy port used for each server URL, preferred on the next
+    /// run to keep the webview's cache and local storage.
     pub ports: BTreeMap<String, u16>,
     /// The servers this computer is paired with, by URL: what each calls
     /// it. The tokens themselves are in the keychain, never here.
