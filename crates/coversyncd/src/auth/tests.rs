@@ -506,27 +506,30 @@ async fn the_event_stream_needs_a_login_and_ends_with_it() {
     drop(res);
     // What an open stream checks, every ping, to go on.
     let headers = |auth: &str| request("GET", "/", Some(auth), None).headers().clone();
-    assert!(still_valid(&app.state, &headers(&cookie)).await);
+    let good = async |headers: HeaderMap| {
+        still_valid(&app.state, &headers, |a| a.scope != Scope::Sync).await
+    };
+    assert!(good(headers(&cookie)).await);
     let other = app.cookie().await;
     app.call("POST", "/api/logout", &cookie, None).await;
-    assert!(!still_valid(&app.state, &headers(&cookie)).await);
-    assert!(still_valid(&app.state, &headers(&other)).await);
+    assert!(!good(headers(&cookie)).await);
+    assert!(good(headers(&other)).await);
     let replacement = "a brand new password";
     app.set_password(replacement);
-    assert!(!still_valid(&app.state, &headers(&other)).await);
+    assert!(!good(headers(&other)).await);
     let res = app.login_from(LAN, PASSWORD).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     let res = app.login_from(LAN, replacement).await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(!still_valid(&app.state, &HeaderMap::new()).await);
+    assert!(!good(HeaderMap::new()).await);
     // An app made sync-only may no longer listen.
     let (device, token) = app.device(Scope::Manage);
-    assert!(still_valid(&app.state, &headers(&token)).await);
+    assert!(good(headers(&token)).await);
     let store = &app.state.auth.store;
     store
         .update_device(device, None, Some(Scope::Sync))
         .unwrap();
-    assert!(!still_valid(&app.state, &headers(&token)).await);
+    assert!(!good(headers(&token)).await);
 }
 
 #[tokio::test]

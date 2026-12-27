@@ -756,7 +756,9 @@ fn cover_caching(current: bool) -> &'static str {
 }
 
 pub(crate) async fn serve_file(path: PathBuf, req: Request, cache: &'static str) -> Response {
-    let Ok(mut res) = ServeFile::new(path).oneshot(req).await;
+    // Bigger reads than its own 64 KiB, for songs on a fast network.
+    let file = ServeFile::new(path).with_buf_chunk_size(512 << 10);
+    let Ok(mut res) = file.oneshot(req).await;
     // Never keep an error, least of all under a URL kept for good.
     let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
     let cache = if served { cache } else { "no-store" };

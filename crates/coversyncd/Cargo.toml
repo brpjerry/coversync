@@ -39,3 +39,4 @@ coversync-desktop-core = { path = "../coversync-desktop-core" }
 coversync-proxy = { path = "../coversync-proxy" }
 coversync-replica = { path = "../coversync-replica" }
 tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util"] }

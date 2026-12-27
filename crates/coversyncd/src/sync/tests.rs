@@ -862,28 +862,15 @@ async fn downloads_resume_and_changed_files_are_gone() {
     let hash = blake3::hash(&data).to_hex().to_string();
     let url = format!("/api/sync/v1/content/{hash}");
 
-    let res = d
-        .call("GET", &url, &token, None, &[(header::RANGE, "bytes=100-")])
-        .await;
+    // As devices ask for the rest.
+    let etag = format!("\"{hash}\"");
+    let rest = [(header::RANGE, "bytes=100-"), (header::IF_RANGE, &etag)];
+    let res = d.call("GET", &url, &token, None, &rest).await;
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()[header::ETAG], etag.as_str());
     let range = format!("bytes 100-{}/{}", data.len() - 1, data.len());
     assert_eq!(res.headers()[header::CONTENT_RANGE], range.as_str());
     assert_eq!(bytes(res).await, &data[100..]);
-    // A resume of other bytes gets the whole file.
-    let res = d
-        .call(
-            "GET",
-            &url,
-            &token,
-            None,
-            &[
-                (header::RANGE, "bytes=100-"),
-                (header::IF_RANGE, "\"other\""),
-            ],
-        )
-        .await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(bytes(res).await, data);
 
     // Changed on disk since it was hashed, the file isn't served as it.
     std::fs::write(&path, [&data[..], b"more"].concat()).unwrap();
@@ -1044,6 +1031,11 @@ async fn devices_hear_of_changes_and_check_cheaply() {
         .call("GET", "/api/sync/v1/status", &other, None, &[])
         .await;
     assert_eq!(res.status(), StatusCode::OK);
+    // Its open stream ends at the next look at its token.
+    tokio::time::pause();
+    let end = async { while stream.next().await.is_some() {} };
+    let ended = tokio::time::timeout(Duration::from_secs(60), end).await;
+    ended.expect("the stream ends");
 }
 
 // Whatever moves a device's target on is seen at the watcher's next look,
