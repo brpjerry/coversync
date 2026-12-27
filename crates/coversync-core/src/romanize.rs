@@ -36,11 +36,10 @@ pub struct Options {
     pub family_first: bool,
 }
 
-/// A romanized name with the family name moved to the front, best effort.
-/// The sort name ("Nishikino, Maki") says which words are the family name,
-/// so names of three words or more work when it does; a sort name without
-/// a comma means a single name (a stage name), which stays as it is. With
-/// no sort name to go by, two words swap and anything else stays.
+/// A romanized name with the family name first, best effort. The sort name
+/// ("Nishikino, Maki") says which words those are; one without a comma is a
+/// stage name, which stays as it is. Without a sort name, two words swap and
+/// anything else stays.
 fn family_first(name: &str, sort: Option<&str>) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     let swap = |at: usize| format!("{} {}", words[at..].join(" "), words[..at].join(" "));

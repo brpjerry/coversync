@@ -1154,10 +1154,9 @@ impl Template {
         })
     }
 
-    /// Whether any folder segment (before a reachable `/`) or any `{% if %}`
-    /// condition controlling a folder segment references a non-album variable
-    /// (such as `artist`, `composer`, `disc_number`, or `track_number`). When
-    /// false, an album whose album-wide tags agree can never split across folders.
+    /// Whether folders depend on a tag that can differ within an album
+    /// (`artist`, `disc_number`). If not, an album whose album-wide tags agree
+    /// never splits across folders.
     pub fn folders_can_vary_within_album(&self) -> bool {
         nodes_folder_can_vary(&self.nodes, false, &self.album_custom)
     }
@@ -1394,10 +1393,9 @@ fn total(values: &HashMap<String, String>, what: &str) -> Option<u32> {
         .or_else(|| number(get(&format!("{what}_number"))?.split_once('/')?.1))
 }
 
-/// Whether a track's album has one disc, as optional parts decide it: a
-/// disc total of 1, or no disc number or total at all. A disc number
-/// without a total, or a total that isn't 1 or can't be read, could be one
-/// of several, so it doesn't count.
+/// Whether the album has one disc: a disc total of 1, or no disc number or
+/// total. A number without a total, or a total that can't be read, could be one
+/// of several.
 pub fn one_disc(values: &HashMap<String, String>) -> bool {
     let empty = |k: &str| values.get(k).is_none_or(|v| v.trim().is_empty());
     match total(values, "disc") {
@@ -1489,10 +1487,9 @@ fn clean(value: &str) -> String {
         .collect()
 }
 
-/// At most `max` characters of `value`. A cut mid-word moves back to the
-/// last space if that keeps two thirds of the limit (titles in scripts
-/// without spaces are cut where the limit falls), and trailing spaces and
-/// separators go.
+/// At most `max` characters of `value`. A cut mid-word moves back to the last
+/// space if that keeps two thirds of the limit (scripts without spaces are cut
+/// where it falls); trailing spaces and separators go.
 fn shorten(value: &str, max: usize) -> String {
     let chars: Vec<char> = value.chars().collect();
     if chars.len() <= max {

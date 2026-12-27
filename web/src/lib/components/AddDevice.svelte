@@ -433,7 +433,10 @@
 					<ul class="steps">
 						<li><b>Phone:</b> scan the QR code.</li>
 						<li>
-							<b>Computer:</b> enter the server address and code in the desktop app.
+							<b>Computer:</b>
+							{scope === 'manage'
+								? 'enter the server address and code in the desktop app.'
+								: 'the desktop app needs a code for Manage and sync.'}
 						</li>
 					</ul>
 					<div class="server">
