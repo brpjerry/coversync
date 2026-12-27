@@ -173,8 +173,6 @@
 			: ''
 	);
 
-	// Moving every album to fit the folder structure (see setup.moveAll): asked first.
-	let confirmingMove = $state(false);
 	/** Why albums can't be moved now, if they can't: only to the saved folder, structure and separator. */
 	let moveBlocked = $derived.by(() => {
 		if (setup.saving) return 'Wait for Library setup to be saved';
@@ -184,10 +182,6 @@
 		if (setup.separator !== setup.saved.separator) return 'Save the new separator first';
 		return null;
 	});
-	async function moveAll() {
-		await setup.moveAll();
-		confirmingMove = false;
-	}
 
 	function groupState(kinds: TagKind[]) {
 		const on = kinds.filter((k) => setup.required.has(k.id)).length;
@@ -265,30 +259,15 @@
 						Existing albums stay in their current folders until their tags are saved. Move all
 						albums to match the saved structure.
 					</p>
-					{#if confirmingMove && !setup.moving}
-						<div class="confirm" in:fly={{ x: 12, duration: 220 }}>
-							<span>Move all albums that don't match?</span>
-							<button class="btn sm" onclick={() => (confirmingMove = false)}>Cancel</button>
-							<button
-								class="btn sm primary"
-								onclick={moveAll}
-								disabled={!!moveBlocked}
-								title={moveBlocked ?? undefined}
-							>
-								Move files
-							</button>
-						</div>
-					{:else}
-						<button
-							class="btn"
-							onclick={() => (confirmingMove = true)}
-							disabled={!!moveBlocked || setup.moving}
-							title={moveBlocked ?? undefined}
-						>
-							{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
-							{:else}<FolderSync size={16} /> Move files to match{/if}
-						</button>
-					{/if}
+					<button
+						class="btn"
+						onclick={() => setup.moveAll()}
+						disabled={!!moveBlocked || setup.moving}
+						title={moveBlocked ?? undefined}
+					>
+						{#if setup.moving}<span class="spin"><LoaderCircle size={16} /></span> Moving files…
+						{:else}<FolderSync size={16} /> Move files to match{/if}
+					</button>
 				</div>
 				{#if setup.unmoved.length}
 					<div class="unmoved" transition:slide={{ duration: 200 }}>
@@ -832,13 +811,6 @@
 		font-size: 12px;
 		color: var(--text-3);
 		overflow-wrap: anywhere;
-	}
-	.confirm {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 13.5px;
-		color: var(--text-2);
 	}
 	.rule {
 		display: grid;

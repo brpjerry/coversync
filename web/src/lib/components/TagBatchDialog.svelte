@@ -7,6 +7,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import { api, coverUrl, type Album, type AlbumTags, type CustomTag } from '#lib/api.ts';
+	import { discardTagEdits } from '#lib/ask.svelte.ts';
 	import { count } from '#lib/format.ts';
 	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
@@ -174,8 +175,8 @@
 		onsave(albums.map((album) => ({ album, set, tags: read.get(album.id) ?? null })));
 	}
 
-	function cancel() {
-		if (edited.length && !confirm('Discard these tag changes?')) return;
+	async function cancel() {
+		if (edited.length && !(await discardTagEdits())) return;
 		// No more reads, though it takes a moment to close.
 		closed = true;
 		onclose();
@@ -184,6 +185,7 @@
 	function onkeydown(e: KeyboardEvent) {
 		// Keys go to the dialog, not the page under it.
 		if (e.key === 'Escape') {
+			e.preventDefault();
 			e.stopPropagation();
 			cancel();
 		} else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {

@@ -16,6 +16,7 @@
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import { ask } from '#lib/ask.svelte.ts';
 	import type { IngestMode } from '#lib/api.ts';
 	import { count } from '#lib/format.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
@@ -59,11 +60,16 @@
 
 	/** Move deletes originals; a read-only Inbox folder can't allow that. */
 	let moveBlocked = $derived(!!inboxSetup.folderStatus && !inboxSetup.folderStatus.writable);
-	let confirming = $state(false);
 
 	async function unhide() {
+		const yes = await ask({
+			title: 'Unhide all files?',
+			text: 'They show in the Inbox again.',
+			action: 'Unhide all',
+			still: () => inboxSetup.hidden.files > 0
+		});
+		if (!yes) return;
 		const n = await inboxSetup.unhideAll();
-		confirming = false;
 		if (n === null) return;
 		toast(
 			n ? `${count(n)} ${n === 1 ? 'file' : 'files'} restored to the Inbox` : 'No hidden files',
@@ -366,25 +372,17 @@
 						</span>
 					{/if}
 				</p>
-				{#if confirming}
-					<div class="confirm" in:fly={{ x: 12, duration: 220 }}>
-						<span>Show them in the Inbox again?</span>
-						<button class="btn sm" onclick={() => (confirming = false)}>Cancel</button>
-						<button class="btn sm primary" onclick={unhide} disabled={inboxSetup.unhiding}>
-							{#if inboxSetup.unhiding}<span class="spin"><LoaderCircle size={14} /></span>{/if}
-							Unhide all
-						</button>
-					</div>
-				{:else}
-					<button
-						class="btn"
-						onclick={() => (confirming = true)}
-						disabled={inboxSetup.hidden.files === 0}
-						title={inboxSetup.hidden.files === 0 ? 'No files are hidden' : undefined}
-					>
-						<Eye size={16} /> Unhide all
-					</button>
-				{/if}
+				<button
+					class="btn"
+					onclick={unhide}
+					disabled={inboxSetup.unhiding || inboxSetup.hidden.files === 0}
+					title={inboxSetup.hidden.files === 0 ? 'No files are hidden' : undefined}
+				>
+					{#if inboxSetup.unhiding}<span class="spin"><LoaderCircle size={16} /></span>{:else}<Eye
+							size={16}
+						/>{/if}
+					Unhide all
+				</button>
 			</div>
 		</section>
 
@@ -527,13 +525,6 @@
 	}
 	.sub {
 		color: var(--text-3);
-	}
-	.confirm {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		font-size: 13.5px;
-		color: var(--text-2);
 	}
 
 	@media (max-width: 600px) {
