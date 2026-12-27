@@ -39,24 +39,6 @@ export const isSetup = (v: View) => v.endsWith('-setup') || v === 'appearance';
 /** A sort: a tag kind id, or 'added'. Which ones the sort menu offers is set in Appearance. */
 export type Sort = string;
 
-/** Preferences storage refused (blocked, or full): kept for this page instead. */
-const unsaved = new Map<string, string>();
-
-/** A localStorage-backed preference; storage can be unavailable, so failures are ignored. */
-export function readPref<T>(key: string, valid: (v: unknown) => v is T, fallback: T): T {
-	try {
-		const v = unsaved.get(key) ?? localStorage.getItem(key);
-		return valid(v) ? v : fallback;
-	} catch {
-		return fallback;
-	}
-}
-
-export function writePref(key: string, value: string) {
-	try {
-		localStorage.setItem(key, value);
-		unsaved.delete(key);
-	} catch {
-		unsaved.set(key, value);
-	}
-}
+/** Preferences kept in this browser. */
+export const readPref = (key: string, fallback: string) => localStorage.getItem(key) ?? fallback;
+export const writePref = (key: string, value: string) => localStorage.setItem(key, value);

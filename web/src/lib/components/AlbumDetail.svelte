@@ -297,11 +297,10 @@
 							<FolderInput size={16} /> Import
 						</button>
 					{/if}
-					{#if !onimport}<div class="mode" role="tablist" aria-label="View">
+					{#if !onimport}<div class="mode" role="group" aria-label="View">
 							<span class={['thumb', { right: mode === 'edit' }]}></span>
 							<button
-								role="tab"
-								aria-selected={mode === 'tracks'}
+								aria-pressed={mode === 'tracks'}
 								class={{ on: mode === 'tracks' }}
 								onclick={async () => {
 									if (editing !== 'draft' || (await discardTagEdits())) showTracks();
@@ -310,8 +309,7 @@
 								<ListMusic size={15} /> Tracks
 							</button>
 							<button
-								role="tab"
-								aria-selected={mode === 'edit'}
+								aria-pressed={mode === 'edit'}
 								class={{ on: mode === 'edit' }}
 								onclick={() => (mode = 'edit')}
 								disabled={!detail}

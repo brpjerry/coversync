@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { MediaQuery, SvelteSet } from 'svelte/reactivity';
 	import { cubicOut } from 'svelte/easing';
 	import { fade, fly } from 'svelte/transition';
 	import { goto } from '$app/navigation';
@@ -64,7 +64,6 @@
 	import { undoAction, undoSaves } from '#lib/undo-saves.ts';
 	import { ImportBatch, type BatchItem } from '#lib/batch.svelte.ts';
 	import { TagSaves, type SaveItem, type SaveJob } from '#lib/tag-batch.svelte.ts';
-	import { drafts } from '#lib/drafts.svelte.ts';
 	import TopBar from '#lib/components/TopBar.svelte';
 	import SortMenu from '#lib/components/SortMenu.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
@@ -94,7 +93,6 @@
 
 	const SORT_KEY = 'coversync.sort';
 	const SIDEBAR_KEY = 'coversync.sidebar';
-	const NARROW = '(max-width: 900px)';
 
 	/** Scanned on-disk files: the unmanaged inbox. */
 	let albums = $state.raw<Album[]>([]);
@@ -104,9 +102,7 @@
 	let scan = $state.raw<ScanProgress | null>(null);
 	let loaded = $state(false);
 	let query = $state('');
-	let sort = $state<Sort>(
-		readPref(SORT_KEY, (v): v is string => typeof v === 'string', 'album_artist')
-	);
+	let sort = $state<Sort>(readPref(SORT_KEY, 'album_artist'));
 	/** The sort in use: the chosen one, or the menu's first if it was removed in Appearance. */
 	let activeSort = $derived(
 		appearance.saved.sort_tabs.includes(sort) ? sort : appearance.saved.sort_tabs[0]
@@ -118,23 +114,18 @@
 
 	// On narrow screens the sidebar is a drawer that starts closed; whether
 	// it's open on wider ones is remembered.
-	let narrow = $state(matchMedia(NARROW).matches);
-	let sidebarClosed = $state(
-		readPref(SIDEBAR_KEY, (v): v is string => v === 'collapsed' || v === 'expanded', 'expanded') ===
-			'collapsed'
-	);
+	const narrow = new MediaQuery('max-width: 900px');
+	let sidebarClosed = $state(readPref(SIDEBAR_KEY, 'expanded') === 'collapsed');
 	let drawerOpen = $state(false);
-	let collapsed = $derived(narrow ? !drawerOpen : sidebarClosed);
+	let collapsed = $derived(narrow.current ? !drawerOpen : sidebarClosed);
 
 	function toggleSidebar() {
-		if (narrow) drawerOpen = !drawerOpen;
+		if (narrow.current) drawerOpen = !drawerOpen;
 		else {
 			sidebarClosed = !sidebarClosed;
 			writePref(SIDEBAR_KEY, sidebarClosed ? 'collapsed' : 'expanded');
 		}
 	}
-
-	$effect(() => writePref(SORT_KEY, sort));
 
 	/** The album grid last shown, or for a setup screen opened directly, its own collection. */
 	let lastGrid = $state<'inbox' | 'library'>(
@@ -166,7 +157,6 @@
 		await goto(url, { replace: true, reset: false });
 		scrollTo({ top: 0 });
 	}
-	let source = $derived(browsing === 'library' ? library : albums);
 
 	const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 	const cmp = (a: string, b: string) => collator.compare(a, b);
@@ -225,23 +215,16 @@
 			])
 		)
 	);
-	// Each collection is sorted once per sort order, so switching back and
-	// forth is a lookup; searching then filters the sorted list.
-	const sortCache = new WeakMap<Album[], Map<Sort, Album[]>>();
-	function sorted(list: Album[], by: Sort) {
-		let orders = sortCache.get(list);
-		if (!orders) sortCache.set(list, (orders = new Map()));
-		let out = orders.get(by);
-		if (!out) orders.set(by, (out = list.slice().sort(comparator(by))));
-		return out;
-	}
+	let sortedInbox = $derived(albums.toSorted(comparator(activeSort)));
+	let sortedLibrary = $derived(library.toSorted(comparator(activeSort)));
+	/** The grid browsed, in order. */
+	let source = $derived(browsing === 'library' ? sortedLibrary : sortedInbox);
 	/** Albums the sort and search leave, in order; the sidebar's tag filters narrow them. */
 	let searched = $derived.by(() => {
-		const list = sorted(source, activeSort);
 		const terms = fold(query).split(/\s+/).filter(Boolean);
 		return terms.length
-			? list.filter((a) => terms.every((t) => haystack.get(a.id)!.includes(t)))
-			: list;
+			? source.filter((a) => terms.every((t) => haystack.get(a.id)!.includes(t)))
+			: source;
 	});
 	/** Tag values picked in the sidebar, kept per collection as their tags differ. */
 	let filters = $state<Record<'inbox' | 'library', Filters>>({ inbox: {}, library: {} });
@@ -260,6 +243,8 @@
 	let selecting = $state(false);
 	/** The ids of the albums selected, in the grid browsed, those the search and filters hide included. */
 	const selected = new SvelteSet<string>();
+	/** The albums selected, in the grid's order. */
+	const selectedAlbums = () => source.filter((a) => selected.has(a.id));
 	/** The album a Shift-click selects from. */
 	let anchor: string | null = null;
 	/** An album grid is shown (not a setup screen). */
@@ -307,12 +292,9 @@
 	let mainBox = $state<DOMRectReadOnly>();
 	let gridWidth = $derived(Math.min(GRID_MAX_WIDTH, mainBox?.width ?? 0));
 	/** The skeleton grid's cards match the real ones'. */
-	let ghostWidth = $derived(gridLayout(gridWidth, appearance.saved.cover_size).minWidth);
+	let ghosts = $derived(gridLayout(gridWidth, appearance.saved.cover_size));
 	/** The top of the grid last browsed, for previewing cover sizes with real covers. */
-	let previewAlbums = $derived.by(() => {
-		const list = browsing === 'library' && library.length ? library : albums;
-		return sorted(list, activeSort).slice(0, 12);
-	});
+	let previewAlbums = $derived((source.length ? source : sortedInbox).slice(0, 12));
 
 	/** Card badge while filtering by Needs attention: what's missing, and on how many tracks; or which tracks. */
 	function attentionFlag(a: Album) {
@@ -1155,37 +1137,37 @@
 			run: () => select(a, null)
 		});
 		if (a.collection === 'library') {
-			if (chosen && selected.size > 1)
+			if (chosen && selected.size > 1 && setup.loaded)
 				items.push('separator', {
 					label: `Edit tags (${selected.size} selected)…`,
 					icon: Tags,
 					primary: true,
 					run: editSelected
 				});
-		}
-		if (a.collection === 'inbox') {
-			items.push(
-				'separator',
-				chosen && selected.size > 1
-					? {
-							label: `Import ${selected.size} selected`,
-							icon: FolderInput,
-							primary: true,
-							run: importSelected
-						}
-					: {
-							label: 'Import to Library',
-							icon: FolderInput,
-							primary: true,
-							run: () => startImport(a)
-						}
-			);
+		} else if (!chosen || selected.size < 2) {
+			items.push('separator', {
+				label: 'Import to Library',
+				icon: FolderInput,
+				primary: true,
+				run: () => startImport(a)
+			});
+		} else if (batchReady) {
+			items.push('separator', {
+				label: `Import ${selected.size} selected`,
+				icon: FolderInput,
+				primary: true,
+				run: importSelected
+			});
 		}
 		// No asking: Inbox setup's trash folder, if set, is the way back.
 		items.push(
 			'separator',
 			chosen && selected.size > 1
-				? { label: `Delete ${selected.size} selected`, icon: Trash2, run: () => deleteSelected(a) }
+				? {
+						label: `Delete ${selected.size} selected`,
+						icon: Trash2,
+						run: () => deleteAlbums(selectedAlbums())
+					}
 				: { label: 'Delete', icon: Trash2, run: () => deleteAlbums([a]) }
 		);
 		return items;
@@ -1245,12 +1227,15 @@
 	}
 
 	/**
-	 * The albums this page is moving between the Inbox and the Library (importing,
-	 * or undoing an import), whose sheets it closes itself.
+	 * The albums this page is importing, deleting, or taking back to the Inbox,
+	 * whose sheets it closes itself.
 	 */
 	const leavingHere = new Set<string>();
-	/** Import requests on their way: leaving the page could stop those not sent yet. */
-	let importRequests = 0;
+	// Leaving the page can stop requests the browser hasn't sent yet: ask first.
+	function onbeforeunload(e: BeforeUnloadEvent) {
+		if (leavingHere.size || tagSaves.running) e.preventDefault();
+	}
+
 	/**
 	 * Returns an error message, or null when the album was imported.
 	 * `autofilled`: kinds autofill sets, mentioned in the success toast.
@@ -1266,10 +1251,7 @@
 		const working = toast(`Importing “${album.title}”…`, 'progress', 0);
 		leavingHere.add(album.id);
 		try {
-			importRequests++;
-			const r = await api
-				.importAlbum(album.id, edits, art, musicbrainzArt)
-				.finally(() => importRequests--);
+			const r = await api.importAlbum(album.id, edits, art, musicbrainzArt);
 			importing = null;
 			// The album leaves the Inbox; close its sheet first so history stays tidy.
 			if (openId === album.id) await close();
@@ -1287,7 +1269,7 @@
 				`Imported “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} ${how}${filled}${fromMb}${placed}`,
 				'success',
 				7000,
-				{ label: 'Show', run: () => showInLibrary(r.album_id) }
+				{ label: 'Show', run: () => showIn('library', r.album_id) }
 			);
 			tellNotMoved(album, r);
 			return null;
@@ -1315,48 +1297,21 @@
 	// dialog in turn, each import running in the background while the next
 	// album is looked at.
 	let batch = $state<ImportBatch | null>(null);
-	/** Bumped by every move between the batch's albums, and by Stop: a move still on its way gives way to it. */
+	/** Bumped by every move between the batch's albums: one still on its way gives way to it. */
 	let visit = 0;
 	/** The batch, or its summary, is up: the page under it waits (its bar is outside it). */
 	let batchShown = $derived(!!batch && (batch.ended ? !batch.dismissed : true));
 
-	/** Import the albums selected, in the Inbox's order. */
-	async function importSelected() {
-		// The selection as it is once setup is read (picks can change meanwhile),
-		// kept until the batch is under way.
-		await Promise.all([setup.load(), inboxSetup.load()]);
-		if (!selecting) return;
-		const list = sorted(albums, activeSort).filter((a) => selected.has(a.id));
-		if (list.length && startBatch(list)) stopSelecting();
-	}
+	/** Its dialogs need the tag catalog, and whether Smart suggestions are on. */
+	let batchReady = $derived(setup.loaded && inboxSetup.loaded);
 
-	/** Returns whether the batch started. */
-	function startBatch(list: Album[]): boolean {
-		// Setup was read first (see importSelected): the catalog for the
-		// labels and fields, and whether Smart suggestions are on.
-		if (batch && !batch.ended) return false;
-		if (!setup.loaded || !inboxSetup.loaded) {
-			toast("Couldn't load Library or Inbox setup. Nothing was imported.", 'error', 6000);
-			return false;
-		}
+	function importSelected() {
 		batch?.close();
-		const b = new ImportBatch(list, inboxSetup.saved.suggestions.enabled);
-		batch = b;
-		void b.loadPlans();
+		batch = new ImportBatch(selectedAlbums(), inboxSetup.saved.suggestions.enabled);
+		stopSelecting();
+		void batch.loadPlans();
 		void showBatchItem(0);
-		return true;
 	}
-
-	// Leaving the page while a batch's imports, or tag saves, are on their way
-	// can stop those the browser hasn't sent yet: ask first.
-	onMount(() => {
-		const leaving = (e: BeforeUnloadEvent) => {
-			// Any batch's: a summary closed early leaves its imports going.
-			if (importRequests || tagSaves.running) e.preventDefault();
-		};
-		addEventListener('beforeunload', leaving);
-		return () => removeEventListener('beforeunload', leaving);
-	});
 
 	/** The strip, or Alt+←/→: another album of the batch. */
 	function jumpBatch(index: number) {
@@ -1375,12 +1330,12 @@
 		// Imported, or on its way: its dialog says where to.
 		if (!item.open) return;
 		if (!item.plan && !(await b.firstPlan(item))) {
-			if (mine !== visit || b !== batch || b.ended) return;
+			if (mine !== visit || b.ended) return;
 			// Its dialog can't open: it's listed as failed, with why, and Retry.
 			item.status = 'failed';
 			return advanceBatch();
 		}
-		if (mine !== visit || b !== batch || b.ended) return;
+		if (mine !== visit || b.ended) return;
 		// Its plan failed before and came back since: it's an album like any other now.
 		if (!item.opened) {
 			item.error = null;
@@ -1401,9 +1356,7 @@
 		if (!item.open || b.ended) return Promise.resolve(null);
 		const id = item.album.id;
 		leavingHere.add(id);
-		importRequests++;
 		void b.import(item, edits, art, musicbrainzArt).then((r) => {
-			importRequests--;
 			if (r) tellNotMoved(item.album, r);
 			leavingHere.delete(id);
 			batchProgress(b);
@@ -1418,7 +1371,6 @@
 		if (!b || b.ended) return;
 		const next = b.nextWaiting();
 		if (next !== null) return void showBatchItem(next);
-		++visit;
 		b.ended = true;
 	}
 
@@ -1442,7 +1394,6 @@
 			}))
 		)
 			return;
-		++visit;
 		b.ended = true;
 		// The albums left, those still in the Inbox, stay selected to pick the batch up again.
 		const inbox = new Set(albums.map((a) => a.id));
@@ -1523,31 +1474,8 @@
 	let listed = $derived(sheetAlbum || importing || batchShown || tagDialog ? null : problems);
 	/** A dialog over the page: the import batch, Edit tags of several albums, its problems, or Add device. */
 	let overlay = $derived(batchShown || !!tagDialog || !!listed || addingDevice);
-	// Signing out asks first while saves are left.
-	$effect(() => {
-		drafts.saves = tagSaves.running;
-	});
-
-	/** The Library albums selected, in the grid's order. */
-	const selectedLibrary = () => sorted(library, activeSort).filter((a) => selected.has(a.id));
-	/** Edit tags… or Collection ▾ asked for last: the one that opens once setup is read. */
-	let opening = 0;
-
-	/**
-	 * Library setup is read, for what it needs (see `needed`) and its
-	 * collections, and the albums are still selected in the Library.
-	 */
-	async function tagSetupReady(): Promise<boolean> {
-		const mine = ++opening;
-		await setup.load();
-		if (mine !== opening) return false;
-		if (view !== 'library' || !selecting || !selected.size || overlay || sheetAlbum) return false;
-		if (!setup.loaded) toast("Couldn't load Library setup. Try again.", 'error', 6000);
-		return setup.loaded;
-	}
-
-	async function editSelected() {
-		if (await tagSetupReady()) tagDialog = { albums: selectedLibrary() };
+	function editSelected() {
+		tagDialog = { albums: selectedAlbums() };
 	}
 
 	/** Save these albums' tags; the selection clears for the next batch. */
@@ -1557,15 +1485,6 @@
 		anchor = null;
 		void tagSaves.add(jobs);
 	}
-
-	/** Whether the saved folder structure uses `kind` (as a variable or in a condition). */
-	const inStructure = (kind: string) => setup.structureUses.includes(kind);
-	/**
-	 * Library setup needs the tag on every album: a required tag, or one the
-	 * folder structure needs on every branch (`{collection}` is always optional).
-	 */
-	const needed = (kind: string) =>
-		setup.saved.required_tags.includes(kind) || setup.structureRequires.includes(kind);
 
 	/** Values the Edit tags dialog suggests: the Library's album artists and genres. */
 	let tagSuggestions = $derived.by(() => {
@@ -1602,20 +1521,17 @@
 	});
 	let collectionItems = $derived.by((): MenuEntry[] => [
 		// None only when Library setup doesn't require a collection.
-		...[...(needed('collection') ? [] : ['']), ...setup.saved.collections].map((c) => ({
+		...[...(setup.needs('collection') ? [] : ['']), ...setup.saved.collections].map((c) => ({
 			label: c || 'None',
 			icon: FolderTree,
-			run: () => saveTags(selectedLibrary().map((album) => ({ album, set: { collection: c } })))
+			run: () => saveTags(selectedAlbums().map((album) => ({ album, set: { collection: c } })))
 		})),
 		'separator',
 		{ label: 'Collections…', icon: Settings2, run: () => setView('custom-tags-setup') }
 	]);
-	async function openCollectionMenu(e: MouseEvent) {
-		const button = e.currentTarget as HTMLElement;
-		if (collectionMenu) return void (collectionMenu = false);
-		if (!(await tagSetupReady()) || !button.isConnected) return;
-		collectionButton = button;
-		collectionMenu = true;
+	function toggleCollectionMenu(e: MouseEvent) {
+		collectionButton = e.currentTarget as HTMLElement;
+		collectionMenu = !collectionMenu;
 	}
 
 	function savesProgress(s: TagSaves) {
@@ -1747,12 +1663,6 @@
 		}
 	}
 
-	/** Delete the albums selected in the grid of `album` (one of them), in its order. */
-	function deleteSelected(album: Album) {
-		const grid = album.collection === 'library' ? library : albums;
-		void deleteAlbums(sorted(grid, activeSort).filter((a) => selected.has(a.id)));
-	}
-
 	/**
 	 * Delete albums, without asking: their files go to the trash folder Inbox
 	 * setup names, or are deleted outright without one.
@@ -1801,19 +1711,14 @@
 		}
 	}
 
-	let shows = 0;
-	const showInLibrary = (id: string) => showIn('library', id);
 	async function showIn(where: 'inbox' | 'library', id: string) {
-		const mine = ++shows;
 		await setView(where);
-		const seen = openings;
 		// Just imported (or back), the list may still be on its way, or not have
-		// been asked for with the stream down. If another view or album is opened
-		// or closed meanwhile (Back and Forward too), that stays.
+		// been asked for with the stream down. If another view is opened meanwhile, that stays.
 		if (!byId.get(id)) {
 			await gridsSettled();
 			if (!byId.get(id)) await loadAlbums();
-			if (mine !== shows || view !== where || openings !== seen) return;
+			if (view !== where) return;
 		}
 		await tick();
 		const album = byId.get(id);
@@ -1894,20 +1799,7 @@
 			);
 	}
 
-	/** Open an album an upload became. */
-	async function showUploaded(id: string) {
-		await setView('inbox');
-		await tick();
-		const album = byId.get(id);
-		if (album) open(album);
-		else toast("That album isn't in the Inbox anymore.", 'info');
-	}
-
-	async function rescan() {
-		await api.rescan().catch((e: Error) => toast(e.message, 'error'));
-		// The folder may have been mounted (or unmounted) since the page loaded.
-		inboxSetup.refresh();
-	}
+	const rescan = () => void api.rescan().catch((e: Error) => toast(e.message, 'error'));
 
 	/** The key went to an element matching `selector` (the target may be the window). */
 	function within(e: KeyboardEvent, selector: string) {
@@ -1927,7 +1819,7 @@
 		} else if (e.key === 'Escape' && openId) {
 			e.preventDefault();
 			leave();
-		} else if (e.key === 'Escape' && narrow && drawerOpen) {
+		} else if (e.key === 'Escape' && narrow.current && drawerOpen) {
 			drawerOpen = false;
 		} else if (e.key === 'Escape' && batch && !batch.ended) {
 			e.preventDefault();
@@ -1985,21 +1877,14 @@
 		listening = listen(notices);
 		openWait = setTimeout(resync, OPEN_WAIT_MS);
 		findApp();
-		const mq = matchMedia(NARROW);
-		const onchange = () => {
-			narrow = mq.matches;
-			drawerOpen = false;
-		};
-		mq.addEventListener('change', onchange);
 		return () => {
 			clearTimeout(openWait);
 			listening?.stop();
-			mq.removeEventListener('change', onchange);
 		};
 	});
 </script>
 
-<svelte:window {onkeydown} {ondragenter} {ondragover} {ondragleave} {ondrop} />
+<svelte:window {onkeydown} {onbeforeunload} {ondragenter} {ondragover} {ondragleave} {ondrop} />
 
 <!-- The page under an open album: inert, and blurred (see .behind). -->
 <div class={['page', { behind: !!sheetAlbum }]} inert={!!sheetAlbum || overlay}>
@@ -2038,7 +1923,10 @@
 				sorts={appearance.saved.sort_tabs}
 				active={activeSort}
 				label={(id) => appearance.label(id)}
-				onsort={(id) => (sort = id)}
+				onsort={(id) => {
+					sort = id;
+					writePref(SORT_KEY, id);
+				}}
 				disabled={isSetup(view)}
 			/>
 		{/snippet}
@@ -2059,6 +1947,7 @@
 				appearance: appearance.changes > 0,
 				'sync-setup': syncSetup.changes > 0
 			}}
+			unsaved={draft !== 'none' || tagSaves.running}
 			onview={setView}
 		/>
 
@@ -2081,7 +1970,13 @@
 					{:else if view === 'sync-setup'}
 						<SyncSetup back={setupBack} onadd={() => (addingDevice = true)} />
 					{:else if !loaded || !appearance.settled}
-						<div class="grid" aria-busy="true" style:--cover-min="{ghostWidth}px">
+						<div
+							class="grid"
+							aria-busy="true"
+							style:--cover-min="{ghosts.minWidth}px"
+							style:gap="{ghosts.rowGap}px {ghosts.colGap}px"
+							style:max-width="{GRID_MAX_WIDTH}px"
+						>
 							{#each { length: 18 } as _, i (i)}
 								<div class="ghost skeleton" style:--i={i}><span></span><b></b><b></b></div>
 							{/each}
@@ -2198,7 +2093,7 @@
 	</div>
 </div>
 
-{#if narrow && drawerOpen}
+{#if narrow.current && drawerOpen}
 	<button
 		class="scrim"
 		aria-label="Close sidebar"
@@ -2249,14 +2144,7 @@
 		album={importing.album}
 		plan={importing.plan}
 		baseEdits={importing.edits}
-		label={(id) => setup.label(id)}
-		albumKinds={setup.albumKinds}
-		collections={setup.saved.collections}
-		customTags={setup.saved.custom_tags}
 		{customTagValues}
-		notEditable={setup.notEditable}
-		coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-		kindOrder={setup.kinds.map((k) => k.id)}
 		onclose={() => (importing = null)}
 		onimport={(edits, art, suggested, mbArt) =>
 			runImport(importing!.album, edits, importing!.plan.autofilled, art, suggested, mbArt)}
@@ -2274,20 +2162,20 @@
 		onclear={() => selected.clear()}
 	>
 		{#if view === 'inbox'}
-			<button class="btn primary" onclick={importSelected} disabled={!selected.size}>
+			<button class="btn primary" onclick={importSelected} disabled={!selected.size || !batchReady}>
 				<FolderInput size={15} /> Import{selected.size ? ` ${count(selected.size)}` : ''}…
 			</button>
 		{:else}
 			<button
 				class="btn wide-only"
-				onclick={openCollectionMenu}
-				disabled={!selected.size}
+				onclick={toggleCollectionMenu}
+				disabled={!selected.size || !setup.loaded}
 				aria-haspopup="menu"
 				aria-expanded={collectionMenu}
 			>
 				<FolderTree size={15} /> Collection <ChevronDown size={14} />
 			</button>
-			<button class="btn primary" onclick={editSelected} disabled={!selected.size}>
+			<button class="btn primary" onclick={editSelected} disabled={!selected.size || !setup.loaded}>
 				<Tags size={15} /> Edit tags…
 			</button>
 		{/if}
@@ -2305,11 +2193,7 @@
 {#each tagDialog ? [tagDialog] : [] as d (d)}
 	<TagBatchDialog
 		albums={d.albums}
-		collections={setup.saved.collections}
-		customTags={setup.saved.custom_tags.filter((c) => c.scope === 'album')}
 		suggestions={{ ...tagSuggestions, ...customTagValues }}
-		{needed}
-		moves={inStructure}
 		onsave={saveTags}
 		onclose={() => (tagDialog = null)}
 	/>
@@ -2334,14 +2218,7 @@
 				hidden={b.ended || i !== b.index}
 				album={item.album}
 				plan={item.plan}
-				label={(id) => setup.label(id)}
-				albumKinds={setup.albumKinds}
-				collections={setup.saved.collections}
-				customTags={setup.saved.custom_tags}
 				{customTagValues}
-				notEditable={setup.notEditable}
-				coreKinds={setup.kinds.filter((k) => k.group === 'core').map((k) => k.id)}
-				kindOrder={setup.kinds.map((k) => k.id)}
 				onclose={stopBatch}
 				onimport={(edits, art, _suggested, mbArt) => batchImport(b, item, edits, art, mbArt)}
 				batch={{
@@ -2356,13 +2233,7 @@
 	{/each}
 	<!-- While the album's dialog waits for its plan: the strip, Skip and Stop. -->
 	{#if !b.ended && !b.current.opened}
-		<BatchBar
-			batch={b}
-			onjump={jumpBatch}
-			onskip={skipBatchItem}
-			onstop={stopBatch}
-			label={(id) => setup.label(id)}
-		/>
+		<BatchBar batch={b} onjump={jumpBatch} onskip={skipBatchItem} onstop={stopBatch} />
 	{/if}
 	{#if b.ended && !b.dismissed}
 		<BatchSummary
@@ -2370,7 +2241,7 @@
 			onretry={retryBatchItem}
 			onshow={(item) => {
 				closeSummary();
-				if (item.libraryId) showInLibrary(item.libraryId);
+				if (item.libraryId) showIn('library', item.libraryId);
 			}}
 			onlibrary={() => {
 				closeSummary();
@@ -2391,7 +2262,7 @@
 	</div>
 {/if}
 
-<UploadsPanel onshow={batchShown ? undefined : showUploaded} />
+<UploadsPanel onshow={batchShown ? undefined : (id) => showIn('inbox', id)} />
 <Toasts />
 <Ask />
 
@@ -2489,8 +2360,6 @@
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(var(--cover-min), 1fr));
-		gap: 30px 22px;
-		max-width: 1800px;
 		margin: 0 auto;
 	}
 	.ghost {
@@ -2552,9 +2421,6 @@
 	@media (max-width: 600px) {
 		main {
 			padding: 18px 16px calc(var(--dock, 0px) + 64px);
-		}
-		.grid {
-			gap: 22px 14px;
 		}
 	}
 </style>

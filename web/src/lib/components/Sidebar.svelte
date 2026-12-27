@@ -30,7 +30,6 @@
 	import { count, fold } from '#lib/format.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { ago, devices } from '#lib/devices.svelte.ts';
-	import { drafts } from '#lib/drafts.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { desktopApp } from '#lib/desktop.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
@@ -49,6 +48,8 @@
 		view: View;
 		/** Setup screens with unsaved changes. */
 		dirty: Partial<Record<View, boolean>>;
+		/** Tags have edits not saved yet. */
+		unsaved: boolean;
 		onview: (view: View) => void;
 	}
 	let {
@@ -59,6 +60,7 @@
 		collapsed,
 		view,
 		dirty,
+		unsaved,
 		onview
 	}: Props = $props();
 
@@ -76,7 +78,7 @@
 	/** Values listed at first, and added by each "Show more": long lists are slow to draw. */
 	const PAGE = 200;
 
-	let chosen = $state(readPref(KIND_KEY, (v): v is string => typeof v === 'string', ''));
+	let chosen = $state(readPref(KIND_KEY, ''));
 	/** The tag the dropdown shows: the one last chosen, or the first if Appearance removed it. */
 	let kind = $derived(kinds.includes(chosen) ? chosen : kinds[0]);
 	let find = $state('');
@@ -126,9 +128,8 @@
 
 	async function signOut() {
 		// Signing out starts the page afresh: ask before unsaved edits go with it.
-		const unsaved = Object.values(dirty).some(Boolean) || drafts.tags || drafts.saves;
 		if (
-			unsaved &&
+			(unsaved || Object.values(dirty).some(Boolean)) &&
 			!(await ask({
 				title: 'Sign out?',
 				text: 'Your unsaved changes will be lost.',
