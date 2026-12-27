@@ -46,8 +46,6 @@
 		filters: Filters;
 		collapsed: boolean;
 		view: View;
-		/** Sync is on: show the Sync section. */
-		sync: boolean;
 		/** Setup screens with unsaved changes. */
 		dirty: Partial<Record<View, boolean>>;
 		onview: (view: View) => void;
@@ -59,7 +57,6 @@
 		filters = $bindable(),
 		collapsed,
 		view,
-		sync,
 		dirty,
 		onview
 	}: Props = $props();
@@ -256,45 +253,39 @@
 			{/if}
 		</div>
 
-		{#if sync}
-			<section
-				class="sync"
-				aria-labelledby="sidebar-sync-title"
-				transition:slide={{ duration: 220, easing: cubicOut }}
-			>
-				<h2 class="section" id="sidebar-sync-title">Sync</h2>
-				{#if devices.active.length}
-					<ul class="paired">
-						{#each devices.active as d (d.id)}
-							<li>
-								<button
-									class="device"
-									onclick={() => onview('sync-setup')}
-									title={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
-								>
-									<span class="icon" aria-hidden="true">
-										<MonitorSmartphone size={16} strokeWidth={1.8} />
-									</span>
-									<span class="device-name">{d.name}</span>
-									{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
-								</button>
-							</li>
-						{/each}
-					</ul>
-				{:else}
-					<div class="devices">
-						<span class="icon" aria-hidden="true">
-							<MonitorSmartphone size={17} strokeWidth={1.8} />
-						</span>
-						<p>
-							<b>No devices yet</b>
-							Pair the desktop app, your phone, or a music player in
-							<button class="link" onclick={() => onview('sync-setup')}>Sync setup</button>.
-						</p>
-					</div>
-				{/if}
-			</section>
-		{/if}
+		<section class="sync" aria-labelledby="sidebar-sync-title">
+			<h2 class="section" id="sidebar-sync-title">Sync</h2>
+			{#if devices.active.length}
+				<ul class="paired">
+					{#each devices.active as d (d.id)}
+						<li>
+							<button
+								class="device"
+								onclick={() => onview('sync-setup')}
+								title={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
+							>
+								<span class="icon" aria-hidden="true">
+									<MonitorSmartphone size={16} strokeWidth={1.8} />
+								</span>
+								<span class="device-name">{d.name}</span>
+								{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{:else if devices.loaded}
+				<div class="devices">
+					<span class="icon" aria-hidden="true">
+						<MonitorSmartphone size={17} strokeWidth={1.8} />
+					</span>
+					<p>
+						<b>No devices yet</b>
+						Pair the desktop app, your phone, or a music player in
+						<button class="link" onclick={() => onview('sync-setup')}>Sync setup</button>.
+					</p>
+				</div>
+			{/if}
+		</section>
 
 		<div class="setup">
 			<nav aria-label="Setup">

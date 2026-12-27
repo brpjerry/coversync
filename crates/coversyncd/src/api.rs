@@ -14,7 +14,6 @@ use coversync_core::db::{CoverSource, FileStat, PreparedCopy, SavedFile};
 use coversync_core::import::{self, ImportPlan, ImportResult};
 use coversync_core::kept::{self, Kept};
 use coversync_core::scan;
-use coversync_core::sync::SyncSetup;
 use coversync_core::template::{self, Template};
 use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
@@ -63,7 +62,6 @@ pub fn router() -> Router<Shared> {
             post(import_album).layer(DefaultBodyLimit::max(art::MAX_BYTES / 3 * 4 + (1 << 20))),
         )
         .route("/api/appearance", get(appearance).put(save_appearance))
-        .route("/api/sync/setup", get(sync_setup).put(save_sync_setup))
         .route("/api/identify", post(crate::suggest::start))
         .route("/api/identify/{album_id}", get(crate::suggest::status))
         .route("/api/musicbrainz/art/{release}", get(crate::suggest::art))
@@ -520,30 +518,6 @@ async fn save_appearance(
     })
     .await
     .map(|(saved, custom)| appearance_response(saved, &custom))
-}
-
-#[derive(Serialize)]
-struct SyncSetupResponse {
-    setup: SyncSetup,
-}
-
-async fn sync_setup(State(state): State<Shared>) -> ApiResult<Json<SyncSetupResponse>> {
-    blocking(&state, |s| s.lib.sync_setup())
-        .await
-        .map(|setup| Json(SyncSetupResponse { setup }))
-}
-
-async fn save_sync_setup(
-    State(state): State<Shared>,
-    Json(setup): Json<SyncSetup>,
-) -> ApiResult<Json<SyncSetupResponse>> {
-    blocking(&state, move |s| {
-        let setup = s.lib.set_sync_setup(setup)?;
-        s.events.publish(Notice::SetupSaved { setup: Setup::Sync });
-        Ok(SyncSetupResponse { setup })
-    })
-    .await
-    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -3111,11 +3085,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved(&mut heard), Some("appearance".into()));
-        let sync = state.lib.sync_setup().unwrap();
-        let _ = save_sync_setup(State(state.clone()), Json(sync))
-            .await
-            .unwrap();
-        assert_eq!(saved(&mut heard), Some("sync".into()));
         let library = state.lib.library_setup().unwrap();
         let _ = save_library_setup(State(state.clone()), Json(library.clone()))
             .await

@@ -2019,7 +2019,6 @@
 			bind:filters={filters[browsing]}
 			{collapsed}
 			{view}
-			sync={syncSetup.loaded && syncSetup.savedEnabled}
 			dirty={{
 				'inbox-setup': inboxSetup.changes > 0,
 				'library-setup': setup.changes > 0,

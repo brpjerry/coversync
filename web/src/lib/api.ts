@@ -558,15 +558,6 @@ export interface AppearanceResponse {
 	groups: TagGroup[];
 }
 
-export interface SyncSetup {
-	/** Sync is on: the sidebar shows its Sync section. */
-	enabled: boolean;
-}
-
-export interface SyncSetupResponse {
-	setup: SyncSetup;
-}
-
 /** What a paired device may do: everything but managing devices, or only syncing. */
 export type Scope = 'manage' | 'sync';
 
@@ -1004,13 +995,6 @@ export const api = {
 	appearance: () => request<AppearanceResponse>('/api/appearance'),
 	saveAppearance: (setup: AppearanceSetup) =>
 		request<AppearanceResponse>('/api/appearance', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
-	syncSetup: () => request<SyncSetupResponse>('/api/sync/setup'),
-	saveSyncSetup: (setup: SyncSetup) =>
-		request<SyncSetupResponse>('/api/sync/setup', {
 			method: 'PUT',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(setup)

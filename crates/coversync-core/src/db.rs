@@ -27,7 +27,7 @@ use crate::model::{
 };
 use crate::rules::{self, LibrarySetup};
 use crate::split::Splitter;
-use crate::sync::{Catalog, CatalogTrack, Content, SyncSetup};
+use crate::sync::{Catalog, CatalogTrack, Content};
 use crate::tags::TrackTags;
 use crate::{Error, Result};
 
@@ -2969,15 +2969,6 @@ impl Library {
         Ok(setup)
     }
 
-    pub fn sync_setup(&self) -> Result<SyncSetup> {
-        Ok(self.setting("sync_setup")?.unwrap_or_default())
-    }
-
-    pub fn set_sync_setup(&self, setup: SyncSetup) -> Result<SyncSetup> {
-        self.put_setting("sync_setup", &setup)?;
-        Ok(setup)
-    }
-
     /// Hide the Inbox originals an import copied into the Library, each
     /// linked to its copy (an absolute path in the attached Library folder)
     /// for [`Self::import_links`].
@@ -3644,14 +3635,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(lib.inbox_setup().unwrap().ingest, IngestMode::Move);
-    }
-
-    #[test]
-    fn sync_setup_defaults_to_on_and_round_trips() {
-        let (_dir, lib) = temp_index();
-        assert!(lib.sync_setup().unwrap().enabled);
-        lib.set_sync_setup(SyncSetup { enabled: false }).unwrap();
-        assert!(!lib.sync_setup().unwrap().enabled);
     }
 
     #[test]
