@@ -89,7 +89,6 @@
 	import UploadsPanel from '#lib/components/UploadsPanel.svelte';
 	import { uploads, UploadsUnavailable } from '#lib/uploads.svelte.ts';
 	import type { Picked } from '#lib/upload-files.ts';
-	import type { Draft, TagDraft } from '#lib/components/TagEditor.svelte';
 
 	const SORT_KEY = 'coversync.sort';
 	const SIDEBAR_KEY = 'coversync.sidebar';
@@ -108,7 +107,6 @@
 		appearance.saved.sort_tabs.includes(sort) ? sort : appearance.saved.sort_tabs[0]
 	);
 	let search = $state<HTMLInputElement>();
-	let detail = $state<Detail | null>(null);
 
 	let view = $derived(parseView(page.url.searchParams.get('view')));
 
@@ -318,56 +316,32 @@
 	}
 
 	let openId = $derived(page.state.album ?? null);
-	let openAlbum = $derived(openId ? (byId.get(openId) ?? null) : null);
-
-	/** The open album's tag editor's edits: none, some not sent yet, or some being saved. */
-	let draft = $state<Draft>('none');
-	/**
-	 * The sheet stays on the open album as it last showed it, though the grids
-	 * have moved on. When `changed`, the album changed elsewhere (edited,
-	 * renamed, imported, gone) while its tags had unsaved edits here, and the
-	 * sheet keeps them until the user reloads it. Otherwise the sheet is on its
-	 * way to the album's new id. `next` is the album's id now, if known. After
-	 * a save refused for that, the sheet shows the album as it is now, with
-	 * the edits on top (`kept`; see TagEditor).
-	 */
-	let held = $state<{
-		from: string;
-		next: string | null;
-		album: Album;
-		detail: Detail | null;
-		changed: boolean;
-		kept: TagDraft | null;
-	} | null>(null);
-	let holding = $derived(held?.from === openId ? held : null);
-	/** Counts the sheet's openings (and closings): a Reload belongs to one. */
-	let openings = 0;
-	$effect(() => {
-		void openId;
-		openings++;
-	});
-	// `detail` is the open sheet's: once it closes, or another album opens, it's
-	// dropped, and the next opening reads the album again. Moving on to the
-	// album's new id (a rename, Reload) keeps what was read for it.
-	$effect(() => {
-		const id = openId;
-		untrack(() => {
-			if (detail && detail.id !== id) detail = null;
-			if (held && held.from !== id) held = null;
-		});
-	});
+	/** The open album's tracks, once read. */
+	let detail = $state.raw<Detail | null>(null);
+	/** What the album sheet shows: the grids can lose the album (renamed, say) before it does. */
+	let sheetAlbum = $derived(openId ? (byId.get(openId) ?? detail) : null);
 	let sheet = $state<ReturnType<typeof AlbumDetail>>();
-	/** What the album sheet shows. */
-	let sheetAlbum = $derived(holding?.album ?? openAlbum);
-	let sheetDetail = $derived(
-		holding ? holding.detail : detail?.id === sheetAlbum?.id ? detail : null
-	);
+	/** The open album's tag editor has edits that weren't sent. */
+	let unsaved = $state(false);
+	/** It's saving. */
+	let saving = $state(false);
+	/**
+	 * The id the open album has now, once it changed elsewhere while its tags had unsaved
+	 * edits here: they stay, but can't be saved, until the user reloads it.
+	 */
+	let changedAs = $state<string | null>(null);
 
-	// Load the open album's tracks (again after signing back in, if that failed).
+	// Another album was opened, or none (not just a new id for the one read): before the sheet shows it.
+	$effect.pre(() => {
+		if (openId !== untrack(() => detail?.id)) detail = changedAs = null;
+	});
+	// Again after signing back in, if it couldn't be read.
 	$effect(() => {
 		void openId;
 		void session.generation;
-		untrack(() => enqueue({ kind: 'open' }));
+		untrack(() => {
+			if (!detail) readOpen();
+		});
 	});
 
 	$effect(() => {
@@ -529,10 +503,10 @@
 
 	/** Whether the open album can go: unsaved tag edits are asked about first. */
 	async function mayLeave() {
-		if (draft === 'draft') {
+		if (unsaved) {
 			if (!(await discardTagEdits())) return false;
 			// The editor says so only once it has faded out.
-			draft = 'none';
+			unsaved = false;
 		}
 		return true;
 	}
@@ -552,39 +526,17 @@
 		}
 	}
 
+	/** The open album has a new id: its history entry goes on under that. */
+	const moveTo = (id: string) =>
+		goto(page.url.href, { state: { album: id }, shallow: true, replace: true });
+
 	function onsaved(result: TagWriteResult, id: string) {
-		const from = openId;
-		// Saved over whatever changed elsewhere: the sheet shows the album as
-		// saved at once, so edits begun after Save stay. What came meanwhile is
-		// checked after it (see enqueue).
-		saves++;
 		dataGeneration++;
 		loadAlbums(result.album ? [result.album.collection] : undefined);
-		// Answered once the sheet that saved has closed (or shows another album):
-		// only the grids show it.
-		if (sheetDetail?.id !== id) return;
-		// One object for the answer wherever the sheet shows it: the editor is
-		// keyed on it, and starting over would lose edits made since.
+		// The sheet has closed since, or shows another album.
+		if (detail?.id !== id) return;
 		if (result.album) detail = result.album;
-		const saved = result.album ? detail : null;
-		// If the album has left the grids meanwhile (renamed elsewhere, say), the
-		// sheet stays on it, quietly, until the notice saying where it went.
-		held =
-			holding && !openAlbum && sheetAlbum
-				? { ...holding, album: sheetAlbum, detail: saved, changed: false, kept: null }
-				: null;
-		if (!from || result.album_id === from) return;
-		// A new title: the sheet stays while the grids catch up with the new id.
-		if (sheetAlbum)
-			held = {
-				from,
-				next: result.album_id,
-				album: sheetAlbum,
-				detail: saved,
-				changed: false,
-				kept: null
-			};
-		enqueue({ kind: 'moved', from, to: result.album_id }, true);
+		if (result.album_id !== id) moveTo(result.album_id);
 	}
 
 	let lastAlbums = 0;
@@ -596,21 +548,6 @@
 		const list = (of: Collection, shown: Album[]) => (read.includes(of) ? api.albums(of) : shown);
 		try {
 			const [inbox, managed] = await Promise.all([list('inbox', albums), list('library', library)]);
-			// The open album has left the grids (renamed, imported or removed
-			// elsewhere) while its tags have unsaved edits, or while a notice
-			// saying where it went waits its turn: the sheet stays on it.
-			const gone = (id: string) =>
-				!inbox.some((a) => a.id === id) && !managed.some((a) => a.id === id);
-			const moving = !!openId && renamedLater(openId);
-			// During a save, or when moving, it stays without a word.
-			if (
-				openId &&
-				(draft !== 'none' || moving) &&
-				!holding &&
-				!leavingHere.has(openId) &&
-				gone(openId)
-			)
-				hold(null, draft === 'draft');
 			[albums, library] = [inbox, managed];
 			loaded = true;
 			lastAlbums = Date.now();
@@ -686,328 +623,57 @@
 		return album ? `${album.artist} · ${album.title}` : '';
 	};
 
-	/** The open album's id as of the latest notice (a held sheet's album may have a new one). */
-	const openNow = () => holding?.next ?? openId;
-
-	/** An album: `null` if it's gone (404), `undefined` if that couldn't be told. */
-	const fetchAlbum = (id: string) =>
-		api.album(id).catch((e) => (e instanceof ApiError && e.status === 404 ? null : undefined));
-
-	/** Once the grid reloads asked for so far are done. */
-	const gridsSettled = (): Promise<void> => albumsNext ?? albumsLoading ?? Promise.resolve();
-
+	/** Counts the reads of the open album: only the latest one's answer counts. */
+	let openReads = 0;
 	/**
-	 * Keep the sheet on the open album as it shows it now, with its unsaved
-	 * edits, and say it changed elsewhere (unless not `changed`, yet). `next` is
-	 * the album's id now, if known.
+	 * Read the open album, which may have a new id, and show it. If it changed while its
+	 * tags have unsaved edits, those stay, and the sheet says so.
 	 */
-	function hold(next: string | null, changed = true) {
-		if (!openId || !sheetAlbum) return;
-		held = {
-			from: openId,
-			next: next ?? holding?.next ?? null,
-			album: sheetAlbum,
-			detail: sheetDetail,
-			changed,
-			kept: holding?.kept ?? null
-		};
-	}
-
-	/**
-	 * What can change the open album's sheet once it's open: an album opened,
-	 * a notice, a resync, this page's save giving it a new title, and Reload.
-	 * They run one at a time, in order, each going by the sheet as it is when
-	 * its turn comes, so none lands over another. While this page saves, they
-	 * wait (but for opening an album) until it's answered.
-	 */
-	type Job =
-		| { kind: 'open' }
-		| { kind: 'notice'; id: string; previous: string | null; version?: string | null }
-		| { kind: 'resync' }
-		| { kind: 'moved'; from: string; to: string }
-		| {
-				kind: 'reload';
-				sheet: string;
-				opening: number;
-				keepDraft: boolean;
-				/** For a retry: the album the editor that asked showed. */
-				from?: Detail;
-		  }
-		| {
-				kind: 'refused';
-				saved: string;
-				current: Detail | null;
-				kept: () => TagDraft | null;
-		  };
-	let jobs: Job[] = [];
-	let running = false;
-	let wake: (() => void) | null = null;
-	/** Bumped by each save that worked, whose answer is shown at once (see onsaved). */
-	let saves = 0;
-
-	function enqueue(job: Job, first = false) {
-		// A later resync, reload or open makes one still waiting moot.
-		if (job.kind === 'resync' || job.kind === 'reload' || job.kind === 'open')
-			jobs = jobs.filter((j) => j.kind !== job.kind);
-		if (first) jobs.unshift(job);
-		else jobs.push(job);
-		if (running) wake?.();
-		else void run();
-	}
-
-	async function run() {
-		running = true;
-		try {
-			while (jobs.length) {
-				// A save's own answers (moved, refused) go on while it's answered.
-				const job =
-					draft === 'saving'
-						? jobs.find((j) => j.kind === 'open' || j.kind === 'moved' || j.kind === 'refused')
-						: jobs[0];
-				if (!job) {
-					await new Promise<void>((resolve) => (wake = resolve));
-					wake = null;
-					continue;
-				}
-				jobs = jobs.filter((j) => j !== job);
-				// An answer that may be from before a save made meanwhile is asked again.
-				if (!(await perform(job))) jobs.unshift(job);
-				// The sheet, and its editor, settle before the next.
-				await tick();
-			}
-		} finally {
-			running = false;
-		}
-	}
-
-	/** A notice still waiting renames album `id`. */
-	const renamedLater = (id: string) =>
-		jobs.some((j) => j.kind === 'notice' && j.previous === id && j.id !== id);
-
-	/** Returns false if the job is to run again. */
-	async function perform(job: Job): Promise<boolean> {
-		try {
-			const now = openNow();
-			switch (job.kind) {
-				case 'open':
-					await loadOpen();
-					return true;
-				case 'notice':
-					if (now === null || (now !== job.id && now !== job.previous)) return true;
-					// A later notice says where the album went: that one shows it, and
-					// now matches the sheet as this one would have.
-					if (renamedLater(job.id)) {
-						if (job.id !== now)
-							jobs = jobs.map((j) =>
-								j.kind === 'notice' && j.previous === job.id ? { ...j, previous: now } : j
-							);
-						return true;
-					}
-					// The sheet shows that version already (a save of this page's,
-					// answered or refused): nothing to show.
-					if (job.version && sheetDetail?.version === job.version) return true;
-					// Held: Reload shows it as it is; a new id is noted for that.
-					if (holding?.changed) {
-						if (job.id !== now) hold(job.id);
-						return true;
-					}
-					return await check(job.id);
-				case 'resync':
-					if (now === null || holding?.changed || renamedLater(now)) return true;
-					return await check(now, true);
-				case 'moved':
-					// The sheet moves once the grids have the new id.
-					if (openId !== job.from) return true;
-					await gridsSettled();
-					// Renamed again elsewhere: the notice saying so takes the sheet there.
-					if (openId === job.from && !renamedLater(job.to))
-						await goto(page.url.href, { state: { album: job.to }, shallow: true, replace: true });
-					return true;
-				case 'reload':
-					await reload(job.sheet, job.opening, job.keepDraft, job.from);
-					return true;
-				case 'refused':
-					refused(job);
-					return true;
-			}
-		} catch (e) {
-			console.error(e);
-			return true;
-		}
-	}
-
-	/** An album was opened: load its tracks. */
-	async function loadOpen() {
-		const id = openId;
-		if (!id || detail?.id === id) return;
-		const d = await fetchAlbum(id);
-		if (openId !== id) return;
-		if (d) detail = d;
-		else toast('Could not load album', 'error');
-	}
-
-	/**
-	 * The open album changed, and is now `to` (a new id or not). Fetch it, then
-	 * go by the sheet as it is once that's answered: with no unsaved edits,
-	 * show it, under the new id once the grids have it; with some, keep them
-	 * and say it changed, if it did. An answer that couldn't be had changes
-	 * nothing. Returns false if a save of this page's was answered meanwhile,
-	 * as the album may have been read before it. `settle`: a resync, with no
-	 * notice to come; otherwise a new id already gone has been renamed again,
-	 * and the notice saying so moves the sheet on.
-	 */
-	async function check(to: string, settle = false): Promise<boolean> {
+	async function readOpen(id = changedAs ?? openId) {
 		const from = openId;
-		if (!from || !sheetAlbum) return true;
-		// A new id is a change: with edits, say so at once.
-		if (to !== from && draft === 'draft') {
-			hold(to);
-			return true;
-		}
-		// Without, the sheet stays as it is while it moves.
-		if (to !== from)
-			held = {
-				from,
-				next: to,
-				album: sheetAlbum,
-				detail: sheetDetail,
-				changed: false,
-				kept: null
-			};
-		const before = saves;
-		const [fresh] = await Promise.all([fetchAlbum(to), to !== from ? gridsSettled() : null]);
-		if (openId !== from) return true;
-		if (saves !== before) return false;
-		// A notice waiting renames it again: that one shows it.
-		if (renamedLater(to)) return true;
-		// Not known (the daemon away, signed out): a later resync asks again.
-		if (fresh === undefined) return true;
-		// Unchanged (this page's own save, come back): the editor and its edits
-		// are left be. Its version says, as a save's does (see refused).
-		if (fresh && to === from && fresh.version === sheetDetail?.version) return true;
-		if (draft !== 'none') {
-			// A save begun meanwhile says so if it fails (see ondraft).
-			hold(fresh ? to : null, draft === 'draft');
-			return true;
-		}
-		if (!fresh) {
-			if (settle || to === from) hold(null);
-			return true;
-		}
-		if (to === from) held = null;
-		detail = fresh;
-		if (openId !== to)
-			await goto(page.url.href, { state: { album: to }, shallow: true, replace: true });
-		return true;
-	}
-
-	/**
-	 * Show the album of the sheet opened as `sheet` as it is now: Reload drops
-	 * its edits; the tag editor's Try again (`keepDraft`) keeps the kept ones,
-	 * if the editor that asked (showing the album `from`) is still the one shown.
-	 */
-	async function reload(sheet: string, opening: number, keepDraft: boolean, from?: Detail) {
-		const h = holding;
-		const before = saves;
-		// A retry from an editor since replaced (a second Try again, queued
-		// behind the first) would put the kept edits back over new ones.
-		if (keepDraft && from !== undefined && (h ? h.detail : detail) !== from) return;
-		// The sheet it was asked on, still held (or, for the editor's Try
-		// again, open), or it's moot: closed (or reopened) since, or saved over.
-		const current = () => openId === sheet && openings === opening && holding === h;
-		if ((!h && !keepDraft) || !current()) return;
-		const to = h?.next ?? sheet;
-		const [fresh] = await Promise.all([fetchAlbum(to), loadAlbums()]);
-		if (!current() || saves !== before) return;
-		if (fresh === undefined) {
-			toast("Couldn't reload the album. Try again in a moment.", 'error');
-			return;
-		}
-		if (fresh === null && keepDraft) {
-			// The editor's Try again: its edits stay, with the sheet, for when
-			// the album's new id comes (or to be closed).
-			toast("Couldn't find this album. It may have been renamed or removed.", 'error');
-			return;
-		}
-		if (fresh === null) {
-			// Its new id isn't known when the notice was missed (a hidden tab, the stream down).
+		if (!from || !id) return;
+		// A save's answer brings the album, or says that it changed. An album being
+		// imported or deleted here has its sheet closed by that.
+		if (saving || leavingHere.has(from)) return;
+		const read = ++openReads;
+		const now = await api
+			.album(id)
+			.catch((e) => (e instanceof ApiError && e.status === 404 ? null : undefined));
+		if (read !== openReads || openId !== from) return;
+		if (now === undefined) {
+			if (!detail || changedAs) toast('Could not load album', 'error');
+		} else if (now && now.version === detail?.version) {
+			changedAs = null;
+		} else if (unsaved) {
+			changedAs = id;
+		} else if (now) {
+			detail = now;
+			changedAs = null;
+			if (id !== from) moveTo(id);
+		} else {
 			toast('This album was renamed, imported, or removed.', 'info');
-			held = null;
-			return close();
+			close();
 		}
-		// A new copy of the album: the editor starts over, without the edits,
-		// or with the kept ones on top.
-		detail = fresh;
-		const kept = keepDraft ? (h?.kept ?? null) : null;
-		// Still reviewing the kept edits: the notice stays (tracks they lost, Reload).
-		if (kept) held = { from: to, next: null, album: fresh, detail, changed: true, kept };
-		else
-			held =
-				to === sheet || !h
-					? null
-					: { from: sheet, next: to, album: h.album, detail, changed: false, kept: null };
-		if (openId !== to)
-			await goto(page.url.href, { state: { album: to }, shallow: true, replace: true });
 	}
 
-	function ondraft(next: Draft) {
-		const was = draft;
-		draft = next;
-		if (was !== 'saving' || next === 'saving') return;
-		// The save failed, and the album moved meanwhile (the sheet stayed for it): say so now.
-		if (next === 'draft' && holding && !holding.changed) hold(holding.next);
-		// What came during the save goes on, after its answer.
-		wake?.();
+	/** An album changed, and was `previous` before if it has a new id: read it if it's the one open. */
+	function albumNotice(id: string, previous: string | null = null) {
+		const now = changedAs ?? openId;
+		if (now === id || now === previous) readOpen(id);
 	}
 
-	/**
-	 * A save was refused because the album had changed elsewhere since the
-	 * sheet's copy: `current` is the album as it is now (null: gone), `kept`
-	 * reads the edits from the editor that saved (null once it has closed), and
-	 * `id` is the album's id the save was sent for. It goes through the queue,
-	 * ahead of what came meanwhile, so no notice lands over it.
-	 */
-	function onrefused(current: Detail | null, kept: () => TagDraft | null, id: string) {
-		// The sheet has moved on (closed, or another album): only the toast says so.
-		if (sheetDetail?.id !== id) return;
-		enqueue({ kind: 'refused', saved: id, current, kept }, true);
+	function ondraft(nowUnsaved: boolean, nowSaving: boolean) {
+		unsaved = nowUnsaved;
+		saving = nowSaving;
+		// What was read before the save mustn't land after it.
+		if (nowSaving) openReads++;
+		// No edits left to keep.
+		else if (!nowUnsaved && changedAs) readOpen();
 	}
 
-	/**
-	 * Hold the sheet on the album as it is now, with the edits of the editor
-	 * that saved on top, as they are now, and the fields changed since marked
-	 * (see TagEditor). That editor closed (the sheet with it, or left for the
-	 * Tracks view), it's moot. Notices about versions the sheet shows from now
-	 * on change nothing. Gone, the sheet stays as it is, held.
-	 */
-	function refused(job: Extract<Job, { kind: 'refused' }>) {
-		if (!openId || sheetDetail?.id !== job.saved) return;
-		const kept = job.kept();
-		if (!kept) return;
-		if (!job.current) return hold(null);
-		held = {
-			from: openId,
-			next: job.current.id === openId ? null : job.current.id,
-			album: job.current,
-			detail: job.current,
-			changed: true,
-			kept
-		};
-		void loadAlbums();
-	}
-
-	/** The tag editor's edits were dropped: those kept from a refused save go too. */
-	function ondiscard() {
-		if (holding?.kept) held = { ...holding, kept: null };
-	}
-
-	/**
-	 * Show the open sheet's album as it is now: dropping the held sheet's
-	 * unsaved edits (Reload), or keeping them (`keepDraft`: the tag editor's
-	 * Try again after the album changed while its tags were read).
-	 */
-	function reloadHeld(keepDraft = false, from?: Detail) {
-		if (openId) enqueue({ kind: 'reload', sheet: openId, opening: openings, keepDraft, from });
+	/** A save was refused, as the album (`now`; null: gone) changed since the sheet's copy. */
+	function onrefused(now: Detail | null, id: string) {
+		if (detail?.id === id) changedAs = now?.id ?? id;
 	}
 
 	/** An album was edited, here or elsewhere: show it as it is now. */
@@ -1017,7 +683,8 @@
 		if (collection === 'inbox') dataGeneration++;
 		else devices.readSyncAll();
 		loadAlbums([collection]);
-		enqueue({ kind: 'notice', id, previous: previous_id, version });
+		// The sheet has that version already after a save made here.
+		if (version !== detail?.version) albumNotice(id, previous_id);
 	}
 
 	/** How long the first reads wait for the stream, so that no change falls between the two. */
@@ -1038,7 +705,7 @@
 		inboxSetup.refresh();
 		dataGeneration++;
 		loadAlbums();
-		enqueue({ kind: 'resync' });
+		readOpen();
 	}
 
 	/** What each change notice reloads. */
@@ -1058,6 +725,7 @@
 			// The Library may have changed, and with it what devices have left to sync.
 			devices.readSyncAll();
 			loadAlbums();
+			readOpen();
 			if (now.phase === 'failed') return;
 			// The scan's count is of the Inbox's albums.
 			const found = `${count(now.albums)} ${now.albums === 1 ? 'album' : 'albums'} in the Inbox`;
@@ -1074,24 +742,14 @@
 			);
 			// Devices have the album to sync now.
 			devices.readSyncAll();
-			// The Inbox album open moves to the Library (an import made here
-			// closes its sheet itself); a Library album open may have more tracks.
-			enqueue({
-				kind: 'notice',
-				id: album_id,
-				previous: leavingHere.has(inbox_id) ? null : inbox_id
-			});
+			// A Library album open may have more tracks.
+			albumNotice(album_id, inbox_id);
 		},
 		unimported({ album_id, inbox_id }) {
 			inboxSetup.refresh();
 			inboxChanged();
 			devices.readSyncAll();
-			// The Library album open moves to the Inbox (an undo made here closes its sheet itself).
-			enqueue({
-				kind: 'notice',
-				id: inbox_id,
-				previous: leavingHere.has(album_id) ? null : album_id
-			});
+			albumNotice(inbox_id, album_id);
 		},
 		album_changed: albumChanged,
 		device_sync({ device }) {
@@ -1101,9 +759,7 @@
 			inboxChanged();
 			// Devices have Library albums to remove.
 			devices.readSyncAll();
-			// An album deleted elsewhere that's open says so (one deleted here closes its sheet itself).
-			for (const id of album_ids)
-				if (!leavingHere.has(id)) enqueue({ kind: 'notice', id, previous: null });
+			for (const id of album_ids) albumNotice(id);
 		},
 		lookup_finished({ album_id, state }) {
 			notify(
@@ -1466,7 +1122,7 @@
 	// Several Library albums' tags edited together (Edit tags…, Collection ▾):
 	// saved one album after another, in the background.
 	const tagSaves = new TagSaves({ progress: savesProgress, finished: savesFinished });
-	let unsavedTags = $derived(draft !== 'none' || tagSaves.running);
+	let unsavedTags = $derived(unsaved || saving || tagSaves.running);
 	/** The progress toast of the saves running. */
 	let savesToast: number | null = null;
 	/** The Edit tags dialog, for these albums. */
@@ -1624,7 +1280,7 @@
 						text: `The files of “${album.title}”, moved on ${when}, go back to where they were.`,
 						action: 'Undo move'
 					}),
-			still: () => sheetDetail?.undo_save?.id === save.id
+			still: () => detail?.undo_save?.id === save.id
 		});
 		if (yes) await undoSaves([save.id]);
 	}
@@ -1641,7 +1297,7 @@
 			text: `This deletes the Library files of “${album.title}” (including any edits made there) and restores the album in the Inbox.`,
 			action: 'Undo import',
 			danger: true,
-			still: () => sheetDetail?.version === album.version
+			still: () => detail?.version === album.version
 		});
 		if (!yes) return;
 		leavingHere.add(album.id);
@@ -1657,13 +1313,12 @@
 			);
 		} catch (e) {
 			toast((e as Error).message, 'error', 8000);
-			// It may have been undone in part; refused as changed, the sheet shows it as it is.
+			// It may have been undone in part.
 			inboxChanged();
-			if (e instanceof ApiError && e.status === 409)
-				enqueue({ kind: 'notice', id: album.id, previous: null });
 		} finally {
 			leavingHere.delete(album.id);
 			dismiss(working);
+			if (openId === album.id) readOpen();
 		}
 	}
 
@@ -1686,11 +1341,8 @@
 		for (const id of ids) leavingHere.add(id);
 		try {
 			const r = await api.deleteAlbums(ids);
-			// The sheet of an album deleted closes first, so history stays tidy;
-			// one only partly deleted shows what's left.
+			// The sheet of an album deleted closes first, so history stays tidy.
 			if (openId && r.deleted.some((d) => d.album_id === openId)) await close();
-			else if (openId && r.failed.some((f) => f.album_id === openId))
-				enqueue({ kind: 'notice', id: openId, previous: null });
 			const n = r.deleted.length;
 			if (n) {
 				const what = n === 1 ? title(r.deleted[0].album_id) : many(n);
@@ -1708,10 +1360,11 @@
 				);
 		} catch (e) {
 			toast((e as Error).message, 'error', 8000);
-			if (openId && ids.includes(openId)) enqueue({ kind: 'notice', id: openId, previous: null });
 		} finally {
 			for (const id of ids) leavingHere.delete(id);
 			dismiss(working);
+			// Not deleted, or only in part: it shows what's left.
+			if (openId && ids.includes(openId)) readOpen();
 		}
 	}
 
@@ -1719,14 +1372,14 @@
 		await setView(where);
 		// Unsaved tag edits can keep it from changing.
 		if (view !== where) return;
-		const seen = openings;
+		const seen = openId;
 		// Just imported (or back), the list may still be on its way, or not have
 		// been asked for with the stream down. If another view or album is opened
 		// meanwhile, that stays.
 		if (!byId.get(id)) {
-			await gridsSettled();
+			await (albumsNext ?? albumsLoading);
 			if (!byId.get(id)) await loadAlbums();
-			if (view !== where || openings !== seen) return;
+			if (view !== where || openId !== seen) return;
 		}
 		await tick();
 		const album = byId.get(id);
@@ -2113,21 +1766,19 @@
 	<AlbumDetail
 		bind:this={sheet}
 		album={sheetAlbum}
-		detail={sheetDetail}
+		{detail}
 		onclose={leave}
 		{onsaved}
 		{customTagValues}
 		onimport={sheetAlbum.collection === 'inbox'
 			? (edits) => startImport(sheetAlbum!, edits)
 			: undefined}
-		onundoimport={sheetDetail?.undo_import ? () => undoImport(sheetDetail!) : undefined}
-		onundosave={sheetDetail?.undo_save ? () => undoSave(sheetDetail!) : undefined}
-		changed={holding?.changed ?? false}
-		onreload={reloadHeld}
+		onundoimport={detail?.undo_import ? () => undoImport(detail!) : undefined}
+		onundosave={detail?.undo_save ? () => undoSave(detail!) : undefined}
+		changed={changedAs !== null}
+		onreload={() => readOpen()}
 		{ondraft}
-		kept={holding?.kept ?? null}
 		{onrefused}
-		{ondiscard}
 	/>
 {/if}
 

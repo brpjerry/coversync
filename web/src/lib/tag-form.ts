@@ -94,64 +94,6 @@ export function invalid(kind: string, value: string): boolean {
 }
 
 /**
- * Edits whose save was refused because the album had changed elsewhere,
- * kept to put on top of the album as it is now.
- */
-export interface TagDraft {
-	/** The values the edits were made on. */
-	base: Values;
-	/** The edits, by track (see `edits`). */
-	edits: Values;
-	/** Where each track's file was. */
-	paths: Record<number, string>;
-}
-
-/** Whether `tracks` still have the draft's track `id`. */
-export function stillHere(draft: TagDraft, tracks: { id: number }[], id: number): boolean {
-	return tracks.some((t) => t.id === id);
-}
-
-/** How many tracks a draft edited that `tracks` no longer have: those edits can't be put back. */
-export function lostTracks(draft: TagDraft, tracks: { id: number }[]): number {
-	return Object.keys(draft.edits).filter((id) => !stillHere(draft, tracks, +id)).length;
-}
-
-/** `values` with a kept draft's edits on top, on the tracks `here` says are still the same. */
-export function withKept(values: Values, kept: TagDraft, here: (id: number) => boolean): Values {
-	for (const [id, edited] of Object.entries(kept.edits)) {
-		if (!here(+id)) continue;
-		values[+id] ??= {};
-		Object.assign(values[+id], edited);
-	}
-	return values;
-}
-
-/**
- * What changed elsewhere since a kept draft was made: each track's kinds
- * whose value differs from the draft's base, with the value it had then;
- * null for a track that has joined since (or isn't the same one).
- */
-export function changedElsewhere(
-	kept: TagDraft,
-	now: Values,
-	here: (id: number) => boolean
-): Record<number, Record<string, string | null>> {
-	const out: Record<number, Record<string, string | null>> = {};
-	for (const [key, values] of Object.entries(now)) {
-		const id = +key;
-		const old = here(id) ? kept.base[id] : undefined;
-		const kinds = new Set([...Object.keys(values), ...Object.keys(old ?? {})]);
-		const fields: Record<string, string | null> = {};
-		for (const kind of kinds) {
-			const was = old ? (old[kind] ?? '') : null;
-			if (was !== (values[kind] ?? '')) fields[kind] = was;
-		}
-		if (Object.keys(fields).length) out[id] = fields;
-	}
-	return out;
-}
-
-/**
  * How the read-only tags look across the album: each key once, with its
  * values (a key can be there several times on one track), shared when every
  * track has the same ones, or else each track's.

@@ -1,17 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-	changeCount,
-	changedElsewhere,
-	edits,
-	invalid,
-	lostTracks,
-	otherTags,
-	setAll,
-	shared,
-	stillHere,
-	withKept,
-	type Values
-} from './tag-form';
+import { changeCount, edits, invalid, otherTags, setAll, shared, type Values } from './tag-form';
 
 const ids = [1, 2];
 const album = (): Values => ({
@@ -84,30 +72,6 @@ describe('invalid', () => {
 			expect(invalid('date', date), date).toBe(true);
 		expect(invalid('label', 'anything at all')).toBe(false);
 		expect(invalid('date', '')).toBe(false);
-	});
-});
-
-describe('kept drafts', () => {
-	it('go back on the tracks still here', () => {
-		const kept = {
-			base: album(),
-			edits: { 1: { genre: 'Anime' }, 9: { title: 'Gone' } },
-			paths: {}
-		};
-		const now = withKept(album(), kept, (id) => id !== 9);
-		expect(now[1].genre).toBe('Anime');
-		expect(now[9]).toBeUndefined();
-	});
-
-	it('say what changed elsewhere since, and what it was', () => {
-		const kept = { base: album(), edits: {}, paths: {} };
-		const now = album();
-		now[2].label = 'Lantis Company, Limited';
-		now[3] = { title: 'Three' };
-		expect(changedElsewhere(kept, now, (id) => id !== 3)).toEqual({
-			2: { label: 'Lantis' },
-			3: { title: null }
-		});
 	});
 });
 
@@ -186,23 +150,5 @@ describe('otherTags', () => {
 		expect(differ[0].values).toBeNull();
 		expect(differ[0].tracks.map((t) => t.id)).toEqual([1, 2]);
 		expect(differ[0].tracks[0].values).toEqual(['A', 'B']);
-	});
-});
-
-describe('a kept draft’s tracks', () => {
-	const draft = {
-		base: {},
-		edits: { 1: { genre: 'Rock' }, 2: { genre: 'Jazz' } },
-		paths: { 1: 'A/Record/01.flac', 2: 'A/Record/02.flac' }
-	};
-
-	it('are found by id, wherever their files are now', () => {
-		const tracks = [
-			{ id: 1, rel_path: 'A/Record 2/01.flac' },
-			{ id: 3, rel_path: 'A/Record/02.flac' }
-		];
-		expect(stillHere(draft, tracks, 1)).toBe(true);
-		expect(stillHere(draft, tracks, 2)).toBe(false);
-		expect(lostTracks(draft, tracks)).toBe(1);
 	});
 });

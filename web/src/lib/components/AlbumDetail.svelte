@@ -11,7 +11,7 @@
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
-	import { tick, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { expoOut } from 'svelte/easing';
 	import { fade, slide } from 'svelte/transition';
 	import {
@@ -26,8 +26,7 @@
 	import { describeIncomplete, withGaps } from '#lib/incomplete.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import { lostTracks } from '#lib/tag-form.ts';
-	import TagEditor, { type Draft, type TagDraft, type TagView } from './TagEditor.svelte';
+	import TagEditor from './TagEditor.svelte';
 
 	interface Props {
 		album: Album;
@@ -44,25 +43,14 @@
 		onundoimport?: () => void;
 		/** Present for a Library album whose last save can be undone: undo it. */
 		onundosave?: () => void;
-		/** The album changed elsewhere (while its tags were being edited here, say); the sheet shows it as it was. */
+		/** The album changed elsewhere while its tags had unsaved edits here; the sheet shows it as it was. */
 		changed?: boolean;
-		/**
-		 * Show the album as it is now: dropping the edits (Reload), or with
-		 * the kept ones (`keepDraft`: the editor's Try again, after the album
-		 * changed while its tags were read; `from` is the album it showed).
-		 */
-		onreload?: (keepDraft?: boolean, from?: AlbumDetail) => void;
-		/** Hears what edits the tag editor has. */
-		ondraft?: (draft: Draft) => void;
-		/**
-		 * Edits from a save refused because the album had changed elsewhere, on top
-		 * of `detail`, the album as it is now (see TagEditor). The notice says so.
-		 */
-		kept?: TagDraft | null;
+		/** Read the album again, and show it unless there are unsaved edits. */
+		onreload?: () => void;
+		/** Hears whether the tag editor has edits that weren't sent, and whether it's saving. */
+		ondraft?: (unsaved: boolean, saving: boolean) => void;
 		/** A tag save was refused (see TagEditor). */
-		onrefused?: (current: AlbumDetail | null, draft: () => TagDraft | null, id: string) => void;
-		/** The tag editor's edits were dropped (Revert, Done, or the Tracks view): `kept` with them. */
-		ondiscard?: () => void;
+		onrefused?: (now: AlbumDetail | null, id: string) => void;
 		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
 	}
@@ -77,67 +65,9 @@
 		changed = false,
 		onreload,
 		ondraft,
-		kept = null,
 		onrefused,
-		ondiscard,
 		customTagValues = {}
 	}: Props = $props();
-
-	/**
-	 * What the tag editor has open, kept while it's shown: a new one (made
-	 * when the album changes elsewhere, or a save is refused; one that saved
-	 * reads the album in place) opens the same way.
-	 */
-	let editorView = $state<TagView | null>(null);
-	/**
-	 * While a new editor reads the tags it's short: its box keeps the height
-	 * the editor had, so the page doesn't jump (and the scroll stays put).
-	 * The height is held all along, following the editor's own except while
-	 * one loads, so it's already there the moment an editor is replaced.
-	 */
-	let editorLoading = $state(false);
-	let editorHeight = $state(0);
-	let heldHeight = $state(0);
-	$effect(() => {
-		if (!editorLoading && editorHeight > 0) heldHeight = editorHeight;
-	});
-
-	/**
-	 * The album the tag editor shows. A new version makes it anew (its kept
-	 * edits put on the album as it is, say); the one its own save answers is
-	 * handed to it to read in place, so nothing flashes.
-	 */
-	let editorDetail = $state(untrack(() => detail));
-	let editorKey = $state(0);
-	let ownSave = false;
-	$effect(() => {
-		const next = detail;
-		untrack(() => {
-			if (next === editorDetail) return;
-			// One album's version for another's: a new editor. Across no album
-			// at all, the sheet makes the editor anew itself.
-			if (next && editorDetail && !ownSave) editorKey++;
-			// Another album comes (from the player bar, say): its editor opens
-			// afresh, not as this one's was.
-			if (!next) editorView = null;
-			ownSave = false;
-			editorDetail = next;
-		});
-	});
-	async function saved(result: TagWriteResult, id: string) {
-		ownSave = true;
-		onsaved(result, id);
-		// Answered with the album as saved by now, or not at all.
-		await tick();
-		ownSave = false;
-	}
-
-	/** Leave the tag editor: its edits go, kept ones included. */
-	function showTracks() {
-		if (mode === 'edit') ondiscard?.();
-		editorView = null;
-		mode = 'tracks';
-	}
 
 	let mode = $state<'tracks' | 'edit'>('tracks');
 	/** Reveal tracks hidden by Library setup's hide-tracks rules for this album only. */
@@ -156,10 +86,13 @@
 			showHidden = false;
 		});
 	});
-	/** The tag editor's edits, for the notice. */
-	let editing = $state<Draft>('none');
-	/** Kept edits for tracks no longer in the album, which couldn't be put back. */
-	let dropped = $derived(kept && detail ? lostTracks(kept, detail.tracks) : 0);
+	/** The tag editor has edits that weren't sent. */
+	let unsaved = false;
+	let editor = $state<ReturnType<typeof TagEditor>>();
+	function reload() {
+		editor?.revert();
+		onreload?.();
+	}
 	let closeButton: HTMLButtonElement;
 	let heroLoaded = $state(false);
 
@@ -303,7 +236,7 @@
 								aria-pressed={mode === 'tracks'}
 								class={{ on: mode === 'tracks' }}
 								onclick={async () => {
-									if (editing !== 'draft' || (await discardTagEdits())) showTracks();
+									if (!unsaved || (await discardTagEdits())) mode = 'tracks';
 								}}
 							>
 								<ListMusic size={15} /> Tracks
@@ -337,19 +270,9 @@
 				<p class="elsewhere" role="status" transition:slide={{ duration: 200 }}>
 					<CircleAlert size={15} strokeWidth={2.2} />
 					<span>
-						This album was modified elsewhere.{kept && editing !== 'none'
-							? ' External changes are highlighted below with your edits preserved. Save to apply.'
-							: ''}{kept && dropped
-							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
-							: ''}
+						This album was modified elsewhere, so your edits can't be saved. Reload discards them.
 					</span>
-					<button
-						class="link"
-						data-tip="Discard your unsaved edits and reload"
-						onclick={() => onreload?.()}
-					>
-						Reload
-					</button>
+					<button class="link" onclick={reload}>Reload</button>
 				</p>
 			{/if}
 			{#if !detail}
@@ -446,34 +369,24 @@
 					<p class="path" data-tip>{`\u200e${detail.dir}\u200e`}</p>
 				</div>
 			{:else}
-				<div
-					in:fade={{ duration: 200 }}
-					style:min-height={heldHeight && editorView ? `${heldHeight}px` : null}
-				>
-					{#key editorKey}
-						<div bind:offsetHeight={editorHeight}>
-							<TagEditor
-								detail={editorDetail ?? detail}
-								onsaved={saved}
-								restore={editorView}
-								onview={(v) => (editorView = v)}
-								onloading={(l) => (editorLoading = l)}
-								{onimport}
-								{customTagValues}
-								ondraft={(d) => {
-									editing = d;
-									ondraft?.(d);
-								}}
-								{kept}
-								{onrefused}
-								onrevert={() => ondiscard?.()}
-								onretry={onreload && (() => onreload?.(true, detail ?? undefined))}
-								oncancel={showTracks}
-								{showHidden}
-								ontogglehidden={() => (showHidden = !showHidden)}
-							/>
-						</div>
-					{/key}
+				<div in:fade={{ duration: 200 }}>
+					<TagEditor
+						bind:this={editor}
+						{detail}
+						{onsaved}
+						{onimport}
+						{customTagValues}
+						ondraft={(edited, saving) => {
+							unsaved = edited;
+							ondraft?.(edited, saving);
+						}}
+						outdated={changed}
+						{onrefused}
+						{onreload}
+						oncancel={() => (mode = 'tracks')}
+						{showHidden}
+						ontogglehidden={() => (showHidden = !showHidden)}
+					/>
 				</div>
 			{/if}
 		</div>
@@ -698,7 +611,11 @@
 		padding: 8px 32px 36px;
 		min-height: 200px;
 	}
+	/* Stays in sight: it says why Save is off. */
 	.elsewhere {
+		position: sticky;
+		top: 12px;
+		z-index: 1;
 		display: flex;
 		align-items: center;
 		gap: 10px;
@@ -707,7 +624,7 @@
 		border-radius: 12px;
 		font-size: 13.5px;
 		color: var(--text-2);
-		background: var(--warn-surface);
+		background: linear-gradient(var(--warn-surface) 0 0) var(--bg-raised);
 		border: 1px solid var(--warn-border);
 	}
 	.elsewhere :global(svg) {

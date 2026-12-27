@@ -16,22 +16,12 @@
 		/** Another option was chosen. The value shown stays `value`. */
 		onchoose: (value: V) => void;
 		id?: string;
-		tip?: string;
-		/** `changed` and `elsewhere` mark it as they do inputs; `bare` leaves the box to what it's in. */
+		/** `changed` marks it as it does inputs; `bare` leaves the box to what it's in. */
 		class?: ClassValue;
 		/** Its value has to change before saving. */
 		invalid?: boolean;
 	}
-	let {
-		label,
-		value,
-		options,
-		onchoose,
-		id,
-		tip,
-		class: className,
-		invalid = false
-	}: Props = $props();
+	let { label, value, options, onchoose, id, class: className, invalid = false }: Props = $props();
 
 	const uid = $props.id();
 	let all = $derived(flat(options));
@@ -163,7 +153,6 @@
 	bind:this={button}
 	type="button"
 	{id}
-	data-tip={tip}
 	class={['listbox', className, { invalid }]}
 	style:anchor-name="--{uid}"
 	role="combobox"
@@ -271,17 +260,9 @@
 	.listbox:hover {
 		border-color: var(--border-strong);
 	}
-	.listbox.elsewhere {
-		border-color: var(--warn-border);
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
-	}
 	.listbox.changed {
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-	}
-	/* Edited here and changed elsewhere too: the edit is on top. */
-	.listbox.changed.elsewhere {
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
 	.listbox:focus,
 	.listbox[aria-expanded='true'] {

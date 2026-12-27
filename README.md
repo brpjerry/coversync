@@ -97,11 +97,11 @@ This is an early-stage project designed for a single user with a password (see
   a move, imports, and deletes don't.
   A save is rejected before writing anything if the album changed after the
   editor loaded it—whether saved from another browser or app, or modified,
-  added, or removed on disk and detected by a scan. The editor displays a notice
-  that the album changed elsewhere (including in real time while editing; see
-  Live updates), loads the current state with changed fields highlighted, and
-  keeps your unsaved edits on top so you can save again to apply them or click
-  **Reload** to discard them. API clients get the same conflict check by sending
+  added, or removed on disk and detected by a scan. The editor then displays a
+  notice that the album was modified elsewhere, as it does in real time while
+  you're editing (see Live updates). Your edits stay visible but can't be saved:
+  **Reload** discards them and shows the album as it is now. An album without
+  unsaved edits just updates. API clients get the same conflict check by sending
   back the album's `version`, which is required, along with track IDs and paths
   in `PUT /api/albums/{id}/tags`, receiving HTTP 409 with the current album
   state on a mismatch. The `album_changed` event includes the album's new
@@ -418,12 +418,11 @@ This is an early-stage project designed for a single user with a password (see
   sign-out or password reset); while signed out, the page waits and reconnects
   after sign-in. In-progress tag edits are preserved: if the album changes
   elsewhere while you're editing, the editor displays a notice with a reload
-  option, and saving applies your edits on top of the updated state (see Tag
-  editor). Each visible coversync tab holds an open connection for the event
-  stream (tabs hidden for a few seconds release it). Over plain HTTP/1.1, such
-  as at <http://127.0.0.1:8770/>, browsers limit connections to six per server
-  across all tabs, so multiple visible tabs can block one another; placing an
-  HTTPS (HTTP/2) reverse proxy in front removes this limit.
+  option (see Tag editor). Each visible coversync tab holds an open connection
+  for the event stream (tabs hidden for a few seconds release it). Over plain
+  HTTP/1.1, such as at <http://127.0.0.1:8770/>, browsers limit connections to
+  six per server across all tabs, so multiple visible tabs can block one
+  another; placing an HTTPS (HTTP/2) reverse proxy in front removes this limit.
 
 ```text
 crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz

@@ -1,27 +1,3 @@
-<script lang="ts" module>
-	import type { AlbumDetail } from '#lib/api.ts';
-	import type { TagDraft as Kept } from '#lib/tag-form.ts';
-
-	/** Edits in the editor: none, some not sent yet, or some being saved. */
-	export type Draft = 'none' | 'draft' | 'saving';
-
-	/** What the editor shows open, kept by the sheet across a new editor (see `restore`). */
-	export interface TagView {
-		/** Show all tags is open. */
-		allTags: boolean;
-		/** Fields open per track. */
-		perTrack: string[];
-		/** Other tags in the files whose "Differs per track" is open. */
-		otherTags: string[];
-	}
-
-	/**
-	 * Edits whose save was refused because the album had changed elsewhere,
-	 * kept to put on top of the album as it is now (see tag-form).
-	 */
-	export type TagDraft = Kept;
-</script>
-
 <script lang="ts">
 	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import Undo2 from '@lucide/svelte/icons/undo-2';
@@ -35,8 +11,8 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		api,
-		ApiError,
 		TagConflict,
+		type AlbumDetail,
 		type AlbumTags,
 		type ImportEdits,
 		type TagWriteResult
@@ -52,7 +28,6 @@
 		TRACK_CORE,
 		changeCount,
 		changed,
-		changedElsewhere,
 		edits,
 		invalid,
 		kindsIn,
@@ -60,8 +35,6 @@
 		setAll,
 		shared,
 		valueOf,
-		stillHere,
-		withKept,
 		type Values
 	} from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
@@ -72,44 +45,23 @@
 		detail: AlbumDetail;
 		/** A save, answered; `id` is the album's id as it was. */
 		onsaved: (result: TagWriteResult, id: string) => void;
-		/**
-		 * Open as this view once the tags are read: what the editor before
-		 * this one had open (one is made anew when the album changes
-		 * elsewhere, or a save here is refused; after its own save, it reads
-		 * the album in place).
-		 */
-		restore?: TagView | null;
-		/** Hears what's open, as it changes. */
-		onview?: (view: TagView) => void;
-		/** Hears whether the tags are being read (the editor is short then). */
-		onloading?: (loading: boolean) => void;
 		oncancel: () => void;
 		/**
 		 * Inbox albums, which are read-only (no Save): import with the
 		 * current edits applied to the Library copy.
 		 */
 		onimport?: (edits: ImportEdits) => void;
-		/** Hears what edits there are; a failed save turns them back into a draft. */
-		ondraft?: (draft: Draft) => void;
+		/** Hears whether there are edits that weren't sent, and whether some are being saved. */
+		ondraft?: (unsaved: boolean, saving: boolean) => void;
+		/** The album changed elsewhere since `detail`: the edits can't be saved. */
+		outdated?: boolean;
 		/**
-		 * Edits kept from a refused save, put on top of `detail` (the album as it is
-		 * now) when the editor opens. The fields changed since they were made are marked.
+		 * A save was refused, as the album changed elsewhere since `detail`. `now` is the
+		 * album as it is now (null when it's gone), and `id` the album's id as it was.
 		 */
-		kept?: TagDraft | null;
-		/**
-		 * A save was refused: the album changed elsewhere since `detail`. `current` is
-		 * the album as it is now (null when it's gone), and `id` the album's id as it
-		 * was. `draft` reads this editor's edits as they are then, or null once it has
-		 * closed.
-		 */
-		onrefused?: (current: AlbumDetail | null, draft: () => TagDraft | null, id: string) => void;
-		/** Revert was pressed: the edits, kept ones included, are dropped. */
-		onrevert?: () => void;
-		/**
-		 * The album changed while its tags were read: load it as it is now,
-		 * kept edits and all (Try again, then).
-		 */
-		onretry?: () => void;
+		onrefused?: (now: AlbumDetail | null, id: string) => void;
+		/** Read the album again: it changed while its tags were read, perhaps. */
+		onreload?: () => void;
 		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
 		/** Show tracks hidden by Library setup's hide-tracks rules in per-track rows. */
@@ -123,16 +75,12 @@
 		oncancel,
 		onimport,
 		ondraft,
-		kept = null,
+		outdated = false,
 		customTagValues = {},
 		showHidden = false,
 		ontogglehidden,
 		onrefused,
-		onrevert,
-		onretry,
-		restore = null,
-		onview,
-		onloading
+		onreload
 	}: Props = $props();
 
 	/** The editor's own names for the fields up front. */
@@ -162,74 +110,57 @@
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
 
-	// The editor is made anew for each album version, except after its own
-	// save, when it reads the album as saved in place (see AlbumDetail): the
-	// tracks are the ones whose tags it shows.
+	// Those of the album whose tags it shows, which a newer one's replace once read.
 	// svelte-ignore state_referenced_locally
 	let tracks = $state(detail.tracks);
 	let ids = $derived(tracks.map((t) => t.id));
 	let hiddenCount = $derived(tracks.filter((t) => t.hidden).length);
 	let shownTracks = $derived(showHidden ? tracks : tracks.filter((t) => !t.hidden));
-	const here = (id: number) => (kept ? stillHere(kept, detail.tracks, id) : true);
 
-	let loading = $state(true);
 	let failed = $state<string | null>(null);
-	/** The failure was the album changing while its tags were read. */
-	let stale = $state(false);
 	let base = $state<Values>({});
 	let form = $state<Values>({});
 	let other = $state<AlbumTags['tracks']>([]);
-	/** Per (track, kind) changed elsewhere since the kept edits: what it was then. */
-	let elsewhere = $state<Record<number, Record<string, string | null>>>({});
 	/** Kinds added with "Add a tag", shown though no track has them yet. */
 	const added = new SvelteSet<string>();
 	/** Album-wide fields opened to edit each track's value. */
 	const perTrack = new SvelteSet<string>();
 	/** Show all tags is open. */
 	let allTags = $state(false);
-	const otherOpen = new SvelteSet<string>();
-	let saving = $state(false);
+	/** The values being saved. */
+	let sent = $state.raw<Values | null>(null);
 	/**
-	 * The album whose values the form holds: Save and Import wait while a
-	 * newer one is read in place, as the form's tracks are still the older's.
+	 * The album whose values the form holds: Save and Import wait while a newer one's
+	 * tags are read, as the form's tracks are still the older's.
 	 */
 	let showing = $state.raw<AlbumDetail | null>(null);
+	let loading = $derived(!showing && !failed);
 	/** Reads started: only the latest one's answer counts. */
 	let reads = 0;
-	/** The last read was in place: Try again reads in place too. */
-	let quietRead = false;
 
 	/**
-	 * Read the tags of `detail`. `quiet`: the album as just saved here, read
-	 * in place: what's shown stays until the new values replace it (nothing
-	 * flashes), and edits typed meanwhile stay on top.
+	 * Read the tags of `detail`. Another version of the album (as saved here, say) is read
+	 * in place: what's shown stays until the new values replace it, and edits stay on top.
 	 */
-	async function load(quiet = false) {
+	async function load() {
 		const read = ++reads;
-		const latest = () => read === reads;
-		if (!quiet) loading = true;
 		failed = null;
-		stale = false;
-		quietRead = quiet;
 		const shown = detail;
 		try {
 			const [tags] = await Promise.all([api.albumTags(shown.id), setup.load()]);
-			// A later read (of a newer album, say) answers instead.
-			if (!latest()) return;
+			// A later read (of a newer version, say) answers instead.
+			if (read !== reads) return;
 			// The tag list always has kinds once it's loaded.
 			if (!setup.kinds.length) {
 				failed = 'Could not load tag catalog.';
 				return;
 			}
-			// Read from the album as it is now: tracks and values from another
-			// version than the one shown (and saved against) can't be paired.
+			// Tracks and values from another version than the one shown (and
+			// saved against) can't be paired.
 			if (tags.version !== shown.version) {
 				failed = 'This album was modified while loading its tags. Try again to reload.';
-				stale = true;
 				return;
 			}
-			// Another, newer album came while these were read: it's read next.
-			if (shown !== detail) return;
 			const upfront = [...CORE, ...setup.saved.custom_tags.map((c) => c.id)];
 			const values: Values = {};
 			for (const t of shown.tracks) {
@@ -237,115 +168,55 @@
 				// Every field up front exists on every track, so inputs can bind to it.
 				values[t.id] = { ...Object.fromEntries(upfront.map((k) => [k, ''])), ...read };
 			}
-			if (quiet) {
-				// What was typed since the save, on the album as saved.
-				const typed = edits(form, base, ids);
-				tracks = shown.tracks;
-				base = structuredClone(values);
-				form = structuredClone(values);
-				let gone = 0;
-				for (const [id, fields] of Object.entries(typed))
-					if (form[+id]) Object.assign(form[+id], fields);
-					else gone++;
-				other = tags.tracks;
-				showing = shown;
-				// A track the save moved to another album (a new genre, say).
-				if (gone)
-					toast(
-						`Edits made to ${gone === 1 ? '1 track' : `${gone} tracks`} moved to another album by the save couldn't be kept.`,
-						'error',
-						8000
-					);
-				return;
-			}
+			const typed = edits(form, base, ids);
 			tracks = shown.tracks;
 			base = structuredClone(values);
-			if (kept) {
-				elsewhere = changedElsewhere(kept, values, here);
-				form = withKept(structuredClone(values), kept, here);
-				for (const kind of kindsIn(kept.edits)) if (!upfront.includes(kind)) added.add(kind);
-				// A field kept edits made differ per track opens per track.
-				for (const kind of [...ALBUM_CORE, ...albumCustom])
-					if (shared(form, ids, kind) === null) perTrack.add(kind);
-			} else form = structuredClone(values);
+			form = values;
+			let gone = 0;
+			for (const [id, fields] of Object.entries(typed))
+				if (form[+id]) Object.assign(form[+id], fields);
+				else gone++;
 			other = tags.tracks;
-			// As the editor before this one had it (the album changed elsewhere, say); else
-			// open where kept edits (or changes elsewhere) need looking at.
-			if (restore) {
-				allTags = restore.allTags || extraChanged > 0;
-				for (const kind of restore.perTrack) perTrack.add(kind);
-				for (const key of restore.otherTags) otherOpen.add(key);
-			} else allTags = extraChanged > 0;
 			showing = shown;
+			// A track the save moved to another album (a new genre, say).
+			if (gone)
+				toast(
+					`Edits made to ${gone === 1 ? '1 track' : `${gone} tracks`} moved to another album by the save couldn't be kept.`,
+					'error',
+					8000
+				);
 		} catch (e) {
-			if (!latest()) return;
-			failed = (e as Error).message;
-			// Gone under this id: renamed (or removed) since; the sheet may
-			// know it by its new one.
-			if (e instanceof ApiError && e.status === 404) {
-				failed = 'This album was renamed or removed while loading its tags. Try again to reload.';
-				stale = true;
-			}
-		} finally {
-			if (latest()) loading = false;
+			if (read === reads) failed = (e as Error).message;
 		}
 	}
-	load();
-
-	/**
-	 * Try reading again: the same way, or, the album having changed since it
-	 * was shown, on the album as it is now. Edits typed since a save then go
-	 * on top of it, as a refused save's do.
-	 */
-	async function retry() {
-		if (stale && changes > 0 && onrefused) {
-			const id = detail.id;
-			const rows = tracks;
-			const current = await api.album(id).catch(() => null);
-			onrefused(current, () => (open ? keep(rows) : null), id);
-		} else if (stale && onretry) onretry();
-		else load(quietRead);
+	$effect(() => {
+		void detail;
+		untrack(load);
+	});
+	/** The album may have changed since, too. */
+	function retry() {
+		onreload?.();
+		load();
 	}
-	// The album as saved here, handed over by the sheet: read in place.
-	let reading = untrack(() => detail);
-	$effect(() => {
-		const next = detail;
-		if (next === reading) return;
-		reading = next;
-		untrack(() => load(true));
-	});
-
-	$effect(() => onloading?.(loading));
-	$effect(() => {
-		if (loading || failed) return;
-		onview?.({ allTags, perTrack: [...perTrack], otherTags: [...otherOpen] });
-	});
 
 	const anyChanged = (kind: string) => ids.some((id) => changed(form, base, id, kind));
-	const anyElsewhere = (kind: string) => ids.some((id) => elsewhere[id]?.[kind] !== undefined);
 	const wrong = (id: number, kind: string) =>
 		changed(form, base, id, kind) && invalid(kind, valueOf(form, id, kind));
 	/** How the field for `kind` on the tracks `of` looks. */
 	const marks = (kind: string, of: number[]) => ({
 		changed: of.some((id) => changed(form, base, id, kind)),
-		elsewhere: of.some((id) => elsewhere[id]?.[kind] !== undefined),
 		invalid: of.some((id) => wrong(id, kind))
 	});
 
-	let changes = $derived(loading ? 0 : changeCount(form, base, ids));
+	let changes = $derived(changeCount(form, base, ids));
 	let errors = $derived(ids.some((id) => Object.keys(form[id] ?? {}).some((k) => wrong(id, k))));
 
 	/** The other kinds the album has, or was given, in catalog order. */
 	let extra = $derived.by(() => {
 		const present = kindsIn(base, form);
-		// One changed elsewhere stays to show that, though it's empty now.
-		const marked = new Set(Object.values(elsewhere).flatMap((kinds) => Object.keys(kinds)));
 		const all = setup.kinds.length ? setup.kinds.map((k) => k.id) : [...present].sort();
 		return all.filter(
-			(k) =>
-				!upfrontAll.includes(k) &&
-				k !== COLLECTION &&
-				(present.has(k) || added.has(k) || marked.has(k))
+			(k) => !upfrontAll.includes(k) && k !== COLLECTION && (present.has(k) || added.has(k))
 		);
 	});
 	let extraGroups = $derived(
@@ -404,35 +275,8 @@
 		);
 	}
 
-	/** Kept edits not yet put back (still loading, or the load failed): still a draft. */
-	let pending = $derived(kept !== null && (loading || failed !== null));
-	$effect(() => ondraft?.(saving ? 'saving' : changes > 0 || pending ? 'draft' : 'none'));
-	/** Whether this editor is still open: a refused save's edits are read from it, if so. */
-	let open = true;
-	onDestroy(() => {
-		open = false;
-		ondraft?.('none');
-	});
-
-	/** Values as a field's note gives them: one, or several when mixed. */
-	function described(values: string[]): string {
-		if (values.length > 1) return `mixed values (${values.map((v) => v || 'empty').join(', ')})`;
-		return values[0] ? `“${values[0]}”` : 'empty';
-	}
-	/** What a field changed elsewhere says: what its tracks had, and have now. */
-	function albumNote(kind: string): string | undefined {
-		if (!kept || !anyElsewhere(kind)) return undefined;
-		const was = [...new Set(ids.filter(here).map((id) => kept!.base[id]?.[kind] ?? ''))].sort();
-		const now = [...new Set(ids.map((id) => valueOf(base, id, kind)))].sort();
-		return `Changed elsewhere from ${described(was)} to ${described(now)}`;
-	}
-	function trackNote(id: number, kind: string): string | undefined {
-		const was = elsewhere[id]?.[kind];
-		if (was === undefined) return undefined;
-		const now = described([valueOf(base, id, kind)]);
-		if (was === null) return `Added elsewhere: ${now}`;
-		return `Changed elsewhere from ${described([was])} to ${now}`;
-	}
+	$effect(() => ondraft?.(changeCount(form, sent ?? base, ids) > 0, sent !== null));
+	onDestroy(() => ondraft?.(false, false));
 
 	/** What an album-wide field says when it shows no single value. */
 	function placeholder(kind: string): string {
@@ -445,37 +289,27 @@
 			: 'Mixed (leave blank to keep)';
 	}
 
-	function revert() {
+	export function revert() {
 		form = structuredClone($state.snapshot(base));
 		added.clear();
-		// The kept edits go, and with them what changed since they were made.
-		elsewhere = {};
-		onrevert?.();
-	}
-
-	/** The edits, kept to put back on the album as it is now. `rows`: the tracks they were made on. */
-	function keep(rows: AlbumDetail['tracks']): TagDraft {
-		const paths = Object.fromEntries(rows.map((t) => [t.id, t.rel_path]));
-		return { base: $state.snapshot(base), edits: edits(form, base, ids), paths };
 	}
 
 	async function save() {
-		saving = true;
 		// The album as saved: once answered, `detail` may be another's (the sheet
 		// closed, and another album opened).
-		const sent = detail;
-		const id = sent.id;
-		// What's sent: edits typed while it's saved stay edits.
-		const submitted = $state.snapshot(form);
+		const album = detail;
+		const id = album.id;
+		// Edits typed while it's saved stay edits.
+		const values = (sent = $state.snapshot(form));
 		try {
 			const result = await api.writeTags(id, {
-				kinds: edits(submitted, base, ids),
-				version: sent.version,
-				base_tracks: sent.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
+				kinds: edits(values, base, ids),
+				version: album.version,
+				base_tracks: album.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
 			});
 			const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
 			// Named: another album's toast, with its own Undo, may still be up.
-			const { title } = result.album ?? sent;
+			const { title } = result.album ?? album;
 			toast(
 				`Saved tags to ${files(result.files_written)} of “${title}”` +
 					(result.files_moved
@@ -486,10 +320,8 @@
 				undoAction([result.save_id])
 			);
 			if (result.warning) toast(result.warning, 'error', 10000);
-			// Saved: no longer a draft, while the album is reloaded with them;
-			// what was marked as changed elsewhere is settled.
-			base = submitted;
-			elsewhere = {};
+			// Saved: no longer a draft, while the album is reloaded with them.
+			base = values;
 			onsaved(result, id);
 		} catch (e) {
 			if (e instanceof TagConflict) {
@@ -500,12 +332,10 @@
 					'error',
 					8000
 				);
-				// Read when the refusal is shown, so edits typed till then are kept;
-				// nothing once this editor has closed.
-				onrefused?.(e.album, () => (open ? keep(sent.tracks) : null), id);
+				onrefused?.(e.album, id);
 			} else toast((e as Error).message, 'error', 6000);
 		} finally {
-			saving = false;
+			sent = null;
 		}
 	}
 </script>
@@ -518,7 +348,6 @@
 	{const field = $derived({
 		class: ['input', id === null && 'all', marks(kind, of)],
 		readonly: setup.notEditable.includes(kind),
-		'data-tip': id === null ? albumNote(kind) : trackNote(id, kind),
 		placeholder: id === null ? placeholder(kind) : undefined,
 		'aria-label': aria
 	})}
@@ -574,9 +403,7 @@
 				{#each ALBUM_CORE as kind (kind)}
 					<div class={['field', { wide: WIDE.has(kind) }]}>
 						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
-									class="dot warn"
-								></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
 							{@render toggle(kind)}
 						</span>
 						{@render input(null, kind, label(kind))}
@@ -586,13 +413,11 @@
 					{const value = $derived(shared(form, ids, COLLECTION))}
 					<div class="field">
 						<span class="label">
-							Collection{#if anyChanged(COLLECTION)}<i class="dot"
-								></i>{/if}{#if anyElsewhere(COLLECTION)}<i class="dot warn"></i>{/if}
+							Collection{#if anyChanged(COLLECTION)}<i class="dot"></i>{/if}
 						</span>
 						<Listbox
 							class={marks(COLLECTION, ids)}
 							label="Collection"
-							tip={albumNote(COLLECTION)}
 							{value}
 							options={[
 								...(value === null || shared(base, ids, COLLECTION) === null
@@ -608,9 +433,7 @@
 				{#each albumCustom as kind (kind)}
 					<div class="field">
 						<span class="label">
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
-									class="dot warn"
-								></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
 							{@render toggle(kind)}
 						</span>
 						{@render input(null, kind, label(kind))}
@@ -631,9 +454,7 @@
 				{#each trackCustom as kind (kind)}
 					<div class="per-track-block">
 						<h4>
-							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}{#if anyElsewhere(kind)}<i
-									class="dot warn"
-								></i>{/if}
+							{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
 						</h4>
 						{@render tracksOf(kind)}
 					</div>
@@ -670,7 +491,6 @@
 						{#each TRACK_CORE as kind (kind)}
 							<input
 								class={['input cell', `col-${kind}`, marks(kind, [t.id])]}
-								data-tip={trackNote(t.id, kind)}
 								bind:value={form[t.id][kind]}
 								aria-label="{label(kind)}, track {i + 1}"
 								inputmode={NUMERIC.has(kind) ? 'numeric' : undefined}
@@ -695,8 +515,7 @@
 						{#each g.kinds as kind (kind)}
 							<div class="row" data-kind={kind}>
 								<span class="label">
-									{label(kind)}{#if anyChanged(kind)}<i class="dot"
-										></i>{/if}{#if anyElsewhere(kind)}<i class="dot warn"></i>{/if}
+									{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
 								</span>
 								{@render input(null, kind, label(kind))}
 								{#if tracks.length > 1}{@render toggle(kind)}{/if}
@@ -736,11 +555,7 @@
 									{#if o.values !== null}
 										{#each o.values as v, n (n)}<span class="value">{v}</span>{/each}
 									{:else}
-										<details
-											open={otherOpen.has(o.key)}
-											ontoggle={(e) =>
-												e.currentTarget.open ? otherOpen.add(o.key) : otherOpen.delete(o.key)}
-										>
+										<details>
 											<summary><ChevronRight size={13} /> Differs per track</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
@@ -783,9 +598,9 @@
 				<button
 					class="btn primary"
 					onclick={save}
-					disabled={changes === 0 || errors || saving || loading || showing !== detail}
+					disabled={changes === 0 || errors || sent !== null || outdated || showing !== detail}
 				>
-					{#if saving}<span class="spin"><LoaderCircle size={15} /></span>{:else}<Check
+					{#if sent}<span class="spin"><LoaderCircle size={15} /></span>{:else}<Check
 							size={15}
 						/>{/if}
 					Save
@@ -795,7 +610,7 @@
 				<button
 					class="btn primary"
 					onclick={() => onimport(edits(form, base, ids))}
-					disabled={errors || saving || loading || failed !== null || showing !== detail}
+					disabled={errors || outdated || showing !== detail}
 				>
 					<FolderInput size={15} /> Import
 				</button>
@@ -842,9 +657,6 @@
 	}
 	.editor :global(.input)::placeholder {
 		font-style: italic;
-	}
-	.dot.warn {
-		background: var(--warn);
 	}
 
 	.table {

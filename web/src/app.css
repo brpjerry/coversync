@@ -485,14 +485,6 @@ textarea.input {
 	border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
 }
-/* Changed elsewhere since kept edits were made (see TagDraft). One edited here
-   too keeps the edit's border. */
-.input.elsewhere {
-	background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
-}
-.input.elsewhere:not(.changed) {
-	border-color: var(--warn-border);
-}
 .input.invalid,
 .input:user-invalid {
 	border-color: var(--danger);
