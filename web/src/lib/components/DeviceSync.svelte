@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { fade, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
+	import type { HTMLButtonAttributes } from 'svelte/elements';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import FolderSearch from '@lucide/svelte/icons/folder-search';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -12,6 +13,7 @@
 	import type {
 		DeviceSyncState,
 		FileCount,
+		SyncAction,
 		SyncFailure,
 		SyncReason,
 		SyncResult
@@ -120,6 +122,37 @@
 	}
 </script>
 
+{#snippet act(
+	action: SyncAction,
+	label: string,
+	Icon?: typeof RefreshCw,
+	more: HTMLButtonAttributes = {}
+)}
+	<button
+		class="btn sm"
+		onclick={() => devices.syncAction(id, action)}
+		{...more}
+		disabled={!!busy || more.disabled}
+	>
+		{#if busy === action}<span class="spin"><LoaderCircle size={14} /></span>
+		{:else if Icon}<Icon size={14} />{/if}
+		{label}
+	</button>
+{/snippet}
+
+{#snippet bar(label: string, done: number, total: number)}
+	<div
+		class="progress-bar"
+		role="progressbar"
+		aria-label={label}
+		aria-valuemin={0}
+		aria-valuemax={total}
+		aria-valuenow={done}
+	>
+		<span style:--p={done / total}></span>
+	</div>
+{/snippet}
+
 <div class="sync" transition:slide={{ duration: 220, easing: cubicOut }}>
 	<div class="head">
 		<p class="status">
@@ -147,102 +180,73 @@
 				<!-- Its folder has been looked through in a sync that never reported its end. -->
 				<b>{sync.reconciled ? 'No completed sync yet' : 'Never synced'}</b>
 			{/if}
-			{#if upToDate}<span class="tag ok">Up to date</span>{/if}
+			{#if upToDate}<span class="pill ok">Up to date</span>{/if}
 		</p>
 		{#if manage}
 			<div class="actions">
-				<button
-					class="btn sm"
-					onclick={() => devices.syncAction(id, 'sync')}
-					disabled={!!busy || !!sync.running || sync.sync_requested || sync.no_library}
-				>
-					{#if busy === 'sync'}<span class="spin"><LoaderCircle size={14} /></span>
-					{:else}<RefreshCw size={14} />{/if}
-					Sync now
-				</button>
-				<button
-					class="btn sm"
-					onclick={() => devices.syncAction(id, 'check')}
-					disabled={!!busy || sync.check_requested}
-					title="Scan the entire device folder on the next sync to detect modified or deleted files."
-				>
-					{#if busy === 'check'}<span class="spin"><LoaderCircle size={14} /></span>
-					{:else}<FolderSearch size={14} />{/if}
-					Check files
-				</button>
+				{@render act('sync', 'Sync now', RefreshCw, {
+					disabled: !!sync.running || sync.sync_requested || sync.no_library
+				})}
+				{@render act('check', 'Check files', FolderSearch, {
+					disabled: sync.check_requested,
+					title:
+						'Scan the entire device folder on the next sync to detect modified or deleted files.'
+				})}
 			</div>
 		{/if}
 	</div>
 
 	{#if progress?.share != null}
-		<div
-			class="progress-bar"
-			role="progressbar"
-			aria-label="Syncing"
-			aria-valuemin={0}
-			aria-valuemax={1}
-			aria-valuenow={progress.share}
-		>
-			<span style:--p={progress.share}></span>
-		</div>
+		{@render bar('Syncing', progress.share, 1)}
 	{/if}
 	{#if !sync.running && sync.last?.report.message}
-		<p class="line muted">{sync.last.report.message}</p>
+		<p class="line icon-line muted">{sync.last.report.message}</p>
 	{/if}
 	{#if sync.sync_requested}
-		<p class="line muted" in:fade={{ duration: 150 }}>
+		<p class="line icon-line muted" in:fade={{ duration: 150 }}>
 			<Clock size={14} /> Waiting for the device to start syncing.
 		</p>
 	{/if}
 	{#if sync.check_requested}
-		<p class="line muted" in:fade={{ duration: 150 }}>
+		<p class="line icon-line muted" in:fade={{ duration: 150 }}>
 			<Clock size={14} /> Full folder check queued for next sync.
 		</p>
 	{/if}
 
 	{#if sync.no_library}
-		<p class="line warn">
+		<p class="line icon-line warn">
 			<TriangleAlert size={14} /> Library folder is unavailable; sync paused.
 		</p>
 	{:else}
 		{#if sync.pending.files}
-			<p class="line tabular">Pending: {sized(sync.pending)}</p>
+			<p class="line icon-line tabular">Pending: {sized(sync.pending)}</p>
 		{/if}
 		{#if sync.preparing}
-			<p class="line muted tabular">
+			<p class="line icon-line muted tabular">
 				{files(sync.preparing)} preparing to send.
 			</p>
 		{/if}
 		{#if opus}
-			<p class="line muted tabular">
+			<p class="line icon-line muted tabular">
 				Making Opus files: {count(opus.done)} of {count(opus.total)}
 			</p>
-			<div
-				class="progress-bar"
-				role="progressbar"
-				aria-label="Making Opus files"
-				aria-valuemin={0}
-				aria-valuemax={opus.total}
-				aria-valuenow={opus.done}
-			>
-				<span style:--p={opus.done / opus.total}></span>
-			</div>
+			{@render bar('Making Opus files', opus.done, opus.total)}
 			{#if opus.problem}
-				<p class="line warn">
+				<p class="line icon-line warn">
 					<TriangleAlert size={14} />
 					<span>{opus.problem} <span class="muted">Retried every minute.</span></span>
 				</p>
 			{/if}
 		{/if}
 		{#if sync.opus?.as_is}
-			<p class="line muted tabular">
+			<p class="line icon-line muted tabular">
 				{files(sync.opus.as_is)} couldn't be converted to Opus and {sync.opus.as_is === 1
 					? 'syncs as the original'
 					: 'sync as the originals'}.
 			</p>
 		{/if}
 		{#if sync.too_long}
-			<p class="line warn">
+			<p class="line icon-line warn">
 				<TriangleAlert size={14} />
 				<span>
 					{files(sync.too_long)}
@@ -252,7 +256,7 @@
 			</p>
 		{/if}
 		{#if sync.short_bytes}
-			<p class="line warn">
+			<p class="line icon-line warn">
 				<TriangleAlert size={14} /> Needs {bytes(sync.short_bytes)} more free space to sync everything.
 			</p>
 		{/if}
@@ -261,7 +265,7 @@
 	{#if sync.failed.count}
 		<div class="group">
 			<div class="row">
-				<p class="line bad">
+				<p class="line icon-line bad">
 					<CircleX size={14} />
 					<span>
 						<b>{files(sync.failed.count)} failed to sync.</b>
@@ -269,11 +273,7 @@
 					</span>
 				</p>
 				{#if manage}
-					<button class="btn sm" onclick={() => devices.syncAction(id, 'retry')} disabled={!!busy}>
-						{#if busy === 'retry'}<span class="spin"><LoaderCircle size={14} /></span>
-						{:else}<RotateCcw size={14} />{/if}
-						Retry
-					</button>
+					{@render act('retry', 'Retry', RotateCcw)}
 				{/if}
 			</div>
 			{#snippet failures(list: SyncFailure[])}
@@ -288,7 +288,7 @@
 				<ShowAll label="Show all" count={sync.failed.count - FIRST}>
 					{@render failures(sync.failed.files.slice(FIRST))}
 					{#if sync.failed.count > sync.failed.files.length}
-						<p class="line muted tabular">
+						<p class="line icon-line muted tabular">
 							And {count(sync.failed.count - sync.failed.files.length)} more.
 						</p>
 					{/if}
@@ -299,30 +299,20 @@
 
 	{#if sync.remove_other && sync.other.files}
 		<div class="row">
-			<p class="line">
+			<p class="line icon-line">
 				{sized(sync.other)} not managed by coversync will be removed on the next sync.
 			</p>
 			{#if manage}
-				<button
-					class="btn sm"
-					onclick={() => devices.syncAction(id, 'keep_other')}
-					disabled={!!busy}
-				>
-					{#if busy === 'keep_other'}<span class="spin"><LoaderCircle size={14} /></span>{/if}
-					Keep them
-				</button>
+				{@render act('keep_other', 'Keep them')}
 			{/if}
 		</div>
 	{:else if sync.other.files}
 		<div class="row">
-			<p class="line">
+			<p class="line icon-line">
 				{sized(sync.other)} not managed by coversync (currently kept).
 			</p>
 			{#if manage}
-				<button class="btn sm" onclick={removeOther} disabled={!!busy}>
-					{#if busy === 'remove_other'}<span class="spin"><LoaderCircle size={14} /></span>{/if}
-					Remove them
-				</button>
+				{@render act('remove_other', 'Remove them', undefined, { onclick: removeOther })}
 			{/if}
 		</div>
 	{/if}
@@ -374,13 +364,7 @@
 	.icon.bad {
 		color: var(--danger);
 	}
-	.tag {
-		padding: 1px 8px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
-	}
-	.tag.ok {
+	.pill.ok {
 		color: var(--success);
 		background: color-mix(in oklab, var(--success) 14%, transparent);
 	}
@@ -395,15 +379,7 @@
 		flex: 1 1 240px;
 	}
 	.line {
-		display: flex;
-		align-items: flex-start;
-		gap: 6px;
-		margin: 0;
 		overflow-wrap: anywhere;
-	}
-	.line > :global(svg) {
-		flex: none;
-		margin-top: 2px;
 	}
 	.line.warn {
 		color: var(--warn-text);
@@ -429,7 +405,7 @@
 		display: grid;
 		gap: 2px;
 		margin: 0;
-		padding: 0 0 0 20px;
+		padding: 0 0 0 21px;
 		list-style: none;
 		font-size: 12.5px;
 	}

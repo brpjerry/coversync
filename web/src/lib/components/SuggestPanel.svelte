@@ -521,7 +521,8 @@
 {#snippet reset(row: Row, ids: number[], name: string)}
 	{#if edited(row, ids)}
 		<button
-			class="reset"
+			class="icon-btn sm"
+			style:--size="22px"
 			title="Reset to MusicBrainz value"
 			aria-label="Reset {name} to MusicBrainz value"
 			onclick={() => update(row, suggestedFor(row, ids), false)}
@@ -686,7 +687,7 @@
 					></span>
 				</span>
 			{:else if lookup.state === 'failed'}
-				<p class="stage error"><TriangleAlert size={14} /> {lookup.error}</p>
+				<p class="stage error icon-line"><TriangleAlert size={14} /> {lookup.error}</p>
 			{:else if result?.release}
 				{const r = $derived(result.release)}
 				<p class="match" in:fade={{ duration: 200 }}>
@@ -780,7 +781,7 @@
 		{/if}
 		<!-- Not for a release that's only by someone else: its own note says so. -->
 		{#if result.release && (result.release.track_count !== tracks.length || unpaired.length)}
-			<p class="note warn" transition:slide={{ duration: 200 }}>
+			<p class="note warn icon-line" transition:slide={{ duration: 200 }}>
 				<TriangleAlert size={14} />
 				<span>
 					{#if result.release.track_count !== tracks.length}
@@ -796,10 +797,10 @@
 			</p>
 		{/if}
 		{#each result.notes as note (note)}
-			<p class="note"><Info size={14} /> <span>{note}</span></p>
+			<p class="note icon-line"><Info size={14} /> <span>{note}</span></p>
 		{/each}
 		{#if unpaired.length && unpaired.length < tracks.length && result.release?.track_count !== tracks.length}
-			<p class="note">
+			<p class="note icon-line">
 				<Info size={14} />
 				<span>
 					Not matched on this release, so only album-wide tags are suggested for {unpairedTitles}.
@@ -808,7 +809,7 @@
 		{/if}
 		{#if result.release && missingRows.length}
 			<div class="missing" transition:slide={{ duration: 200 }}>
-				<p class="note">
+				<p class="note icon-line">
 					<ListX size={14} />
 					<span>
 						Release tracks not found in this album: {trackCount(missingRows)} of {result.release
@@ -960,14 +961,7 @@
 		color: var(--text-2);
 	}
 	.stage.error {
-		display: flex;
-		gap: 6px;
-		align-items: flex-start;
 		color: var(--danger);
-	}
-	.stage.error :global(svg) {
-		flex: none;
-		margin-top: 3px;
 	}
 	.match {
 		display: flex;
@@ -1048,16 +1042,10 @@
 		--listbox-font-size: 13px;
 	}
 	.note {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-		margin: 0;
 		font-size: 12.5px;
 		color: var(--text-2);
 	}
 	.note :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--text-3);
 	}
 	.note.warn {
@@ -1263,22 +1251,6 @@
 	.grow input::placeholder {
 		color: var(--text-3);
 		font-weight: 400;
-	}
-	.reset {
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 22px;
-		height: 22px;
-		border-radius: 6px;
-		color: var(--text-3);
-		transition:
-			color 140ms,
-			background 140ms;
-	}
-	.reset:hover {
-		color: var(--text);
-		background: var(--surface-hover);
 	}
 	.per-track {
 		display: grid;

@@ -300,7 +300,7 @@
 		{#if previewError}
 			<p class="muted">{previewError}</p>
 		{:else if preview?.error}
-			<p class="error">
+			<p class="error icon-line">
 				<CircleX size={14} />
 				<span class="error-body">
 					{#if preview.error_line}
@@ -328,7 +328,7 @@
 				<p class="muted">No Inbox or Library tracks available to preview.</p>
 			{/each}
 			{#if !device && preview.warning}
-				<p class="preview-warn" role="status">
+				<p class="preview-warn icon-line" role="status">
 					<TriangleAlert size={14} />
 					<span>{preview.warning}</span>
 				</p>
@@ -715,27 +715,12 @@
 		font-weight: 560;
 	}
 	.error {
-		display: flex;
-		align-items: flex-start;
-		gap: 7px;
-		margin: 0;
 		color: var(--danger);
 	}
-	.error :global(svg) {
-		flex: none;
-		margin-top: 3px;
-	}
 	.preview-warn {
-		display: flex;
-		align-items: flex-start;
-		gap: 7px;
-		margin: 4px 0 0;
+		margin-top: 4px;
 		color: var(--warn-text);
 		font-weight: 500;
-	}
-	.preview-warn :global(svg) {
-		flex: none;
-		margin-top: 3px;
 	}
 	.error-body {
 		display: flex;

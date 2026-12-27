@@ -84,7 +84,7 @@
 					</span>
 					<span class="what">
 						<b class="truncate">{item.album.title}</b>
-						<span class="how">
+						<span class="how icon-line">
 							{#if item.status === 'imported'}
 								<Check size={13} /> {item.dest}
 							{:else if item.status === 'importing'}
@@ -185,16 +185,9 @@
 		min-width: 0;
 	}
 	.how {
-		display: flex;
-		align-items: flex-start;
-		gap: 5px;
 		font-size: 12.5px;
 		color: var(--text-2);
 		overflow-wrap: anywhere;
-	}
-	.how :global(svg) {
-		flex: none;
-		margin-top: 2px;
 	}
 	.imported .how {
 		color: var(--success);

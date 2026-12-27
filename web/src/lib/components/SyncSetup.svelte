@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { fade, fly, slide } from 'svelte/transition';
+	import { fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
@@ -215,7 +215,7 @@
 			</header>
 			<div class="card-body devices">
 				{#if devices.loaded && !devices.canManage}
-					<p class="locked" role="note">
+					<p class="locked icon-line" role="note">
 						<Lock size={15} /> Adding, editing, and removing devices requires a password login in a browser.
 						Device tokens can't manage devices.
 					</p>
@@ -279,8 +279,8 @@
 									<div class="info">
 										<p class="name">
 											<b>{d.name}</b>
-											<span class="tag">{SCOPES[d.scope].label}</span>
-											{#if devices.thisDevice === d.id}<span class="tag this">This app</span>{/if}
+											<span class="pill">{SCOPES[d.scope].label}</span>
+											{#if devices.thisDevice === d.id}<span class="pill this">This app</span>{/if}
 										</p>
 										<p class="meta tabular">
 											{#if d.last_seen_at}
@@ -548,16 +548,9 @@
 		padding-top: 8px;
 	}
 	.locked {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin: 8px 0 0;
+		margin-top: 8px;
 		font-size: 13.5px;
 		color: var(--text-2);
-	}
-	.locked :global(svg) {
-		flex: none;
-		margin-top: 2px;
 	}
 	.empty {
 		padding: 18px 4px 6px;
@@ -610,15 +603,10 @@
 		font-weight: 600;
 		font-size: 15px;
 	}
-	.tag {
-		padding: 1px 8px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
+	.pill {
 		color: var(--text-2);
-		background: var(--surface-hover);
 	}
-	.tag.this {
+	.pill.this {
 		color: var(--accent);
 		background: color-mix(in oklab, var(--accent) 14%, transparent);
 	}

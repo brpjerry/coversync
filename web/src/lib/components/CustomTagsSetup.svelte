@@ -107,7 +107,8 @@
 							aria-label={`Collection ${i + 1}`}
 						/>
 						<button
-							class="remove"
+							class="icon-btn sm"
+							style:--size="30px"
 							aria-label={`Remove collection ${i + 1}`}
 							onclick={() => setup.collections.splice(i, 1)}
 						>
@@ -169,7 +170,8 @@
 								/>
 							</div>
 							<button
-								class="remove"
+								class="icon-btn sm"
+								style:--size="30px"
 								aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
 								onclick={() => setup.removeCustomTag(i)}
 							>
@@ -245,18 +247,6 @@
 	}
 	.row-err {
 		color: var(--danger);
-	}
-	.remove {
-		display: grid;
-		place-items: center;
-		width: 30px;
-		height: 30px;
-		border-radius: 8px;
-		color: var(--text-3);
-	}
-	.remove:hover {
-		color: var(--text);
-		background: color-mix(in oklab, var(--text) 8%, transparent);
 	}
 	.hint {
 		margin: 0;
