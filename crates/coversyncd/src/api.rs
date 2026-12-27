@@ -1610,37 +1610,71 @@ mod tests {
                 "CDTOC=1+96",
             ],
         );
-        std::fs::create_dir_all(dir.path().join("library")).unwrap();
-        let state = crate::test_state(dir.path());
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(dir.path().join("library").display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
-        let albums = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let library = dir.path().join("library");
+        let state = state_over(dir.path(), Some(&inbox), Some(&library));
+        let albums = listed(&state, Collection::Inbox);
         assert_eq!(albums.len(), 1);
         let id = albums[0].id.clone();
         (state, id, dir)
+    }
+
+    /// A daemon's state in `dir`, over the Inbox and Library folders given, scanned.
+    fn state_over(dir: &FsPath, inbox: Option<&FsPath>, library: Option<&FsPath>) -> Shared {
+        let state = crate::test_state(dir);
+        let named = |folder: &FsPath| Some(folder.display().to_string());
+        if let Some(inbox) = inbox {
+            let setup = InboxSetup {
+                folder: named(inbox),
+                ..Default::default()
+            };
+            state.lib.set_inbox_setup(setup).unwrap();
+        }
+        if let Some(library) = library {
+            let setup = LibrarySetup {
+                folder: named(library),
+                ..Default::default()
+            };
+            state.lib.set_library_setup(setup).unwrap();
+        }
+        rescan_now(&state);
+        state
+    }
+
+    /// The albums of `collection`.
+    fn listed(state: &Shared, collection: Collection) -> Vec<coversync_core::model::Album> {
+        let splitter = coversync_core::split::Splitter::default();
+        state
+            .lib
+            .albums(collection, &[], &[], &splitter, &[], None)
+            .unwrap()
+    }
+
+    /// The folder preview of `structure`, for tracks in `collection` if given.
+    async fn preview(state: &Shared, structure: &str, collection: Option<&str>) -> Preview {
+        let query = PreviewQuery {
+            structure: structure.into(),
+            collection: collection.map(Into::into),
+            ..Default::default()
+        };
+        let previewed = structure_preview(State(state.clone()), Query(query)).await;
+        previewed.unwrap().0
+    }
+
+    /// The folder preview of a device's own `structure`.
+    async fn device_preview(state: &Shared, structure: &str) -> Preview {
+        let query = PreviewQuery {
+            structure: structure.into(),
+            device: true,
+            ..Default::default()
+        };
+        let previewed = structure_preview(State(state.clone()), Query(query)).await;
+        previewed.unwrap().0
+    }
+
+    /// Save Library setup as the web UI does.
+    async fn save_setup(state: &Shared, setup: LibrarySetup) -> SetupResponse {
+        let saved = save_library_setup(State(state.clone()), Json(setup)).await;
+        saved.unwrap().0
     }
 
     /// Tag values by kind.
@@ -1661,12 +1695,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_editor_reads_and_writes_every_kind() {
-        let (state, inbox_id, _dir) = daemon();
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let id = imported.album_id;
+        let (state, _, _dir) = daemon();
+        let id = import_titled(&state, "Record").await;
         let read = |id: &str| album_tags(State(state.clone()), Path(id.to_string()));
         let Json(tags) = read(&id).await.unwrap();
         assert_eq!(tags.tracks.len(), 1);
@@ -1682,9 +1712,9 @@ mod tests {
         assert_eq!(tags.version, detail.version);
 
         // Any kind, on its track; an empty value removes one.
-        let kinds = |values: &[(&str, &str)]| HashMap::from([(track.id, kinds(values))]);
+        let on_track = |values: &[(&str, &str)]| HashMap::from([(track.id, kinds(values))]);
         let body = TagWrite {
-            kinds: kinds(&[("label", "Lantis"), ("track_total", "1"), ("artist", "")]),
+            kinds: on_track(&[("label", "Lantis"), ("track_total", "1"), ("artist", "")]),
             ..Default::default()
         };
         let saved = put(&state, &id, Json(body)).await.unwrap();
@@ -1706,7 +1736,7 @@ mod tests {
         // value: refused, and nothing written.
         for bad in [("nope", "x"), ("rating", "5"), ("track_total", "many")] {
             let body = TagWrite {
-                kinds: kinds(&[bad, ("label", "Other")]),
+                kinds: on_track(&[bad, ("label", "Other")]),
                 ..Default::default()
             };
             let result = put(&state, &saved.album_id, Json(body)).await;
@@ -1736,17 +1766,7 @@ mod tests {
             state.lib.tag_reader(Collection::Inbox).unwrap(),
             Some(tags::reader(&[]))
         );
-        let albums = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&state, Collection::Inbox);
         assert_eq!(albums.len(), 1);
         // The import's plan: a track number the M4A can't hold isn't ready,
         // and says which track.
@@ -1772,40 +1792,24 @@ mod tests {
             plan.problems
         );
         // In the Library, where the editor writes.
-        let request =
-            serde_json::from_value(serde_json::json!({ "album_id": albums[0].id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let id = imported.album_id;
+        let id = import_titled(&state, "Record").await;
         let detail = state.lib.album(&id).unwrap().unwrap();
         assert_eq!(detail.tracks.len(), 2);
         assert!(detail.tracks[0].rel_path.ends_with(".flac"));
         let library = dir.path().join("library");
         let before = files_in(&library);
         // Publisher on every track: the FLAC (first) could take it, the M4A can't.
-        let kinds = detail
-            .tracks
-            .iter()
-            .map(|t| {
-                (
-                    t.id,
-                    HashMap::from([("publisher".to_string(), "Lantis".to_string())]),
-                )
-            })
-            .collect();
+        let publisher = kinds(&[("publisher", "Lantis")]);
+        let tracks = detail.tracks.iter();
         let body = TagWrite {
-            kinds,
+            kinds: tracks.map(|t| (t.id, publisher.clone())).collect(),
             ..Default::default()
         };
         let refused = put(&state, &id, Json(body)).await;
         // The FLAC is as it was, and the copy made of it is gone.
         assert!(files_in(&library) == before);
-        let Err(TagWriteError::Api(e)) = refused else {
-            panic!("not refused");
-        };
         // Named by the file that can't take it.
-        let said = format!("{e:?}");
+        let said = refusal(refused).1;
         assert!(
             said.contains(".m4a: ") && said.contains("Publisher"),
             "{said}"
@@ -1815,21 +1819,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_that_leaves_a_file_without_a_name_is_refused() {
-        let (state, inbox_id, _dir) = daemon();
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let detail = state.lib.album(&imported.album_id).unwrap().unwrap();
-        let track = detail.tracks[0].id;
+        let (state, _, _dir) = daemon();
+        let id = import_titled(&state, "Record").await;
+        let track = state.lib.album(&id).unwrap().unwrap().tracks[0].id;
         let body = TagWrite {
-            kinds: HashMap::from([(track, HashMap::from([("title".to_string(), String::new())]))]),
+            kinds: HashMap::from([(track, kinds(&[("title", "")]))]),
             ..Default::default()
         };
-        let refused = put(&state, &imported.album_id, Json(body)).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &id, Json(body)).await).1;
         assert!(said.contains("is missing Title"), "{said}");
         assert!(said.ends_with("Nothing was saved."), "{said}");
         let path = state.lib.track_path(track).unwrap().unwrap();
@@ -2295,13 +2292,10 @@ mod tests {
     async fn a_save_isnt_undone_over_later_changes() {
         let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
-        let genre = |g: &str| TagWrite {
-            album_kinds: kinds(&[("genre", g)]),
-            ..Default::default()
-        };
+        let jazz = || edit(genre("Jazz")).0;
         let run = [
-            save(&state, &album.album.id, genre("Jazz")).await,
-            save(&state, &other, genre("Jazz")).await,
+            save(&state, &album.album.id, jazz()).await,
+            save(&state, &other, jazz()).await,
         ];
         let run: Vec<i64> = run.iter().map(|s| s.save_id.unwrap()).collect();
         let path = root.join("Artist/Record/01 - Song 1.flac");
@@ -2332,7 +2326,7 @@ mod tests {
         let here = album.album.id;
         for (title, last_there) in [("Bonus disc", true), ("Other", false)] {
             let split = TagWrite {
-                album_kinds: kinds(&[("genre", title)]),
+                album_kinds: genre(title),
                 kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", title)]))]),
                 ..Default::default()
             };
@@ -2513,10 +2507,7 @@ mod tests {
         // A file where the tag's value would go does: refused, nothing written.
         std::fs::create_dir_all(root.join("Blues/Artist/Tape")).unwrap();
         std::fs::write(root.join("Blues/Artist/Tape/Song.mp3"), b"other").unwrap();
-        let refused = put(&state, &saved.album_id, edit(genre("0"))).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &saved.album_id, edit(genre("0"))).await).1;
         assert!(
             said.contains("Blues/Artist/Tape/Song.mp3 already exists"),
             "{said}"
@@ -2540,10 +2531,7 @@ mod tests {
         // The FLAC's vendor string isn't an encoder: a structure that needs
         // one says the file has none, as the tag editor shows it.
         set_structure(&state, "{encoder}/{title}");
-        let refused = put(&state, &saved.album_id, edit(genre("Jazz"))).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &saved.album_id, edit(genre("Jazz"))).await).1;
         assert!(said.contains("is missing Encoder"), "{said}");
     }
 
@@ -2612,10 +2600,7 @@ mod tests {
         let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let db = failing(&root, "UPDATE OF path ON tracks");
         let body = save_on(&base, kinds(&[("album", "Record 2")]));
-        let Err(TagWriteError::Api(ApiError(_, said))) = put(&state, &base.album.id, body).await
-        else {
-            panic!("saved");
-        };
+        let said = refusal(put(&state, &base.album.id, body).await).1;
         assert!(said.contains("disk full"), "{said}");
         for t in &base.tracks {
             let file = tags::read(&root.join(&t.rel_path), &[]).unwrap();
@@ -2690,16 +2675,13 @@ mod tests {
         let (state, inbox_id, _dir) = daemon();
         let mut heard = state.events.subscribe();
 
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
+        let imported = import_titled(&state, "Record").await;
         match heard.try_recv().unwrap() {
             Notice::Imported {
                 album_id,
                 inbox_id: from,
             } => {
-                assert_eq!(album_id, imported.album_id);
+                assert_eq!(album_id, imported);
                 assert_eq!(from, inbox_id);
                 assert_ne!(album_id, inbox_id);
             }
@@ -2707,9 +2689,8 @@ mod tests {
         }
 
         // An edit that keeps the album's id comes with no previous id.
-        let genre = kinds(&[("genre", "Rock")]);
-        let kept = put(&state, &imported.album_id, edit(genre)).await.unwrap();
-        assert_eq!(kept.album_id, imported.album_id);
+        let kept = put(&state, &imported, edit(genre("Rock"))).await.unwrap();
+        assert_eq!(kept.album_id, imported);
         match heard.try_recv().unwrap() {
             Notice::AlbumChanged {
                 id,
@@ -2717,7 +2698,7 @@ mod tests {
                 collection,
                 version,
             } => {
-                assert_eq!(id, imported.album_id);
+                assert_eq!(id, imported);
                 assert_eq!(previous_id, None);
                 assert_eq!(collection, Collection::Library);
                 // The version the album has after the edit, as its details give it.
@@ -2731,14 +2712,14 @@ mod tests {
 
         // A new album title gives the album a new id, and the old one comes along.
         let title = kinds(&[("album", "Another record")]);
-        let renamed = put(&state, &imported.album_id, edit(title)).await.unwrap();
-        assert_ne!(renamed.album_id, imported.album_id);
+        let renamed = put(&state, &imported, edit(title)).await.unwrap();
+        assert_ne!(renamed.album_id, imported);
         match heard.try_recv().unwrap() {
             Notice::AlbumChanged {
                 id, previous_id, ..
             } => {
                 assert_eq!(id, renamed.album_id);
-                assert_eq!(previous_id.as_deref(), Some(imported.album_id.as_str()));
+                assert_eq!(previous_id.as_deref(), Some(imported.as_str()));
             }
             other => panic!("{other:?}"),
         }
@@ -2784,23 +2765,17 @@ mod tests {
         let failed = || Snapshot::Failed { error: "x".into() };
         state.identify.stand_in("a", failed());
         // Saved as it was: kept.
-        let _ = save_library_setup(State(state.clone()), Json(library.clone()))
-            .await
-            .unwrap();
+        save_setup(&state, library.clone()).await;
         assert_eq!(state.identify.count(), 1);
         let mut phrases = library.clone();
         phrases.rules.split_at = vec!["vs.".into()];
-        let _ = save_library_setup(State(state.clone()), Json(phrases))
-            .await
-            .unwrap();
+        save_setup(&state, phrases).await;
         assert_eq!(state.identify.count(), 0);
         // The separator alone, from the setup as saved now.
         state.identify.stand_in("a", failed());
         let mut separator = state.lib.library_setup().unwrap();
         separator.rules.separator = " / ".into();
-        let _ = save_library_setup(State(state.clone()), Json(separator))
-            .await
-            .unwrap();
+        save_setup(&state, separator).await;
         assert_eq!(state.identify.count(), 0);
         // And the substitutions.
         state.identify.stand_in("a", failed());
@@ -2809,9 +2784,7 @@ mod tests {
             expression: "s/a/b/".into(),
             tags: vec!["title".into()],
         }];
-        let _ = save_library_setup(State(state.clone()), Json(substitutions))
-            .await
-            .unwrap();
+        save_setup(&state, substitutions).await;
         assert_eq!(state.identify.count(), 0);
     }
 
@@ -2833,9 +2806,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved(&mut heard), Some("appearance".into()));
         let library = state.lib.library_setup().unwrap();
-        let _ = save_library_setup(State(state.clone()), Json(library.clone()))
-            .await
-            .unwrap();
+        save_setup(&state, library.clone()).await;
         assert_eq!(saved(&mut heard), Some("library".into()));
         let inbox = serde_json::to_value(state.lib.inbox_setup().unwrap()).unwrap();
         let request = || serde_json::from_value(inbox.clone()).unwrap();
@@ -2897,15 +2868,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let inbox = dir.path().join("inbox");
         two_albums(&inbox);
-        let state = crate::test_state(dir.path());
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir.path(), Some(&inbox), None);
         (state, inbox, dir)
     }
 
@@ -2916,16 +2879,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
         two_albums(&root);
-        let state = crate::test_state(dir.path());
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(root.display().to_string()),
-                structure: "{album}/{track_number}".into(),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir.path(), None, Some(&root));
+        set_structure(&state, "{album}/{track_number}");
         (state, root, dir)
     }
 
@@ -2934,11 +2889,7 @@ mod tests {
         let album = [Collection::Library, Collection::Inbox]
             .into_iter()
             .find_map(|collection| {
-                let splitter = coversync_core::split::Splitter::default();
-                let albums = state
-                    .lib
-                    .albums(collection, &[], &[], &splitter, &[], None)
-                    .unwrap();
+                let albums = listed(state, collection);
                 albums.into_iter().find(|a| a.title == title)
             })
             .unwrap();
@@ -2984,6 +2935,15 @@ mod tests {
         write_tags(State(state.clone()), Path(id.to_string()), Json(body))
             .await
             .map(|Json(r)| r)
+    }
+
+    /// Why a save was refused, other than for a conflict.
+    fn refusal(result: Result<TagWriteResult, TagWriteError>) -> ApiError {
+        match result {
+            Err(TagWriteError::Api(e)) => e,
+            Err(TagWriteError::Conflict(_)) => panic!("a conflict"),
+            Ok(r) => panic!("saved {} files", r.files_written),
+        }
     }
 
     /// The album a save was refused with.
@@ -3290,29 +3250,16 @@ mod tests {
     async fn scans_and_tag_saves_hash_automatically_and_queue_behind_an_active_pass() {
         use coversync_core::hashes;
         use std::sync::atomic::Ordering;
-        use std::time::Duration;
 
         let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // Laid out as `track` lays files, so a save doesn't move them.
-        let mut setup = state.lib.library_setup().unwrap();
-        setup.structure = "{album}/{track_number}".into();
-        state.lib.set_library_setup(setup).unwrap();
-        let root = std::path::PathBuf::from(state.lib.library_setup().unwrap().folder.unwrap());
+        set_structure(&state, "{album}/{track_number}");
+        let root = state.lib.library_folder().unwrap().unwrap();
         for n in 1..=3 {
             track(&root, "Library album", n);
         }
-        let mut heard = state.events.subscribe();
-        crate::spawn_scan(state.clone());
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if matches!(heard.recv().await.unwrap(), Notice::ScanFinished(_)) {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        scanned(&state).await;
         // Scan completion schedules the pass before yielding its task.
         wait_idle(&state).await;
         let before = state.lib.library_hashes().unwrap();
@@ -3324,20 +3271,8 @@ mod tests {
             serde_json::json!({"id": library.id, "generation": library.generation})
         );
         assert!(!report.hashes.running);
-        let id = state
-            .lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
-        let base = state.lib.album(&id).unwrap().unwrap();
+        let base = detail(&state, "Library album");
+        let id = base.album.id.clone();
 
         // Hold the lock as a running pass does. An API save during it must
         // arrange another pass, which later requests join.
@@ -3386,12 +3321,8 @@ mod tests {
             8,
         );
         let failed = put(&state, &base.album.id, save_on(&base, genre("Rock"))).await;
-        match failed {
-            Err(TagWriteError::Api(ApiError(_, message))) => {
-                assert!(message.contains("02"), "names the file: {message}")
-            }
-            _ => panic!("saved"),
-        }
+        let message = refusal(failed).1;
+        assert!(message.contains("02"), "names the file: {message}");
         let first = state.lib.track_path(base.tracks[0].id).unwrap().unwrap();
         assert_eq!(tags::read(&first, &[]).unwrap().genre, None);
         assert_eq!(detail(&state, "Record").version, base.version);
@@ -3419,13 +3350,8 @@ mod tests {
         with_library(&state, &inbox);
         // Inbox files are read-only.
         let other = detail(&state, "Other");
-        match put(&state, &other.album.id, save_on(&other, genre("Rock"))).await {
-            Err(TagWriteError::Api(ApiError(status, _))) => {
-                assert_eq!(status, StatusCode::FORBIDDEN)
-            }
-            Err(TagWriteError::Conflict(_)) => panic!("a conflict"),
-            Ok(_) => panic!("written"),
-        }
+        let refused = put(&state, &other.album.id, save_on(&other, genre("Rock"))).await;
+        assert_eq!(refusal(refused).0, StatusCode::FORBIDDEN);
         assert_eq!(genres(&state, &other), [None, None]);
 
         // A Library album, renamed: a save made on it as it is now, sent to the
@@ -3613,14 +3539,8 @@ mod tests {
 
     /// The titles of a collection's albums, sorted.
     fn titles(state: &Shared, collection: Collection) -> Vec<String> {
-        let splitter = coversync_core::split::Splitter::default();
-        let mut t: Vec<String> = state
-            .lib
-            .albums(collection, &[], &[], &splitter, &[], None)
-            .unwrap()
-            .into_iter()
-            .map(|a| a.title)
-            .collect();
+        let albums = listed(state, collection).into_iter();
+        let mut t: Vec<String> = albums.map(|a| a.title).collect();
         t.sort();
         t
     }
@@ -3725,15 +3645,7 @@ mod tests {
             );
         }
         std::fs::write(inbox.join("Mixed/notes.txt"), b"notes").unwrap();
-        let state = crate::test_state(dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir, Some(&inbox), None);
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         delete_ids(&state, &[detail(&state, "A").album.id])
@@ -3759,15 +3671,7 @@ mod tests {
             &["ARTIST=Artist", "ALBUM=A", "TITLE=Song"],
         );
         std::fs::write(dir.join("Music/notes.txt"), b"notes").unwrap();
-        let state = crate::test_state(dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir, Some(&inbox), None);
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         delete_ids(&state, &[detail(&state, "A").album.id])
@@ -3919,15 +3823,7 @@ mod tests {
                 &["ARTIST=Artist", &format!("ALBUM={album}"), "TITLE=Song"],
             );
         }
-        let state = crate::test_state(dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir, Some(&inbox), None);
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let mixed = inbox.join("Mixed");
@@ -3960,9 +3856,7 @@ mod tests {
   {album_artist}/{album}
 {% endif %}
 /{title}"#;
-        let mut lib_setup = state.lib.library_setup().unwrap();
-        lib_setup.structure = structure.into();
-        state.lib.set_library_setup(lib_setup).unwrap();
+        set_structure(&state, structure);
 
         let Json(resp) = library_setup(State(state.clone())).await.unwrap();
         assert_eq!(
@@ -3972,17 +3866,7 @@ mod tests {
         assert_eq!(resp.structure_requires, ["album", "title"]);
 
         // Preview with no collection override -> else branch.
-        let Json(plain) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some(String::new()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let plain = preview(&state, structure, Some("")).await;
         assert_eq!(plain.error, None);
         assert_eq!(plain.requires, ["album", "title"]);
         assert!(
@@ -3996,17 +3880,7 @@ mod tests {
         );
 
         // Preview pretending the tracks are in "Soundtracks" -> first branch.
-        let Json(ost) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some("Soundtracks".into()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let ost = preview(&state, structure, Some("Soundtracks")).await;
         assert!(
             ost.examples[0]
                 .to
@@ -4018,17 +3892,8 @@ mod tests {
         );
 
         // Parse error carries line and column for the multi-line editor.
-        let Json(bad) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{album}/\n  {% if nope %}{title}{% endif %}/{title}".into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let broken = "{album}/\n  {% if nope %}{title}{% endif %}/{title}";
+        let bad = preview(&state, broken, None).await;
         assert!(bad.error.is_some());
         assert_eq!((bad.error_line, bad.error_column), (Some(2), Some(9)));
 
@@ -4047,17 +3912,7 @@ mod tests {
         }
 
         // Omitted collection keeps the track's own "Soundtracks" tag.
-        let Json(own) = structure_preview(
-            State(lib_state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let own = preview(&lib_state, structure, None).await;
         assert!(
             own.examples.iter().any(|e| e
                 .to
@@ -4068,17 +3923,7 @@ mod tests {
         );
 
         // Explicit empty collection clears the track's collection -> else branch.
-        let Json(cleared) = structure_preview(
-            State(lib_state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some(String::new()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let cleared = preview(&lib_state, structure, Some("")).await;
         assert!(
             cleared
                 .examples
@@ -4104,17 +3949,6 @@ mod tests {
     async fn a_devices_preview_gives_files_with_missing_tags_their_synced_path() {
         let (state, _, _dir) = editing_daemon();
         let structure = "{album_artist}/{year} - {album}/{title}";
-        let preview = |device| {
-            structure_preview(
-                State(state.clone()),
-                Query(PreviewQuery {
-                    structure: structure.into(),
-                    device,
-                    ..Default::default()
-                }),
-            )
-        };
-
         let settings = coversync_core::sync::DeviceSettings {
             structure: Some(structure.into()),
             ..Default::default()
@@ -4131,13 +3965,13 @@ mod tests {
                 .into_iter()
                 .map(|f| (f.source, f.path))
                 .collect();
-        let Json(device) = preview(true).await.unwrap();
+        let device = device_preview(&state, structure).await;
         assert!(!device.examples.is_empty());
         for e in &device.examples {
             assert_eq!(e.to.as_ref(), synced.get(&e.from));
         }
 
-        let Json(library) = preview(false).await.unwrap();
+        let library = preview(&state, structure, None).await;
         assert_eq!(library.examples[0].to, None);
         assert_eq!(library.examples[0].missing, ["year"]);
     }
@@ -4163,9 +3997,7 @@ mod tests {
             },
         ];
         ls.rules.required_tags = vec!["series".into()];
-        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        let saved_setup = save_setup(&state, ls).await;
         assert!(!saved_setup.adopted);
         assert_eq!(saved_setup.setup.rules.required_tags, ["series"]);
         assert_eq!(saved_setup.groups[0].id, "core");
@@ -4227,52 +4059,23 @@ mod tests {
         );
 
         // 2. Write `series` via PUT /api/albums/{id}/tags and read back via GET /api/albums/{id}/tags.
-        let albums = state
-            .lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &saved_setup.setup.rules.splitter(),
-                &[],
-                None,
-            )
-            .unwrap();
-        let album = &albums[0];
+        let album = &listed(&state, Collection::Library)[0];
         let Json(before) = album_tags(State(state.clone()), Path(album.id.clone()))
             .await
             .unwrap();
-        let track_kinds: HashMap<i64, HashMap<String, String>> = before
-            .tracks
-            .iter()
-            .map(|t| {
-                (
-                    t.id,
-                    HashMap::from([("series".to_string(), "Macross".to_string())]),
-                )
-            })
-            .collect();
-        let Json(written) = write_tags(
-            State(state.clone()),
-            Path(album.id.clone()),
-            Json(TagWrite {
-                kinds: track_kinds,
-                version: before.version.clone(),
-                base_tracks: Some(
-                    before
-                        .tracks
-                        .iter()
-                        .map(|t| BaseTrack {
-                            id: t.id,
-                            rel_path: t.rel_path.clone(),
-                        })
-                        .collect(),
-                ),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let base = before.tracks.iter().map(|t| BaseTrack {
+            id: t.id,
+            rel_path: t.rel_path.clone(),
+        });
+        let series = kinds(&[("series", "Macross")]);
+        let tracks = before.tracks.iter();
+        let body = Json(TagWrite {
+            kinds: tracks.map(|t| (t.id, series.clone())).collect(),
+            version: before.version.clone(),
+            base_tracks: Some(base.collect()),
+            ..Default::default()
+        });
+        let written = put(&state, &album.id, body).await.unwrap();
         let Json(after) = album_tags(State(state.clone()), Path(written.album_id.clone()))
             .await
             .unwrap();
@@ -4285,17 +4088,8 @@ mod tests {
         );
 
         // 3. Structure preview resolves `{series}` from the saved custom tags.
-        let Json(prev) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{% if series %}{series}/{% endif %}{album}/{title}".into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let by_series = "{% if series %}{series}/{% endif %}{album}/{title}";
+        let prev = preview(&state, by_series, None).await;
         assert!(prev.error.is_none(), "{:?}", prev.error);
         assert!(
             prev.examples
@@ -4318,7 +4112,7 @@ mod tests {
             .add_device("DAP", crate::auth::Scope::Sync, 1_700_000_000)
             .unwrap();
         let dev_settings = coversync_core::sync::DeviceSettings {
-            structure: Some("{% if series %}{series}/{% endif %}{album}/{title}".into()),
+            structure: Some(by_series.into()),
             ..Default::default()
         };
         store.set_device_sync(dev_id, &dev_settings).unwrap();
@@ -4336,9 +4130,7 @@ mod tests {
         store
             .set_device_sync(dev_id, &coversync_core::sync::DeviceSettings::default())
             .unwrap();
-        let Json(final_setup) = save_library_setup(State(state.clone()), Json(drop_series))
-            .await
-            .unwrap();
+        let final_setup = save_setup(&state, drop_series).await;
         assert!(!final_setup.kinds.iter().any(|k| k.id == "series"));
     }
 
@@ -4360,28 +4152,14 @@ mod tests {
         rescan_now(&state);
 
         // Preview of an accidental duplicated template fails statically with line/col.
-        let Json(bad) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let twice = "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}";
+        let bad = preview(&state, twice, None).await;
         assert!(bad.error.as_deref().is_some_and(|e| e.contains("{title}")));
         assert_eq!(bad.error_line, Some(1));
 
         // Preview of `{artist:10}/{album}/{title}` warns that Record splits.
-        let Json(warned) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{artist:10}/{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let by_artist = "{artist:10}/{album}/{title}";
+        let warned = preview(&state, by_artist, None).await;
         assert!(warned.error.is_none());
         assert!(
             warned
@@ -4393,16 +4171,7 @@ mod tests {
         );
 
         // Device structure preview skips the Library album-split warning.
-        let Json(dev_prev) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{artist:10}/{album}/{title}".into(),
-                device: true,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let dev_prev = device_preview(&state, by_artist).await;
         assert!(dev_prev.warning.is_none(), "{:?}", dev_prev.warning);
 
         // Disagreeing album-wide tags don't falsely trigger the structure-split warning.
@@ -4413,15 +4182,7 @@ mod tests {
         )
         .unwrap();
         rescan_now(&state);
-        let Json(stock) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{album_artist}/{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let stock = preview(&state, "{album_artist}/{album}/{title}", None).await;
         assert!(stock.warning.is_none(), "{:?}", stock.warning);
         // Restore Other's album_artist so Other can move cleanly in Move all below.
         tags::write(
@@ -4436,9 +4197,7 @@ mod tests {
         // while Other (same artist on both tracks) moves cleanly.
         let mut ls = state.lib.library_setup().unwrap();
         ls.structure = "{artist}/{album}/{title}".into();
-        let _ = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
         let moved = restructure_all(state.clone()).await.unwrap();
         assert_eq!(moved.albums, 1);
         assert!(
@@ -4461,18 +4220,11 @@ mod tests {
 
         // Saving an unrelated tag edit (genre) on Record under `{artist}/{album}/{title}`
         // is also refused rather than splitting Record and leaving cover.jpg behind.
-        let rec_detail = detail(&state, "Record");
-        let unrelated = put(
-            &state,
-            &rec_detail.album.id,
-            Json(TagWrite {
-                album_kinds: kinds(&[("genre", "Electronic")]),
-                ..Default::default()
-            }),
-        )
-        .await;
+        let id = detail(&state, "Record").album.id;
+        let ApiError(status, msg) = refusal(put(&state, &id, edit(genre("Electronic"))).await);
         assert!(
-            matches!(unrelated, Err(TagWriteError::Api(ApiError(StatusCode::UNPROCESSABLE_ENTITY, ref msg))) if msg.contains("split this album across 3 folders")),
+            status == StatusCode::UNPROCESSABLE_ENTITY
+                && msg.contains("split this album across 3 folders"),
             "unrelated tag edit should not split an already-splitting album"
         );
         assert!(rec.join("01.flac").exists());
@@ -4482,9 +4234,7 @@ mod tests {
         // (changing one track's album title via TagEditor) still succeeds.
         let mut ls = state.lib.library_setup().unwrap();
         ls.structure = "{album_artist}/{album}/{title}".into();
-        let _ = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
         let rec_detail = detail(&state, "Record");
         let first_track = rec_detail.tracks[0].id;
         let intentional = put(
@@ -4526,9 +4276,7 @@ mod tests {
         let mut ls = state.lib.library_setup().unwrap();
         ls.rules.custom_tags = custom.clone();
         // Default structure does not mention `series` or `mood_note`; neither is required.
-        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
 
         // Populate Library tracks with mixed-case custom tag values.
         let rec = lib_root.join("Record");
@@ -4571,24 +4319,10 @@ mod tests {
         assert_eq!(vals["series"], vec!["Made in Abyss", "nichijou"]);
         assert_eq!(vals["mood_note"], vec!["calm", "Upbeat"]);
 
-        let inbox_album = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &saved_setup.setup.rules.splitter(),
-                &[],
-                None,
-            )
-            .unwrap()
-            .into_iter()
-            .find(|a| a.title == "Incoming Album")
-            .unwrap();
         let Json(plan) = import_plan(
             State(state.clone()),
             Json(ImportRequest {
-                album_id: inbox_album.id.clone(),
+                album_id: detail(&state, "Incoming Album").album.id,
                 edits: HashMap::new(),
                 art: None,
                 musicbrainz_art: None,
