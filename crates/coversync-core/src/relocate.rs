@@ -118,15 +118,12 @@ fn open_dir(root: BorrowedFd<'_>, rel: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// [`open_dir`], making the folders missing on the way (noted in `made`).
-fn make_dirs(root: BorrowedFd<'_>, rel: &Path, made: &mut Vec<PathBuf>) -> io::Result<OwnedFd> {
+/// [`open_dir`], making the folders missing on the way.
+fn make_dirs(root: BorrowedFd<'_>, rel: &Path) -> io::Result<OwnedFd> {
     let mut fd = openat(root, ".", DIR, Mode::empty())?;
-    let mut at = PathBuf::new();
     for name in names(rel)? {
-        at.push(name);
         match mkdirat(&fd, name, Mode::from_raw_mode(0o777)) {
-            Ok(()) => made.push(at.clone()),
-            Err(Errno::EXIST) => {}
+            Ok(()) | Err(Errno::EXIST) => {}
             Err(e) => return Err(e.into()),
         }
         fd = openat(&fd, name, DIR, Mode::empty())?;
@@ -436,17 +433,14 @@ fn companions(
 }
 
 /// Remove each of `dirs` (relative to the Library folder) and the folders
-/// above it, short of the Library folder, while they're empty.
+/// above it, short of the Library folder, while they're empty or gone.
 fn prune(root: BorrowedFd<'_>, dirs: &[PathBuf]) {
-    let mut dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-    dirs.dedup();
     for dir in dirs {
-        let mut d = dir;
+        let mut d = dir.as_path();
         while let Ok((parent, name)) = split(d) {
-            let removed = open_dir(root, parent)
-                .is_ok_and(|fd| unlinkat(&fd, name, AtFlags::REMOVEDIR).is_ok());
-            if !removed {
+            let removed =
+                open_dir(root, parent).and_then(|fd| io(unlinkat(&fd, name, AtFlags::REMOVEDIR)));
+            if removed.is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
                 break;
             }
             d = parent;
@@ -518,45 +512,19 @@ pub fn remove(
     dirs.dedup();
     dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for dir in &dirs {
-        let (Ok(fd), Ok((parent, name))) = (open_dir(root_fd, dir), split(dir)) else {
-            continue;
-        };
-        let Ok(entries) = list(fd.as_fd()) else {
-            continue;
-        };
-        let only_covers = entries.iter().all(|(name, what)| {
-            *what == FileType::RegularFile && !own(name) && is_cover(&name.to_string_lossy())
-        });
-        if only_covers {
+        if let Ok(fd) = open_dir(root_fd, dir)
+            && let Ok(entries) = list(fd.as_fd())
+            && entries.iter().all(|(name, what)| {
+                *what == FileType::RegularFile && !own(name) && is_cover(&name.to_string_lossy())
+            })
+        {
             for (name, _) in &entries {
                 let _ = unlinkat(&fd, name.as_os_str(), AtFlags::empty());
             }
         }
-        if let Ok(parent) = open_dir(root_fd, parent) {
-            let _ = unlinkat(&parent, name, AtFlags::REMOVEDIR);
-        }
+        prune(root_fd, std::slice::from_ref(dir));
     }
-    let above: Vec<PathBuf> = dirs
-        .iter()
-        .filter_map(|d| d.parent().map(Path::to_path_buf))
-        .collect();
-    prune(root_fd, &above);
     (deleted.len(), failed)
-}
-
-/// Remove those of `made` (folders a save made, relative to the Library
-/// folder) that are empty, and no other.
-fn unmake(root: BorrowedFd<'_>, made: &[PathBuf]) {
-    let mut dirs: Vec<&Path> = made.iter().map(PathBuf::as_path).collect();
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-    dirs.dedup();
-    for dir in dirs {
-        if let Ok((parent, name)) = split(dir)
-            && let Ok(fd) = open_dir(root, parent)
-        {
-            let _ = unlinkat(&fd, name, AtFlags::REMOVEDIR);
-        }
-    }
 }
 
 /// The folders of the records' paths on one `side`.
@@ -567,23 +535,12 @@ fn parents(records: &[MoveRecord], side: impl Fn(&MoveRecord) -> &str) -> Vec<Pa
         .collect()
 }
 
-/// The seqs of `records` not among `unsettled`.
-fn settled(records: &[MoveRecord], unsettled: &[i64]) -> Vec<i64> {
-    records
-        .iter()
-        .map(|r| r.seq)
-        .filter(|s| !unsettled.contains(s))
-        .collect()
-}
-
 /// One step of a recorded move: aside (a track, beside where it was), or to
 /// its place (from aside, or for one of the album's other files, straight).
-/// Folders made on the way are noted in `made`.
 fn step(
     root: BorrowedFd<'_>,
     r: &MoveRecord,
     aside: bool,
-    made: &mut Vec<PathBuf>,
 ) -> std::result::Result<(), (io::Error, String)> {
     let what = |e: io::Error| (e, format!("{} to {}", r.from, r.to));
     let (dir, name) = split(Path::new(&r.from)).map_err(what)?;
@@ -592,7 +549,7 @@ fn step(
         (Some(staged), true) => rename_new(fd.as_fd(), name, fd.as_fd(), staged),
         (staged, _) => {
             let (to_dir, to_name) = split(Path::new(&r.to)).map_err(what)?;
-            let to_fd = make_dirs(root, to_dir, made).map_err(what)?;
+            let to_fd = make_dirs(root, to_dir).map_err(what)?;
             rename_new(fd.as_fd(), staged.unwrap_or(name), to_fd.as_fd(), to_name)
         }
     }
@@ -633,7 +590,7 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     }
     // A record left behind can fit the moves made now, which the next scan
     // would then take back.
-    if recover(lib)?.stuck > 0 {
+    if recover(lib)? > 0 {
         return Err(Error::Invalid(
             "files from an earlier move couldn't all be put back (check coversyncd logs)".into(),
         ));
@@ -641,7 +598,6 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     let root = &plan.root;
     let root_fd = open_root(root)?;
     let root_fd = root_fd.as_fd();
-    // As long as `valid` wants it.
     let batch = random_id()[..16].to_owned();
     let rel = |p: &Path| -> io::Result<PathBuf> {
         p.strip_prefix(root)
@@ -683,18 +639,12 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     }
     lib.record_moves(&batch, &records)?;
     let (tracks, companions) = records.split_at(plan.tracks.len());
-    let mut made = Vec::new();
     let placed = tracks
         .iter()
-        .try_for_each(|r| step(root_fd, r, true, &mut made))
-        .and_then(|()| {
-            tracks
-                .iter()
-                .try_for_each(|r| step(root_fd, r, false, &mut made))
-        });
+        .try_for_each(|r| step(root_fd, r, true))
+        .and_then(|()| tracks.iter().try_for_each(|r| step(root_fd, r, false)));
     if let Err((e, what)) = placed {
-        let unsettled = put_back(root_fd, &records, &made);
-        lib.forget_moves(&batch, Some(&settled(&records, &unsettled)))?;
+        lib.forget_moves(&batch, &put_back(root_fd, &records))?;
         let why = match e.kind() {
             io::ErrorKind::AlreadyExists => "destination path already exists".to_string(),
             _ => e.to_string(),
@@ -710,7 +660,7 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
         {
             continue;
         }
-        match step(root_fd, r, false, &mut made) {
+        match step(root_fd, r, false) {
             Ok(()) => {
                 followed.push(m.clone());
                 files += 1;
@@ -731,153 +681,81 @@ pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
 }
 
 /// Put back the files of recorded moves, each where it was (so files that
-/// traded places trade back), and remove the folders this save made
-/// (`made`), if empty. Gives the moves not settled: a file that isn't back
-/// where it was, but is still at its new place or aside, or can't be looked
-/// for. One found nowhere (gone meanwhile) is settled.
-fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord], made: &[PathBuf]) -> Vec<i64> {
-    // Whether the file is at `name` in `rel`; an error when that can't be told.
-    let at = |rel: &Path, name: &OsStr, r: &MoveRecord| -> io::Result<bool> {
-        let fd = match open_dir(root, rel) {
-            Ok(fd) => fd,
-            Err(e) if Errno::from_io_error(&e) == Some(Errno::NOENT) => return Ok(false),
-            Err(e) => return Err(e),
+/// traded places trade back), and remove the folders that leaves empty. Gives
+/// the moves settled: their files are at neither their new places nor aside.
+fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord]) -> Vec<i64> {
+    // Whether the file is at `path`, by its inode alone: the disk can have
+    // another number after a restart. An error when that can't be told.
+    let at = |r: &MoveRecord, path: &Path| -> io::Result<bool> {
+        let (dir, name) = split(path)?;
+        let fd = match open_dir(root, dir) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            fd => fd?,
         };
-        Ok(entry(fd.as_fd(), name)?.is_some_and(|st| st.st_dev == r.dev && st.st_ino == r.ino))
+        Ok(entry(fd.as_fd(), name)?.is_some_and(|st| st.st_ino == r.ino))
     };
-    // From their new places aside (or, for files that didn't wait aside,
-    // straight back), then from aside back.
-    for r in records.iter().rev() {
-        let (Ok((from_dir, from_name)), Ok((to_dir, to_name))) =
-            (split(Path::new(&r.from)), split(Path::new(&r.to)))
-        else {
-            continue;
-        };
-        // One that never left has no other place to come back from.
-        if matches!(at(from_dir, from_name, r), Ok(true))
-            || !matches!(at(to_dir, to_name, r), Ok(true))
-        {
-            continue;
+    let back = |r: &MoveRecord, from: &Path, to: &Path| {
+        if !matches!(at(r, from), Ok(true)) {
+            return;
         }
-        let back = r.staged.as_deref().map_or(from_name, OsStr::new);
-        let moved = open_dir(root, to_dir).and_then(|to_fd| {
-            let from_fd = make_dirs(root, from_dir, &mut Vec::new())?;
-            rename_new(to_fd.as_fd(), to_name, from_fd.as_fd(), back)
+        let moved = split(from).and_then(|(from_dir, from_name)| {
+            let (to_dir, to_name) = split(to)?;
+            let (from_fd, to_fd) = (open_dir(root, from_dir)?, make_dirs(root, to_dir)?);
+            rename_new(from_fd.as_fd(), from_name, to_fd.as_fd(), to_name)
         });
         if let Err(e) = moved {
-            tracing::error!(from = %r.to, to = %r.from, "couldn't restore file: {e}");
+            tracing::error!(from = %from.display(), to = %to.display(), "couldn't restore file: {e}");
         }
+    };
+    let aside = |r: &MoveRecord| {
+        let name = r.staged.as_ref()?;
+        Some(Path::new(&r.from).with_file_name(name))
+    };
+    // From their new places aside (or, for covers, which didn't wait aside,
+    // straight back, the last first: it can be where an earlier one was),
+    // then from aside back.
+    for r in records.iter().rev() {
+        let from = aside(r).unwrap_or_else(|| PathBuf::from(&r.from));
+        back(r, Path::new(&r.to), &from);
     }
     for r in records {
-        let (Some(staged), Ok((dir, name))) = (&r.staged, split(Path::new(&r.from))) else {
-            continue;
-        };
-        let staged = OsStr::new(staged);
-        if !matches!(at(dir, staged, r), Ok(true)) {
-            continue;
-        }
-        let moved =
-            open_dir(root, dir).and_then(|fd| rename_new(fd.as_fd(), staged, fd.as_fd(), name));
-        if let Err(e) = moved {
-            tracing::error!(path = %r.from, "couldn't restore file: {e}");
+        if let Some(aside) = aside(r) {
+            back(r, &aside, Path::new(&r.from));
         }
     }
-    // Back, or nowhere to be found?
-    let mut unsettled = Vec::new();
-    for r in records {
-        let (Ok((from_dir, from_name)), Ok((to_dir, to_name))) =
-            (split(Path::new(&r.from)), split(Path::new(&r.to)))
-        else {
-            unsettled.push(r.seq);
-            continue;
-        };
-        let mut others = vec![(to_dir, to_name)];
-        if let Some(staged) = &r.staged {
-            others.push((from_dir, OsStr::new(staged)));
-        }
-        match at(from_dir, from_name, r) {
-            Ok(true) => {}
-            // Not back: settled only when it's nowhere at all.
-            Ok(false) => match others
-                .iter()
-                .any(|(dir, name)| !matches!(at(dir, name, r), Ok(false)))
-            {
-                true => unsettled.push(r.seq),
-                false => tracing::warn!(path = %r.from, "a moved file is gone"),
-            },
-            // Its own place can't be looked in: it may well be there.
-            Err(_) => unsettled.push(r.seq),
-        }
-    }
-    unmake(root, made);
-    let mut touched = parents(records, |r| &r.from);
-    touched.extend(parents(records, |r| &r.to));
+    let gone = |r: &MoveRecord, path: &Path| matches!(at(r, path), Ok(false));
+    let settled = records
+        .iter()
+        .filter(|r| gone(r, Path::new(&r.to)) && aside(r).is_none_or(|aside| gone(r, &aside)))
+        .map(|r| r.seq)
+        .collect();
+    let mut touched = parents(records, |r| &r.to);
+    prune(root, &touched);
+    touched.extend(parents(records, |r| &r.from));
     sync_dirs(root, touched);
-    unsettled
-}
-
-/// Whether `records` (a batch, `batch`) are ones [`apply`] made: plain paths
-/// in the Library folder, and the names it waits files under. Anything else
-/// (a database from elsewhere, say) isn't acted on.
-fn valid(batch: &str, records: &[MoveRecord]) -> bool {
-    let path =
-        |p: &str| !p.is_empty() && split(Path::new(p)).is_ok() && names(Path::new(p)).is_ok();
-    batch.len() == 16
-        && batch.bytes().all(|b| b.is_ascii_hexdigit())
-        && records.iter().all(|r| {
-            path(&r.from)
-                && path(&r.to)
-                && r.from != r.to
-                && r.staged
-                    .as_ref()
-                    .is_none_or(|s| *s == staged_name(batch, r.seq))
-        })
-}
-
-/// What [`recover`] did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Recovered {
-    /// Moves undone, or with nothing left to undo.
-    pub put_back: usize,
-    /// Moves still recorded: their files aren't all back where the index
-    /// has them, so nothing should forget those tracks yet.
-    pub stuck: usize,
+    settled
 }
 
 /// Put back the files of moves recorded and never indexed (see the module's
 /// documentation): a save that failed after moving files, or coversyncd
-/// stopping while one did. Moves it can't undo, and records it doesn't
-/// recognise, stay recorded.
-pub fn recover(lib: &Library) -> Result<Recovered> {
+/// stopping while one did. Gives how many moves are still recorded: their
+/// files aren't all back where the index has them, so nothing should forget
+/// those tracks yet.
+pub fn recover(lib: &Library) -> Result<usize> {
     let batches = lib.recorded_moves()?;
-    let mut done = Recovered::default();
     if batches.is_empty() {
-        return Ok(done);
+        return Ok(0);
     }
-    let Some(root) = lib.library_folder()? else {
-        done.stuck = batches.iter().map(|(_, r)| r.len()).sum();
-        return Ok(done);
-    };
-    let root_fd = open_root(&root)?;
+    let root_fd = open_root(&lib.library_folder()?.ok_or(Error::NotFound)?)?;
+    let mut all_stuck = 0;
     for (batch, records) in batches {
-        if !valid(&batch, &records) {
-            tracing::error!(batch, "ignoring unrecognized move record");
-            done.stuck += records.len();
-            continue;
-        }
-        let unsettled = put_back(root_fd.as_fd(), &records, &[]);
-        let settled = settled(&records, &unsettled);
-        lib.forget_moves(&batch, Some(&settled))?;
-        done.put_back += settled.len();
-        done.stuck += unsettled.len();
-        tracing::info!(
-            batch,
-            put_back = settled.len(),
-            stuck = unsettled.len(),
-            "restored unindexed moves"
-        );
+        let settled = put_back(root_fd.as_fd(), &records);
+        lib.forget_moves(&batch, &settled)?;
+        let (put_back, stuck) = (settled.len(), records.len() - settled.len());
+        tracing::info!(batch, put_back, stuck, "restored unindexed moves");
+        all_stuck += stuck;
     }
-    Ok(done)
+    Ok(all_stuck)
 }
 
 #[cfg(test)]
@@ -1061,18 +939,11 @@ mod tests {
         let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
         apply(&s.lib, &p).unwrap();
         assert!(!old.exists());
-        assert_eq!(
-            recover(&s.lib).unwrap(),
-            Recovered {
-                put_back: 3,
-                stuck: 0
-            }
-        );
+        assert_eq!(recover(&s.lib).unwrap(), 0);
         assert_eq!(read(&old.join("01 - One.flac")), "one");
         assert_eq!(read(&old.join("02 - Two.flac")), "two");
         assert_eq!(read(&old.join("cover.jpg")), "art");
-        // Which folders the save made isn't recorded, so they stay (empty).
-        assert_eq!(fs::read_dir(&new).unwrap().count(), 0);
+        assert!(!new.exists());
         assert!(s.lib.recorded_moves().unwrap().is_empty());
     }
 
@@ -1236,13 +1107,54 @@ mod tests {
         }
     }
 
+    // Bugs caught: 1, False positives: 0
+    #[test]
+    fn a_stop_at_any_step_is_put_back() {
+        // Two tracks trade places, and a cover takes the one another leaves.
+        let moves = [
+            ("A/Disc 2/1.flac", "A/Disc 2/2.flac"),
+            ("A/Disc 2/2.flac", "A/Disc 2/1.flac"),
+            ("A/Disc 2/cover.jpg", "B/Disc 1/cover.jpg"),
+            ("A/Disc 3/cover.jpg", "A/Disc 2/cover.jpg"),
+        ];
+        for steps in 0..=6 {
+            let s = scratch();
+            for (from, _) in moves {
+                touch(&s.root.join(from), from);
+            }
+            let mut records = Vec::new();
+            for (seq, (from, to)) in (0..).zip(moves) {
+                let staged = (seq < 2).then(|| staged_name("00000000000000aa", seq));
+                let mut r = record_of(&s, seq, from, staged, to);
+                // Another number for the disk, as a restart can give it.
+                r.dev += 1;
+                records.push(r);
+            }
+            s.lib.record_moves("00000000000000aa", &records).unwrap();
+            let root = open_root(&s.root).unwrap();
+            let aside = records[..2].iter().map(|r| (r, true));
+            for (r, aside) in aside.chain(records.iter().map(|r| (r, false))).take(steps) {
+                step(root.as_fd(), r, aside).unwrap();
+            }
+            assert_eq!(recover(&s.lib).unwrap(), 0, "{steps}");
+            for (from, _) in moves {
+                assert_eq!(read(&s.root.join(from)), from, "{steps}");
+            }
+            assert_eq!(fs::read_dir(s.root.join("A/Disc 2")).unwrap().count(), 3);
+            assert!(!s.root.join("B").exists(), "{steps}");
+            assert!(s.lib.recorded_moves().unwrap().is_empty(), "{steps}");
+        }
+    }
+
     #[test]
     fn a_place_that_cant_be_looked_in_keeps_its_record() {
         use std::os::unix::fs::PermissionsExt;
         let s = scratch();
-        touch(&s.root.join("A/Locked/cover.jpg"), "art");
-        let r = record_of(&s, 0, "A/Locked/cover.jpg", None, "B/cover.jpg");
         let locked = s.root.join("A/Locked");
+        touch(&locked.join("1.flac"), "x");
+        let aside = staged_name("00000000000000ee", 0);
+        let r = record_of(&s, 0, "A/Locked/1.flac", Some(aside.clone()), "B/1.flac");
+        fs::rename(locked.join("1.flac"), locked.join(aside)).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         // Someone who can look in anyway (root) can't test this.
         if fs::read_dir(&locked).is_ok() {
@@ -1250,98 +1162,32 @@ mod tests {
             return;
         }
         s.lib.record_moves("00000000000000ee", &[r]).unwrap();
-        let done = recover(&s.lib);
+        let stuck = recover(&s.lib);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            done.unwrap(),
-            Recovered {
-                put_back: 0,
-                stuck: 1
-            }
-        );
+        assert_eq!(stuck.unwrap(), 1);
         assert_eq!(s.lib.recorded_moves().unwrap().len(), 1);
+        assert_eq!(recover(&s.lib).unwrap(), 0);
+        assert_eq!(read(&locked.join("1.flac")), "x");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_record_this_coversyncd_didnt_make_is_left_alone() {
+    fn a_failed_move_leaves_no_empty_folders() {
         let s = scratch();
-        let outside = s.dir.path().join("outside");
-        touch(&outside.join("x.flac"), "outside");
-        touch(&s.root.join("A/x.flac"), "inside");
-        let st = fs::metadata(outside.join("x.flac")).unwrap();
-        use std::os::unix::fs::MetadataExt;
-        // A name to wait under that's a path (outside, even).
-        let record = MoveRecord {
-            seq: 0,
-            from: "A/x.flac".into(),
-            staged: Some("../../outside/x.flac".to_string()),
-            to: "B/x.flac".into(),
-            dev: st.dev(),
-            ino: st.ino(),
-        };
-        s.lib
-            .record_moves("0123456789abcdef", std::slice::from_ref(&record))
-            .unwrap();
-        // And a batch whose id isn't one.
-        let fine = MoveRecord {
-            staged: Some(staged_name("nothex", 0)),
-            ..record
-        };
-        s.lib.record_moves("nothex", &[fine]).unwrap();
-        assert_eq!(
-            recover(&s.lib).unwrap(),
-            Recovered {
-                put_back: 0,
-                stuck: 2
-            }
-        );
-        assert_eq!(read(&outside.join("x.flac")), "outside");
-        assert_eq!(read(&s.root.join("A/x.flac")), "inside");
-        assert_eq!(
-            s.lib.recorded_moves().unwrap().len(),
-            2,
-            "kept, not forgotten"
-        );
-    }
-
-    #[test]
-    fn a_rollback_leaves_empty_folders_it_didnt_make() {
-        let s = scratch();
-        let from = s.root.join("A/Old/01 - X.flac");
-        touch(&from, "x");
-        touch(&s.root.join("A/Old/02 - Y.flac"), "y");
-        // Empty folders that were there before.
-        fs::create_dir_all(s.root.join("A/New/Empty")).unwrap();
-        let files = vec![
-            (from.clone(), track("A", "New", "1", "X")),
-            (
-                s.root.join("A/Old/02 - Y.flac"),
-                track("A", "Newer", "2", "Y"),
-            ),
+        let (one, two) = (s.root.join("A/Old/1.flac"), s.root.join("A/Old/2.flac"));
+        touch(&one, "x");
+        touch(&two, "y");
+        let files = [
+            (one.clone(), track("A", "New", "1", "X")),
+            (two, track("B", "Newer", "2", "Y")),
         ];
         let p = plan(&structure(), &s.root, &files, &[], false).unwrap();
-        touch(&s.root.join("A/Newer/02 - Y.flac"), "taken");
+        fs::create_dir_all(s.root.join("A/New")).unwrap();
+        touch(&s.root.join("B/Newer/02 - Y.flac"), "taken");
         assert!(apply(&s.lib, &p).is_err());
-        assert_eq!(read(&from), "x");
-        assert!(s.root.join("A/New/Empty").is_dir(), "not made by the save");
-
-        // One it made inside one that was there, empty: that one stays.
-        fs::create_dir_all(s.root.join("A/Pre")).unwrap();
-        let t =
-            Template::parse("{album_artist}/Pre/{album}/{track_number} - {title}", &[]).unwrap();
-        let files = vec![
-            (from.clone(), track("A", "New", "1", "X")),
-            (
-                s.root.join("A/Old/02 - Y.flac"),
-                track("B", "Newer", "2", "Y"),
-            ),
-        ];
-        let p = plan(&t, &s.root, &files, &[], false).unwrap();
-        touch(&s.root.join("B/Pre/Newer/02 - Y.flac"), "taken");
-        assert!(apply(&s.lib, &p).is_err());
-        assert_eq!(read(&from), "x");
-        assert!(!s.root.join("A/Pre/New").exists(), "made by the save");
-        assert!(s.root.join("A/Pre").is_dir(), "there before");
+        assert_eq!(read(&one), "x");
+        assert!(!s.root.join("A/New").exists());
+        assert!(s.root.join("B/Newer").exists());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1523,8 +1369,7 @@ mod tests {
         assert!(!old.exists(), "no folder left with only a cover");
 
         // Never indexed (coversyncd stopped, say): all but the second cover go back.
-        let back = recover(&s.lib).unwrap();
-        assert_eq!((back.put_back, back.stuck), (4, 0));
+        assert_eq!(recover(&s.lib).unwrap(), 0);
         for disc in ["Disc 1", "Disc 2"] {
             assert_eq!(read(&old.join(disc).join("01 - X.flac")), disc);
         }

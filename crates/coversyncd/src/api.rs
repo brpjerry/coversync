@@ -1840,29 +1840,21 @@ mod tests {
         .unwrap()
     }
 
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_scan_moves_left_stuck_keep_from_starting_is_announced_as_failed() {
-        let (state, _root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
-        // A record recovery won't act on (not one it made): stuck.
-        let stuck = coversync_core::db::MoveRecord {
-            seq: 0,
-            from: "A/x.flac".into(),
-            staged: Some("not-ours".into()),
-            to: "B/x.flac".into(),
-            dev: 0,
-            ino: 0,
-        };
-        state
-            .lib
-            .record_moves("00000000000000cc", &[stuck])
-            .unwrap();
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
+        let rel = &base.tracks[0].rel_path;
+        leave_aside(&state, &root, rel);
+        std::fs::write(root.join(rel), b"someone else's").unwrap();
         let p = scanned(&state).await;
         assert_eq!(p.phase, "failed");
         assert!(!p.running);
-        // Once the record's gone, scans finish again.
-        state.lib.forget_moves("00000000000000cc", None).unwrap();
+        // Its place free again, the file is back and scans finish.
+        std::fs::remove_file(root.join(rel)).unwrap();
         let p = scanned(&state).await;
         assert_eq!(p.phase, "idle");
+        assert_eq!(detail(&state, "Record").tracks[0].id, base.tracks[0].id);
     }
 
     // The record of a move put back, but never forgotten, fits the same move

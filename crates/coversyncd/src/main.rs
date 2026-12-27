@@ -240,12 +240,11 @@ pub(crate) fn spawn_scan(state: Shared) {
             // Any not back would be forgotten (their ids, dates and history
             // with them), so then there's no scan until they are.
             let moving = s.moving.blocking_write();
-            let recovered = coversync_core::relocate::recover(&s.lib)?;
+            let stuck = coversync_core::relocate::recover(&s.lib)?;
             drop(moving);
-            if recovered.stuck > 0 {
+            if stuck > 0 {
                 return Err(coversync_core::Error::Invalid(format!(
-                    "{} moved files couldn't be restored to their indexed paths; scanning paused until resolved",
-                    recovered.stuck
+                    "{stuck} moved files couldn't be restored to their indexed paths; scanning paused until resolved"
                 )));
             }
             scan::scan(&s.lib, &s.covers, &s.roots()?, &s.progress)

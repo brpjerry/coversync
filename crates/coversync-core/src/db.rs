@@ -584,6 +584,7 @@ pub struct MoveRecord {
     pub staged: Option<String>,
     /// Relative to the Library folder.
     pub to: String,
+    /// Not what tells the file: its disk can have another after a restart.
     pub dev: u64,
     pub ino: u64,
 }
@@ -2433,20 +2434,13 @@ impl Library {
         Ok(())
     }
 
-    /// Forget recorded moves: `seqs` of `batch`, or all of it.
-    pub fn forget_moves(&self, batch: &str, seqs: Option<&[i64]>) -> Result<()> {
+    /// Forget the recorded moves `seqs` of `batch`.
+    pub fn forget_moves(&self, batch: &str, seqs: &[i64]) -> Result<()> {
         let conn = self.conn();
-        match seqs {
-            None => {
-                conn.execute("DELETE FROM lib.moves WHERE batch = ?1", [batch])?;
-            }
-            Some(seqs) => {
-                let mut stmt =
-                    conn.prepare_cached("DELETE FROM lib.moves WHERE batch = ?1 AND seq = ?2")?;
-                for seq in seqs {
-                    stmt.execute(params![batch, seq])?;
-                }
-            }
+        let mut stmt =
+            conn.prepare_cached("DELETE FROM lib.moves WHERE batch = ?1 AND seq = ?2")?;
+        for seq in seqs {
+            stmt.execute(params![batch, seq])?;
         }
         Ok(())
     }
