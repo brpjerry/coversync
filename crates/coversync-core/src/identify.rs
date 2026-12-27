@@ -13,9 +13,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 
 use lofty::tag::TagType;
+use parking_lot::Mutex;
 use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -274,12 +275,7 @@ impl Evidence {
         }
     }
     fn release(&self, cache: &LookupCache, id: &str) -> Result<mb::Answer<Arc<Release>>> {
-        let cached = self
-            .releases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .cloned();
+        let cached = self.releases.lock().get(id).cloned();
         if let Some(r) = cached {
             return Ok(r);
         }
@@ -296,10 +292,7 @@ impl Evidence {
             r => r?,
         };
         let release = found.map(Arc::new);
-        self.releases
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_string(), release.clone());
+        self.releases.lock().insert(id.to_string(), release.clone());
         Ok(release)
     }
 

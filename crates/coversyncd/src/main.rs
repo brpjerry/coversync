@@ -131,18 +131,12 @@ impl AppState {
 
     /// The running scan's progress, or the last one's.
     pub(crate) fn scan_progress(&self) -> ScanProgress {
-        self.progress
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.progress.read().clone()
     }
 
     /// The running hash pass's progress, or the last one's.
     pub(crate) fn hash_progress(&self) -> HashProgress {
-        self.hashes
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.hashes.read().clone()
     }
 
     /// The folders to index, from the Inbox settings, and the open Library's.
@@ -260,7 +254,7 @@ pub(crate) fn spawn_scan(state: Shared) {
         // Once it has stopped, no `scan` notice can follow `scan_finished`.
         let _ = reporting.await;
         let progress = {
-            let mut p = state.progress.write().unwrap_or_else(|e| e.into_inner());
+            let mut p = state.progress.write();
             p.running = false;
             // One that didn't finish (or start: see recovery above) has no
             // count of its own to give.

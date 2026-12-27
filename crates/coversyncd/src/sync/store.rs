@@ -7,11 +7,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use coversync_core::opus::Made;
 use coversync_protocol::{Capabilities, EndReport, Fact, Failure};
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -166,16 +166,12 @@ impl Store {
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Run `f` in a transaction.
     fn transaction<T>(
         &self,
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let out = f(&tx)?;
         tx.commit()?;
@@ -184,7 +180,8 @@ impl Store {
 
     pub fn device(&self, id: i64) -> rusqlite::Result<DeviceState> {
         let found = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT epoch, capabilities, check_requested, sync_requested,
                     remove_other, changed_at, last
@@ -219,7 +216,7 @@ impl Store {
 
     /// What a starting session says about the device.
     pub fn session_started(&self, id: i64, capabilities: &Capabilities) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         conn.execute(
             "UPDATE sync_devices SET capabilities = ?2 WHERE device_id = ?1",
@@ -231,7 +228,7 @@ impl Store {
     /// Record the device's target and when it changed, if it's another than
     /// last seen.
     pub fn saw_target(&self, id: i64, target: &str, now: i64) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT INTO sync_devices (device_id, target, changed_at) VALUES (?1, ?2, ?3)
              ON CONFLICT (device_id) DO UPDATE SET target = excluded.target,
                  changed_at = excluded.changed_at
@@ -242,7 +239,7 @@ impl Store {
     }
 
     pub fn set_flag(&self, id: i64, flag: Flag, on: bool) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         let column = match flag {
             Flag::Check => "check_requested",
@@ -257,7 +254,7 @@ impl Store {
     }
 
     pub fn set_last(&self, id: i64, last: &LastSession) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         conn.execute(
             "UPDATE sync_devices SET last = ?2 WHERE device_id = ?1",
@@ -268,7 +265,7 @@ impl Store {
 
     /// The device's files: its inventory, other files, and held-back puts.
     pub fn files(&self, id: i64) -> rusqlite::Result<DeviceFiles> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let inventory = conn
             .prepare_cached(
                 "SELECT path, hash, size, track, album FROM sync_inventory WHERE device_id = ?1",
@@ -309,7 +306,7 @@ impl Store {
         after: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, Held)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         conn.prepare_cached(
             "SELECT path, hash, size, track, album FROM sync_inventory
              WHERE device_id = ?1 AND path > ?2
@@ -331,7 +328,7 @@ impl Store {
 
     /// Puts that failed on the device, newest first.
     pub fn failures(&self, id: i64) -> rusqlite::Result<Vec<FailedPut>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         conn.prepare_cached(
             "SELECT path, hash, error, detail FROM sync_failures
              WHERE device_id = ?1 ORDER BY at DESC, path",
@@ -372,7 +369,8 @@ impl Store {
 
     /// Let the failed puts be tried again.
     pub fn clear_failures(&self, id: i64) -> rusqlite::Result<()> {
-        self.conn()
+        self.conn
+            .lock()
             .execute("DELETE FROM sync_failures WHERE device_id = ?1", [id])?;
         Ok(())
     }
@@ -515,7 +513,7 @@ impl Store {
 
     /// Every cover file made, by (art version, width).
     pub fn covers(&self) -> rusqlite::Result<HashMap<(String, u32), CoverFile>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT version, width, hash, size, ext FROM sync_covers")?;
         stmt.query_map([], |r| {
             Ok((
@@ -531,7 +529,7 @@ impl Store {
     }
 
     pub fn add_cover(&self, version: &str, width: u32, file: &CoverFile) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT OR REPLACE INTO sync_covers (version, width, hash, size, ext)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![version, width, file.hash, file.size as i64, file.ext],
@@ -546,7 +544,7 @@ impl Store {
         keep: impl Fn(&str, u32) -> bool,
     ) -> rusqlite::Result<HashSet<String>> {
         let covers = self.covers()?;
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let mut kept = HashSet::new();
         for ((version, width), file) in covers {
@@ -565,7 +563,7 @@ impl Store {
 
     /// The Opus files made at a bitrate and art width, by their FLAC's hash.
     pub fn opus(&self, kbps: u32, width: u32) -> rusqlite::Result<HashMap<String, Made>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn
             .prepare("SELECT source, hash, size FROM sync_opus WHERE kbps = ?1 AND width = ?2")?;
         stmt.query_map([kbps, width], |r| {
@@ -582,7 +580,7 @@ impl Store {
 
     /// The Opus files that hold this audio at a bitrate, by hash.
     pub fn opus_of(&self, audio: &str, kbps: u32) -> rusqlite::Result<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt =
             conn.prepare("SELECT DISTINCT hash FROM sync_opus WHERE audio = ?1 AND kbps = ?2")?;
         stmt.query_map(params![audio, kbps], |r| r.get(0))?
@@ -597,7 +595,7 @@ impl Store {
         audio: &str,
         made: &Made,
     ) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT OR REPLACE INTO sync_opus (source, kbps, width, audio, hash, size)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![source, kbps, width, audio, made.hash, made.size as i64],
@@ -611,7 +609,7 @@ impl Store {
         &self,
         keep: impl Fn(&str, u32, u32) -> bool,
     ) -> rusqlite::Result<HashSet<String>> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let rows: Vec<(String, u32, u32, String)> = tx
             .prepare("SELECT source, kbps, width, hash FROM sync_opus")?

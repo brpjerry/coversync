@@ -29,8 +29,8 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -41,6 +41,7 @@ use coversync_core::now;
 use coversync_core::rules::Rules;
 use coversync_core::sync::{AudioFormat, device_paths};
 use coversync_protocol::Capabilities;
+use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
 
 use crate::Shared;
@@ -146,7 +147,7 @@ impl SyncState {
     /// Have the device's next target take in every Opus file made so far,
     /// also those other devices and listeners aren't told of yet.
     fn take_made(&self, device: i64) {
-        let mut targets = self.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut targets = self.targets.lock();
         if targets
             .get(&device)
             .is_some_and(|c| c.opus_made < self.opus.made())
@@ -157,10 +158,7 @@ impl SyncState {
 
     /// Let a removed device's state go.
     pub fn forget(&self, device: i64) {
-        self.targets
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&device);
+        self.targets.lock().remove(&device);
     }
 }
 
@@ -170,12 +168,7 @@ pub fn preparing_now(state: &Shared) -> bool {
     state.scan_progress().running
         || state.hash_progress().running
         || state.hash_pending.load(Ordering::SeqCst)
-        || !state
-            .sync
-            .making
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        || !state.sync.making.lock().is_empty()
         || state.sync.opus.running()
 }
 
@@ -203,7 +196,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
     };
     let (library, root) = state.lib.sync_location()?.ok_or_else(no_library)?;
     {
-        let cached = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = state.sync.targets.lock();
         if let Some(c) = cached.get(&device)
             && c.library == library
             && c.root == root
@@ -231,14 +224,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         std::fs::metadata(state.sync.cover_dir.join(format!("{}.{}", c.hash, c.ext)))
             .is_ok_and(|m| m.is_file() && m.len() == c.size)
     });
-    let failed = state
-        .sync
-        .failed_covers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .keys()
-        .cloned()
-        .collect();
+    let failed = state.sync.failed_covers.lock().keys().cloned().collect();
     let (opus, not_opus) = match sync.settings.audio.format {
         AudioFormat::Original => Default::default(),
         AudioFormat::Opus => state.sync.opus.files(&state.sync.store, &sync.settings)?,
@@ -261,7 +247,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
         .store
         .saw_target(device, &target.version, now())?;
     {
-        let mut targets = state.sync.targets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut targets = state.sync.targets.lock();
         targets.insert(
             device,
             Cached {
@@ -289,7 +275,7 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
 /// requests want it. A target doesn't ask for those that couldn't be made.
 fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
     let wanted: Vec<CoverWanted> = {
-        let mut making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
+        let mut making = state.sync.making.lock();
         wanted
             .into_iter()
             .filter(|w| making.insert((w.version.clone(), w.width)))
@@ -316,16 +302,10 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
                         .sync
                         .failed_covers
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
                         .insert(key.clone(), Instant::now());
                 }
             }
-            state
-                .sync
-                .making
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
+            state.sync.making.lock().remove(&key);
         }
         state.sync.covers.fetch_add(1, Ordering::SeqCst);
         state.sync.changed();
@@ -338,11 +318,7 @@ fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
 
 /// Let covers that couldn't be made a while ago be tried again.
 fn retry_covers(state: &Shared) {
-    let mut failed = state
-        .sync
-        .failed_covers
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let mut failed = state.sync.failed_covers.lock();
     let before = failed.len();
     failed.retain(|_, at| at.elapsed() < COVER_RETRY);
     if failed.len() < before {
@@ -355,7 +331,7 @@ fn retry_covers(state: &Shared) {
 fn tidy_covers(state: &Shared) -> anyhow::Result<()> {
     // Files being made aren't in the index yet: whoever makes them tidies
     // after. None are started meanwhile.
-    let making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
+    let making = state.sync.making.lock();
     if !making.is_empty() || state.lib.sync_location()?.is_none() {
         return Ok(());
     }

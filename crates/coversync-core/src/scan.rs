@@ -3,9 +3,10 @@
 #[cfg(feature = "server")]
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use parking_lot::RwLock;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 #[cfg(feature = "server")]
@@ -25,7 +26,7 @@ const BATCH: usize = 256;
 pub type Progress = Arc<RwLock<ScanProgress>>;
 
 fn update(progress: &Progress, f: impl FnOnce(&mut ScanProgress)) {
-    f(&mut progress.write().unwrap_or_else(|e| e.into_inner()));
+    f(&mut progress.write());
 }
 
 /// Multi-disc releases keep each disc in a `CD1`/`Disc 2` folder; treat the
