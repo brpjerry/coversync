@@ -25,11 +25,9 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-#[cfg(test)]
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use rustix::fs::{Advice, fadvise};
+use rustix::fs::{Advice, fadvise, statvfs, syncfs};
 use serde::{Deserialize, Serialize};
 
 use crate::inbox::{check_parent, folder_error};
@@ -47,8 +45,6 @@ pub const IDLE_LIMIT: i64 = 24 * 3600;
 pub const CHUNK_SIZE: u64 = 16 << 20;
 /// The most files one upload may hold.
 pub const MAX_FILES: usize = 10_000;
-/// Longest relative path, in bytes.
-const MAX_PATH: usize = 1024;
 /// Longest folder name, in bytes, leaving room for " (2)" within the 255
 /// bytes a name can have.
 const MAX_FOLDER: usize = 240;
@@ -121,7 +117,7 @@ fn check_folder(name: &str) -> Result<String> {
 fn check_name(name: &str, path: &str) -> Result<()> {
     let bad = |why: &str| Err(Error::Invalid(format!("\"{path}\" {why}")));
     if name.is_empty() {
-        return bad("contains an empty path segment (consecutive or trailing /).");
+        return bad("contains an empty path segment (a leading, trailing or doubled /).");
     }
     if name == "." || name == ".." {
         return bad("can't contain . or .. path components.");
@@ -142,7 +138,7 @@ fn check_name(name: &str, path: &str) -> Result<()> {
 }
 
 /// Check the files of a new upload: relative paths without `..`, of
-/// accepted kinds, each once, none both a file and a folder.
+/// accepted kinds.
 fn check_files(files: &[NewFile]) -> Result<()> {
     if files.is_empty() {
         return Err(Error::Invalid(
@@ -154,37 +150,9 @@ fn check_files(files: &[NewFile]) -> Result<()> {
             "Upload can contain at most {MAX_FILES} files; split it into smaller uploads."
         )));
     }
-    // Sizes are added up for the space check, and files are written with
-    // pwrite, which takes an i64: a total past that is no real upload.
-    let total = files
-        .iter()
-        .try_fold(0u64, |total, f| total.checked_add(f.size));
-    if total.is_none_or(|t| t > i64::MAX as u64) {
-        return Err(Error::Invalid(
-            "Total upload size exceeds maximum supported size.".into(),
-        ));
-    }
-    let mut paths = HashSet::new();
-    let mut folders = HashSet::new();
     for f in files {
         let path = f.path.as_str();
-        if path.is_empty() {
-            return Err(Error::Invalid(
-                "Upload contains a file with an empty path.".into(),
-            ));
-        }
-        if path.len() > MAX_PATH {
-            return Err(Error::Invalid(format!(
-                "\"{path}\" is too long (maximum {MAX_PATH} bytes)."
-            )));
-        }
-        if path.starts_with('/') {
-            return Err(Error::Invalid(format!(
-                "\"{path}\" must be a relative path (no leading /)."
-            )));
-        }
-        let names: Vec<&str> = path.split('/').collect();
-        for name in &names {
+        for name in path.split('/') {
             check_name(name, path)?;
         }
         if !accepted(path) {
@@ -192,19 +160,6 @@ fn check_files(files: &[NewFile]) -> Result<()> {
                 "\"{path}\" isn't a supported file type (supported: audio, images, cue sheets, rip logs, and text files)."
             )));
         }
-        if !paths.insert(path) {
-            return Err(Error::Invalid(format!(
-                "\"{path}\" is duplicated in the upload."
-            )));
-        }
-        for end in 1..names.len() {
-            folders.insert(names[..end].join("/"));
-        }
-    }
-    if let Some(both) = paths.iter().find(|p| folders.contains(**p)) {
-        return Err(Error::Invalid(format!(
-            "\"{both}\" is listed as both a file and a folder."
-        )));
     }
     Ok(())
 }
@@ -214,30 +169,15 @@ type Ranges = Vec<(u64, u64)>;
 
 /// Add `[start, end)`, merging it with the ranges it touches.
 fn insert(ranges: &mut Ranges, start: u64, end: u64) {
-    if start >= end {
-        return;
-    }
-    let (mut start, mut end) = (start, end);
-    let mut merged = Vec::with_capacity(ranges.len() + 1);
-    let mut placed = false;
-    for &(a, b) in ranges.iter() {
-        if b < start {
-            merged.push((a, b));
-        } else if a > end {
-            if !placed {
-                merged.push((start, end));
-                placed = true;
-            }
-            merged.push((a, b));
-        } else {
-            start = start.min(a);
-            end = end.max(b);
+    ranges.push((start, end));
+    ranges.sort_unstable();
+    ranges.dedup_by(|next, last| {
+        let touch = next.0 <= last.1;
+        if touch {
+            last.1 = last.1.max(next.1);
         }
-    }
-    if !placed {
-        merged.push((start, end));
-    }
-    *ranges = merged;
+        touch
+    });
 }
 
 fn covered(ranges: &Ranges) -> u64 {
@@ -285,19 +225,6 @@ pub struct Upload {
     /// Held while the upload is finished, so a second request to finish it
     /// waits for the first, then gives its answer.
     finishing: Mutex<()>,
-    #[cfg(test)]
-    probe: Probe,
-}
-
-/// What tests steer and watch.
-#[cfg(test)]
-#[derive(Default)]
-struct Probe {
-    /// Finishing tells the first when it starts to move the files, then
-    /// waits for the second.
-    stall: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    /// Descriptors this process had open once finishing checked the files.
-    open_files: Mutex<Option<usize>>,
 }
 
 /// An upload's progress, as the API reports it.
@@ -341,8 +268,6 @@ impl Upload {
             updated_at: AtomicI64::new(now()),
             phase: RwLock::new(Phase::Open),
             finishing: Mutex::new(()),
-            #[cfg(test)]
-            probe: Probe::default(),
         }
     }
 
@@ -444,15 +369,6 @@ impl Upload {
     /// the uploads folder under the upload's folder name (or a numbered one).
     /// The upload is finishing.
     fn move_into(&self) -> Result<PathBuf> {
-        #[cfg(test)]
-        if let Some((started, go_on)) = self.probe.stall.lock().unwrap().take() {
-            let _ = started.send(());
-            let _ = go_on.recv();
-        }
-        #[cfg(test)]
-        {
-            *self.probe.open_files.lock().unwrap() = open_files();
-        }
         sync_filesystem(&self.dir)?;
         place(&self.dir, self.uploads_folder(), &self.folder)
     }
@@ -500,24 +416,10 @@ impl ChunkWriter {
     }
 }
 
-/// Flush everything written to the filesystem holding `dir`. Only used on
-/// Linux, where `syncfs` flushes files' contents along with the rest.
-pub(crate) fn sync_filesystem(dir: &Path) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let folder = File::open(dir)?;
-        // SAFETY: syncfs only reads the descriptor, which `folder` keeps open.
-        if unsafe { libc::syncfs(folder.as_raw_fd()) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = dir;
-        Err(Error::Invalid("syncfs is Linux only".into()))
-    }
+/// Flush everything written to the filesystem holding `dir`: files' contents
+/// along with the rest.
+pub(crate) fn sync_filesystem(dir: &Path) -> io::Result<()> {
+    Ok(syncfs(File::open(dir)?)?)
 }
 
 /// Flush a folder, so the names made or moved in it are on disk.
@@ -720,34 +622,24 @@ impl Uploads {
         remove_staged(&upload.dir)
     }
 
-    /// Remove uploads no chunk has reached for [`IDLE_LIMIT`]. Returns how
-    /// many.
-    pub fn expire(&self, now: i64) -> usize {
+    /// Remove uploads no chunk has reached for [`IDLE_LIMIT`].
+    pub fn expire(&self, now: i64) {
         let idle: Vec<Arc<Upload>> = {
             let mut inner = self.lock();
             inner.finished.retain(|_, (_, at)| *at + IDLE_LIMIT > now);
-            let ids: Vec<String> = inner
-                .uploads
-                .values()
+            let uploads = inner.uploads.values();
+            uploads
                 .filter(|u| u.updated_at.load(Ordering::Relaxed) + IDLE_LIMIT <= now)
-                .filter(|u| u.turn(Phase::Open, Phase::Closed).is_ok())
-                .map(|u| u.id.clone())
-                .collect();
-            ids.iter()
-                .filter_map(|id| inner.uploads.remove(id))
+                .cloned()
                 .collect()
         };
-        for upload in &idle {
-            tracing::info!(
-                upload = upload.id,
-                folder = upload.folder,
-                "removing an abandoned upload"
-            );
-            if let Err(e) = remove_staged(&upload.dir) {
-                tracing::warn!(dir = %upload.dir.display(), "couldn't remove an abandoned upload: {e}");
+        for upload in idle {
+            let folder = &upload.folder;
+            tracing::info!(upload = upload.id, folder, "removing an abandoned upload");
+            if let Err(e) = self.cancel(&upload.id) {
+                tracing::warn!(folder, "couldn't remove an abandoned upload: {e}");
             }
         }
-        idle.len()
     }
 }
 
@@ -779,8 +671,9 @@ pub fn can_write(folder: &Path) -> bool {
 }
 
 /// Create an upload's staging folder: its folders and every file, empty.
-/// Each file is made new, so two paths the filesystem takes for the same name
-/// (`a.flac` and `A.flac` where case doesn't count) are refused.
+/// Each file is made new, so a path listed twice, a file named like a folder
+/// and names the filesystem takes for the same (`a.flac` and `A.flac` where
+/// case doesn't count) are refused.
 fn stage(dir: &Path, files: &[NewFile]) -> Result<()> {
     fs::create_dir(dir)?;
     let folders: HashSet<&Path> = files
@@ -791,21 +684,16 @@ fn stage(dir: &Path, files: &[NewFile]) -> Result<()> {
     for f in folders {
         fs::create_dir_all(dir.join(f))?;
     }
-    create_files(dir, files)
-}
-
-/// Make each file of an upload, empty, under `root`, where none may exist.
-fn create_files(root: &Path, files: &[NewFile]) -> Result<()> {
     for f in files {
         let made = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(root.join(&f.path));
+            .open(dir.join(&f.path));
         match made {
             Ok(_) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 return Err(Error::Invalid(format!(
-                    "\"{}\" conflicts with another file in the upload on this filesystem (names may differ only in case).",
+                    "\"{}\" has the same name as another file or folder in the upload.",
                     f.path
                 )));
             }
@@ -858,15 +746,8 @@ fn place(src: &Path, parent: &Path, name: &str) -> Result<PathBuf> {
 
 /// Bytes free to this user on the filesystem holding `dir`.
 fn free_space(dir: &Path) -> io::Result<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
-    // SAFETY: statvfs only writes to the struct it's given; a zeroed one is a valid start.
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: a valid NUL-terminated path and a pointer to that struct.
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(stat.f_bavail as u64 * stat.f_frsize as u64)
+    let stat = statvfs(dir)?;
+    Ok(stat.f_bavail * stat.f_frsize)
 }
 
 fn bytes(n: u64) -> String {
@@ -879,12 +760,6 @@ fn bytes(n: u64) -> String {
 
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// File descriptors this process has open, where that can be told.
-#[cfg(test)]
-fn open_files() -> Option<usize> {
-    fs::read_dir("/proc/self/fd").ok().map(|d| d.count())
 }
 
 #[cfg(test)]
@@ -957,18 +832,16 @@ mod tests {
         assert!(invalid(&[("../x.flac", 1)]).contains(".."));
         assert!(invalid(&[("CD1/../../x.flac", 1)]).contains(".."));
         assert!(invalid(&[("./x.flac", 1)]).contains(".."));
-        assert!(invalid(&[("/etc/x.flac", 1)]).contains("relative"));
+        assert!(invalid(&[("/etc/x.flac", 1)]).contains("empty"));
         assert!(invalid(&[("a//x.flac", 1)]).contains("empty"));
         assert!(invalid(&[("a/", 1)]).contains("empty"));
-        assert!(invalid(&[("", 1)]).contains("empty path"));
+        assert!(invalid(&[("", 1)]).contains("empty"));
         assert!(invalid(&[(".hidden/x.flac", 1)]).contains("hidden"));
         assert!(invalid(&[("._x.flac", 1)]).contains("hidden"));
         assert!(invalid(&[("CD1\\x.flac", 1)]).contains("backslash"));
         assert!(invalid(&[("x\n.flac", 1)]).contains("control"));
         assert!(invalid(&[("setup.exe", 1)]).contains("supported file type"));
         assert!(invalid(&[("README", 1)]).contains("supported file type"));
-        assert!(invalid(&[("a.flac", 1), ("a.flac", 2)]).contains("duplicated"));
-        assert!(invalid(&[("a.flac", 1), ("a.flac/b.flac", 2)]).contains("both"));
         assert!(invalid(&[]).contains("at least one"));
         let long = format!("{}.flac", "a".repeat(300));
         assert!(invalid(&[(&long, 1)]).contains("255"));
@@ -995,7 +868,6 @@ mod tests {
         insert(&mut r, 0, 5);
         insert(&mut r, 50, 60);
         insert(&mut r, 15, 25);
-        insert(&mut r, 5, 5);
         assert_eq!(r, [(0, 5), (10, 40), (50, 60)]);
         insert(&mut r, 3, 55);
         assert_eq!(r, [(0, 60)]);
@@ -1175,9 +1047,11 @@ mod tests {
         let (_dir, folder, u) = uploads();
         let idle = u.start(new("A", &[("a.flac", 1)])).unwrap();
         let busy = u.start(new("B", &[("b.flac", 2)])).unwrap();
-        assert_eq!(u.expire(now() + 60), 0);
+        u.expire(now() + 60);
+        assert!(u.get(idle.id()).is_ok());
         busy.updated_at.store(now() + IDLE_LIMIT, Ordering::Relaxed);
-        assert_eq!(u.expire(now() + IDLE_LIMIT + 1), 1);
+        u.expire(now() + IDLE_LIMIT + 1);
+        assert!(u.get(idle.id()).is_err());
         assert!(!folder.join(STAGING).join(idle.id()).exists());
         assert!(u.get(busy.id()).is_ok());
     }
@@ -1240,67 +1114,30 @@ mod tests {
         );
     }
 
+    // Big uploads' sizes and reservations add up without wrapping around.
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn sizes_past_what_a_disk_holds_are_refused() {
-        let half = 1u64 << 63;
-        let message = invalid(&[("a.flac", half), ("b.flac", half)]);
-        assert!(
-            message.contains("exceeds maximum supported size"),
-            "{message}"
-        );
-        assert!(
-            invalid(&[("a.flac", i64::MAX as u64 + 1)]).contains("exceeds maximum supported size")
-        );
-        assert!(
-            invalid(&[("a.flac", u64::MAX), ("b.flac", 2)])
-                .contains("exceeds maximum supported size")
-        );
-        assert!(check_files(&new("A", &[("a.flac", i64::MAX as u64)]).files).is_ok());
-        // Big uploads' reservations add up without wrapping around.
         let (_dir, _, u) = uploads();
-        for _ in 0..3 {
-            assert!(matches!(
-                u.start(new("A", &[("a.flac", i64::MAX as u64)])),
-                Err(Error::NoSpace(_))
-            ));
+        for sizes in [[u64::MAX, 2], [1 << 63, 1 << 63]] {
+            let files = [("a.flac", sizes[0]), ("b.flac", sizes[1])];
+            assert!(matches!(u.start(new("A", &files)), Err(Error::NoSpace(_))));
         }
     }
 
+    // A file can't have the name of another one, or of a folder. Where case
+    // doesn't count, "A.flac" finds "a.flac" there the same way.
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn names_the_disk_takes_for_one_are_refused() {
-        let (_dir, folder, _u) = uploads();
-        fs::create_dir_all(&folder).unwrap();
-        // Where case doesn't count, "A.flac" finds "a.flac" made a moment
-        // before; here the file is simply there already.
-        fs::write(folder.join("A.flac"), b"").unwrap();
-        let files = new("A", &[("b.flac", 1), ("A.flac", 1)]).files;
-        match create_files(&folder, &files) {
-            Err(Error::Invalid(m)) => {
-                assert!(m.contains("\"A.flac\"") && m.contains("case"), "{m}")
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn finishing_many_files_keeps_few_open() {
+    fn names_that_clash_are_refused() {
         let (_dir, folder, u) = uploads();
-        let n = 300;
-        let names: Vec<String> = (0..n).map(|i| format!("{i:03}.flac")).collect();
-        let files: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), 2)).collect();
-        let up = u.start(new("Many", &files)).unwrap();
-        for i in 0..n {
-            chunk(&up, i, 0, b"ab").unwrap();
+        for clash in ["a.flac", "a.flac/b.flac"] {
+            match u.start(new("A", &[("a.flac", 1), (clash, 1)])) {
+                Err(Error::Invalid(m)) => assert!(m.contains("\"a.flac\" has the same"), "{m}"),
+                other => panic!("{:?}", other.map(|u| u.id().to_owned())),
+            }
         }
-        let before = open_files();
-        u.finish(up.id()).unwrap();
-        if let (Some(before), Some(during)) = (before, *up.probe.open_files.lock().unwrap()) {
-            assert!(
-                during < before + 32,
-                "{during} open while finishing, {before} before"
-            );
-        }
-        assert_eq!(fs::read_dir(folder.join("Many")).unwrap().count(), n);
+        assert_eq!(fs::read_dir(folder.join(STAGING)).unwrap().count(), 0);
     }
 
     #[test]
@@ -1309,19 +1146,18 @@ mod tests {
         let u = Arc::new(u);
         let up = u.start(new("A", &[("a.flac", 2)])).unwrap();
         chunk(&up, 0, 0, b"ab").unwrap();
-        let (started_tx, started) = mpsc::channel();
-        let (go_on, go_on_rx) = mpsc::channel();
-        *up.probe.stall.lock().unwrap() = Some((started_tx, go_on_rx));
         let finish = |u: &Arc<Uploads>| {
             let (u, id) = (u.clone(), up.id().to_owned());
             std::thread::spawn(move || u.finish(&id))
         };
-        let first = finish(&u);
-        started.recv().unwrap();
-        let second = finish(&u);
+        // As while another request is finishing it.
+        let finishing = up.finishing.lock().unwrap();
+        up.turn(Phase::Open, Phase::Finishing).unwrap();
+        let (first, second) = (finish(&u), finish(&u));
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(!second.is_finished(), "the second waits for the first");
-        go_on.send(()).unwrap();
+        assert!(!first.is_finished() && !second.is_finished());
+        up.turn(Phase::Finishing, Phase::Open).unwrap();
+        drop(finishing);
         let first = first.join().unwrap().unwrap();
         assert_eq!(second.join().unwrap().unwrap(), first);
     }

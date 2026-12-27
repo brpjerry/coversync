@@ -159,10 +159,7 @@ fn found_art(lib: &Library, album_id: &str) -> Option<(Art, String)> {
 
 /// `access(2)` rather than mode bits, so read-only mounts count as not writable.
 pub fn writable(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(path.as_os_str().as_bytes())
-        // SAFETY: a valid NUL-terminated path; access only reads it.
-        .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0)
+    rustix::fs::access(path, rustix::fs::Access::WRITE_OK).is_ok()
 }
 
 /// Tag kinds every file must have before it can be imported: the rules'
@@ -700,7 +697,8 @@ pub fn execute(
         // Files, names and folders at once, before the originals leave: were
         // the power to go, neither they nor the copies might be left. By the
         // album's folder, as one above it can be a link to another disk.
-        crate::upload::sync_filesystem(written[0].parent().unwrap_or(&folder))
+        crate::upload::sync_filesystem(written[0].parent().unwrap_or(&folder))?;
+        Ok(())
     })();
     if let Err(e) = copied {
         for f in written.iter().chain(&art_files) {

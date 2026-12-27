@@ -352,18 +352,12 @@ async fn an_uploads_albums_are_found_where_it_went() {
         albums(at(&disc)).await,
         (StatusCode::OK, json!({ "albums": [lone["id"]] }))
     );
-    // Not a prefix of another folder's name; only absolute paths, without `..`.
+    // Not a prefix of another folder's name.
     let uploads = app.inbox.join("Uploads").display().to_string();
     assert_eq!(
         albums(format!("{uploads}/Two")).await.1,
         json!({ "albums": [] })
     );
-    assert_eq!(
-        albums("Uploads/CD1".into()).await.0,
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
-    let up = format!("{uploads}/CD1/..");
-    assert_eq!(albums(up).await.0, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

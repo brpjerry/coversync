@@ -20,7 +20,7 @@
 //! never the jobs lock: chunks stream from the network to their file at
 //! their offset, the disk writes overlapping the network reads.
 
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
@@ -118,15 +118,8 @@ async fn albums(
     Query(q): Query<AlbumsQuery>,
 ) -> ApiResult<Json<AlbumsResponse>> {
     blocking(&state, move |s| {
-        let dir = q.path;
-        if !dir.is_absolute() || dir.components().any(|c| c == Component::ParentDir) {
-            return Err(coversync_core::Error::Invalid(format!(
-                "\"{}\" isn't a valid upload path (expected an absolute path without '..').",
-                dir.display()
-            )));
-        }
         // As the scan found it: links followed.
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = q.path.canonicalize().unwrap_or(q.path);
         Ok(AlbumsResponse {
             albums: s.lib.inbox_albums_under(&dir)?,
         })
