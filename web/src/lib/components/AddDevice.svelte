@@ -359,10 +359,10 @@
 				<fieldset class="scopes">
 					<legend class="label">Permissions</legend>
 					{#each Object.entries(SCOPES) as [id, s] (id)}
-						<label class={['scope', { on: scope === id }]}>
+						<label class={['choice', { on: scope === id }]}>
 							<input type="radio" name="scope" value={id} bind:group={scope} />
-							<span class="scope-title">{s.label}</span>
-							<span class="scope-desc">{s.description}</span>
+							<span class="choice-title">{s.label}</span>
+							<span class="choice-desc">{s.description}</span>
 						</label>
 					{/each}
 				</fieldset>
@@ -395,7 +395,7 @@
 				{/if}
 
 				{#if insecure}
-					<div class="warn" role="note">
+					<div class="warn-box" role="note">
 						<TriangleAlert size={17} />
 						<p>
 							This page is served over plain <code>http://</code>. Pairing is blocked unless you
@@ -446,7 +446,7 @@
 					</p>
 				</div>
 				{#if insecure}
-					<div class="warn wide" role="note">
+					<div class="warn-box wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
 							Devices cannot pair over this <code>http://</code> address. Open coversync over
@@ -454,7 +454,7 @@
 						</p>
 					</div>
 				{:else if loopback}
-					<div class="warn wide" role="note">
+					<div class="warn-box wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
 							This loopback address only works on this computer. To pair another device, open
@@ -613,51 +613,6 @@
 	.scopes legend {
 		grid-column: 1 / -1;
 	}
-	.scope {
-		position: relative;
-		display: grid;
-		gap: 4px;
-		padding: 13px 40px 14px 15px;
-		border-radius: 14px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		cursor: pointer;
-		transition:
-			border-color 200ms,
-			background 200ms,
-			box-shadow 260ms;
-	}
-	.scope.on {
-		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 12%, transparent);
-	}
-	.scope input {
-		position: absolute;
-		top: 14px;
-		right: 14px;
-		appearance: none;
-		margin: 0;
-		width: 17px;
-		height: 17px;
-		border-radius: 999px;
-		border: 1.5px solid var(--border-strong);
-		background: var(--bg);
-		cursor: pointer;
-	}
-	.scope input:checked {
-		border-color: var(--accent);
-		box-shadow: inset 0 0 0 4px var(--bg-raised);
-		background: var(--accent);
-	}
-	.scope-title {
-		font-weight: 620;
-		font-size: 14.5px;
-	}
-	.scope-desc {
-		font-size: 13px;
-		color: var(--text-2);
-	}
 	.replace {
 		display: grid;
 		gap: 8px;
@@ -670,40 +625,16 @@
 		font-size: 14px;
 		cursor: pointer;
 	}
-	.check input {
-		width: 16px;
-		height: 16px;
-		margin: 0;
-		accent-color: var(--accent);
-	}
 	.hint {
-		margin: -4px 0 0 25px;
+		margin: -4px 0 0 27px;
 		font-size: 13px;
 		color: var(--text-3);
-	}
-	.warn {
-		display: flex;
-		gap: 10px;
-		padding: 12px 14px;
-		border-radius: 14px;
-		background: var(--warn-surface);
-		border: 1px solid var(--warn-border);
-		color: var(--warn-text);
-	}
-	.warn :global(svg) {
-		flex: none;
-		margin-top: 2px;
-		color: var(--warn);
-	}
-	.warn p {
-		margin: 0;
-		font-size: 13.5px;
 	}
 	.wide {
 		grid-column: 1 / -1;
 	}
 	code {
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 0.92em;
 	}
 	.error {
@@ -725,10 +656,7 @@
 		margin: 0 -22px;
 	}
 	.link-btn {
-		height: 32px;
 		margin-right: auto;
-		padding: 0 12px;
-		font-size: 13px;
 	}
 
 	.code-view {
@@ -745,7 +673,7 @@
 	}
 	.code {
 		margin: 0;
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 34px;
 		font-weight: 650;
 		letter-spacing: 0.08em;

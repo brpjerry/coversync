@@ -479,7 +479,6 @@
 	.editor-body {
 		display: grid;
 		grid-template-columns: auto minmax(0, 1fr);
-		align-items: stretch;
 		min-height: 64px;
 		max-height: 320px;
 		overflow: auto;
@@ -495,14 +494,13 @@
 		border-right: 1px solid var(--border);
 		background: var(--gutter-bg);
 		color: var(--text-3);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 12px;
 		line-height: 21px;
 		text-align: right;
 		user-select: none;
 	}
 	.gutter span {
-		display: block;
 		height: 21px;
 	}
 	.gutter span.error-line {
@@ -522,13 +520,11 @@
 		margin: 0;
 		padding: 10px 14px;
 		border: 0;
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 13.5px;
 		line-height: 21px;
-		letter-spacing: 0;
 		tab-size: 2;
 		white-space: pre;
-		word-spacing: normal;
 	}
 	.highlight {
 		pointer-events: none;
@@ -554,18 +550,12 @@
 		outline: 0;
 		background: transparent;
 		color: transparent;
-		-webkit-text-fill-color: transparent;
 		caret-color: var(--text);
 	}
 	.code-stack textarea::selection {
 		background: color-mix(in oklab, var(--accent) 32%, transparent);
-		color: transparent;
-		-webkit-text-fill-color: transparent;
 	}
 
-	.tok-plain {
-		color: var(--text);
-	}
 	.tok-var {
 		color: var(--accent);
 	}
@@ -587,9 +577,7 @@
 	.tok-string {
 		color: var(--hl-str);
 	}
-	.tok-slash {
-		color: var(--text-3);
-	}
+	.tok-slash,
 	.tok-legacy {
 		color: var(--text-3);
 	}
@@ -614,39 +602,13 @@
 	.from,
 	.path,
 	.prefix {
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 	}
 
 	.suggestions {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
-	}
-	.suggestion {
-		max-width: 100%;
-		padding: 5px 10px;
-		border-radius: 8px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
-		font-size: 12px;
-		text-align: left;
-		/* A structure with no spaces would otherwise widen the whole screen on phones. */
-		overflow-wrap: anywhere;
-		color: var(--text-2);
-		transition:
-			border-color 160ms,
-			color 160ms,
-			background 160ms;
-	}
-	.suggestion:hover {
-		border-color: var(--border-strong);
-		color: var(--text);
-	}
-	.suggestion.on {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
-		color: var(--text);
 	}
 
 	.preview {
@@ -787,7 +749,7 @@
 		border-radius: 6px;
 		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
 		background: color-mix(in oklab, var(--danger) 12%, transparent);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 11.5px;
 		font-weight: 600;
 		color: var(--danger);
@@ -812,7 +774,7 @@
 		padding: 4px 9px;
 		border-radius: 8px;
 		border: 1px dashed var(--border-strong);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 12px;
 		transition:
 			background 140ms,

@@ -31,6 +31,7 @@
 	--sidebar-w: 248px;
 	--font:
 		'Inter Variable', system-ui, 'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
+	--mono: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
 }
 
 /* The player's two rows on narrow screens (PlayerBar's breakpoint). */
@@ -292,6 +293,142 @@ button {
 .act:hover {
 	background: color-mix(in oklab, var(--accent) 22%, transparent);
 }
+/* An option on a card of its own, with its radio button in the corner. */
+.choice {
+	position: relative;
+	display: grid;
+	align-content: start;
+	gap: 4px;
+	padding: 14px 40px 16px 16px;
+	border-radius: 14px;
+	border: 1px solid var(--border);
+	background: var(--surface);
+	cursor: pointer;
+	transition:
+		border-color 200ms,
+		background 200ms,
+		box-shadow 260ms,
+		transform 200ms var(--ease-out);
+}
+.choice:hover:not(.on) {
+	border-color: var(--border-strong);
+	transform: translateY(-1px);
+}
+.choice.on {
+	border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+	box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 12%, transparent);
+}
+.choice input {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	appearance: none;
+	margin: 0;
+	width: 18px;
+	height: 18px;
+	border-radius: 999px;
+	border: 1.5px solid var(--border-strong);
+	background: var(--bg);
+	cursor: pointer;
+	transition:
+		border-color 160ms,
+		box-shadow 220ms var(--ease-spring);
+}
+.choice input:checked {
+	border-color: var(--accent);
+	box-shadow: inset 0 0 0 4px var(--bg-raised);
+	background: var(--accent);
+}
+.choice-title {
+	font-weight: 620;
+	font-size: 14.5px;
+}
+.choice-desc {
+	font-size: 13px;
+	color: var(--text-2);
+}
+
+/* Checkboxes: real inputs, with a check that draws in. */
+input[type='checkbox'] {
+	flex: none;
+	appearance: none;
+	margin: 0;
+	width: 18px;
+	height: 18px;
+	border-radius: 6px;
+	border: 1.5px solid var(--border-strong);
+	background: var(--bg);
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+	transition:
+		background 160ms,
+		border-color 160ms,
+		transform 160ms var(--ease-spring);
+}
+input[type='checkbox']::before {
+	content: '';
+	width: 10px;
+	height: 6px;
+	margin-top: -2px;
+	border: 2px solid var(--accent-ink);
+	border-top: 0;
+	border-right: 0;
+	transform: rotate(-45deg) scale(0);
+	transition: transform 220ms var(--ease-spring);
+}
+input[type='checkbox']:checked,
+input[type='checkbox']:indeterminate {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+input[type='checkbox']:checked::before {
+	transform: rotate(-45deg) scale(1);
+}
+input[type='checkbox']:indeterminate::before {
+	width: 8px;
+	height: 0;
+	margin-top: 0;
+	border-left: 0;
+	border-bottom: 2px solid var(--accent-ink);
+	transform: none;
+}
+input[type='checkbox']:active {
+	transform: scale(0.88);
+}
+input[type='checkbox']:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* Number fields without the browser's small arrows. */
+input[type='number'] {
+	appearance: textfield;
+}
+::-webkit-inner-spin-button {
+	appearance: none;
+}
+
+.warn-box {
+	display: flex;
+	gap: 10px;
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: var(--warn-surface);
+	border: 1px solid var(--warn-border);
+	color: var(--warn-text);
+	font-size: 13.5px;
+}
+.warn-box > svg {
+	flex: none;
+	margin-top: 2px;
+	color: var(--warn);
+}
+.warn-box p {
+	margin: 0;
+}
+
 .icon-btn {
 	display: inline-grid;
 	place-items: center;
