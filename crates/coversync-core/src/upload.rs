@@ -1150,11 +1150,13 @@ mod tests {
             let (u, id) = (u.clone(), up.id().to_owned());
             std::thread::spawn(move || u.finish(&id))
         };
-        // As a request that is finishing it holds it.
+        // As while another request is finishing it.
         let finishing = up.finishing.lock().unwrap();
+        up.turn(Phase::Open, Phase::Finishing).unwrap();
         let (first, second) = (finish(&u), finish(&u));
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(!first.is_finished() && !second.is_finished());
+        up.turn(Phase::Finishing, Phase::Open).unwrap();
         drop(finishing);
         let first = first.join().unwrap().unwrap();
         assert_eq!(second.join().unwrap().unwrap(), first);
