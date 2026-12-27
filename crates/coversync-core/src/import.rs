@@ -382,7 +382,7 @@ pub fn plan(
         if typed_ok && read.tag_type != lofty::tag::TagType::Ape && !to_write.is_empty() {
             let checked = match to_flac {
                 true => tags::check_flac_kinds(&to_write, custom),
-                false => tags::check_kinds(&path, &to_write, custom),
+                false => tags::check_kinds(&path, &to_write, custom).map(drop),
             };
             if let Err(e) = checked {
                 add_problem(&mut problems, on_track(e));

@@ -1526,31 +1526,40 @@ fn check_kept(tag: &Tag, set: &[(&'static rules::TagKind, String)]) -> Result<()
 /// at `path` as it is: everything a save would refuse (a kind its format
 /// has no field for, a value it would drop, a frame that can't be written
 /// back) is refused, so an album of mixed formats or files isn't left half
-/// edited. Pictures and the audio stream aren't decoded.
+/// edited. Gives the values [`read_kinds`] would then find. Pictures and the
+/// audio stream aren't decoded.
 pub fn check_kinds(
     path: &Path,
     kinds: &[(&str, String)],
     custom: &[rules::CustomTag],
-) -> Result<()> {
+) -> Result<HashMap<String, String>> {
     let (mut file, mut aside) = open_to_edit(path, tags_only(false))?;
-    apply_kinds(primary_tag_mut(&mut file), kinds, custom)?;
+    let mut tag = primary_tag_mut(&mut file).clone();
+    apply_kinds(&mut tag, kinds, custom)?;
     mark_replaced(&mut aside, kinds)?;
-    let unmapped_writes = unmapped_writes_in(kinds, custom);
-    let primary = file.primary_tag_type();
-    if primary != TagType::VorbisComments
-        && let Some(tag) = file.remove(primary)
-    {
+    if tag.tag_type() != TagType::VorbisComments {
         // Encoded whole: a frame the file already has that can't be written
         // (an ID3v2 timestamp of month 13) fails here, not on saving.
         let mut sink = std::io::sink();
         let options = WriteOptions::default();
-        match native(tag, &unmapped_writes, &aside)? {
-            Native::Id3v2(t) => t.dump_to(&mut sink, options),
-            Native::Ilst(t) => t.dump_to(&mut sink, options),
+        tag = match native(tag, &unmapped_writes_in(kinds, custom), &aside)? {
+            Native::Id3v2(t) => t.dump_to(&mut sink, options).map(|()| t.into()),
+            Native::Ilst(t) => t.dump_to(&mut sink, options).map(|()| t.into()),
         }
         .map_err(tag_err)?;
     }
-    Ok(())
+    let mut values = values_of(&tag);
+    read_unmapped_kinds(&tag, custom, &mut values);
+    // Vorbis comments get those lofty has no key for only as they're written.
+    for (id, value) in kinds {
+        if *id == rules::COLLECTION || rules::custom_tag(id, custom).is_some() {
+            values.remove(*id);
+            if !value.trim().is_empty() {
+                values.insert(id.to_string(), value.trim().to_string());
+            }
+        }
+    }
+    Ok(values)
 }
 
 /// Copy `src` to `dest` (which must not exist), setting `values` on the copy
@@ -1937,6 +1946,58 @@ mod tests {
     }
 
     // Bugs caught: 0, False positives: 0
+    // A preview of a save shows what the check gives.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_check_gives_the_values_a_write_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = [rules::CustomTag {
+            id: "series".into(),
+            label: "Series".into(),
+            scope: rules::CustomTagScope::Album,
+        }];
+        let path = |name: &str| dir.path().join(name);
+        flac(
+            &path("a.flac"),
+            &[
+                "ARTIST=One",
+                "ARTIST=Two",
+                "DISCNUMBER=01",
+                "TRACKNUMBER=02/09",
+                "DATE=2003-4-1",
+                "SERIES=Old",
+            ],
+        );
+        mp3_with_frames(
+            &path("a.mp3"),
+            4,
+            &[
+                ("TPOS", b"\x0301"),
+                ("TRCK", b"\x0302/09"),
+                ("TCON", b"\x0317"),
+                ("TXXX", b"\x03Series\0Old"),
+            ],
+        );
+        m4a(&path("a.m4a"));
+        for name in ["a.flac", "a.mp3", "a.m4a"] {
+            for edit in [
+                &[("title", " Song ")][..],
+                &[("disc_number", "02"), ("track_number", "007")],
+                &[("disc_number", "3/4"), ("disc_total", "05")],
+                &[("genre", "17"), ("date", "2004-05")],
+                &[("collection", "Saga"), ("series", " New ")],
+                &[("label", "Label"), ("grouping", "Group")],
+                &[("collection", ""), ("series", ""), ("disc_number", "")],
+            ] {
+                let kinds: Vec<_> = edit.iter().map(|(k, v)| (*k, v.to_string())).collect();
+                let checked = check_kinds(&path(name), &kinds, &custom).unwrap();
+                write(&path(name), &kinds, &custom).unwrap();
+                let read = read_kinds(&path(name), false, &custom).unwrap();
+                assert_eq!(checked, read.values, "{name} {edit:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_collection_and_custom_tags_are_held_in_each_formats_own_way() {
         use lofty::file::AudioFile;
@@ -2321,7 +2382,7 @@ mod tests {
             let title = [("title", "New".to_string())];
             let refused = |r: Result<()>| assert!(r.unwrap_err().to_string().contains("APE tag"));
             refused(write(&src, &title, &[]));
-            refused(check_kinds(&src, &title, &[]));
+            refused(check_kinds(&src, &title, &[]).map(drop));
             refused(copy_with_tags(&src, &dest, &title, None, false).map(drop));
             assert_eq!(fs::read(&src).unwrap(), before);
             assert!(!dest.exists());
