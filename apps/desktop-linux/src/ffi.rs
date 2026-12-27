@@ -95,9 +95,8 @@ pub mod qt {
         /// Takes the settings page away again.
         fn close_settings();
 
-        /// Opens the desktop's folder chooser. `folder_chosen(id, …)`
-        /// follows.
-        fn choose_folder(id: u64);
+        /// Opens the desktop's folder chooser. `folder_chosen` follows.
+        fn choose_folder();
 
         /// Closes the window, which ends [`run`].
         fn quit();
@@ -127,10 +126,9 @@ pub mod qt {
         /// button, or not.
         fn answered(id: u64, accepted: bool);
 
-        /// The folder chosen for `choose_folder(id)`: its path, or nothing
-        /// if the chooser was closed. `available` is false when the desktop
-        /// has no folder chooser to open.
-        fn folder_chosen(id: u64, path: &str, available: bool);
+        /// The folder chosen after `choose_folder`: its path, or nothing if
+        /// the chooser was closed.
+        fn folder_chosen(path: &str);
 
         /// Whether the page at `origin` may show notifications: asked when
         /// it asks for the permission.
@@ -139,8 +137,8 @@ pub mod qt {
         // Momentum's arithmetic: see `crate::momentum`.
 
         fn momentum_looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> bool;
-        /// Whether a coast starts, which `state` then is. `holding` says
-        /// whether `(held_x, held_y)` is a report held back.
+        /// Whether a coast starts; `state` is then how it begins. `holding`
+        /// says whether `(held_x, held_y)` is a report held back.
         fn momentum_coast_start(
             samples: &[Sample],
             holding: bool,
@@ -180,8 +178,8 @@ fn answered(id: u64, accepted: bool) {
     App::get().answered(id, accepted);
 }
 
-fn folder_chosen(id: u64, path: &str, available: bool) {
-    App::get().folder_chosen(id, path, available);
+fn folder_chosen(path: &str) {
+    App::get().folder_chosen(path);
 }
 
 fn may_notify(origin: &str) -> bool {
