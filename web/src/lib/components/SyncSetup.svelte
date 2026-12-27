@@ -2,7 +2,6 @@
 	import { onMount } from 'svelte';
 	import { fade, fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
-	import FolderSync from '@lucide/svelte/icons/folder-sync';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
 	import Smartphone from '@lucide/svelte/icons/smartphone';
@@ -202,31 +201,7 @@
 	{:else if !syncSetup.loaded}
 		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
 	{:else}
-		<section class="card" aria-labelledby="sync-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head">
-				<span class="card-icon"><FolderSync size={20} /></span>
-				<div>
-					<h2 id="sync-title">Sync</h2>
-					<p>
-						Keep phones, computers, and music players synced with your Library, each with its own
-						settings.
-					</p>
-				</div>
-			</header>
-			<div class="card-body toggles">
-				<Toggle
-					bind:checked={syncSetup.enabled}
-					label="Enable Sync"
-					description="Shows the Sync section in the sidebar."
-				/>
-			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="devices-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
+		<section class="card" aria-labelledby="devices-title" in:fly={{ y: 12, duration: 420 }}>
 			<header class="card-head with-action">
 				<span class="card-icon"><MonitorSmartphone size={20} /></span>
 				<div class="head-text">
@@ -552,7 +527,7 @@
 		<section
 			class="card"
 			aria-labelledby="pairing-title"
-			in:fly={{ y: 12, duration: 420, delay: 90 }}
+			in:fly={{ y: 12, duration: 420, delay: 60 }}
 		>
 			<header class="card-head">
 				<span class="card-icon"><KeyRound size={20} /></span>
@@ -593,9 +568,6 @@
 {/if}
 
 <style>
-	.toggles {
-		padding-top: 12px;
-	}
 	/* The button wraps under the text when there's no room beside it. */
 	.with-action {
 		flex-wrap: wrap;

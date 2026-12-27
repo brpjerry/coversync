@@ -572,16 +572,17 @@ def tour(d, out, tag, save):
 
 
 def revert(d, save):
-    """Flip Sync setup's switch and take it back; with --save, save it both ways, too."""
-    switch = "return document.querySelector('main [role=switch]').getAttribute('aria-checked')"
-    d.open_setup("Sync")
+    """Flip Preserve modification date and take it back; with --save, save it both ways, too."""
+    selector = "main .keep-added [role=switch]"
+    switch = f"return document.querySelector('{selector}').getAttribute('aria-checked')"
+    d.open_setup("Inbox")
     before = d.js(switch)
-    d.click("main [role=switch]")
-    check(d.js(switch) != before, "the Sync switch flips")
+    d.click(selector)
+    check(d.js(switch) != before, "Preserve modification date flips")
     d.click_text("main", "Revert")
     check(d.js(switch) == before, "Revert brings the old value back")
     for _ in range(2 if save else 0):
-        d.click("main [role=switch]")
+        d.click(selector)
         d.click_text("main", "Save")
         d.wait("return !document.querySelector('.savebar')")
 
@@ -592,7 +593,7 @@ def options():
     parser.add_argument("shots", type=Path, help="folder for the screenshots")
     parser.add_argument("--light", action="store_true", help="the light theme, not the dark one")
     parser.add_argument("--save", action="store_true",
-                        help="on the tour, also save the edits to Sync setup and an album's tags "
+                        help="on the tour, also save the edits to Inbox setup and an album's tags "
                              "(only against a scratch library)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--auth", action="store_true",

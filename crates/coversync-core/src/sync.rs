@@ -1,4 +1,4 @@
-//! Sync: the sidebar's Sync setting, and what each paired device gets.
+//! Sync: what each paired device gets.
 //!
 //! Every device gets the whole Library. coversyncd keeps each device's
 //! [`DeviceSettings`] with the device, and works out where each Library
@@ -17,19 +17,6 @@ use crate::rules::Rules;
 use crate::template::{self, Template};
 use crate::{Error, Result, art};
 pub use coversync_protocol::AutoSync;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SyncSetup {
-    /// Sync is on: the sidebar shows its Sync section.
-    pub enabled: bool,
-}
-
-impl Default for SyncSetup {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
 
 /// The art widths a device can be limited to, in pixels.
 pub const ART_WIDTHS: RangeInclusive<u32> = 16..=16384;
@@ -473,14 +460,5 @@ mod tests {
         };
         let (got, _, _) = paths(&[("x/1.flac", track)], own);
         assert_eq!(got, ["Ado/Kyougen/Usseewa.flac"]);
-    }
-
-    #[test]
-    fn on_unless_turned_off() {
-        assert!(SyncSetup::default().enabled);
-        let empty: SyncSetup = serde_json::from_str("{}").unwrap();
-        assert!(empty.enabled);
-        let off: SyncSetup = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
-        assert!(!off.enabled);
     }
 }

@@ -397,11 +397,10 @@ This is an early-stage project designed for a single user with a password (see
   what each device holds, routine syncs don't need to scan the device. Sync
   setup displays each device's last sync, remaining changes, failed files, and
   unrecognized files in its sync folder, along with **Sync now** and **Check
-  files**. The sidebar Sync section can be disabled in Sync setup. The client
-  sync engine (`crates/coversync-replica`), shared by all clients, executes
-  server plans into a local folder using concurrent downloads, verifying hashes
-  as data arrives, resuming interrupted transfers, and moving each file into
-  place only once complete.
+  files**. The client sync engine (`crates/coversync-replica`), shared by all
+  clients, executes server plans into a local folder using concurrent downloads,
+  verifying hashes as data arrives, resuming interrupted transfers, and moving
+  each file into place only once complete.
 - **Live updates**: tag edits, imports, saved settings, and scans appear in all
   other open browser tabs immediately without reloading. Updates arrive over the
   daemon's event stream at `/api/events`; when the stream drops (for
