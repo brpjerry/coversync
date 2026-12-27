@@ -42,7 +42,7 @@
 }
 
 @media (prefers-color-scheme: light) {
-	:root:not([data-theme='dark']) {
+	:root {
 		color-scheme: light;
 		--bg: #f5f5f7;
 		--bg-raised: #ffffff;
@@ -560,6 +560,22 @@ input[type='number'] {
 	transform: scale(0.92);
 }
 
+/* What `--cover`, a cover's main color, gives an album: an accent for its
+   buttons and marks, and a tint to lie behind it. At one lightness every hue
+   reads about the same: white on the light theme's accent has a contrast of
+   4.7 or more on all of them, the dark theme's ink on its accent 6 or more.
+   The chroma is scaled, so gray covers stay gray. */
+.cover-colors {
+	--glow: light-dark(
+		oklch(from var(--cover, #7c8aa5) 0.51 min(c * 1.5, 0.17) h),
+		oklch(from var(--cover, #7c8aa5) clamp(0.7, l, 0.88) min(c * 1.5, 0.19) h)
+	);
+	--tint: light-dark(
+		oklch(from var(--cover, #7c8aa5) 0.92 min(c * 0.3, 0.03) h),
+		oklch(from var(--cover, #7c8aa5) 0.28 min(c * 0.5, 0.08) h)
+	);
+}
+
 /* A list or menu by its anchor: under it from its left edge, over it or from
    its right edge where only that has room, in the middle of the window where
    it is too wide for both. Too tall for both sides, it takes the roomier one
@@ -664,19 +680,6 @@ details[open] > summary > svg {
    then) 350-410 ms on each open, during which nothing moved. */
 :root {
 	view-transition-name: none;
-}
-/* Browsers with view transitions but not :active-view-transition (Chromium
-   111-124, Safari 18.0-18.1) can't time those fades, so there the window is
-   captured and crossfades, as it used to. */
-@supports not selector(:active-view-transition) {
-	:root {
-		view-transition-name: root;
-	}
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation-duration: 280ms;
-		animation-timing-function: var(--ease-out);
-	}
 }
 
 @media (prefers-reduced-motion: reduce) {

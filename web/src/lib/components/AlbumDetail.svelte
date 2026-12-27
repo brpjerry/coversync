@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
 	import Pause from '@lucide/svelte/icons/pause';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -21,7 +22,6 @@
 		type TagWriteResult
 	} from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
-	import { accent, shade } from '#lib/color.ts';
 	import { duration, longDuration, quality } from '#lib/format.ts';
 	import { describeIncomplete, withGaps } from '#lib/incomplete.ts';
 	import { player } from '#lib/player.svelte.ts';
@@ -220,7 +220,7 @@
 		try {
 			return document.documentElement.matches(':active-view-transition');
 		} catch {
-			return false; // Without the selector the whole window crossfades instead (see app.css).
+			return false; // Not known before Chromium 125.
 		}
 	}
 </script>
@@ -230,11 +230,10 @@
      which the moving snapshot stands for; a fade that turns back (Forward, say)
      shows it again. -->
 <div
-	class="sheet-wrap"
+	class="sheet-wrap cover-colors"
 	transition:fade|global={{ duration: morphing() ? 280 : 0, easing: expoOut }}
 	onintrostart={(e) => e.currentTarget.classList.remove('closing')}
-	style:--tint={shade(album.color, 14)}
-	style:--accent={accent(album.color)}
+	style:--cover={album.color}
 	onclick={(e) => e.target === e.currentTarget && onclose()}
 	role="presentation"
 >
@@ -386,7 +385,9 @@
 											>
 												<span class="no tabular">
 													{#if current && player.playing}
-														<span class="eq" aria-label="Playing"><i></i><i></i><i></i></span>
+														<span class="eq" aria-label="Playing">
+															<AudioLines size={16} />
+														</span>
 													{:else}
 														<span class="num">{t.track_no ?? index + 1}</span>
 														<span class="hover-play">
@@ -483,6 +484,7 @@
 
 <style>
 	.sheet-wrap {
+		--accent: var(--glow);
 		position: fixed;
 		inset: 0;
 		z-index: 30;
@@ -868,22 +870,7 @@
 	}
 	.eq {
 		display: flex;
-		align-items: flex-end;
-		gap: 2px;
-		height: 14px;
-	}
-	.eq i {
-		width: 3px;
-		height: 100%;
-		border-radius: 2px;
-		background: var(--accent);
-	}
-	/* Still, as on the album's card (AlbumCard.svelte). */
-	.eq i:nth-child(1) {
-		height: 60%;
-	}
-	.eq i:nth-child(3) {
-		height: 40%;
+		color: var(--accent);
 	}
 	.path {
 		margin: 24px 16px 0;
