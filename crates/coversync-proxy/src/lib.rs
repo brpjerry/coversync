@@ -61,7 +61,7 @@ use url::Url;
 pub use app::{AppCommands, HEADER as APP_HEADER, RESERVED as APP_PATH};
 pub use headers::SERVER as SERVER_HEADER;
 pub use jar::Cookies;
-pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFile, LocalFiles};
+pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFiles};
 pub use pair::{AboutApp, PAIR_TIMEOUT, PairError, PairLink, Paired, Token, pair};
 pub use unreachable::Unreachable;
 pub use upstream::{Upstream, UpstreamError};
@@ -475,8 +475,8 @@ async fn handle(State(proxy): State<Arc<Shared>>, req: Request) -> Response {
             timeout: proxy.page_timeout(),
         };
         let found = tokio::task::spawn_blocking(move || local.track(track, &asker)).await;
-        if let Ok(Some(file)) = found {
-            return local::serve(file, req.method(), req.headers());
+        if let Ok(Some(path)) = found {
+            return local::serve(path, req).await;
         }
     }
     proxy.forward(&upstream, req).await

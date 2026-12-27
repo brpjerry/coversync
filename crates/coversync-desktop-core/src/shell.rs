@@ -597,7 +597,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener};
 
-    use coversync_proxy::{Asker, LocalFile};
+    use coversync_proxy::Asker;
 
     use super::*;
     use crate::tokens::Memory;
@@ -665,7 +665,7 @@ mod tests {
     struct NoFiles;
 
     impl LocalFiles for NoFiles {
-        fn track(&self, _: i64, _: &Asker) -> Option<LocalFile> {
+        fn track(&self, _: i64, _: &Asker) -> Option<std::path::PathBuf> {
             None
         }
     }
