@@ -453,7 +453,8 @@ mod tests {
     // Every comment with a value arrives as the FLAC has it (order, repeats
     // and custom names included), with the gains for Opus players, and so do
     // the pictures, untouched unless wider than asked for. New tags on the
-    // same audio make the file encoding again would, from the old one.
+    // same audio make the file encoding again would, from the old one. Both
+    // play in full.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn tags_and_art_are_the_flacs_and_a_new_tag_encodes_nothing() {
@@ -502,6 +503,9 @@ mod tests {
         assert_eq!(got, ["TITLE=New"]);
         let small = Art::new(art[0].1.clone()).unwrap();
         assert_eq!((art[0].0, small.width, small.height), (front, 150, 100));
+        for made in [&a, &b] {
+            assert!(samples(&path(made), 1).abs_diff(144_000) <= 1);
+        }
         // Only what was made is there.
         assert_eq!(fs::read_dir(&made).unwrap().count(), 2);
 
