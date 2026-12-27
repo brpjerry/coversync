@@ -161,7 +161,8 @@ fn resolve(config: Config) -> Result<(String, PathBuf), String> {
     if let Some(file) = config.token_file() {
         return Err(format!(
             "The settings name a token file ({file}), which is no longer supported. Pair this \
-             computer in the coversync app, then turn sync off and on again in its settings."
+             computer in the coversync app and turn sync off and on again there, or remove \
+             \"token_file\" from the settings file."
         ));
     }
     let server = config.server.ok_or(

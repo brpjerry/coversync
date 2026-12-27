@@ -1077,14 +1077,15 @@ systemctl --user status coversync-agent    # what it's doing, in a line
   pairing, so the computer appears as a single device in Sync setup. A computer
   without the desktop app or without a keychain can't be paired. Tokens are kept
   by server address, so one server's is never sent to another. If you used
-  `coversync pair` or a token file with version 0.2.3 or older: a token in the
-  keychain goes on working, and with a token file the agent stops and asks you to
-  pair in the app.
+  `coversync pair` with version 0.2.3 or older, a token in the keychain goes on
+  working. With a token file, the agent stops and asks you to pair in the app: to
+  keep the device's sync settings, choose **Replace an existing device** and
+  **Manage and sync** in Add device.
 - **Local configuration** stores the server URL and sync folder path in
   `~/.config/io.github.brpjerry.coversync/sync.json`, which `coversync setup`
   reads and updates. The folder path is never sent to the server. All other sync
   options live in the device's settings in the server's Sync setup. To try other
-  settings once, run `coversync --config other.json run`.
+  settings, stop the agent and run `coversync --config other.json run`.
 - **When it syncs.** The agent holds the server's event stream open and syncs
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
@@ -1110,7 +1111,8 @@ systemctl --user status coversync-agent    # what it's doing, in a line
   **Sync now** will populate it.
 - **A rejected token** (when the device is removed) causes the agent
   to exit with status 3, preventing systemd from restarting it; re-pair and then
-  start the unit again. Exit status 2 means sync hasn't been configured yet.
+  start the unit again. Exit status 2 means the settings lack something or
+  still name a token file.
 
 ## Android app
 

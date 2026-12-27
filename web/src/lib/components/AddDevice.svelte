@@ -433,7 +433,7 @@
 					<ul class="steps">
 						<li><b>Phone:</b> scan the QR code.</li>
 						<li>
-							<b>Computer or CLI:</b> enter the server address and code.
+							<b>Computer:</b> enter the server address and code in the desktop app.
 						</li>
 					</ul>
 					<div class="server">
