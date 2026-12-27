@@ -1,71 +1,35 @@
-//! Library folder structure templates, e.g. `{album_artist}/{album}/{track_number} - {title}`.
-//!
-//! Variables are rule catalog ids (see `rules::CATALOG`) plus `{year}`. Each `/`
-//! starts a folder; the file extension is added automatically. `{track_number}`
-//! is zero-padded to two digits. `{album:40}` keeps at most 40 characters of
-//! the value, cut at a word break when one is close.
-//!
-//! Conditionals use Jinja-style `{% if ... %}` / `{% elif ... %}` /
-//! `{% else %}` / `{% endif %}` blocks, which may span multiple lines and
-//! multiple folders (`/`), and may nest:
+//! Library folder structure templates. The README has the whole syntax (Features,
+//! Library setup); this is what the code below relies on.
 //!
 //! ```text
+//! {% set disc %}{% if multi_disc %}{disc_number}-{% endif %}{% endset %}
 //! {% if collection == "Soundtracks" %}
-//!   {collection}/{album}
-//! {% elif collection %}
-//!   {collection}/{album_artist}/{album}
+//!   {collection}/{album:40}
 //! {% else %}
-//!   {album_artist}/{album}
+//!   {collection}/{album_artist}/{album}
 //! {% endif %}
-//! /{% if multi_disc %}{disc_number}-{% endif %}{% if not single %}{track_number} - {% endif %}{title}
+//! /{disc}<{track_number} - >{title}
 //! ```
 //!
-//! Conditions support tag presence (`collection`), exact equality/inequality
-//! (`collection == "Soundtracks"`, `collection != "Soundtracks"`), membership
-//! (`collection in ("Anime", "Games")`, `collection not in (...)`), boolean
-//! `and` / `or` / `not` / `( ... )`, and the album flags `multi_disc` and
-//! `single`. A quoted value ends at the next quote of its kind and can't hold
-//! `%}`. For tags that hold several values (artists, genres), `==` / `in`
-//! match if any split value matches, and an absent tag satisfies `!=` / `not in`.
-//! Newlines and indentation around line breaks are ignored so templates can be
-//! formatted across lines; inline spaces on a single line are kept.
+//! - `{name}`: a tag by its id in `rules::CATALOG`, or `{year}`. A tag that holds
+//!   several values gives its first (see [`split::pieces`]). `{collection}` is
+//!   optional wherever it is.
+//! - `{album:40}`: at most 40 characters, cut at a word break when one is close.
+//! - `/` starts a folder. One that's nothing but omitted parts is left out.
+//! - `{% if %}`: presence, `==`, `!=`, `in`, `not in`, `and`, `or`, `not`, `( )`, and
+//!   the flags `multi_disc` and `single`. Of several values any can match, and an
+//!   absent tag satisfies `!=` and `not in`. A quoted value ends at the next quote of
+//!   its kind and can't hold `%}`.
+//! - `{% set %}`: at the top level, before use. Its name goes before a tag's, takes no
+//!   length limit, and can't be used in conditions or `< >`.
+//! - `< >`: left out when a variable in it has no value, when it holds `{disc_number}`
+//!   and the album has one disc, or `{track_number}` and the album is a single.
+//! - Newlines and the indentation around them don't count; spaces within a line do.
 //!
-//! Reusable path fragments can be declared at the top level with `{% set %}`
-//! (before use) in either inline or block form:
-//!
-//! ```text
-//! {% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}
-//! {% set track_name %}
-//!   {% if multi_disc %}{disc_number}-{% endif %}{title}
-//! {% endset %}
-//! ```
-//!
-//! Declared variables expand wherever `{name}` appears in a path, also where a
-//! tag has that name, cannot take length limits (`{name:40}`), and cannot be
-//! used inside `{% if %}` conditions or legacy `< >` parts.
-//!
-//! Legacy optional parts in `< >` are also supported: `<{disc_number}->` is
-//! left out when a variable in it has no value, when it holds `{disc_number}`
-//! and the album has one disc, or when it holds `{track_number}` and the album
-//! is a single (one track on one disc). A folder that's nothing but omitted
-//! optional/conditional parts is left out with them. `{collection}` is optional
-//! wherever it is, as albums in none have no value: `{collection}/{album}` is
-//! just `{album}` for them.
-//!
-//! A tag that holds several values joined by Library setup's separator
-//! (artists, genres: see [`split::holds_several`]) gives a name its first:
-//! `{album_artist}` of `Ado;Eve` is `Ado`, and of `Unit (A;B);Eve`,
-//! `Unit (A;B)` (see [`split::pieces`]).
-//! The album's disc and track totals come from the `disc_total` and
-//! `track_total` values, or a `2/3` style number.
-//!
-//! Every name a template makes can be written on Windows, SMB shares and
-//! FAT32 or exFAT cards: values have the characters those can't hold
-//! replaced, a template's own text can't have them, names Windows keeps
-//! for devices (CON, NUL, COM1, …) get a `_` in front, and no name ends in
-//! a dot or space or is `..`. A folder name or a file's name before its
-//! extension is at most [`MAX_NAME`] bytes. How long a whole path may be is
-//! up to where it goes.
+//! Disc and track totals come from `disc_total` and `track_total`, or a `2/3` style
+//! number. Every name can be written on Windows, SMB shares and FAT32 or exFAT cards,
+//! and is at most [`MAX_NAME`] bytes before its extension; how long a whole path may
+//! be is up to where it goes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

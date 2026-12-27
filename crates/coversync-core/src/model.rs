@@ -127,11 +127,6 @@ pub struct Track {
     /// Path relative to the library root it was found under.
     pub rel_path: String,
     pub collection: Collection,
-    /// Paths (like `rel_path`) a tag save moved this Library track from,
-    /// under the same id: a client that knew it at one of them still has it.
-    /// Only an album's details list them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub moved_from: Vec<String>,
     /// True when hidden in the Library by Library setup's hide-tracks rules.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -170,11 +165,10 @@ pub struct Save {
 /// Which Library an index is of, and how far its changes go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LibraryVersion {
-    /// A random UUID. Another id is another Library, or this one restored from
-    /// an older copy, whose counter says nothing about the one before.
+    /// A random UUID.
     pub id: String,
-    /// Goes up with every change to the Library's tracks. Lower than a client
-    /// saw before, under the same id: restored from an older copy.
+    /// Goes up with every change to the Library's tracks. Lower than before
+    /// once the Library is restored from an older copy.
     pub generation: i64,
 }
 
