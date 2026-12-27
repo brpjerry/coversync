@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Read};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
@@ -1051,12 +1052,7 @@ pub(crate) fn new_beside(path: &Path) -> Result<(PathBuf, fs::File)> {
         let id = format!("{:x}-{n:x}", std::process::id());
         let copy = path.with_file_name(format!(".coversync-tmp-{id}{extension}"));
         let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
+        options.write(true).create_new(true).mode(0o600);
         match options.open(&copy) {
             Ok(file) => return Ok((copy, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -1579,13 +1575,9 @@ pub fn copy_with_tags_hashed(
     // Library files are coversync's to edit: the copy is its owner's to
     // read and write, though the original (in a read-only Inbox, say)
     // isn't.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = fs::metadata(tmp)?.permissions();
-        permissions.set_mode(permissions.mode() | 0o600);
-        fs::set_permissions(tmp, permissions)?;
-    }
+    let mut permissions = fs::metadata(tmp)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o600);
+    fs::set_permissions(tmp, permissions)?;
     let mut embedded = false;
     if !values.is_empty() || art.is_some() {
         // With the audio's properties, so damaged audio isn't imported.
@@ -2062,9 +2054,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn a_prepared_copy_is_private_and_named_to_its_owner_first() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let path = dir.join("a.flac");

@@ -15,7 +15,6 @@ pub mod identify;
 pub mod import;
 pub mod inbox;
 pub mod incomplete;
-#[cfg(unix)]
 pub mod kept;
 #[cfg(feature = "server")]
 pub mod lookups;
@@ -39,8 +38,7 @@ pub mod tags;
 pub mod template;
 #[cfg(feature = "server")]
 pub mod transcode;
-// It moves links as links, with Unix's calls.
-#[cfg(all(feature = "server", unix))]
+#[cfg(feature = "server")]
 pub mod trash;
 mod unread;
 #[cfg(feature = "server")]

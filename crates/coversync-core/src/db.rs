@@ -653,7 +653,6 @@ fn saves_schema(schema: &str) -> String {
 }
 
 /// A Library file a save wrote or moved (absolute paths).
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedFile {
     pub from: PathBuf,
@@ -663,7 +662,6 @@ pub struct SavedFile {
 }
 
 /// A track of a save that can be undone, and its file since the save.
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedTrack {
     pub id: i64,
@@ -2401,7 +2399,6 @@ impl Library {
     /// Remember a save made at `now` (Unix milliseconds) that wrote or moved
     /// `files`, once they're indexed as it left them. Returns its id; None
     /// when it did nothing.
-    #[cfg(unix)]
     pub fn record_save(&self, files: &[SavedFile], now: i64) -> Result<Option<i64>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -2471,7 +2468,6 @@ impl Library {
 
     /// The tracks save `id` wrote or moved, by id. Refused when it's no
     /// longer kept, or any has changed since.
-    #[cfg(unix)]
     pub fn saved_tracks(&self, id: i64) -> Result<Vec<SavedTrack>> {
         let conn = self.conn();
         let root = library_root(&conn)?.ok_or(Error::NotFound)?;

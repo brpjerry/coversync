@@ -253,7 +253,6 @@ fn a_move_import_takes_the_inbox_files() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_move_whose_flush_fails_leaves_the_originals() {
     use std::os::unix::fs::PermissionsExt;
@@ -407,7 +406,6 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
 
 /// Take every permission from `path` while `during` runs. False, with nothing
 /// run, for a user who reads files whatever their permissions (root).
-#[cfg(unix)]
 fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let before = fs::metadata(path).unwrap().permissions();
@@ -421,7 +419,6 @@ fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_folder_a_scan_cant_read_keeps_its_tracks() {
     let s = setup();
@@ -471,7 +468,6 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
     let s = setup();
@@ -513,7 +509,6 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
     let s = setup();
@@ -540,7 +535,6 @@ fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     use std::os::unix::fs::symlink;
@@ -572,7 +566,6 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     use std::os::unix::fs::PermissionsExt;
@@ -594,7 +587,6 @@ fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
     let s = setup();
@@ -1074,7 +1066,6 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
     use std::os::unix::fs::PermissionsExt;
@@ -1140,7 +1131,6 @@ fn dates_out_of_range_do_not_remove_readable_tracks() {
     assert_eq!(s.library().generation, generation);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     use coversync_core::hashes;

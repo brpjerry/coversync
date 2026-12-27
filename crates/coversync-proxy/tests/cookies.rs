@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use axum::Router;
@@ -119,12 +120,8 @@ async fn persistent_cookies_last_across_restarts() {
         .get("/coversync/set/session=kept;%20Path=/;%20Max-Age=3600")
         .await;
     first.get("/coversync/set/visit=1;%20Path=/").await;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "only the user can read it");
-    }
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "only the user can read it");
 
     // A new proxy, as after the app restarts.
     let second = open().await;

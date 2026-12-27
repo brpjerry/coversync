@@ -62,16 +62,9 @@ pub struct Client {
 pub fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0'])
-        && path.split('/').all(|name| {
-            !name.is_empty()
-                && name != "."
-                && name != ".."
-                // A Windows drive ("C:", or "C:name", relative to that
-                // drive), anywhere: joined name by name, it would take the
-                // path out of the folder there.
-                && !(name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                    && name.as_bytes().get(1) == Some(&b':'))
-        })
+        && path
+            .split('/')
+            .all(|name| !name.is_empty() && name != "." && name != "..")
         && !path
             .split('/')
             .next()
@@ -600,9 +593,8 @@ mod tests {
 
     #[test]
     fn device_paths_stay_in_the_folder() {
-        assert!(valid_path("A/B/01 x.flac"));
+        assert!(valid_path("A/B: Sides/01 x.flac"));
         for bad in [
-            "Album/C:x.flac",
             "",
             "/abs",
             "a//b",

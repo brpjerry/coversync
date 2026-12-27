@@ -21,9 +21,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["fs", "macros", "rt", "sync", "time"] }
 tokio-util = "0.7.20"
 tracing = "0.1.44"
-
 # Folders opened one name at a time, never following a link.
-[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs"] }
 
 [dev-dependencies]
