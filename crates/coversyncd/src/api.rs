@@ -3611,27 +3611,39 @@ mod tests {
         );
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
     async fn the_editor_opens_while_another_album_is_saved() {
         let (state, root, _dir) = editing_daemon();
         let (saved, opened) = (detail(&state, "Record"), detail(&state, "Other"));
-        // Saving a pipe waits until it's written to.
+        // A pipe held open here: saving it waits until this lets go of it, at
+        // the latest when the test fails.
         let pipe = root.join(&saved.tracks[1].rel_path);
         std::fs::remove_file(&pipe).unwrap();
         let made = std::process::Command::new("mkfifo").arg(&pipe).status();
         assert!(made.unwrap().success());
+        let held = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
         let s = state.clone();
         let id = saved.album.id.clone();
         let saving =
             tokio::spawn(async move { put(&s, &id, save_on(&saved, genre("Rock"))).await });
-        // The first track's copy is made, so the save is at the pipe.
-        while state.lib.recorded_copies().unwrap().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
+        let limit = std::time::Duration::from_secs(5);
+        let copying = async {
+            while state.lib.recorded_copies().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let copying = tokio::time::timeout(limit, copying).await;
+        copying.expect("the save makes its copies");
         let open = album_tags(State(state.clone()), Path(opened.album.id));
-        let open = tokio::time::timeout(std::time::Duration::from_secs(5), open).await;
-        std::fs::write(&pipe, b"").unwrap();
+        let open = tokio::time::timeout(limit, open).await;
+        // Its name goes first, or the hash pass after the save would wait at it.
+        std::fs::remove_file(&pipe).unwrap();
+        drop(held);
         assert!(saving.await.unwrap().is_err());
         let Json(tags) = open.expect("no wait").unwrap();
         assert_eq!(tags.version, opened.version);
