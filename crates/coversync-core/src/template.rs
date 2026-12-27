@@ -983,56 +983,6 @@ fn collect_required_kinds(nodes: &[Node]) -> Vec<String> {
     out
 }
 
-/// Collect variables actually inspected by `expr` for a single track (respecting short-circuiting).
-fn eval_expr_vars(
-    expr: &Expr,
-    values: &HashMap<String, String>,
-    separator: &str,
-    out: &mut Vec<String>,
-) -> bool {
-    match expr {
-        Expr::Not(e) => !eval_expr_vars(e, values, separator, out),
-        Expr::And(a, b) => {
-            eval_expr_vars(a, values, separator, out) && eval_expr_vars(b, values, separator, out)
-        }
-        Expr::Or(a, b) => {
-            eval_expr_vars(a, values, separator, out) || eval_expr_vars(b, values, separator, out)
-        }
-        atom => {
-            expr_vars(atom, out);
-            eval_expr(atom, values, separator)
-        }
-    }
-}
-
-fn collect_shown_vars(
-    nodes: &[Node],
-    values: &HashMap<String, String>,
-    separator: &str,
-    out: &mut Vec<String>,
-) {
-    for node in nodes {
-        match node {
-            Node::Text(_, _) | Node::Slash(_) => {}
-            Node::Var(v, _, _) => push_unique(out, v),
-            Node::Optional(parts) => {
-                if optional(parts, values, separator).is_some() {
-                    collect_vars(parts, out);
-                }
-            }
-            Node::If(branches) => {
-                let taken = branches.iter().find(|(cond, _)| {
-                    cond.as_ref()
-                        .is_none_or(|c| eval_expr_vars(c, values, separator, out))
-                });
-                if let Some((_, body)) = taken {
-                    collect_shown_vars(body, values, separator, out);
-                }
-            }
-        }
-    }
-}
-
 /// Values of `var` for condition matching: for multi-value tags (`holds_several`)
 /// with a non-blank separator, every split value (keeping brackets whole); for
 /// everything else, the single value as [`value`] sees it.
@@ -1267,15 +1217,6 @@ impl Template {
             paths != before || kind == "album" && own.iter().any(|t| title(t) != title(&own[0]))
         });
         kinds
-    }
-
-    /// Variables whose values affect a file's path with these values:
-    /// condition variables evaluated, those outside optional parts in taken
-    /// branches, and those in optional parts that aren't left out.
-    pub fn shown_variables(&self, values: &HashMap<String, String>) -> Vec<String> {
-        let mut out = Vec::new();
-        collect_shown_vars(&self.nodes, values, &self.separator, &mut out);
-        out
     }
 
     /// Whether the template contains any `{% if %}` conditional blocks.
@@ -1847,14 +1788,9 @@ mod tests {
             t.render(&v, "flac").unwrap(),
             PathBuf::from("B (2003)/Disc 2/T.flac")
         );
-        assert_eq!(
-            t.shown_variables(&v),
-            ["album", "year", "disc_number", "title"]
-        );
         // No date, one disc: the year goes, and so does the disc's folder.
         let v = vals(&[("album", "B"), ("title", "T")]);
         assert_eq!(t.render(&v, "flac").unwrap(), PathBuf::from("B/T.flac"));
-        assert_eq!(t.shown_variables(&v), ["album", "title"]);
         // A folder with more than optional parts stays, as `_` if empty.
         let t = Template::parse("{album}/{genre}<{disc_number}>/{title}", &[]).unwrap();
         let (path, missing) = t.render_partial(&v, "flac");
@@ -2108,16 +2044,6 @@ mod tests {
         assert_eq!(
             t.render(&ost, "flac").unwrap(),
             PathBuf::from("Soundtracks/Nier/2-03 - City Ruins.flac")
-        );
-        assert_eq!(
-            t.shown_variables(&ost),
-            [
-                "collection",
-                "album",
-                "disc_number",
-                "track_number",
-                "title"
-            ]
         );
 
         // Exact match: wrong case falls into `elif collection`.
