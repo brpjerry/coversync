@@ -53,8 +53,8 @@ pub(crate) async fn sync(
         .map_err(|e| Error::Storage(e.to_string()))?;
     // A sync that never got to its end (a crash, the power cut) may have
     // changed the folder without the server hearing of it, or without the
-    // changes reaching the disk, and one cut off may have moved a file
-    // unheard: the folder is checked.
+    // changes reaching the disk, and one cut off may have moved or deleted a
+    // file unheard: the folder is checked.
     let s = storage.clone();
     let unfinished = blocking(move || s.begin_changes())
         .await?
@@ -83,7 +83,7 @@ pub(crate) async fn sync(
             owed = false;
         }
         // Whatever ended the session, the token refused included.
-        owed |= facts.unsent_move();
+        owed |= facts.check_owed();
         let (report, refused) = match session {
             Ok(r) => r,
             Err(e) => break Err(e),

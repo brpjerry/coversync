@@ -1,7 +1,7 @@
 //! Facts: what the device did, sent to the server in batches and kept here
 //! until it confirms them. What never gets there is lost with the sync: the
-//! next plan repeats a put or a delete, and an unsent move has the next sync
-//! check the folder ([`Facts::unsent_move`]).
+//! next plan repeats a put, and an unsent move or delete has the next sync
+//! check the folder ([`Facts::check_owed`]).
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -36,11 +36,13 @@ impl Facts {
         self.lock().unconfirmed.len()
     }
 
-    /// Whether the server may not know of a move. Repeating one isn't always
-    /// safe: another file may be where it began by now.
-    pub(crate) fn unsent_move(&self) -> bool {
+    /// Whether the server may not know of a move or a delete. Repeating a
+    /// move isn't always safe: another file may be where it began by now. And
+    /// a file the server still counts on wouldn't come back, should the
+    /// Library want it there again.
+    pub(crate) fn check_owed(&self) -> bool {
         let i = self.lock();
-        i.unconfirmed.iter().any(|f| matches!(f, Fact::Move { .. }))
+        i.unconfirmed.iter().any(|f| !matches!(f, Fact::Put { .. }))
     }
 
     /// Something done: sent with the next batch.

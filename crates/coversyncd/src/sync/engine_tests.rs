@@ -623,7 +623,7 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
 }
 
 /// FsStorage, with something to do once, the first time a file is put in
-/// place or moved.
+/// place, moved or deleted.
 struct Hooked {
     inner: FsStorage,
     hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -655,6 +655,7 @@ impl Storage for Hooked {
         self.inner.stat(path)
     }
     fn remove_file(&self, path: &str) -> io::Result<()> {
+        self.run_hook();
         self.inner.remove_file(path)
     }
     fn create_dirs(&self, path: &str) -> io::Result<()> {
@@ -875,7 +876,8 @@ async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
     let addr = serve(&d).await;
     let (root, storage) = folder(&d, "laptop");
     let direct = engine(addr, &token, storage, options());
-    // The server goes away as the first file is put in place or moved.
+    // The server goes away as the first file is put in place, moved or
+    // deleted.
     let cut_sync = async || {
         let cut = CancellationToken::new();
         let relay = relay_until(addr, cut.clone()).await;
@@ -894,6 +896,20 @@ async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
     let r = sync(&direct).await;
     assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert!(r.reconciled.is_none(), "{r:?}");
+    assert_eq!(r.files as usize, d.files().len(), "{r:?}");
+    assert_eq!(tree(&root), d.files());
+
+    // A delete it never heard of, of an album that's back by the next sync:
+    // the album comes back to the folder, too.
+    let (album, away) = (d.library.join("Artist B"), d.dir.join("away"));
+    std::fs::rename(&album, &away).unwrap();
+    d.rescan();
+    let r = cut_sync().await;
+    assert!(r.deleted > 0, "{r:?}");
+    std::fs::rename(&away, &album).unwrap();
+    d.rescan();
+    let r = sync(&direct).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
     assert_eq!(tree(&root), d.files());
 
     // Moves it never heard of: the folder is checked, not moved again.
