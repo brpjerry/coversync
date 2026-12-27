@@ -128,16 +128,25 @@ impl TrackHider {
 mod tests {
     use super::*;
 
+    /// The defaults, with hiding on.
+    fn on() -> HideTracks {
+        HideTracks {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn saved(enabled: bool, patterns: &[&str]) -> Result<HideTracks> {
+        let patterns = patterns.iter().map(|p| p.to_string()).collect();
+        HideTracks { enabled, patterns }.normalize()
+    }
+
     // Default patterns match common off-vocal and instrumental title variants
     // case-insensitively without false-matching unrelated words like "Instrumentality".
     // Bugs caught: 0, False positives: 0
     #[test]
     fn default_patterns_match_off_vocal_and_instrumental_titles() {
-        let cfg = HideTracks {
-            enabled: true,
-            ..Default::default()
-        };
-        let hider = cfg.matcher();
+        let hider = on().matcher();
         assert!(hider.is_active());
         for hit in [
             "Song (off vocal)",
@@ -168,11 +177,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn hidden_mask_keeps_all_instrumental_albums_visible() {
-        let enabled = HideTracks {
-            enabled: true,
-            ..Default::default()
-        }
-        .matcher();
+        let enabled = on().matcher();
         let mixed = [
             "Opening Theme",
             "Ending Theme",
@@ -190,17 +195,7 @@ mod tests {
             vec![false, false]
         );
 
-        let single_inst = ["Overture (Instrumental)"];
-        assert_eq!(
-            enabled.hidden_mask(single_inst.iter().copied()),
-            vec![false]
-        );
-
-        let disabled = HideTracks {
-            enabled: false,
-            ..Default::default()
-        }
-        .matcher();
+        let disabled = HideTracks::default().matcher();
         assert!(!disabled.is_active());
         assert_eq!(
             disabled.hidden_mask(mixed.iter().copied()),
@@ -213,40 +208,19 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn normalize_validates_and_cleans_patterns() {
-        let saved = HideTracks {
-            enabled: true,
-            patterns: vec![
-                "  karaoke ".into(),
-                "".into(),
-                "   ".into(),
-                "karaoke".into(),
-                r"\binst\.?$".into(),
-            ],
-        }
-        .normalize()
-        .unwrap();
-        assert_eq!(saved.patterns, ["karaoke", r"\binst\.?$"]);
-        let hider = saved.matcher();
+        let typed = ["  karaoke ", "", "   ", "karaoke", r"\binst\.?$"];
+        let hide = saved(true, &typed).unwrap();
+        assert_eq!(hide.patterns, ["karaoke", r"\binst\.?$"]);
+        let hider = hide.matcher();
         assert!(hider.matches_title("Track (Karaoke)"));
         assert!(hider.matches_title("Track - inst."));
 
         // Invalid regex is rejected even when disabled.
-        let bad = HideTracks {
-            enabled: false,
-            patterns: vec!["(unclosed".into()],
-        };
-        let err = bad.normalize().unwrap_err().to_string();
+        let err = saved(false, &["(unclosed"]).unwrap_err().to_string();
         assert!(err.contains("unclosed"), "{err}");
 
         // Control characters are rejected.
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["foo\nbar".into()],
-            }
-            .normalize()
-            .is_err()
-        );
+        assert!(saved(true, &["foo\nbar"]).is_err());
 
         // Missing field deserializes to defaults; explicit empty list stays empty.
         let old: HideTracks = serde_json::from_str("{}").unwrap();

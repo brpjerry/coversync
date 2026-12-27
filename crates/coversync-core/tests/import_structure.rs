@@ -296,6 +296,7 @@ fn names_are_split_at_library_setups_phrases() {
     }
     let plan = s.plan([&[], &[]]);
     assert_eq!(plan.split, ["artist", "album_artist"]);
+    assert!(plan.substituted.is_empty());
     // Split, not filled: autofill reports only what it filled.
     assert!(
         !plan.autofilled.iter().any(|k| k == "artist")

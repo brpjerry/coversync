@@ -643,21 +643,11 @@ mod tests {
         out
     }
 
-    fn png(size: &str) -> Vec<u8> {
-        let source = format!("testsrc=s={size}");
-        ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            &source,
-            "-frames:v",
-            "1",
-            "-f",
-            "image2",
-            "-c:v",
-            "png",
-            "-",
-        ])
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        let image = image::RgbImage::new(width, height);
+        image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
     }
 
     /// An Opus file's comments and the content of its audio pages, but for
@@ -712,7 +702,7 @@ mod tests {
             "REPLAYGAIN_TRACK_PEAK=0.98",
         ];
         let pictures = [
-            picture(3, "image/png", &png("300x200")),
+            picture(3, "image/png", &png(300, 200)),
             // Not an image, and more than an Ogg page holds.
             picture(4, "", &[7; 200_000]),
         ];

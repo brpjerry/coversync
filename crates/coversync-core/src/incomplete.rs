@@ -170,6 +170,14 @@ mod tests {
             .collect()
     }
 
+    /// Tracks `numbers` of `total` on disc `no` of `discs`.
+    fn disc(no: u32, numbers: &[u32], total: u32, discs: Option<u32>) -> Vec<Track> {
+        numbers
+            .iter()
+            .map(|n| t(Some(no), Some(*n), Some(total), discs))
+            .collect()
+    }
+
     fn gap(disc: Option<u32>, from: u32, to: u32) -> Gap {
         Gap { disc, from, to }
     }
@@ -247,11 +255,7 @@ mod tests {
 
     #[test]
     fn discs_number_their_own_tracks() {
-        let tracks = [
-            t(Some(1), Some(1), Some(3), Some(2)),
-            t(Some(1), Some(3), Some(3), Some(2)),
-            t(Some(2), Some(1), Some(2), Some(2)),
-        ];
+        let tracks = [disc(1, &[1, 3], 3, Some(2)), disc(2, &[1], 2, Some(2))].concat();
         let found = check(&tracks).unwrap();
         assert_eq!(found.tracks, [gap(Some(1), 2, 2), gap(Some(2), 2, 2)]);
         assert!(found.discs.is_empty());
@@ -259,59 +263,37 @@ mod tests {
 
     #[test]
     fn a_disc_between_others_is_missing_but_not_one_past_the_last() {
-        let tracks = [
-            t(Some(1), Some(1), Some(1), Some(4)),
-            t(Some(3), Some(1), Some(1), Some(4)),
-        ];
+        let tracks = [disc(1, &[1], 1, Some(4)), disc(3, &[1], 1, Some(4))].concat();
         let found = check(&tracks).unwrap();
         assert!(found.tracks.is_empty());
         assert_eq!(found.discs, [2]);
         // Disc 4 of 4, a DVD maybe, isn't asked for.
-        let tracks = [
-            t(Some(1), Some(1), Some(1), Some(2)),
-            t(Some(2), Some(1), Some(1), Some(2)),
-        ];
+        let tracks = [disc(1, &[1], 1, Some(2)), disc(2, &[1], 1, Some(2))].concat();
         assert_eq!(check(&tracks), None);
-        let dvd_too = [t(Some(1), Some(1), Some(1), Some(2))];
+        let dvd_too = disc(1, &[1], 1, Some(2));
         assert_eq!(check(&dvd_too), None);
     }
 
     #[test]
     fn only_disc_2_misses_disc_1_and_says_which_disc_its_gaps_are_on() {
-        let tracks = [
-            t(Some(2), Some(1), Some(3), Some(2)),
-            t(Some(2), Some(2), Some(3), Some(2)),
-        ];
+        let tracks = disc(2, &[1, 2], 3, Some(2));
         let found = check(&tracks).unwrap();
         assert_eq!(found.discs, [1]);
         assert_eq!(found.tracks, [gap(Some(2), 3, 3)]);
         // Disc 1 of 1: no disc to name.
-        let tracks = [
-            t(Some(1), Some(1), Some(2), Some(1)),
-            t(Some(1), Some(2), Some(2), Some(1)),
-        ];
+        let tracks = disc(1, &[1, 2], 2, Some(1));
         assert_eq!(check(&tracks), None);
-        let tracks = [t(Some(1), Some(2), Some(2), Some(1))];
+        let tracks = disc(1, &[2], 2, Some(1));
         assert_eq!(check(&tracks).unwrap().tracks, [gap(None, 1, 1)]);
     }
 
     #[test]
     fn numbers_running_on_through_the_discs_are_one_run() {
-        let tracks = [
-            t(Some(1), Some(1), Some(10), None),
-            t(Some(1), Some(2), Some(10), None),
-            t(Some(2), Some(3), Some(10), None),
-            t(Some(2), Some(5), Some(10), None),
-        ];
+        let tracks = [disc(1, &[1, 2], 10, None), disc(2, &[3, 5], 10, None)].concat();
         let found = check(&tracks).unwrap();
         assert_eq!(found.tracks, [gap(None, 4, 4), gap(None, 6, 10)]);
         // Each disc's own total, below its numbers, is no limit.
-        let tracks = [
-            t(Some(1), Some(1), Some(2), None),
-            t(Some(1), Some(2), Some(2), None),
-            t(Some(2), Some(3), Some(2), None),
-            t(Some(2), Some(4), Some(2), None),
-        ];
+        let tracks = [disc(1, &[1, 2], 2, None), disc(2, &[3, 4], 2, None)].concat();
         assert_eq!(check(&tracks), None);
     }
 
@@ -319,42 +301,28 @@ mod tests {
     fn an_album_wide_total_on_every_disc_isnt_each_discs() {
         // 3 + 2 tracks, each tagged "of 5".
         let tracks = [
-            t(Some(1), Some(1), Some(5), Some(2)),
-            t(Some(1), Some(2), Some(5), Some(2)),
-            t(Some(1), Some(3), Some(5), Some(2)),
-            t(Some(2), Some(1), Some(5), Some(2)),
-            t(Some(2), Some(2), Some(5), Some(2)),
-        ];
+            disc(1, &[1, 2, 3], 5, Some(2)),
+            disc(2, &[1, 2], 5, Some(2)),
+        ]
+        .concat();
         assert_eq!(check(&tracks), None);
         // Nor when it asks for more: the tags don't say on which disc.
         assert_eq!(check(&tracks[..4]), None);
         // Gaps still show.
-        let tracks = [
-            t(Some(1), Some(1), Some(5), Some(2)),
-            t(Some(1), Some(3), Some(5), Some(2)),
-            t(Some(2), Some(1), Some(5), Some(2)),
-        ];
+        let tracks = [disc(1, &[1, 3], 5, Some(2)), disc(2, &[1], 5, Some(2))].concat();
         assert_eq!(check(&tracks).unwrap().tracks, [gap(Some(1), 2, 2)]);
         // The same total on each disc, but each disc's own: 4 of 4 and 2 of 4.
         let tracks = [
-            t(Some(1), Some(1), Some(4), Some(2)),
-            t(Some(1), Some(2), Some(4), Some(2)),
-            t(Some(1), Some(3), Some(4), Some(2)),
-            t(Some(1), Some(4), Some(4), Some(2)),
-            t(Some(2), Some(1), Some(4), Some(2)),
-            t(Some(2), Some(2), Some(4), Some(2)),
-        ];
+            disc(1, &[1, 2, 3, 4], 4, Some(2)),
+            disc(2, &[1, 2], 4, Some(2)),
+        ]
+        .concat();
         assert_eq!(check(&tracks).unwrap().tracks, [gap(Some(2), 3, 4)]);
     }
 
     #[test]
     fn some_tracks_on_a_disc_and_some_not_cant_be_told() {
-        let tracks = [
-            t(Some(1), Some(1), Some(12), Some(2)),
-            t(Some(1), Some(2), Some(12), Some(2)),
-            t(None, Some(1), Some(2), None),
-            t(None, Some(2), Some(2), None),
-        ];
+        let tracks = [disc(1, &[1, 2], 12, Some(2)), one_disc(&[1, 2], Some(2))].concat();
         assert_eq!(check(&tracks), None);
     }
 }

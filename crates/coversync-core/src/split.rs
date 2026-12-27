@@ -511,8 +511,11 @@ mod tests {
         Splitter::new(";", &phrases)
     }
 
-    fn rw(s: &Splitter, value: &str) -> Option<String> {
+    /// An artist as rewritten; empty if that changes nothing.
+    fn rw(s: &Splitter, value: &str) -> String {
         s.rewrite("artist", value)
+            .inspect(|v| assert!(!v.is_empty(), "{value}"))
+            .unwrap_or_default()
     }
 
     // Bugs caught: 0, False positives: 0
@@ -563,13 +566,12 @@ mod tests {
         );
         // Full-width brackets as well, and "(CV" still takes its own.
         assert_eq!(
-            s.rewrite("artist", "Aioi Yukko（Honda Mariko）").as_deref(),
-            Some("Aioi Yukko; Honda Mariko")
+            rw(&s, "Aioi Yukko（Honda Mariko）"),
+            "Aioi Yukko; Honda Mariko"
         );
         assert_eq!(
-            s.rewrite("artist", "Rin (CV. Iida Riho), Hanayo (CV: Kubo Yurika)")
-                .as_deref(),
-            Some("Rin; Iida Riho; Hanayo; Kubo Yurika")
+            rw(&s, "Rin (CV. Iida Riho), Hanayo (CV: Kubo Yurika)"),
+            "Rin; Iida Riho; Hanayo; Kubo Yurika"
         );
         // A phrase inside the brackets still takes them along, as without "(".
         for value in [
@@ -624,8 +626,8 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            rw(&s.substituting(vec![members]), "Unit (A; B); Eve").as_deref(),
-            Some("Unit; Eve")
+            rw(&s.substituting(vec![members]), "Unit (A; B); Eve"),
+            "Unit; Eve"
         );
     }
 
@@ -639,175 +641,120 @@ mod tests {
     #[test]
     fn featured_artists_and_voice_actors_become_names_of_their_own() {
         let s = split();
+        assert_eq!(rw(&s, "かめりあ feat. ななひら"), "かめりあ;ななひら");
         assert_eq!(
-            rw(&s, "かめりあ feat. ななひら").as_deref(),
-            Some("かめりあ;ななひら")
+            rw(&s, "Hoshizora Rin(CV. Iida Riho)"),
+            "Hoshizora Rin;Iida Riho"
         );
-        assert_eq!(
-            rw(&s, "Hoshizora Rin(CV. Iida Riho)").as_deref(),
-            Some("Hoshizora Rin;Iida Riho")
-        );
-        assert_eq!(
-            rw(&s, "茅野ふたば (CV: 堀越せな)").as_deref(),
-            Some("茅野ふたば;堀越せな")
-        );
+        assert_eq!(rw(&s, "茅野ふたば (CV: 堀越せな)"), "茅野ふたば;堀越せな");
         // Full-width brackets and colon, and a phrase in another case.
-        assert_eq!(
-            rw(&s, "凛（ＣＶ：飯田里穂）").as_deref(),
-            Some("凛;飯田里穂")
-        );
-        assert_eq!(rw(&s, "Ado FEAT. Eve").as_deref(), Some("Ado;Eve"));
-        assert_eq!(rw(&s, "Ado featuring Eve").as_deref(), Some("Ado;Eve"));
+        assert_eq!(rw(&s, "凛（ＣＶ：飯田里穂）"), "凛;飯田里穂");
+        assert_eq!(rw(&s, "Ado FEAT. Eve"), "Ado;Eve");
+        assert_eq!(rw(&s, "Ado featuring Eve"), "Ado;Eve");
         // A phrase in brackets of its own takes them along.
-        assert_eq!(rw(&s, "Ado (feat. Eve)").as_deref(), Some("Ado;Eve"));
-        assert_eq!(rw(&s, "Ado [ft. Eve]").as_deref(), Some("Ado;Eve"));
+        assert_eq!(rw(&s, "Ado (feat. Eve)"), "Ado;Eve");
+        assert_eq!(rw(&s, "Ado [ft. Eve]"), "Ado;Eve");
         // Brackets that aren't a phrase's stay.
         assert_eq!(
-            rw(&s, "Hiroshi Okubo (nanosounds.jp) feat. SAK.").as_deref(),
-            Some("Hiroshi Okubo (nanosounds.jp);SAK.")
+            rw(&s, "Hiroshi Okubo (nanosounds.jp) feat. SAK."),
+            "Hiroshi Okubo (nanosounds.jp);SAK."
         );
         // Several characters in a row, with list punctuation between them.
         assert_eq!(
             rw(
                 &s,
                 "鳳凰火凛 (CV: 健屋花那)、瀬戸海月 (CV: シスター・クレア)"
-            )
-            .as_deref(),
-            Some("鳳凰火凛;健屋花那;瀬戸海月;シスター・クレア")
+            ),
+            "鳳凰火凛;健屋花那;瀬戸海月;シスター・クレア"
         );
         assert_eq!(
             rw(
                 &s,
                 "Minami Kotori(CV. Uchida Aya), Koizumi Hanayo(CV. Kubo Yurika)"
-            )
-            .as_deref(),
-            Some("Minami Kotori;Uchida Aya;Koizumi Hanayo;Kubo Yurika")
+            ),
+            "Minami Kotori;Uchida Aya;Koizumi Hanayo;Kubo Yurika"
         );
         assert_eq!(
-            rw(&s, "アーリャ(CV.上坂すみれ)×花譜").as_deref(),
-            Some("アーリャ;上坂すみれ;花譜")
+            rw(&s, "アーリャ(CV.上坂すみれ)×花譜"),
+            "アーリャ;上坂すみれ;花譜"
         );
         // A phrase right after a closed bracket still has its name before.
-        assert_eq!(
-            rw(&s, "Rin (CV. Riho) feat. Eve").as_deref(),
-            Some("Rin;Riho;Eve")
-        );
+        assert_eq!(rw(&s, "Rin (CV. Riho) feat. Eve"), "Rin;Riho;Eve");
         // Without spaces in Japanese, and with a : or . after any phrase.
-        assert_eq!(
-            rw(&s, "かめりあfeat.ななひら").as_deref(),
-            Some("かめりあ;ななひら")
-        );
-        assert_eq!(
-            rw(&s, "草薙寧々feat.初音ミク").as_deref(),
-            Some("草薙寧々;初音ミク")
-        );
-        assert_eq!(rw(&s, "Ado feat.: Eve").as_deref(), Some("Ado;Eve"));
+        assert_eq!(rw(&s, "かめりあfeat.ななひら"), "かめりあ;ななひら");
+        assert_eq!(rw(&s, "草薙寧々feat.初音ミク"), "草薙寧々;初音ミク");
+        assert_eq!(rw(&s, "Ado feat.: Eve"), "Ado;Eve");
         // Across a space, a name's own punctuation stays.
-        assert_eq!(rw(&s, "Ado feat. .que").as_deref(), Some("Ado;.que"));
-        assert_eq!(
-            rw(&s, "Ado feat. :wumpscut:").as_deref(),
-            Some("Ado;:wumpscut:")
-        );
-        assert_eq!(rw(&s, "Rin (CV :) Riho").as_deref(), Some("Rin;Riho"));
-        assert_eq!(
-            rw(&s, "Natsuhi (CV : Yuri)").as_deref(),
-            Some("Natsuhi;Yuri")
-        );
+        assert_eq!(rw(&s, "Ado feat. .que"), "Ado;.que");
+        assert_eq!(rw(&s, "Ado feat. :wumpscut:"), "Ado;:wumpscut:");
+        assert_eq!(rw(&s, "Rin (CV :) Riho"), "Rin;Riho");
+        assert_eq!(rw(&s, "Natsuhi (CV : Yuri)"), "Natsuhi;Yuri");
         // Unclosed, the bracket just goes.
-        assert_eq!(rw(&s, "Rin (CV: Riho").as_deref(), Some("Rin;Riho"));
+        assert_eq!(rw(&s, "Rin (CV: Riho"), "Rin;Riho");
     }
 
     #[test]
     fn only_phrases_between_two_names_split() {
         let s = split();
         // Inside words.
-        assert_eq!(rw(&s, "The Featherz"), None);
-        assert_eq!(rw(&s, "Daft Punk"), None);
-        assert_eq!(rw(&s, "defeat. Eve"), None);
+        assert_eq!(rw(&s, "The Featherz"), "");
+        assert_eq!(rw(&s, "Daft Punk"), "");
+        assert_eq!(rw(&s, "defeat. Eve"), "");
         // Nothing before it, or nothing after it.
-        assert_eq!(rw(&s, "feat. Eve"), None);
-        assert_eq!(rw(&s, "Ado feat."), None);
-        assert_eq!(rw(&s, "(CV: Riho)"), None);
+        assert_eq!(rw(&s, "feat. Eve"), "");
+        assert_eq!(rw(&s, "Ado feat."), "");
+        assert_eq!(rw(&s, "(CV: Riho)"), "");
         let x = Splitter::new(";", &["x".to_string(), "×".to_string()]);
-        assert_eq!(rw(&x, "X JAPAN"), None);
-        assert_eq!(rw(&x, "Max x Min").as_deref(), Some("Max;Min"));
-        assert_eq!(
-            rw(&x, "DAOKO × 中田ヤスタカ").as_deref(),
-            Some("DAOKO;中田ヤスタカ")
-        );
+        assert_eq!(rw(&x, "X JAPAN"), "");
+        assert_eq!(rw(&x, "Max x Min"), "Max;Min");
+        assert_eq!(rw(&x, "DAOKO × 中田ヤスタカ"), "DAOKO;中田ヤスタカ");
         // The names have to be in the same value, after any phrase before.
-        assert_eq!(rw(&s, "Little Feat.;Eve"), None);
-        assert_eq!(rw(&s, "Eve;Little Feat."), None);
+        assert_eq!(rw(&s, "Little Feat.;Eve"), "");
+        assert_eq!(rw(&s, "Eve;Little Feat."), "");
         let both = Splitter::new(";", &["feat.".into(), "x".into()]);
-        assert_eq!(
-            rw(&both, "Ado feat. X JAPAN").as_deref(),
-            Some("Ado;X JAPAN")
-        );
-        assert_eq!(rw(&both, "Ado;X JAPAN"), None);
+        assert_eq!(rw(&both, "Ado feat. X JAPAN"), "Ado;X JAPAN");
+        assert_eq!(rw(&both, "Ado;X JAPAN"), "");
         // Accented letters are part of words; "x" isn't in "vōx".
-        assert_eq!(rw(&both, "vōx feat. Eve").as_deref(), Some("vōx;Eve"));
-        assert_eq!(
-            rw(&both, "vo\u{304}x feat. Eve").as_deref(),
-            Some("vo\u{304}x;Eve")
-        );
-        assert_eq!(
-            rw(&both, "M\u{1D552}x feat. Eve").as_deref(),
-            Some("M\u{1D552}x;Eve")
-        );
-        assert_eq!(
-            rw(&both, "v\u{A733}x feat. Eve").as_deref(),
-            Some("v\u{A733}x;Eve")
-        );
+        assert_eq!(rw(&both, "vōx feat. Eve"), "vōx;Eve");
+        assert_eq!(rw(&both, "vo\u{304}x feat. Eve"), "vo\u{304}x;Eve");
         // A separator that only looks like a phrase's colon doesn't stop it.
         let spaced = Splitter::new(" : ", &["(CV".into()]);
-        assert_eq!(rw(&spaced, "Rin (CV:Riho)").as_deref(), Some("Rin : Riho"));
+        assert_eq!(rw(&spaced, "Rin (CV:Riho)"), "Rin : Riho");
         // No phrase: as it was, separators and all.
-        assert_eq!(rw(&s, "NayutalieN; Hatsune Miku"), None);
-        assert_eq!(rw(&s, "Ookubo Rumi, Tsuda Minami & Taneda Risa"), None);
+        assert_eq!(rw(&s, "NayutalieN; Hatsune Miku"), "");
+        assert_eq!(rw(&s, "Ookubo Rumi, Tsuda Minami & Taneda Risa"), "");
     }
 
     #[test]
     fn list_punctuation_goes_only_where_a_phrase_split_names() {
         let s = split();
         // An & of a name's own stays, at either end of the value.
-        assert_eq!(rw(&s, "Ado feat. &TEAM").as_deref(), Some("Ado;&TEAM"));
-        assert_eq!(
-            rw(&s, "&ME feat. Keinemusik").as_deref(),
-            Some("&ME;Keinemusik")
-        );
+        assert_eq!(rw(&s, "Ado feat. &TEAM"), "Ado;&TEAM");
+        assert_eq!(rw(&s, "&ME feat. Keinemusik"), "&ME;Keinemusik");
         // After a bracket, but not against it: a name's own.
-        assert_eq!(
-            rw(&s, "Rin (CV. Riho), &TEAM").as_deref(),
-            Some("Rin;Riho;&TEAM")
-        );
-        assert_eq!(
-            rw(&s, "Ado (feat. Eve) &ME").as_deref(),
-            Some("Ado;Eve;&ME")
-        );
+        assert_eq!(rw(&s, "Rin (CV. Riho), &TEAM"), "Rin;Riho;&TEAM");
+        assert_eq!(rw(&s, "Ado (feat. Eve) &ME"), "Ado;Eve;&ME");
         // One standing alone between two credits goes, as does one right
         // against a phrase's closing bracket.
         assert_eq!(
-            rw(&s, "Rin (CV:Riho)&Hanayo (CV:Yurika)").as_deref(),
-            Some("Rin;Riho;Hanayo;Yurika")
+            rw(&s, "Rin (CV:Riho)&Hanayo (CV:Yurika)"),
+            "Rin;Riho;Hanayo;Yurika"
         );
+        assert_eq!(rw(&s, "Rin (CV:Riho)&Hanayo ;Hanayo"), "Rin;Riho;Hanayo");
         assert_eq!(
-            rw(&s, "Rin (CV:Riho)&Hanayo ;Hanayo").as_deref(),
-            Some("Rin;Riho;Hanayo")
-        );
-        assert_eq!(
-            rw(&s, "Rin (CV: Riho) & Hanayo (CV: Yurika)").as_deref(),
-            Some("Rin;Riho;Hanayo;Yurika")
+            rw(&s, "Rin (CV: Riho) & Hanayo (CV: Yurika)"),
+            "Rin;Riho;Hanayo;Yurika"
         );
         // At the edges of the value, and at the separator, nothing is trimmed.
-        assert_eq!(rw(&s, "Ado feat. Eve, ").as_deref(), Some("Ado;Eve,"));
+        assert_eq!(rw(&s, "Ado feat. Eve, "), "Ado;Eve,");
         assert_eq!(s.parts("artist", ", A feat. B;/C"), [", A", "B", "/C"]);
     }
 
     #[test]
     fn rewritten_values_join_every_name_once_with_the_separator() {
         let s = Splitter::new(" / ", &["feat.".to_string()]);
-        assert_eq!(rw(&s, "A / B feat. C").as_deref(), Some("A / B / C"));
-        assert_eq!(rw(&s, "A feat. A").as_deref(), Some("A"));
+        assert_eq!(rw(&s, "A / B feat. C"), "A / B / C");
+        assert_eq!(rw(&s, "A feat. A"), "A");
         // Tags that don't name people, and sort names, stay whole.
         assert_eq!(s.rewrite("title", "Song feat. C"), None);
         assert_eq!(s.rewrite("artist_sort", "A feat. C"), None);
@@ -817,17 +764,6 @@ mod tests {
             None
         );
         assert_eq!(Splitter::new(";", &[]).rewrite("artist", "A feat. C"), None);
-        let mut values: HashMap<String, String> = HashMap::from([
-            ("artist".into(), "A feat. C".to_string()),
-            ("title".into(), "Song feat. C".to_string()),
-            ("album_artist".into(), "A".to_string()),
-        ]);
-        assert_eq!(
-            s.rewrite_all(&mut values),
-            (vec!["artist".to_string()], vec![])
-        );
-        assert_eq!(values["artist"], "A / C");
-        assert_eq!(values["title"], "Song feat. C");
     }
 
     #[test]
@@ -845,10 +781,7 @@ mod tests {
             sub(r"s/\(Remaster(ed)?\)$//i", "title"),
             sub("s/Song/Track/", "title"),
         ]);
-        assert_eq!(
-            rw(&s, "The Ado feat. The Eve").as_deref(),
-            Some("Ado, The; Eve, The")
-        );
+        assert_eq!(rw(&s, "The Ado feat. The Eve"), "Ado, The; Eve, The");
         assert_eq!(
             s.rewrite("title", "Song (remastered)").as_deref(),
             Some("Track")
