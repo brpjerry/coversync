@@ -24,13 +24,14 @@ use coversync_protocol::{
 };
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use tower_http::services::ServeFile;
 
 use super::plan::{self, Held as HeldFile};
 use super::store::{DeviceFiles, LastSession};
 use super::target::{Source, Target};
 use super::{NoTarget, ranges, target};
 use crate::Shared;
-use crate::api::serve_file;
+use crate::api::serve;
 use crate::auth::{Access, Answer, Refusal, blocking};
 use crate::events::{Notice, signed_out};
 
@@ -1004,9 +1005,9 @@ async fn content(
         let Some(source) = target.source(&h) else {
             return Ok(None);
         };
-        let (Source::Library { path, .. } | Source::Made { path, .. }) = source;
+        let (Source::Library { path, size, .. } | Source::Made { path, size }) = source;
         if source_file(&target, &h).is_some() {
-            return Ok(Some(path.clone()));
+            return Ok(Some((path.clone(), *size)));
         }
         match source {
             // The file changed since it was indexed: a scan reads it again,
@@ -1023,14 +1024,18 @@ async fn content(
         }
         Ok(None)
     });
-    let path = found.await?.ok_or_else(|| {
+    let (path, size) = found.await?.ok_or_else(|| {
         Refusal::new(
             StatusCode::GONE,
             "gone",
             "Content is no longer part of this device's target. Request a new sync plan.",
         )
     })?;
-    let mut res = serve_file(path, req, "private, max-age=31536000, immutable").await;
+    // Bigger reads than its own 64 KiB, for a fast network, but no bigger than
+    // the file: every read takes a buffer of that size.
+    let read = size.min(512 << 10) as usize;
+    let file = ServeFile::new(path).with_buf_chunk_size(read);
+    let mut res = serve(file, req, "private, max-age=31536000, immutable").await;
     drop(moving);
     res.headers_mut()
         .insert(header::ETAG, HeaderValue::from_str(&format!("\"{hash}\""))?);
