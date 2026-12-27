@@ -801,10 +801,10 @@ async fn a_stopped_sync_reports_what_it_finished() {
     assert_eq!(tree(&root), d.files());
 }
 
-/// A relay to the server that goes away for good once `cut` is cancelled,
+/// A relay at `at` to the server, which goes away once `cut` is cancelled,
 /// with every connection it carries.
-async fn relay_until(upstream: SocketAddr, cut: CancellationToken) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn relay_until(at: &str, upstream: SocketAddr, cut: CancellationToken) -> SocketAddr {
+    let listener = TcpListener::bind(at).await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(cut.clone().run_until_cancelled_owned(async move {
         loop {
@@ -830,7 +830,7 @@ async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
     // deleted.
     let cut_sync = async || {
         let cut = CancellationToken::new();
-        let relay = relay_until(addr, cut.clone()).await;
+        let relay = relay_until("127.0.0.1:0", addr, cut.clone()).await;
         let storage = Tight::hooked(&root, move || cut.cancel());
         let r = sync(&engine(relay, &token, storage, options())).await;
         assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
@@ -929,17 +929,11 @@ async fn the_watch_says_when_to_sync() {
     let mut w = e.watch();
     // Waking with nothing synced yet: sync.
     assert_eq!(next(&mut w).await, Reason::Wake);
-    // The stream opening (say while that sync runs) reads the status again
-    // for the settings, but leaves the work it finds to the stream's first
-    // event: no second sync straight after the first, only the event's,
-    // once quiet, which the sync reaching that target would drop.
-    assert_eq!(next(&mut w).await, Reason::Event);
     let r = sync(&e).await;
     w.synced(r.target.as_deref());
     assert_eq!(tree(&root), d.files());
-    // Listening now (the stream opened, and the status read again finds
-    // nothing new).
-    let quiet = tokio::time::timeout(Duration::from_millis(500), due(&mut w)).await;
+    // The stream's first event tells of what that sync reached.
+    let quiet = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
     assert!(quiet.is_err(), "{quiet:?}");
 
     // A change in the Library: once it's been quiet a second.
@@ -950,8 +944,9 @@ async fn the_watch_says_when_to_sync() {
     w.synced(r.target.as_deref());
 
     // Sync now, from Sync setup: at once.
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     assert_eq!(next(&mut w).await, Reason::User);
+    sync(&e).await;
     assert_eq!(w.auto().map(|a| a.quiet_seconds), Some(1));
 
     // A change heard while a sync runs, which that sync reaches: no second
@@ -999,6 +994,52 @@ async fn the_watch_says_when_to_sync() {
     assert_eq!(next(&mut w3).await, Reason::Wake);
     sync(&e3).await;
     assert_eq!(tree(&root3), d.files());
+}
+
+// Bugs caught: 0, False positives: 1
+// (The stopped sync had left nothing but the album the test then removed.)
+#[tokio::test]
+async fn a_sync_stopped_by_hand_stays_stopped_when_the_events_reconnect() {
+    let d = Daemon::new();
+    let (id, token) = d.device(Scope::Sync);
+    d.auto_sync(id, |_| ());
+    let addr = ready(&d, &token).await;
+    let cut = CancellationToken::new();
+    let relay = relay_until("127.0.0.1:0", addr, cut.clone()).await;
+    let (root, _) = folder(&d, "phone");
+    let stop = CancellationToken::new();
+    let stops = stop.clone();
+    let storage = Tight::hooked(&root, move || stops.cancel());
+    let one = Options {
+        downloads: 1,
+        ..options()
+    };
+    let e = engine(relay, &token, storage, one);
+    let mut w = e.watch();
+    assert_eq!(next(&mut w).await, Reason::Wake);
+    let r = e.sync(Reason::Wake, Arc::new(()), stop).await.unwrap();
+    assert_eq!(r.outcome, Some(Outcome::Cancelled), "{r:?}");
+    assert!(e.status().await.unwrap().pending.files > 0);
+    // What the phone's app does when someone stopped it.
+    w.synced(r.target.as_deref());
+
+    let quiet = tokio::time::timeout(Duration::from_millis(1500), due(&mut w)).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+    // The network goes and comes back. Other settings show that the watch
+    // has read the status since.
+    cut.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    d.auto_sync(id, |auto| auto.quiet_seconds = 0);
+    relay_until(&relay.to_string(), addr, CancellationToken::new()).await;
+    let quiet = tokio::time::timeout(Duration::from_secs(4), due(&mut w)).await;
+    assert!(quiet.is_err(), "{quiet:?}");
+    assert_eq!(w.auto().map(|a| a.quiet_seconds), Some(0));
+
+    // The next change starts one.
+    edit(&d, 1);
+    assert_eq!(next(&mut w).await, Reason::Event);
+    sync(&e).await;
+    assert_eq!(tree(&root), d.files());
 }
 
 // Bugs caught: 0, False positives: 1
