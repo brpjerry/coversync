@@ -16,9 +16,7 @@
 import { api, sendChunk, type Album, type UploadsInfo } from './api';
 import { notify } from './notify';
 import { Uploader, type Phase, type Transport, type Upload } from './upload-engine';
-import { fromEntries, fromFiles, type Entry, type Picked } from './upload-files';
-
-export type { Phase } from './upload-engine';
+import { fromEntries, fromFiles, type Picked } from './upload-files';
 
 export interface UploadItem {
 	/** This page's key for it. */
@@ -73,8 +71,6 @@ export const isActive = (phase: Phase) => ACTIVE.has(phase);
 const TICK_MS = 250;
 /** Rates are averaged over about this long. */
 const RATE_MS = 2000;
-/** A finished upload's albums are looked for this long, through later scans. */
-const LOOK_MS = 30 * 60_000;
 
 /** Problems with where uploads go, which Inbox setup fixes. */
 export class UploadsUnavailable extends Error {}
@@ -85,7 +81,7 @@ const transport: Transport = {
 	status: (id) => api.upload(id),
 	put: sendChunk,
 	finish: (id) => api.finishUpload(id),
-	cancel: (id, keepalive) => api.cancelUpload(id, keepalive)
+	cancel: api.cancelUpload
 };
 
 /**
@@ -123,29 +119,11 @@ class Uploads {
 	/** For rates: each item's bytes and time at the last tick. */
 	#last = new Map<number, { at: number; received: number }>();
 
-	/** The Inbox's album ids as last loaded. */
-	#shown = new Set<string>();
-	/** When each was done. */
-	#doneAt = new Map<number, number>();
-	/** Counts each upload's album lookups, so only the latest answer lands. */
-	#lookups = new Map<number, number>();
-
 	constructor() {
-		if (typeof window === 'undefined') return;
 		// Leaving the page stops its uploads: ask first.
 		addEventListener('beforeunload', (e) => {
-			if ([...this.#own.values()].some((u) => u.active)) e.preventDefault();
+			if (this.busy) e.preventDefault();
 		});
-		// And once it's going, remove what the server has of them, rather than
-		// leave it there for a day. Firefox stops a page's script as its tab
-		// navigates away or closes, at the next point the script checks for
-		// that, which would be partway through this (measured in Firefox 160:
-		// the cancel never went out). A throwaway listener takes the stop
-		// first, a loop being such a point, so the one after it runs whole.
-		addEventListener('pagehide', () => {
-			for (let i = 0; i < 2; i++);
-		});
-		addEventListener('pagehide', () => this.#engine?.abandon());
 		addEventListener('online', () => this.reconnected());
 	}
 
@@ -192,8 +170,7 @@ class Uploads {
 		const item = this.#item(key);
 		if (!item || isActive(item.phase)) return;
 		this.#controls.get(key)?.forget?.();
-		for (const map of [this.#controls, this.#own, this.#last, this.#doneAt, this.#lookups])
-			map.delete(key);
+		for (const map of [this.#controls, this.#own, this.#last]) map.delete(key);
 		this.items = this.items.filter((i) => i.key !== key);
 	}
 
@@ -208,7 +185,7 @@ class Uploads {
 	 * keep their structure. Returns the folders that had nothing to upload.
 	 * Throws `UploadsUnavailable` when uploads can't go anywhere.
 	 */
-	async drop(entries: Entry[]): Promise<Picked[]> {
+	async drop(entries: FileSystemEntry[]): Promise<Picked[]> {
 		const info = await this.#ready();
 		return this.#send(await fromEntries(entries, new Set(info.extensions)));
 	}
@@ -219,35 +196,20 @@ class Uploads {
 		return this.#send(fromFiles(files, new Set(info.extensions)));
 	}
 
-	/** The Inbox's albums were loaded: find finished uploads' albums in it. */
+	/** The Inbox's albums were loaded: find those that finished uploads became among them. */
 	async albumsLoaded(inbox: Album[]) {
-		this.#shown = new Set(inbox.map((a) => a.id));
-		await Promise.all(this.items.map((item) => this.#look(item)));
-	}
-
-	/**
-	 * The albums a finished upload became, as the Inbox shows them: asked of
-	 * the server for a while after it's done, and after that only those still
-	 * in the Inbox kept (not imported or renamed since).
-	 */
-	async #look(item: UploadItem) {
-		const done = this.#doneAt.get(item.key);
-		if (item.phase !== 'done' || done === undefined) return;
-		let albums = item.albums;
-		if (item.path && Date.now() - done < LOOK_MS) {
-			const n = (this.#lookups.get(item.key) ?? 0) + 1;
-			this.#lookups.set(item.key, n);
-			const found = await api.uploadAlbums(item.path).then(
-				(r) => r.albums,
-				() => null
-			);
-			// A later lookup answered first: it says.
-			if (this.#lookups.get(item.key) !== n) return;
-			// One that couldn't be had keeps what was found before.
-			if (found) albums = found;
-		}
-		const shown = albums.filter((id) => this.#shown.has(id));
-		if (shown.join() !== item.albums.join()) this.#update(item.key, { albums: shown });
+		const shown = new Set(inbox.map((a) => a.id));
+		await Promise.all(
+			this.items.map(async (item) => {
+				if (!item.path) return;
+				const found = await api.uploadAlbums(item.path).then(
+					(r) => r.albums,
+					// What was found before, then.
+					() => item.albums
+				);
+				item.albums = found.filter((id) => shown.has(id));
+			})
+		);
 	}
 
 	/** A scan ended: uploads done before it have been scanned. */
@@ -271,9 +233,6 @@ class Uploads {
 	#done(item: UploadItem) {
 		item.received = item.size;
 		item.rate = 0;
-		this.#doneAt.set(item.key, Date.now());
-		// The scan may have shown its albums before the finish was answered.
-		void this.#look(item);
 		notify('Uploaded to Inbox', item.folder || 'Upload', `upload-${item.key}`);
 	}
 
