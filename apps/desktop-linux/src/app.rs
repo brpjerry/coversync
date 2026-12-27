@@ -64,15 +64,6 @@ impl AppCommands for Desktop {
     }
 }
 
-/// What the desktop's folder chooser came to.
-enum Chosen {
-    Folder(String),
-    /// Closed without choosing.
-    Nothing,
-    /// The desktop has no chooser to open.
-    Unavailable,
-}
-
 /// What the fallback page shows.
 #[derive(Serialize)]
 struct Status {
@@ -96,9 +87,8 @@ pub struct App {
     /// The questions the window is asking for the app, each waiting for its
     /// answer.
     questions: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
-    /// The folder choosers the window has open for the app (one at a time,
-    /// as the window keeps it), each waiting for what's chosen.
-    folders: Mutex<HashMap<u64, oneshot::Sender<Chosen>>>,
+    /// Waits for what's chosen in the folder chooser that is open for the app.
+    folder: Mutex<Option<oneshot::Sender<String>>>,
     next_question: AtomicU64,
     /// Background sync, as the settings page works it.
     sync: Panel,
@@ -169,7 +159,7 @@ impl App {
             early: Mutex::new(Some(Vec::new())),
             first_link: Mutex::new(first_link),
             questions: Mutex::new(HashMap::new()),
-            folders: Mutex::new(HashMap::new()),
+            folder: Mutex::default(),
             next_question: AtomicU64::new(1),
             sync: Panel::new(sync::file(), Arc::new(Systemd)),
             local,
@@ -228,23 +218,19 @@ impl App {
         }
     }
 
-    /// Opens the desktop's folder chooser and waits for what's chosen.
-    async fn choose_folder(&self) -> Chosen {
-        let id = self.next_question.fetch_add(1, Ordering::Relaxed);
+    /// Opens the desktop's folder chooser and waits for what's chosen:
+    /// nothing if it was closed.
+    async fn choose_folder(&self) -> String {
         let (answer, answered) = oneshot::channel();
-        self.folders.lock().unwrap().insert(id, answer);
-        qt::choose_folder(id);
-        answered.await.unwrap_or(Chosen::Nothing)
+        *self.folder.lock().unwrap() = Some(answer);
+        qt::choose_folder();
+        answered.await.unwrap_or_default()
     }
 
     /// The window's answer to [`App::choose_folder`].
-    pub fn folder_chosen(&self, id: u64, path: &str, available: bool) {
-        if let Some(answer) = self.folders.lock().unwrap().remove(&id) {
-            let _ = answer.send(match (available, path) {
-                (false, _) => Chosen::Unavailable,
-                (true, "") => Chosen::Nothing,
-                (true, path) => Chosen::Folder(path.to_owned()),
-            });
+    pub fn folder_chosen(&self, path: &str) {
+        if let Some(answer) = self.folder.lock().unwrap().take() {
+            let _ = answer.send(path.to_owned());
         }
     }
 
@@ -411,26 +397,16 @@ impl App {
             }
             Request::SyncChooseFolder {} => {
                 self.runtime.spawn(async move {
-                    let folder = match self.choose_folder().await {
-                        Chosen::Folder(folder) => folder,
-                        Chosen::Nothing => {
-                            self.runtime
-                                .spawn_blocking(move || reply.result(self.settings()));
-                            return;
-                        }
-                        Chosen::Unavailable => {
-                            return reply.err(Problem::new(
-                                "No folder chooser available",
-                                "No system folder chooser (desktop portal) is available. Set \
-                                 the folder from a terminal with `coversync setup --root \
-                                 <folder>`.",
-                            ));
-                        }
-                    };
+                    let folder = self.choose_folder().await;
                     self.runtime.spawn_blocking(move || {
-                        let set = self.sync.set_folder(folder.as_ref());
-                        self.local.forget();
-                        reply.result(set.and_then(|()| self.settings()));
+                        if !folder.is_empty() {
+                            let set = self.sync.set_folder(folder.as_ref());
+                            self.local.forget();
+                            if let Err(problem) = set {
+                                return reply.err(problem);
+                            }
+                        }
+                        reply.result(self.settings());
                     });
                 });
             }
