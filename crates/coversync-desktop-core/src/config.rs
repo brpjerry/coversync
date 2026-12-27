@@ -97,15 +97,11 @@ impl Store {
 /// `cookies.json` are each written whole by one process. The app's
 /// single-instance handover usually keeps a second process out, but not
 /// where it can't work (no socket to hand a launch over).
-pub struct ConfigLock(Option<File>);
+pub struct ConfigLock {
+    _file: Option<File>,
+}
 
 impl ConfigLock {
-    /// Whether the lock is really held: false where locking itself didn't
-    /// work, and [`ConfigLock::take`] went on without.
-    pub fn held(&self) -> bool {
-        self.0.is_some()
-    }
-
     /// Refuses only when another process holds the lock. Where locking
     /// itself fails (a file system without locks, a directory that can't be
     /// written), it warns and goes on without, as before the lock existed.
@@ -125,11 +121,11 @@ impl ConfigLock {
                     "couldn't open {}: {err}; going on without it",
                     path.display()
                 );
-                return Ok(Self(None));
+                return Ok(Self { _file: None });
             }
         };
         match file.try_lock() {
-            Ok(()) => Ok(Self(Some(file))),
+            Ok(()) => Ok(Self { _file: Some(file) }),
             Err(fs::TryLockError::WouldBlock) => Err(format!(
                 "coversync is already running using the settings in {}. Use the open window, \
                  or close it before starting a new instance.",
@@ -140,7 +136,7 @@ impl ConfigLock {
                     "couldn't lock {}: {err}; going on without it",
                     path.display()
                 );
-                Ok(Self(None))
+                Ok(Self { _file: None })
             }
         }
     }
