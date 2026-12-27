@@ -245,6 +245,10 @@ fn summary(report: &Report) -> String {
     };
     let said = report.message.as_deref().filter(|m| !m.is_empty());
     match (report.outcome, said) {
+        (Some(Outcome::Complete), _) if report.preparing > 0 => format!(
+            "Synced what was ready. The server was still preparing files ({} left).",
+            report.preparing
+        ),
         (Some(Outcome::Complete), _) if did.is_empty() => "Up to date.".to_owned(),
         (Some(Outcome::Complete), _) => format!("Up to date: {did}."),
         (_, Some(message)) => format!("Sync incomplete: {message}"),
@@ -822,6 +826,11 @@ mod tests {
         assert_eq!(
             summary(&report),
             "Up to date: 1 file downloaded, 3 removed."
+        );
+        report.preparing = 2;
+        assert_eq!(
+            summary(&report),
+            "Synced what was ready. The server was still preparing files (2 left)."
         );
         report.outcome = Some(Outcome::Partial);
         assert_eq!(
