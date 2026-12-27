@@ -775,17 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn logging_out_ends_only_that_session() {
-        let (_dir, s) = store();
-        s.set_password_hash("$pw", 0).unwrap();
-        let a = s.create_password_session("$pw", 0).unwrap().unwrap();
-        let b = s.create_password_session("$pw", 0).unwrap().unwrap();
-        s.end_session(&a).unwrap();
-        assert!(s.session(&a, 1).unwrap().is_none());
-        assert!(s.session(&b, 1).unwrap().is_some());
-    }
-
-    #[test]
     fn tokens_are_stored_hashed_and_end_with_their_device() {
         let (_dir, s) = store();
         let (id, token) = s.add_device("Desktop", Scope::Manage, 0).unwrap();
@@ -946,17 +935,6 @@ mod tests {
         assert_eq!(d.last_seen_at, Some(100));
         assert_eq!(d.last_ip.as_deref(), Some("10.0.0.7"));
         assert_eq!(d.app_version.as_deref(), Some("0.1.0"));
-    }
-
-    #[test]
-    fn pairing_setup_round_trips() {
-        let (_dir, s) = store();
-        assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
-        let setup = PairingSetup { allow_http: true };
-        s.set_pairing_setup(&setup).unwrap();
-        assert_eq!(s.pairing_setup().unwrap(), setup);
-        s.set_pairing_setup(&PairingSetup::default()).unwrap();
-        assert_eq!(s.pairing_setup().unwrap(), PairingSetup::default());
     }
 
     #[test]

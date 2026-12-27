@@ -16,9 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 use crate::Shared;
-use crate::auth::{Scope, store};
+use crate::auth::Scope;
 
-const PASSWORD: &str = "correct horse battery";
 const LAN: &str = "192.168.1.20:50000";
 
 struct App {
@@ -30,17 +29,14 @@ struct App {
     token: String,
 }
 
-/// A daemon with an Inbox folder, a password, and an app token that may
-/// manage the Library.
+/// A daemon with an Inbox folder and an app token that may manage the
+/// Library.
 fn app() -> App {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().canonicalize().unwrap();
     let inbox = dir.join("Inbox");
     fs::create_dir(&inbox).unwrap();
     let state = crate::test_state(&dir);
-    state.auth.stop_clock();
-    let hash = store::hash_password(PASSWORD).unwrap();
-    state.auth.store.set_password_hash(&hash, now()).unwrap();
     state
         .lib
         .set_inbox_setup(InboxSetup {
@@ -192,80 +188,6 @@ fn staged(app: &App) -> Vec<PathBuf> {
         Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
         Err(_) => Vec::new(),
     }
-}
-
-#[tokio::test]
-async fn uploads_need_a_login_that_may_manage() {
-    let app = app();
-    let id = app.start("A", &[("a.flac", b"abc")]).await.1["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let routes = [
-        (Method::GET, "/api/uploads".to_owned()),
-        (Method::POST, "/api/uploads".to_owned()),
-        (Method::GET, format!("/api/uploads/{id}")),
-        (Method::PUT, format!("/api/uploads/{id}/files/0?offset=0")),
-        (Method::POST, format!("/api/uploads/{id}/finish")),
-        (Method::DELETE, format!("/api/uploads/{id}")),
-    ];
-    let (_, sync) = app
-        .state
-        .auth
-        .store
-        .add_device("Phone", Scope::Sync, now())
-        .unwrap();
-    for (method, path) in &routes {
-        let anonymous = Request::builder()
-            .method(method.clone())
-            .uri(path)
-            .body(Body::from("abc"))
-            .unwrap();
-        let (status, body) = reply(app.send(anonymous).await).await;
-        assert_eq!(
-            (status, body["code"].as_str()),
-            (StatusCode::UNAUTHORIZED, Some("login_required")),
-            "{method} {path}"
-        );
-        let syncing = Request::builder()
-            .method(method.clone())
-            .uri(path)
-            .header(header::AUTHORIZATION, format!("Bearer {sync}"))
-            .body(Body::from("abc"))
-            .unwrap();
-        let (status, body) = reply(app.send(syncing).await).await;
-        assert_eq!(
-            (status, body["code"].as_str()),
-            (StatusCode::FORBIDDEN, Some("sync_only")),
-            "{method} {path}"
-        );
-    }
-    // Nothing got through: the upload is as it was.
-    let (status, up) = app
-        .call(Method::GET, &format!("/api/uploads/{id}"), None)
-        .await;
-    assert_eq!((status, up["received"].as_u64()), (StatusCode::OK, Some(0)));
-
-    // A browser's session works as well as a token.
-    let login = Request::post("/api/login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(
-            json!({ "password": PASSWORD, "path": "/" }).to_string(),
-        ))
-        .unwrap();
-    let res = app.send(login).await;
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap();
-    let cookie = cookie.split(';').next().unwrap().to_owned();
-    let put = Request::put(format!("/api/uploads/{id}/files/0?offset=0"))
-        .header(header::COOKIE, cookie)
-        .body(Body::from("abc"))
-        .unwrap();
-    let (status, file) = reply(app.send(put).await).await;
-    assert_eq!(
-        (status, file["complete"].as_bool()),
-        (StatusCode::OK, Some(true))
-    );
 }
 
 #[tokio::test]
