@@ -77,7 +77,14 @@
 	.bubble {
 		position-anchor: --tip;
 		position-area: bottom;
-		position-try-fallbacks: flip-block;
+		/* Before Chromium 144 (the desktop app) a centered one isn't moved in from
+		   the window's edge, so it lines up with a side of the element there. */
+		position-try-fallbacks:
+			flip-block,
+			bottom span-right,
+			bottom span-left,
+			top span-right,
+			top span-left;
 		margin: 6px 8px;
 		max-width: 360px;
 		max-height: 50vh;
