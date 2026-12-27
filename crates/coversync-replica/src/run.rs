@@ -3,8 +3,8 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write as _};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
@@ -15,6 +15,7 @@ use coversync_protocol::{
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Response, StatusCode};
+use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -116,7 +117,6 @@ pub(crate) async fn sync(
     })
 }
 
-/// Why a sync stopped starting new work.
 #[derive(Debug, Clone)]
 enum Stop {
     NoSpace,
@@ -143,10 +143,6 @@ struct Stats {
     owed: AtomicU64,
     /// Their paths.
     downloading: Mutex<Vec<String>>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 struct Ctx {
@@ -203,7 +199,7 @@ impl Sending {
 impl Ctx {
     fn stop(&self, why: Stop) {
         tracing::info!(?why, "sync stopping");
-        lock(&self.stop).get_or_insert(why);
+        self.stop.lock().get_or_insert(why);
         self.halt.cancel();
     }
 
@@ -220,7 +216,7 @@ impl Ctx {
             bytes: s.bytes.load(Ordering::Relaxed),
             bytes_total: s.bytes_total.load(Ordering::Relaxed),
             rate: 0,
-            downloading: lock(&s.downloading).clone(),
+            downloading: s.downloading.lock().clone(),
         }
     }
 
@@ -373,13 +369,13 @@ async fn session(
     };
 
     let ran = run(&ctx, &started, &mut report).await;
-    let stop = lock(&ctx.stop).clone();
+    let stop = ctx.stop.lock().clone();
     let s = &ctx.stats;
     report.files = s.puts.load(Ordering::Relaxed);
     report.bytes = s.bytes.load(Ordering::Relaxed);
     report.moved = s.moved.load(Ordering::Relaxed);
     report.deleted = s.deleted.load(Ordering::Relaxed);
-    report.failed = std::mem::take(&mut *lock(&s.failed));
+    report.failed = std::mem::take(&mut *s.failed.lock());
 
     let cancelled = cancel.is_cancelled();
     let (outcome, message, again) = match (&ran, &stop) {
@@ -619,7 +615,6 @@ fn read_page(body: &[u8]) -> Result<Page, Error> {
     Ok(page)
 }
 
-/// Run one plan, from its first page.
 async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
     let mut puts = JoinSet::new();
     let result = pages(ctx, report, &mut puts).await;
@@ -842,7 +837,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
         return;
     }
     ctx.stats.owed.fetch_add(put.size, Ordering::Relaxed);
-    lock(&ctx.stats.downloading).push(put.path.clone());
+    ctx.stats.downloading.lock().push(put.path.clone());
     let c = ctx.clone();
     puts.spawn(async move {
         let size = put.size;
@@ -868,7 +863,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
         c.stats
             .owed
             .fetch_sub(size - counted.min(size), Ordering::Relaxed);
-        lock(&c.stats.downloading).retain(|path| *path != put.path);
+        c.stats.downloading.lock().retain(|path| *path != put.path);
         match result {
             Ok(()) => {}
             Err(Halt::Gone) => {
@@ -883,7 +878,7 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
                     error: error.into(),
                     detail: Some(detail),
                 };
-                lock(&c.stats.failed).push(failure.clone());
+                c.stats.failed.lock().push(failure.clone());
                 c.facts.failed(failure);
             }
             Err(Halt::Stop(stop)) => c.stop(stop),

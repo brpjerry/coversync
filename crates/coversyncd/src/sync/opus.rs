@@ -1,24 +1,17 @@
-//! Opus files for the devices that take those instead of FLACs, made ahead
-//! of their syncs on every core, behind whoever is waiting for the server.
+//! Opus files for the devices that take those instead of FLACs, made ahead of
+//! their syncs on every core, behind whoever is waiting for the server.
 //!
-//! [`target`] says which files a device still lacks; workers make them and
-//! leave when there are none. A file is kept by its FLAC's hash, bitrate and
-//! art width, so a restart carries on with what's left. A FLAC with other
+//! A file is kept by its FLAC's hash, bitrate and art width. A FLAC with other
 //! tags than before takes its audio from the file made then
-//! (`coversync_core::opus`), and nothing is encoded. The last worker to leave
-//! removes the files no device takes any more.
+//! (`coversync_core::opus`).
 //!
-//! Each file made changes the targets that lack it, and a device told of
-//! every one would plan its sync over and over. So listeners and syncs under
-//! way hear of them every [`SHOW`] and at the end, while a sync that starts
-//! takes in all there are ([`SyncState::take_made`]).
-//!
-//! [`SyncState::take_made`]: super::SyncState::take_made
+//! A device told of every file made would plan its sync over and over, so
+//! listeners and syncs under way hear of them every [`SHOW`] and at the end,
+//! while a sync that starts takes in all there are (`SyncState::take_made`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,6 +19,7 @@ use coversync_core::hashes;
 use coversync_core::opus::{Error, Flac, Made, unavailable};
 use coversync_core::scan::is_gone;
 use coversync_core::sync::{AudioFormat, DeviceSettings};
+use parking_lot::{Mutex, MutexGuard};
 
 use super::store::Store;
 use super::target;
@@ -40,7 +34,6 @@ const RETRY: Duration = Duration::from_secs(60);
 /// Browsers hear of a run's progress at most this often.
 const NOTICE: Duration = Duration::from_secs(1);
 
-/// An Opus file to make.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Job {
     /// The FLAC's hash.
@@ -96,7 +89,6 @@ struct Jobs {
 }
 
 impl Jobs {
-    /// What a worker could make now.
     fn ready(&self) -> impl Iterator<Item = &Job> {
         self.wanted
             .values()
@@ -115,7 +107,6 @@ impl Jobs {
     }
 }
 
-/// How far a device's Opus files are.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Progress {
     /// The FLACs the device takes.
@@ -139,10 +130,6 @@ impl Opus {
         }
     }
 
-    fn jobs(&self) -> std::sync::MutexGuard<'_, Jobs> {
-        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -160,12 +147,11 @@ impl Opus {
     }
 
     pub fn running(&self) -> bool {
-        self.jobs().workers > 0
+        self.jobs.lock().workers > 0
     }
 
-    /// The files a device with these settings can have, by their FLAC's
-    /// hash, and the FLACs that can't be made into any. The cache folder can
-    /// be cleared: a file that isn't there any more is made again.
+    /// The files made for these settings, by their FLAC's hash, and the FLACs
+    /// that can't be made into any. One gone from the cache is made again.
     pub fn files(
         &self,
         store: &Store,
@@ -176,7 +162,7 @@ impl Opus {
         files.retain(|_, m| {
             std::fs::metadata(self.file(&m.hash)).is_ok_and(|f| f.is_file() && f.len() == m.size)
         });
-        Ok((files, self.jobs().failed.clone()))
+        Ok((files, self.jobs.lock().failed.clone()))
     }
 
     fn file(&self, hash: &str) -> PathBuf {
@@ -185,7 +171,7 @@ impl Opus {
 
     /// How far a device's files are now, which its target may be behind.
     pub fn progress(&self, device: i64, target: &target::Opus) -> Progress {
-        let jobs = self.jobs();
+        let jobs = self.jobs.lock();
         let wanted = jobs.wanted.get(&device).map_or(0, Vec::len) as u64;
         Progress {
             total: target.total,
@@ -203,9 +189,8 @@ fn kind(settings: &DeviceSettings) -> (u32, u32) {
     (settings.audio.bitrate, settings.art.max_width.unwrap_or(0))
 }
 
-/// Set what a device lacks, and have it made.
 pub fn want(state: &Shared, device: i64, files: Vec<Job>) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     if files.is_empty() {
         jobs.wanted.remove(&device);
         return;
@@ -217,14 +202,14 @@ pub fn want(state: &Shared, device: i64, files: Vec<Job>) {
 /// Forget what devices that are gone lacked, and see to the files no device
 /// takes any more.
 pub fn keep_devices(state: &Shared, devices: HashSet<i64>) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     jobs.wanted.retain(|device, _| devices.contains(device));
     start(state, jobs, 1);
 }
 
 /// Try again what couldn't be done, once it's time.
 pub fn retry(state: &Shared) {
-    let mut jobs = state.sync.opus.jobs();
+    let mut jobs = state.sync.opus.jobs.lock();
     if jobs.retry.is_some_and(|at| at <= Instant::now()) {
         jobs.retry = None;
         jobs.problem = None;
@@ -235,7 +220,7 @@ pub fn retry(state: &Shared) {
 
 /// Have as many workers as there are files to make, up to one a core, and
 /// `least` at least.
-fn start(state: &Shared, mut jobs: std::sync::MutexGuard<Jobs>, least: usize) {
+fn start(state: &Shared, mut jobs: MutexGuard<Jobs>, least: usize) {
     // Whoever is tidying sees to it after.
     if jobs.tidying {
         jobs.tidy_again |= least > 0;
@@ -265,7 +250,7 @@ fn start(state: &Shared, mut jobs: std::sync::MutexGuard<Jobs>, least: usize) {
 fn work(state: &Shared) {
     let opus = &state.sync.opus;
     loop {
-        let mut jobs = opus.jobs();
+        let mut jobs = opus.jobs.lock();
         if state.closing.load(Ordering::Relaxed) {
             jobs.workers -= 1;
             return;
@@ -288,7 +273,7 @@ fn work(state: &Shared) {
         if let Err(e) = tidy(state) {
             tracing::warn!("removing Opus files no device takes: {e}");
         }
-        let mut jobs = opus.jobs();
+        let mut jobs = opus.jobs.lock();
         jobs.tidying = false;
         let again = std::mem::take(&mut jobs.tidy_again);
         if !again && jobs.ready().next().is_none() {
@@ -308,18 +293,18 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
     let opus = &state.sync.opus;
     let store = &state.sync.store;
     let made = (|| {
-        let flac = Flac::open(&job.path, job.size, job.mtime_ns)?;
-        let audio = flac.audio()?;
         let width = (job.width > 0).then_some(job.width);
+        let flac = Flac::open(&job.path, job.size, job.mtime_ns, width)?;
+        let audio = flac.audio()?;
         let failed = |e: rusqlite::Error| Error::Server(e.to_string());
         let before = store.opus_of(&audio, job.kbps).map_err(failed)?;
         let made = match before
             .iter()
-            .find_map(|hash| flac.retag(&opus.file(hash), width, &opus.dir).ok())
+            .find_map(|hash| flac.retag(hash, &opus.dir).ok())
         {
             Some(made) => made,
             None => {
-                let made = flac.encode(job.kbps, width, &opus.dir)?;
+                let made = flac.encode(job.kbps, &opus.dir)?;
                 opus.encoded.fetch_add(1, Ordering::SeqCst);
                 made
             }
@@ -336,7 +321,7 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
 
 fn finish(state: &Shared, job: &Job, made: Result<(), Error>) {
     let opus = &state.sync.opus;
-    let mut jobs = opus.jobs();
+    let mut jobs = opus.jobs.lock();
     jobs.making.retain(|m| !m.same(job));
     match made {
         Ok(()) => {}

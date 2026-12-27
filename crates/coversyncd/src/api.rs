@@ -124,7 +124,6 @@ pub(crate) async fn exclusively<T: Send + 'static>(
     .await?
 }
 
-/// Run blocking library work off the async runtime.
 pub(crate) async fn blocking<T: Send + 'static>(
     state: &Shared,
     f: impl FnOnce(&crate::AppState) -> coversync_core::Result<T> + Send + 'static,
@@ -329,13 +328,9 @@ async fn save_library_setup(
         .map(Json)
 }
 
-/// Run a setup save on a blocking thread, holding the jobs lock: not under
-/// a scan, import or tag write, nor beside another save. It runs in a task
-/// of its own, which holds the lock until the save is done, even if the
-/// request is dropped (its client gone). Once it's saved, clients hear of
-/// it (`setup_saved`); then a scan runs if the save moved a folder (the
-/// `bool` it returns). A scan asked for meanwhile has been waiting for the
-/// lock, and runs either way (see `spawn_scan`).
+/// Run a setup save under the jobs lock, in a task of its own as
+/// [`exclusively`] does. Once it's saved, clients hear of it (`setup_saved`),
+/// and a scan runs if the save moved a folder (the `bool` it returns).
 pub(crate) async fn save_exclusively<T: Send + 'static>(
     state: &Shared,
     setup: Setup,
@@ -417,11 +412,8 @@ struct SaveInboxSetup {
     acoustid_key: Option<String>,
 }
 
-/// A new Inbox folder must exist; changing it, or the uploads folder,
-/// rescans. A new uploads folder cancels uploads under way into the old one.
-/// Saves take turns with each other and with Library setup, scans, imports
-/// and tag writes, so the folders checked are the folders saved, and the
-/// uploads follow the setup last saved.
+/// A new Inbox folder must exist; changing it, or the uploads folder, rescans.
+/// A new uploads folder cancels uploads under way into the old one.
 async fn save_inbox_setup(
     State(state): State<Shared>,
     Json(body): Json<SaveInboxSetup>,
@@ -446,8 +438,7 @@ struct UnhideResult {
 
 async fn unhide_all(State(state): State<Shared>) -> ApiResult<Json<UnhideResult>> {
     // Showing files again changes albums' tracks: not between a tag save's
-    // version check and its write. Notices go out from the work itself,
-    // which carries on if the request is dropped.
+    // version check and its write.
     exclusively(&state, |s| {
         let unhidden = s.lib.unhide_all()?;
         s.events.publish(Notice::SetupSaved {
@@ -692,7 +683,6 @@ async fn import_plan(
     .map(Json)
 }
 
-/// Import one album. Runs exclusively with scans and tag writes.
 async fn import_album(
     State(state): State<Shared>,
     Json(req): Json<ImportRequest>,
@@ -724,8 +714,6 @@ struct UndoImport {
     version: String,
 }
 
-/// Undo a Library album's import (see `import::undo`). Runs exclusively
-/// with scans, imports and tag writes.
 async fn undo_import(
     State(state): State<Shared>,
     Path(id): Path<String>,
@@ -756,7 +744,11 @@ fn cover_caching(current: bool) -> &'static str {
 }
 
 pub(crate) async fn serve_file(path: PathBuf, req: Request, cache: &'static str) -> Response {
-    let Ok(mut res) = ServeFile::new(path).oneshot(req).await;
+    serve(ServeFile::new(path), req, cache).await
+}
+
+pub(crate) async fn serve(file: ServeFile, req: Request, cache: &'static str) -> Response {
+    let Ok(mut res) = file.oneshot(req).await;
     // Never keep an error, least of all under a URL kept for good.
     let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
     let cache = if served { cache } else { "no-store" };
@@ -772,8 +764,6 @@ async fn cover(
     req: Request,
 ) -> ApiResult<Response> {
     let size = q.size.unwrap_or(512);
-    // A thumbnail not made yet reads the art where the album's files are
-    // (see `AppState::moving`).
     let moving = state.moving.read().await;
     let (path, current) = blocking(&state, move |s| {
         s.covers.thumbnail(&s.lib, &id, size, q.v.as_deref())
@@ -790,7 +780,6 @@ async fn full_cover(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    // Read where the album's files are (see `AppState::moving`).
     let _moving = state.moving.read().await;
     let source = blocking(&state, move |s| {
         s.lib
@@ -822,7 +811,6 @@ async fn stream(
     Path(id): Path<i64>,
     req: Request,
 ) -> ApiResult<Response> {
-    // Found and opened while no save moves files (see `moving`).
     let _moving = state.moving.read().await;
     let path = blocking(&state, move |s| s.lib.track_file(id)).await?;
     Ok(serve_file(path, req, "private, max-age=3600").await)
@@ -869,7 +857,6 @@ pub(crate) async fn album_and_tags(
     state: &Shared,
     id: String,
 ) -> ApiResult<(AlbumDetail, Vec<tags::FileTags>)> {
-    // Read where the album's files are (see `AppState::moving`).
     let _moving = state.moving.read().await;
     blocking(state, move |s| {
         let rules = s.lib.library_setup()?.rules;
@@ -891,14 +878,11 @@ pub(crate) struct TagWrite {
     /// If the album has changed since, nothing is written and the answer
     /// is 409 Conflict, with the album as it is now (see [`TagConflict`]).
     pub version: String,
-    /// The album's tracks the edits were made on, from the same details:
-    /// their ids and paths. The album is found by these, so
-    /// an edit elsewhere that gave it a new id (a new title does) is
-    /// reported as a conflict with the album under its new id. A track
-    /// counts only at the path it had, since a removed track's id can go to
-    /// a new file in a database restored from an older copy. When none of
-    /// them is left (its files were all re-created or renamed, say), or
-    /// without them, the album is the one its id names now.
+    /// The tracks the edits were made on, from the same details. The album is
+    /// found by these, as an edit elsewhere can have given it a new id; with
+    /// none left, or without them, by the id in the URL. A track counts only at
+    /// the path it had: a database restored from an older copy can give a
+    /// removed track's id to a new file.
     pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag kinds (catalog ids) to set on every track; an empty value removes
     /// the kind.
@@ -985,11 +969,9 @@ pub(crate) async fn write_tags_inner(
     id: String,
     body: TagWrite,
 ) -> Result<TagWriteResult, TagWriteError> {
-    // The jobs lock, from before resolving the album (saving Library setup
-    // can switch the Library) until the files are written and indexed, so
-    // nothing can change the album between the version check and the
-    // write: everything that writes tracks, or shows or hides them, takes
-    // it. The write, once begun, goes on if the request is dropped.
+    // The jobs lock, from before the album is resolved (saving Library setup
+    // can switch the Library) until the files are written and indexed: nothing
+    // changes the album between the version check and the write.
     let saved = exclusively(state, move |s| {
         let (current, edits) = match find_edits(s, &id, &body)? {
             Ok(found) => found,
@@ -999,7 +981,6 @@ pub(crate) async fn write_tags_inner(
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
         reclaim_copies(&s.lib)?;
-        // The album keeps to the folder structure (see `relocate`).
         let template = lib_setup.template()?;
         let root = s
             .lib
@@ -1141,11 +1122,8 @@ pub(crate) fn plan_moves(
         let values = edited.remove(t).map_or(before, Ok)?;
         placed.push((path, values));
     }
-    // Refuse to split an album on Move all (no tag edits) or when
-    // the structure already split it before this edit (so unrelated
-    // tag edits can't split an album Move all just refused). An
-    // edit that itself causes the split (e.g. changing one track's
-    // album title) remains allowed.
+    // An edit may split the album (one track's new album title). Move all may
+    // not, nor an edit to one that the structure split before it.
     let keep_together = unedited || pre_edit_dirs.len() > 1;
     relocate::plan(template, root, &placed, custom, keep_together).map_err(|e| match e {
         coversync_core::Error::Invalid(m) => {
@@ -1248,10 +1226,8 @@ pub(crate) fn put_in_place(
             }
         }
     }
-    // Every copy is in place or gone (those after a failure with it,
-    // unless removing one failed: its record stays for the next save).
-    // The records only matter to the next save, which checks them
-    // again: one not forgotten now doesn't hold this save up.
+    // The next save checks the records again, so one that can't be forgotten
+    // now doesn't hold this save up.
     recorded.retain(|copy| {
         matches!(std::fs::symlink_metadata(copy), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     });
@@ -1403,7 +1379,6 @@ struct UndoSaves {
     saves: Vec<i64>,
 }
 
-/// Undo tag saves and moves to fit the folder structure (see `ops::saves`).
 async fn undo_saves(
     State(state): State<Shared>,
     Json(req): Json<UndoSaves>,
@@ -1413,12 +1388,9 @@ async fn undo_saves(
         .map(Json)
 }
 
-/// Put every Library album where the folder structure says, as saving its
-/// tags with no edits does (see `write_tags`), for a structure changed since
-/// albums were imported. Albums already in place are left alone; one that
-/// can't move stays, with why. The body is JSON (`{}`), which a form on
-/// another site can't send. Once begun, the moves go on if the request is
-/// dropped.
+/// Put every Library album where the folder structure says; one that can't move
+/// stays, with why. The body is JSON (`{}`), which a form on another site can't
+/// send. Once begun, the moves go on if the request is dropped.
 async fn restructure(
     State(state): State<Shared>,
     _: Json<serde_json::Value>,
@@ -1480,7 +1452,6 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
 /// folder and its moves, and those that can't be placed, with why.
 pub(crate) type Misplaced = (Vec<(AlbumDetail, String, relocate::Plan)>, Vec<Unmoved>);
 
-/// The Library's albums the folder structure puts elsewhere (see [`Misplaced`]).
 pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
     let root = s
         .lib
@@ -1545,12 +1516,10 @@ pub(crate) fn record_copy(
     }
 }
 
-/// Remove the copies saves recorded and never put in place or took away
-/// (coversyncd stopped meanwhile), each only while it's the file recorded:
-/// nothing else is removed by its name. Saves take turns, so before one
-/// starts, every copy recorded is one of these. A record is forgotten once
-/// its copy is gone or its name is another file's; one that can't be told
-/// or removed (a share away, say) is kept for the next save.
+/// Remove the copies left by saves that stopped, each only while it's still the
+/// file recorded. Saves take turns, so before one starts, every copy recorded
+/// is such a copy. One that can't be looked at or removed is kept for the next
+/// save.
 pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let mut done = Vec::new();
@@ -2376,7 +2345,6 @@ mod tests {
         assert_eq!(now.undo_save, None);
     }
 
-    // Moves that can't be taken back leave the save to be undone later.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_move_that_cant_be_undone_yet_can_be_later() {
@@ -3552,9 +3520,7 @@ mod tests {
         state.lib.set_inbox_setup(setup).unwrap();
     }
 
-    // Without a trash folder, an Inbox album in a folder of its own goes
-    // outright, folder, extras and all; the other album stays, and clients
-    // hear of it.
+    // Extras and all; the other album stays, and clients hear of it.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_without_a_trash_folder_is_deleted_outright_with_its_folder() {
@@ -3574,10 +3540,8 @@ mod tests {
         }
     }
 
-    // With a trash folder, a Library album moves there whole, marked, and
-    // leaves the Library (and its empty folder); emptying takes it once
-    // it's been kept its days. A second album of the same folder name
-    // gets one of its own.
+    // Moved whole and marked. A second album of the same folder name gets one
+    // of its own.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_library_album_goes_to_the_trash_folder_and_is_emptied_after_its_days() {
@@ -3681,8 +3645,6 @@ mod tests {
         assert!(inbox.is_dir() && dir.join("Music/notes.txt").exists());
     }
 
-    // A Library album imported by copying, deleted, leaves its Inbox
-    // originals hidden, as they were.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn deleting_a_copied_import_leaves_its_originals_hidden() {
@@ -3712,8 +3674,6 @@ mod tests {
         assert_eq!(r["deleted"].as_array().unwrap().len(), 1);
     }
 
-    // A trash folder inside the Inbox or Library folder, or holding one,
-    // isn't saved.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_trash_folder_must_be_apart_from_the_inbox_and_library() {
@@ -3790,8 +3750,6 @@ mod tests {
         assert!(json["deleted_at"].as_u64().unwrap() >= started.as_secs());
     }
 
-    // An album whose files are gone already is forgotten without a fuss,
-    // and leaves no empty folder in the trash folder.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_already_gone_from_disk_is_forgotten_and_trashes_nothing() {
@@ -3808,8 +3766,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
     }
 
-    // A move that fails leaves nothing in the trash folder: no empty or
-    // unmarked folder that emptying would never take.
+    // Emptying would never take an empty or unmarked folder.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_failed_move_leaves_nothing_in_the_trash_folder() {

@@ -10,26 +10,12 @@ use std::time::Duration;
 use coversync_cli::agent::{self, Settings, Shows, Stop};
 use coversync_cli::system::{Conditions, Feed, System};
 use coversync_cli::tokens::Source;
-use coversync_core::sync::DeviceSettings;
-use coversync_protocol::AutoSync;
 use coversync_replica::CancellationToken;
-use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::tests::{Daemon, covers_made, tags, tree, write_track};
+use super::engine_tests::ready;
+use super::tests::{Daemon, edit, tree};
 use crate::auth::store::Scope;
-
-/// The app on a port of its own: its address.
-async fn serve(d: &Daemon) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = d
-        .router
-        .clone()
-        .into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
-}
 
 const METERED: Conditions = Conditions {
     metered: true,
@@ -189,33 +175,8 @@ async fn until(said: &Lines, what: &str, mut ok: impl FnMut() -> bool) {
 /// A device that syncs a second after the last change.
 fn quick(d: &Daemon, scope: Scope) -> (i64, String) {
     let (id, token) = d.device(scope);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    d.auto_sync(id, |_| ());
     (id, token)
-}
-
-/// Changes a track in the Library, as an edit or an import does, and has
-/// the server notice, as its watcher does within two seconds when it runs
-/// (`spawn_watcher`, which these daemons don't start). Each `n` makes
-/// another file.
-fn edit(d: &Daemon, n: u32) {
-    let mut edited = tags("Two", "A", "Album One", 2);
-    edited.push(format!("GENRE=Edit {n}"));
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &edited,
-        60_000 + 16 * n as usize,
-    );
-    d.rescan();
-    d.state.sync.changed();
 }
 
 // Bugs caught: 0, False positives: 0
@@ -223,8 +184,7 @@ fn edit(d: &Daemon, n: u32) {
 async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
 
@@ -270,17 +230,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     let before = a.syncs();
     edit(&d, 4);
     a.caught_up(&d, before, "syncing on battery").await;
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                charging_only: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    d.auto_sync(id, |auto| auto.charging_only = true);
     edit(&d, 5);
     until(&a.lines, "waiting for power", || {
         a.lines.said("plugged in") > 0
@@ -305,8 +255,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
 async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     // No folder yet, so nothing starts before the hook is set.
     let a = start(&d, addr, &token, "laptop");
     until(&a.lines, "waiting for the folder", || {
@@ -351,8 +300,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
 async fn sync_now_during_a_sync_brings_another_right_after_it() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     a.caught_up(&d, 0, "the first sync").await;
@@ -383,8 +331,7 @@ async fn sync_now_during_a_sync_brings_another_right_after_it() {
 async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     let d = Daemon::new();
     let (first, token) = quick(&d, Scope::Manage);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     until(&a.lines, "the first sync", || a.in_step(&d)).await;
@@ -417,8 +364,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
 async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
     let d = Daemon::new();
     let (_, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let a = start(&d, addr, &token, "disk");
     until(&a.lines, "waiting for the folder", || {
         a.lines.said("Waiting for the folder") > 0
@@ -460,8 +406,7 @@ async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
 async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     // Stopped as soon as the files are there, which may be before the
@@ -493,17 +438,8 @@ async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
 async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    let auto = |enabled| DeviceSettings {
-        auto: AutoSync {
-            enabled,
-            quiet_seconds: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    d.settings(id, auto(false));
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    d.auto_sync(id, |auto| auto.enabled = false);
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
 
@@ -527,8 +463,16 @@ async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
 
     // Turned on in Sync setup: what was left meanwhile arrives, without
     // waiting for the hourly check.
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     a.caught_up(&d, 1, "auto sync turned on").await;
+
+    // Turned off with nothing to sync, it says so, too.
+    let said = a.lines.said("Auto sync is off");
+    d.auto_sync(id, |auto| auto.enabled = false);
+    until(&a.lines, "saying auto sync is off again", || {
+        a.lines.said("Auto sync is off") > said
+    })
+    .await;
     assert_eq!(a.stop().await, Ok(()));
 }
 
@@ -537,20 +481,11 @@ async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
 async fn a_sync_that_waits_for_power_still_waits_after_waking() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                wifi_only: false,
-                charging_only: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    d.auto_sync(id, |auto| {
+        auto.wifi_only = false;
+        auto.charging_only = true;
+    });
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     a.caught_up(&d, 0, "the first sync").await;
@@ -580,39 +515,10 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn auto_sync_turned_off_while_idle_shows_in_the_status() {
-    let d = Daemon::new();
-    let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
-    let a = start(&d, addr, &token, "laptop");
-    a.caught_up(&d, 0, "the first sync").await;
-    assert_eq!(a.lines.said("Auto sync is off"), 0);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                enabled: false,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    until(&a.lines, "saying auto sync is off", || {
-        a.lines.said("Auto sync is off") > 0
-    })
-    .await;
-    assert_eq!(a.stop().await, Ok(()));
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
 async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     a.caught_up(&d, 0, "the first sync").await;
@@ -650,8 +556,7 @@ async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
 async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() {
     let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     // The device is current as far as the server knows: a first folder
     // holds everything.
     std::fs::create_dir_all(d.dir.join("first")).unwrap();
@@ -669,20 +574,12 @@ async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() 
     .await;
     // Auto sync is turned off, then on again. The server has nothing
     // pending for the device, so nothing it says would start a sync.
-    let auto = |enabled| DeviceSettings {
-        auto: AutoSync {
-            enabled,
-            quiet_seconds: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    d.settings(id, auto(false));
+    d.auto_sync(id, |auto| auto.enabled = false);
     until(&a.lines, "saying auto sync is off", || {
         a.lines.said("Auto sync is off") > 0
     })
     .await;
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     until(&a.lines, "saying auto sync is on again", || {
         a.lines.said("on again") > 0
     })

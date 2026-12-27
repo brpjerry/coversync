@@ -1,19 +1,11 @@
-//! The sync engine: one for every client. It runs the plans the server
-//! makes (see [`coversync_protocol`]): it keeps no database and
-//! compares nothing. A sync starts a session, lists the folder when the
-//! server asks for a reconcile, then carries out the plan: deletes, mkdirs,
-//! moves and rmdirs in order, then puts, several downloads at once, each
-//! streamed into a partial file, flushed and renamed into place. What it did
-//! goes back to the server as facts, in batches.
+//! The sync engine: one for every client. It carries out the plans the server
+//! makes (see [`coversync_protocol`]), and keeps no database. Clients differ in
+//! where they keep files (a [`Storage`]) and in what starts a sync (see
+//! [`Watch`]).
 //!
-//! Clients differ in where they keep files (a [`Storage`]) and in what
-//! starts a sync: [`Watch`] listens for the server's events and checks its
-//! status, and tells the client when there's something to sync.
-//!
-//! Speed comes first: downloads overlap each
-//! other, the network never waits for the disk, flushes happen per file on
-//! their own threads, and nothing already on the device is read back
-//! outside a reconcile.
+//! Speed comes first: downloads overlap each other, the network never waits for
+//! the disk, flushes happen per file on their own threads, and nothing already
+//! on the device is read back outside a reconcile.
 
 mod facts;
 mod fs;
@@ -80,7 +72,6 @@ impl Error {
     }
 }
 
-/// How the engine works on this device.
 #[derive(Debug, Clone)]
 pub struct Options {
     pub client: Client,
@@ -119,7 +110,6 @@ pub enum Phase {
     Ending,
 }
 
-/// How far a sync has got.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub files: u64,
@@ -139,10 +129,8 @@ pub trait Observer: Send + Sync {
     fn progress(&self, _progress: &Progress) {}
 }
 
-/// Hear nothing.
 impl Observer for () {}
 
-/// What a sync did.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     pub outcome: Option<Outcome>,
@@ -169,7 +157,6 @@ pub struct Report {
     pub again: Option<Duration>,
 }
 
-/// The sync engine for one device's folder.
 pub struct Engine {
     api: Arc<http::Api>,
     storage: Arc<dyn Storage>,
@@ -230,12 +217,10 @@ impl Engine {
         }
     }
 
-    /// Whether there's anything to sync.
     pub async fn status(&self) -> Result<Status, Error> {
         watch::status(&self.api).await
     }
 
-    /// Listen for the server's word that there's something to sync.
     pub fn watch(&self) -> Watch {
         Watch::with(self.api.clone())
     }

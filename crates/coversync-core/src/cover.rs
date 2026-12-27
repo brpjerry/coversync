@@ -54,9 +54,7 @@ pub fn read_art(source: &CoverSource) -> Result<Vec<u8>> {
     }
 }
 
-/// A cover's version: a digest of the art itself, so the same art always has
-/// the same version and different art a different one, however and whenever
-/// it was found. Thumbnails are filed under it.
+/// A cover's version: a digest of the art, so the same art keeps its version.
 fn version_of(art: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     crate::hex(&Sha256::digest(art)[..8])

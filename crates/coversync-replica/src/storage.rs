@@ -15,7 +15,6 @@ use std::io::{self, Read, Seek, Write};
 
 use coversync_protocol::{Capabilities, Listed};
 
-/// What's at a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
     File {
@@ -58,7 +57,6 @@ pub trait Storage: Send + Sync + 'static {
     /// What's at `path`, without following a link. None if nothing is.
     fn stat(&self, path: &str) -> io::Result<Option<Entry>>;
 
-    /// Remove the file at `path`.
     fn remove_file(&self, path: &str) -> io::Result<()>;
 
     /// Create the folder `path` and any parents it lacks.
@@ -71,12 +69,10 @@ pub trait Storage: Send + Sync + 'static {
     /// Rename the file `from` to `to`, replacing a file at `to`.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
 
-    /// Open the file at `path` for reading.
     fn open(&self, path: &str) -> io::Result<Box<dyn Source>>;
 
     // Partial downloads, named by the engine, in the client's folder.
 
-    /// The size of the partial file `name`, if there is one.
     fn partial_len(&self, name: &str) -> io::Result<Option<u64>>;
 
     /// Open the partial file `name` for writing: emptied, or (`resume`)

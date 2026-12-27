@@ -22,8 +22,6 @@ pub struct RestructurePreview {
     pub blocked: Vec<Unmoved>,
 }
 
-/// Preview which Library albums do not match the current folder structure and
-/// which albums are blocked from moving, without modifying any files on disk.
 pub async fn preview_restructure(state: &Shared) -> ApiResult<RestructurePreview> {
     exclusively(state, |s| {
         let (found, blocked) = misplaced(s)?;
@@ -50,7 +48,6 @@ pub async fn preview_restructure(state: &Shared) -> ApiResult<RestructurePreview
     .await
 }
 
-/// Apply library restructuring (relocate all misplaced Library albums).
 pub async fn apply_restructure(state: &Shared) -> ApiResult<Restructured> {
     tokio::spawn(restructure_all(state.clone())).await?
 }
