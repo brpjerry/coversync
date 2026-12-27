@@ -20,11 +20,9 @@ use rustix::io::Errno;
 
 use crate::storage::{Entry, Partial, Source, Storage};
 
-/// The marker's name in the client's folder.
 const MARKER: &str = "device.json";
 /// Where versions up to 0.2.3 kept what the server hadn't confirmed.
 const OLD_FACTS: &str = "facts";
-/// Partial downloads' folder in the client's folder.
 const PARTIAL: &str = "partial";
 /// There while a sync changes the folder.
 const DIRTY: &str = "dirty";

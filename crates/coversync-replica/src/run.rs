@@ -117,7 +117,6 @@ pub(crate) async fn sync(
     })
 }
 
-/// Why a sync stopped starting new work.
 #[derive(Debug, Clone)]
 enum Stop {
     NoSpace,
@@ -616,7 +615,6 @@ fn read_page(body: &[u8]) -> Result<Page, Error> {
     Ok(page)
 }
 
-/// Run one plan, from its first page.
 async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
     let mut puts = JoinSet::new();
     let result = pages(ctx, report, &mut puts).await;
