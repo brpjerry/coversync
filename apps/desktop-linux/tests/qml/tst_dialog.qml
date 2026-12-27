@@ -1,4 +1,4 @@
-// The window's dialog: what a page's alert, confirm and prompt and the app's own questions come up in.
+// The window's dialog: what a page's alert and confirm and the app's own questions come up in.
 import QtQuick
 import QtTest
 import QtWebEngine
@@ -30,15 +30,14 @@ Item {
         name: "PageDialog"
         when: windowShown
 
-        // What was answered, in order: a prompt's text, true, or false.
+        // What was answered, in order.
         property var answers: []
 
         function request(type, more) {
             return Object.assign({
                 "type": type,
                 "message": "Really?",
-                "defaultText": "",
-                "dialogAccept": text => answers.push(type === JavaScriptDialogRequest.DialogTypePrompt ? text : true),
+                "dialogAccept": () => answers.push(true),
                 "dialogReject": () => answers.push(false)
             }, more);
         }
@@ -91,21 +90,6 @@ Item {
             keyClick(Qt.Key_Backtab);
             keyClick(Qt.Key_Space);
             compare(answers, [false, false, true]);
-        }
-
-        // Bugs caught: 0, False positives: 0
-        function test_prompt_takes_text() {
-            dialog.ask(request(JavaScriptDialogRequest.DialogTypePrompt, {
-                "defaultText": "a"
-            }));
-            keyClick("b");
-            // Through the buttons and back to the text.
-            keyClick(Qt.Key_Tab);
-            keyClick(Qt.Key_Tab);
-            keyClick(Qt.Key_Tab);
-            keyClick("c");
-            keyClick(Qt.Key_Return);
-            compare(answers, ["abc"]);
         }
 
         // Bugs caught: 0, False positives: 0
