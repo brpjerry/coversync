@@ -308,18 +308,18 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
     let opus = &state.sync.opus;
     let store = &state.sync.store;
     let made = (|| {
-        let flac = Flac::open(&job.path, job.size, job.mtime_ns)?;
-        let audio = flac.audio()?;
         let width = (job.width > 0).then_some(job.width);
+        let flac = Flac::open(&job.path, job.size, job.mtime_ns, width)?;
+        let audio = flac.audio()?;
         let failed = |e: rusqlite::Error| Error::Server(e.to_string());
         let before = store.opus_of(&audio, job.kbps).map_err(failed)?;
         let made = match before
             .iter()
-            .find_map(|hash| flac.retag(&opus.file(hash), width, &opus.dir).ok())
+            .find_map(|hash| flac.retag(hash, &opus.dir).ok())
         {
             Some(made) => made,
             None => {
-                let made = flac.encode(job.kbps, width, &opus.dir)?;
+                let made = flac.encode(job.kbps, &opus.dir)?;
                 opus.encoded.fetch_add(1, Ordering::SeqCst);
                 made
             }
