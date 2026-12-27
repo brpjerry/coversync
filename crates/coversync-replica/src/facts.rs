@@ -1,11 +1,11 @@
 //! Facts: what the device did, sent to the server in batches and kept here
 //! until it confirms them. What never gets there is lost with the sync: the
-//! next plan repeats a put, and an unsent move or delete has the next sync
-//! check the folder ([`Facts::check_owed`]).
+//! next plan repeats a put, and where that won't do, the next sync checks the
+//! folder ([`Facts::check_owed`]).
 
 use std::sync::{Mutex, MutexGuard};
 
-use coversync_protocol::{Fact, Failure};
+use coversync_protocol::{Fact, Failure, RESERVE_BYTES};
 
 /// Most facts in one batch.
 const BATCH: usize = 5000;
@@ -36,13 +36,21 @@ impl Facts {
         self.lock().unconfirmed.len()
     }
 
-    /// Whether the server may not know of a move or a delete. Repeating a
-    /// move isn't always safe: another file may be where it began by now. And
-    /// a file the server still counts on wouldn't come back, should the
-    /// Library want it there again.
-    pub(crate) fn check_owed(&self) -> bool {
-        let i = self.lock();
-        i.unconfirmed.iter().any(|f| !matches!(f, Fact::Put { .. }))
+    /// Whether what the server may not know of needs a look at the folder,
+    /// with `free` bytes left there. Repeating a move isn't always safe:
+    /// another file may be where it began by now. A deleted file that the
+    /// server still counts on wouldn't come back, should the Library want it
+    /// there again. And files put in place need room to be put there again:
+    /// with too little, the server would call the device full for good.
+    pub(crate) fn check_owed(&self, free: Option<u64>) -> bool {
+        let mut again = 0;
+        for fact in &self.lock().unconfirmed {
+            match fact {
+                Fact::Put { size, .. } => again += size,
+                _ => return true,
+            }
+        }
+        again > 0 && free.is_some_and(|free| free < again.saturating_add(RESERVE_BYTES))
     }
 
     /// Something done: sent with the next batch.
@@ -75,5 +83,42 @@ impl Facts {
         let mut i = self.lock();
         failed.append(&mut i.failed);
         i.failed = failed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn whats_unsent_has_the_folder_checked_where_repeating_it_wont_do() {
+        let hash = "0f".repeat(32);
+        let path = "A/1.flac".to_string();
+        let put = Fact::Put {
+            path: path.clone(),
+            hash: hash.clone(),
+            size: 1_000,
+        };
+        let facts = Facts::default();
+        assert!(!facts.check_owed(Some(0)));
+        // A put is downloaded again, if there's room for that.
+        facts.done(put);
+        assert!(!facts.check_owed(Some(RESERVE_BYTES + 1_000)));
+        assert!(!facts.check_owed(None));
+        assert!(facts.check_owed(Some(RESERVE_BYTES + 999)));
+        // The server knows of it: nothing to check.
+        facts.confirmed(1);
+        assert!(!facts.check_owed(Some(0)));
+        let delete = Fact::Delete {
+            path: path.clone(),
+            hash: Some(hash.clone()),
+        };
+        let from = "A/0.flac".to_string();
+        for fact in [delete, Fact::Move { from, path, hash }] {
+            let facts = Facts::default();
+            facts.done(fact);
+            assert!(facts.check_owed(None));
+        }
     }
 }

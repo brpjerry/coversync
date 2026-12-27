@@ -83,7 +83,8 @@ pub(crate) async fn sync(
             owed = false;
         }
         // Whatever ended the session, the token refused included.
-        owed |= facts.check_owed();
+        let s = storage.clone();
+        owed |= blocking(move || facts.check_owed(s.free_bytes().ok().flatten())).await?;
         let (report, refused) = match session {
             Ok(r) => r,
             Err(e) => break Err(e),
