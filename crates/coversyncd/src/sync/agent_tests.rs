@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coversync_cli::agent::{self, Settings, Shows, Stop};
-use coversync_cli::system::{Conditions, Feed, Nudge, System};
+use coversync_cli::system::{Conditions, Feed, System};
 use coversync_cli::tokens::Source;
 use coversync_core::sync::DeviceSettings;
 use coversync_protocol::AutoSync;
@@ -30,6 +30,15 @@ async fn serve(d: &Daemon) -> SocketAddr {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     addr
 }
+
+const METERED: Conditions = Conditions {
+    metered: true,
+    ..Conditions::FINE
+};
+const ON_BATTERY: Conditions = Conditions {
+    on_battery: true,
+    ..Conditions::FINE
+};
 
 /// What the agent said it was doing.
 #[derive(Default)]
@@ -229,10 +238,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     a.caught_up(&d, before, "the change arriving").await;
 
     // On a metered network, a device set to unmetered networks waits.
-    a.feed
-        .conditions
-        .send(Conditions::known(true, false))
-        .unwrap();
+    a.feed.conditions.send(METERED).unwrap();
     edit(&d, 2);
     until(&a.lines, "waiting for the network", || {
         a.lines.said("unmetered network") > 0
@@ -260,10 +266,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
         .await;
 
     // The battery counts only for a device set to sync while charging.
-    a.feed
-        .conditions
-        .send(Conditions::known(false, true))
-        .unwrap();
+    a.feed.conditions.send(ON_BATTERY).unwrap();
     let before = a.syncs();
     edit(&d, 4);
     a.caught_up(&d, before, "syncing on battery").await;
@@ -291,7 +294,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     // Waking from sleep: the server is asked at once, with nothing new
     // heard from it.
     let before = a.syncs();
-    a.feed.nudges.send(Nudge::Woke).unwrap();
+    a.feed.wakes.send(()).unwrap();
     a.caught_up(&d, before, "checking on waking").await;
 
     assert_eq!(a.stop().await, Ok(()));
@@ -313,7 +316,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     // The network turns metered just as the first sync starts.
     let conditions = a.feed.conditions.clone();
     a.lines.as_a_sync_starts(move || {
-        conditions.send(Conditions::known(true, false)).unwrap();
+        conditions.send(METERED).unwrap();
     });
     std::fs::create_dir_all(&a.root).unwrap();
     until(&a.lines, "stopping for the metered network", || {
@@ -333,7 +336,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     a.caught_up(&d, 1, "the change arriving").await;
     let conditions = a.feed.conditions.clone();
     a.lines.as_a_sync_starts(move || {
-        conditions.send(Conditions::known(true, false)).unwrap();
+        conditions.send(METERED).unwrap();
     });
     let said = a.lines.said("unmetered network");
     edit(&d, 2);
@@ -364,14 +367,14 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
     // The server tells a removed device nothing more, and closes its stream
-    // within half a minute; the agent asks sooner when the network changes.
-    a.feed.nudges.send(Nudge::NetworkBack).unwrap();
+    // within half a minute; the agent asks sooner when the computer wakes.
+    a.feed.wakes.send(()).unwrap();
     until(&a.lines, "carrying on as the new device", || a.in_step(&d)).await;
     assert!(!a.task.is_finished());
 
     // Removed with nothing newer to find: it ends, saying why.
     assert!(store.remove_device(second).unwrap());
-    a.feed.nudges.send(Nudge::NetworkBack).unwrap();
+    a.feed.wakes.send(()).unwrap();
     until(&a.lines, "the agent ending", || a.task.is_finished()).await;
     assert_eq!(a.task.await.unwrap(), Err(Stop::Refused));
 }
@@ -524,10 +527,7 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
     a.at_rest().await;
 
     // On battery, a change waits.
-    a.feed
-        .conditions
-        .send(Conditions::known(false, true))
-        .unwrap();
+    a.feed.conditions.send(ON_BATTERY).unwrap();
     edit(&d, 1);
     until(&a.lines, "waiting for power", || {
         a.lines.said("plugged in") > 0
@@ -537,7 +537,7 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
     // The laptop sleeps and wakes, still on battery: the watch is new and
     // has the device's settings to hear again. What waited still waits.
     for _ in 0..3 {
-        a.feed.nudges.send(Nudge::Woke).unwrap();
+        a.feed.wakes.send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!a.in_step(&d), "synced on battery after waking");
     }
@@ -545,50 +545,6 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
     // Plugged in: it goes.
     a.feed.conditions.send(Conditions::FINE).unwrap();
     a.caught_up(&d, before, "being plugged in").await;
-    assert_eq!(a.stop().await, Ok(()));
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
-async fn nothing_starts_by_itself_until_the_desktop_has_said_how_things_are() {
-    let d = Daemon::new();
-    let (_, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
-    // The device syncs on unmetered networks only (the default), and the
-    // desktop hasn't answered yet.
-    let a = start_with(&d, addr, &token, "laptop", Conditions::UNKNOWN);
-    until(&a.lines, "saying it's checking network/power", || {
-        a.lines.said("Checking network") > 0
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        tree(&a.root).is_empty(),
-        "synced before the network was known"
-    );
-    // Metered, it turns out: still nothing.
-    a.feed
-        .conditions
-        .send(Conditions {
-            metered: Some(true),
-            on_battery: None,
-        })
-        .unwrap();
-    until(&a.lines, "waiting for the network", || {
-        a.lines.said("unmetered network") > 0
-    })
-    .await;
-    assert!(tree(&a.root).is_empty());
-    a.feed
-        .conditions
-        .send(Conditions {
-            metered: Some(false),
-            on_battery: None,
-        })
-        .unwrap();
-    a.caught_up(&d, 0, "the network being unmetered").await;
     assert_eq!(a.stop().await, Ok(()));
 }
 
@@ -676,7 +632,7 @@ async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() 
     // Another, empty folder is chosen, on a metered network: the look at
     // it that starting owes has to wait.
     std::fs::create_dir_all(d.dir.join("second")).unwrap();
-    let a = start_with(&d, addr, &token, "second", Conditions::known(true, false));
+    let a = start_with(&d, addr, &token, "second", METERED);
     until(&a.lines, "waiting for the network", || {
         a.lines.said("unmetered network") > 0
     })

@@ -181,12 +181,8 @@ async fn run(
     };
     status.0.ready();
     status.status("Starting.");
-    let agent = agent::run(
-        settings,
-        System::desktop(),
-        status.clone(),
-        shutdown.clone(),
-    );
+    let system = System::desktop().await;
+    let agent = agent::run(settings, system, status.clone(), shutdown.clone());
     tokio::pin!(agent);
     let ended = loop {
         tokio::select! {

@@ -9,8 +9,7 @@
 //!   networks only" and "while charging"). A sync they don't allow waits
 //!   until they do, and one under way stops when they stop holding. Sync
 //!   now is someone asking, and goes ahead whatever they say.
-//! - **Sleep and the network.** Waking starts a new watch, which checks the
-//!   server at once; a network that came back gets a status check soon.
+//! - **Sleep.** Waking starts a new watch, which checks the server at once.
 //! - **The folder.** One that isn't there (a disk not mounted) is waited
 //!   for, and opened again when it's another folder than before. One that
 //!   held coversync's marker before and has lost it is likelier a disk
@@ -35,7 +34,7 @@ use coversync_replica::{
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::system::{Conditions, Nudge, System};
+use crate::system::{Conditions, System};
 use crate::tokens::Source;
 
 /// How often a sync that's waiting (for the network, the power, the
@@ -99,8 +98,6 @@ pub enum Hold {
     Off,
     Metered,
     Battery,
-    /// The desktop hasn't said yet what the network or the power is.
-    Finding,
     /// The folder was synced before and has lost coversync's marker.
     Emptied,
 }
@@ -111,7 +108,6 @@ impl Hold {
             Hold::Off => "Auto sync is off for this device.",
             Hold::Metered => "Waiting for an unmetered network.",
             Hold::Battery => "Waiting for this device to be plugged in.",
-            Hold::Finding => "Checking network and power status.",
             Hold::Emptied => {
                 "The sync folder lost its coversync files. Make sure the drive is mounted, or \
                  use Sync now in Sync setup to sync again."
@@ -133,21 +129,14 @@ pub fn may_sync(
         return Ok(());
     }
     let auto = auto.unwrap_or_default();
-    // A condition the device sets holds until the desktop has said how
-    // things are: not knowing isn't leave to go ahead.
-    let held = |wanted: bool, state: Option<bool>, hold: Hold| match (wanted, state) {
-        (false, _) | (true, Some(false)) => None,
-        (true, Some(true)) => Some(hold),
-        (true, None) => Some(Hold::Finding),
-    };
     if !auto.enabled {
         Err(Hold::Off)
     } else if emptied {
         Err(Hold::Emptied)
-    } else if let Some(hold) = held(auto.wifi_only, now.metered, Hold::Metered) {
-        Err(hold)
-    } else if let Some(hold) = held(auto.charging_only, now.on_battery, Hold::Battery) {
-        Err(hold)
+    } else if auto.wifi_only && now.metered {
+        Err(Hold::Metered)
+    } else if auto.charging_only && now.on_battery {
+        Err(Hold::Battery)
     } else {
         Ok(())
     }
@@ -506,8 +495,6 @@ pub async fn run(
             shutdown: &shutdown,
             memory: &mut memory,
             watch: engine.watch(),
-            conditions_gone: false,
-            nudges_gone: false,
         };
         match session.run(carried.take()).await {
             Ended::Stopped => return Ok(()),
@@ -603,9 +590,6 @@ struct Session<'a> {
     shutdown: &'a CancellationToken,
     memory: &'a mut Memory,
     watch: Watch,
-    /// The desktop's channels, once closed, are never asked again.
-    conditions_gone: bool,
-    nudges_gone: bool,
 }
 
 /// What a sync that ran leaves to do.
@@ -714,27 +698,15 @@ impl Session<'_> {
                         // The server is there, and has something.
                         pending.hurry();
                     }
-                    Err(Error::Unauthorized) => return Ended::Refused,
-                    Err(e) => {
-                        // The watch waits out everything else itself.
-                        tracing::warn!("watching the server: {e}");
-                        tokio::select! {
-                            _ = self.shutdown.cancelled() => return Ended::Stopped,
-                            _ = tokio::time::sleep(self.settings.look_again) => {}
-                        }
-                    }
+                    // The one thing the watch doesn't wait out itself.
+                    Err(_) => return Ended::Refused,
                 },
-                changed = self.system.conditions.changed(), if !self.conditions_gone => {
-                    self.conditions_gone = changed.is_err();
+                Ok(()) = self.system.conditions.changed() => {}
+                Some(()) = self.system.wakes.recv() => {
+                    self.woke();
+                    // Whatever kept a sync from working may be over.
+                    pending.hurry();
                 }
-                nudge = self.system.nudges.recv(), if !self.nudges_gone => match nudge {
-                    Some(nudge) => {
-                        self.nudged(nudge);
-                        // Whatever kept a sync from working may be over.
-                        pending.hurry();
-                    }
-                    None => self.nudges_gone = true,
-                },
                 _ = tokio::time::sleep_until(look) => {}
             }
         }
@@ -748,19 +720,11 @@ impl Session<'_> {
         })
     }
 
-    fn nudged(&mut self, nudge: Nudge) {
-        match nudge {
-            // A new watch: its first check is the device waking, and its
-            // stream a new connection (the old one died in its sleep).
-            Nudge::Woke => {
-                tracing::info!("woke from sleep: checking the server");
-                self.watch = self.engine.watch();
-            }
-            Nudge::NetworkBack => {
-                tracing::debug!("the network is back: checking the server");
-                self.watch.check_soon();
-            }
-        }
+    /// A new watch: its first check is the device waking, and its stream a
+    /// new connection (the old one died in its sleep).
+    fn woke(&mut self) {
+        tracing::info!("woke from sleep: checking the server");
+        self.watch = self.engine.watch();
     }
 
     /// Runs one sync, listening on meanwhile. Returns what's next, and the
@@ -783,7 +747,6 @@ impl Session<'_> {
         let mut refused = false;
         let mut hold: Option<Hold> = None;
         let mut woke = false;
-        let mut network_back = false;
         // When the device's settings are next looked at: kept across the
         // loop's turns, so that other things happening often can't put it
         // off for ever.
@@ -797,14 +760,12 @@ impl Session<'_> {
                 }
                 due = self.watch.next(), if !refused => match due {
                     Ok(reason) => queued = Some(stronger(queued, reason)),
-                    Err(Error::Unauthorized) => {
+                    Err(_) => {
                         refused = true;
                         cancel.cancel();
                     }
-                    Err(e) => tracing::debug!("watching the server: {e}"),
                 },
-                changed = self.system.conditions.changed(), if !self.conditions_gone => {
-                    self.conditions_gone = changed.is_err();
+                Ok(()) = self.system.conditions.changed() => {
                     let conditions = *self.system.conditions.borrow();
                     // An auto sync goes on only while its conditions hold.
                     if hold.is_none()
@@ -830,13 +791,9 @@ impl Session<'_> {
                 // Remembered now, before the plan and the downloads: a power
                 // cut or a kill ends a sync without another word.
                 _ = marked.notified(), if !self.memory.marked_before => self.memory.marked(),
-                nudge = self.system.nudges.recv(), if !self.nudges_gone => match nudge {
-                    // The engine deals with its own connections; the watch
-                    // is seen to once the sync is over.
-                    Some(Nudge::Woke) => woke = true,
-                    Some(Nudge::NetworkBack) => network_back = true,
-                    None => self.nudges_gone = true,
-                },
+                // The engine deals with its own connections; the watch is
+                // seen to once the sync is over.
+                Some(()) = self.system.wakes.recv() => woke = true,
             }
         };
         // However the sync ended, even stopped part-way: a folder it put
@@ -899,11 +856,11 @@ impl Session<'_> {
                         None => Next::Rest,
                     }
                 }
-                // The network changed under the sync, which is likely
-                // what failed it, and is there again: once more, now.
-                Err(e) if e.is_transient() && (woke || network_back) && *failures == 0 => {
+                // The computer slept under the sync, which is likely what
+                // failed it: once more, now.
+                Err(e) if e.is_transient() && woke && *failures == 0 => {
                     *failures += 1;
-                    tracing::info!("sync failed after network change ({e}); retrying");
+                    tracing::info!("sync failed after waking ({e}); retrying");
                     Next::Retry(reason, Duration::ZERO)
                 }
                 Err(e) => {
@@ -923,9 +880,7 @@ impl Session<'_> {
         // folder as it is after the sleep, and this sync's end mustn't
         // settle that.
         if woke {
-            self.nudged(Nudge::Woke);
-        } else if network_back {
-            self.nudged(Nudge::NetworkBack);
+            self.woke();
         }
         (next, queued)
     }
@@ -942,20 +897,26 @@ mod tests {
         charging_only: true,
     };
     const FINE: Conditions = Conditions::FINE;
+    const METERED: Conditions = Conditions {
+        metered: true,
+        ..FINE
+    };
+    const BATTERY: Conditions = Conditions {
+        on_battery: true,
+        ..FINE
+    };
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn auto_sync_keeps_to_the_devices_conditions() {
-        let metered = Conditions::known(true, false);
-        let battery = Conditions::known(false, true);
         for reason in [Reason::Event, Reason::Timer, Reason::Wake] {
             assert_eq!(may_sync(reason, Some(AUTO), FINE, false), Ok(()));
             assert_eq!(
-                may_sync(reason, Some(AUTO), metered, false),
+                may_sync(reason, Some(AUTO), METERED, false),
                 Err(Hold::Metered)
             );
             assert_eq!(
-                may_sync(reason, Some(AUTO), battery, false),
+                may_sync(reason, Some(AUTO), BATTERY, false),
                 Err(Hold::Battery)
             );
             assert_eq!(may_sync(reason, Some(AUTO), FINE, true), Err(Hold::Emptied));
@@ -965,22 +926,22 @@ mod tests {
                 charging_only: false,
                 ..AUTO
             };
-            assert_eq!(may_sync(reason, Some(any), metered, false), Ok(()));
-            assert_eq!(may_sync(reason, Some(any), battery, false), Ok(()));
+            assert_eq!(may_sync(reason, Some(any), METERED, false), Ok(()));
+            assert_eq!(may_sync(reason, Some(any), BATTERY, false), Ok(()));
             // Off is off, whatever else holds.
             let off = AutoSync {
                 enabled: false,
                 ..AUTO
             };
             assert_eq!(may_sync(reason, Some(off), FINE, false), Err(Hold::Off));
-            assert_eq!(may_sync(reason, Some(off), metered, true), Err(Hold::Off));
+            assert_eq!(may_sync(reason, Some(off), METERED, true), Err(Hold::Off));
         }
         // Settings not heard yet are the server's defaults: unmetered only.
         assert_eq!(
-            may_sync(Reason::Wake, None, metered, false),
+            may_sync(Reason::Wake, None, METERED, false),
             Err(Hold::Metered)
         );
-        assert_eq!(may_sync(Reason::Wake, None, battery, false), Ok(()));
+        assert_eq!(may_sync(Reason::Wake, None, BATTERY, false), Ok(()));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -990,66 +951,18 @@ mod tests {
             enabled: false,
             ..AUTO
         };
-        let metered = Conditions::known(true, false);
-        let battery = Conditions::known(false, true);
         for reason in [Reason::Event, Reason::Timer, Reason::Wake] {
             // Turning auto sync off doesn't stop it by itself...
             assert_eq!(must_stop(reason, Some(off), FINE), None);
             // ...and doesn't take its other conditions away either.
-            assert_eq!(must_stop(reason, Some(off), metered), Some(Hold::Metered));
-            assert_eq!(must_stop(reason, Some(off), battery), Some(Hold::Battery));
-            assert_eq!(must_stop(reason, Some(AUTO), metered), Some(Hold::Metered));
+            assert_eq!(must_stop(reason, Some(off), METERED), Some(Hold::Metered));
+            assert_eq!(must_stop(reason, Some(off), BATTERY), Some(Hold::Battery));
+            assert_eq!(must_stop(reason, Some(AUTO), METERED), Some(Hold::Metered));
             assert_eq!(must_stop(reason, Some(AUTO), FINE), None);
         }
         // Someone asked for this one: nothing stops it.
-        assert_eq!(must_stop(Reason::User, Some(off), metered), None);
-        assert_eq!(must_stop(Reason::User, Some(AUTO), battery), None);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn what_the_desktop_hasnt_said_yet_isnt_taken_as_fine() {
-        let any = AutoSync {
-            wifi_only: false,
-            charging_only: false,
-            ..AUTO
-        };
-        let network_only = AutoSync {
-            charging_only: false,
-            ..AUTO
-        };
-        for reason in [Reason::Event, Reason::Timer, Reason::Wake] {
-            assert_eq!(
-                may_sync(reason, Some(AUTO), Conditions::UNKNOWN, false),
-                Err(Hold::Finding)
-            );
-            // Only what the device sets has to be known.
-            assert_eq!(
-                may_sync(reason, Some(any), Conditions::UNKNOWN, false),
-                Ok(())
-            );
-            let power_unknown = Conditions {
-                metered: Some(false),
-                on_battery: None,
-            };
-            assert_eq!(
-                may_sync(reason, Some(network_only), power_unknown, false),
-                Ok(())
-            );
-            assert_eq!(
-                may_sync(reason, Some(AUTO), power_unknown, false),
-                Err(Hold::Finding)
-            );
-            // What is known to be in the way is said as that.
-            let metered = Conditions {
-                metered: Some(true),
-                on_battery: None,
-            };
-            assert_eq!(
-                may_sync(reason, Some(AUTO), metered, false),
-                Err(Hold::Metered)
-            );
-        }
+        assert_eq!(must_stop(Reason::User, Some(off), METERED), None);
+        assert_eq!(must_stop(Reason::User, Some(AUTO), BATTERY), None);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1079,7 +992,7 @@ mod tests {
             later + interval * 2
         );
 
-        // Someone asking, or the network coming back, cuts a wait short.
+        // Someone asking, or waking, cuts a wait short.
         pending.retry(Reason::Event, Duration::from_secs(600), later);
         assert_eq!(pending.due(later), None);
         pending.want(Reason::User);
@@ -1133,16 +1046,15 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sync_now_goes_ahead_whatever_the_conditions() {
-        let worst = Conditions::known(true, true);
+        let worst = Conditions {
+            metered: true,
+            on_battery: true,
+        };
         let off = AutoSync {
             enabled: false,
             ..AUTO
         };
         assert_eq!(may_sync(Reason::User, Some(AUTO), worst, true), Ok(()));
-        assert_eq!(
-            may_sync(Reason::User, Some(AUTO), Conditions::UNKNOWN, true),
-            Ok(())
-        );
         assert_eq!(may_sync(Reason::User, Some(off), worst, true), Ok(()));
         assert_eq!(may_sync(Reason::User, None, worst, true), Ok(()));
     }
