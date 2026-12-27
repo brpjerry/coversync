@@ -58,7 +58,6 @@ const PAGES: &[Page] = &[
 
 /// The page at `path` (a URL's path: `/index.html`).
 pub fn find(path: &str) -> Option<&'static Page> {
-    let path = if path == "/" { "/index.html" } else { path };
     PAGES.iter().find(|page| page.path == path)
 }
 
@@ -93,7 +92,6 @@ mod tests {
 
     #[test]
     fn finds_pages_by_their_paths() {
-        assert_eq!(find("/").map(|page| page.path), Some("/index.html"));
         assert_eq!(
             find("/logo.svg").map(|page| page.content_type),
             Some("image/svg+xml")

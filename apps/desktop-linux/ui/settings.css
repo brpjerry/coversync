@@ -95,10 +95,7 @@ button[role='switch'] {
 	width: 42px;
 	height: 24px;
 	padding: 0;
-	border: 1px solid var(--border-strong);
 	border-radius: 999px;
-	background: var(--surface);
-	cursor: pointer;
 	transition: background 0.15s;
 }
 
@@ -123,9 +120,4 @@ button[role='switch'][aria-checked='true'] {
 button[role='switch'][aria-checked='true'] .knob {
 	transform: translateX(18px);
 	background: var(--accent-ink);
-}
-
-button[role='switch']:disabled {
-	opacity: 0.5;
-	cursor: default;
 }

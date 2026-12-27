@@ -282,7 +282,6 @@ int run(const Options &options)
     context->setContextProperty(QStringLiteral("backend"), &backend);
     context->setContextProperty(QStringLiteral("appStoragePath"), qstring(options.storage_dir));
     context->setContextProperty(QStringLiteral("appCachePath"), qstring(options.cache_dir));
-    context->setContextProperty(QStringLiteral("relayScript"), qstring(options.relay_script));
     context->setContextProperty(QStringLiteral("settingsUrl"), QUrl(qstring(options.settings_url)));
     // Built in, with what it's made of and the font (build.rs).
     engine.load(QUrl(QStringLiteral("qrc:/app/src/window.qml")));

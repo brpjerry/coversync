@@ -172,7 +172,6 @@ fn main() -> ExitCode {
         cache_dir: paths::cache_dir().to_string_lossy().into_owned(),
         // Pages' console messages on stdout.
         console: cfg!(debug_assertions),
-        relay_script: include_str!("relay.js").to_owned(),
         csp: pages::CSP.to_owned(),
         scheme: pages::SCHEME.to_owned(),
         origin: pages::ORIGIN.to_owned(),

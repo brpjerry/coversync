@@ -98,11 +98,7 @@ async function attempt(doing, cmd, args) {
 	setBusy(doing);
 	try {
 		return { value: await invoke(cmd, args) };
-	} catch (err) {
-		const problem =
-			typeof err === 'object' && err?.title
-				? err
-				: { title: 'Something went wrong', message: String(err) };
+	} catch (problem) {
 		show(await invoke('status'), problem);
 		return false;
 	} finally {
@@ -162,7 +158,6 @@ forgetButton.addEventListener('click', async () => {
 			'If this device is paired, also remove it from the server’s device list.'
 	);
 	if (!sure) return;
-	// Whether or not all of it could be forgotten, the page shows what is left.
 	// Whatever comes of it, the server is forgotten as far as it could be: back to the address
 	// field, with what went wrong (the keychain out of reach) still said.
 	pairing = null;
