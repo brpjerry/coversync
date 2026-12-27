@@ -18,9 +18,8 @@
 		onplay: (album: Album) => void;
 		/** Open the album's context menu at a viewport position. */
 		onmenu: (album: Album, x: number, y: number) => void;
-		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `flagTitle` as tooltip. */
-		flag?: string | null;
-		flagTitle?: string;
+		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `title` as tooltip. */
+		flag?: { text: string; title: string } | null;
 		/** Albums are being selected: a click selects this one rather than opening it. */
 		selecting?: boolean;
 		/** Selected. */
@@ -39,8 +38,7 @@
 		onopen,
 		onplay,
 		onmenu,
-		flag = null,
-		flagTitle,
+		flag,
 		selecting = false,
 		checked = false,
 		onselect,
@@ -124,9 +122,9 @@
 				<span class="placeholder" aria-hidden="true"><Disc3 size={40} strokeWidth={1.25} /></span>
 			{/if}
 			{#if flag}
-				<span class="flag" data-tip={flagTitle} transition:scale={{ start: 0.6, duration: 220 }}>
+				<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
 					<CircleAlert size={13} strokeWidth={2.2} />
-					{flag}
+					{flag.text}
 				</span>
 			{/if}
 			{#if playing}
