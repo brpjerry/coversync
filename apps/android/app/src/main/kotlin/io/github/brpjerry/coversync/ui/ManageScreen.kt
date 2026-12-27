@@ -1,11 +1,8 @@
 package io.github.brpjerry.coversync.ui
 
 import android.webkit.WebView
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
@@ -26,17 +23,7 @@ fun ManageScreen(web: WebView, problem: String?, retry: () -> Unit) =
             if (problem == null) {
                 AndroidView({ web }, Modifier.fillMaxSize())
             } else {
-                Column(
-                    Modifier
-                        .padding(24.dp)
-                        .widthIn(max = 560.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text("Can't reach the server", style = MaterialTheme.typography.titleMedium)
-                    Note(problem)
-                    Button(retry) { Text("Try again") }
-                }
+                Message("Can't reach the server", problem, Modifier.widthIn(max = 560.dp)) { Button(retry) { Text("Try again") } }
             }
         }
     }

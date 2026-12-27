@@ -18,9 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.brpjerry.coversync.Album
 import io.github.brpjerry.coversync.PlayerModel
 import io.github.brpjerry.coversync.R
@@ -32,14 +30,11 @@ fun AlbumActions(player: PlayerModel, album: Album, current: Boolean, playing: B
     FlowRow(modifier, Arrangement.spacedBy(8.dp), Arrangement.spacedBy(4.dp)) {
         Pill({ if (current) player.toggle() else player.play(album) }, on = true) {
             PlayIcon(playing, 16.withText, words = null)
-            Words(if (playing) "Pause" else "Play")
+            PillText(if (playing) "Pause" else "Play")
         }
-        Pill({ player.playNext(album, album.tracks) }) { Words("Play next") }
-        Pill({ player.add(album, album.tracks) }) { Words("Add to queue") }
+        Pill({ player.playNext(album, album.tracks) }) { PillText("Play next") }
+        Pill({ player.add(album, album.tracks) }) { PillText("Add to queue") }
     }
-
-@Composable
-private fun Words(text: String) = Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
 /** What else can be done with a track. */
 @Composable

@@ -82,14 +82,8 @@ class QueueStore(context: Context) {
     private val now = MutableStateFlow<Tracks?>(file.read())
 
     init {
-        var written = now.value
         // Whoever changes it may be gone before it's written.
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            now.collect {
-                if (it != written) write(it)
-                written = it
-            }
-        }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { now.collect(::write) }
     }
 
     /** None if it's empty. */

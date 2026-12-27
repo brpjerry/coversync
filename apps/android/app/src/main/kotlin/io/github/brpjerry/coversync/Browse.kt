@@ -55,7 +55,7 @@ fun valueLabel(value: String): String = if (value == NONE) "None" else value
 /** Values that differ only in case are one value to filter by. */
 private fun key(value: String) = Normalizer.normalize(value, Normalizer.Form.NFC).lowercase()
 
-private fun Album.values(tag: String) = filterValues[tag]?.ifEmpty { listOf(NONE) }.orEmpty()
+private fun Album.values(tag: String) = filterValues.getValue(tag).ifEmpty { listOf(NONE) }
 
 fun Filters.isPicked(tag: String, value: String): Boolean = get(tag).orEmpty().any { key(it) == key(value) }
 

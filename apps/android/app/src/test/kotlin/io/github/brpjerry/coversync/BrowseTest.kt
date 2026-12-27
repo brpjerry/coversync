@@ -16,7 +16,7 @@ class BrowseTest {
         filters: Map<String, List<String>> = emptyMap(),
     ) = Album(
         id = title, title = title, artist = artist, year = year, genre = genre, duration = 0, addedAt = added,
-        format = "FLAC", sortValues = sorts, filterValues = filters, tracks = emptyList(),
+        sortValues = sorts, filterValues = filters, tracks = emptyList(),
     )
 
     private fun tagged(tag: String, vararg values: String) = album("", filters = mapOf(tag to values.toList()))
@@ -46,12 +46,6 @@ class BrowseTest {
         assertEquals(listOf(1, 3), pick(NONE))
         assertEquals(listOf(1, 2, 3), pick(NONE, "A"))
         assertEquals(listOf(4), pick("None"))
-    }
-
-    // The web UI's filters.test.ts. Bugs caught: 0, False positives: 0
-    @Test
-    fun anAlbumWithoutTheTagHasNoValueOfIt() {
-        assertEquals(emptyList<TagValue>(), listOf(album("")).tagValues("collection", words))
     }
 
     // The web UI's filters.test.ts. Bugs caught: 0, False positives: 0

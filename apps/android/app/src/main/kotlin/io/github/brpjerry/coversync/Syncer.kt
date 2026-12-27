@@ -385,7 +385,6 @@ class Syncer(private val context: Context, private val store: Store) {
         reached = null
         _check.value = Check.Asking
         _emptied.value = false
-        _cardOut.value = false
     }
 
     private val listener = object : SyncListener {
