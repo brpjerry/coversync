@@ -55,6 +55,7 @@
 	import ShowAll from './ShowAll.svelte';
 	import ArtViewer, { type ViewedArt } from './ArtViewer.svelte';
 	import Listbox from './Listbox.svelte';
+	import Segmented from './Segmented.svelte';
 
 	interface Props {
 		albumId: string;
@@ -764,24 +765,14 @@
 		{/if}
 		{#if result.romanization}
 			<div class="script" in:fade={{ duration: 200 }}>
-				<div class="segmented" role="radiogroup" aria-label="Script for titles and names">
-					<button
-						role="radio"
-						aria-checked={result.romanization.applied}
-						class={{ on: result.romanization.applied }}
-						onclick={() => setScript(true)}
-					>
-						<Languages size={13} /> Romanized
-					</button>
-					<button
-						role="radio"
-						aria-checked={!result.romanization.applied}
-						class={{ on: !result.romanization.applied }}
-						onclick={() => setScript(false)}
-					>
-						Original script
-					</button>
-				</div>
+				<Segmented
+					label="Script for titles and names"
+					options={[
+						{ value: true, label: 'Romanized', icon: Languages },
+						{ value: false, label: 'Original script' }
+					]}
+					bind:value={() => result!.romanization!.applied, setScript}
+				/>
 				{#if result.romanization.left}
 					<span class="script-note">{result.romanization.left} kept in the original script</span>
 				{/if}
@@ -1182,13 +1173,6 @@
 	.sugg:hover {
 		background: color-mix(in oklab, var(--accent) 8%, transparent);
 	}
-	.sugg input {
-		width: 15px;
-		height: 15px;
-		margin: 0;
-		accent-color: var(--accent);
-		cursor: pointer;
-	}
 	.kind {
 		color: var(--text-2);
 		overflow: hidden;
@@ -1317,7 +1301,7 @@
 		font-weight: 450;
 	}
 	.mono {
-		font-family: ui-monospace, monospace;
+		font-family: var(--mono);
 		font-size: 12px;
 	}
 	.roman {
@@ -1330,34 +1314,6 @@
 		align-items: center;
 		gap: 12px;
 		flex-wrap: wrap;
-	}
-	.segmented {
-		display: inline-flex;
-		flex: none;
-		padding: 2px;
-		border-radius: 9px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-	}
-	.segmented button {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 26px;
-		padding: 0 10px;
-		border-radius: 7px;
-		font-size: 12.5px;
-		color: var(--text-3);
-		transition:
-			background 160ms,
-			color 160ms;
-	}
-	.segmented button:hover:not(.on) {
-		color: var(--text);
-	}
-	.segmented .on {
-		background: color-mix(in oklab, var(--accent) 22%, var(--surface));
-		color: var(--text);
 	}
 	.script-note {
 		flex: 1 1 240px;

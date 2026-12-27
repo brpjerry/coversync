@@ -735,7 +735,7 @@
 
 				<div class="placements" role="radiogroup" aria-label="Where album art goes">
 					{#each placements as p (p.id)}
-						<label class={['placement', { on: setup.art.placement === p.id }]}>
+						<label class={['choice', { on: setup.art.placement === p.id }]}>
 							<input
 								type="radio"
 								name="art-placement"
@@ -751,8 +751,8 @@
 								</span>
 								{#if p.file}<FileImage size={22} strokeWidth={1.6} />{/if}
 							</span>
-							<span class="placement-title">{p.label}</span>
-							<span class="placement-desc">{placementText(p.id)}</span>
+							<span class="choice-title">{p.label}</span>
+							<span class="choice-desc">{placementText(p.id)}</span>
 						</label>
 					{/each}
 				</div>
@@ -832,7 +832,7 @@
 		gap: 4px;
 	}
 	.unmoved .dir {
-		font-family: var(--mono, monospace);
+		font-family: var(--mono);
 		font-size: 12px;
 		color: var(--text-3);
 		overflow-wrap: anywhere;
@@ -889,57 +889,6 @@
 		grid-template-columns: repeat(3, 1fr);
 		gap: 12px;
 	}
-	.placement {
-		position: relative;
-		display: grid;
-		align-content: start;
-		gap: 4px;
-		padding: 14px 16px 16px;
-		border-radius: 14px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		cursor: pointer;
-		transition:
-			border-color 200ms,
-			background 200ms,
-			box-shadow 260ms,
-			transform 200ms var(--ease-out);
-	}
-	.placement:hover:not(.on) {
-		border-color: var(--border-strong);
-		transform: translateY(-1px);
-	}
-	.placement.on {
-		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
-		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-		box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 12%, transparent);
-	}
-	/* The radio stays native (keyboard and screen readers) but sits in the corner. */
-	.placement input {
-		position: absolute;
-		top: 14px;
-		right: 14px;
-		appearance: none;
-		margin: 0;
-		width: 18px;
-		height: 18px;
-		border-radius: 999px;
-		border: 1.5px solid var(--border-strong);
-		background: var(--bg);
-		cursor: pointer;
-		transition:
-			border-color 160ms,
-			box-shadow 220ms var(--ease-spring);
-	}
-	.placement input:checked {
-		border-color: var(--accent);
-		box-shadow: inset 0 0 0 4px var(--bg-raised);
-		background: var(--accent);
-	}
-	.placement input:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
-	}
 	.glyph {
 		display: flex;
 		align-items: center;
@@ -973,14 +922,6 @@
 	.on .badge {
 		transform: scale(1);
 	}
-	.placement-title {
-		font-weight: 620;
-		font-size: 14.5px;
-	}
-	.placement-desc {
-		font-size: 13px;
-		color: var(--text-2);
-	}
 
 	.art-name {
 		display: grid;
@@ -1004,7 +945,7 @@
 		border-radius: 10px;
 		border: 1px solid var(--border);
 		background: var(--surface);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 14px;
 		transition:
 			border-color 160ms,
@@ -1030,28 +971,6 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
-	}
-	.suggestion {
-		padding: 4px 10px;
-		border-radius: 8px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
-		font-size: 12px;
-		color: var(--text-2);
-		transition:
-			border-color 160ms,
-			color 160ms,
-			background 160ms;
-	}
-	.suggestion:hover {
-		border-color: var(--border-strong);
-		color: var(--text);
-	}
-	.suggestion.on {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
-		color: var(--text);
 	}
 	.name-hint {
 		margin: 0;
@@ -1091,7 +1010,7 @@
 		border-radius: 8px;
 		border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 12.5px;
 		color: var(--text);
 	}
@@ -1366,59 +1285,6 @@
 
 	.share-pct.none {
 		opacity: 0.6;
-	}
-
-	/* Checkboxes: native inputs, restyled, with a check that draws in. */
-	input[type='checkbox'] {
-		appearance: none;
-		margin: 0;
-		width: 18px;
-		height: 18px;
-		border-radius: 6px;
-		border: 1.5px solid var(--border-strong);
-		background: var(--bg);
-		display: grid;
-		place-items: center;
-		cursor: pointer;
-		transition:
-			background 160ms,
-			border-color 160ms,
-			transform 160ms var(--ease-spring);
-	}
-
-	input[type='checkbox']::before {
-		content: '';
-		width: 10px;
-		height: 6px;
-		margin-top: -2px;
-		border: 2px solid var(--accent-ink);
-		border-top: 0;
-		border-right: 0;
-		transform: rotate(-45deg) scale(0);
-		transition: transform 220ms var(--ease-spring);
-	}
-
-	input[type='checkbox']:checked,
-	input[type='checkbox']:indeterminate {
-		background: var(--accent);
-		border-color: var(--accent);
-	}
-
-	input[type='checkbox']:checked::before {
-		transform: rotate(-45deg) scale(1);
-	}
-
-	input[type='checkbox']:indeterminate::before {
-		width: 8px;
-		height: 0;
-		margin-top: 0;
-		border-left: 0;
-		border-bottom: 2px solid var(--accent-ink);
-		transform: none;
-	}
-
-	input[type='checkbox']:active {
-		transform: scale(0.88);
 	}
 
 	@media (max-width: 760px) {

@@ -23,6 +23,7 @@
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import SaveBar from './SaveBar.svelte';
+	import Segmented from './Segmented.svelte';
 	import Toggle from './Toggle.svelte';
 	import AddDevice from './AddDevice.svelte';
 	import DeviceSync from './DeviceSync.svelte';
@@ -249,14 +250,15 @@
 											autocomplete="off"
 											spellcheck="false"
 										/>
-										<div class="segmented" role="radiogroup" aria-label="Permissions">
-											{#each Object.entries(SCOPES) as [id, s] (id)}
-												<label class={{ on: draftScope === id }} title={s.description}>
-													<input type="radio" value={id} bind:group={draftScope} />
-													{s.label}
-												</label>
-											{/each}
-										</div>
+										<Segmented
+											label="Permissions"
+											options={Object.entries(SCOPES).map(([id, s]) => ({
+												value: id as Scope,
+												label: s.label,
+												title: s.description
+											}))}
+											bind:value={draftScope}
+										/>
 										<div class="actions">
 											<button type="button" class="btn sm" onclick={() => (editing = null)}>
 												Cancel
@@ -346,16 +348,14 @@
 									>
 										<fieldset>
 											<legend class="field-label"><FolderTree size={15} /> Folders</legend>
-											<div class="segmented" role="radiogroup" aria-label="Folder structure">
-												<label class={{ on: !syncDraft.own }}>
-													<input type="radio" value={false} bind:group={syncDraft.own} />
-													Match Library
-												</label>
-												<label class={{ on: syncDraft.own }}>
-													<input type="radio" value={true} bind:group={syncDraft.own} />
-													Custom
-												</label>
-											</div>
+											<Segmented
+												label="Folder structure"
+												options={[
+													{ value: false, label: 'Match Library' },
+													{ value: true, label: 'Custom' }
+												]}
+												bind:value={syncDraft.own}
+											/>
 											{#if syncDraft.own}
 												<StructureField
 													bind:value={syncDraft.structure}
@@ -378,31 +378,24 @@
 										<fieldset>
 											<legend class="field-label"><FileMusic size={15} /> Audio files</legend>
 											<div class="choices">
-												<div class="segmented" role="radiogroup" aria-label="Audio files">
-													<label class={{ on: !syncDraft.opus }}>
-														<input type="radio" value={false} bind:group={syncDraft.opus} />
-														Original files
-													</label>
-													<!-- One that's on can still be turned off. -->
-													<label class={{ on: syncDraft.opus, off: noOpus && !syncDraft.opus }}>
-														<input
-															type="radio"
-															value={true}
-															bind:group={syncDraft.opus}
-															disabled={!!noOpus && !syncDraft.opus}
-														/>
-														Opus
-													</label>
-												</div>
+												<!-- Opus that's on can still be turned off. -->
+												<Segmented
+													label="Audio files"
+													options={[
+														{ value: false, label: 'Original files' },
+														{ value: true, label: 'Opus', disabled: !!noOpus && !syncDraft.opus }
+													]}
+													bind:value={syncDraft.opus}
+												/>
 												{#if syncDraft.opus}
-													<div class="segmented" role="radiogroup" aria-label="Opus bitrate">
-														{#each OPUS_BITRATES as rate (rate)}
-															<label class={{ on: syncDraft.bitrate === rate }}>
-																<input type="radio" value={rate} bind:group={syncDraft.bitrate} />
-																{rate}
-															</label>
-														{/each}
-													</div>
+													<Segmented
+														label="Opus bitrate"
+														options={OPUS_BITRATES.map((rate) => ({
+															value: rate,
+															label: `${rate}`
+														}))}
+														bind:value={syncDraft.bitrate}
+													/>
 													<span class="muted">kbit/s</span>
 												{/if}
 											</div>
@@ -521,7 +514,7 @@
 					disabled={!devices.canManage}
 				/>
 				{#if syncSetup.allowHttp}
-					<div class="warn" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
+					<div class="warn-box" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
 						<TriangleAlert size={17} />
 						<p>
 							Over plain HTTP, pairing codes and tokens are sent unencrypted and can be intercepted
@@ -643,9 +636,6 @@
 		color: var(--text-3);
 		overflow-wrap: anywhere;
 	}
-	.meta:first-of-type {
-		color: var(--text-2);
-	}
 	.actions {
 		display: flex;
 		align-items: center;
@@ -678,44 +668,9 @@
 		font-size: 14px;
 		outline: 0;
 	}
-	.edit input:not([type='radio']):focus {
+	.edit input:focus {
 		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
 		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	.segmented {
-		display: inline-flex;
-		padding: 3px;
-		border-radius: 999px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-	}
-	.segmented label {
-		padding: 5px 12px;
-		border-radius: 999px;
-		font-size: 13px;
-		font-weight: 560;
-		color: var(--text-2);
-		cursor: pointer;
-		transition:
-			background 160ms,
-			color 160ms;
-	}
-	.segmented label.on {
-		color: var(--accent-ink);
-		background: var(--accent);
-	}
-	.segmented label:has(:focus-visible) {
-		outline: 2px solid var(--accent);
-		outline-offset: 2px;
-	}
-	.segmented label.off {
-		color: var(--text-3);
-		cursor: not-allowed;
-	}
-	.segmented input {
-		position: absolute;
-		opacity: 0;
-		pointer-events: none;
 	}
 
 	.sync-summary {
@@ -739,9 +694,6 @@
 	.sync-edit legend {
 		margin-bottom: 10px;
 		padding: 0;
-	}
-	.sync-edit .segmented {
-		justify-self: start;
 	}
 	.inline-field,
 	.choices {
@@ -798,24 +750,6 @@
 		margin: 0;
 		font-size: 13px;
 		color: var(--text-3);
-	}
-	.warn {
-		display: flex;
-		gap: 10px;
-		padding: 12px 14px;
-		border-radius: 14px;
-		background: var(--warn-surface);
-		border: 1px solid var(--warn-border);
-		color: var(--warn-text);
-	}
-	.warn :global(svg) {
-		flex: none;
-		margin-top: 2px;
-		color: var(--warn);
-	}
-	.warn p {
-		margin: 0;
-		font-size: 13.5px;
 	}
 
 	@media (max-width: 760px) {

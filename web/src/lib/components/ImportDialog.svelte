@@ -1146,7 +1146,7 @@
 		color: var(--success);
 	}
 	.finished-path {
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 12.5px;
 		overflow-wrap: anywhere;
 	}
@@ -1532,7 +1532,7 @@
 		align-items: center;
 		gap: 6px;
 		color: var(--text-3);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;

@@ -1229,7 +1229,7 @@
 		font-size: 13px;
 	}
 	.other dt {
-		font-family: var(--mono, ui-monospace, monospace);
+		font-family: var(--mono);
 		font-size: 12px;
 		color: var(--text-2);
 		overflow-wrap: anywhere;
