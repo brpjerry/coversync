@@ -472,12 +472,4 @@
 			grid-column: 1 / -1;
 		}
 	}
-	@media (prefers-reduced-motion: reduce) {
-		.bar span {
-			transition: none;
-		}
-		.spin {
-			animation: none;
-		}
-	}
 </style>

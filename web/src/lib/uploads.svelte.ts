@@ -129,8 +129,6 @@ class Uploads {
 	#doneAt = new Map<number, number>();
 	/** Counts each upload's album lookups, so only the latest answer lands. */
 	#lookups = new Map<number, number>();
-	/** Uploads done before the last scan ended, waiting for the Inbox to reload after it. */
-	#scanning = new Set<number>();
 
 	constructor() {
 		if (typeof window === 'undefined') return;
@@ -196,7 +194,6 @@ class Uploads {
 		this.#controls.get(key)?.forget?.();
 		for (const map of [this.#controls, this.#own, this.#last, this.#doneAt, this.#lookups])
 			map.delete(key);
-		this.#scanning.delete(key);
 		this.items = this.items.filter((i) => i.key !== key);
 	}
 
@@ -225,10 +222,7 @@ class Uploads {
 	/** The Inbox's albums were loaded: find finished uploads' albums in it. */
 	async albumsLoaded(inbox: Album[]) {
 		this.#shown = new Set(inbox.map((a) => a.id));
-		const scanned = [...this.#scanning];
-		this.#scanning.clear();
 		await Promise.all(this.items.map((item) => this.#look(item)));
-		for (const key of scanned) this.#update(key, { scanned: true });
 	}
 
 	/**
@@ -256,9 +250,9 @@ class Uploads {
 		if (shown.join() !== item.albums.join()) this.#update(item.key, { albums: shown });
 	}
 
-	/** A scan ended: once the Inbox has reloaded after it, uploads done before it have been scanned. */
+	/** A scan ended: uploads done before it have been scanned. */
 	scanFinished() {
-		for (const item of this.items) if (item.phase === 'done') this.#scanning.add(item.key);
+		for (const item of this.items) if (item.phase === 'done') item.scanned = true;
 	}
 
 	#item(key: number) {

@@ -160,7 +160,7 @@
 				<span class="ring" style:--p={pct}></span>
 				<span class="scan-label tabular">{label}</span>
 			</div>
-		{:else if !setup}
+		{:else if !setup && counts.inbox !== null}
 			<span class="stats tabular" in:fade>
 				{shown !== total ? `${count(shown)} of ${count(total)}` : count(total)} albums
 			</span>

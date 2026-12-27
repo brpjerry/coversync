@@ -606,13 +606,13 @@
 			)
 				hold(null, draft === 'draft');
 			[albums, library] = [inbox, managed];
+			loaded = true;
 			lastAlbums = Date.now();
 			// Finished uploads' albums may be among them.
 			void uploads.albumsLoaded(inbox);
 		} catch (e) {
 			toast((e as Error).message, 'error');
 		}
-		loaded = true;
 	}
 	let albumsLoading: Promise<void> | null = null;
 	let albumsNext: Promise<void> | null = null;
