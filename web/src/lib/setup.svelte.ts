@@ -155,13 +155,6 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			structureUses: r.structure_uses,
 			structureRequires: r.structure_requires
 		};
-		// A report on albums in another folder, structure or separator goes.
-		if (
-			this.saved.folder !== was.folder ||
-			this.saved.structure !== was.structure ||
-			this.saved.separator !== was.separator
-		)
-			this.unmoved = [];
 		const requiredKept =
 			this.required.size === was.required.length &&
 			was.required.every((id) => this.required.has(id));
@@ -250,15 +243,9 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		if (this.moving) return;
 		this.moving = true;
 		const n = (k: number, one: string) => `${count(k)} ${k === 1 ? one : `${one}s`}`;
-		const { folder, structure, separator } = this.saved;
 		try {
 			const r = await api.restructureLibrary();
-			// Kept only while it's about the folder, structure and separator it was made in.
-			const kept =
-				this.saved.folder === folder &&
-				this.saved.structure === structure &&
-				this.saved.separator === separator;
-			if (kept) this.unmoved = r.failed;
+			this.unmoved = r.failed;
 			if (r.albums)
 				toast(
 					`Moved ${n(r.files, 'file')} across ${n(r.albums, 'album')} to match the folder structure`,
@@ -269,9 +256,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 			else if (!r.failed.length) toast('All albums already match the folder structure', 'success');
 			if (r.failed.length)
 				toast(
-					`${n(r.failed.length, 'album')} couldn't be moved (` +
-						(kept ? 'see Library setup' : 'Library setup changed during move') +
-						')',
+					`${n(r.failed.length, 'album')} couldn't be moved (see Library setup)`,
 					'error',
 					8000
 				);
@@ -282,32 +267,29 @@ class LibrarySetupStore extends SetupStore<SetupResponse> {
 		}
 	}
 
-	save() {
+	save(): Promise<void> {
 		return this.write(async () => {
-			try {
-				// Send in catalog order; the daemon normalizes the same way.
-				const ids = this.kinds.map((k) => k.id).filter((id) => this.required.has(id));
-				const r = await api.saveSetup({
-					rules: {
-						required_tags: ids,
-						art: { ...this.art, file_name: this.art.file_name.trim() },
-						separator: this.separator,
-						split_at: this.splitAt,
-						substitutions: this.substitutions,
-						collections: this.collections,
-						custom_tags: this.customTags,
-						hide_tracks: copyHide(this.hideTracks)
-					},
-					folder: this.folder.trim() || null,
-					structure: this.structure.trim()
-				});
-				this.#apply(r);
-				if (r.adopted)
-					toast(`Opened library in ${r.setup.folder} with its saved rules`, 'info', 6000);
-				else toast('Library setup saved', 'success');
-			} catch (e) {
-				toast((e as Error).message, 'error', 6000);
-			}
+			// Send in catalog order; the daemon normalizes the same way.
+			const ids = this.kinds.map((k) => k.id).filter((id) => this.required.has(id));
+			const r = await api.saveSetup({
+				rules: {
+					required_tags: ids,
+					art: { ...this.art, file_name: this.art.file_name.trim() },
+					separator: this.separator,
+					split_at: this.splitAt,
+					substitutions: this.substitutions,
+					collections: this.collections,
+					custom_tags: this.customTags,
+					hide_tracks: copyHide(this.hideTracks)
+				},
+				folder: this.folder.trim() || null,
+				structure: this.structure.trim()
+			});
+			this.#apply(r);
+			this.unmoved = [];
+			if (r.adopted)
+				toast(`Opened library in ${r.setup.folder} with its saved rules`, 'info', 6000);
+			else toast('Library setup saved', 'success');
 		});
 	}
 }

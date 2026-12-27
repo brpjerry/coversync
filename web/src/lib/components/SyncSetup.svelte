@@ -23,7 +23,6 @@
 	import { setup } from '#lib/setup.svelte.ts';
 	import { syncSetup } from '#lib/sync-setup.svelte.ts';
 	import SetupPane, { type Back } from './SetupPane.svelte';
-	import SaveBar from './SaveBar.svelte';
 	import Segmented from './Segmented.svelte';
 	import Toggle from './Toggle.svelte';
 	import DeviceSync from './DeviceSync.svelte';
@@ -144,342 +143,322 @@
 	}
 </script>
 
-<SetupPane {back} title="Sync setup">
-	{#if syncSetup.failed}
-		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load Sync setup from coversyncd.
-			<button class="btn sm" onclick={() => syncSetup.load()}>Retry</button>
-		</div>
-	{:else if !syncSetup.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
-	{:else}
-		<section class="card" aria-labelledby="devices-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head with-action">
-				<span class="card-icon"><MonitorSmartphone size={20} /></span>
-				<div class="head-text">
-					<h2 id="devices-title">Devices</h2>
-					<p>Paired apps and players. Each device has its own token.</p>
+<SetupPane {back} store={syncSetup} title="Sync setup">
+	<section class="card" aria-labelledby="devices-title" in:fly={{ y: 12, duration: 420 }}>
+		<header class="card-head with-action">
+			<span class="card-icon"><MonitorSmartphone size={20} /></span>
+			<div class="head-text">
+				<h2 id="devices-title">Devices</h2>
+				<p>Paired apps and players. Each device has its own token.</p>
+			</div>
+			{#if devices.canManage}
+				<button class="btn primary add" onclick={onadd}>
+					<Plus size={16} /> Add device
+				</button>
+			{/if}
+		</header>
+		<div class="card-body devices">
+			{#if devices.loaded && !devices.canManage}
+				<p class="locked icon-line" role="note">
+					<Lock size={15} /> Adding, editing, and removing devices requires a password login in a browser.
+					Device tokens can't manage devices.
+				</p>
+			{/if}
+			{#if devices.failed}
+				<div class="notice" role="alert">
+					<TriangleAlert size={18} /> Couldn't load devices.
+					<button class="btn sm" onclick={() => devices.load()}>Retry</button>
 				</div>
-				{#if devices.canManage}
-					<button class="btn primary add" onclick={onadd}>
-						<Plus size={16} /> Add device
-					</button>
-				{/if}
-			</header>
-			<div class="card-body devices">
-				{#if devices.loaded && !devices.canManage}
-					<p class="locked icon-line" role="note">
-						<Lock size={15} /> Adding, editing, and removing devices requires a password login in a browser.
-						Device tokens can't manage devices.
-					</p>
-				{/if}
-				{#if devices.failed}
-					<div class="notice" role="alert">
-						<TriangleAlert size={18} /> Couldn't load devices.
-						<button class="btn sm" onclick={() => devices.load()}>Retry</button>
-					</div>
-				{:else if devices.loaded && !devices.list.length}
-					<div class="empty">
-						<p><b>No devices yet</b></p>
-						<p>Add the desktop app, a phone, or a music player using a QR code or pairing code.</p>
-					</div>
-				{:else}
-					<ul class="list">
-						{#each devices.list as d (d.id)}
-							{const Icon = $derived(icon(d))}
-							<li class="device" transition:slide={{ duration: 220 }}>
-								<span class="dev-icon" aria-hidden="true">
-									<Icon size={18} strokeWidth={1.8} />
-								</span>
-								{#if editing === d.id}
-									<form
-										class="edit"
-										onsubmit={(e) => {
-											e.preventDefault();
-											saveEdit(d);
-										}}
-									>
-										<input
-											class="input inset"
-											bind:value={draftName}
-											aria-label="Name"
-											maxlength="64"
-											autocomplete="off"
-											spellcheck="false"
-										/>
-										<Segmented
-											label="Permissions"
-											options={Object.entries(SCOPES).map(([id, s]) => ({
-												value: id as Scope,
-												label: s.label,
-												title: s.description
-											}))}
-											bind:value={draftScope}
-										/>
-										<div class="actions">
-											<button type="button" class="btn sm" onclick={() => (editing = null)}>
-												Cancel
-											</button>
-											<button
-												class="btn sm primary"
-												disabled={!draftName.trim() || devices.busy[d.id]}
-											>
-												Save
-											</button>
-										</div>
-									</form>
-								{:else}
-									<div class="info">
-										<p class="name">
-											<b>{d.name}</b>
-											<span class="pill">{SCOPES[d.scope].label}</span>
-											{#if devices.thisDevice === d.id}<span class="pill this">This app</span>{/if}
-										</p>
-										<p class="meta tabular">
-											{#if d.last_seen_at}
-												Last seen {ago(d.last_seen_at)}{d.last_ip ? ` from ${d.last_ip}` : ''}
-											{:else}
-												Not used yet
-											{/if}
-										</p>
-										<p class="meta">{details(d).join(' · ')}</p>
-										{#if d.sync}
-											<p class="meta sync-summary">{syncSummary(d.sync.settings)}</p>
-										{/if}
-									</div>
-									{#if devices.canManage}
-										<div class="actions">
-											{#if d.sync}
-												<button
-													class="btn sm"
-													onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
-													aria-expanded={syncing === d.id}
-												>
-													<SlidersHorizontal size={14} /> Sync settings
-												</button>
-											{/if}
-											<button class="btn sm" onclick={() => edit(d)}>
-												<Pencil size={14} /> Edit
-											</button>
-											<button
-												class="btn sm danger"
-												onclick={() => remove(d)}
-												disabled={devices.busy[d.id]}
-											>
-												<Trash2 size={14} /> Remove
-											</button>
-										</div>
-									{/if}
-								{/if}
-								{#if devices.syncStates[d.id]}
-									<DeviceSync
-										id={d.id}
-										sync={devices.syncStates[d.id]}
-										manage={devices.canManage}
+			{:else if devices.loaded && !devices.list.length}
+				<div class="empty">
+					<p><b>No devices yet</b></p>
+					<p>Add the desktop app, a phone, or a music player using a QR code or pairing code.</p>
+				</div>
+			{:else}
+				<ul class="list">
+					{#each devices.list as d (d.id)}
+						{const Icon = $derived(icon(d))}
+						<li class="device" transition:slide={{ duration: 220 }}>
+							<span class="dev-icon" aria-hidden="true">
+								<Icon size={18} strokeWidth={1.8} />
+							</span>
+							{#if editing === d.id}
+								<form
+									class="edit"
+									onsubmit={(e) => {
+										e.preventDefault();
+										saveEdit(d);
+									}}
+								>
+									<input
+										class="input inset"
+										bind:value={draftName}
+										aria-label="Name"
+										maxlength="64"
+										autocomplete="off"
+										spellcheck="false"
 									/>
-								{/if}
-								{#if draft && syncing === d.id && devices.canManage}
-									<form
-										class="sync-edit"
-										transition:slide={{ duration: 220, easing: cubicOut }}
-										onsubmit={(e) => {
-											e.preventDefault();
-											saveSync(d);
-										}}
-									>
-										<fieldset>
-											<legend class="field-label"><FolderTree size={15} /> Folders</legend>
-											<Segmented
-												label="Folder structure"
-												options={[
-													{ value: false, label: 'Match Library' },
-													{ value: true, label: 'Custom' }
-												]}
-												bind:value={own}
-											/>
-											{#if own}
-												<StructureField
-													bind:value={draft.structure}
-													separator={setup.saved.separator}
-													folder=""
-													suggestions={setup.suggestions}
-													variables={setup.variables}
-													collections={setup.saved.collections}
-													label={(id) => setup.label(id)}
-													device
-												/>
-											{:else}
-												<p class="help">
-													Uses the Library folder structure{setup.saved.structure
-														? `: ${setup.saved.structure}`
-														: ''}.
-												</p>
-											{/if}
-										</fieldset>
-										<fieldset>
-											<legend class="field-label"><FileMusic size={15} /> Audio files</legend>
-											<div class="choices">
-												<!-- Opus that's on can still be turned off. -->
-												<Segmented
-													label="Audio files"
-													options={[
-														{ value: 'original', label: 'Original files' },
-														{
-															value: 'opus',
-															label: 'Opus',
-															disabled: !!noOpus && draft.audio.format !== 'opus'
-														}
-													]}
-													bind:value={draft.audio.format}
-												/>
-												{#if draft.audio.format === 'opus'}
-													<Segmented
-														label="Opus bitrate"
-														options={OPUS_BITRATES.map((rate) => ({
-															value: rate,
-															label: `${rate}`
-														}))}
-														bind:value={draft.audio.bitrate}
-													/>
-													<span class="muted">kbit/s</span>
-												{/if}
-											</div>
-											{#if noOpus}
-												<p class="help">{noOpus}</p>
-											{:else}
-												<p class="help">
-													{draft.audio.format === 'opus'
-														? 'FLACs are converted to Opus on the server ahead of syncs. Lossy files, such as MP3s, are sent as they are.'
-														: 'Every file is sent as it is in the Library.'}
-												</p>
-											{/if}
-										</fieldset>
-										<Toggle
-											bind:checked={draft.art.cover_file}
-											label="Cover file"
-											description="Save album cover art as an image file alongside tracks."
-										/>
-										{#if draft.art.cover_file}
-											<label class="inline-field" transition:slide={{ duration: 180 }}>
-												<span class="field-label">File name</span>
-												<input
-													class="input inset"
-													bind:value={draft.art.cover_name}
-													placeholder="cover"
-													maxlength="64"
-													spellcheck="false"
-													autocomplete="off"
-												/>
-												<span class="muted">.jpg or .png (matches source format)</span>
-											</label>
+									<Segmented
+										label="Permissions"
+										options={Object.entries(SCOPES).map(([id, s]) => ({
+											value: id as Scope,
+											label: s.label,
+											title: s.description
+										}))}
+										bind:value={draftScope}
+									/>
+									<div class="actions">
+										<button type="button" class="btn sm" onclick={() => (editing = null)}>
+											Cancel
+										</button>
+										<button
+											class="btn sm primary"
+											disabled={!draftName.trim() || devices.busy[d.id]}
+										>
+											Save
+										</button>
+									</div>
+								</form>
+							{:else}
+								<div class="info">
+									<p class="name">
+										<b>{d.name}</b>
+										<span class="pill">{SCOPES[d.scope].label}</span>
+										{#if devices.thisDevice === d.id}<span class="pill this">This app</span>{/if}
+									</p>
+									<p class="meta tabular">
+										{#if d.last_seen_at}
+											Last seen {ago(d.last_seen_at)}{d.last_ip ? ` from ${d.last_ip}` : ''}
+										{:else}
+											Not used yet
 										{/if}
-										<div class="width">
+									</p>
+									<p class="meta">{details(d).join(' · ')}</p>
+									{#if d.sync}
+										<p class="meta sync-summary">{syncSummary(d.sync.settings)}</p>
+									{/if}
+								</div>
+								{#if devices.canManage}
+									<div class="actions">
+										{#if d.sync}
+											<button
+												class="btn sm"
+												onclick={() => (syncing === d.id ? (syncing = null) : editSync(d))}
+												aria-expanded={syncing === d.id}
+											>
+												<SlidersHorizontal size={14} /> Sync settings
+											</button>
+										{/if}
+										<button class="btn sm" onclick={() => edit(d)}>
+											<Pencil size={14} /> Edit
+										</button>
+										<button
+											class="btn sm danger"
+											onclick={() => remove(d)}
+											disabled={devices.busy[d.id]}
+										>
+											<Trash2 size={14} /> Remove
+										</button>
+									</div>
+								{/if}
+							{/if}
+							{#if devices.syncStates[d.id]}
+								<DeviceSync id={d.id} sync={devices.syncStates[d.id]} manage={devices.canManage} />
+							{/if}
+							{#if draft && syncing === d.id && devices.canManage}
+								<form
+									class="sync-edit"
+									transition:slide={{ duration: 220, easing: cubicOut }}
+									onsubmit={(e) => {
+										e.preventDefault();
+										saveSync(d);
+									}}
+								>
+									<fieldset>
+										<legend class="field-label"><FolderTree size={15} /> Folders</legend>
+										<Segmented
+											label="Folder structure"
+											options={[
+												{ value: false, label: 'Match Library' },
+												{ value: true, label: 'Custom' }
+											]}
+											bind:value={own}
+										/>
+										{#if own}
+											<StructureField
+												bind:value={draft.structure}
+												separator={setup.saved.separator}
+												folder=""
+												suggestions={setup.suggestions}
+												variables={setup.variables}
+												collections={setup.saved.collections}
+												label={(id) => setup.label(id)}
+												device
+											/>
+										{:else}
+											<p class="help">
+												Uses the Library folder structure{setup.saved.structure
+													? `: ${setup.saved.structure}`
+													: ''}.
+											</p>
+										{/if}
+									</fieldset>
+									<fieldset>
+										<legend class="field-label"><FileMusic size={15} /> Audio files</legend>
+										<div class="choices">
+											<!-- Opus that's on can still be turned off. -->
+											<Segmented
+												label="Audio files"
+												options={[
+													{ value: 'original', label: 'Original files' },
+													{
+														value: 'opus',
+														label: 'Opus',
+														disabled: !!noOpus && draft.audio.format !== 'opus'
+													}
+												]}
+												bind:value={draft.audio.format}
+											/>
+											{#if draft.audio.format === 'opus'}
+												<Segmented
+													label="Opus bitrate"
+													options={OPUS_BITRATES.map((rate) => ({
+														value: rate,
+														label: `${rate}`
+													}))}
+													bind:value={draft.audio.bitrate}
+												/>
+												<span class="muted">kbit/s</span>
+											{/if}
+										</div>
+										{#if noOpus}
+											<p class="help">{noOpus}</p>
+										{:else}
+											<p class="help">
+												{draft.audio.format === 'opus'
+													? 'FLACs are converted to Opus on the server ahead of syncs. Lossy files, such as MP3s, are sent as they are.'
+													: 'Every file is sent as it is in the Library.'}
+											</p>
+										{/if}
+									</fieldset>
+									<Toggle
+										bind:checked={draft.art.cover_file}
+										label="Cover file"
+										description="Save album cover art as an image file alongside tracks."
+									/>
+									{#if draft.art.cover_file}
+										<label class="inline-field" transition:slide={{ duration: 180 }}>
+											<span class="field-label">File name</span>
+											<input
+												class="input inset"
+												bind:value={draft.art.cover_name}
+												placeholder="cover"
+												maxlength="64"
+												spellcheck="false"
+												autocomplete="off"
+											/>
+											<span class="muted">.jpg or .png (matches source format)</span>
+										</label>
+									{/if}
+									<div class="width">
+										<label class="inline-field">
+											<span class="field-label"><ImageIcon size={15} /> Max cover art width</span>
+											<input
+												class="input inset"
+												type="number"
+												min="16"
+												max="16384"
+												step="1"
+												inputmode="numeric"
+												placeholder="No limit"
+												bind:value={draft.art.max_width}
+											/>
+											<span class="muted">pixels</span>
+										</label>
+										<p class="help">
+											Scales down larger cover art while preserving aspect ratio; smaller art is
+											unchanged. Applies to cover files and to art embedded in Opus files (art
+											embedded in original files isn't resized yet).
+										</p>
+									</div>
+									<Toggle
+										bind:checked={draft.auto.enabled}
+										label="Automatic sync"
+										description="Sync automatically when the Library changes and on a schedule. When off, sync only runs manually."
+									/>
+									{#if draft.auto.enabled}
+										<div class="auto" transition:slide={{ duration: 180 }}>
 											<label class="inline-field">
-												<span class="field-label"><ImageIcon size={15} /> Max cover art width</span>
+												<span class="field-label">Wait after changes</span>
 												<input
 													class="input inset"
 													type="number"
-													min="16"
-													max="16384"
+													min="0"
+													max="3600"
 													step="1"
 													inputmode="numeric"
-													placeholder="No limit"
-													bind:value={draft.art.max_width}
+													placeholder="0"
+													bind:value={draft.auto.quiet_seconds}
 												/>
-												<span class="muted">pixels</span>
+												<span class="muted">seconds, to batch multiple edits into one sync</span>
 											</label>
-											<p class="help">
-												Scales down larger cover art while preserving aspect ratio; smaller art is
-												unchanged. Applies to cover files and to art embedded in Opus files (art
-												embedded in original files isn't resized yet).
-											</p>
+											<Toggle bind:checked={draft.auto.wifi_only} label="Only on Wi-Fi" nested />
+											<Toggle
+												bind:checked={draft.auto.charging_only}
+												label="Only while charging"
+												nested
+											/>
 										</div>
-										<Toggle
-											bind:checked={draft.auto.enabled}
-											label="Automatic sync"
-											description="Sync automatically when the Library changes and on a schedule. When off, sync only runs manually."
-										/>
-										{#if draft.auto.enabled}
-											<div class="auto" transition:slide={{ duration: 180 }}>
-												<label class="inline-field">
-													<span class="field-label">Wait after changes</span>
-													<input
-														class="input inset"
-														type="number"
-														min="0"
-														max="3600"
-														step="1"
-														inputmode="numeric"
-														placeholder="0"
-														bind:value={draft.auto.quiet_seconds}
-													/>
-													<span class="muted">seconds, to batch multiple edits into one sync</span>
-												</label>
-												<Toggle bind:checked={draft.auto.wifi_only} label="Only on Wi-Fi" nested />
-												<Toggle
-													bind:checked={draft.auto.charging_only}
-													label="Only while charging"
-													nested
-												/>
-											</div>
-										{/if}
-										<div class="actions">
-											<button type="button" class="btn sm" onclick={() => (syncing = null)}>
-												Cancel
-											</button>
-											<button class="btn sm primary" disabled={devices.busy[d.id]}>
-												{#if devices.busy[d.id]}<span class="spin">
-														<LoaderCircle size={14} />
-													</span>{/if}
-												Save
-											</button>
-										</div>
-									</form>
-								{/if}
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</div>
-		</section>
+									{/if}
+									<div class="actions">
+										<button type="button" class="btn sm" onclick={() => (syncing = null)}>
+											Cancel
+										</button>
+										<button class="btn sm primary" disabled={devices.busy[d.id]}>
+											{#if devices.busy[d.id]}<span class="spin">
+													<LoaderCircle size={14} />
+												</span>{/if}
+											Save
+										</button>
+									</div>
+								</form>
+							{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</div>
+	</section>
 
-		<section
-			class="card"
-			aria-labelledby="pairing-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><KeyRound size={20} /></span>
-				<div>
-					<h2 id="pairing-title">Pairing</h2>
+	<section
+		class="card"
+		aria-labelledby="pairing-title"
+		in:fly={{ y: 12, duration: 420, delay: 60 }}
+	>
+		<header class="card-head">
+			<span class="card-icon"><KeyRound size={20} /></span>
+			<div>
+				<h2 id="pairing-title">Pairing</h2>
+			</div>
+		</header>
+		<div class="card-body pairing">
+			<Toggle
+				bind:checked={syncSetup.allowHttp}
+				label="Allow pairing over plain HTTP"
+				description="Only for already-encrypted networks such as Tailscale or WireGuard. Not needed for HTTPS or local pairing."
+				disabled={!devices.canManage}
+			/>
+			{#if syncSetup.allowHttp}
+				<div class="warn-box" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
+					<TriangleAlert size={17} />
+					<p>
+						Over plain HTTP, pairing codes and tokens are sent unencrypted and can be intercepted on
+						the network.
+					</p>
 				</div>
-			</header>
-			<div class="card-body pairing">
-				<Toggle
-					bind:checked={syncSetup.allowHttp}
-					label="Allow pairing over plain HTTP"
-					description="Only for already-encrypted networks such as Tailscale or WireGuard. Not needed for HTTPS or local pairing."
-					disabled={!devices.canManage}
-				/>
-				{#if syncSetup.allowHttp}
-					<div class="warn-box" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
-						<TriangleAlert size={17} />
-						<p>
-							Over plain HTTP, pairing codes and tokens are sent unencrypted and can be intercepted
-							on the network.
-						</p>
-					</div>
-				{/if}
-			</div>
-		</section>
-
-		<SaveBar
-			changes={syncSetup.changes}
-			saving={syncSetup.saving}
-			onrevert={() => syncSetup.revert()}
-			onsave={() => syncSetup.save()}
-		/>
-	{/if}
+			{/if}
+		</div>
+	</section>
 </SetupPane>
 
 <style>
