@@ -78,7 +78,7 @@ fun FilterSheet(library: LibraryModel, onDismiss: () -> Unit) {
                 for (other in tags) {
                     val picked = filters[other.id].orEmpty().size
                     Pill({ library.lookAt(other.id) }, on = other == tag) {
-                        Text(other.label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        PillText(other.label)
                         if (picked > 0) Text("$picked", fontSize = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                     }
                 }

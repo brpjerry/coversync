@@ -51,7 +51,7 @@ fun Album.discs(): List<Disc> {
         val place = if (gap.disc == null) placeOf(gap, discs) else disc(gap.disc)
         val here = found[place.place] ?: place
         // Before the first track numbered after it.
-        val at = here.rows.indexOfFirst { it is Entry.Song && (it.track.number ?: 0) > gap.to }
+        val at = here.rows.indexOfFirst { it is Entry.Song && it.number > gap.to }
         val rows = here.rows.toMutableList().apply { add(if (at < 0) size else at, Entry.Missing(gap.from, gap.to)) }
         found[place.place] = here.copy(rows = rows)
     }
@@ -67,8 +67,8 @@ fun Album.discs(): List<Disc> {
  * between two.
  */
 private fun placeOf(gap: Gap, discs: Map<Int, List<Entry.Song>>): Disc {
-    if (discs.size < 2) return disc(discs.keys.firstOrNull() ?: 1)
-    val numbers = discs.mapValues { (_, songs) -> songs.map { it.track.number ?: 0 } }.entries
+    if (discs.size < 2) return disc(discs.keys.first())
+    val numbers = discs.mapValues { (_, songs) -> songs.map { it.number } }.entries
     numbers.find { (_, n) -> n.any { it < gap.from } && n.any { it > gap.to } }?.let { return disc(it.key) }
     val before = numbers.findLast { (_, n) -> n.all { it < gap.from } }?.key
     val after = numbers.find { (_, n) -> n.all { it > gap.to } }?.key
