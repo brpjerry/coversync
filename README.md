@@ -83,17 +83,15 @@ This is an early-stage project designed for a single user with a password (see
   files behind in a vacated folder is rejected. Moved tracks retain their IDs
   and import dates, so clients referencing a track at its previous path still
   find it. The Library must reside on a local case-sensitive filesystem (ext4,
-  btrfs, or NTFS as mounted on Linux), not a network share or FAT: saves that
-  move files are rejected if safe non-overwriting renames aren't supported or if
-  case folding applies. A save is rejected before any file is written if the
-  folder structure can't produce valid paths: an empty title, two tracks mapping
-  to the same path, an existing file at the target path or blocking a directory,
-  a symlinked folder, a target on another filesystem, or any of the constraints
-  above. If some files fail to move after tags are
-  written (for example, due to a file appearing concurrently), all moved files
-  are rolled back and an error is reported. Moves are recorded in the Library
-  database before execution, and any moves not yet re-indexed if `coversyncd`
-  stops unexpectedly are rolled back on the next scan.
+  btrfs, or NTFS as mounted on Linux), not a network share or FAT. A save is
+  rejected before any file is written if the folder structure can't produce
+  valid paths: an empty title, two tracks mapping to the same path, an existing
+  file at the target path or blocking a directory, or a symlinked track or
+  folder. If some files fail to move after tags are written (for example,
+  because the disk doesn't support it), all moved files are rolled back and an
+  error is reported. Moves are recorded in the Library database before
+  execution, and any moves not yet re-indexed if `coversyncd` stops unexpectedly
+  are rolled back on the next scan.
   A save is rejected before writing anything if the album changed after the
   editor loaded it—whether saved from another browser or app, or modified,
   added, or removed on disk and detected by a scan. The editor displays a notice
