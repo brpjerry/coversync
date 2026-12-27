@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { tick } from 'svelte';
 	import CornerDownRight from '@lucide/svelte/icons/corner-down-right';
 	import CircleX from '@lucide/svelte/icons/circle-x';
 	import Eye from '@lucide/svelte/icons/eye';
@@ -11,11 +10,10 @@
 	import {
 		editEnter,
 		editTab,
-		extractTemplateCollections,
 		insertSnippet,
 		offsetAtLineCol,
 		tokenizeStructure,
-		type EditResult
+		type Edit
 	} from '#lib/structure-editor.ts';
 
 	interface Props {
@@ -58,15 +56,9 @@
 
 	let lines = $derived(tokenizeStructure(value));
 
-	/** The configured collections, and those the structure's conditions name. */
-	let scenarioCollections = $derived([
-		...new Set([...collections, ...extractTemplateCollections(value)])
-	]);
-	let showScenarios = $derived(scenarioCollections.length > 0 || /\bcollection\b/.test(value));
+	let showScenarios = $derived(collections.length > 0 || /\bcollection\b/.test(value));
 	let effectivePreviewCollection = $derived(
-		previewCollection && !scenarioCollections.includes(previewCollection)
-			? undefined
-			: previewCollection
+		previewCollection && !collections.includes(previewCollection) ? undefined : previewCollection
 	);
 
 	// The text goes as typed, not trimmed, so that an error's line and column match the editor's.
@@ -76,80 +68,62 @@
 		return () => api.preview(structure, sep, collection, device);
 	});
 	let preview = $derived(asked.error ? null : asked.value);
-	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
+	let errorLine = $derived(preview?.error?.line);
 
-	async function applyEdit(res: EditResult) {
-		const el = textarea;
-		const direction = el?.selectionDirection ?? undefined;
-		if (el && el.value !== res.value) {
-			const before = el.value;
-			let start = 0;
-			while (start < before.length && before[start] === res.value[start]) start++;
-			let end = before.length;
-			let nextEnd = res.value.length;
-			while (end > start && nextEnd > start && before[end - 1] === res.value[nextEnd - 1]) {
-				end--;
-				nextEnd--;
-			}
-			const inserted = res.value.slice(start, nextEnd);
-			el.focus();
-			el.setSelectionRange(start, end);
-			document.execCommand(inserted ? 'insertText' : 'delete', false, inserted);
-		}
-		value = res.value;
-		await tick();
-		if (!el) return;
+	/** Change the text as typing would, so that it can be undone. */
+	function applyEdit({ from, to, text, select }: Edit) {
+		const el = textarea!;
+		const direction = el.selectionDirection;
 		el.focus();
-		el.setSelectionRange(res.start, res.end, direction);
-	}
-
-	/** Put `{id}` at the cursor and keep editing after it. */
-	function insert(id: string) {
-		const text = textarea?.value ?? value;
-		const start = textarea?.selectionStart ?? text.length;
-		const end = textarea?.selectionEnd ?? text.length;
-		applyEdit(insertSnippet(text, start, end, `{${id}}`));
-	}
-
-	function insertCondition(kind: 'collection' | 'multi_disc' | 'not_single') {
-		const text = textarea?.value ?? value;
-		const start = textarea?.selectionStart ?? text.length;
-		const end = textarea?.selectionEnd ?? text.length;
-		if (kind === 'collection') {
-			const sample = collections[0] || 'Soundtracks';
-			const quotes = sample.includes('"') ? "''" : '""';
-			const snippet = [
-				`{% if collection == ${quotes} %}`,
-				'  {collection}/{album}',
-				'{% else %}',
-				'  {album_artist}/{album}',
-				'{% endif %}'
-			].join('\n');
-			const edit = insertSnippet(text, start, end, snippet, quotes);
-			const at = edit.start + 1;
-			applyEdit({
-				value: edit.value.slice(0, at) + sample + edit.value.slice(at),
-				start: at,
-				end: at + sample.length
-			});
-		} else if (kind === 'multi_disc') {
-			applyEdit(insertSnippet(text, start, end, '{% if multi_disc %}{disc_number}-{% endif %}'));
-		} else {
-			applyEdit(insertSnippet(text, start, end, '{% if not single %}{track_number} - {% endif %}'));
+		if (el.value.slice(from, to) !== text) {
+			el.setSelectionRange(from, to);
+			document.execCommand(text ? 'insertText' : 'delete', false, text);
 		}
+		el.setSelectionRange(...select, direction);
 	}
 
-	function insertDeclaration() {
-		const text = textarea?.value ?? value;
-		applyEdit(
-			insertSnippet(
-				text,
-				0,
-				0,
-				'{% set album_slug = {album}/<{disc_number}-><{track_number} - >{title} %}\n',
-				'album_slug'
-			)
-		);
+	/** What the buttons for tags insert: before the placeholder, the placeholder, and after it. */
+	let tags = $derived.by(() => {
+		const name = collections[0] || 'Soundtracks';
+		const quote = name.includes('"') ? "'" : '"';
+		return [
+			{
+				label: '{% if collection == "…" %}',
+				tip: 'Insert a multi-line collection condition',
+				text: [
+					`{% if collection == ${quote}`,
+					name,
+					`${quote} %}\n  {collection}/{album}\n{% else %}\n  {album_artist}/{album}\n{% endif %}`
+				]
+			},
+			{
+				label: '{% if multi_disc %}',
+				tip: 'Insert a multi-disc prefix condition',
+				text: ['{% if multi_disc %}{disc_number}-{% endif %}']
+			},
+			{
+				label: '{% if not single %}',
+				tip: 'Insert a track-number prefix unless the album is a single',
+				text: ['{% if not single %}{track_number} - {% endif %}']
+			},
+			{
+				label: '{% set name = … %}',
+				tip: 'Declare a reusable path fragment at the top of the structure',
+				text: [
+					'{% set ',
+					'album_slug',
+					' = {album}/<{disc_number}-><{track_number} - >{title} %}\n'
+				],
+				top: true
+			}
+		];
+	});
+
+	/** Put a tag or variable at the cursor, or at the top. */
+	function insert([before, placeholder, after]: string[], top = false) {
+		const { value, selectionStart, selectionEnd } = textarea!;
+		const [start, end] = top ? [0, 0] : [selectionStart, selectionEnd];
+		applyEdit(insertSnippet(value, start, end, before, placeholder, after));
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -181,10 +155,10 @@
 	}
 
 	function jumpToError() {
-		if (!preview?.error_line || !textarea) return;
-		const off = offsetAtLineCol(textarea.value, preview.error_line, preview.error_column ?? 1);
-		textarea.focus();
-		textarea.setSelectionRange(off, off);
+		const { line, column } = preview!.error!;
+		const off = offsetAtLineCol(textarea!.value, line, column);
+		textarea!.focus();
+		textarea!.setSelectionRange(off, off);
 	}
 
 	/** Core and Custom variables are one click away; the rest sit under "Show all variables". */
@@ -258,7 +232,7 @@
 				>
 					No collection
 				</button>
-				{#each scenarioCollections as col (col)}
+				{#each new Set(collections) as col (col)}
 					<button
 						type="button"
 						class="scenario"
@@ -277,12 +251,10 @@
 			<p class="error icon-line">
 				<CircleX size={14} />
 				<span class="error-body">
-					{#if preview.error_line}
-						<button type="button" class="error-loc tabular" onclick={jumpToError}>
-							Line {preview.error_line}{#if preview.error_column}, col {preview.error_column}{/if}
-						</button>
-					{/if}
-					<span>{preview.error}</span>
+					<button type="button" class="error-loc tabular" onclick={jumpToError}>
+						Line {preview.error.line}, col {preview.error.column}
+					</button>
+					<span>{preview.error.message}</span>
 				</span>
 			</p>
 		{:else if preview}
@@ -323,44 +295,22 @@
 	<div class="insert-groups">
 		<div class="core-vars" role="group" aria-label="Insert a core variable">
 			{#each coreVars as v (v.id)}
-				<button type="button" class="var-chip" onclick={() => insert(v.id)}>
+				<button type="button" class="var-chip" onclick={() => insert([`{${v.id}}`])}>
 					{`{${v.id}}`}
 				</button>
 			{/each}
 		</div>
 		<div class="cond-chips" role="group" aria-label="Insert a conditional block">
-			<button
-				type="button"
-				class="cond-chip"
-				onclick={() => insertCondition('collection')}
-				data-tip="Insert a multi-line collection condition"
-			>
-				{'{% if collection == "…" %}'}
-			</button>
-			<button
-				type="button"
-				class="cond-chip"
-				onclick={() => insertCondition('multi_disc')}
-				data-tip="Insert a multi-disc prefix condition"
-			>
-				{'{% if multi_disc %}'}
-			</button>
-			<button
-				type="button"
-				class="cond-chip"
-				onclick={() => insertCondition('not_single')}
-				data-tip="Insert a track-number prefix unless the album is a single"
-			>
-				{'{% if not single %}'}
-			</button>
-			<button
-				type="button"
-				class="cond-chip"
-				onclick={insertDeclaration}
-				data-tip="Declare a reusable path fragment at the top of the structure"
-			>
-				{'{% set name = … %}'}
-			</button>
+			{#each tags as t (t.label)}
+				<button
+					type="button"
+					class="cond-chip"
+					onclick={() => insert(t.text, t.top)}
+					data-tip={t.tip}
+				>
+					{t.label}
+				</button>
+			{/each}
 		</div>
 	</div>
 
@@ -368,7 +318,7 @@
 		<input class="input" placeholder="Filter variables" bind:value={varFilter} />
 		<div class="var-grid">
 			{#each shownVars as v (v.id)}
-				<button type="button" class="var" onclick={() => insert(v.id)}>
+				<button type="button" class="var" onclick={() => insert([`{${v.id}}`])}>
 					<code>{`{${v.id}}`}</code><span>{v.label}</span>
 				</button>
 			{/each}
@@ -531,7 +481,7 @@
 	.tok-limit {
 		color: color-mix(in oklab, var(--accent) 55%, var(--hl-op));
 	}
-	.tok-dir-delim {
+	.tok-delim {
 		color: color-mix(in oklab, var(--hl-kw) 68%, var(--text-3));
 	}
 	.tok-keyword {
