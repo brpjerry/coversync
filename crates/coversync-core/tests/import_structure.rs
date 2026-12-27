@@ -314,6 +314,15 @@ fn names_are_split_at_library_setups_phrases() {
         s.dests(&plan),
         ["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]
     );
+    // So only that one has to match.
+    s.check(
+        [&[("album_artist", "Ado;Rin")], &[]],
+        Ok(["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]),
+    );
+    s.check(
+        [&[("album_artist", "Eve;Ado")], &[]],
+        Err(&["album_artist"]),
+    );
     // What's typed in the dialog stays as typed.
     let plan = s.plan([&[("artist", "Ado feat. Eve")], &[("artist", "Rin")]]);
     assert_eq!(plan.split, ["album_artist"]);
@@ -726,6 +735,13 @@ fn an_album_artist_autofill_fills_from_the_artist_is_split_too() {
         s.dests(&plan),
         ["Ado/Record/01 - One.flac", "Ado/Record/02 - Two.flac"]
     );
+    // Nothing is split once the phrases are cleared.
+    let mut setup = s.lib.library_setup().unwrap();
+    setup.rules.split_at.clear();
+    s.lib.set_library_setup(setup).unwrap();
+    let plan = s.plan([&[], &[]]);
+    assert!(plan.split.is_empty(), "{:?}", plan.split);
+    assert!(!plan.tracks[0].autofilled.contains_key("artist"));
 }
 
 // Bugs caught: 0, False positives: 0
