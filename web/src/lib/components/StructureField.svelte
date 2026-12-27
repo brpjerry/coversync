@@ -2,7 +2,6 @@
 	import { tick } from 'svelte';
 	import CornerDownRight from '@lucide/svelte/icons/corner-down-right';
 	import CircleX from '@lucide/svelte/icons/circle-x';
-	import Ruler from '@lucide/svelte/icons/ruler';
 	import Eye from '@lucide/svelte/icons/eye';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
@@ -12,11 +11,9 @@
 	import {
 		editEnter,
 		editTab,
-		extractLimits,
 		extractTemplateCollections,
 		insertSnippet,
 		offsetAtLineCol,
-		rewriteLimit,
 		tokenizeStructure,
 		type EditResult
 	} from '#lib/structure-editor.ts';
@@ -60,7 +57,6 @@
 	let previewCollection = $state<string | undefined>(undefined);
 	/** After pressing Esc in the editor, the next Tab or Shift+Tab moves focus out instead of indenting. */
 	let tabMovesFocus = $state(false);
-	let seq = 0;
 
 	let lines = $derived(tokenizeStructure(value));
 	let errorLine = $derived(preview?.error && preview.error_line ? preview.error_line : null);
@@ -87,20 +83,25 @@
 		const structure = value;
 		const sep = separator;
 		const col = effectivePreviewCollection;
-		const mine = ++seq;
-		preview = null;
-		previewError = null;
+		let current = true;
 		const timer = setTimeout(async () => {
 			try {
 				// A device's goes by the daemon's saved separator, which this page may not have yet.
 				const p = await api.preview(structure, device ? undefined : sep, col, device);
-				if (mine === seq) preview = p;
+				if (!current) return;
+				preview = p;
+				previewError = null;
 			} catch (e) {
 				// The preview is a convenience; saving still validates.
-				if (mine === seq) previewError = (e as Error).message;
+				if (!current) return;
+				preview = null;
+				previewError = (e as Error).message;
 			}
 		}, 250);
-		return () => clearTimeout(timer);
+		return () => {
+			current = false;
+			clearTimeout(timer);
+		};
 	});
 
 	async function applyEdit(res: EditResult) {
@@ -219,13 +220,6 @@
 		otherVars.filter((v) => fold(`${v.id} ${v.label}`).includes(fold(varFilter.trim())))
 	);
 	let prefix = $derived(folder.trim() ? `${folder.trim().replace(/\/$/, '')}/` : '');
-
-	/** Text variables the structure uses, each with its limit ('' for none). */
-	let limits = $derived(extractLimits(value));
-	/** Rewrite every `{id}` token with the new limit; empty or 0 removes it. */
-	function setLimit(id: string, raw: string) {
-		value = rewriteLimit(value, id, raw);
-	}
 </script>
 
 <div class="structure">
@@ -352,30 +346,6 @@
 		{/if}
 	</div>
 
-	{#if limits.length}
-		<div class="limits" role="group" aria-label="Maximum lengths">
-			<span class="limits-label"><Ruler size={14} /> Max length</span>
-			{#each limits as [id, max] (id)}
-				<label class={['limit', { on: !!max }]}>
-					<code>{id}</code>
-					<input
-						type="number"
-						min="1"
-						max="180"
-						inputmode="numeric"
-						placeholder="any"
-						value={max}
-						oninput={(e) => setLimit(id, e.currentTarget.value)}
-						aria-label="Maximum length of {label(id)}, in characters"
-					/>
-				</label>
-			{/each}
-			<span class="limits-hint">
-				Maximum characters. Longer values are truncated, preferably at a word boundary.
-			</span>
-		</div>
-	{/if}
-
 	<div class="insert-groups">
 		<div class="core-vars" role="group" aria-label="Insert a core variable">
 			{#each coreVars as v (v.id)}
@@ -456,8 +426,9 @@
 		<code>and</code>, <code>or</code>, <code>not</code>, <code>multi_disc</code>, and
 		<code>single</code>. Declare reusable parts at the top with
 		<code>{'{% set name = ... %}'}</code>
-		or <code>{'{% set name %}'}</code>…<code>{'{% endset %}'}</code>. Indentation around line breaks
-		is ignored. Legacy <code>&lt; &gt;</code> optional syntax is still supported.
+		or <code>{'{% set name %}'}</code>…<code>{'{% endset %}'}</code>. <code>{'{album:40}'}</code>
+		cuts a value to 40 characters. Indentation around line breaks is ignored. Legacy
+		<code>&lt; &gt;</code> optional syntax is still supported.
 	</p>
 </div>
 
@@ -676,75 +647,6 @@
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
 		color: var(--text);
-	}
-
-	.limits {
-		display: flex;
-		align-items: center;
-		flex-wrap: wrap;
-		gap: 6px 8px;
-	}
-	.limits-label {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		margin-right: 2px;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--text-2);
-	}
-	.limit {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 30px;
-		padding: 0 4px 0 9px;
-		border-radius: 8px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		font-size: 12px;
-		color: var(--text-2);
-		transition:
-			border-color 160ms,
-			background 160ms;
-	}
-	.limit.on {
-		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
-		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
-		color: var(--text);
-	}
-	.limit:focus-within {
-		border-color: var(--accent);
-	}
-	.limit input {
-		width: 48px;
-		height: 22px;
-		padding: 0 6px;
-		border: 0;
-		border-radius: 6px;
-		background: var(--bg-raised);
-		color: var(--text);
-		font: inherit;
-		font-variant-numeric: tabular-nums;
-		text-align: right;
-		appearance: textfield;
-		-moz-appearance: textfield;
-	}
-	.limit input::-webkit-inner-spin-button,
-	.limit input::-webkit-outer-spin-button {
-		appearance: none;
-		margin: 0;
-	}
-	.limit input:focus {
-		outline: none;
-	}
-	.limit input::placeholder {
-		color: var(--text-3);
-	}
-	.limits-hint {
-		flex-basis: 100%;
-		font-size: 12px;
-		color: var(--text-3);
 	}
 
 	.preview {

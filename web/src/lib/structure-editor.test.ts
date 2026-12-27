@@ -2,11 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
 	editEnter,
 	editTab,
-	extractLimits,
 	extractTemplateCollections,
 	insertSnippet,
 	offsetAtLineCol,
-	rewriteLimit,
 	tokenizeStructure
 } from './structure-editor';
 
@@ -180,23 +178,8 @@ describe('structure-editor', () => {
 		expect(src.slice(off, off + 3)).toBe('bad');
 	});
 
-	// Bugs caught: 0, False positives: 0
-	it('extracts and rewrites variable length limits without touching quoted directive strings', () => {
-		const src = '{% if album == "{album:10}" %}\n  {album:40}/{title}\n{% endif %}';
-		expect(extractLimits(src)).toEqual([
-			['album', '40'],
-			['title', '']
-		]);
-		expect(rewriteLimit(src, 'album', '25')).toBe(
-			'{% if album == "{album:10}" %}\n  {album:25}/{title}\n{% endif %}'
-		);
-		expect(rewriteLimit(src, 'album', '')).toBe(
-			'{% if album == "{album:10}" %}\n  {album}/{title}\n{% endif %}'
-		);
-	});
-
 	// Bugs caught: 0, False positives: 1
-	it('tokenizes, indents, and handles limits for inline and block {% set %} declarations', () => {
+	it('tokenizes and indents inline and block {% set %} declarations', () => {
 		const src = [
 			"{% set label = O'Brien's %}",
 			'{% set album_slug = {album:40}/<{disc_number}-><{track_number} - >{title} %}',
@@ -248,18 +231,6 @@ describe('structure-editor', () => {
 		// Apostrophe in inline `{% set %}` does not break subsequent collection extraction
 		expect(extractTemplateCollections(src)).toEqual(['Anime']);
 
-		// Limits include tags inside inline `{% set %}` and exclude declared variable names
-		expect(extractLimits(src)).toEqual([
-			['album', '40'],
-			['title', ''],
-			['collection', ''],
-			['album_artist', '']
-		]);
-		const updated = rewriteLimit(src, 'album', '30');
-		expect(updated).toContain('{% set album_slug = {album:30}/');
-		expect(updated).toContain('{album:30}/{track_name}');
-		expect(rewriteLimit(src, 'album_slug', '20')).toBe(src);
-
 		// Enter auto-indents after block `{% set name %}` but not after inline `{% set name = ... %}`
 		const blockHeader = '{% set track_name %}';
 		expect(editEnter(blockHeader, blockHeader.length, blockHeader.length).value).toBe(
@@ -270,22 +241,14 @@ describe('structure-editor', () => {
 			'{% set album_slug = {album}/{title} %}\n'
 		);
 
-		// Unclosed `{%` or inline `{% set =` stays lossless and does not drop later limits
+		// Unclosed `{%` or inline `{% set =` stays lossless
 		const partial = '{% if \n{album:40}/{title}';
 		expect(tokenizeStructure(partial).map((l) => l.map((t) => t.text).join(''))).toEqual(
 			partial.split('\n')
 		);
-		expect(extractLimits(partial)).toEqual([
-			['album', '40'],
-			['title', '']
-		]);
 		const partialSet = '{% set foo = {album:20}/{title}';
 		expect(tokenizeStructure(partialSet).map((l) => l.map((t) => t.text).join(''))).toEqual([
 			partialSet
-		]);
-		expect(extractLimits(partialSet)).toEqual([
-			['album', '20'],
-			['title', '']
 		]);
 		expect(extractTemplateCollections(partialSet)).toEqual([]);
 	});
