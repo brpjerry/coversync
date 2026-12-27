@@ -1,24 +1,48 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { page } from '$app/state';
+import { ApiError, TagConflict, type AlbumDetail, type TagWrite } from '#lib/api.ts';
+import { asking } from '#lib/ask.svelte.ts';
+import { session } from '#lib/session.svelte.ts';
 import Page from './+page.svelte';
 
-/** What the daemon answers, by the `api` function that asks; the rest fails. */
+/** What the daemon answers, by the `api` function that asks, or what works it out; the rest fails. */
 const answers = vi.hoisted((): Record<string, unknown> => ({}));
 /** What the page asked for, by function and argument. */
 const asked = vi.hoisted((): string[] => []);
 vi.mock('#lib/api.ts', async (original) => ({
 	...(await original<object>()),
 	api: new Proxy(answers, {
-		get: (_, name: string) => async (of?: unknown) => {
-			asked.push(typeof of === 'string' ? `${name} ${of}` : name);
-			if (name in answers) return answers[name];
-			throw new Error('no answer');
-		}
+		get:
+			(_, name: string) =>
+			async (...of: unknown[]) => {
+				asked.push(typeof of[0] === 'string' ? `${name} ${of[0]}` : name);
+				if (!(name in answers)) throw new Error('no answer');
+				const answer = answers[name];
+				return typeof answer === 'function' ? answer(...of) : answer;
+			}
 	})
 }));
-vi.mock('$app/state', () => ({
-	page: { url: new URL('http://localhost/?view=library'), state: {} }
+vi.mock('$app/state', async () => {
+	const { SvelteMap } = await import('svelte/reactivity');
+	const now = new SvelteMap<string, App.PageState>([['state', {}]]);
+	return {
+		page: {
+			url: new URL('http://localhost/?view=library'),
+			get state() {
+				return now.get('state')!;
+			},
+			set state(state) {
+				now.set('state', state);
+			}
+		}
+	};
+});
+vi.mock('$app/navigation', () => ({
+	goto: async (_: URL, { state }: { state: App.PageState }) => {
+		page.state = state;
+	}
 }));
 
 /** The daemon's event stream, which opens when a test says so. */
@@ -52,12 +76,18 @@ beforeEach(() => {
 	vi.stubGlobal('ResizeObserver', Observer);
 	vi.stubGlobal('EventSource', Stream);
 	vi.stubGlobal('matchMedia', () => ({ addEventListener: nothing, removeEventListener: nothing }));
-	Element.prototype.animate = () => ({ cancel: nothing }) as unknown as Animation;
+	Element.prototype.animate = () => {
+		const animation = { cancel: nothing, onfinish: null as (() => void) | null };
+		queueMicrotask(() => animation.onfinish?.());
+		return animation as unknown as Animation;
+	};
+	HTMLDialogElement.prototype.showModal = HTMLDialogElement.prototype.close = nothing;
 	vi.useFakeTimers();
 });
 afterEach(async () => {
 	if (component) await unmount(component);
 	component = undefined;
+	page.state = {};
 	for (const name in answers) delete answers[name];
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
@@ -198,4 +228,278 @@ it('asks whether it is still signed in when the stream is refused', async () => 
 	Stream.latest.readyState = Stream.CLOSED;
 	Stream.latest.onerror!();
 	expect(asked).toEqual(['session']);
+});
+
+describe('an open album with its tags being edited', () => {
+	/** The Library has one album, in this version, with this genre. */
+	function has(version: string, genre: string, id = 'a') {
+		const track = { id: 1, title: 'One', artist: 'Mira', duration_ms: 1000, rel_path: 'one.flac' };
+		const album = {
+			id,
+			version,
+			title: `Album ${id}`,
+			artist: 'Mira',
+			genre,
+			collection: 'library',
+			track_count: 1,
+			duration_ms: 1000,
+			dir: 'Mira',
+			tracks: [track]
+		} as AlbumDetail;
+		answers.albums = (of: string) => (of === 'library' ? [album] : []);
+		answers.album = (asked: string) => {
+			if (asked !== id) throw new ApiError(404, 'not found');
+			return album;
+		};
+		answers.albumTags = { version, tracks: [{ id: 1, values: { genre }, other: [] }] };
+		return album;
+	}
+	const changed = (id: string, version: string, previous_id: string | null = null) =>
+		Stream.latest.say('album_changed', { id, previous_id, collection: 'library', version });
+
+	const settled = async (ms = 100) => {
+		await vi.advanceTimersByTimeAsync(ms);
+		flushSync();
+	};
+	const button = (name: string) =>
+		[...document.querySelectorAll<HTMLButtonElement>('.sheet button')].find(
+			(b) => b.textContent!.trim() === name
+		)!;
+	const click = async (name: string) => {
+		button(name).click();
+		await settled();
+	};
+	const genre = () => document.querySelector<HTMLInputElement>('.editor [aria-label="Genre"]')!;
+	function type(value: string) {
+		genre().value = value;
+		genre().dispatchEvent(new Event('input', { bubbles: true }));
+		flushSync();
+	}
+	const heading = () => document.querySelector('.sheet .facts')!.textContent;
+	const notice = () => document.querySelector('.sheet [role="status"]')?.textContent;
+
+	beforeEach(async () => {
+		answers.setup = {
+			setup: {
+				rules: { required_tags: [], collections: [], custom_tags: [], art: { file_name: 'cover' } },
+				structure: ''
+			},
+			kinds: [{ id: 'genre', label: 'Genre', group: 'core' }],
+			groups: [{ id: 'core', label: 'Core' }],
+			not_editable: [],
+			structure_requires: []
+		};
+		has('1', 'Pop');
+		page.state = { album: 'a' };
+		await shown();
+		Stream.latest.onopen!();
+		await settled();
+		await click('Edit tags');
+		expect(genre().value).toBe('Pop');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('shows a change made elsewhere', async () => {
+		has('2', 'Rock');
+		changed('a', '2');
+		await settled();
+		expect(genre().value).toBe('Rock');
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('shows the newer of two changes when the older is answered later', async () => {
+		const old = has('2', 'Rock');
+		answers.album = () => new Promise((resolve) => setTimeout(resolve, 500, old));
+		changed('a', '2');
+		await settled();
+		has('3', 'Folk');
+		changed('a', '3');
+		await settled(1000);
+		expect(genre().value).toBe('Folk');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('goes on under the new id of an album renamed elsewhere', async () => {
+		has('2', 'Rock', 'b');
+		changed('b', '2', 'a');
+		await settled();
+		expect(page.state.album).toBe('b');
+		expect(genre().value).toBe('Rock');
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('says that it changed elsewhere, and drops the edits on Reload', async () => {
+		type('Jazz');
+		has('2', 'Rock');
+		changed('a', '2');
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		expect(notice()).toContain('modified elsewhere');
+		expect(heading()).toContain('Pop');
+		expect(button('Save').disabled).toBe(true);
+		await click('Reload');
+		expect(genre().value).toBe('Rock');
+		expect(heading()).toContain('Rock');
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('keeps the edits of a refused save until Reload', async () => {
+		type('Jazz');
+		// Changed without a notice, as when the stream is down.
+		const now = has('2', 'Rock');
+		answers.writeTags = () => {
+			throw new TagConflict('changed', now);
+		};
+		await click('Save');
+		expect(genre().value).toBe('Jazz');
+		expect(notice()).toContain('modified elsewhere');
+		expect(button('Save').disabled).toBe(true);
+		await click('Reload');
+		expect(genre().value).toBe('Rock');
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('stays open under the new id its own save gives it, with what was typed since', async () => {
+		type('Jazz');
+		let answer = () => {};
+		answers.writeTags = (id: string, { version, kinds }: TagWrite) => {
+			expect({ id, version, kinds }).toEqual({
+				id: 'a',
+				version: '1',
+				kinds: { 1: { genre: 'Jazz' } }
+			});
+			const album = has('2', 'Jazz', 'b');
+			return new Promise((resolve) => {
+				answer = () => resolve({ album_id: 'b', album, files_written: 1, files_moved: 1 });
+			});
+		};
+		await click('Save');
+		type('Jazz, Live');
+		// The notice of a save can come before its answer.
+		changed('b', '2', 'a');
+		await settled();
+		expect(notice()).toBeUndefined();
+		answer();
+		await settled();
+		expect(page.state.album).toBe('b');
+		expect(genre().value).toBe('Jazz, Live');
+		expect(button('Save').disabled).toBe(false);
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('asks before closing only for edits typed since Save', async () => {
+		const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+		const escape = async () => {
+			dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+			await settled();
+		};
+		answers.writeTags = () => new Promise(() => {});
+		type('Jazz');
+		await click('Save');
+		for (const leave of [escape, () => click('Done')]) {
+			type('Pop');
+			await leave();
+			expect(asking.question?.title).toBe('Discard tag changes?');
+			asking.question!.answer(false);
+			await settled();
+		}
+		expect(genre().value).toBe('Pop');
+		expect(back).not.toHaveBeenCalled();
+		type('Jazz');
+		await escape();
+		expect(asking.question).toBeNull();
+		expect(back).toHaveBeenCalled();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('keeps unsaved edits when the stream comes back or the user signs in again', async () => {
+		answers.session = { via: 'cookie' };
+		await session.check();
+		type('Jazz');
+		Stream.latest.onerror!();
+		await settled(2000);
+		Stream.latest.onopen!();
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		session.lost('session_expired');
+		await settled();
+		await session.check();
+		await settled();
+		Stream.latest.onopen!();
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		expect(button('Save').disabled).toBe(false);
+		expect(notice()).toBeUndefined();
+
+		// A change missed meanwhile is told.
+		Stream.latest.onerror!();
+		has('2', 'Rock');
+		await settled(2000);
+		Stream.latest.onopen!();
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		expect(notice()).toContain('modified elsewhere');
+		await click('Reload');
+		expect(genre().value).toBe('Rock');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('shows the change once the edits are reverted', async () => {
+		type('Jazz');
+		has('2', 'Rock', 'b');
+		changed('b', '2', 'a');
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		await click('Revert');
+		expect(page.state.album).toBe('b');
+		expect(genre().value).toBe('Rock');
+		expect(notice()).toBeUndefined();
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('closes when a scan finds the album gone, but not over unsaved edits', async () => {
+		vi.spyOn(history, 'back').mockImplementation(() => {
+			page.state = {};
+			dispatchEvent(new PopStateEvent('popstate'));
+		});
+		answers.album = () => {
+			throw new ApiError(404, 'not found');
+		};
+		answers.albums = [];
+		type('Jazz');
+		Stream.latest.say('scan_finished', { phase: 'done', albums: 0, errors: 0 });
+		await settled();
+		expect(genre().value).toBe('Jazz');
+		expect(notice()).toContain('modified elsewhere');
+		await click('Reload');
+		expect(document.querySelector('.sheet')).toBeNull();
+		expect(document.body.textContent).toContain('This album was renamed, imported, or removed.');
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it("shows another album opened while a save runs, and not that save's answer", async () => {
+		type('Jazz');
+		let answer = () => {};
+		const saved = has('2', 'Jazz');
+		answers.writeTags = () =>
+			new Promise((resolve) => {
+				answer = () => resolve({ album_id: 'a', album: saved, files_written: 1, files_moved: 0 });
+			});
+		await click('Save');
+		has('1', 'Folk', 'b');
+		changed('b', '1');
+		await settled();
+		page.state = { album: 'b' };
+		await settled();
+		expect(genre().value).toBe('Folk');
+		answer();
+		await settled();
+		expect(document.querySelector('#album-title')?.textContent).toBe('Album b');
+		expect(genre().value).toBe('Folk');
+	});
 });
