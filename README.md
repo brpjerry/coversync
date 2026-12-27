@@ -654,7 +654,7 @@ defaults `client_max_body_size` to 1 MB unless increased.
 
 ### Pairing devices
 
-Each app or device gets its own token, which can be revoked independently
+Each app or device gets its own token, which can be removed independently
 without affecting other devices, and only the browser ever handles the password.
 
 1. In Sync setup, click **Add device**, enter a name, and choose its permissions
@@ -668,7 +668,7 @@ without affecting other devices, and only the browser ever handles the password.
    "hostname"}` (all fields except `code` are optional). The code can be entered
    in any case, with or without the hyphen. The response includes `device_id`,
    `token`, `name`, `scope`, `server` (name and version), and `library_id`. The
-   dialog then displays the paired device with a **Didn't request this? Revoke** button.
+   dialog then displays the paired device with a **Didn't request this? Remove** button.
 
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping
@@ -677,10 +677,10 @@ without affecting other devices, and only the browser ever handles the password.
   device IDs are never reused.
 - Sync setup lists all devices along with when and where each was last seen and
   its app version (from pairing or sent in a `Coversync-App-Version` header).
-  Devices can be renamed, re-scoped, and revoked; revoked tokens immediately
-  receive 401, and scope changes take effect immediately. Revoked devices stay
-  listed so they can be replaced until explicitly removed.
-- **Only a password login can add, modify, or revoke devices** or allow pairing
+  Devices can be renamed, re-scoped, and removed. Scope changes take effect
+  immediately. A removed device's token immediately receives 401, and its sync
+  settings are deleted.
+- **Only a password login can add, modify, or remove devices** or allow pairing
   over plain HTTP. App tokens can list devices but receive 403
   `password_required` for all modifications, so a lost phone can't add devices
   or lock out other devices.
@@ -715,7 +715,7 @@ and organize the library while keeping open browser tabs updated live over
 
 1. Pair a device in Sync setup (**Add device → Manage and sync**) to obtain a
    `manage`-scoped bearer token (`cst_…`). `sync`-only tokens are rejected with
-   `403`, and revoking the device immediately cuts off MCP access.
+   `403`, and removing the device immediately cuts off MCP access.
 2. Point any Streamable HTTP MCP client at `http://127.0.0.1:8770/api/mcp` (or
    your reverse-proxied address such as
    `https://n5pro.internal/coversync/api/mcp`):
@@ -1113,7 +1113,7 @@ device**.
   folder is missing coversync's marker (`.coversync-replica/`), the agent treats
   it as an empty mount point rather than downloading a duplicate copy; only
   **Sync now** will populate it.
-- **A rejected token** (when the device is revoked or removed) causes the agent
+- **A rejected token** (when the device is removed) causes the agent
   to exit with status 3, preventing systemd from restarting it; re-pair and then
   start the unit again. Exit status 2 means sync hasn't been configured yet.
 

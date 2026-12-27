@@ -59,8 +59,8 @@ BEGIN DELETE FROM device_sync WHERE device_id = OLD.id; END;
 /// rebuilds an older one in.
 ///
 /// Apps and devices, each with its own token; only the token's SHA-256 is
-/// kept. A revoked device keeps its entry (and its sync settings)
-/// until it is removed, so pairing again can replace it. Ids are never
+/// kept. Older servers could revoke a device (`revoked_at`), which refuses its
+/// token but keeps its entry. Ids are never
 /// reused (AUTOINCREMENT), so a page or app holding a removed device's id
 /// can't reach another device with it.
 fn devices_table(name: &str) -> String {
@@ -162,7 +162,7 @@ pub struct Access {
 }
 
 impl Access {
-    /// A password login: the only kind that may add, change or revoke
+    /// A password login: the only kind that may add, change or remove
     /// devices.
     pub fn password_login(&self) -> bool {
         self.via == Via::Password
@@ -519,18 +519,8 @@ impl Store {
         Ok(Some((id, token)))
     }
 
-    /// Revoke a device: its token stops working at once. Its entry stays,
-    /// marked revoked. Returns whether there is such a device.
-    pub fn revoke_device(&self, id: i64, now: i64) -> rusqlite::Result<bool> {
-        let found = self.conn().execute(
-            "UPDATE devices SET revoked_at = COALESCE(revoked_at, ?2) WHERE id = ?1",
-            params![id, now],
-        )?;
-        Ok(found == 1)
-    }
-
-    /// Forget a device, revoking it if it wasn't. Returns whether there was
-    /// such a device.
+    /// Forget a device: its token stops working at once, and its sync
+    /// settings go. Returns whether there was such a device.
     pub fn remove_device(&self, id: i64) -> rusqlite::Result<bool> {
         let found = self
             .conn()
@@ -874,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_stored_hashed_and_revocable() {
+    fn tokens_are_stored_hashed_and_end_with_their_device() {
         let (_dir, s) = store();
         let (id, token) = s.add_device("Desktop", Scope::Manage, 0).unwrap();
         assert!(token.starts_with(TOKEN_PREFIX));
@@ -891,7 +881,7 @@ mod tests {
         s.touch_device(id, 5, None, None).unwrap();
         assert!(!s.device(&token, 10).unwrap().unwrap().stale);
         assert!(s.device(&token, 5 + DEVICE_REFRESH).unwrap().unwrap().stale);
-        s.revoke_device(id, 20).unwrap();
+        s.remove_device(id).unwrap();
         assert!(s.device(&token, 21).unwrap().is_none());
         assert!(s.device("cst_unknown", 21).unwrap().is_none());
     }
@@ -967,15 +957,7 @@ mod tests {
         );
         assert_eq!(d.app_version.as_deref(), Some("0.2.0"));
         // The other device is untouched.
-        assert!(s.device_info(other).unwrap().unwrap().revoked_at.is_none());
-
-        // A revoked device comes back when it's replaced.
-        s.revoke_device(id, 300).unwrap();
-        assert!(s.device(&new_token, 301).unwrap().is_none());
-        let (same, back) = s.pair_device(&phone(Some(id)), 400).unwrap().unwrap();
-        assert_eq!(same, id);
-        assert!(s.device(&back, 401).unwrap().is_some());
-        assert_eq!(s.device_info(id).unwrap().unwrap().revoked_at, None);
+        assert_eq!(s.device_info(other).unwrap().unwrap().name, "Desktop");
 
         // One removed meanwhile stays removed: nothing is added in its place.
         s.remove_device(id).unwrap();
@@ -998,22 +980,32 @@ mod tests {
         assert_eq!(s.device_info(c).unwrap().unwrap().name, "C");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn revoked_devices_are_kept_until_removed() {
+    fn a_device_an_older_server_revoked_is_refused_until_replaced() {
         let (_dir, s) = store();
         let (a, token) = s.add_device("A", Scope::Manage, 0).unwrap();
         let (b, _) = s.add_device("B", Scope::Sync, 0).unwrap();
-        assert!(s.revoke_device(a, 10).unwrap());
+        s.conn()
+            .execute("UPDATE devices SET revoked_at = 10 WHERE id = ?1", [a])
+            .unwrap();
         assert!(s.device(&token, 11).unwrap().is_none());
-        // Revoking again keeps the first time.
-        assert!(s.revoke_device(a, 20).unwrap());
-        assert_eq!(s.device_info(a).unwrap().unwrap().revoked_at, Some(10));
         // Listed after the ones in use.
         let ids: Vec<i64> = s.devices().unwrap().iter().map(|d| d.id).collect();
         assert_eq!(ids, [b, a]);
+        let (same, back) = s.pair_device(&phone(Some(a)), 20).unwrap().unwrap();
+        assert_eq!(same, a);
+        assert!(s.device(&back, 21).unwrap().is_some());
+        assert!(s.device(&token, 21).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_removed_device_is_gone_and_the_others_stay() {
+        let (_dir, s) = store();
+        let (a, _) = s.add_device("A", Scope::Manage, 0).unwrap();
+        let (b, _) = s.add_device("B", Scope::Sync, 0).unwrap();
         assert!(s.remove_device(a).unwrap());
         assert!(!s.remove_device(a).unwrap());
-        assert!(!s.revoke_device(a, 30).unwrap());
         assert!(!s.update_device(a, Some("gone"), None).unwrap());
         assert!(s.update_device(b, Some("Player"), None).unwrap());
         let d = s.device_info(b).unwrap().unwrap();

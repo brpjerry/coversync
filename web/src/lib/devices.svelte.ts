@@ -1,5 +1,5 @@
 // The devices paired with this server: listed in the sidebar's Sync section
-// and in Sync setup, where they're added, renamed, re-scoped and revoked, and
+// and in Sync setup, where they're added, renamed, re-scoped and removed, and
 // their sync settings changed. Changes are made at once, not through the
 // save bar. While Sync setup is open, each device's sync is read too, and
 // read again as it moves on.
@@ -27,7 +27,6 @@ class DevicesStore {
 	/** Devices whose change is being saved. */
 	busy = $state<Record<number, boolean>>({});
 
-	active = $derived(this.list.filter((d) => d.revoked_at === null));
 	/**
 	 * Bumped by each load and each change: a load answered after a change
 	 * started may have read the list before it, so it's dropped.
@@ -92,7 +91,7 @@ class DevicesStore {
 	/** Read the sync of each device this login may read again, while it's shown. */
 	readSyncAll() {
 		if (!this.#watching) return;
-		const ids = this.list.filter((d) => d.sync && d.revoked_at === null).map((d) => d.id);
+		const ids = this.list.filter((d) => d.sync).map((d) => d.id);
 		for (const id of Object.keys(this.syncStates).map(Number))
 			if (!ids.includes(id)) delete this.syncStates[id];
 		for (const id of ids) void this.readSync(id);
@@ -178,10 +177,6 @@ class DevicesStore {
 
 	update(id: number, change: { name?: string; scope?: Scope }) {
 		return this.#change(id, () => api.updateDevice(id, change));
-	}
-
-	revoke(id: number) {
-		return this.#change(id, () => api.revokeDevice(id));
 	}
 
 	saveSync(id: number, settings: DeviceSettings) {

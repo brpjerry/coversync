@@ -292,7 +292,7 @@ def api_call(url, token=None, body=None):
 
 
 def devices_flow(d, out, tag, url):
-    """Pair a device from Sync setup, use its token, and revoke it there.
+    """Pair a device from Sync setup, use its token, and remove it there.
     Stops at the first failed check."""
     name = "Smoke test phone"
     row = f"//li[contains(@class,'device')][.//b[normalize-space(.)='{name}']]"
@@ -329,17 +329,13 @@ def devices_flow(d, out, tag, url):
     d.wait(has, 15.0, row)
     d.shot(out / f"10e-device-list-{tag}.png")
 
-    d.click_xpath(row + "//button[normalize-space(.)='Revoke']")
-    d.wait("return !!document.querySelector('.device .confirm')")
-    d.click_xpath(row + "//div[contains(@class,'confirm')]//button[normalize-space(.)='Revoke']")
-    d.wait(has, 15.0, row + "//span[normalize-space(.)='Revoked']")
-    status, body = api_call(base + "api/status", token)
-    check(status == 401 and body["code"] == "invalid_token", f"revoked: /api/status answers {status}")
-    d.shot(out / f"10f-revoked-{tag}.png")
     d.click_xpath(row + "//button[normalize-space(.)='Remove']")
+    d.wait("return !!document.querySelector('.device .confirm')")
+    d.shot(out / f"10f-remove-{tag}.png")
     d.click_xpath(row + "//div[contains(@class,'confirm')]//button[normalize-space(.)='Remove']")
     d.wait(f"return !({has.removeprefix('return ')})", 15.0, row)
-    check(True, "removed from the list")
+    status, body = api_call(base + "api/status", token)
+    check(status == 401 and body["code"] == "invalid_token", f"removed: /api/status answers {status}")
     add_device_keyboard(d)
 
 
@@ -602,7 +598,7 @@ def options():
                            "(asked first while edits are unsaved)")
     mode.add_argument("--devices", action="store_true",
                       help="pair a device from Sync setup, redeeming the code at /api/pair as an app would, "
-                           "use its token, revoke it and remove it, then use Add device by keyboard "
+                           "use its token and remove it, then use Add device by keyboard "
                            "(scratch daemons only)")
     mode.add_argument("--import", dest="library", metavar="FOLDER",
                       help="import the Inbox's albums, with FOLDER as the Library (scratch daemons only)")

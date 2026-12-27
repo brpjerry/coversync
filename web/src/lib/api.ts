@@ -567,7 +567,6 @@ export interface Device {
 	paired_at: number;
 	last_seen_at: number | null;
 	last_ip: string | null;
-	revoked_at: number | null;
 	/**
 	 * Its sync settings, when this login may read them: a password login
 	 * reads every device's, an app only its own. Changes to the device leave
@@ -703,7 +702,7 @@ export interface DevicesResponse {
 	devices: Device[];
 	/** The device this page is signed in as, through its token. */
 	this_device: number | null;
-	/** Signed in with the password: only that may add, change or revoke devices. */
+	/** Signed in with the password: only that may add, change or remove devices. */
 	can_manage: boolean;
 }
 
@@ -993,7 +992,6 @@ export const api = {
 	/** Rename or re-scope a device (needs a password login). */
 	updateDevice: (id: number, change: { name?: string; scope?: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
-	revokeDevice: (id: number) => request<Device>(`/api/devices/${id}/revoke`, { method: 'POST' }),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
 		request<DeviceSync>(`/api/devices/${id}/sync/settings`, json('PUT', settings)),

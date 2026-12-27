@@ -10,7 +10,6 @@
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import ShieldX from '@lucide/svelte/icons/shield-x';
 	import {
 		api,
 		ApiError,
@@ -49,7 +48,6 @@
 	/** When the code expires, by this browser's clock. */
 	let deadline = $state(0);
 	let now = $state(Date.now());
-	let revoked = $state(false);
 	/** Copying the link failed: it's shown to copy by hand. */
 	let showLink = $state(false);
 
@@ -132,7 +130,6 @@
 			status = { state: 'waiting', expires_in: made.expires_in };
 			deadline = Date.now() + made.expires_in * 1000;
 			now = Date.now();
-			revoked = false;
 			showLink = false;
 			phase = 'code';
 			ticker = setInterval(() => (now = Date.now()), 1000);
@@ -220,8 +217,13 @@
 		}
 	}
 
-	async function revokePaired() {
-		if (paired && (await devices.revoke(paired.id))) revoked = true;
+	async function removePaired() {
+		if (!paired || !(await devices.remove(paired.id))) return;
+		// Another code is for a new device: this one can't be replaced any more.
+		replacing = false;
+		replace = null;
+		status = { state: 'cancelled', why: 'removed' };
+		phase = 'ended';
 	}
 
 	let dialog = $state<HTMLDivElement>();
@@ -269,7 +271,6 @@
 	// Each step moves focus to a control it has: the one it leaves is gone.
 	$effect(() => {
 		void phase;
-		void revoked;
 		tick().then(() =>
 			(dialog?.querySelector<HTMLElement>('[data-focus]') ?? closeButton)?.focus({
 				preventScroll: true
@@ -296,7 +297,7 @@
 		expired: 'This code has expired. Codes are valid for 10 minutes.',
 		failures: 'Canceled after too many invalid attempts.',
 		insecure: 'Canceled because a device sent it over unencrypted HTTP.',
-		removed: 'Canceled because the device being replaced was removed.',
+		removed: 'The device was removed.',
 		failed: "Couldn't issue device token. Check coversyncd logs for details."
 	};
 	let endedWhy = $derived(
@@ -388,10 +389,7 @@
 									value={replace}
 									options={[
 										{ value: null, label: 'Choose a device', disabled: true },
-										...candidates.map((d) => ({
-											value: d.id,
-											label: `${d.name}${d.revoked_at ? ' (revoked)' : ''}`
-										}))
+										...candidates.map((d) => ({ value: d.id, label: d.name }))
 									]}
 									onchoose={pick}
 								/>
@@ -489,40 +487,24 @@
 			</footer>
 		{:else if phase === 'paired'}
 			<div class="body result" in:fade={{ duration: 200 }}>
-				{#if revoked}
-					<span class="result-icon bad"><ShieldX size={34} strokeWidth={1.6} /></span>
-					<h3>Revoked</h3>
-					<p>That device's token has been revoked. Generate a new code to pair another device.</p>
-				{:else}
-					<span class="result-icon"><CircleCheck size={34} strokeWidth={1.6} /></span>
-					<h3>{paired?.name ?? name} is paired</h3>
-					{#if paired}
-						<p class="details">{describe(paired).join(' · ')}</p>
-						<p class="not-you">
-							Didn't request this?
-							<button
-								class="btn sm danger"
-								onclick={revokePaired}
-								disabled={devices.busy[paired.id]}
-							>
-								Revoke
-							</button>
-						</p>
+				<span class="result-icon"><CircleCheck size={34} strokeWidth={1.6} /></span>
+				<h3>{paired?.name ?? name} is paired</h3>
+				{#if paired}
+					<p class="details">{describe(paired).join(' · ')}</p>
+					<p class="not-you">
+						Didn't request this?
+						<button class="btn sm danger" onclick={removePaired} disabled={devices.busy[paired.id]}>
+							Remove
+						</button>
+					</p>
+					{#if replacing}
+						<p>This also deletes the sync settings it took over.</p>
 					{/if}
 				{/if}
 				{#if error}<p class="error" role="alert"><CircleAlert size={15} /> {error}</p>{/if}
 			</div>
 			<footer class="foot">
-				{#if revoked}
-					<button class="btn new-code" onclick={start} disabled={busy} data-focus>
-						{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{:else}<RefreshCw
-								size={15}
-							/>{/if} New code
-					</button>
-				{/if}
-				<button class="btn primary" onclick={close} data-focus={revoked ? undefined : true}>
-					Done
-				</button>
+				<button class="btn primary" onclick={close} data-focus>Done</button>
 			</footer>
 		{:else}
 			<div class="body result" in:fade={{ duration: 200 }}>
@@ -836,6 +818,7 @@
 
 	.result {
 		display: grid;
+		align-content: start;
 		justify-items: center;
 		gap: 6px;
 		padding: 28px 30px 8px;

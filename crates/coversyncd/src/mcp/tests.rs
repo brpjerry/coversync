@@ -167,8 +167,8 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     }
     assert_eq!(send(Some(&manage), None).await.0, StatusCode::OK);
 
-    // A revoked token stops working at once.
-    store.revoke_device(id, 2).unwrap();
+    // A removed device's token stops working at once.
+    store.remove_device(id).unwrap();
     let (status, _) = send(Some(&manage), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
