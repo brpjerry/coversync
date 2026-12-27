@@ -79,17 +79,6 @@ pub enum Method {
     Chosen,
 }
 
-impl Method {
-    /// What the album was matched by, for notes: "matched by its …".
-    fn by(self) -> &'static str {
-        match self {
-            Method::Barcode => "barcode",
-            Method::Isrc => "ISRCs",
-            _ => "title and artist",
-        }
-    }
-}
-
 /// How a track was paired with the release's tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -256,9 +245,6 @@ pub struct Evidence {
     /// Release chosen automatically for this evidence; None when nothing
     /// matched or audio candidates were too weak to auto-select.
     auto_release: Option<String>,
-    /// Note shown only when no release is selected (weak candidates kept for
-    /// manual selection).
-    unmatched_note: Option<String>,
     method: Method,
     fingerprinted: u32,
     recognized: u32,
@@ -282,10 +268,6 @@ impl Evidence {
     /// An identification with no release selected, keeping any weak candidates
     /// available for manual selection.
     pub fn unmatched(&self) -> Identification {
-        let mut notes = self.notes.clone();
-        if let Some(note) = &self.unmatched_note {
-            notes.push(note.clone());
-        }
         Identification {
             method: self.method,
             release: None,
@@ -295,7 +277,7 @@ impl Evidence {
             tracks: Vec::new(),
             missing: Vec::new(),
             missing_discs: Vec::new(),
-            notes,
+            notes: self.notes.clone(),
             romanization: None,
             saved: self.saved,
             other_artist: None,
@@ -958,8 +940,6 @@ struct Searched {
     method: Method,
     /// Best first, each with a score out of 100 (100: an exact match).
     found: Vec<(u32, Candidate)>,
-    /// What the album was searched by, for the note when nothing was found.
-    by: Vec<&'static str>,
 }
 
 fn search_candidate(r: Release) -> Candidate {
@@ -1094,10 +1074,9 @@ fn tag_candidates(
     let n = tracks.len() as u32;
     let laid_out = |found: &[(u32, Candidate)]| found.iter().any(|(_, c)| c.track_count == Some(n));
     let mut saved = None;
-    let mut by = Vec::new();
-    let done = |method, found, by, saved| {
+    let done = |method, found, saved| {
         Ok(mb::Answer {
-            value: Searched { method, found, by },
+            value: Searched { method, found },
             saved,
         })
     };
@@ -1105,7 +1084,6 @@ fn tag_candidates(
     // another edition sharing it, so the title search has a say.
     let mut by_barcode = Vec::new();
     if let Some(code) = barcode {
-        by.push("barcode");
         let res = or_nothing("barcode search", client.search_barcode(code));
         saved = oldest(saved, res.saved);
         let mut found = well_matched(tracks, res.value);
@@ -1115,26 +1093,24 @@ fn tag_candidates(
         if found.iter().any(|(_, c)| holds_all(c)) {
             // Ahead of an edition sharing the barcode with fewer tracks.
             found.sort_by_key(|(_, c)| !holds_all(c));
-            return done(Method::Barcode, found, by, saved);
+            return done(Method::Barcode, found, saved);
         }
         by_barcode = found;
     }
     // The first few place an album; releases are scored by those sent.
     let isrcs: BTreeMap<String, Vec<usize>> = isrcs(tracks).into_iter().take(MAX_ISRCS).collect();
     if !isrcs.is_empty() {
-        by.push("ISRC");
         let codes: Vec<&str> = isrcs.keys().map(String::as_str).collect();
         let res = or_nothing("ISRC search", client.search_isrcs(&codes));
         saved = oldest(saved, res.saved);
         let mut found = isrc_candidates(tracks, &isrcs, res.value);
         if !found.is_empty() {
             found.append(&mut by_barcode);
-            return done(Method::Isrc, found, by, saved);
+            return done(Method::Isrc, found, saved);
         }
     }
     let mut found = Vec::new();
     if let Some(album) = consensus(tracks, "album") {
-        by.push("title and artist");
         let artist = consensus(tracks, "album_artist").or_else(|| consensus(tracks, "artist"));
         let search = match client.search_releases(album, artist) {
             Ok(search) => search,
@@ -1217,17 +1193,7 @@ fn tag_candidates(
         found.append(&mut by_barcode);
         Method::Tags
     };
-    done(method, found, by, saved)
-}
-
-/// "a", "a and b", "a, b, and c".
-fn listed(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [a, b] => format!("{a} and {b}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
+    done(method, found, saved)
 }
 
 /// Read, fingerprint and look up `album_id`, then suggest tags from the
@@ -1338,7 +1304,6 @@ pub fn identify(
     }
     let recognized = tracks.iter().filter(|t| !t.recordings.is_empty()).count() as u32;
 
-    let mut searched = Vec::new();
     let (audio, trusted) = audio_candidates(&tracks, &results, split);
     let complete = |c: &Candidate| c.track_count == Some(n);
     let mut method = Method::Acoustid;
@@ -1360,6 +1325,13 @@ pub fn identify(
                     .as_deref()
                     .and_then(as_barcode)
             });
+        if recognized == 0
+            && barcode.is_none()
+            && isrcs(&tracks).is_empty()
+            && consensus(&tracks, "album").is_none()
+        {
+            notes.push("Album has no title, barcode, or ISRCs to search MusicBrainz.".into());
+        }
         let search = match tag_candidates(client, &tracks, barcode.as_deref(), split) {
             Ok(search) => Some(search),
             // Trusted fingerprints settle it; this search only looks for a
@@ -1376,21 +1348,11 @@ pub fn identify(
             let Searched {
                 method: found_by,
                 found: tagged,
-                by,
             } = search.value;
-            searched = by;
             let exact = tagged
                 .iter()
                 .position(|(score, c)| *score == 100 && complete(c));
             if !trusted && !tagged.is_empty() {
-                let how = found_by.by();
-                if fingerprinted > 0 {
-                    notes.push(if recognized == 0 {
-                        format!("AcoustID didn't recognize these tracks, so the album was matched by {how}.")
-                    } else {
-                        format!("AcoustID recognized only {recognized} of {n} tracks without matching a single release, so the album was matched by {how}.")
-                    });
-                }
                 method = found_by;
                 let audio = std::mem::take(&mut candidates);
                 candidates = tagged.into_iter().map(|(_, c)| c).chain(audio).collect();
@@ -1417,17 +1379,10 @@ pub fn identify(
             }
         }
     }
-    if candidates.is_empty() {
-        let by = listed(&searched);
-        notes.push(if recognized > 0 {
-            "AcoustID recognized these tracks, but they aren't linked to any release.".into()
-        } else if searched.is_empty() {
-            "Album has no title, barcode, or ISRCs to search MusicBrainz.".into()
-        } else if fingerprinted > 0 {
-            format!("No match found via AcoustID or MusicBrainz search by {by}.")
-        } else {
-            format!("MusicBrainz search by {by} returned no results.")
-        });
+    if candidates.is_empty() && recognized > 0 {
+        notes.push(
+            "AcoustID recognized these tracks, but they aren't linked to any release.".into(),
+        );
     }
     let mut seen = HashSet::new();
     candidates.retain(|c| seen.insert(c.id.clone()));
@@ -1437,14 +1392,11 @@ pub fn identify(
         .first()
         .filter(|best| should_auto_select(&tracks, method, trusted, best))
         .map(|best| best.id.clone());
-    let unmatched_note = (auto_release.is_none() && !candidates.is_empty())
-        .then(|| build_unmatched_note(&candidates, n, &searched));
 
     let mut evidence = Evidence {
         tracks,
         candidates,
         auto_release,
-        unmatched_note,
         method,
         fingerprinted,
         recognized,
@@ -1474,21 +1426,6 @@ pub fn identify(
         None => evidence.unmatched(),
     };
     Ok((evidence, result))
-}
-
-/// Note explaining why no candidate was auto-selected while weak candidates
-/// remain in the release picker.
-fn build_unmatched_note(candidates: &[Candidate], total_tracks: u32, searched: &[&str]) -> String {
-    let best_matched = candidates.iter().map(|c| c.matched).max().unwrap_or(0);
-    let by = listed(searched);
-    let search_note = if searched.is_empty() {
-        "the album has no title, barcode, or ISRCs to search MusicBrainz".to_string()
-    } else {
-        format!("MusicBrainz search by {by} returned no results")
-    };
-    format!(
-        "AcoustID matched at most {best_matched} of {total_tracks} tracks to any single release, and {search_note}. Pick a release above if one is the right album."
-    )
 }
 
 /// Whether the top candidate is strong enough to auto-select without asking the
@@ -2632,11 +2569,6 @@ mod tests {
         assert_eq!(as_isrc("jp-u90-26-04206").as_deref(), Some("JPU902604206"));
         assert_eq!(as_isrc("JPU90260420"), None);
         assert_eq!(as_isrc("1PU902604206"), None);
-        assert_eq!(listed(&["barcode"]), "barcode");
-        assert_eq!(
-            listed(&["barcode", "ISRC", "title and artist"]),
-            "barcode, ISRC, and title and artist"
-        );
     }
 
     #[test]
@@ -2661,7 +2593,6 @@ mod tests {
         // Searching by title would fail: nothing is saved for it.
         let s = tag_candidates(searching(&cache), &tracks, Some("454736682783"), &split).unwrap();
         assert_eq!(s.value.method, Method::Barcode);
-        assert_eq!(s.value.by, ["barcode"]);
         let titles: Vec<&str> = s
             .value
             .found
@@ -2727,7 +2658,6 @@ mod tests {
         mb::save_search(&cache, "release", title, &titled.to_string());
         let s = tag_candidates(searching(&cache), &tracks, Some("0454736682783"), &split).unwrap();
         assert_eq!(s.value.method, Method::Tags);
-        assert_eq!(s.value.by, ["barcode", "title and artist"]);
         let titles: Vec<&str> = s
             .value
             .found
@@ -2886,7 +2816,6 @@ mod tests {
                     .iter()
                     .map(|(score, c)| (*score, c.title.clone()))
                     .collect();
-                assert_eq!(s.value.by, ["barcode", "ISRC", "title and artist"]);
                 (s.value.method, found)
             })
         };
@@ -2948,7 +2877,6 @@ mod tests {
         let split = Splitter::default();
         let s = tag_candidates(searching(&cache), &tracks, None, &split).unwrap();
         assert_eq!(s.value.method, Method::Tags);
-        assert_eq!(s.value.by, ["title and artist"]);
         let ids: Vec<&str> = s.value.found.iter().map(|(_, c)| c.id.as_str()).collect();
         assert_eq!(ids, ["f6666666-6666-4666-8666-666666666666"]);
 
@@ -4318,7 +4246,6 @@ mod tests {
                 tracks: vec![t1, t2],
                 candidates,
                 auto_release,
-                unmatched_note: None,
                 method: Method::Acoustid,
                 fingerprinted: 2,
                 recognized: 2,
@@ -4683,13 +4610,11 @@ mod tests {
             &candidates[0]
         ));
 
-        // Evidence::unmatched keeps candidates and unmatched_note, while manual
-        // suggest() drops unmatched_note.
+        // With none picked they stay listed, and one can be picked by hand.
         let ev = Evidence {
             tracks: tracks.clone(),
             candidates: candidates.clone(),
             auto_release: None,
-            unmatched_note: Some("Pick a release above if one is the right album.".into()),
             method: Method::Acoustid,
             fingerprinted: 11,
             recognized: 2,
@@ -4708,10 +4633,8 @@ mod tests {
         let unmatched = ev.unmatched();
         assert!(unmatched.release.is_none());
         assert_eq!(unmatched.candidates.len(), 2);
-        assert!(unmatched.notes.iter().any(|n| n.contains("Pick a release")));
         let manual = suggest(&ev, &cache, "future-cake", true, None, &split, &|_| {}).unwrap();
         assert!(manual.release.is_some());
-        assert!(!manual.notes.iter().any(|n| n.contains("Pick a release")));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -4940,7 +4863,6 @@ mod tests {
                 matched: 1,
             }],
             auto_release: None,
-            unmatched_note: None,
             method: Method::Acoustid,
             fingerprinted: 4,
             recognized: 1,
@@ -4969,43 +4891,6 @@ mod tests {
         assert_eq!(manual.tracks[1].via, Some(Via::Position));
         assert_eq!(manual.tracks[2].via, Some(Via::Position));
         assert_eq!(manual.tracks[3].via, Some(Via::Acoustid));
-
-        // 8. build_unmatched_note reports the max matched count across ALL
-        // candidates (not just candidates[0]) and handles empty `searched`.
-        let cands = vec![
-            Candidate {
-                id: "top-1".into(),
-                title: "Same Len".into(),
-                artist: None,
-                date: None,
-                country: None,
-                format: None,
-                track_count: Some(11),
-                matched: 1,
-            },
-            Candidate {
-                id: "second-2".into(),
-                title: "Bigger Comp".into(),
-                artist: None,
-                date: None,
-                country: None,
-                format: None,
-                track_count: Some(22),
-                matched: 2,
-            },
-        ];
-        let note_searched = build_unmatched_note(&cands, 11, &["title and artist"]);
-        assert!(
-            note_searched.contains("at most 2 of 11 tracks")
-                && note_searched.contains("title and artist returned no results"),
-            "note={note_searched}"
-        );
-        let note_empty = build_unmatched_note(&cands[..1], 11, &[]);
-        assert!(
-            note_empty.contains("at most 1 of 11 tracks")
-                && note_empty.contains("no title, barcode, or ISRCs"),
-            "note={note_empty}"
-        );
     }
 
     // Bugs caught: 0, False positives: 0
@@ -5156,7 +5041,6 @@ mod tests {
                     tracks: vec![t1, t2],
                     candidates,
                     auto_release,
-                    unmatched_note: None,
                     method: Method::Acoustid,
                     fingerprinted: 2,
                     recognized: 2,
