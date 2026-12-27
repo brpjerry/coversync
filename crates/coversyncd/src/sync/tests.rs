@@ -853,6 +853,40 @@ async fn a_copied_folder_is_adopted_by_samples() {
     assert!(!d.state.sync.store.device(id).unwrap().remove_other);
 }
 
+// The listing and what's asked for of it may come in several parts, with a
+// file's whole hash instead of its sample.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_folder_check_takes_parts_and_whole_hashes() {
+    let d = Daemon::new();
+    let (_, token) = d.device(Scope::Sync);
+    let phone = Client::new(&d, token, "phone");
+    let start = SessionStart::default();
+    let started: SessionStarted = json(phone.post("/api/sync/v1/sessions", &start).await).await;
+    let check = format!("/api/sync/v1/sessions/{}/reconcile", started.session);
+    let songs = ["01 - One", "02 - Two"].map(|name| {
+        let path = format!("Artist A/Album One/{name}.flac");
+        let data = std::fs::read(d.library.join(&path)).unwrap();
+        (path, data)
+    });
+    let last = ["", "?last=1"];
+    for ((path, data), last) in songs.iter().zip(last) {
+        let listed = serde_json::json!({ "path": path, "size": data.len() }).to_string();
+        let url = format!("{check}{last}");
+        let res = phone.post_lines(&url, vec![listed]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    let mut reply = Vec::new();
+    for ((path, data), last) in songs.iter().zip(last) {
+        let hash = blake3::hash(data).to_hex().to_string();
+        let hashed = serde_json::json!({ "path": path, "hash": hash }).to_string();
+        let url = format!("{check}/samples{last}");
+        reply = bytes(phone.post_lines(&url, vec![hashed]).await).await;
+    }
+    let done: ReconcileDone = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((done.adopted, done.moves, done.other.files), (2, 0, 0));
+}
+
 #[tokio::test]
 async fn downloads_resume_and_changed_files_are_gone() {
     let d = Daemon::new();
