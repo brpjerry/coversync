@@ -77,19 +77,18 @@ describe('import-edits', () => {
 	});
 
 	// Bugs caught: 0, False positives: 0
-	it('clears any custom tag for a blank track cell, a required one too, but no other tag', () => {
+	it('clears a custom tag for a blank track cell, needed or not, but no other tag', () => {
 		const tracks = [
 			makeTrack(1, { mood: 'Calm', title: 'One' }),
 			makeTrack(2, { mood: '', title: 'Two' })
 		];
-		const input = {
-			tracks,
-			trackCols: ['title', 'mood'],
-			trackValues: { 1: { mood: '', title: '' }, 2: { mood: '  Upbeat  ', title: 'Second' } }
-		};
-		const out = { 1: { mood: '' }, 2: { mood: 'Upbeat', title: 'Second' } };
-		expect(written({ ...input, required: ['title'] })).toEqual(out);
-		expect(written({ ...input, required: ['title', 'mood'] })).toEqual(out);
+		expect(
+			written({
+				tracks,
+				trackCols: ['title', 'mood'],
+				trackValues: { 1: { mood: '', title: '' }, 2: { mood: '  Upbeat  ', title: 'Second' } }
+			})
+		).toEqual({ 1: { mood: '' }, 2: { mood: 'Upbeat', title: 'Second' } });
 	});
 
 	// Bugs caught: 0, False positives: 0

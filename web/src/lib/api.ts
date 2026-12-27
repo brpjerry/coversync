@@ -901,8 +901,8 @@ export const api = {
 	/**
 	 * Start looking the album up on MusicBrainz (or get the lookup under way).
 	 * `romanize` overrides Inbox setup's Prefer English for this album.
-	 * `refresh` starts over; `fresh` also asks AcoustID and MusicBrainz again
-	 * instead of using their saved answers.
+	 * `fresh` starts over, and asks AcoustID and MusicBrainz again instead of
+	 * using their saved answers.
 	 */
 	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
 		request<IdentifyState>('/api/identify', {
