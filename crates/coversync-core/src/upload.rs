@@ -491,8 +491,8 @@ impl ChunkWriter {
         Ok(())
     }
 
-    /// Done with the chunk. The disk starts on it now rather than when the
-    /// upload finishes, without anyone waiting for it.
+    /// Done with the chunk. This asks the kernel to start writing it to the
+    /// disk, so that less is left to wait for when the upload finishes.
     pub fn close(self) -> Result<FileStatus> {
         let length = NonZeroU64::new(self.pos - self.start);
         let _ = fadvise(&self.file, self.start, length, Advice::DontNeed);
@@ -550,8 +550,7 @@ struct Inner {
     folder: Option<PathBuf>,
     uploads: HashMap<String, Arc<Upload>>,
     /// Uploads finished lately: finishing one again answers the same, for a
-    /// client cut off while it finished.
-    /// With when that was.
+    /// client cut off while it finished. Each is with the time it finished.
     finished: HashMap<String, (Finished, i64)>,
 }
 
