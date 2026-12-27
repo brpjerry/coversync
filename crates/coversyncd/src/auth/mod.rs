@@ -723,7 +723,11 @@ async fn logout(
 pub fn set_password(state_dir: &Path) -> anyhow::Result<()> {
     // First, so a refused password leaves no new state directory behind.
     let password = read_password()?;
-    let hash = store::hash_password(&password)?;
+    save_password(state_dir, &password)
+}
+
+fn save_password(state_dir: &Path, password: &str) -> anyhow::Result<()> {
+    let hash = store::hash_password(password)?;
     let db = state_dir.join(coversync_core::db::LOCAL_DB);
     // A new state directory gets its database the way the service makes it.
     if !db.exists() {
