@@ -19,7 +19,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { fade, fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { SvelteSet } from 'svelte/reactivity';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -65,10 +65,10 @@
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		setField: (id: number | null, kind: string, value: string, action?: 'save' | 'restore') => void;
-		onclearrestore: () => void;
-		/** A field still holds what the dialog put in it (nothing was typed there). */
-		pristine?: (id: number | null, kind: string) => boolean;
+		/** What was typed in a field; undefined while it has what it started with. */
+		getTyped: (id: number | null, kind: string) => string | undefined;
+		/** Undefined puts back what the field started with. */
+		setField: (id: number | null, kind: string, value: string | undefined) => void;
 		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
 		onaccept: (edits: ImportEdits, count: number) => void;
 		/** The album's own art; null if it has none. */
@@ -94,9 +94,8 @@
 		base,
 		fields,
 		getField,
+		getTyped,
 		setField,
-		onclearrestore,
-		pristine = () => true,
 		onaccept,
 		original,
 		artChosen,
@@ -112,8 +111,8 @@
 	let result = $derived(lookup?.state === 'done' ? lookup.result : null);
 	let rows = $state<Row[]>([]);
 	const chosen = new SvelteSet<string>();
-	/** Field values from before a suggestion filled them, to put back. */
-	const restore = new SvelteMap<string, string>();
+	/** What was typed in the fields before a suggestion filled them, to put back. */
+	const restore = new Map<string, string | undefined>();
 
 	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	let seq = 0;
@@ -254,10 +253,11 @@
 			for (const id of ids) {
 				const key = `${id}:${row.kind}`;
 				if (on) {
-					restore.set(key, getField(id, row.kind));
-					setField(id, row.kind, id === null ? row.value : row.values[id], 'save');
+					restore.set(key, getTyped(id, row.kind));
+					setField(id, row.kind, id === null ? row.value : row.values[id]);
 				} else {
-					setField(id, row.kind, restore.get(key) ?? '', 'restore');
+					// Not filled by a suggestion: it had the same value already.
+					setField(id, row.kind, restore.has(key) ? restore.get(key) : '');
 					restore.delete(key);
 				}
 			}
@@ -322,7 +322,7 @@
 			// batch's album before may replace what the files have, though.
 			const untouched = (id: number | null) => {
 				const v = getField(id, row.kind);
-				if (preset) return pristine(id, row.kind);
+				if (preset) return getTyped(id, row.kind) === undefined;
 				return !v.trim() || (row.romanizes && v.trim() === row.current);
 			};
 			return row.field === 'album'
@@ -361,15 +361,14 @@
 		for (const row of rows) {
 			if (!row.field) continue;
 			for (const id of row.field === 'album' ? [null] : row.ids) {
-				const before = restore.get(`${id}:${row.kind}`);
+				const key = `${id}:${row.kind}`;
 				const suggested = id === null ? row.value : row.values[id];
-				if (before !== undefined && getField(id, row.kind).trim() === suggested.trim()) {
-					setField(id, row.kind, before, 'restore');
+				if (restore.has(key) && getField(id, row.kind).trim() === suggested.trim()) {
+					setField(id, row.kind, restore.get(key));
 				}
 			}
 		}
 		restore.clear();
-		onclearrestore();
 		chosen.clear();
 		if (artOn) toggleArt(false);
 	}

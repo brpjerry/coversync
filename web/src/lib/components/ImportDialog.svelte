@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack, type Component } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import X from '@lucide/svelte/icons/x';
@@ -129,9 +129,6 @@
 		}
 		return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 	}
-	const startRequiredCols = untrack(() => requiredAlbumCols);
-	const startCols = untrack(() => albumCols);
-	const startTrackCols = untrack(() => trackCols);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
 	const hadCollection = consensus('collection');
 	/** The collection last picked, in this browser: the next dialog's. */
@@ -143,32 +140,6 @@
 	);
 	/** A tag that can't be read is replaced only by what's typed or ticked here. */
 	const unreadable = (k: string) => tracks.some((t) => t.unreadable.includes(k));
-	/** Only prefill opening fields when every track already matches the opening collection choice. */
-	const prefillStart = untrack(() =>
-		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
-	);
-	const prefilled = new SvelteSet(
-		startRequiredCols.filter(
-			(k) =>
-				prefillStart &&
-				!unreadable(k) &&
-				!(k === 'track_total' && initial.disagree.includes(k)) &&
-				consensus(k)
-		)
-	);
-	const savedPrefills = new Set<string>();
-	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(
-			startCols.map((k) => [
-				k,
-				startRequiredCols.includes(k)
-					? prefilled.has(k)
-						? consensus(k)
-						: ''
-					: sharedTrackValue(tracks, k)
-			])
-		)
-	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
 		...new Set(
@@ -180,62 +151,40 @@
 	let collection = $derived(collectionChoices.includes(picked) ? picked : '');
 	/** A collection picked here is the next dialog's as soon as it's picked. */
 	function pickCollection(value: string) {
-		if (value !== picked) {
-			for (const k of savedPrefills) startAlbum[k] = '';
-			for (const k of [...prefilled]) {
-				if ((albumValues[k] ?? '') === (startAlbum[k] ?? '')) {
-					albumValues[k] = '';
-					startAlbum[k] = '';
-					prefilled.delete(k);
-				}
-			}
-		}
 		picked = value;
 		writePref(COLLECTION_KEY, value);
 	}
-	let trackValues = $state<Record<number, Record<string, string>>>(
-		Object.fromEntries(
-			tracks.map((t) => [
-				t.id,
-				Object.fromEntries(startTrackCols.map((k) => [k, t.values[k] ?? '']))
-			])
-		)
-	);
 
-	// What the fields held when the dialog opened (a field added since, its prefill).
-	const startAlbum: Record<string, string> = untrack(() => ({ ...albumValues }));
-	const startTrack: Record<number, Record<string, string>> = untrack(() =>
-		$state.snapshot(trackValues)
-	);
-	/** A field still holds what the dialog put in it: nothing has been typed there. */
-	const pristine = (id: number | null, k: string) =>
-		id === null
-			? (albumValues[k] ?? '') === (startAlbum[k] ?? consensus(k))
-			: (trackValues[id]?.[k] ?? '') === (startTrack[id]?.[k] ?? original(id, k));
+	/** What was typed in a field, or accepted there: by track (null: the album's) and tag. */
+	const typed = new SvelteMap<string, string>();
+	const getTyped = (id: number | null, k: string) => typed.get(`${id}:${k}`);
+	/** Without a value, the field has what it started with again. */
+	function setField(id: number | null, k: string, v?: string) {
+		if (v === undefined) typed.delete(`${id}:${k}`);
+		else typed.set(`${id}:${k}`, v);
+	}
+	const getField = (id: number | null, k: string) => getTyped(id, k) ?? startValue(id, k);
+
+	/** The album fields the first plan asks for. */
+	const asked = untrack(() => requiredAlbumCols);
+	function startValue(id: number | null, k: string) {
+		if (id !== null) return original(id, k);
+		return customIdSet.has(k) && !asked.includes(k) ? sharedTrackValue(tracks, k) : prefill(k);
+	}
+	/**
+	 * They start with the value most tracks have, as long as the album stays in the
+	 * collection its tracks have: another one may not need the tag, and the import
+	 * would write that value to every track.
+	 */
+	function prefill(k: string) {
+		const stays = tracks.every((t) => (t.values.collection ?? '') === collection);
+		const differingTotal = k === 'track_total' && initial.disagree.includes(k);
+		return asked.includes(k) && stays && !unreadable(k) && !differingTotal ? consensus(k) : '';
+	}
 
 	/** Suggestions accepted for tags without a field here, and accepted values in all. */
 	let accepted = $state<ImportEdits>({});
 	let suggested = $state(0);
-
-	/** Suggestions fill in the fields above as if typed. */
-	const getField = (id: number | null, k: string) =>
-		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
-	function setField(id: number | null, k: string, v: string, action?: 'save' | 'restore') {
-		if (id === null) {
-			if (action === 'save') {
-				if (prefilled.has(k)) savedPrefills.add(k);
-				else savedPrefills.delete(k);
-			}
-			prefilled.delete(k);
-			if (action === 'restore' && savedPrefills.delete(k)) {
-				v = startAlbum[k];
-				if (v) prefilled.add(k);
-			}
-			albumValues[k] = v;
-		} else if (trackValues[id]) {
-			trackValues[id][k] = v;
-		}
-	}
 
 	// The plan's values already include the base edits; what's typed here goes on top.
 	const base = untrack(() => $state.snapshot(baseEdits));
@@ -248,8 +197,7 @@
 			trackCols,
 			custom: customIdSet,
 			required: requiredAlbumCols,
-			albumValues,
-			trackValues,
+			value: getField,
 			collection
 		})
 	);
@@ -279,7 +227,7 @@
 	 * usable value and has no outgoing edit differing from what `live` checked.
 	 */
 	function needsValue(k: string) {
-		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
+		if (live.disagree.includes(k)) return !getField(null, k).trim();
 		if (live.failing.includes(k)) {
 			return live.tracks.some((t) => trackNeedsValue(t.id, k));
 		}
@@ -408,61 +356,13 @@
 	});
 
 	// Add fields for tags a later plan finds newly failing (e.g. switching
-	// collection into a branch that needs another tag) or newly differing,
-	// preserving values already typed.
+	// collection into a branch that needs another tag) or newly differing.
 	$effect(() => {
 		const newFailing = live.failing.filter((k) => !failing.includes(k));
 		const newDisagree = live.disagree.filter((k) => !failing.includes(k) && !disagree.includes(k));
 		if (!newFailing.length && !newDisagree.length) return;
-		untrack(() => {
-			for (const k of newFailing) {
-				if (k === 'collection') continue;
-				if (setup.albumKinds.includes(k)) {
-					if (!(k in albumValues)) {
-						albumValues[k] = '';
-						startAlbum[k] = '';
-					}
-				} else {
-					for (const t of tracks) {
-						const v = t.values[k] ?? '';
-						if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
-						if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
-					}
-				}
-			}
-			for (const k of newDisagree) {
-				if (k === 'collection' || k in albumValues) continue;
-				albumValues[k] = '';
-				startAlbum[k] = '';
-			}
-			if (newFailing.length) {
-				failing = [...failing, ...newFailing];
-				disagree = disagree.filter((k) => !newFailing.includes(k));
-			}
-			if (newDisagree.length) disagree = [...disagree, ...newDisagree];
-		});
-	});
-
-	// Keep custom tag field maps initialized if setup updates while the dialog is open.
-	$effect(() => {
-		const aIds = albumCustomIds;
-		const tIds = trackCustomIds;
-		untrack(() => {
-			for (const k of aIds) {
-				if (!(k in albumValues)) {
-					const initVal = sharedTrackValue(tracks, k);
-					albumValues[k] = initVal;
-					startAlbum[k] = initVal;
-				}
-			}
-			for (const k of tIds) {
-				for (const t of tracks) {
-					const v = t.values[k] ?? '';
-					if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
-					if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
-				}
-			}
-		});
+		failing = [...failing, ...newFailing];
+		disagree = [...disagree.filter((k) => !newFailing.includes(k)), ...newDisagree];
 	});
 
 	let destDir = $derived.by(() => {
@@ -540,12 +440,12 @@
 	}
 
 	function fillBlanks(k: string) {
-		const first = tracks.map((t) => trackValues[t.id][k].trim()).find(Boolean);
+		const first = tracks.map((t) => getField(t.id, k).trim()).find(Boolean);
 		if (!first) return;
-		for (const t of tracks) if (!trackValues[t.id][k].trim()) trackValues[t.id][k] = first;
+		for (const t of tracks) if (!getField(t.id, k).trim()) setField(t.id, k, first);
 	}
 	function numberTracks() {
-		tracks.forEach((t, i) => (trackValues[t.id].track_number = String(i + 1)));
+		tracks.forEach((t, i) => setField(t.id, 'track_number', String(i + 1)));
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -670,8 +570,8 @@
 						{base}
 						fields={{ track: trackCols, album: albumCols }}
 						{getField}
+						{getTyped}
 						{setField}
-						onclearrestore={() => savedPrefills.clear()}
 						onaccept={(e, n) => {
 							accepted = e;
 							suggested = n;
@@ -696,7 +596,6 @@
 									batch.batch.preset = p;
 								}
 							: undefined}
-						{pristine}
 						onart={(art, auto) => {
 							// Ticked by default, it never replaces an image chosen by hand.
 							if (art && auto && upload) return;
@@ -854,18 +753,18 @@
 												)}
 												{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
 													{' '}· one track has “{existing}”{/if}
-											{:else if differs && albumValues[k] === consensus(k)}
+											{:else if differs && getField(null, k) === consensus(k)}
 												differs across tracks; most tracks have this
-											{:else if prefilled.has(k)}
+											{:else if getTyped(null, k) === undefined && prefill(k)}
 												prefilled from other tracks
-											{:else if !isOptionalCustom && !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
+											{:else if !isOptionalCustom && !live.failing.includes(k) && !getField(null, k).trim()}
 												not needed for this branch
 											{/if}
 										</span>
 									</span>
 									<AutocompleteInput
 										class={{ missing: empty }}
-										bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
+										bind:value={() => getField(null, k), (v) => setField(null, k, v)}
 										options={customTagValues[k]}
 										disabled={setup.notEditable.includes(k)}
 										placeholder={setup.notEditable.includes(k)

@@ -24,7 +24,15 @@ function makeTrack(id: number, values: Record<string, string>): PlanTrack {
 }
 
 /** What an import writes; `series` (album) and `mood` (track) are the custom tags. */
-const written = (input: Partial<ImportEditsInput> & Pick<ImportEditsInput, 'tracks'>) =>
+const written = ({
+	albumValues = {},
+	trackValues = {},
+	...input
+}: Partial<ImportEditsInput> & {
+	tracks: PlanTrack[];
+	albumValues?: Record<string, string>;
+	trackValues?: Record<number, Record<string, string>>;
+}) =>
 	buildImportEdits({
 		base: {},
 		accepted: {},
@@ -32,8 +40,7 @@ const written = (input: Partial<ImportEditsInput> & Pick<ImportEditsInput, 'trac
 		trackCols: ['mood'],
 		custom: new Set(['series', 'mood']),
 		required: [],
-		albumValues: {},
-		trackValues: {},
+		value: (id, kind) => (id === null ? albumValues : trackValues[id])?.[kind] ?? '',
 		collection: '',
 		...input
 	});
