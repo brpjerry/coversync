@@ -1094,17 +1094,16 @@ device**.
 - **When it syncs.** The agent holds the server's event stream open and syncs
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
-  in case the event stream dropped silently, and whenever network connectivity
-  returns or changes.
+  in case the event stream dropped silently. After the network returns or
+  changes, it reconnects within about two minutes.
 - **Sync conditions** configured in Sync setup apply to automatic syncs:
   unmetered networks only (detected via NetworkManager) and charging only
   (detected via UPower, i.e., not on battery). An active automatic sync stops if
   these conditions stop being met—due to network, power, or settings changes—and
   resumes once they are met again. **Sync now** always runs immediately
   regardless of conditions. Machines without NetworkManager or UPower are
-  treated as unmetered and on AC power. While waiting for those services to
-  respond, dependent syncs wait up to 10 seconds; any service that doesn't
-  respond in time is treated as absent and rechecked every minute.
+  treated as unmetered and on AC power, and so is one where they don't respond
+  within 10 seconds of the agent's start.
 - **Server and network outages** are retried automatically. Failed syncs retry
   after 30 seconds with doubling intervals up to 10 minutes (or 5 minutes up to
   1 hour for local folder errors).
