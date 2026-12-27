@@ -324,15 +324,14 @@
 			<div class="card-body art-name">
 				<label class="name-field">
 					<span class="name-label">Separator</span>
-					<span class="name-input separator-input">
-						<input
-							bind:value={setup.separator}
-							placeholder=";"
-							spellcheck="false"
-							autocomplete="off"
-							aria-describedby="separator-hint"
-						/>
-					</span>
+					<input
+						class="input typed separator"
+						bind:value={setup.separator}
+						placeholder=";"
+						spellcheck="false"
+						autocomplete="off"
+						aria-describedby="separator-hint"
+					/>
 				</label>
 				<div class="name-suggestions" role="group" aria-label="Common separators">
 					{#each SEPARATORS as s (s)}
@@ -364,23 +363,22 @@
 							</li>
 						{/each}
 						<li class="phrase-new">
-							<span class="name-input">
-								<input
-									bind:value={phrase}
-									placeholder="Add…"
-									spellcheck="false"
-									autocomplete="off"
-									aria-label="Add a phrase to split names at"
-									aria-describedby="split-hint"
-									onkeydown={(e) => {
-										if (e.key === 'Enter' && !e.isComposing) {
-											e.preventDefault();
-											addPhrase(phrase);
-										}
-									}}
-									onblur={() => addPhrase(phrase)}
-								/>
-							</span>
+							<input
+								class="input typed new-phrase"
+								bind:value={phrase}
+								placeholder="Add…"
+								spellcheck="false"
+								autocomplete="off"
+								aria-label="Add a phrase to split names at"
+								aria-describedby="split-hint"
+								onkeydown={(e) => {
+									if (e.key === 'Enter' && !e.isComposing) {
+										e.preventDefault();
+										addPhrase(phrase);
+									}
+								}}
+								onblur={() => addPhrase(phrase)}
+							/>
 						</li>
 					</ul>
 				</div>
@@ -425,15 +423,14 @@
 			<div class="card-body subs">
 				{#each setup.substitutions as sub, i}
 					<div class="sub" in:slide={{ duration: 160 }}>
-						<span class="name-input sub-input">
-							<input
-								bind:value={sub.expression}
-								placeholder="s/pattern/replacement/g"
-								spellcheck="false"
-								autocomplete="off"
-								aria-label={`Substitution ${i + 1}`}
-							/>
-						</span>
+						<input
+							class="input typed"
+							bind:value={sub.expression}
+							placeholder="s/pattern/replacement/g"
+							spellcheck="false"
+							autocomplete="off"
+							aria-label={`Substitution ${i + 1}`}
+						/>
 						<button
 							class="phrase-remove"
 							aria-label={`Remove substitution ${i + 1}`}
@@ -533,15 +530,14 @@
 				<div class={['hide-patterns', { dim: !setup.hideTracks.enabled }]}>
 					{#each setup.hideTracks.patterns as _, i}
 						<div class="sub" in:slide={{ duration: 160 }}>
-							<span class="name-input sub-input">
-								<input
-									bind:value={setup.hideTracks.patterns[i]}
-									placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
-									spellcheck="false"
-									autocomplete="off"
-									aria-label={`Hide pattern ${i + 1}`}
-								/>
-							</span>
+							<input
+								class="input typed"
+								bind:value={setup.hideTracks.patterns[i]}
+								placeholder="Regular expression, e.g. \boff[\s-]*vocal\b"
+								spellcheck="false"
+								autocomplete="off"
+								aria-label={`Hide pattern ${i + 1}`}
+							/>
 							<button
 								class="phrase-remove"
 								aria-label={`Remove hide pattern ${i + 1}`}
@@ -981,9 +977,12 @@
 		font-size: 12.5px;
 		color: var(--text-2);
 	}
-	.separator-input input {
-		width: 8ch;
-		text-align: left;
+	.typed {
+		font-family: var(--mono);
+		font-size: 14px;
+	}
+	.separator {
+		width: calc(8ch + 26px);
 	}
 	.phrases-field {
 		display: flex;
@@ -1029,15 +1028,12 @@
 		color: var(--text);
 		background: color-mix(in oklab, var(--text) 8%, transparent);
 	}
-	.phrase-new .name-input {
+	.new-phrase {
 		height: 30px;
+		width: calc(9ch + 22px);
 		padding: 0 10px;
 		border-radius: 8px;
 		font-size: 12.5px;
-	}
-	.phrase-new .name-input input {
-		width: 9ch;
-		text-align: left;
 	}
 	.subs {
 		display: grid;
@@ -1056,10 +1052,6 @@
 		--listbox-radius: 8px;
 		--listbox-font-size: 12.5px;
 		grid-column: 1 / -1;
-	}
-	.sub-input input {
-		width: 100%;
-		text-align: left;
 	}
 	.hide-patterns {
 		display: grid;

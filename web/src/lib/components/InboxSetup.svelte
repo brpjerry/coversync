@@ -254,7 +254,7 @@
 						<div class="key-row">
 							<input
 								id="acoustid-key"
-								class="key-input"
+								class="input inset key-input"
 								bind:value={inboxSetup.keyDraft}
 								placeholder={inboxSetup.keyRemoved
 									? 'Removed when you save'
@@ -322,6 +322,7 @@
 				<label class="days">
 					<span class="days-label">Keep for</span>
 					<input
+						class="input inset"
 						type="number"
 						min="1"
 						max="3650"
@@ -443,21 +444,8 @@
 		font-weight: 600;
 		color: var(--text-2);
 	}
-	.days input {
+	.days .input {
 		width: 96px;
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
-		font: inherit;
-		font-size: 14px;
-		outline: 0;
-	}
-	.days input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 	}
 	.days .unit {
 		font-size: 13px;
@@ -495,19 +483,8 @@
 	.key-input {
 		flex: 1 1 240px;
 		max-width: 360px;
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border-strong);
-		background: var(--surface);
 		font-family: var(--mono);
 		font-size: 13px;
-		color: var(--text);
-	}
-	.key-input:focus {
-		outline: none;
-		border-color: var(--accent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 25%, transparent);
 	}
 	.key-help,
 	.fpcalc {

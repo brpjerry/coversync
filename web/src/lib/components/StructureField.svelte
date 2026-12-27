@@ -396,7 +396,7 @@
 	</div>
 
 	<ShowAll label="Show all variables" count={otherVars.length}>
-		<input class="var-filter" placeholder="Filter variables" bind:value={varFilter} />
+		<input class="input" placeholder="Filter variables" bind:value={varFilter} />
 		<div class="var-grid">
 			{#each shownVars as v (v.id)}
 				<button type="button" class="var" onclick={() => insert(v.id)} title="Insert {`{${v.id}}`}">
@@ -803,17 +803,6 @@
 		transform: scale(0.95);
 	}
 
-	.var-filter {
-		height: 36px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		outline: none;
-	}
-	.var-filter:focus {
-		border-color: color-mix(in oklab, var(--accent) 60%, transparent);
-	}
 	.var-grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
