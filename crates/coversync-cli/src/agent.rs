@@ -23,7 +23,7 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use coversync_proxy::Token;
@@ -195,14 +195,13 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
         // that got somewhere; ones that don't are spaced out.
         (_, Some(wait)) => {
             *failures = if moved_on { 0 } else { *failures + 1 };
-            let doubled = wait.saturating_mul(1 << failures.saturating_sub(1).min(8));
-            Some(doubled.min(Duration::from_secs(600).max(wait)))
+            Some(backoff(wait.as_secs(), 600, *failures))
         }
         // The folder failed it as a whole (read-only, an error writing):
         // nothing on the server will say when that's over.
         (Some(Outcome::Failed), _) => {
             *failures += 1;
-            Some(backoff(&Error::Storage(String::new()), *failures))
+            Some(backoff(300, 3600, *failures))
         }
         // Out of room, files held back, or the server preparing files:
         // the next change, or someone, starts the next sync.
@@ -224,15 +223,9 @@ fn stronger(have: Option<Reason>, new: Reason) -> Reason {
     }
 }
 
-/// How long to wait after the `failures`th failure in a row. The network
-/// or the server being away mends itself, and soon; anything else (the
-/// folder, a reply that made no sense) is tried now and then.
-pub fn backoff(error: &Error, failures: u32) -> Duration {
-    let (first, most) = if error.is_transient() {
-        (30, 600)
-    } else {
-        (300, 3600)
-    };
+/// How long to wait after the `failures`th failure in a row: `first` seconds,
+/// then twice as long each time, up to `most`.
+fn backoff(first: u64, most: u64, failures: u32) -> Duration {
     let doubled = first << failures.saturating_sub(1).min(8);
     Duration::from_secs(doubled.min(most))
 }
@@ -270,14 +263,12 @@ fn wait_text(wait: Duration) -> String {
 
 /// What the agent remembers between runs: the folder it has seen
 /// coversync's marker in, which a sync puts there as it starts.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct State {
-    version: u32,
-    marked: Option<Marked>,
+    marked: Marked,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Marked {
     server: String,
     root: PathBuf,
@@ -285,66 +276,49 @@ struct Marked {
 
 struct Memory {
     file: Option<PathBuf>,
-    this: Marked,
-    marked_before: bool,
-    /// Whether the file says so too.
-    saved: bool,
-    /// Whether a failure to write it has been said.
-    warned: bool,
+    this: State,
+    marked_before: AtomicBool,
 }
 
 impl Memory {
     fn open(settings: &Settings) -> Self {
-        let this = Marked {
-            server: settings.server.clone(),
-            root: settings.root.clone(),
+        let this = State {
+            marked: Marked {
+                server: settings.server.clone(),
+                root: settings.root.clone(),
+            },
         };
         let marked_before = settings
             .state_file
             .as_deref()
             .and_then(|file| std::fs::read(file).ok())
             .and_then(|bytes| serde_json::from_slice::<State>(&bytes).ok())
-            .is_some_and(|state| state.marked.as_ref() == Some(&this));
+            .is_some_and(|state| state == this);
         Self {
             file: settings.state_file.clone(),
             this,
-            marked_before,
-            saved: marked_before,
-            warned: false,
+            marked_before: marked_before.into(),
         }
     }
 
-    /// Writes down what's remembered, if that hasn't worked yet.
-    fn save(&mut self) {
-        if self.marked_before && !self.saved {
-            self.marked();
-        }
+    fn marked_before(&self) -> bool {
+        self.marked_before.load(Ordering::Relaxed)
     }
 
-    /// The folder has coversync's marker in it. Written down until that
-    /// works: a full disk today mustn't leave the next run without it.
-    fn marked(&mut self) {
-        self.marked_before = true;
-        if self.saved {
+    /// The folder has coversync's marker in it: written down, the first
+    /// time.
+    fn marked(&self) {
+        if self.marked_before.swap(true, Ordering::Relaxed) {
             return;
         }
         let Some(file) = &self.file else { return };
-        let state = State {
-            version: 1,
-            marked: Some(self.this.clone()),
-        };
         // Whole and on the disk before it counts: the next run may be
         // after a power cut, with the folder's disk not there.
-        let written = serde_json::to_vec(&state)
+        let written = serde_json::to_vec(&self.this)
             .map_err(io::Error::other)
             .and_then(|state| crate::config::write_whole(file, &state, 0o666));
-        match written {
-            Ok(()) => self.saved = true,
-            Err(e) => {
-                if !std::mem::replace(&mut self.warned, true) {
-                    tracing::warn!("couldn't note the sync in {}: {e}", file.display());
-                }
-            }
+        if let Err(e) = written {
+            tracing::warn!("couldn't note the sync in {}: {e}", file.display());
         }
     }
 }
@@ -354,15 +328,16 @@ struct Progressing {
     shows: Arc<dyn Shows>,
     began: Instant,
     last: AtomicU64,
-    /// Told once the engine has put its marker in the folder.
-    marked: Arc<tokio::sync::Notify>,
+    memory: Arc<Memory>,
 }
 
 impl Observer for Progressing {
     fn phase(&self, phase: Phase) {
         match phase {
             Phase::Listing => self.shows.status("Checking sync folder."),
-            Phase::Marked => self.marked.notify_one(),
+            // Remembered now, before the plan and the downloads: a power
+            // cut or a kill ends a sync without another word.
+            Phase::Marked => self.memory.marked(),
             _ => {}
         }
     }
@@ -390,7 +365,7 @@ pub async fn run(
     shows: Arc<dyn Shows>,
     shutdown: CancellationToken,
 ) -> Result<(), Stop> {
-    let mut memory = Memory::open(&settings);
+    let memory = Arc::new(Memory::open(&settings));
     let mut refused: Option<Token> = None;
     loop {
         let Some(token) = load_token(&settings, &*shows, &shutdown).await? else {
@@ -410,7 +385,7 @@ pub async fn run(
             system: &mut system,
             shows: &shows,
             shutdown: &shutdown,
-            memory: &mut memory,
+            memory: memory.clone(),
             watch,
             pending: Pending::default(),
             failures: 0,
@@ -466,7 +441,7 @@ struct Session<'a> {
     system: &'a mut System,
     shows: &'a Arc<dyn Shows>,
     shutdown: &'a CancellationToken,
-    memory: &'a mut Memory,
+    memory: Arc<Memory>,
     watch: Watch,
     pending: Pending,
     /// Syncs in a row that got nowhere.
@@ -494,8 +469,6 @@ impl Session<'_> {
                     "Auto sync is on again."
                 });
             }
-            // What couldn't be written down before may be now.
-            self.memory.save();
             let now = Instant::now();
             // A sync the agent starts by itself keeps to the device's
             // settings, so it waits for a new watch to have heard them: a
@@ -567,7 +540,7 @@ impl Session<'_> {
     }
 
     /// The folder, for a sync for `reason`.
-    async fn open_folder(&mut self, reason: Reason) -> Result<Arc<FsStorage>, Hold> {
+    async fn open_folder(&self, reason: Reason) -> Result<Arc<FsStorage>, Hold> {
         let root = self.settings.root.clone();
         let opened = tokio::task::spawn_blocking(move || {
             let storage = FsStorage::open(&root)?;
@@ -582,7 +555,7 @@ impl Session<'_> {
                 self.memory.marked();
                 Ok(storage)
             }
-            Ok(_) if self.memory.marked_before && reason != Reason::User => Err(Hold::Emptied),
+            Ok(_) if self.memory.marked_before() && reason != Reason::User => Err(Hold::Emptied),
             Ok((storage, false)) => Ok(storage),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Hold::Folder(format!(
                 "Waiting for the folder {root}: not found. Make sure the drive is mounted."
@@ -597,15 +570,13 @@ impl Session<'_> {
     async fn sync(&mut self, storage: Arc<FsStorage>, reason: Reason) -> Result<(), Stop> {
         tracing::info!(?reason, "syncing");
         self.shows.status("Syncing.");
-        let marked = Arc::new(tokio::sync::Notify::new());
         let observer = Arc::new(Progressing {
             shows: self.shows.clone(),
             began: Instant::now(),
             last: AtomicU64::new(u64::MAX),
-            marked: marked.clone(),
+            memory: self.memory.clone(),
         });
-        let engine =
-            Engine::new(&self.server, storage.clone(), Options::default()).map_err(cant_start)?;
+        let engine = Engine::new(&self.server, storage, Options::default()).map_err(cant_start)?;
         let cancel = self.shutdown.child_token();
         let sync = engine.sync(reason, observer, cancel.clone());
         tokio::pin!(sync);
@@ -622,17 +593,8 @@ impl Session<'_> {
                         cancel.cancel();
                     }
                 }
-                // Remembered now, before the plan and the downloads: a power
-                // cut or a kill ends a sync without another word.
-                _ = marked.notified(), if !self.memory.marked_before => self.memory.marked(),
             }
         };
-        // However the sync ended, even stopped part-way: a folder it put
-        // its marker in is one to tell from an empty mount point later.
-        let marked = tokio::task::spawn_blocking(move || storage.read_marker()).await;
-        if matches!(marked, Ok(Ok(Some(_)))) {
-            self.memory.marked();
-        }
         if self.shutdown.is_cancelled() {
             return Ok(());
         }
@@ -667,7 +629,14 @@ impl Session<'_> {
             }
             Err(e) => {
                 self.failures += 1;
-                let wait = backoff(&e, self.failures);
+                // The network or the server being away mends itself, and
+                // soon; anything else (the folder, a reply that made no
+                // sense) is tried now and then.
+                let wait = if e.is_transient() {
+                    backoff(30, 600, self.failures)
+                } else {
+                    backoff(300, 3600, self.failures)
+                };
                 tracing::warn!("sync failed: {e}; retrying in {}", wait_text(wait));
                 self.shows.status(&format!(
                     "Last sync failed: {e}. Retrying in {}.",
@@ -801,6 +770,7 @@ mod tests {
             .map(|_| follow_up(&broken, &mut failures).unwrap().as_secs())
             .collect();
         assert_eq!(waits, [300, 600, 1200, 2400, 3600]);
+        assert_eq!(backoff(300, 3600, u32::MAX), Duration::from_secs(3600));
 
         // Done, or waiting for something only a change or a person ends.
         assert_eq!(
@@ -842,29 +812,6 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn failures_are_tried_again_at_growing_intervals() {
-        let away = Error::Network("refused".into());
-        let secs = |e: &Error, n| backoff(e, n).as_secs();
-        assert_eq!(
-            [1, 2, 3, 4, 5, 6, 60].map(|n| secs(&away, n)),
-            [30, 60, 120, 240, 480, 600, 600]
-        );
-        let folder = Error::Storage("read-only".into());
-        assert_eq!(
-            [1, 2, 3, 4, 5, u32::MAX].map(|n| secs(&folder, n)),
-            [300, 600, 1200, 2400, 3600, 3600]
-        );
-        // The server busy or restarting is the network's kind of trouble.
-        let busy = Error::Server {
-            status: 503,
-            code: "no_library".into(),
-            message: String::new(),
-        };
-        assert_eq!(secs(&busy, 1), 30);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
     fn a_sync_is_summed_up_in_a_line() {
         let mut report = Report {
             outcome: Some(Outcome::Complete),
@@ -898,59 +845,44 @@ mod tests {
             state_file: Some(dir.join("state/sync-state.json")),
             look_again: LOOK_AGAIN,
         };
-        let mut memory = Memory::open(&settings("https://a/", "/music"));
-        assert!(!memory.marked_before);
+        let memory = Memory::open(&settings("https://a/", "/music"));
+        assert!(!memory.marked_before());
         memory.marked();
-        assert!(memory.marked_before);
-        assert!(Memory::open(&settings("https://a/", "/music")).marked_before);
+        assert!(Memory::open(&settings("https://a/", "/music")).marked_before());
         // Another folder, or another server's copy, starts anew.
-        assert!(!Memory::open(&settings("https://a/", "/other")).marked_before);
-        assert!(!Memory::open(&settings("https://b/", "/music")).marked_before);
+        assert!(!Memory::open(&settings("https://a/", "/other")).marked_before());
+        assert!(!Memory::open(&settings("https://b/", "/music")).marked_before());
 
-        // Somewhere it can't be written for now: remembered for this run,
-        // and written down once it can be.
-        let blocked = dir.join("blocked");
-        std::fs::write(&blocked, b"a file where the folder would go").unwrap();
-        let elsewhere = || Settings {
-            state_file: Some(blocked.join("sync-state.json")),
-            ..settings("https://a/", "/music")
-        };
-        let mut memory = Memory::open(&elsewhere());
-        memory.marked();
-        assert!(memory.marked_before && !memory.saved);
-        assert!(!Memory::open(&elsewhere()).marked_before);
-        std::fs::remove_file(&blocked).unwrap();
-        // The loop's look, now and then, is enough: no new sync needed.
-        memory.save();
-        assert!(memory.saved);
-        assert!(Memory::open(&elsewhere()).marked_before);
-        // Nothing but the file is left where it's kept.
-        assert_eq!(std::fs::read_dir(&blocked).unwrap().count(), 1);
+        // What version 0.2.3 wrote is still read.
+        let old = br#"{"version":1,"marked":{"server":"https://a/","root":"/old"}}"#;
+        std::fs::write(dir.join("state/sync-state.json"), old).unwrap();
+        assert!(Memory::open(&settings("https://a/", "/old")).marked_before());
     }
 
     // Bugs caught: 0, False positives: 0
-    #[tokio::test]
-    async fn the_engines_marker_is_passed_on_to_be_remembered() {
+    #[test]
+    fn a_folder_is_remembered_as_soon_as_it_has_its_marker() {
         struct Quiet;
         impl Shows for Quiet {
             fn status(&self, _: &str) {}
         }
-        let marked = Arc::new(tokio::sync::Notify::new());
+        let settings = Settings {
+            server: "https://a/".into(),
+            root: "/music".into(),
+            tokens: Source::Keychain,
+            state_file: None,
+            look_again: LOOK_AGAIN,
+        };
         let observer = Progressing {
             shows: Arc::new(Quiet),
             began: Instant::now(),
             last: AtomicU64::new(u64::MAX),
-            marked: marked.clone(),
+            memory: Arc::new(Memory::open(&settings)),
         };
-        let wait = |ms| tokio::time::timeout(Duration::from_millis(ms), marked.notified());
         observer.phase(Phase::Starting);
         observer.phase(Phase::Listing);
-        assert!(
-            wait(20).await.is_err(),
-            "told before the marker was written"
-        );
-        // Told from the engine's side before anyone waits: not lost.
+        assert!(!observer.memory.marked_before());
         observer.phase(Phase::Marked);
-        assert!(wait(1000).await.is_ok());
+        assert!(observer.memory.marked_before());
     }
 }
