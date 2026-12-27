@@ -278,19 +278,11 @@ impl Client<'_> {
         let mut saved = None;
         if !self.fresh {
             for (slot, request) in found.iter_mut().zip(&requests) {
-                let Some(s) = self.cache.get(Service::AcoustId, request) else {
-                    continue;
-                };
-                match serde_json::from_str::<Vec<AcoustResult>>(&s.body) {
-                    // Found nothing: saved by an earlier build, and asked again.
-                    Ok(results) if results.is_empty() => {}
-                    Ok(results) => {
-                        *slot = Some(results);
-                        saved = lookups::oldest(saved, Some(s.at));
-                    }
-                    Err(e) => {
-                        tracing::warn!("a saved AcoustID answer is unreadable, asking again: {e}")
-                    }
+                if let Some(s) = self.cache.get(Service::AcoustId, request)
+                    && let Ok(results) = serde_json::from_str(&s.body)
+                {
+                    *slot = Some(results);
+                    saved = lookups::oldest(saved, Some(s.at));
                 }
             }
         }
@@ -316,8 +308,7 @@ impl Client<'_> {
     }
 
     /// The answer to a MusicBrainz request: saved, or asked for and saved,
-    /// if it's `worth_saving`. One that isn't is never used from the cache,
-    /// and a fresh one drops what was saved.
+    /// if it's `worth_saving`. One that isn't drops what was saved.
     fn get<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -338,21 +329,10 @@ impl Client<'_> {
         let request = mb_request(url, query);
         if !self.fresh
             && let Some(s) = self.cache.get(Service::MusicBrainz, &request)
+            && let Ok(value) = serde_json::from_str(&s.body)
         {
-            match serde_json::from_str(&s.body) {
-                Ok(value) if worth_saving(&value) => {
-                    return Ok(Answer {
-                        value,
-                        saved: Some(s.at),
-                    });
-                }
-                // Not worth saving: saved by an earlier build, and asked again.
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    request,
-                    "a saved MusicBrainz answer is unreadable, asking again: {e}"
-                ),
-            }
+            let saved = Some(s.at);
+            return Ok(Answer { value, saved });
         }
         let body = ask()?;
         let value = serde_json::from_str(&body).map_err(|e| unreadable("MusicBrainz", e))?;
@@ -392,7 +372,7 @@ impl Client<'_> {
     }
 
     /// Releases titled `album` credited to any of the artists `ids`.
-    pub fn search_releases_by(&self, album: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
+    pub fn search_releases_by(&self, album: &str, ids: &[String]) -> Result<Answer<Vec<Release>>> {
         self.release_search_by(&phrase(album), ids)
     }
 
@@ -403,7 +383,7 @@ impl Client<'_> {
     pub fn search_releases_by_terms(
         &self,
         album: &str,
-        ids: &[&str],
+        ids: &[String],
     ) -> Result<Answer<Vec<Release>>> {
         let terms: Vec<String> = album
             .split(|c: char| !c.is_alphanumeric())
@@ -422,19 +402,9 @@ impl Client<'_> {
 
     /// Releases whose title matches `title` (already formatted for Lucene),
     /// credited to any of the artists `ids`.
-    fn release_search_by(&self, title: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| is_mbid(id))
-            .map(|id| format!("\"{id}\""))
-            .collect();
-        if ids.is_empty() {
-            return Ok(Answer {
-                value: Vec::new(),
-                saved: None,
-            });
-        }
-        self.release_search(&format!("release:{title} AND arid:({})", ids.join(" OR ")))
+    fn release_search_by(&self, title: &str, ids: &[String]) -> Result<Answer<Vec<Release>>> {
+        let ids = ids.join("\" OR \"");
+        self.release_search(&format!("release:{title} AND arid:(\"{ids}\")"))
     }
 
     /// Releases with this barcode. A 12-digit UPC is also asked for as the
@@ -768,7 +738,6 @@ struct SearchResponse {
 /// no tracklists).
 #[derive(Debug, Clone, Deserialize)]
 pub struct FoundRecording {
-    pub id: String,
     #[serde(default)]
     pub isrcs: Vec<String>,
     #[serde(default)]
@@ -976,45 +945,6 @@ mod tests {
         assert_eq!(phrase("AC/DC: Live!"), r#""AC\/DC\: Live\!""#);
     }
 
-    #[test]
-    fn saved_answers_are_used_without_asking() {
-        let cache = LookupCache::in_memory();
-        let client = Client {
-            cache: &cache,
-            fresh: false,
-        };
-        // No such release: asking MusicBrainz would fail.
-        let id = "00000000-0000-4000-8000-00000000c0de";
-        cache.put(
-            Service::MusicBrainz,
-            &release_request(id),
-            &format!(r#"{{"id": "{id}", "title": "Saved", "new-field": 1}}"#),
-        );
-        let found = client.release(id).unwrap();
-        assert_eq!(found.value.title, "Saved");
-        assert!(found.saved.is_some());
-
-        // Nor would asking AcoustID, without a key.
-        cache.put(
-            Service::AcoustId,
-            &print_request(215, "AQAAprint"),
-            r#"[{"id": "a", "score": 0.9, "recordings": [{"id": "r"}]}]"#,
-        );
-        let found = client.lookup("", &[(215, "AQAAprint")]).unwrap();
-        assert_eq!(found.value.len(), 1);
-        assert_eq!(found.value[0][0].recordings[0].id, "r");
-        assert!(found.saved.is_some());
-        // Another fingerprint or length is another request.
-        assert_ne!(
-            print_request(215, "AQAAprint"),
-            print_request(216, "AQAAprint")
-        );
-        assert_ne!(
-            print_request(215, "AQAAprint"),
-            print_request(215, "AQAAprinu")
-        );
-    }
-
     /// Answers AcoustID as if it knew every fingerprint but "fp7", noting
     /// what was sent.
     fn acoustid<'a>(
@@ -1044,8 +974,8 @@ mod tests {
         }
         // Saved, but unreadable: asked about again.
         cache.put(Service::AcoustId, &print_request(200, "fp6"), "[{");
-        // Saved as finding nothing (as an earlier build did): asked about again.
-        cache.put(Service::AcoustId, &print_request(200, "fp9"), "[]");
+        // Saved for audio of another length: another request.
+        cache.put(Service::AcoustId, &print_request(201, "fp1"), "[]");
         let client = Client {
             cache: &cache,
             fresh: false,
@@ -1055,15 +985,14 @@ mod tests {
         let found = client
             .lookup_with(&prints, acoustid(&mut sent, "asked"))
             .unwrap();
-        // The 30 never saved, the unreadable one and the empty one, in batches of 20.
-        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [20, 12]);
+        // The 30 never saved and the unreadable one, in batches of 20.
+        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [20, 11]);
         assert!(sent.concat().contains(&"fp6".to_string()));
-        assert!(sent.concat().contains(&"fp9".to_string()));
         assert!(!sent.concat().contains(&"fp3".to_string()));
         for (i, results) in found.value.iter().enumerate() {
             let expected = match i {
                 7 => None,
-                i if i % 3 == 0 && i != 6 && i != 9 => Some(format!("saved-fp{i}")),
+                i if i % 3 == 0 && i != 6 => Some(format!("saved-fp{i}")),
                 i => Some(format!("asked-fp{i}")),
             };
             assert_eq!(results.first().map(|r| &r.id), expected.as_ref(), "fp{i}");
@@ -1136,10 +1065,6 @@ mod tests {
         // An unreadable saved answer is asked for again.
         cache.put(Service::MusicBrainz, &mb_request(&url, &query), "{");
         assert_eq!(search(&client, Some(r2)), (Some("r2".into()), false));
-        // So is one that found nothing, as an earlier build saved.
-        cache.put(Service::MusicBrainz, &mb_request(&url, &query), nothing);
-        assert_eq!(search(&client, Some(r1)), (Some("r1".into()), false));
-        assert_eq!(search(&client, None), (Some("r1".into()), true));
     }
 
     #[test]

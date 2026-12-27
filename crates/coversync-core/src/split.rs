@@ -72,26 +72,10 @@ fn fold(c: char) -> char {
     c.to_ascii_lowercase()
 }
 
-/// The values `separator` joins in `value`, trimmed and non-empty. A
-/// separator inside brackets that close later doesn't count, so a group
-/// credited with its members, "Unit (A; B)", is one value; a bracket never
-/// closed is text.
-pub fn split_values<'a>(value: &'a str, separator: &str) -> Vec<&'a str> {
-    if separator.is_empty() {
-        return Some(value.trim())
-            .filter(|s| !s.is_empty())
-            .into_iter()
-            .collect();
-    }
-    pieces(value, separator)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-/// `value` cut at each `separator` outside brackets (see [`split_values`]),
-/// untrimmed.
-fn pieces<'a, 's>(
+/// The values `separator` joins in `value`, untrimmed. A separator inside
+/// brackets that close later doesn't count, so a group credited with its
+/// members, "Unit (A; B)", is one value; a bracket never closed is text.
+pub fn pieces<'a, 's>(
     value: &'a str,
     separator: &'s str,
 ) -> impl Iterator<Item = &'a str> + use<'a, 's> {
@@ -119,17 +103,6 @@ fn pieces<'a, 's>(
         })
 }
 
-/// The first of the values `separator` joins in `value`, trimmed; None
-/// when it has nothing but separators (see [`split_values`]).
-pub fn first_value<'a>(value: &'a str, separator: &str) -> Option<&'a str> {
-    if separator.is_empty() {
-        return Some(value.trim()).filter(|s| !s.is_empty());
-    }
-    pieces(value, separator)
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-}
-
 fn closing(open: char) -> Option<char> {
     BRACKETS.iter().find(|(o, _)| *o == open).map(|(_, c)| *c)
 }
@@ -148,21 +121,20 @@ fn names(text: &str) -> bool {
 /// phrase can't start or end inside it: "x" isn't in "vōx". Chinese,
 /// Japanese and Korean don't count, so "かめりあfeat.ななひら" splits.
 fn word(c: char) -> bool {
-    let u = c as u32;
     // Combining marks, as in a decomposed "vo\u{304}x".
     let mark = matches!(
-        u,
+        c as u32,
         0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
     );
-    (c.is_alphanumeric() || mark) && !cjk(u)
+    (c.is_alphanumeric() || mark) && !cjk(c)
 }
 
 /// Hangul, kana and the CJK ideographs, with their symbols (the iteration
 /// mark 々), compatibility and half-width forms: scripts written without
 /// spaces between words.
-fn cjk(u: u32) -> bool {
+pub(crate) fn cjk(c: char) -> bool {
     matches!(
-        u,
+        c as u32,
         0x1100..=0x11FF
             | 0x2E80..=0x31FF
             | 0x3400..=0x4DBF
@@ -177,19 +149,21 @@ fn cjk(u: u32) -> bool {
     )
 }
 
+/// Whether `c` punctuates a list of names, with `beyond` the character on
+/// its far side.
+fn list_punctuation(c: char, beyond: Option<char>) -> bool {
+    let c = fold(c);
+    LIST_PUNCTUATION.contains(&c) || (c == '&' && beyond.is_none_or(char::is_whitespace))
+}
+
 /// `text` without list punctuation (and spaces) at its start.
 fn trim_list_start(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
         let mut chars = text.chars();
-        let Some(c) = chars.next().map(fold) else {
-            return text;
-        };
-        let alone = chars.next().is_none_or(char::is_whitespace);
-        if LIST_PUNCTUATION.contains(&c) || (c == '&' && alone) {
-            text = &text[text.chars().next().map_or(0, char::len_utf8)..];
-        } else {
-            return text;
+        match chars.next() {
+            Some(c) if list_punctuation(c, chars.next()) => text = &text[c.len_utf8()..],
+            _ => return text,
         }
     }
 }
@@ -198,15 +172,12 @@ fn trim_list_start(mut text: &str) -> &str {
 fn trim_list_end(mut text: &str) -> &str {
     loop {
         text = text.trim_end();
-        let mut chars = text.chars().rev();
-        let Some(c) = chars.next().map(fold) else {
-            return text;
-        };
-        let alone = chars.next().is_none_or(char::is_whitespace);
-        if LIST_PUNCTUATION.contains(&c) || (c == '&' && alone) {
-            text = &text[..text.len() - text.chars().next_back().map_or(0, char::len_utf8)];
-        } else {
-            return text;
+        let mut chars = text.chars();
+        match chars.next_back() {
+            Some(c) if list_punctuation(c, chars.next_back()) => {
+                text = &text[..text.len() - c.len_utf8()];
+            }
+            _ => return text,
         }
     }
 }
@@ -236,18 +207,6 @@ pub fn normalize_phrases(phrases: Vec<String>) -> Result<Vec<String>> {
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
-struct Phrase {
-    /// Folded.
-    chars: Vec<char>,
-    /// Starts with an opening bracket, like "(CV".
-    opens: bool,
-    /// Starts or ends inside a word, so it must not run on into one:
-    /// "feat" isn't in "feature".
-    word_start: bool,
-    word_end: bool,
-}
-
 /// How Library setup splits tags that hold several values: at the
 /// separator, and in tags that name people, at its phrases too. The
 /// import and MusicBrainz's suggestions then run its substitutions. The
@@ -255,25 +214,20 @@ struct Phrase {
 #[derive(Debug, Clone, Default)]
 pub struct Splitter {
     separator: String,
-    phrases: Vec<Phrase>,
+    /// Folded, the longest first.
+    phrases: Vec<Vec<char>>,
     substitutions: Vec<Substitute>,
 }
 
 impl Splitter {
     pub fn new(separator: &str, phrases: &[String]) -> Self {
-        let mut phrases: Vec<Phrase> = phrases
+        let mut phrases: Vec<Vec<char>> = phrases
             .iter()
-            .map(|p| p.trim().chars().map(fold).collect::<Vec<char>>())
-            .filter(|chars| !chars.is_empty())
-            .map(|chars| Phrase {
-                opens: closing(chars[0]).is_some(),
-                word_start: word(chars[0]),
-                word_end: word(chars[chars.len() - 1]),
-                chars,
-            })
+            .map(|p| p.trim().chars().map(fold).collect())
+            .filter(|p: &Vec<char>| !p.is_empty())
             .collect();
         // The longest first, where one starts another.
-        phrases.sort_by_key(|p| std::cmp::Reverse(p.chars.len()));
+        phrases.sort_by_key(|p| std::cmp::Reverse(p.len()));
         Self {
             separator: separator.to_string(),
             phrases,
@@ -371,10 +325,7 @@ impl Splitter {
     /// `value` of `kind` with the separator for each phrase that joins two
     /// names, or None when it has none (or `kind` doesn't name people).
     fn split_names(&self, kind: &str, value: &str) -> Option<String> {
-        if !PEOPLE.contains(&kind) || self.separator.trim().is_empty() {
-            return None;
-        }
-        if self.cuts(value).is_empty() {
+        if !PEOPLE.contains(&kind) || self.cuts(value).is_empty() {
             return None;
         }
         let joined = self.parts(kind, value).join(&self.separator);
@@ -391,13 +342,13 @@ impl Splitter {
             .filter(|s| s.changes(kind))
             .peekable();
         subs.peek()?;
-        let separator = if holds_several(kind) && !self.separator.trim().is_empty() {
-            self.separator.as_str()
-        } else {
-            ""
-        };
-        let before = split_values(value, separator);
-        let mut values: Vec<String> = before.iter().map(|v| v.to_string()).collect();
+        let mut before = vec![value];
+        if holds_several(kind) && !self.separator.trim().is_empty() {
+            before = pieces(value, &self.separator).collect();
+        }
+        let before = before.into_iter().map(str::trim).filter(|v| !v.is_empty());
+        let before: Vec<String> = before.map(str::to_string).collect();
+        let mut values = before.clone();
         for sub in subs {
             let next: Vec<String> = values
                 .iter()
@@ -420,11 +371,6 @@ impl Splitter {
             return Vec::new();
         }
         let separator = self.separator.as_str();
-        // Where the separator already splits the value.
-        let boundaries: Vec<Range<usize>> = value
-            .match_indices(separator)
-            .map(|(p, s)| p..p + s.len())
-            .collect();
         let at: Vec<usize> = value
             .char_indices()
             .map(|(i, _)| i)
@@ -452,21 +398,12 @@ impl Splitter {
             if end == start + 1
                 && closing(folded[start]).is_some()
                 && inner.is_some_and(|k| {
-                    self.phrases
-                        .iter()
-                        .any(|p| !p.opens && self.match_at(p, &folded, end + k).is_some())
+                    self.phrases.iter().any(|p| {
+                        closing(p[0]).is_none() && self.match_at(p, &folded, end + k).is_some()
+                    })
                 })
             {
                 i += 1;
-                continue;
-            }
-            // A phrase running into the separator ("Feat." with separator
-            // "." or ":" after it) isn't inside one value.
-            if boundaries
-                .iter()
-                .any(|b| b.start < at[end] && at[start] < b.end)
-            {
-                i = end.max(i + 1);
                 continue;
             }
             // Only between two names of the same value: "X JAPAN" isn't
@@ -506,19 +443,21 @@ impl Splitter {
     /// and the bracket closing the one it opens.
     fn match_at(
         &self,
-        p: &Phrase,
+        p: &[char],
         folded: &[char],
         i: usize,
     ) -> Option<(usize, usize, Option<usize>)> {
         let n = folded.len();
-        let mut end = i + p.chars.len();
-        if end > n || folded[i..end] != p.chars[..] {
+        let mut end = i + p.len();
+        if !folded[i..].starts_with(p) {
             return None;
         }
-        if p.word_start && i > 0 && word(folded[i - 1]) {
+        // One that starts or ends inside a word must not run on into one:
+        // "feat" isn't in "feature".
+        if word(p[0]) && i > 0 && word(folded[i - 1]) {
             return None;
         }
-        if p.word_end && end < n && word(folded[end]) {
+        if word(p[p.len() - 1]) && end < n && word(folded[end]) {
             return None;
         }
         // "(CV:", "(CV.", "(CV :", "(CV :)", "feat.:"; but across spaces,
@@ -535,7 +474,7 @@ impl Splitter {
             end = past + 1;
         }
         // The bracket the phrase opens, or one just before it: "(feat. Eve)".
-        let (start, open) = if p.opens {
+        let (start, open) = if closing(p[0]).is_some() {
             (i, Some(folded[i]))
         } else {
             let before = folded[..i].iter().rposition(|c| !c.is_whitespace());
@@ -578,16 +517,13 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_first_value_ends_outside_brackets() {
+    fn a_value_ends_outside_brackets() {
+        let split = |value| pieces(value, "; ").collect::<Vec<_>>();
         assert_eq!(
-            first_value("Unit (A (B; C); D); Eve", "; "),
-            Some("Unit (A (B; C); D)")
+            split("Unit (A (B; C); D); Eve"),
+            ["Unit (A (B; C); D)", "Eve"]
         );
-        assert_eq!(first_value("; Unit (A; B); Eve", "; "), Some("Unit (A; B)"));
-        assert_eq!(first_value(" ; ; ", "; "), None);
-        // No separator: the value whole.
-        assert_eq!(first_value(" Ado; Eve ", ""), Some("Ado; Eve"));
-        assert_eq!(first_value("  ", " "), None);
+        assert_eq!(split("; Unit (A; B); Eve"), ["", "Unit (A; B)", "Eve"]);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -821,16 +757,6 @@ mod tests {
         assert_eq!(
             rw(&both, "v\u{A733}x feat. Eve").as_deref(),
             Some("v\u{A733}x;Eve")
-        );
-        // A phrase running into the separator isn't within one value.
-        let colon = Splitter::new(":", &["feat.".into()]);
-        assert_eq!(rw(&colon, "Little Feat.:Eve"), None);
-        assert_eq!(rw(&colon, "Ado feat. Eve").as_deref(), Some("Ado:Eve"));
-        let dot = Splitter::new(". ", &["feat.".into()]);
-        assert_eq!(rw(&dot, "Little Feat. Eve"), None);
-        assert_eq!(
-            rw(&Splitter::new(".", &["feat.".into()]), "Little Feat.Eve"),
-            None
         );
         // A separator that only looks like a phrase's colon doesn't stop it.
         let spaced = Splitter::new(" : ", &["(CV".into()]);

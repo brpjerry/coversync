@@ -596,11 +596,7 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
     let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let album_id = "album-replaced".to_string();
-    let step = Step {
-        stage: Stage::Reading,
-        done: 0,
-        total: 1,
-    };
+    let step = Step::new(Stage::Reading, 0, 1);
     state.identify.stand_in(&album_id, Snapshot::Running(step));
 
     let err = identify_and_wait(

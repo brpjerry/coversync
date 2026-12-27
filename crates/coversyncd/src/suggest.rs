@@ -145,11 +145,7 @@ pub async fn start_job(
     let evidence = reusable.and_then(|j| j.evidence.clone());
     // Counted on from a stale job too, so it can't overwrite this one.
     let generation = previous.map_or(0, |j| j.generation + 1);
-    let (tx, rx) = watch::channel(Snapshot::Running(Step {
-        stage: Stage::Reading,
-        done: 0,
-        total: 0,
-    }));
+    let (tx, rx) = watch::channel(Snapshot::Running(Step::new(Stage::Reading, 0, 0)));
     let job = Job {
         release: req.release_id.clone(),
         romanize: req.romanize,
@@ -431,11 +427,7 @@ mod tests {
     #[test]
     fn clearing_keeps_running_jobs_but_marks_them_stale() {
         let jobs = Jobs::default();
-        let step = Step {
-            stage: Stage::Reading,
-            done: 0,
-            total: 0,
-        };
+        let step = Step::new(Stage::Reading, 0, 0);
         jobs.stand_in("running", Snapshot::Running(step));
         jobs.stand_in("failed", failed());
         jobs.clear();

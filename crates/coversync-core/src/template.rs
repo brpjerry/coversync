@@ -55,7 +55,7 @@
 //! A tag that holds several values joined by Library setup's separator
 //! (artists, genres: see [`split::holds_several`]) gives a name its first:
 //! `{album_artist}` of `Ado;Eve` is `Ado`, and of `Unit (A;B);Eve`,
-//! `Unit (A;B)` (see [`split::first_value`]).
+//! `Unit (A;B)` (see [`split::pieces`]).
 //! The album's disc and track totals come from the `disc_total` and
 //! `track_total` values, or a `2/3` style number.
 //!
@@ -1041,12 +1041,14 @@ fn condition_values(values: &HashMap<String, String>, var: &str, separator: &str
         let Some(whole) = values.get(var).map(|v| v.trim()).filter(|v| !v.is_empty()) else {
             return Vec::new();
         };
-        let parts = split::split_values(&values[var], separator);
+        let mut parts: Vec<String> = split::pieces(&values[var], separator)
+            .map(|v| v.trim().to_string())
+            .collect();
+        parts.retain(|v| !v.is_empty());
         if parts.is_empty() {
-            vec![whole.to_string()]
-        } else {
-            parts.into_iter().map(str::to_string).collect()
+            parts.push(whole.to_string());
         }
+        parts
     } else {
         value(values, var, separator).into_iter().collect()
     }
@@ -1523,7 +1525,9 @@ pub(crate) fn value(
         }
         _ if split::holds_several(var) && !separator.trim().is_empty() => {
             let whole = get(var)?;
-            let first = split::first_value(&values[var], separator);
+            let first = split::pieces(&values[var], separator)
+                .map(str::trim)
+                .find(|v| !v.is_empty());
             // Nothing but separators: the value as it is.
             Some(first.unwrap_or(whole).to_string())
         }

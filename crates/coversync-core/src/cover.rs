@@ -127,12 +127,6 @@ pub fn dominant_color(img: &DynamicImage) -> String {
 impl CoverCache {
     pub fn new(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
-        // Thumbnails used to lie here directly, as `<album>-<size>.jpg`.
-        for entry in fs::read_dir(&dir)?.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
         Ok(Self { dir })
     }
 
@@ -279,10 +273,7 @@ mod tests {
     fn the_version_follows_the_art_whatever_the_signature() {
         let dir = scratch();
         let dir = dir.path();
-        fs::create_dir_all(dir.join("cache")).unwrap();
-        fs::write(dir.join("cache/a-512.jpg"), b"old layout").unwrap();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        assert!(!dir.join("cache/a-512.jpg").exists());
         paint(dir, [200, 40, 40]);
         let red = cache.analyze(&job(dir)).unwrap();
         // Looked at again (say it left the index and came back): same art, same version.
