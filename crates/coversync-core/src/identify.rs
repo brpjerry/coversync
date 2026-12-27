@@ -2563,12 +2563,16 @@ mod tests {
         assert_eq!(titles, ["Clover", "Clover (CD)"]);
         assert!(s.saved.is_some());
 
-        // A 13-digit EAN with a leading 0 is asked for as the UPC too.
+        // A 13-digit EAN with a leading 0 is asked for as the UPC too. A
+        // release with fewer tracks than the album settles it as well.
+        let single = serde_json::json!({"releases": [
+            found("c3333333-3333-4333-8333-333333333333", "Clover (Single)", 100, 1, "2026-07-11"),
+        ]});
         mb::save_search(
             &cache,
             "release",
             "barcode:(0454736682783 OR 454736682783)",
-            &body.to_string(),
+            &single.to_string(),
         );
         assert!(tag_candidates(searching(&cache), &tracks, Some("0454736682783"), &split).is_ok());
     }

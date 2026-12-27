@@ -1203,19 +1203,24 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn requests_are_sent_again_after_the_wait_asked_for() {
-        let answer = |status: &str| {
+        let answer = |status: &str, wait: u64| {
             format!(
-                "HTTP/1.1 {status}\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {status}\r\nRetry-After: {wait}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             )
         };
-        let ok = answer("200 OK");
-        for (answers, status, sent) in [
-            (vec![answer("429 Too Many Requests"), ok.clone()], 200, 2),
-            (vec![answer("502 Bad Gateway"), ok], 200, 2),
+        let ok = answer("200 OK", 0);
+        for (answers, status, sent, waited) in [
+            (
+                vec![answer("429 Too Many Requests", 1), ok.clone()],
+                200,
+                2,
+                1,
+            ),
+            (vec![answer("502 Bad Gateway", 0), ok], 200, 2, 0),
             // Twice, then the answer stands.
-            (vec![answer("429 Too Many Requests")], 429, 3),
+            (vec![answer("429 Too Many Requests", 0)], 429, 3, 0),
             // Asking again wouldn't change this one.
-            (vec![answer("400 Bad Request")], 400, 1),
+            (vec![answer("400 Bad Request", 0)], 400, 1, 0),
         ] {
             let start = Instant::now();
             let (url, asked) = answering_seq(answers);
@@ -1223,8 +1228,8 @@ mod tests {
             let res = send("the test", &throttle, || AGENT.get(&url).call()).unwrap();
             assert_eq!(res.status().as_u16(), status);
             assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), sent);
-            // Not the wait used when the server doesn't name one.
-            assert!(start.elapsed() < Duration::from_secs(2));
+            // Without a wait asked for, it would be 2 seconds or more.
+            assert!((waited..2).contains(&start.elapsed().as_secs()));
         }
 
         // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent or invalid.
