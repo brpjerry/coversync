@@ -41,7 +41,7 @@
 			<button class="btn sm" onclick={() => store.load()}>Retry</button>
 		</div>
 	{:else if !store.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
+		<div class="skeleton" aria-busy="true"><span></span><span></span><span></span></div>
 	{:else}
 		{@render children()}
 		<SaveBar {store} />
@@ -106,38 +106,7 @@
 		color: var(--text-2);
 	}
 
-	/* Building blocks shared by the setup screens. */
-	/* Only the panels: album cards in previews are .card too. */
-	.setup > :global(.card) {
-		border-radius: 22px;
-		background: var(--bg-raised);
-		border: 1px solid var(--border);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-		overflow: clip;
-	}
-	.setup :global(.card-head) {
-		display: flex;
-		gap: 14px;
-		align-items: flex-start;
-		padding: 22px 24px 18px;
-		border-bottom: 1px solid var(--border);
-	}
-	.setup :global(.card-head:not(:has(p))) {
-		align-items: center;
-	}
-	.setup :global(.card-head h2) {
-		margin: 0;
-		font-size: 18px;
-		letter-spacing: -0.01em;
-	}
-	.setup :global(.card-head p) {
-		margin: 2px 0 0;
-		color: var(--text-2);
-		font-size: 13.5px;
-	}
-	.setup :global(.card-body) {
-		padding: 20px 24px 24px;
-	}
+	/* Shared by the setup screens. */
 	.setup :global(.suggestion) {
 		max-width: 100%;
 		padding: 5px 10px;
@@ -177,6 +146,10 @@
 		display: grid;
 		gap: 14px;
 		padding: 24px;
+		border-radius: 22px;
+		border: 1px solid var(--border);
+		background: var(--bg-raised);
+		box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
 	}
 	.skeleton span {
 		height: 22px;
@@ -184,12 +157,5 @@
 	}
 	.skeleton span:first-child {
 		width: 40%;
-	}
-
-	@media (max-width: 760px) {
-		.setup :global(.card-head),
-		.setup :global(.card-body) {
-			padding-inline: 16px;
-		}
 	}
 </style>

@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { fly } from 'svelte/transition';
 	import ArrowDownUp from '@lucide/svelte/icons/arrow-down-up';
 	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -14,6 +13,7 @@
 	} from '#lib/appearance.svelte.ts';
 	import { gridLayout } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import TagListEditor from './TagListEditor.svelte';
 
@@ -38,14 +38,12 @@
 </script>
 
 <SetupPane title="Appearance" {back} store={appearance} name="appearance settings">
-	<section class="card" aria-labelledby="size-title" in:fly={{ y: 12, duration: 420 }}>
-		<header class="card-head">
-			<span class="card-icon"><LayoutGrid size={20} /></span>
-			<div>
-				<h2 id="size-title">Cover art size</h2>
-				<p>Covers in each row scale slightly to fill the available width.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="size-title"
+		icon={LayoutGrid}
+		title="Cover art size"
+		description="Covers in each row scale slightly to fill the available width."
+	>
 		<div class="card-body sizing">
 			<div class="size-row">
 				<span class="end" aria-hidden="true"><Image size={14} /></span>
@@ -83,16 +81,15 @@
 				</div>
 			{/if}
 		</div>
-	</section>
+	</SetupCard>
 
-	<section class="card" aria-labelledby="tabs-title" in:fly={{ y: 12, duration: 420, delay: 60 }}>
-		<header class="card-head">
-			<span class="card-icon"><ArrowDownUp size={20} /></span>
-			<div>
-				<h2 id="tabs-title">Sort menu</h2>
-				<p>Tags shown in the top bar sort menu, in order.</p>
-			</div>
-		</header>
+	<SetupCard
+		id="tabs-title"
+		icon={ArrowDownUp}
+		title="Sort menu"
+		description="Tags shown in the top bar sort menu, in order."
+		delay={60}
+	>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.sort_tabs}
@@ -102,23 +99,15 @@
 				place="the sort menu"
 			/>
 		</div>
-	</section>
+	</SetupCard>
 
-	<section
-		class="card"
-		aria-labelledby="filters-title"
-		in:fly={{ y: 12, duration: 420, delay: 120 }}
+	<SetupCard
+		id="filters-title"
+		icon={ListFilter}
+		title="Tag filters"
+		description="Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using the separator and name-splitting phrases configured in Library setup."
+		delay={120}
 	>
-		<header class="card-head">
-			<span class="card-icon"><ListFilter size={20} /></span>
-			<div>
-				<h2 id="filters-title">Tag filters</h2>
-				<p>
-					Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using
-					the separator and name-splitting phrases configured in Library setup.
-				</p>
-			</div>
-		</header>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.filter_tags}
@@ -128,7 +117,7 @@
 				empty="No filter tags selected."
 			/>
 		</div>
-	</section>
+	</SetupCard>
 </SetupPane>
 
 <style>
