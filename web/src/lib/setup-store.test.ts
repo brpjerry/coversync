@@ -87,8 +87,9 @@ describe('a setup store', () => {
 		appearance.coverSize = 300;
 		const before = appearance.refresh();
 		const saving = appearance.save();
-		reads[1].answer(saved(150));
+		reads[1].answer(saved(150, ['date']));
 		await before;
+		expect(appearance.filters.items).toEqual(['genre']);
 		expect(appearance).toMatchObject({ coverSize: 300, changes: 1, saving: true });
 
 		done();
