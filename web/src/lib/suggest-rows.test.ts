@@ -53,7 +53,6 @@ const makeResult = (...tracks: Suggestion[][]): Identification => ({
 		suggestions
 	})),
 	missing: [],
-	missing_discs: [],
 	notes: [],
 	romanization: null,
 	saved: null,

@@ -479,16 +479,13 @@ export interface Identification {
 		suggestions: Suggestion[];
 	}[];
 	/**
-	 * The release's tracks none of the album's were paired with; a disc with
-	 * none paired is in `missing_discs` instead. Both empty when nothing was.
+	 * The release's tracks none of the album's were paired with, a disc with
+	 * none paired as one, in release order. Empty when nothing was paired.
 	 */
-	missing: { position: string; title: string; length_ms: number | null }[];
-	missing_discs: {
-		position: number;
-		format: string | null;
-		title: string | null;
-		tracks: number;
-	}[];
+	missing: (
+		| { position: string; title: string; length_ms: number | null }
+		| { disc: number; format: string | null; title: string | null; tracks: number }
+	)[];
 	notes: string[];
 	/**
 	 * When the oldest saved lookup used was made (Unix seconds); null when
