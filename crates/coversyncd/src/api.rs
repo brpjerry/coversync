@@ -3364,12 +3364,6 @@ mod tests {
         assert_eq!(now.album.genre.as_deref(), Some("Rock"));
     }
 
-    #[test]
-    fn only_current_cover_renderings_are_kept() {
-        assert_eq!(cover_caching(false), "no-cache");
-        assert!(cover_caching(true).contains("immutable"));
-    }
-
     #[tokio::test]
     async fn errors_are_never_kept() {
         let dir = tempfile::tempdir().unwrap();
@@ -3381,9 +3375,12 @@ mod tests {
                 .body(axum::body::Body::empty())
                 .unwrap()
         };
-        let served = serve_file(dir.join("c.jpg"), get(), cover_caching(true)).await;
-        assert_eq!(served.status(), StatusCode::OK);
-        assert_eq!(served.headers()[header::CACHE_CONTROL], cover_caching(true));
+        for (current, policy) in [(true, "immutable"), (false, "no-cache")] {
+            let served = serve_file(dir.join("c.jpg"), get(), cover_caching(current)).await;
+            assert_eq!(served.status(), StatusCode::OK);
+            let kept = served.headers()[header::CACHE_CONTROL].to_str().unwrap();
+            assert!(kept.contains(policy), "{kept}");
+        }
         let missing = serve_file(dir.join("gone.jpg"), get(), cover_caching(true)).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");

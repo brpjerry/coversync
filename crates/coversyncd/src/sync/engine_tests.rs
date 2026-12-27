@@ -452,6 +452,8 @@ struct Tight {
     inner: FsStorage,
     room: Arc<AtomicU64>,
     used: Arc<AtomicU64>,
+    /// Every byte ever written to a download.
+    written: Arc<AtomicU64>,
     /// What it says it has free, if not the truth.
     claims: Option<u64>,
     /// Something to do once, the first time a file is put in place, moved
@@ -470,6 +472,7 @@ impl Tight {
             inner,
             room: Arc::new(AtomicU64::new(room)),
             used: Arc::new(AtomicU64::new(used)),
+            written: Default::default(),
             claims: None,
             hook: Default::default(),
         }
@@ -495,6 +498,7 @@ struct TightFile {
     inner: Box<dyn Partial>,
     room: Arc<AtomicU64>,
     used: Arc<AtomicU64>,
+    written: Arc<AtomicU64>,
 }
 
 impl Write for TightFile {
@@ -504,6 +508,7 @@ impl Write for TightFile {
             self.used.fetch_sub(buf.len() as u64, Ordering::SeqCst);
             return Err(io::ErrorKind::StorageFull.into());
         }
+        self.written.fetch_add(buf.len() as u64, Ordering::SeqCst);
         self.inner.write(buf)
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -565,6 +570,7 @@ impl Storage for Tight {
             inner: self.inner.write_partial(name, resume)?,
             room: self.room.clone(),
             used: self.used.clone(),
+            written: self.written.clone(),
         }))
     }
     fn read_partial(&self, name: &str) -> io::Result<Box<dyn Read + Send>> {
@@ -643,8 +649,10 @@ async fn a_full_device_syncs_what_fits_and_says_how_much_more_it_needs() {
 async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    covers_made(&d, &token).await;
-    let (root, e) = engine_in(&d, &token, "laptop").await;
+    let addr = ready(&d, &token).await;
+    let root = d.dir.join("laptop");
+    let storage = Arc::new(Tight::new(&root, 1 << 40));
+    let e = engine(addr, &token, storage.clone(), options());
     sync(&e).await;
     let path = "Artist A/Album One/01 - One.flac";
     let data = std::fs::read(root.join(path)).unwrap();
@@ -669,36 +677,29 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
 
     // Renamed into place, its fact lost: downloaded once more, in place.
     forget();
-    let r = sync(&e).await;
-    assert_eq!(r.files, 1, "{r:?}");
+    assert_eq!(synced(&e).await, (1, 0, 0));
     assert_eq!(tree(&root), d.files());
 
-    // Downloaded whole, never renamed: finished without downloading.
-    forget();
-    std::fs::remove_file(root.join(path)).unwrap();
-    let partial = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
-    std::fs::write(root.join(".coversync-replica/partial").join(partial), &data).unwrap();
-    let r = sync(&e).await;
-    assert_eq!(r.files, 1, "{r:?}");
-    assert_eq!(tree(&root), d.files());
-
-    // A partial file whose bytes are wrong (damaged on the disk), or that is
-    // too long, is never put in place: it's thrown away and downloaded afresh.
-    let mut wrong = data.clone();
-    wrong[10] ^= 0xff;
-    for wrong in [wrong, [&data[..], b"more"].concat()] {
+    // Never renamed: how much is written to finish what `partial` holds.
+    let name = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
+    let finished = async |partial: &[u8]| {
         forget();
         std::fs::remove_file(root.join(path)).unwrap();
-        let partial = format!("{hash}-{}", &blake3::hash(path.as_bytes()).to_hex()[..16]);
-        std::fs::write(
-            root.join(".coversync-replica/partial").join(&partial),
-            &wrong,
-        )
-        .unwrap();
-        let r = sync(&e).await;
-        assert_eq!((r.files, r.failed.len()), (1, 0), "{r:?}");
+        std::fs::write(root.join(".coversync-replica/partial").join(&name), partial).unwrap();
+        let before = storage.written.load(Ordering::SeqCst);
+        assert_eq!(synced(&e).await, (1, 0, 0));
         assert_eq!(tree(&root), d.files());
-    }
+        storage.written.load(Ordering::SeqCst) - before
+    };
+    // Downloaded whole: put in place without downloading.
+    assert_eq!(finished(&data).await, 0);
+    // A partial file whose bytes are wrong (damaged on the disk), or that is
+    // too long, is never put in place: it's thrown away and downloaded afresh.
+    let size = data.len() as u64;
+    let mut wrong = data.clone();
+    wrong[10] ^= 0xff;
+    assert_eq!(finished(&wrong).await, size);
+    assert_eq!(finished(&[&data[..], b"more"].concat()).await, size);
 }
 
 #[tokio::test]

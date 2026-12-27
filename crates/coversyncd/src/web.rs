@@ -132,8 +132,12 @@ mod tests {
     #[test]
     fn hashes_only_inline_scripts() {
         let html = r#"<script src="/a.js"></script><script>start()</script><script type="module">x</script>"#;
-        let h = inline_script_hashes(html);
-        assert_eq!(h.len(), 2);
-        assert!(h[0].starts_with("'sha256-"));
+        assert_eq!(
+            inline_script_hashes(html),
+            [
+                "'sha256-DIm7WJS6ZKDYe5qFLPy+h4JFI9Bol5QmYC57mt3Fb00='",
+                "'sha256-LXEWQrcmsEQBYnyp+6wy9chTD7GQPMTbAiWHF5IaSIE='"
+            ]
+        );
     }
 }

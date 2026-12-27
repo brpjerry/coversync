@@ -608,6 +608,12 @@ mod tests {
     fn samples_cover_the_size_and_the_ranges() {
         let data: Vec<u8> = (0..200u8).collect();
         let a = sample(&mut Cursor::new(&data), 200, &[[0, 10], [190, 200]]).unwrap();
+        // Of c800000000000000, 00 to 09 and be to c7, worked out apart from
+        // this code: apps of other versions have to get the same.
+        assert_eq!(
+            a,
+            "d65a099eae3877ad90b30b04015074671a15bbd1b727d857e14d61562a95b19a"
+        );
         let mut changed = data.clone();
         changed[100] = 0;
         // A byte outside the ranges doesn't count; one inside does.
