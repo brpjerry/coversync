@@ -186,69 +186,30 @@
 					</div>
 				</header>
 				<div class="card-body toggles">
-					<h3>Artists</h3>
 					<Toggle
-						bind:checked={inboxSetup.autofill.album_artist_from_artist}
-						label="Album artist from artist"
-						description="When every track has the same artist."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.various_artists}
-						label="“Various Artists” when artists differ"
-						disabled={!inboxSetup.autofill.album_artist_from_artist}
-						nested
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.artist_from_album_artist}
-						label="Artist from album artist"
+						bind:checked={inboxSetup.autofill.artists_from_each_other}
+						label="Artist and album artist from each other"
+						description="The album artist is “Various Artists” when the tracks' artists differ."
 					/>
 					<Toggle
 						bind:checked={inboxSetup.autofill.album_tags_from_tracks}
 						label="Album tags from other tracks"
 						description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
 					/>
-
-					<h3>Discs and numbering</h3>
 					<Toggle
-						bind:checked={inboxSetup.autofill.single_track}
-						label="Track 1 of 1 for single-track albums"
+						bind:checked={inboxSetup.autofill.numbers_and_totals}
+						label="Track and disc numbers and totals"
+						description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
 					/>
 					<Toggle
-						bind:checked={inboxSetup.autofill.single_disc}
-						label="Disc 1 of 1 for single-disc albums"
-						description="When no track has a disc number, there are no CD1 / Disc 2 folders, and no track numbers repeat."
+						bind:checked={inboxSetup.autofill.number_and_title_from_file_name}
+						label="Track number and title from filename"
+						description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
 					/>
 					<Toggle
-						bind:checked={inboxSetup.autofill.disc_from_folder}
-						label="Disc number from CD1 / Disc 2 folders"
-						description="Also sets disc total."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.totals}
-						label="Track and disc totals"
-						description="Sets track total when a disc is numbered 1 to N, and disc total from the highest disc number."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.track_from_file_name}
-						label="Track number from filename"
-						description="“03 Title.flac” → track 3; “2-05 Title.flac” → disc 2, track 5."
-					/>
-
-					<h3>Titles and folders</h3>
-					<Toggle
-						bind:checked={inboxSetup.autofill.title_from_file_name}
-						label="Title from filename"
-						description="“03 Title.flac” → “Title”."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.album_from_folder}
-						label="Album from folder name"
-						description="Uses the folder name as-is. Off by default because folder names often include the artist."
-					/>
-					<Toggle
-						bind:checked={inboxSetup.autofill.year_from_folder}
-						label="Year from folder name"
-						description="“Thaw (2015)” → 2015."
+						bind:checked={inboxSetup.autofill.album_and_year_from_folder}
+						label="Album and year from folder name"
+						description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
 					/>
 				</div>
 			</section>
@@ -682,17 +643,6 @@
 		display: grid;
 		gap: 2px;
 		padding-top: 12px;
-	}
-	.toggles h3 {
-		margin: 14px 0 4px;
-		padding: 0 14px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
-	}
-	.toggles h3:first-child {
-		margin-top: 0;
 	}
 	.suggest-setup {
 		display: grid;
