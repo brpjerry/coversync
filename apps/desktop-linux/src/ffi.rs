@@ -20,8 +20,6 @@ pub mod qt {
         cache_dir: String,
         /// Print pages' console messages (debug builds).
         console: bool,
-        /// The script that passes the commands of the app's own pages on.
-        relay_script: String,
         /// The Content-Security-Policy of the app's own pages.
         csp: String,
         /// The scheme of the app's own pages.

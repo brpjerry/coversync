@@ -70,9 +70,8 @@ Item {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
             hoverEnabled: true
-            onWheel: function (wheel) {
-                wheel.accepted = true;
-            }
+            // A handler, even an empty one, keeps the wheel from the page.
+            onWheel: {}
         }
     }
 
