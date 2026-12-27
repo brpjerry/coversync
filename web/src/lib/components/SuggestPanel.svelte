@@ -427,6 +427,7 @@
 	let unpaired = $derived(
 		result?.release ? tracks.filter((t) => !result.tracks.find((x) => x.id === t.id)?.via) : []
 	);
+	let unpairedTitles = $derived(unpaired.map((t) => t.title || t.file_name).join(', '));
 	/**
 	 * The release's tracks the album has none paired with, whole discs as one
 	 * row each, in release order.
@@ -487,33 +488,6 @@
 		release: 'Fetching release from MusicBrainz',
 		romanizing: 'Looking up romanized titles and names'
 	};
-
-	/** Where the romanized values came from, in a sentence or two. */
-	let scriptNote = $derived.by(() => {
-		const r = result?.romanization;
-		if (!r) return '';
-		if (!r.applied) return 'Original script titles and names from the release.';
-		const bits: string[] = [];
-		if (r.titles) {
-			bits.push(
-				r.tracklist
-					? `${r.tracklist.translated ? 'English' : 'Romanized'} titles from “${r.tracklist.title}”`
-					: 'album title from a MusicBrainz alias'
-			);
-		}
-		if (r.names) {
-			bits.push(
-				`artist names from aliases and sort names${r.family_first ? ', family name first' : ''}`
-			);
-		}
-		const done = bits.length
-			? `${bits.join(', ').replace(/^./, (c) => c.toUpperCase())}.`
-			: 'No romanized titles or names available on MusicBrainz for this release.';
-		const left = r.left
-			? ` ${r.left} kept in the original script (no Latin equivalent on MusicBrainz).`
-			: '';
-		return done + left;
-	});
 
 	let how = $derived.by(() => {
 		if (!result) return '';
@@ -745,22 +719,14 @@
 						.filter(Boolean)
 						.join(' · ')}
 					<span class="how">
-						{how}{#if lookedUp}<span
-								class="saved"
-								title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-							>
-								{` · looked up ${lookedUp}`}
-							</span>{/if}
+						{how}{#if lookedUp}<span class="saved">{` · looked up ${lookedUp}`}</span>{/if}
 					</span>
 				</p>
 			{:else}
 				<p class="stage">
 					{result?.candidates.length
 						? 'No confident MusicBrainz match found.'
-						: 'No MusicBrainz match found.'}{#if lookedUp}<span
-							class="saved"
-							title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-						>
+						: 'No MusicBrainz match found.'}{#if lookedUp}<span class="saved">
 							{` · looked up ${lookedUp}`}
 						</span>{/if}
 				</p>
@@ -768,20 +734,8 @@
 		</div>
 		<div class="head-actions">
 			{#if lookup?.state === 'failed'}
-				<button
-					class="btn sm"
-					onclick={() => identify(true)}
-					title="Retry using cached lookup data"
-				>
+				<button class="btn sm" onclick={() => identify(true)}>
 					<RotateCcw size={14} /> Retry
-				</button>
-				<button
-					class="btn sm square"
-					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
-					aria-label="Look up again"
-				>
-					<RefreshCw size={14} />
 				</button>
 			{:else if result?.release}
 				<a
@@ -796,17 +750,13 @@
 				<button
 					class="btn sm square"
 					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
+					title="Look up again"
 					aria-label="Look up again"
 				>
 					<RefreshCw size={14} />
 				</button>
 			{:else if result}
-				<button
-					class="btn sm"
-					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
-				>
+				<button class="btn sm" onclick={() => relook(true)}>
 					<RefreshCw size={14} /> Look up again
 				</button>
 			{/if}
@@ -848,7 +798,9 @@
 						Original script
 					</button>
 				</div>
-				<span class="script-note">{scriptNote}</span>
+				{#if result.romanization.left}
+					<span class="script-note">{result.romanization.left} kept in the original script</span>
+				{/if}
 			</div>
 		{/if}
 		<!-- Not for a release that's only by someone else: its own note says so. -->
@@ -862,8 +814,8 @@
 						{tracks.length}. It may be a single, compilation, or box set, so nothing is selected by
 						default. Pick another release above if one matches better.
 					{:else}
-						{unpaired.length} album {unpaired.length === 1 ? 'track' : 'tracks'} couldn't be matched to
-						this release, so nothing is selected by default.
+						Couldn't match {unpaired.length < tracks.length ? unpairedTitles : 'any track'} to this release,
+						so nothing is selected by default.
 					{/if}
 				</span>
 			</p>
@@ -871,13 +823,11 @@
 		{#each result.notes as note (note)}
 			<p class="note"><Info size={14} /> <span>{note}</span></p>
 		{/each}
-		{#if unpaired.length && unpaired.length < tracks.length}
+		{#if unpaired.length && unpaired.length < tracks.length && result.release?.track_count !== tracks.length}
 			<p class="note">
 				<Info size={14} />
 				<span>
-					Not matched on this release, so only album-wide tags are suggested for {unpaired
-						.map((t) => t.title || t.file_name)
-						.join(', ')}.
+					Not matched on this release, so only album-wide tags are suggested for {unpairedTitles}.
 				</span>
 			</p>
 		{/if}
@@ -886,11 +836,7 @@
 				<p class="note">
 					<ListX size={14} />
 					<span>
-						{missingCount} of {result.release.track_count} release
-						{result.release.track_count === 1 ? 'track' : 'tracks'}
-						{missingCount === 1 ? "isn't" : "aren't"} in this album{unpaired.length
-							? ` (or ${missingCount === 1 ? "wasn't" : "weren't"} matched)`
-							: ''}:
+						Release tracks not found in this album: {missingCount} of {result.release.track_count}
 					</span>
 				</p>
 				<ol class="missing-list">
