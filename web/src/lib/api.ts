@@ -286,7 +286,7 @@ export interface ImportPlan {
 	/** Smart suggestions are on: the import dialog looks the album up. */
 	suggest: boolean;
 	/** The date added (Unix seconds) the album keeps in the Library, its Inbox date,
-	 * with Preserve modification date on; null: the import time. */
+	 * with Use the files' date as date added on; null: the import time. */
 	added: number | null;
 }
 
@@ -357,7 +357,7 @@ export interface InboxSetup {
 		/** Romanized Chinese, Japanese and Korean names of people, family name first. */
 		family_name_first: boolean;
 	};
-	/** Preserve modification date: imported albums keep their Inbox date as their date added. */
+	/** Use the files' date as date added: imported albums keep their Inbox date. */
 	keep_added: boolean;
 	/** Where deleted albums go; null deletes them outright. */
 	trash: string | null;

@@ -38,12 +38,7 @@
 </script>
 
 <SetupPane title="Appearance" {back} store={appearance} name="appearance settings">
-	<SetupCard
-		id="size-title"
-		icon={LayoutGrid}
-		title="Cover art size"
-		description="Covers in each row scale slightly to fill the available width."
-	>
+	<SetupCard id="size-title" icon={LayoutGrid} title="Cover art size">
 		<div class="card-body sizing">
 			<div class="size-row">
 				<span class="end" aria-hidden="true"><Image size={14} /></span>
@@ -60,10 +55,7 @@
 					/>
 				</div>
 				<span class="end" aria-hidden="true"><Image size={22} /></span>
-				<output class="readout" aria-live="polite">
-					<b>{perRow}</b>
-					<span>in this window, {Math.round(grid.cellWidth)} px wide</span>
-				</output>
+				<output class="readout" aria-live="polite">{perRow}</output>
 				<button
 					class="btn sm"
 					onclick={() => (appearance.draft.cover_size = COVER_SIZES.default)}
@@ -84,13 +76,7 @@
 		</div>
 	</SetupCard>
 
-	<SetupCard
-		id="tabs-title"
-		icon={ArrowDownUp}
-		title="Sort menu"
-		description="Tags shown in the top bar sort menu, in order."
-		delay={60}
-	>
+	<SetupCard id="tabs-title" icon={ArrowDownUp} title="Sort menu" delay={60}>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.sort_tabs}
@@ -102,13 +88,7 @@
 		</div>
 	</SetupCard>
 
-	<SetupCard
-		id="filters-title"
-		icon={ListFilter}
-		title="Tag filters"
-		description="Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using the separator and name-splitting phrases configured in Library setup."
-		delay={120}
-	>
+	<SetupCard id="filters-title" icon={ListFilter} title="Tag filters" delay={120}>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.filter_tags}
@@ -144,19 +124,9 @@
 		max-width: 420px;
 	}
 	.readout {
-		display: grid;
-		min-width: 0;
 		margin: 0 auto 0 8px;
-		line-height: 1.3;
-	}
-	.readout b {
 		font-size: 15px;
 		font-weight: 620;
-		font-variant-numeric: tabular-nums;
-	}
-	.readout span {
-		font-size: 12.5px;
-		color: var(--text-3);
 		font-variant-numeric: tabular-nums;
 	}
 	.cover-preview {

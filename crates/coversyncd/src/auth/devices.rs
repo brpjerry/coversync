@@ -488,9 +488,8 @@ async fn pair(
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
             "https_required",
-            "Pairing over plain HTTP isn't allowed because the token would be sent unencrypted, \
-             so this code has been canceled. Use the server's HTTPS address, or enable plain HTTP \
-             in Sync setup if the network is already encrypted.",
+            "This server doesn't allow pairing over plain HTTP, so the code was canceled. \
+             Use its HTTPS address, or allow plain HTTP in Sync setup.",
         ));
     }
     let (auth, limited) = (&state.auth, limit::Client::new(client));

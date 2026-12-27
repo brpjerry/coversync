@@ -17,8 +17,8 @@ This is an early-stage project designed for a single user with a password (see
   top bar, search, an audio player, and a tag editor. "Recently added" sorts
   newest files first in the Inbox, and most recently imported first in the
   Library (the import timestamp is stored in the Library database, so tag edits
-  and file moves don't change it)—or in the Inbox's order when **Preserve
-  modification date** is enabled in Inbox setup. The player starts at full
+  and file moves don't change it)—or in the Inbox's order when **Use the files'
+  date as date added** is enabled in Inbox setup. The player starts at full
   volume and then remembers the last volume set in that browser. The sidebar
   filters albums by tag: pick a tag such as Genre from the dropdown, search its
   values, and check the ones to display. Multiple checked values within one tag
@@ -342,10 +342,11 @@ This is an early-stage project designed for a single user with a password (see
   are listed via the toast's **Show** link, once no other dialog is open; the
   toast stays until its links are used or it is dismissed. **Select these**
   re-selects failed albums so you can retry them.
-- **Inbox setup**: configures Copy or Move mode; **Preserve modification date**,
-  which uses an album's Inbox date (its newest file's modification time) as its
-  Library date added instead of the import timestamp so Recently added keeps the
-  Inbox's order (the import dialog displays the date it will use); autofill for
+- **Inbox setup**: configures Copy or Move mode; **Use the files' date as date
+  added**, which uses an album's Inbox date (its newest file's modification
+  time) as its Library date added instead of the import timestamp so Recently
+  added keeps the Inbox's order (the import dialog displays the date it will
+  use); autofill for
   empty tags that can be inferred safely (album artist from artist, track
   numbers from filenames, etc.); the uploads folder (see
   [Uploading albums](#uploading-albums)); and the trash folder for deleted
@@ -373,10 +374,10 @@ This is an early-stage project designed for a single user with a password (see
   the album (collapsing completely unpaired discs, such as a DVD, into a single
   line) so you can see what is missing if it's that release. **Prefer English**
   suggests romanized or English titles and artist names for releases in other
-  scripts, and **Reverse first and last names** formats Chinese, Japanese, and
-  Korean names family-name first. In the Release list, another release's title
-  or artist is also shown romanized when it matches the selected release's
-  title, a track title, a credit, or a credited artist (reusing the selected
+  scripts, and **Family name first** writes Chinese, Japanese, and Korean names
+  that way. In the Release list, another release's title or artist is also
+  shown romanized when it matches the selected release's title, a track title, a
+  credit, or a credited artist (reusing the selected
   release's readings rather than looking up each release separately). AcoustID
   and MusicBrainz results are cached, so previously identified albums (such as
   re-imports) only need fingerprinting; the dialog displays when the lookup was

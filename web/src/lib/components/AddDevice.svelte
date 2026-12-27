@@ -142,7 +142,7 @@
 	});
 
 	const ended: Record<string, string> = {
-		expired: 'This code has expired. Codes are valid for 10 minutes.',
+		expired: 'This code has expired.',
 		cancelled: 'Canceled because a device sent it over unencrypted HTTP.',
 		removed: 'The device was removed.',
 		failed: "Couldn't issue device token. Check coversyncd logs for details."
@@ -230,7 +230,7 @@
 							/>
 							Replace an existing device
 						</label>
-						<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
+						<p class="hint">Keeps its sync settings. The old device can't connect any more.</p>
 						{#if replacing}
 							<div in:fade={{ duration: 150 }}>
 								<Listbox
@@ -293,16 +293,15 @@
 						<TriangleAlert size={17} />
 						<p>
 							Devices can't pair over this <code>http://</code> address. Open coversync over
-							<code>https://</code>, or allow HTTP pairing in Sync setup (only for encrypted
-							networks).
+							<code>https://</code>, or allow pairing over plain HTTP in Sync setup.
 						</p>
 					</div>
 				{:else if loopback}
 					<div class="warn-box wide" role="note">
 						<TriangleAlert size={17} />
 						<p>
-							This loopback address only works on this computer. To pair another device, open
-							coversync using its network or <code>https://</code> address.
+							This address only works on this computer. To pair another device, open coversync at
+							its network or <code>https://</code> address.
 						</p>
 					</div>
 				{/if}

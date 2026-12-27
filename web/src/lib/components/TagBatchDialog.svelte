@@ -236,8 +236,8 @@
 				{#if unread}
 					<p class="status warn">
 						{count(unread)}
-						{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They will be re-read
-						on save and are excluded from the counts below.
+						{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They aren't counted
+						below, and saving tries them again.
 					</p>
 				{/if}
 				<div class="fields">

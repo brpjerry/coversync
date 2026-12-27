@@ -271,7 +271,7 @@ pub(crate) fn password_only(access: &Access) -> Answer<()> {
     Err(Refusal::new(
         StatusCode::FORBIDDEN,
         "password_required",
-        "Managing devices requires a password login. App tokens can't add, edit, or remove devices.",
+        "Managing devices requires a password login.",
     ))
 }
 

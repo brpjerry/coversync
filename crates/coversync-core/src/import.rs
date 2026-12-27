@@ -90,9 +90,9 @@ pub struct ImportPlan {
     pub art: ArtPlan,
     /// Smart suggestions are on: the import dialog looks the album up.
     pub suggest: bool,
-    /// With Inbox setup's Preserve modification date: the date added (Unix
-    /// seconds) the album keeps in the Library, its date in the Inbox. None:
-    /// the import time.
+    /// With Inbox setup's Use the files' date as date added: the date added
+    /// (Unix seconds) the album keeps in the Library, its date in the Inbox.
+    /// None: the import time.
     pub added: Option<i64>,
 }
 

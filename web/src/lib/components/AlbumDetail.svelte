@@ -338,7 +338,7 @@
 					<CircleAlert size={15} strokeWidth={2.2} />
 					<span>
 						This album was modified elsewhere.{kept && editing !== 'none'
-							? ' External changes are highlighted below with your edits preserved. Save to apply.'
+							? " The changes are highlighted below. Your edits aren't saved yet."
 							: ''}{kept && dropped
 							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
 							: ''}
