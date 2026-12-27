@@ -94,11 +94,9 @@ pub async fn execute_import(
 ) -> ApiResult<ImportResult> {
     let result = exclusively(state, move |s| {
         // Tracks a save that stopped left part way go back first, so the import
-        // won't write onto a path one of them has to come back to. (Not while
-        // the tag editor reads a file there.) The jobs lock keeps a save from
-        // recording moves meanwhile.
+        // won't write onto a path one of them has to come back to. The jobs
+        // lock keeps a save from recording moves meanwhile.
         if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "imported")?;
         }
         let imported = import::execute(&s.lib, &s.covers, &album_id, &edits, art)?;
@@ -136,7 +134,6 @@ pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResu
         // The album's files are where the index says: none of them left
         // part way by a save that stopped (as an import makes sure).
         if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "undone")?;
         }
         let undone = import::undo(&s.lib, &s.covers, &id)?;

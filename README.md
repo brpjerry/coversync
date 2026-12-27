@@ -100,10 +100,10 @@ This is an early-stage project designed for a single user with a password (see
   Live updates), loads the current state with changed fields highlighted, and
   keeps your unsaved edits on top so you can save again to apply them or click
   **Reload** to discard them. API clients get the same conflict check by sending
-  back the album's `version` along with track IDs and paths in `PUT
-  /api/albums/{id}/tags`, receiving HTTP 409 with the current album state on a
-  mismatch; saves omitting those fields overwrite unconditionally as before. The
-  `album_changed` event includes the album's new `version`.
+  back the album's `version`, which is required, along with track IDs and paths
+  in `PUT /api/albums/{id}/tags`, receiving HTTP 409 with the current album
+  state on a mismatch. The `album_changed` event includes the album's new
+  `version`.
 - **Library setup**: configures required tags, album art rules (external cover
   file, embedded art, or both; required or optional; and the cover filename),
   and the folder structure template, such as

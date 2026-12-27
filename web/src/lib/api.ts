@@ -102,7 +102,7 @@ export interface TagWrite {
 	/** Tag kinds (catalog ids) to set, by track id; '' removes one. */
 	kinds?: Record<number, Record<string, string>>;
 	/** The album's version the edits were made on: if it has changed since, nothing is saved (see TagConflict). */
-	version?: string;
+	version: string;
 	/**
 	 * The album's tracks then (ids and paths, from its details), to find it by if it
 	 * has a new id since (a new title gives it one).

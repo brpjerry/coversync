@@ -89,7 +89,6 @@ pub async fn delete_albums(
         // The albums' files are where the index says: none left part way
         // by a save that stopped (as an import makes sure).
         if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
             moves_put_back(s, "deleted")?;
         }
         let setup = s.lib.inbox_setup()?;

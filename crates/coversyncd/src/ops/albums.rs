@@ -8,7 +8,7 @@ use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, imp
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiResult, blocking};
+use crate::api::{ApiResult, album_and_tags, blocking};
 use crate::{AppState, Shared};
 
 /// Sentinel value matching albums that have no value for a filtered tag kind.
@@ -434,41 +434,18 @@ pub async fn get_album_view(
     include_tags: bool,
     include_readonly_tags: bool,
 ) -> ApiResult<AlbumView> {
+    if include_tags {
+        let (detail, tags) = album_and_tags(state, album_id).await?;
+        let tags = detail.tracks.iter().map(|t| t.id).zip(tags).collect();
+        return Ok(AlbumView {
+            tags: Some(compact_tags(tags, include_readonly_tags)),
+            detail,
+        });
+    }
     blocking(state, move |s| {
-        if !include_tags {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            return Ok(AlbumView { detail, tags: None });
-        }
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let lib_setup = s.lib.library_setup()?;
-        let separator = &lib_setup.rules.separator;
-        let custom = &lib_setup.rules.custom_tags;
-        for _ in 0..3 {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            let mut raw_tracks = Vec::with_capacity(detail.tracks.len());
-            for t in &detail.tracks {
-                let path = s.lib.track_file(t.id)?;
-                let ft = tags::file_tags(&path, separator, custom)?;
-                raw_tracks.push((t.id, ft));
-            }
-            let now = s.lib.album(&album_id)?.map(|d| d.version);
-            if now.as_ref() == Some(&detail.version) {
-                let compact = compact_tags(raw_tracks, include_readonly_tags);
-                return Ok(AlbumView {
-                    detail,
-                    tags: Some(compact),
-                });
-            }
-        }
-        Err(coversync_core::Error::Invalid(
-            "The album changed while reading its tags. Try again.".into(),
-        ))
+        let detail = s.lib.album(&album_id)?;
+        let detail = detail.ok_or(coversync_core::Error::NotFound)?;
+        Ok(AlbumView { detail, tags: None })
     })
     .await
 }

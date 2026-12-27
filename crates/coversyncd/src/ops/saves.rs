@@ -74,7 +74,6 @@ pub async fn undo_saves(state: &Shared, mut saves: Vec<i64>) -> ApiResult<Undone
 }
 
 fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave> {
-    let files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
     reclaim_copies(&s.lib)?;
     moves_put_back(s, "undone")?;
     let saved = s.lib.saved_tracks(id)?;
@@ -116,7 +115,6 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
     }
     let done = put_in_place(
         s,
-        files,
         Placing {
             tracks: saved.iter().map(|t| t.id).collect(),
             prepared,
