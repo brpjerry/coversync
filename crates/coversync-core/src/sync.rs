@@ -352,18 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn library_paths_go_as_they_are() {
-        let tracks = [("A/B/01 - x.flac", ""), ("a/b/01 - X.flac", "")];
-        // Only a name that differs by case alone is numbered.
-        let (got, _, renamed) = paths(&tracks, DeviceSettings::default());
-        assert_eq!(got, ["A/B/01 - x.flac", "a/b/01 - X (2).flac"]);
-        assert_eq!(renamed, 1);
-    }
-
-    #[test]
     fn clashing_paths_are_numbered() {
         let tracks = [
+            ("A/B/01 - x.flac", ""),
             ("X.flac", ""),
+            ("a/b/01 - X.flac", ""),
             ("x (2).flac", ""),
             ("x.flac", ""),
             ("Σ.flac", ""),
@@ -375,7 +368,10 @@ mod tests {
         assert_eq!(
             got,
             [
+                "A/B/01 - x.flac",
                 "X.flac",
+                // Only the name is numbered.
+                "a/b/01 - X (2).flac",
                 "x (2).flac",
                 // Its first free number.
                 "x (3).flac",
@@ -386,7 +382,7 @@ mod tests {
                 "ᾈ (2).flac",
             ]
         );
-        assert_eq!(renamed, 3);
+        assert_eq!(renamed, 4);
     }
 
     // A device that takes Opus has its FLACs under that extension, told
