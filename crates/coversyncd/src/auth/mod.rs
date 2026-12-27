@@ -182,10 +182,10 @@ struct ErrorBody<'a> {
     retry_after: Option<u64>,
 }
 
-/// Refuse a change that the browser says another site's page sent
-/// (`Sec-Fetch-Site`, which a page can't set): it would act with the session
-/// cookie. Clients that aren't browsers send no header and pass. Browsers send
-/// it only to https (or loopback) addresses.
+/// Refuse a change that the browser says a page of another origin sent, such as
+/// one on another port (`Sec-Fetch-Site`, which a page can't set): it would act
+/// with the session cookie. Clients that aren't browsers send no header and
+/// pass. Browsers send it only to https (or loopback) addresses.
 pub async fn refuse_cross_site(req: Request, next: Next) -> Response {
     let checked = req.uri().path().starts_with("/api/");
     let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
