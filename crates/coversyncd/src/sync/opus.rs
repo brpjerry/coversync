@@ -328,9 +328,9 @@ fn make(state: &Shared, job: &Job) -> Result<(), Error> {
             .add_opus(&job.source, job.kbps, job.width, &audio, &made)
             .map_err(failed)
     })();
-    made.map_err(|e| match unavailable() {
-        Some(why) if !matches!(e, Error::Changed) => Error::Server(why.into()),
-        _ => e,
+    made.map_err(|e| match e {
+        Error::Changed => e,
+        _ => unavailable().map_or(e, |why| Error::Server(why.into())),
     })
 }
 
