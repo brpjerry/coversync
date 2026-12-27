@@ -53,6 +53,13 @@ export function sameSuggestionValue(kind: string, a: string, b: string): boolean
 	return a.trim() === b.trim();
 }
 
+/**
+ * Whether an album row fills the dialog's album field, which every track gets.
+ * The tracks it leaves out agree with it, but a track total may be another disc's.
+ */
+export const fillsAlbumField = (row: Pick<Row, 'kind' | 'scope' | 'ids'>, tracks: number) =>
+	row.scope === 'album' && (row.kind !== 'track_total' || row.ids.length === tracks);
+
 export interface BuildRowsOptions {
 	tracks: readonly ImportTrack[];
 	base: ImportEdits;
@@ -128,11 +135,12 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 			const values = () => Object.fromEntries(list.map((e) => [e.id, e.value]));
 			const same = (get: (e: Entry) => string | null) => new Set(list.map(get)).size === 1;
 			const mixed = !same((e) => e.current);
+			const ids = list.map((e) => e.id);
 			return {
 				key,
 				kind,
 				scope,
-				ids: list.map((e) => e.id),
+				ids,
 				values: values(),
 				suggested: values(),
 				value: list[0].value,
@@ -140,9 +148,8 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 				mixed,
 				fill: list.every((e) => !e.current),
 				core,
-				// One album field holds one value for every track.
 				field:
-					field === 'album' && (scope !== 'album' || list.length !== tracks.length) ? null : field,
+					field === 'album' && !fillsAlbumField({ kind, scope, ids }, tracks.length) ? null : field,
 				original: same((e) => e.original) ? list[0].original : null,
 				romanizes: list.every((e) => e.romanizes),
 				followsArtist: list[0].followsArtist
