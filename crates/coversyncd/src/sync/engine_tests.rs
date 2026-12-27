@@ -94,7 +94,7 @@ async fn the_engine_follows_the_library() {
     // A full sync: a reconcile of the empty folder, then every file.
     let r = sync(&e).await;
     assert_eq!(r.outcome, Some(Outcome::Complete));
-    assert!(r.reconciled.is_some() && r.caught_up);
+    assert!(r.reconciled.is_some());
     assert_eq!(r.files, 4);
     assert_eq!(tree(&root), d.files());
     let marker: coversync_protocol::Marker = serde_json::from_slice(
@@ -109,14 +109,10 @@ async fn the_engine_follows_the_library() {
             .count(),
         0
     );
-    assert_eq!(
-        std::fs::read(root.join(".coversync-replica/facts")).unwrap(),
-        b""
-    );
 
     // Nothing changed: no reconcile, nothing done.
     let r = sync(&e).await;
-    assert!(r.reconciled.is_none() && !r.caught_up);
+    assert!(r.reconciled.is_none());
     assert_eq!((r.files, r.moved, r.deleted), (0, 0, 0));
 
     // A tag edit: that file again, in place.
@@ -505,15 +501,6 @@ impl Storage for Tight {
     fn write_marker(&self, bytes: &[u8]) -> io::Result<()> {
         self.inner.write_marker(bytes)
     }
-    fn read_journal(&self) -> io::Result<Vec<u8>> {
-        self.inner.read_journal()
-    }
-    fn append_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.inner.append_journal(bytes)
-    }
-    fn replace_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.inner.replace_journal(bytes)
-    }
 }
 
 #[tokio::test]
@@ -603,20 +590,6 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
             .unwrap();
     };
 
-    // Renamed into place, its fact journaled but never sent: the journal
-    // goes first, and nothing downloads.
-    forget();
-    let fact = Fact::Put {
-        path: path.into(),
-        hash: hash.clone(),
-        size: data.len() as u64,
-    };
-    let mut line = serde_json::to_vec(&fact).unwrap();
-    line.push(b'\n');
-    std::fs::write(root.join(".coversync-replica/facts"), line).unwrap();
-    let r = sync(&e).await;
-    assert_eq!((r.files, r.bytes, r.caught_up), (0, 0, true), "{r:?}");
-
     // Renamed into place, its fact lost: downloaded once more, in place.
     forget();
     let r = sync(&e).await;
@@ -649,11 +622,20 @@ async fn a_crash_costs_at_most_one_download_and_never_a_wrong_file() {
     assert_eq!(tree(&root), d.files());
 }
 
-/// FsStorage, with something to do once, the first time a download is put
-/// in place.
+/// FsStorage, with something to do once, the first time a file is put in
+/// place or moved.
 struct Hooked {
     inner: FsStorage,
     hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Hooked {
+    fn run_hook(&self) {
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }
 
 impl Storage for Hooked {
@@ -682,6 +664,7 @@ impl Storage for Hooked {
         self.inner.remove_dir(path)
     }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.run_hook();
         self.inner.rename(from, to)
     }
     fn open(&self, path: &str) -> io::Result<Box<dyn Source>> {
@@ -700,10 +683,7 @@ impl Storage for Hooked {
         self.inner.remove_partial(name)
     }
     fn publish(&self, name: &str, path: &str) -> io::Result<()> {
-        let hook = self.hook.lock().unwrap().take();
-        if let Some(hook) = hook {
-            hook();
-        }
+        self.run_hook();
         self.inner.publish(name, path)
     }
     fn partials(&self) -> io::Result<Vec<(String, u64)>> {
@@ -720,15 +700,6 @@ impl Storage for Hooked {
     }
     fn write_marker(&self, bytes: &[u8]) -> io::Result<()> {
         self.inner.write_marker(bytes)
-    }
-    fn read_journal(&self) -> io::Result<Vec<u8>> {
-        self.inner.read_journal()
-    }
-    fn append_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.inner.append_journal(bytes)
-    }
-    fn replace_journal(&self, bytes: &[u8]) -> io::Result<()> {
-        self.inner.replace_journal(bytes)
     }
 }
 
@@ -876,6 +847,72 @@ async fn a_stopped_sync_reports_what_it_finished() {
     let r = sync(&e).await;
     assert_eq!(r.files as usize, d.files().len() - there.len(), "{r:?}");
     assert_eq!(tree(&root), d.files());
+}
+
+/// A relay to the server that goes away for good once `cut` is cancelled,
+/// with every connection it carries.
+async fn relay_until(upstream: SocketAddr, cut: CancellationToken) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(cut.clone().run_until_cancelled_owned(async move {
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            tokio::spawn(cut.clone().run_until_cancelled_owned(async move {
+                let mut server = TcpStream::connect(upstream).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+            }));
+        }
+    }));
+    addr
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn what_a_lost_connection_left_unsaid_is_made_up_for() {
+    let d = Daemon::new();
+    let (id, token) = d.device(Scope::Sync);
+    covers_made(&d, &token).await;
+    let addr = serve(&d).await;
+    let (root, storage) = folder(&d, "laptop");
+    let direct = engine(addr, &token, storage, options());
+    // The server goes away as the first file is put in place or moved.
+    let cut_sync = async || {
+        let cut = CancellationToken::new();
+        let relay = relay_until(addr, cut.clone()).await;
+        let storage = Arc::new(Hooked {
+            inner: FsStorage::open(&root).unwrap(),
+            hook: Mutex::new(Some(Box::new(move || cut.cancel()))),
+        });
+        let r = sync(&engine(relay, &token, storage, options())).await;
+        assert_eq!(r.outcome, Some(Outcome::Partial), "{r:?}");
+        r
+    };
+
+    // Files in place that the server never heard of: downloaded once more.
+    let r = cut_sync().await;
+    assert!(r.files > 0, "{r:?}");
+    let r = sync(&direct).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
+    assert!(r.reconciled.is_none(), "{r:?}");
+    assert_eq!(tree(&root), d.files());
+
+    // Moves it never heard of: the folder is checked, not moved again.
+    d.settings(
+        id,
+        DeviceSettings {
+            structure: Some("{album}/{title}".into()),
+            ..Default::default()
+        },
+    );
+    let r = cut_sync().await;
+    assert!(r.moved > 0, "{r:?}");
+    let r = sync(&direct).await;
+    assert_eq!(r.outcome, Some(Outcome::Complete), "{r:?}");
+    assert!(r.reconciled.is_some(), "{r:?}");
+    assert_eq!((r.files, r.moved), (0, 0), "{r:?}");
+    assert_eq!(folders(&root), ["Album One", "Album Two"]);
+    // Settled: nothing to check any more.
+    assert!(sync(&direct).await.reconciled.is_none());
 }
 
 // Bugs caught: 0, False positives: 0
@@ -1073,9 +1110,9 @@ async fn a_sync_that_never_finished_has_its_folder_checked() {
     assert!(!note.exists());
     assert!(sync(&e).await.reconciled.is_none());
 
-    // A facts journal that can't be read whole may have lost what an
-    // earlier sync did: checked too.
-    std::fs::write(root.join(".coversync-replica/facts"), b"{not a fact\n").unwrap();
+    // What an earlier version (up to 0.2.3) did and couldn't tell the server:
+    // checked too.
+    std::fs::write(root.join(".coversync-replica/facts"), b"{}\n").unwrap();
     // Cancelled before its check could happen, the sync still owes it: the
     // note stays, and the next sync checks.
     let cancel = CancellationToken::new();

@@ -38,8 +38,8 @@ pub const HEARTBEAT_SECONDS: u32 = 30;
 pub const HEARTBEAT_RANGE: std::ops::RangeInclusive<u32> = 15..=600;
 
 /// The folder in a device's sync folder that belongs to the client: the
-/// marker, partial downloads and unsent facts. A reconcile's listing leaves
-/// it out, and no plan touches it.
+/// marker and partial downloads. A reconcile's listing leaves it out, and no
+/// plan touches it.
 pub const CLIENT_DIR: &str = ".coversync-replica";
 
 /// Operations every client understands. A client lists the ones it does in

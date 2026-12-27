@@ -207,7 +207,7 @@ class Syncer(private val context: Context, private val store: Store) {
             val left = pairing != store.pairing.value || folder != store.folder.value
             // The phone holds what it held. The Library asks for the list as soon as nothing runs.
             // Sync now always has it read: files can belong to new tracks, as after an album came back from the trash.
-            val same = report?.outcome == Outcome.COMPLETE && report.changedNothing() && !report.caughtUp
+            val same = report?.outcome == Outcome.COMPLETE && report.changedNothing() && !report.reconciled
             if (same && !left && reason != Reason.USER) store.filesRead = filesRead
             _running.value = null
             // Other apps see new, changed and removed files only after this.
