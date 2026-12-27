@@ -103,8 +103,8 @@
 				bind:value={inboxSetup.draft.uploads}
 			/>
 			<p class="field-help">
-				If you change the uploads folder, albums in the old one disappear from the Inbox but stay on
-				disk.
+				If you change the uploads folder, albums in the old one stay on disk. If it's outside the
+				Inbox folder, they disappear from the Inbox.
 			</p>
 		</div>
 	</SetupCard>
@@ -174,7 +174,7 @@
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.numbers_and_totals}
 				label="Track and disc numbers and totals"
-				description="Counts the tracks and discs, and takes disc numbers from folders such as CD1 or Disc 2."
+				description="Totals come from the numbering, and disc numbers from folders such as CD1 or Disc 2."
 			/>
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.number_and_title_from_file_name}
@@ -249,7 +249,7 @@
 					</div>
 					<p class="key-help">
 						{#if !hasKey}
-							Without a key, albums are matched by their tags only.
+							Without a key, albums are matched by their tags only, not by their sound.
 						{/if}
 						<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
 							Get a free key from AcoustID <ExternalLink size={12} />
