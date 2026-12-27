@@ -57,7 +57,7 @@ import io.github.brpjerry.coversync.duration
 
 /** The current track, its controls, and the queue in the cover's place. */
 @Composable
-fun PlayingScreen(player: PlayerModel) {
+fun PlayingScreen(player: PlayerModel, onAlbum: (Album) -> Unit) {
     val now = player.now.collectAsStateWithLifecycle().value ?: return
     val album by player.album.collectAsStateWithLifecycle()
     var queue by rememberSaveable { mutableStateOf(false) }
@@ -96,7 +96,7 @@ fun PlayingScreen(player: PlayerModel) {
                     Column(Modifier.weight(1f)) {
                         top()
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.Center) {
-                            Controls(player, now, album, tones)
+                            Controls(player, now, album, tones, onAlbum)
                         }
                     }
                 }
@@ -104,7 +104,7 @@ fun PlayingScreen(player: PlayerModel) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     top()
                     picture(Modifier.weight(1f).padding(vertical = 16.dp))
-                    Column(Modifier.widthIn(max = 560.dp)) { Controls(player, now, album, tones) }
+                    Column(Modifier.widthIn(max = 560.dp)) { Controls(player, now, album, tones, onAlbum) }
                 }
             }
         }
@@ -112,14 +112,14 @@ fun PlayingScreen(player: PlayerModel) {
 }
 
 @Composable
-private fun ColumnScope.Controls(player: PlayerModel, now: Now, album: Album?, tones: Tones) {
+private fun ColumnScope.Controls(player: PlayerModel, now: Now, album: Album?, tones: Tones, onAlbum: (Album) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val waiting by player.waiting.collectAsStateWithLifecycle()
     Text(now.track.title, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Text(now.track.artist, color = colors.onSurface.copy(alpha = 0.85f), fontSize = 16.sp, lineHeight = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Text(
         now.track.album,
-        if (album != null) Modifier.clickable(onClickLabel = "Open the album") { player.visit(album) } else Modifier,
+        if (album != null) Modifier.clickable(onClickLabel = "Open the album") { onAlbum(album) } else Modifier,
         color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
     SeekBar(player, now, tones.accent, waiting)

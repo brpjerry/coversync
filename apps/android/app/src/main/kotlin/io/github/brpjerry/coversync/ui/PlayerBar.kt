@@ -115,9 +115,9 @@ fun PlayerBar(player: PlayerModel, now: Now, modifier: Modifier = Modifier) = Su
 /** What the mini player takes of the page's bottom, with Android's own bar. The page leaves that clear. */
 val LocalPlayerRoom = compositionLocalOf { 0.dp }
 
-/** The mini player along the bottom of any [page], and Now playing over it once that's open. */
+/** The mini player along the bottom of any [page], and Now playing over it once that's open. [onAlbum] opens an album from there. */
 @Composable
-fun WithPlayer(player: PlayerModel, page: @Composable () -> Unit) = Box {
+fun WithPlayer(player: PlayerModel, onAlbum: (Album) -> Unit, page: @Composable () -> Unit) = Box {
     val now by player.now.collectAsStateWithLifecycle()
     val open by player.open.collectAsStateWithLifecycle()
     var height by remember { mutableIntStateOf(0) }
@@ -142,7 +142,7 @@ fun WithPlayer(player: PlayerModel, page: @Composable () -> Unit) = Box {
                 PlayerBar(player, it)
             }
         }
-        AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player) }
+        AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player, onAlbum) }
     }
 }
 
