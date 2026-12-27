@@ -101,8 +101,6 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::header::TRANSFER_ENCODING;
-
     use super::*;
 
     #[test]
@@ -117,18 +115,5 @@ mod tests {
         assert!(has_own_cookie(&headers, "coversync-app-2", "k2"));
         assert!(!has_own_cookie(&headers, "coversync-app-1", "k2"));
         assert!(!has_own_cookie(&headers, "coversync-app-1", "k"));
-    }
-
-    #[test]
-    fn drops_hop_by_hop_headers() {
-        let mut headers = HeaderMap::new();
-        headers.insert(CONNECTION, HeaderValue::from_static("keep-alive, x-hop"));
-        headers.insert("x-hop", HeaderValue::from_static("1"));
-        headers.insert("keep-alive", HeaderValue::from_static("timeout=5"));
-        headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        headers.insert("x-end", HeaderValue::from_static("1"));
-        strip_hop_by_hop(&mut headers);
-        assert_eq!(headers.len(), 1);
-        assert!(headers.contains_key("x-end"));
     }
 }

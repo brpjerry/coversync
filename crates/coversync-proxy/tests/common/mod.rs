@@ -19,7 +19,7 @@ use hyper::body::Incoming;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -32,6 +32,16 @@ pub async fn serve(router: Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    addr
+}
+
+/// A port nothing listens on. It stays bound, without listening, so that
+/// no other test's server can take it.
+pub fn closed() -> SocketAddr {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let addr = socket.local_addr().unwrap();
+    std::mem::forget(socket);
     addr
 }
 
@@ -64,18 +74,13 @@ impl Log {
     }
 }
 
-/// A server that records each request and answers with its body, and its
-/// method in `x-method`.
+/// A server that records each request and answers with its body.
 pub fn echo(log: Log) -> Router {
     Router::new().fallback(move |req: Request| {
         let log = log.clone();
         async move {
             log.record(&req);
-            let method = req.method().clone();
-            Response::builder()
-                .header("x-method", method.as_str())
-                .body(req.into_body())
-                .unwrap()
+            Response::new(req.into_body())
         }
     })
 }

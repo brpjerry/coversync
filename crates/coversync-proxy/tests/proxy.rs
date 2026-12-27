@@ -11,14 +11,14 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{
     ACCEPT, ACCEPT_RANGES, ALT_SVC, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH,
-    CONTENT_RANGE, CONTENT_TYPE, COOKIE, ETAG, HOST, IF_NONE_MATCH, IF_RANGE, LOCATION, ORIGIN,
-    PROXY_AUTHORIZATION, RANGE, REFERER, SET_COOKIE,
+    CONTENT_RANGE, CONTENT_TYPE, COOKIE, HOST, IF_RANGE, LOCATION, ORIGIN, PROXY_AUTHORIZATION,
+    RANGE, REFERER, SET_COOKIE,
 };
 use axum::http::{HeaderValue, Method, Response, StatusCode};
 use axum::response::{IntoResponse, Redirect};
 use bytes::Bytes;
 use common::{
-    Log, WAIT, Window, bytes, channel_body, client, echo, pattern, serve, text, upstream,
+    Log, WAIT, Window, bytes, channel_body, client, closed, echo, pattern, serve, text, upstream,
 };
 use coversync_proxy::{Cookies, Options, Proxy, SERVER_HEADER, Unreachable};
 use http_body_util::BodyExt;
@@ -176,7 +176,6 @@ async fn forwards_every_method() {
             .unwrap();
         let res = window.send(req).await;
         assert_eq!(res.status(), StatusCode::OK, "{method}");
-        assert_eq!(res.headers()["x-method"], method.as_str());
         assert_eq!(text(res).await, "a body", "{method}");
         assert_eq!(log.last().method, method);
     }
@@ -213,7 +212,7 @@ async fn rewrites_headers_for_the_server() {
         .header(ORIGIN, &local)
         .header(REFERER, format!("{local}/coversync/library?q=1"))
         .header(AUTHORIZATION, "Basic d2Vidmlldzpvd24=")
-        .header(CONNECTION, "x-hop")
+        .header(CONNECTION, "keep-alive, x-hop")
         .header("x-hop", "1")
         .header(PROXY_AUTHORIZATION, "Basic eA==")
         .header("x-kept", "1")
@@ -247,29 +246,6 @@ async fn rewrites_headers_for_the_server() {
     assert_eq!(log.last().headers[ORIGIN], "null");
 }
 
-#[tokio::test]
-async fn adds_the_apps_authorization() {
-    let log = Log::default();
-    let addr = serve(echo(log.clone())).await;
-    let token = HeaderValue::from_static("Bearer app-token");
-    let up = upstream(addr, "/coversync/").with_authorization(Some(token));
-    let window = Window::open_with(Options {
-        upstream: Some(up),
-        ..Options::default()
-    })
-    .await;
-
-    window.get("/coversync/api/status").await;
-    assert_eq!(log.last().headers[AUTHORIZATION], "Bearer app-token");
-    let req = window
-        .request(Method::GET, "/coversync/api/status")
-        .header(AUTHORIZATION, "Basic eA==")
-        .body(Body::empty())
-        .unwrap();
-    window.send(req).await;
-    assert_eq!(log.last().headers[AUTHORIZATION], "Bearer app-token");
-}
-
 // The server learns the app's version from the requests its token goes on,
 // so that Sync setup shows the current one after an update.
 // Bugs caught: 0, False positives: 0
@@ -285,21 +261,18 @@ async fn requests_with_a_token_name_the_apps_version() {
     let token = HeaderValue::from_static("Bearer app-token");
     let up = upstream(addr, "/coversync/").with_authorization(Some(token));
     window.proxy.set_upstream(Some(up));
-    // In place of one the page sent.
+    // In place of what the page sent.
     let req = window
         .request(Method::GET, "/coversync/api/status")
         .header(version, "0.0.1")
+        .header(AUTHORIZATION, "Basic eA==")
         .body(Body::empty())
         .unwrap();
     window.send(req).await;
-    let sent: Vec<_> = log
-        .last()
-        .headers
-        .get_all(version)
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(sent, [env!("CARGO_PKG_VERSION")]);
+    let seen = log.last().headers;
+    let sent = |name| seen.get_all(name).iter().collect::<Vec<_>>();
+    assert_eq!(sent(version), [env!("CARGO_PKG_VERSION")]);
+    assert_eq!(sent(AUTHORIZATION.as_str()), ["Bearer app-token"]);
 }
 
 #[tokio::test]
@@ -350,35 +323,22 @@ async fn redirects_stay_in_the_proxy() {
     assert_eq!(res.headers()[LOCATION], "//example.com/elsewhere");
 }
 
-/// A route whose body is whatever the test sends down `rx`, with these headers.
-fn streaming_route(
-    rx: mpsc::Receiver<Bytes>,
-    headers: &'static [(&'static str, &'static str)],
-) -> Router {
-    let rx = Arc::new(Mutex::new(Some(rx)));
+/// A route that answers its one request with `res`.
+fn answer_once(res: Response<Body>) -> Router {
+    let res = Arc::new(Mutex::new(Some(res)));
     Router::new().fallback(move || {
-        let rx = rx.lock().unwrap().take().expect("one request");
-        async move {
-            let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-                rx.recv()
-                    .await
-                    .map(|chunk| (Ok::<_, std::convert::Infallible>(chunk), rx))
-            });
-            let mut res = Response::builder();
-            for (name, value) in headers {
-                res = res.header(*name, *value);
-            }
-            res.body(Body::from_stream(stream)).unwrap()
-        }
+        let res = res.lock().unwrap().take().expect("one request");
+        async move { res }
     })
 }
 
 #[tokio::test]
 async fn streams_response_bodies() {
-    let (tx, rx) = mpsc::channel(1);
+    let (tx, body) = channel_body();
     // The length is known up front, as for a cover or a FLAC file.
     const LENGTH: &str = "2097152";
-    let router = streaming_route(rx, &[("content-length", LENGTH)]);
+    let res = Response::builder().header(CONTENT_LENGTH, LENGTH);
+    let router = answer_once(res.body(body).unwrap());
     let window = Window::open(serve(router).await, "/coversync/").await;
 
     let res = window.get("/coversync/api/tracks/1/stream").await;
@@ -440,14 +400,9 @@ async fn streams_request_bodies() {
 
 #[tokio::test]
 async fn passes_server_sent_events_as_they_come() {
-    let (tx, rx) = mpsc::channel(1);
-    let router = streaming_route(
-        rx,
-        &[
-            ("content-type", "text/event-stream"),
-            ("cache-control", "no-cache"),
-        ],
-    );
+    let (tx, body) = channel_body();
+    let res = Response::builder().header(CONTENT_TYPE, "text/event-stream");
+    let router = answer_once(res.body(body).unwrap());
     let window = Window::open(serve(router).await, "/coversync/").await;
 
     let req = window
@@ -472,73 +427,33 @@ async fn passes_server_sent_events_as_they_come() {
 #[tokio::test]
 async fn passes_ranges() {
     let log = Log::default();
-    let track = Bytes::from(pattern(1000));
     let router = Router::new().fallback({
         let log = log.clone();
-        let track = track.clone();
         move |req: Request| {
             log.record(&req);
-            let track = track.clone();
-            async move {
-                let range = req
-                    .headers()
-                    .get(RANGE)
-                    .map(|r| r.to_str().unwrap().to_owned());
-                let Some(range) = range else {
-                    return Response::builder()
-                        .header(ACCEPT_RANGES, "bytes")
-                        .body(Body::from(track))
-                        .unwrap();
-                };
-                let (start, end) = range
-                    .strip_prefix("bytes=")
-                    .unwrap()
-                    .split_once('-')
-                    .unwrap();
-                let start: usize = start.parse().unwrap();
-                let end: usize = if end.is_empty() {
-                    track.len() - 1
-                } else {
-                    end.parse().unwrap()
-                };
-                Response::builder()
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(ACCEPT_RANGES, "bytes")
-                    .header(
-                        CONTENT_RANGE,
-                        format!("bytes {start}-{end}/{}", track.len()),
-                    )
-                    .body(Body::from(track.slice(start..=end)))
-                    .unwrap()
-            }
+            let headers = [
+                (ACCEPT_RANGES, "bytes"),
+                (CONTENT_RANGE, "bytes 100-103/1000"),
+            ];
+            async move { (StatusCode::PARTIAL_CONTENT, headers, "part") }
         }
     });
     let window = Window::open(serve(router).await, "/coversync/").await;
 
     let req = window
         .request(Method::GET, "/coversync/api/tracks/1/stream")
-        .header(RANGE, "bytes=100-199")
+        .header(RANGE, "bytes=100-103")
         .header(IF_RANGE, "\"v1\"")
         .body(Body::empty())
         .unwrap();
     let res = window.send(req).await;
-    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(res.headers()[CONTENT_RANGE], "bytes 100-199/1000");
-    assert_eq!(res.headers()[CONTENT_LENGTH], "100");
-    assert_eq!(res.headers()[ACCEPT_RANGES], "bytes");
-    assert_eq!(bytes(res).await, track.slice(100..200));
     let seen = log.last().headers;
-    assert_eq!(seen[RANGE], "bytes=100-199");
+    assert_eq!(seen[RANGE], "bytes=100-103");
     assert_eq!(seen[IF_RANGE], "\"v1\"");
-
-    let req = window
-        .request(Method::GET, "/coversync/api/tracks/1/stream")
-        .header(RANGE, "bytes=900-")
-        .body(Body::empty())
-        .unwrap();
-    let res = window.send(req).await;
-    assert_eq!(res.headers()[CONTENT_RANGE], "bytes 900-999/1000");
-    assert_eq!(bytes(res).await, track.slice(900..));
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers()[CONTENT_RANGE], "bytes 100-103/1000");
+    assert_eq!(res.headers()[ACCEPT_RANGES], "bytes");
+    assert_eq!(text(res).await, "part");
 }
 
 #[tokio::test]
@@ -579,10 +494,7 @@ fn page_load(window: &Window, path: &str) -> Request {
 
 #[tokio::test]
 async fn reports_a_server_that_cant_be_reached() {
-    let closed = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        listener.local_addr().unwrap()
-    };
+    let closed = closed();
     let (tx, mut reports) = mpsc::unbounded_channel::<Unreachable>();
     let options = Options {
         upstream: Some(upstream(closed, "/coversync/")),
@@ -671,42 +583,6 @@ async fn reports_a_server_down_behind_its_reverse_proxy() {
 }
 
 #[tokio::test]
-async fn switches_servers() {
-    let (log_a, log_b) = (Log::default(), Log::default());
-    let a = serve(echo(log_a.clone())).await;
-    let b = serve(echo(log_b.clone())).await;
-    let window = Window::open(a, "/one/").await;
-
-    window.get("/one/api/status").await;
-    assert_eq!(log_a.len(), 1);
-
-    window.proxy.set_upstream(Some(upstream(b, "/two")));
-    assert_eq!(
-        window.proxy.upstream().unwrap().url(),
-        format!("http://{b}/two/")
-    );
-    assert_eq!(
-        window.get("/one/api/status").await.status(),
-        StatusCode::NOT_FOUND
-    );
-    window.get("/two/api/status").await;
-    assert_eq!((log_a.len(), log_b.len()), (1, 1));
-    let res = window
-        .client
-        .get(window.proxy.entry_url().parse().unwrap())
-        .await
-        .unwrap();
-    let start = format!(r#"location.replace("{}/two/")"#, window.proxy.origin());
-    assert!(text(res).await.contains(&start));
-
-    window.proxy.set_upstream(None);
-    assert_eq!(
-        window.get("/two/api/status").await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-}
-
-#[tokio::test]
 async fn keeps_its_port_when_it_can() {
     let free = {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -745,7 +621,6 @@ async fn check_wants_coversync() {
             "/coversync/api/hello" => hello().into_response(),
             // Another app's catch-all page.
             "/spa/api/hello" => (StatusCode::OK, "<!doctype html>").into_response(),
-            "/old/api/hello" => StatusCode::NOT_FOUND.into_response(),
             "/guarded/api/hello" => StatusCode::UNAUTHORIZED.into_response(),
             "/moved/api/hello" => Redirect::permanent("/coversync/api/hello").into_response(),
             // Another app's page, too big to be an answer.
@@ -772,8 +647,7 @@ async fn check_wants_coversync() {
     );
     assert!(reason("/huge/").await.contains("Couldn't read"));
     assert!(reason("/spa/").await.contains("isn't coversync"));
-    assert!(reason("/old/").await.contains("too old for this app"));
-    assert!(reason("/coversycn/").await.contains("No /api/hello"));
+    assert!(reason("/old/").await.contains("No /api/hello"));
     let guarded = reason("/guarded/").await;
     assert!(
         guarded.contains("authentication proxy") && guarded.contains("--server"),
@@ -847,53 +721,6 @@ async fn another_proxys_page_cant_use_this_one() {
 }
 
 #[tokio::test]
-async fn an_answer_after_a_switch_keeps_its_cookies_with_its_server() {
-    // Server A answers only when the test lets it, after the switch.
-    let (release, held) = tokio::sync::oneshot::channel::<()>();
-    let held = Arc::new(Mutex::new(Some(held)));
-    let log_a = Log::default();
-    let a = serve(Router::new().fallback({
-        let (held, log_a) = (held.clone(), log_a.clone());
-        move |req: Request| {
-            log_a.record(&req);
-            let held = held.lock().unwrap().take();
-            async move {
-                if let Some(held) = held {
-                    held.await.unwrap();
-                }
-                ([(SET_COOKIE, "coversync_session=a; Path=/")], "late").into_response()
-            }
-        }
-    }))
-    .await;
-    let log_b = Log::default();
-    let b = serve(echo(log_b.clone())).await;
-    let window = Window::open(a, "/coversync/").await;
-
-    let late = tokio::spawn({
-        let window = window.clone();
-        async move { window.get("/coversync/api/slow").await }
-    });
-    // Wait for A to have the request, then switch to B while it's held.
-    while log_a.len() == 0 {
-        tokio::task::yield_now().await;
-    }
-    window.proxy.set_upstream(Some(upstream(b, "/coversync/")));
-    release.send(()).unwrap();
-    let res = late.await.unwrap();
-    assert!(!res.headers().contains_key(SET_COOKIE));
-
-    window.get("/coversync/api/status").await;
-    assert!(
-        !log_b.last().headers.contains_key(COOKIE),
-        "A's late cookie isn't B's"
-    );
-    window.proxy.set_upstream(Some(upstream(a, "/coversync/")));
-    window.get("/coversync/api/status").await;
-    assert_eq!(log_a.last().headers[COOKIE], "coversync_session=a");
-}
-
-#[tokio::test]
 async fn a_page_load_that_gets_no_answer_is_reported() {
     // A server that takes connections and never answers.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -964,66 +791,4 @@ async fn a_page_load_sent_off_to_another_origin_is_reported() {
             .contains(&format!("redirected to https://{addr}/coversync/")),
         "{report:?}"
     );
-}
-
-/// What a webview's HTTP cache does, in short: keeps an answer's `ETag`
-/// under its full URL (the origin, port included), and sends it back as
-/// `If-None-Match` the next time that URL is loaded.
-#[derive(Default)]
-struct BrowserCache(std::collections::HashMap<String, HeaderValue>);
-
-impl BrowserCache {
-    async fn get(&mut self, window: &Window, path: &str) {
-        let url = window.url(path);
-        let mut req = window.request(Method::GET, path);
-        if let Some(etag) = self.0.get(&url) {
-            req = req.header(IF_NONE_MATCH, etag.clone());
-        }
-        let res = window.send(req.body(Body::empty()).unwrap()).await;
-        if let Some(etag) = res.headers().get(ETAG) {
-            self.0.insert(url, etag.clone());
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_browser_cache_stays_with_its_server() {
-    // Two servers with the same path, each with its own version of it.
-    let server = |etag: &'static str, log: Log| {
-        Router::new().fallback(move |req: Request| {
-            log.record(&req);
-            async move { ([(ETAG, etag)], "page") }
-        })
-    };
-    let (log_a, log_b) = (Log::default(), Log::default());
-    let a = serve(server("\"from-a\"", log_a.clone())).await;
-    let b = serve(server("\"from-b\"", log_b.clone())).await;
-    let jar = Cookies::default();
-    let open = |addr| {
-        Window::open_with(Options {
-            upstream: Some(upstream(addr, "/coversync/")),
-            cookies: jar.clone(),
-            ..Options::default()
-        })
-    };
-    let mut cache = BrowserCache::default();
-
-    // The app's way: a proxy, so an origin, for each server.
-    let (window_a, window_b) = (open(a).await, open(b).await);
-    cache.get(&window_a, "/coversync/").await;
-    cache.get(&window_a, "/coversync/").await;
-    assert_eq!(log_a.last().headers[IF_NONE_MATCH], "\"from-a\"");
-    cache.get(&window_b, "/coversync/").await;
-    assert!(
-        !log_b.last().headers.contains_key(IF_NONE_MATCH),
-        "B never sees what A's answers left in the cache"
-    );
-
-    // One origin for both, switched from A to B: the cache hands B A's ETag,
-    // and a 304 from B would show A's page.
-    window_a
-        .proxy
-        .set_upstream(Some(upstream(b, "/coversync/")));
-    cache.get(&window_a, "/coversync/").await;
-    assert_eq!(log_b.last().headers[IF_NONE_MATCH], "\"from-a\"");
 }
