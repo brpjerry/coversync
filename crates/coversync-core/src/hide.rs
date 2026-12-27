@@ -88,10 +88,7 @@ impl HideTracks {
         let patterns = self
             .patterns
             .iter()
-            .filter_map(|p| {
-                let p = p.trim();
-                (!p.is_empty()).then(|| compile(p).ok()).flatten()
-            })
+            .filter_map(|p| compile(p).ok())
             .collect();
         TrackHider { patterns }
     }
@@ -118,11 +115,7 @@ impl TrackHider {
     /// matcher is active and at least one track on the album does not match,
     /// keeping purely instrumental albums visible.
     pub fn hidden_mask<'a>(&self, titles: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
-        let iter = titles.into_iter();
-        if !self.is_active() {
-            return iter.map(|_| false).collect();
-        }
-        let matches: Vec<bool> = iter.map(|title| self.matches_title(title)).collect();
+        let matches: Vec<bool> = titles.into_iter().map(|t| self.matches_title(t)).collect();
         if matches.iter().all(|&m| m) {
             vec![false; matches.len()]
         } else {
