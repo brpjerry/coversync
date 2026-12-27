@@ -71,7 +71,6 @@
 		onclick={list}
 		aria-haspopup="menu"
 		aria-expanded={!!menu}
-		title="Albums in this import"
 	>
 		{batch.index + 1} of {batch.items.length}
 		<ChevronDown size={14} />
@@ -84,7 +83,7 @@
 					class="cover {s.mark ?? ''}"
 					aria-current={i === batch.index}
 					onclick={() => onjump(i)}
-					title="{item.album.title} · {s.text}"
+					data-tip="{item.album.title} · {s.text}"
 					aria-label="{i + 1}: {item.album.title}, {s.text}"
 				>
 					{#if item.album.has_cover}

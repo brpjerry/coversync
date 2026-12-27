@@ -6,7 +6,7 @@
 
 	interface Props {
 		value: T;
-		options: { value: T; label: string; title?: string; icon?: Component; disabled?: boolean }[];
+		options: { value: T; label: string; tip?: string; icon?: Component; disabled?: boolean }[];
 		/** For screen readers: what is chosen. */
 		label: string;
 	}
@@ -16,7 +16,7 @@
 
 <div class="segmented" role="radiogroup" aria-label={label}>
 	{#each options as o (o.value)}
-		<label class={{ on: value === o.value, off: o.disabled }} title={o.title}>
+		<label class={{ on: value === o.value, off: o.disabled }} data-tip={o.tip}>
 			<input type="radio" {name} value={o.value} bind:group={value} disabled={o.disabled} />
 			{#if o.icon}<o.icon size={13} />{/if}
 			{o.label}

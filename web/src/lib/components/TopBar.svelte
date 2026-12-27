@@ -88,7 +88,7 @@
 				: filtered && !setup
 					? `Show sidebar, ${filtered} ${filtered === 1 ? 'filter' : 'filters'} applied`
 					: 'Show sidebar'}
-			title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+			data-tip={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
 			aria-expanded={sidebarOpen}
 			aria-controls="sidebar"
 		>
@@ -156,9 +156,9 @@
 
 	<div class="right">
 		{#if scan?.running}
-			<div class="scan" transition:fly={{ y: -6, duration: 240 }} title={label}>
+			<div class="scan" transition:fly={{ y: -6, duration: 240 }}>
 				<span class="ring" style:--p={pct}></span>
-				<span class="scan-label tabular truncate">{label}</span>
+				<span class="scan-label tabular truncate" data-tip>{label}</span>
 			</div>
 		{:else if !setup && counts.inbox !== null}
 			<span class="stats tabular" in:fade>
@@ -170,7 +170,7 @@
 			class="icon-btn"
 			onclick={onrescan}
 			aria-label={label || 'Rescan Inbox and Library'}
-			title={label || 'Rescan Inbox and Library'}
+			data-tip={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
 			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->

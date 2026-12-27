@@ -71,7 +71,7 @@
 								class="icon-btn sm remove"
 								onclick={() => list.remove(id)}
 								disabled={!list.removable(id)}
-								title={list.removable(id) ? undefined : 'Keep at least one'}
+								data-tip={list.removable(id) ? undefined : 'Keep at least one'}
 								aria-label="Remove {appearance.label(id)}"
 							>
 								<X size={16} />

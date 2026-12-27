@@ -175,7 +175,7 @@
 						<li transition:fade={{ duration: 150 }}>
 							<button
 								class="chip"
-								title={full}
+								data-tip={full}
 								aria-label="Remove {full}"
 								onclick={() => pick(p.kind, p.value)}
 							>
@@ -242,7 +242,7 @@
 										<Check size={12} strokeWidth={3} />
 									</span>{/if}
 							</span>
-							<span class={['truncate', { blank: t.value === NONE }]} title={valueLabel(t.value)}>
+							<span class={['truncate', { blank: t.value === NONE }]} data-tip>
 								{valueLabel(t.value)}
 							</span>
 							{#if t.value === NONE}<span class="sr-only">(no value)</span>{/if}
@@ -272,7 +272,7 @@
 							<button
 								class="device"
 								onclick={() => onview('sync-setup')}
-								title={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
+								data-tip={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
 							>
 								<span class="icon" aria-hidden="true">
 									<MonitorSmartphone size={16} strokeWidth={1.8} />

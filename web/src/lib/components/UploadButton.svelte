@@ -39,7 +39,7 @@
 	class="icon-btn"
 	onclick={toggle}
 	aria-label="Upload to Inbox"
-	title="Upload to Inbox"
+	data-tip="Upload to Inbox"
 	aria-haspopup={picksFolders ? 'menu' : undefined}
 	aria-expanded={picksFolders ? !!menu : undefined}
 >
