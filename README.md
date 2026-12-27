@@ -873,13 +873,13 @@ network traffic from the window goes through a local proxy inside the app on
 - The app remembers each server's port until you forget it and reuses it when
   available. Cached pages, covers, and UI settings (sort order, sidebar state)
   belong to the local port, so a random port can occasionally bring back those
-  of a server that used it before. Rejected addresses retain no cookies unless a
-  server you use is at the same origin. Pages from one running proxy cannot send
+  of a server that used it before. Pages from one running proxy cannot send
   requests through another.
-- The proxy stores each server's cookies separately and sends them just like a
-  browser, so logins work normally and cookies never leak between servers.
-  Persistent cookies (such as logins) are saved in `cookies.json` in the app's
-  config directory with user-only permissions.
+- The proxy keeps each server's session cookie separately and sends it to that
+  server only. It is saved in `cookies.json` in the app's config directory with
+  user-only permissions, so signing in with the password lasts across restarts.
+  No other cookies are kept, so a login page of another program in front of the
+  server doesn't work in the app.
 - Only the app's own window can access the proxy. The window authenticates to
   the proxy using a per-launch secret exchanged for a cookie, and requests
   without that cookie are rejected.

@@ -136,7 +136,7 @@ impl App {
         let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd)));
         let shell = Arc::new(Shell::new(
             config,
-            Cookies::open(Some(config_dir.join("cookies.json"))),
+            Cookies::open(config_dir.join("cookies.json")),
             // The proxy logs it.
             Arc::new(|unreachable| App::get().show_fallback(Problem::unreachable(unreachable))),
             Arc::new(Desktop),

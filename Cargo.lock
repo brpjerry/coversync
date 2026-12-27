@@ -714,7 +714,6 @@ version = "0.2.3"
 dependencies = [
  "axum",
  "bytes",
- "cookie_store",
  "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
