@@ -27,17 +27,13 @@ use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use super::plan::{self, Held as HeldFile};
-use super::store::LastSession;
+use super::store::{DeviceFiles, LastSession};
 use super::target::{Source, Target};
 use super::{NoTarget, ranges, target};
 use crate::Shared;
 use crate::auth::{Access, Answer, Refusal, blocking};
 use crate::events::Notice;
 
-/// Most files a reconcile's listing may name.
-const MAX_LISTED: usize = 4_000_000;
-/// A session no request has touched for this long is let go.
-const SESSION_IDLE: Duration = Duration::from_secs(3600);
 /// A session no request has touched for this long isn't shown as running:
 /// its device has most likely gone without saying so.
 const SESSION_QUIET: Duration = Duration::from_secs(300);
@@ -110,10 +106,7 @@ pub(super) fn device(access: &Access) -> Answer<i64> {
 pub(super) use coversync_protocol::valid_path;
 
 fn ndjson(body: String) -> Response {
-    let mut res = ([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response();
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    res
+    ([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response()
 }
 
 /// The NDJSON lines of a request body.
@@ -126,13 +119,12 @@ fn lines<T: serde::de::DeserializeOwned>(body: &[u8]) -> Answer<Vec<T>> {
 
 // Sessions
 
-/// Sync sessions under way, by id.
+/// Sync sessions, by device: a new one ends the device's last.
 #[derive(Default)]
-pub struct Sessions(Mutex<HashMap<String, Session>>);
+pub struct Sessions(Mutex<HashMap<i64, Session>>);
 
 pub struct Session {
-    device: i64,
-    started_at: i64,
+    id: String,
     reason: Reason,
     free_bytes: Option<u64>,
     /// Set while the device's folder needs a reconcile before a plan.
@@ -176,14 +168,13 @@ struct Wanted {
 /// What Sync setup shows of a session under way.
 #[derive(Debug, Clone, Serialize)]
 pub struct Running {
-    pub reason: Reason,
     pub progress: Progress,
     pub totals: Option<coversync_protocol::Totals>,
     pub reconciling: bool,
 }
 
 impl Sessions {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Session>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Session>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -191,8 +182,8 @@ impl Sessions {
     fn with<T>(&self, id: &str, device: i64, f: impl FnOnce(&mut Session) -> T) -> Answer<T> {
         let mut sessions = self.lock();
         let session = sessions
-            .get_mut(id)
-            .filter(|s| s.device == device)
+            .get_mut(&device)
+            .filter(|s| s.id == id)
             .ok_or_else(no_session)?;
         session.touched = Instant::now();
         Ok(f(session))
@@ -201,10 +192,9 @@ impl Sessions {
     /// The session under way on a device, as Sync setup shows it.
     pub fn running(&self, device: i64) -> Option<Running> {
         self.lock()
-            .values()
-            .find(|s| s.device == device && s.touched.elapsed() < SESSION_QUIET)
+            .get(&device)
+            .filter(|s| s.touched.elapsed() < SESSION_QUIET)
             .map(|s| Running {
-                reason: s.reason,
                 progress: s.progress.clone(),
                 totals: s.plan.as_ref().map(|p| p.header.totals.clone()),
                 reconciling: s.reconcile.is_some(),
@@ -213,10 +203,7 @@ impl Sessions {
 
     /// The free space a device last reported in a session under way.
     pub fn free_bytes(&self, device: i64) -> Option<u64> {
-        self.lock()
-            .values()
-            .find(|s| s.device == device)
-            .and_then(|s| s.free_bytes)
+        self.lock().get(&device)?.free_bytes
     }
 }
 
@@ -255,25 +242,17 @@ async fn start(
     let (check, reason, free_bytes) = check;
     let reconcile = check.is_some();
     let id = format!("s_{}", random_id());
-    {
-        let mut sessions = state.sync.sessions.lock();
-        // One session per device: a new one ends the last.
-        sessions.retain(|_, s| s.device != device && s.touched.elapsed() < SESSION_IDLE);
-        sessions.insert(
-            id.clone(),
-            Session {
-                device,
-                started_at: now(),
-                reason,
-                free_bytes,
-                reconcile: check,
-                plan: None,
-                progress: Progress::default(),
-                touched: Instant::now(),
-                noticed: None,
-            },
-        );
-    }
+    let session = Session {
+        id: id.clone(),
+        reason,
+        free_bytes,
+        reconcile: check,
+        plan: None,
+        progress: Progress::default(),
+        touched: Instant::now(),
+        noticed: None,
+    };
+    state.sync.sessions.lock().insert(device, session);
     state.events.publish(Notice::DeviceSync { device });
     tracing::info!(
         device,
@@ -312,22 +291,12 @@ async fn reconcile(
     listed.retain(|l| valid_path(&l.path));
     let last = part.last == Some(1);
     state.sync.sessions.with(&id, device, |s| {
-        let r = s.reconcile.as_mut().ok_or_else(|| {
-            Refusal::new(
-                StatusCode::CONFLICT,
-                "no_reconcile",
-                "This session doesn't require reconciliation.",
-            )
-        })?;
+        let r = s
+            .reconcile
+            .as_mut()
+            .ok_or_else(|| bad("This session doesn't require reconciliation."))?;
         if r.listed {
             return Err(bad("File listing was already completed."));
-        }
-        if r.listing.len() + listed.len() > MAX_LISTED {
-            return Err(Refusal::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "too_many_files",
-                format!("Sync folder exceeds the limit of {MAX_LISTED} files."),
-            ));
         }
         r.listing.extend(listed);
         r.listed = last;
@@ -690,7 +659,7 @@ async fn plan_page(
             let s = state.clone();
             let snapshot = blocking(move || {
                 s.sync.take_made(device);
-                work_out(&s, device, free_bytes)
+                Ok(work_out(&s, device, free_bytes)?.0)
             })
             .await?;
             let snapshot = Arc::new(snapshot);
@@ -716,13 +685,18 @@ async fn plan_page(
     Ok(ndjson(body))
 }
 
-/// A device's plan from its target and its files as the server knows them.
-pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> Answer<Snapshot> {
+/// A device's plan from its target and its files as the server knows them,
+/// and those files.
+pub(super) fn work_out(
+    state: &Shared,
+    device: i64,
+    free_bytes: Option<u64>,
+) -> Answer<(Snapshot, DeviceFiles)> {
     // Asked before the target is worked out: a scan that ends in between
     // completes the target too.
     let partly_indexed = state.lib.partly_indexed()?;
     let target = target(state, device)?;
-    let mut files = state.sync.store.files(device)?;
+    let files = state.sync.store.files(device)?;
     let holds_files = !files.inventory.is_empty();
     let st = state.sync.store.device(device)?;
     // A file already where it should be takes the owner the target gives
@@ -739,12 +713,6 @@ pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> 
         .collect();
     if !owners.is_empty() {
         state.sync.store.set_owners(device, &owners)?;
-        for (path, _, track, album) in owners {
-            if let Some(held) = files.inventory.get_mut(&path) {
-                held.track = track;
-                held.album = Some(album);
-            }
-        }
     }
     // A Library with nothing in it, nothing on its way and a device holding
     // files is far likelier a mistake (an empty folder chosen, a disk not
@@ -775,14 +743,15 @@ pub(super) fn work_out(state: &Shared, device: i64, free_bytes: Option<u64>) -> 
             },
         )
     };
-    Ok(Snapshot {
+    let snapshot = Snapshot {
         header: PlanHeader {
             target: target.version.clone(),
             totals: plan.totals,
         },
         target,
         ops: plan.ops,
-    })
+    };
+    Ok((snapshot, files))
 }
 
 /// `POST sessions/{s}/facts`: what the device did. Accepted from a device's
@@ -802,7 +771,7 @@ async fn facts(
     if !paths_ok {
         return Err(bad("Sync fact references a path outside the sync folder."));
     }
-    let planned = state
+    let (snapshot, notice) = state
         .sync
         .sessions
         .with(&id, device, |s| {
@@ -818,30 +787,24 @@ async fn facts(
             }
             (s.plan.clone(), notice)
         })
-        .ok();
+        .unwrap_or_default();
+    let planned_target = snapshot.as_ref().map(|p| p.target.version.clone());
     let s = state.clone();
-    let snapshot = planned.as_ref().and_then(|(p, _)| p.clone());
     let target = blocking(move || {
         // What each put's content is of: from the target now, or the one
         // the plan was made from.
-        let now_target = target(&s, device).ok();
+        let target = target(&s, device);
         let of = |path: &str, hash: &str| {
-            now_target
-                .as_ref()
-                .and_then(|t| t.of(path, hash))
-                .or_else(|| snapshot.as_ref().and_then(|p| p.target.of(path, hash)))
+            let now = target.as_ref().ok().and_then(|t| t.of(path, hash));
+            now.or_else(|| snapshot.as_ref()?.target.of(path, hash))
         };
         s.sync
             .store
             .apply_facts(device, &batch.done, &batch.failed, of, now())?;
-        Ok(target(&s, device)?)
+        Ok(target?)
     })
     .await?;
-    let planned_target = planned
-        .as_ref()
-        .and_then(|(p, _)| p.as_ref())
-        .map(|p| p.target.version.clone());
-    if planned.as_ref().is_some_and(|(_, notice)| *notice) {
+    if notice {
         state.events.publish(Notice::DeviceSync { device });
     }
     Ok(Json(FactsReply {
@@ -860,14 +823,13 @@ async fn end(
     let device = device(&access)?;
     let session = {
         let mut sessions = state.sync.sessions.lock();
-        match sessions.get(&id) {
-            Some(s) if s.device == device => sessions.remove(&id),
+        match sessions.get(&device) {
+            Some(s) if s.id == id => sessions.remove(&device),
             _ => None,
         }
     }
     .ok_or_else(no_session)?;
     let last = LastSession {
-        started_at: session.started_at,
         ended_at: now(),
         reason: session.reason,
         report,
@@ -890,7 +852,7 @@ async fn status(
     let device = device(&access)?;
     let s = state.clone();
     let status = blocking(move || {
-        let snapshot = work_out(&s, device, None)?;
+        let (snapshot, _) = work_out(&s, device, None)?;
         let st = s.sync.store.device(device)?;
         let auto = s
             .auth
@@ -937,8 +899,6 @@ pub(super) fn json_or_unchanged(headers: &HeaderMap, body: Vec<u8>) -> Response 
         header::ETAG,
         HeaderValue::from_str(&etag).expect("etags are ascii"),
     );
-    res.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     res
 }
 

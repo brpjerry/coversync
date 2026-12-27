@@ -624,7 +624,6 @@ export interface SyncFailure {
 export interface DeviceSyncState {
 	/** A sync under way. */
 	running: {
-		reason: SyncReason;
 		/** What it has done so far; `rate` in bytes a second, lately. */
 		progress: { files: number; bytes: number; rate: number | null };
 		/** The whole sync's size, once it's planned. */

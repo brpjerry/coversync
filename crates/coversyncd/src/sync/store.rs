@@ -102,7 +102,6 @@ END;
 /// A device's last session, as Sync setup shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastSession {
-    pub started_at: i64,
     pub ended_at: i64,
     pub reason: coversync_protocol::Reason,
     pub report: EndReport,
@@ -125,10 +124,8 @@ pub struct DeviceState {
 pub struct FailedPut {
     pub path: String,
     pub hash: String,
-    pub op: String,
     pub error: String,
     pub detail: Option<String>,
-    pub at: i64,
 }
 
 /// A cover file made for devices.
@@ -158,12 +155,10 @@ impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(10))?;
-        // Bookkeeping (the target last seen, Sync setup's flags) commits
-        // without waiting for the disk, which a hash pass or a sync can keep
-        // busy for seconds while the commit holds the write lock: losing the
-        // last of it to a power cut costs nothing. What devices did doesn't:
-        // they forget a report once it's acknowledged, so `durably` commits
-        // those in full.
+        // Commits don't wait for the disk, which a hash pass or a sync can
+        // keep busy for seconds while the commit holds the write lock. After
+        // a power cut, a device may fetch its last files again, or have its
+        // folder checked.
         conn.execute_batch("PRAGMA synchronous = NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
@@ -175,21 +170,16 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Run `f` in a transaction that's on disk when it commits.
-    fn durably<T>(
+    /// Run `f` in a transaction.
+    fn transaction<T>(
         &self,
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
         let mut conn = self.conn();
-        conn.execute_batch("PRAGMA synchronous = FULL")?;
-        let done = (|| {
-            let tx = conn.transaction()?;
-            let out = f(&tx)?;
-            tx.commit()?;
-            Ok(out)
-        })();
-        conn.execute_batch("PRAGMA synchronous = NORMAL")?;
-        done
+        let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     pub fn device(&self, id: i64) -> rusqlite::Result<DeviceState> {
@@ -238,22 +228,17 @@ impl Store {
         Ok(())
     }
 
-    /// Record the device's target, if it's another than last seen; returns
-    /// when it last changed.
-    pub fn saw_target(&self, id: i64, target: &str, now: i64) -> rusqlite::Result<i64> {
-        let conn = self.conn();
-        conn.execute(
+    /// Record the device's target and when it changed, if it's another than
+    /// last seen.
+    pub fn saw_target(&self, id: i64, target: &str, now: i64) -> rusqlite::Result<()> {
+        self.conn().execute(
             "INSERT INTO sync_devices (device_id, target, changed_at) VALUES (?1, ?2, ?3)
              ON CONFLICT (device_id) DO UPDATE SET target = excluded.target,
                  changed_at = excluded.changed_at
              WHERE target IS NOT excluded.target",
             params![id, target, now],
         )?;
-        conn.query_row(
-            "SELECT changed_at FROM sync_devices WHERE device_id = ?1",
-            [id],
-            |r| r.get(0),
-        )
+        Ok(())
     }
 
     pub fn set_flag(&self, id: i64, flag: Flag, on: bool) -> rusqlite::Result<()> {
@@ -348,17 +333,15 @@ impl Store {
     pub fn failures(&self, id: i64) -> rusqlite::Result<Vec<FailedPut>> {
         let conn = self.conn();
         conn.prepare_cached(
-            "SELECT path, hash, op, error, detail, at FROM sync_failures
+            "SELECT path, hash, error, detail FROM sync_failures
              WHERE device_id = ?1 ORDER BY at DESC, path",
         )?
         .query_map([id], |r| {
             Ok(FailedPut {
                 path: r.get(0)?,
                 hash: r.get(1)?,
-                op: r.get(2)?,
-                error: r.get(3)?,
-                detail: r.get(4)?,
-                at: r.get(5)?,
+                error: r.get(2)?,
+                detail: r.get(3)?,
             })
         })?
         .collect()
@@ -372,9 +355,7 @@ impl Store {
         id: i64,
         owners: &[(String, Held, Option<i64>, String)],
     ) -> rusqlite::Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        {
+        self.transaction(|tx| {
             let mut set = tx.prepare_cached(
                 "UPDATE sync_inventory SET track = ?4, album = ?5
                  WHERE device_id = ?1 AND path = ?2 AND hash = ?3
@@ -385,8 +366,8 @@ impl Store {
                     id, path, seen.hash, track, album, seen.track, seen.album
                 ])?;
             }
-        }
-        tx.commit()
+            Ok(())
+        })
     }
 
     /// Let the failed puts be tried again.
@@ -396,7 +377,7 @@ impl Store {
         Ok(())
     }
 
-    /// Apply a device's report in one transaction, on disk once it commits.
+    /// Apply a device's report in one transaction.
     /// Applying the same report again changes nothing: puts say what's there
     /// now, and a move or delete applies only while its path holds the
     /// content it names. `of` says what a put's content is of (a track, or
@@ -409,7 +390,7 @@ impl Store {
         of: impl Fn(&str, &str) -> Option<(Option<i64>, String)>,
         now: i64,
     ) -> rusqlite::Result<()> {
-        self.durably(|tx| {
+        self.transaction(|tx| {
             let mut put = tx.prepare_cached(
                 "INSERT INTO sync_inventory (device_id, path, hash, size, track, album)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -502,7 +483,7 @@ impl Store {
         other: &HashMap<String, u64>,
         epoch: &str,
     ) -> rusqlite::Result<()> {
-        self.durably(|tx| {
+        self.transaction(|tx| {
             Self::ensure(tx, id)?;
             tx.execute("DELETE FROM sync_inventory WHERE device_id = ?1", [id])?;
             tx.execute("DELETE FROM sync_other WHERE device_id = ?1", [id])?;

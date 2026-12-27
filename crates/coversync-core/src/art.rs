@@ -10,7 +10,7 @@ use std::io::Cursor;
 #[cfg(feature = "server")]
 use image::codecs::jpeg::JpegEncoder;
 #[cfg(feature = "server")]
-use image::{ImageFormat, ImageReader};
+use image::{DynamicImage, ImageFormat, ImageReader};
 #[cfg(feature = "server")]
 use lofty::picture::{MimeType, Picture, PictureType};
 use serde::{Deserialize, Serialize};
@@ -144,12 +144,10 @@ pub fn media_type(data: &[u8]) -> &'static str {
 }
 
 #[cfg(feature = "server")]
-fn extension(format: ImageFormat) -> &'static str {
-    match format {
-        ImageFormat::Png => "png",
-        ImageFormat::WebP => "webp",
-        _ => "jpg",
-    }
+pub(crate) fn encode_jpeg(img: &DynamicImage, quality: u8) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut out, quality).encode_image(&img.to_rgb8())?;
+    Ok(out.into_inner())
 }
 
 #[cfg(feature = "server")]
@@ -181,17 +179,15 @@ impl Art {
             return Ok((self.data.clone(), self.format));
         }
         let img = image::load_from_memory(&self.data)?;
-        let mut out = Cursor::new(Vec::new());
-        JpegEncoder::new_with_quality(&mut out, 92).encode_image(&img.to_rgb8())?;
-        Ok((out.into_inner(), ImageFormat::Jpeg))
+        Ok((encode_jpeg(&img, 92)?, ImageFormat::Jpeg))
     }
 
     /// The extension a cover file of this image gets.
     pub fn file_extension(&self) -> &'static str {
-        if FILE_FORMATS.contains(&self.format) {
-            extension(self.format)
-        } else {
-            "jpg"
+        match self.format {
+            ImageFormat::Png => "png",
+            ImageFormat::WebP => "webp",
+            _ => "jpg",
         }
     }
 
@@ -207,16 +203,12 @@ impl Art {
         let Some(width) = max_width.filter(|w| self.width > *w) else {
             return Ok((self.file_bytes()?, self.file_extension()));
         };
-        let height = (u64::from(self.height) * u64::from(width) + u64::from(self.width) / 2)
-            / u64::from(self.width);
-        let img = image::load_from_memory(&self.data)?.resize_exact(
+        let img = image::load_from_memory(&self.data)?.resize(
             width,
-            (height as u32).max(1),
+            u32::MAX,
             image::imageops::FilterType::Lanczos3,
         );
-        let mut out = Cursor::new(Vec::new());
-        JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img.to_rgb8())?;
-        Ok((out.into_inner(), "jpg"))
+        Ok((encode_jpeg(&img, 90)?, "jpg"))
     }
 
     /// The image as an embedded front cover.

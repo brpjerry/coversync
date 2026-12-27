@@ -121,7 +121,6 @@ async fn static_files(req: Request) -> Response {
 // `/__coversync-app` is the desktop app's: its proxy answers that path itself.
 pub fn router() -> Router<Shared> {
     Router::new()
-        .route("/", get(static_files))
         .fallback(get(static_files))
         .layer(middleware::from_fn(csp))
 }

@@ -309,7 +309,7 @@ fn keep_apart(files: &mut [DeviceFile]) -> usize {
 /// A path as FAT, exFAT and Android's shared storage compare names, or a
 /// little more strictly: in capitals, so case aside, σ and ς alike, and ᾀ
 /// and ᾈ too. (ß and SS also match, which those don't: a needless number.)
-fn case_key(path: &str) -> String {
+pub fn case_key(path: &str) -> String {
     path.to_uppercase()
 }
 

@@ -929,6 +929,33 @@ async fn a_scan_is_queued_for_a_changed_file_but_not_an_unreadable_one() {
     assert!(queued());
 }
 
+// A device has one session: a new one replaces the last, and what still comes
+// in for that one leaves the new one alone.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_new_session_replaces_the_last() {
+    let d = Daemon::new();
+    let (_, token) = d.device(Scope::Sync);
+    let phone = Client::new(&d, token, "phone");
+    phone.sync().await;
+    let marker = std::fs::read(phone.marker_path()).unwrap();
+    let start = SessionStart {
+        marker: serde_json::from_slice(&marker).unwrap(),
+        ..Default::default()
+    };
+    let mut sessions = Vec::new();
+    for _ in 0..2 {
+        let started: SessionStarted = json(phone.post("/api/sync/v1/sessions", &start).await).await;
+        sessions.push(format!("/api/sync/v1/sessions/{}", started.session));
+    }
+    let end = serde_json::json!({ "result": "cancelled", "files": 0, "bytes": 0, "seconds": 0 });
+    let res = phone.post(&format!("{}/end", sessions[0]), &end).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let plan = format!("{}/plan", sessions[1]);
+    let res = d.call("GET", &plan, &phone.token, None, &[]).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
 async fn next_event(stream: &mut BodyDataStream) -> String {
     loop {
         let chunk = tokio::time::timeout(Duration::from_secs(10), stream.next())

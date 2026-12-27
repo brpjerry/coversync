@@ -286,21 +286,13 @@ pub fn target(state: &Shared, device: i64) -> Result<Arc<Target>, NoTarget> {
 
 /// Make cover files for devices, on every core, off the async runtime.
 /// Each is made once per art version and width, however many devices or
-/// requests want it.
+/// requests want it. A target doesn't ask for those that couldn't be made.
 fn make_covers(state: Shared, wanted: Vec<CoverWanted>) {
     let wanted: Vec<CoverWanted> = {
         let mut making = state.sync.making.lock().unwrap_or_else(|e| e.into_inner());
-        let failed = state
-            .sync
-            .failed_covers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         wanted
             .into_iter()
-            .filter(|w| {
-                let key = (w.version.clone(), w.width);
-                !failed.contains_key(&key) && making.insert(key)
-            })
+            .filter(|w| making.insert((w.version.clone(), w.width)))
             .collect()
     };
     if wanted.is_empty() {
@@ -416,24 +408,18 @@ fn make_cover(dir: &Path, w: &CoverWanted) -> anyhow::Result<CoverFile> {
     let art = Art::new(coversync_core::cover::read_art(&w.source)?)?;
     let (bytes, ext) = art.device_file((w.width > 0).then_some(w.width))?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    let path = dir.join(format!("{hash}.{ext}"));
-    // The cache folder may have been cleared meanwhile, or the file cut
-    // short: then it's written again.
-    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-        std::fs::create_dir_all(dir)?;
-        // Each writer its own temporary file: two widths of art narrower than
-        // both come out the same.
-        static WRITE: AtomicU64 = AtomicU64::new(0);
-        let tmp = dir.join(format!(
-            "{hash}.{ext}.{}.tmp",
-            WRITE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
-        if written.is_err() {
+    // The cache folder may have been cleared meanwhile.
+    std::fs::create_dir_all(dir)?;
+    // Each writer its own temporary file: two widths of art narrower than
+    // both come out the same.
+    static WRITE: AtomicU64 = AtomicU64::new(0);
+    let n = WRITE.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{hash}.{ext}.{n}.tmp"));
+    std::fs::write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, dir.join(format!("{hash}.{ext}"))))
+        .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-        }
-        written?;
-    }
+        })?;
     Ok(CoverFile {
         hash,
         size: bytes.len() as u64,

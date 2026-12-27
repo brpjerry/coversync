@@ -1,15 +1,13 @@
 //! Cover discovery, thumbnails and dominant colours.
 
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
 
-use crate::art::IMAGE_EXTENSIONS;
+use crate::art::{IMAGE_EXTENSIONS, encode_jpeg};
 use crate::db::{CoverJob, CoverSource};
 use crate::{Error, Library, Result, tags};
 
@@ -50,10 +48,6 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
 
 /// The art a source points at, as stored.
 pub fn read_art(source: &CoverSource) -> Result<Vec<u8>> {
-    read(source)
-}
-
-fn read(source: &CoverSource) -> Result<Vec<u8>> {
     match source {
         CoverSource::File(p) => Ok(fs::read(p)?),
         CoverSource::Embedded(p) => tags::embedded_cover(p)?.ok_or(Error::NotFound),
@@ -73,12 +67,6 @@ pub struct Cover {
     pub source: CoverSource,
     pub color: String,
     pub version: String,
-}
-
-fn encode_jpeg(img: &DynamicImage) -> Result<Vec<u8>> {
-    let mut out = Cursor::new(Vec::new());
-    JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img.to_rgb8())?;
-    Ok(out.into_inner())
 }
 
 fn fit(img: &DynamicImage, size: u32) -> DynamicImage {
@@ -140,7 +128,7 @@ impl CoverCache {
         static TEMP: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(path.parent().unwrap_or(&self.dir))?;
         let tmp = path.with_extension(format!("{}.tmp", TEMP.fetch_add(1, Ordering::Relaxed)));
-        let bytes = encode_jpeg(img)?;
+        let bytes = encode_jpeg(img, 84)?;
         let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -165,24 +153,24 @@ impl CoverCache {
         }
     }
 
-    fn find_source(job: &CoverJob) -> Option<CoverSource> {
+    /// The album's art and where it is.
+    fn find_art(job: &CoverJob) -> Option<(CoverSource, Result<Vec<u8>>)> {
         let track_dir = job.first_track.parent();
-        folder_image(&job.album_dir)
-            .or_else(|| track_dir.and_then(folder_image))
-            .map(CoverSource::File)
-            .or_else(|| {
-                tags::embedded_cover(&job.first_track)
-                    .ok()
-                    .flatten()
-                    .map(|_| CoverSource::Embedded(job.first_track.clone()))
-            })
+        let file = folder_image(&job.album_dir).or_else(|| track_dir.and_then(folder_image));
+        if let Some(file) = file {
+            let source = CoverSource::File(file);
+            let art = read_art(&source);
+            return Some((source, art));
+        }
+        let art = tags::embedded_cover(&job.first_track).ok()??;
+        Some((CoverSource::Embedded(job.first_track.clone()), Ok(art)))
     }
 
     /// Locate the cover, pre-render the grid thumbnail and pick its colour.
     /// Thumbnails of any other art the album had are removed.
     pub fn analyze(&self, job: &CoverJob) -> Option<Cover> {
-        let found = Self::find_source(job).and_then(|source| {
-            let rendered = read(&source).and_then(|art| {
+        let found = Self::find_art(job).and_then(|(source, art)| {
+            let rendered = art.and_then(|art| {
                 let thumb = fit(&image::load_from_memory(&art)?, SIZES[1]);
                 let version = version_of(&art);
                 let path = self.path(&job.album_id, &version, SIZES[1]);
@@ -234,7 +222,7 @@ impl CoverCache {
         }
         // Filed under the art there is now, which may have been replaced
         // since the last scan.
-        let art = read(&source)?;
+        let art = read_art(&source)?;
         let version = version_of(&art);
         let path = self.path(album_id, &version, bucket);
         if !path.exists() {

@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+use coversync_core::sync::case_key;
 use coversync_protocol::{Op, RESERVE_BYTES, Totals};
 
 /// A file the device should hold. A target lists them in the order its puts
@@ -89,11 +90,10 @@ struct Names {
 }
 
 impl Names {
-    /// A path as the storage compares it: in capitals when it ignores case,
-    /// as device paths are kept apart (see `coversync_core::sync`).
+    /// A path as the storage compares it.
     fn key(self, path: &str) -> String {
         if self.fold_case {
-            path.to_uppercase()
+            case_key(path)
         } else {
             path.to_string()
         }
