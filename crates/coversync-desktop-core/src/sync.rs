@@ -1,9 +1,8 @@
 //! Background sync on this computer, as the app and the sync agent
 //! (`coversync run`, in `coversync-cli`) share it.
 //!
-//! What's kept here is which server the computer syncs with, the folder the
-//! copy is in, and (only for a computer without a keychain) a file holding
-//! its token. They are in `sync.json`, in the app's settings folder
+//! What's kept here is which server the computer syncs with and the folder
+//! the copy is in. They are in `sync.json`, in the app's settings folder
 //! ([`Config`]), where the app's settings page writes them and `coversync
 //! setup` does without the app. The folder is never sent to the server: it
 //! knows what a device holds, not where.
@@ -36,15 +35,18 @@ pub struct Config {
     /// The folder the copy of the Library is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
-    /// A file holding the token, for a computer with no keychain.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub token_file: Option<PathBuf>,
     /// What a newer build wrote and this one doesn't know: kept as it is.
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
 
 impl Config {
+    /// The token file that version 0.2.3 and older could use in place of the
+    /// keychain, if the settings still name one. Saving drops it.
+    pub fn token_file(&self) -> Option<&str> {
+        self.other.get("token_file")?.as_str()
+    }
+
     /// The settings in `file`; none at all if there's no such file.
     pub fn load(file: &Path) -> Result<Self, String> {
         match fs::read(file) {
@@ -59,6 +61,7 @@ impl Config {
     pub fn save(&self, file: &Path) -> Result<(), String> {
         let mut config = self.clone();
         config.version = VERSION;
+        config.other.remove("token_file");
         let failed = |e: io::Error| format!("Can't write {}: {e}.", file.display());
         // A path that isn't valid UTF-8 has no place in JSON: [`path`]
         // turns those away before they get here.
@@ -354,11 +357,7 @@ impl Panel {
         Ok(Overview {
             installed: state.installed,
             server: server.map(str::to_owned),
-            // A token file is this computer's token for the server it was
-            // set up with, and for no other.
-            paired: paired
-                || (config.token_file.is_some()
-                    && matches!((&config.server, server), (Some(kept), Some(shown)) if same_server(kept, shown))),
+            paired,
             // As the window's server is written, so the page can tell
             // them apart by looking; one that isn't an address stays as it
             // is, to be seen.
@@ -390,15 +389,7 @@ impl Panel {
         let Some(server) = server else {
             return Err(cant("Connect to a server first."));
         };
-        // A token file is the token of the server it was set up with. For
-        // another server it mustn't be used (that would hand this one the
-        // other's sign-in): the app's own pairing is, from the keychain.
-        let moving = !config
-            .server
-            .as_deref()
-            .is_some_and(|kept| same_server(kept, server));
-        let own_file = config.token_file.is_some() && !moving;
-        if !paired && !own_file {
+        if !paired {
             return Err(cant(
                 "This device isn't paired with the server. Pair it from Add device in the \
                  server's Sync setup.",
@@ -407,9 +398,12 @@ impl Panel {
         if config.root.is_none() {
             return Err(cant("Choose a sync folder first."));
         }
-        if moving {
+        let same = config
+            .server
+            .as_deref()
+            .is_some_and(|kept| same_server(kept, server));
+        if !same || config.token_file().is_some() {
             config.server = Some(server.to_owned());
-            config.token_file = None;
             self.save(&config)?;
         }
         let started = self.service.turn(true).and_then(|()| {
@@ -624,54 +618,26 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_token_file_is_one_servers_and_isnt_taken_to_another() {
+    fn a_token_file_isnt_a_pairing_and_goes_when_the_app_turns_sync_on() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let file = dir.join("sync.json");
-        let (a, b) = ("https://a.example/", "https://b.example/");
-        let set_up = || {
-            Config {
-                server: Some(a.into()),
-                root: Some(dir.to_path_buf()),
-                token_file: Some(dir.join("a-token")),
-                ..Default::default()
-            }
-            .save(&file)
-            .unwrap()
-        };
-        let service = Fake::installed();
-        let panel = Panel::new(file.clone(), service.clone());
-
-        // For its own server the file counts as the pairing, however the
-        // settings spell that server.
-        Config {
-            server: Some("a.example".into()),
-            root: Some(dir.to_path_buf()),
-            token_file: Some(dir.join("a-token")),
-            ..Default::default()
-        }
-        .save(&file)
-        .unwrap();
-        assert!(panel.overview(Some(a), false).unwrap().paired);
-        set_up();
-        assert!(panel.overview(Some(a), false).unwrap().paired);
-        panel.turn(true, Some(a), false).unwrap();
-        assert!(Config::load(&file).unwrap().token_file.is_some());
-
-        // For another server it doesn't: the app has to be paired there.
-        assert!(!panel.overview(Some(b), false).unwrap().paired);
-        let refused = panel.turn(true, Some(b), false).unwrap_err();
+        let file = dir.path().join("sync.json");
+        let server = "https://a.example/";
+        // As version 0.2.3 wrote it.
+        let old = serde_json::json!({
+            "version": 1, "server": server, "root": dir.path(), "token_file": "/keys/a"
+        });
+        fs::write(&file, old.to_string()).unwrap();
+        let panel = Panel::new(file.clone(), Fake::installed());
+        assert!(!panel.overview(Some(server), false).unwrap().paired);
+        let refused = panel.turn(true, Some(server), false).unwrap_err();
         assert!(refused.message.contains("isn't paired"), "{refused:?}");
-        let kept = Config::load(&file).unwrap();
-        assert_eq!(kept.server.as_deref(), Some(a), "nothing moved");
-        assert!(kept.token_file.is_some());
+        assert_eq!(Config::load(&file).unwrap().token_file(), Some("/keys/a"));
 
-        // Paired with the other server: sync moves there with the app's
-        // own token, and a's file is let go of, never sent to b.
-        panel.turn(true, Some(b), true).unwrap();
-        let moved = Config::load(&file).unwrap();
-        assert_eq!(moved.server.as_deref(), Some(b));
-        assert_eq!(moved.token_file, None);
+        panel.turn(true, Some(server), true).unwrap();
+        let kept = Config::load(&file).unwrap();
+        assert_eq!(kept.token_file(), None);
+        assert_eq!(kept.server.as_deref(), Some(server));
+        assert_eq!(kept.root.as_deref(), Some(dir.path()));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -807,7 +773,6 @@ mod tests {
         assert_eq!(again.version, VERSION);
         assert_eq!(again.root.as_deref(), Some(Path::new("/music")));
         assert_eq!(again.other["later"]["x"], 1);
-        assert_eq!(again.token_file, None);
         // Nothing half-written is left beside it.
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
         fs::write(&file, b"{").unwrap();

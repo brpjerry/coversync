@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use coversync_cli::agent::{self, Settings, Shows, Stop};
 use coversync_cli::system::{Conditions, Feed, System};
-use coversync_cli::tokens::Source;
+use coversync_desktop_core::tokens::{Memory, Tokens};
+use coversync_proxy::Token;
 use coversync_replica::CancellationToken;
+use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
 use super::engine_tests::ready;
@@ -61,11 +63,20 @@ impl Lines {
 /// An agent at work.
 struct Agent {
     root: PathBuf,
-    token_file: PathBuf,
+    tokens: Arc<Memory>,
     feed: Feed,
     lines: Arc<Lines>,
     shutdown: CancellationToken,
     task: JoinHandle<Result<(), Stop>>,
+}
+
+/// Keeps `token` for the server at `addr`, as the app does when it pairs.
+fn pair(tokens: &Memory, addr: SocketAddr, token: &str) {
+    tokens
+        .save(&format!("http://{addr}/"), &Token::new(token).unwrap())
+        .now_or_never()
+        .unwrap()
+        .unwrap();
 }
 
 /// Starts an agent for the folder `name`, which it doesn't make. Agents of
@@ -83,12 +94,12 @@ fn start_with(
     conditions: Conditions,
 ) -> Agent {
     let root = d.dir.join(name);
-    let token_file = d.dir.join(format!("{name}.token"));
-    std::fs::write(&token_file, token).unwrap();
+    let tokens = Arc::new(Memory::default());
+    pair(&tokens, addr, token);
     let settings = Settings {
         server: format!("http://{addr}/"),
         root: root.clone(),
-        tokens: Source::File(token_file.clone()),
+        tokens: tokens.clone(),
         state_file: Some(d.dir.join(format!("{name}.state.json"))),
         look_again: Duration::from_millis(100),
     };
@@ -103,7 +114,7 @@ fn start_with(
     ));
     Agent {
         root,
-        token_file,
+        tokens,
         feed,
         lines,
         shutdown,
@@ -335,7 +346,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     // The computer is paired again (the app did it): the old token is
     // refused, the new one is found, and the agent carries on.
     let (second, newer) = quick(&d, Scope::Manage);
-    std::fs::write(&a.token_file, &newer).unwrap();
+    pair(&a.tokens, addr, &newer);
     let store = &d.state.auth.store;
     assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
