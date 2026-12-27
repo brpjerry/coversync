@@ -180,7 +180,7 @@
 			{#if !kind}
 				<div class="none">
 					<p>No tags to filter by.</p>
-					<button class="btn" onclick={() => onview('appearance')}>
+					<button class="btn sm" onclick={() => onview('appearance')}>
 						<Palette size={14} /> Choose in Appearance
 					</button>
 				</div>

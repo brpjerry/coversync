@@ -313,7 +313,7 @@ button {
 }
 
 /* A pill floating over the page for what is unsaved, selected or being imported.
-   On phones, a sheet along the bottom edge. */
+   On phones, a sheet along the window's edge. */
 .float-bar {
 	display: flex;
 	align-items: center;
