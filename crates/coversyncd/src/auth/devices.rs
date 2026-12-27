@@ -16,7 +16,6 @@
 
 use std::net::IpAddr;
 
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -25,8 +24,9 @@ use axum::{Extension, Json, Router};
 use coversync_core::now;
 use coversync_core::sync::{DeviceSettings, DeviceSync, device_paths};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
-use super::pairing::{self, Cancelled, Refused};
+use super::pairing::{self, Refused};
 use super::store::{DeviceInfo, NewDevice, PairingSetup, Store};
 use super::{Access, ClientAddr, Scope, error, limit, no_store};
 use crate::Shared;
@@ -34,15 +34,7 @@ use crate::events::{self, Notice};
 
 /// Longest device name.
 const MAX_NAME: usize = 64;
-/// Longest app version a device may report.
-const MAX_APP_VERSION: usize = 64;
-/// Longest platform name a device may report ("android", "linux", …).
-const MAX_PLATFORM: usize = 32;
-/// Longest host name a device may report, as DNS allows.
-const MAX_HOSTNAME: usize = 253;
-/// The longest pairing request read, in bytes. The clients send at most about
-/// 1.5 KB, with every field at its longest and no character escaped. A longer
-/// one is refused before a code sent over plain HTTP can be cancelled.
+/// The longest pairing request read, in bytes: far more than any app sends.
 const MAX_PAIR_BODY: usize = 4 * 1024;
 
 pub fn router() -> Router<Shared> {
@@ -158,29 +150,15 @@ fn device_name(name: &str) -> Result<String, Refusal> {
     Err(Refusal::bad("bad_name", wrong))
 }
 
-/// Something a device says about itself: trimmed, short and printable, or
-/// left out when empty.
-fn about(value: Option<&str>, max: usize, what: &str) -> Result<Option<String>, Refusal> {
-    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    if value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(Refusal::bad(
-            "bad_request",
-            format!("The {what} must be at most {max} printable characters."),
-        ));
-    }
-    Ok(Some(value.to_owned()))
+/// Something a device says about itself: trimmed, or left out when empty.
+fn about(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// The app version a request names in `Coversync-App-Version`, if any.
-/// Checked as `/api/pair` checks the field, but one that fails is ignored:
-/// it's no reason to refuse the request.
 pub(super) fn app_version(headers: &HeaderMap) -> Option<String> {
-    let v = headers.get("coversync-app-version")?.to_str().ok()?;
-    about(Some(v), MAX_APP_VERSION, "app version")
-        .ok()
-        .flatten()
+    let version = headers.get("coversync-app-version")?.to_str().ok();
+    about(version).map(str::to_owned)
 }
 
 /// A device as Sync setup lists it.
@@ -336,7 +314,7 @@ async fn sync_paths(
         let body = match catalog {
             Some(catalog) => serde_json::to_vec(&device_paths(catalog, &sync, template)),
             // No Library folder: nothing to sync.
-            None => serde_json::to_vec(&serde_json::json!({
+            None => serde_json::to_vec(&json!({
                 "library": null,
                 "settings_version": sync.version,
                 "incomplete": 0,
@@ -392,8 +370,6 @@ async fn remove(
     if !db(&state, move |s| s.remove_device(id)).await? {
         return Err(Refusal::no_device());
     }
-    // A code that would have brought it back goes too.
-    state.auth.pairings().forget_device(id);
     state.sync.forget(id);
     tracing::info!(device = id, "removed a device");
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -438,14 +414,7 @@ async fn create(
         return Err(Refusal::no_device());
     }
     let at = state.auth.instant();
-    let made = state.auth.pairings().create(name, req.scope, replace, at);
-    let Some((id, code)) = made.map_err(Refusal::failed)? else {
-        return Err(Refusal::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too_many_codes",
-            "Too many active pairing codes. Close other Add device dialogs first.",
-        ));
-    };
+    let (id, code) = state.auth.pairings().create(name, req.scope, replace, at);
     tracing::info!(scope = req.scope.as_str(), replace, "made a pairing code");
     Ok(secret(Created {
         id,
@@ -455,27 +424,6 @@ async fn create(
     }))
 }
 
-/// A pairing code's state, as the Add device dialog shows it.
-#[derive(Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-enum PairingStatus {
-    Waiting {
-        expires_in: u64,
-    },
-    /// A device redeemed it, and its token is being issued.
-    Pairing,
-    /// The device that redeemed it; null if it has since been removed.
-    Paired {
-        device: Option<DeviceInfo>,
-    },
-    Expired,
-    Cancelled {
-        why: Cancelled,
-    },
-    /// The token couldn't be issued.
-    Failed,
-}
-
 async fn status(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -483,24 +431,19 @@ async fn status(
 ) -> Answer {
     password_only(&access)?;
     let at = state.auth.instant();
-    let found = state.auth.pairings().status(&id, at);
-    let status = match found {
-        None => {
-            return Err(Refusal::new(
-                StatusCode::NOT_FOUND,
-                "no_pairing",
-                "Pairing code has expired. Generate a new one.",
-            ));
-        }
-        Some(pairing::Status::Waiting { expires_in }) => PairingStatus::Waiting { expires_in },
-        Some(pairing::Status::Pairing) => PairingStatus::Pairing,
-        Some(pairing::Status::Paired { device }) => PairingStatus::Paired {
-            device: db(&state, move |s| s.device_info(device)).await?,
-        },
-        Some(pairing::Status::Expired) => PairingStatus::Expired,
-        Some(pairing::Status::Cancelled { why }) => PairingStatus::Cancelled { why },
-        Some(pairing::Status::Failed) => PairingStatus::Failed,
-    };
+    let status = state.auth.pairings().status(&id, at);
+    let status = status.ok_or_else(|| {
+        Refusal::new(
+            StatusCode::NOT_FOUND,
+            "no_pairing",
+            "Pairing code has expired. Generate a new one.",
+        )
+    })?;
+    if let pairing::Status::Paired { device } = status {
+        // Its details; null if it has since been removed.
+        let device = db(&state, move |s| s.device_info(device)).await?;
+        return Ok(Json(json!({ "state": "paired", "device": device })).into_response());
+    }
     Ok(Json(status).into_response())
 }
 
@@ -574,11 +517,9 @@ fn private_transport(peer: Option<IpAddr>, headers: &HeaderMap) -> bool {
     .any(|h| headers.contains_key(*h))
 }
 
-/// What a device says about itself at `/api/pair`, besides its code. It's
-/// read only after the transport check, so that a code sent in the clear is
-/// cancelled however wrong the rest of the request is.
 #[derive(Deserialize)]
-struct AboutDevice {
+struct PairRequest {
+    code: String,
     /// What the device runs on, such as "android" or "linux".
     platform: Option<String>,
     app_version: Option<String>,
@@ -624,101 +565,24 @@ impl From<Refused> for Refusal {
     }
 }
 
-/// How much of a body refused for plain http is searched for code-shaped
-/// words. A real request is far shorter, and its JSON `code` is found
-/// wherever it is.
-const SEARCHED: usize = 4 * 1024;
-
-/// The JSON `code` of a body, if it parses and has one.
-fn json_code(body: &[u8]) -> Option<String> {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()?
-        .get("code")?
-        .as_str()
-        .and_then(pairing::normalize)
-}
-
-/// Codes a refused request may have carried, found however its body is
-/// written: the JSON `code` if it parses, and every code-shaped word (8
-/// letters and digits, perhaps with a hyphen) in its first [`SEARCHED`]
-/// bytes. Ordinary words can be code-shaped too ("platform", "hostname"),
-/// so none is left out: that could leave out the real code. That's a few
-/// hundred guesses at most per request, against 40-bit codes; such
-/// requests also count against the pairing limits like failed ones.
-///
-/// Sorted, without repeats, for [`pairing::Pairings::cancel_codes`]: found
-/// all at once and sorted once.
-pub(super) fn codes_in(body: &[u8]) -> Vec<String> {
-    let mut codes: Vec<String> = json_code(body).into_iter().collect();
-    let text = String::from_utf8_lossy(&body[..body.len().min(SEARCHED)]);
-    codes.extend(
-        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-            .filter_map(pairing::normalize),
-    );
-    codes.sort_unstable();
-    codes.dedup();
-    codes
-}
-
-/// Whether the request says its body is JSON, as axum's `Json` would check.
-fn json_type(headers: &HeaderMap) -> bool {
-    let Some(kind) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-    else {
-        return false;
-    };
-    let kind = kind.trim().to_ascii_lowercase();
-    kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
-}
-
-/// Marks a claimed code failed unless what became of it was noted first: a
-/// panic while its token is issued doesn't leave it claimed.
-struct Unsettled<'a> {
-    state: &'a Shared,
-    id: &'a str,
-    settled: bool,
-}
-
-impl Drop for Unsettled<'_> {
-    fn drop(&mut self) {
-        if !self.settled {
-            self.state.auth.pairings().failed(self.id);
-        }
-    }
-}
-
 /// Open to all: a device trades a pairing code for its own token. It creates
-/// nothing without a waiting code, and is rate-limited like logins; after
-/// [`pairing::FAILURES`] failures every waiting code is cancelled.
+/// nothing without a waiting code, and is rate-limited like logins.
 async fn pair(
     State(state): State<Shared>,
     ClientAddr { peer, client }: ClientAddr,
     headers: HeaderMap,
-    body: Bytes,
+    Json(req): Json<PairRequest>,
 ) -> Answer {
-    // The body is taken as it came, and the transport checked first: a code
-    // sent in the clear is cancelled however the rest of the request is
-    // written, its type and JSON included.
+    let code = pairing::normalize(&req.code).ok_or_else(|| {
+        Refusal::bad(
+            "bad_code",
+            "Invalid pairing code format. Expected 8 letters and digits (for example, K7QM-4ZTD).",
+        )
+    })?;
     let allow_http = db(&state, |s| s.pairing_setup()).await?.allow_http;
-    let at = state.auth.instant();
-    let limited = limit::Client::new(client);
     if !allow_http && !private_transport(peer, &headers) {
-        // Whoever saw the code on the way mustn't get to use it over HTTPS,
-        // however many attempts its client has made: the codes are looked
-        // for even past the limits, in the first 4 KiB of the body (and its
-        // JSON code), which holds a few hundred guesses at most. Each such
-        // request counts as a failed attempt too. Found before the lock is
-        // taken, which is held only to cancel.
-        if state.auth.pair_try(limited).is_ok() {
-            state.auth.pair_failed(limited);
-        }
-        let codes = codes_in(&body);
-        state
-            .auth
-            .pairings()
-            .cancel_codes(&codes, Cancelled::Insecure, at);
+        // Whoever saw the code on the way mustn't get to use it over HTTPS.
+        state.auth.pairings().cancel(&code);
         tracing::warn!(client = ?client, "pairing refused: plain http");
         return Err(Refusal::new(
             StatusCode::FORBIDDEN,
@@ -728,39 +592,12 @@ async fn pair(
              in Sync setup if the network is already encrypted.",
         ));
     }
-    // Now strictly: `{"code", "platform"?, "app_version"?, "hostname"?}`.
-    if !json_type(&headers) {
-        return Err(Refusal::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "bad_request",
-            "Request must be JSON with Content-Type: application/json.",
-        ));
-    }
-    let body: serde_json::Value = serde_json::from_slice(&body)
-        .map_err(|e| Refusal::bad("bad_request", format!("Invalid JSON request: {e}.")))?;
-    let code = body
-        .get("code")
-        .and_then(serde_json::Value::as_str)
-        .and_then(pairing::normalize)
-        .ok_or_else(|| {
-            Refusal::bad(
-                "bad_code",
-                "Invalid pairing code format. Expected 8 letters and digits (for example, K7QM-4ZTD).",
-            )
-        })?;
-    let req: AboutDevice = serde_json::from_value(body).map_err(|e| {
-        Refusal::bad(
-            "bad_request",
-            format!("Platform, app version, and hostname must be strings: {e}."),
-        )
-    })?;
-    let platform = about(req.platform.as_deref(), MAX_PLATFORM, "platform")?;
-    let hostname = about(req.hostname.as_deref(), MAX_HOSTNAME, "host name")?;
-    let app_version = about(req.app_version.as_deref(), MAX_APP_VERSION, "app version")?;
+    let limited = limit::Client::new(client);
     if let Err(wait) = state.auth.pair_try(limited) {
         tracing::info!(client = ?client, "pairing refused: too many failed attempts");
         return Ok(super::too_many(wait));
     }
+    let at = state.auth.instant();
     let redeemed = state.auth.pairings().redeem(&code, at);
     let claim = redeemed.inspect_err(|why| {
         state.auth.pair_failed(limited);
@@ -774,41 +611,21 @@ async fn pair(
     // to its end even if the device hangs up meanwhile: a claimed code always
     // ends, as paired or failed, and the dialog shows what became of it.
     let issued = blocking(move || {
-        let mut unsettled = Unsettled {
-            state: &s,
-            id: &id,
-            settled: false,
-        };
-        #[cfg(test)]
-        {
-            std::thread::sleep(*s.auth.probe.issue_delay.lock().unwrap());
-            if s.auth
-                .probe
-                .issue_panics
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                panic!("a test's panic while a token is issued");
-            }
-        }
         let new = NewDevice {
             name: &name,
             scope,
             replace,
-            platform: platform.as_deref(),
-            hostname: hostname.as_deref(),
-            app_version: app_version.as_deref(),
+            platform: about(req.platform.as_deref()),
+            hostname: about(req.hostname.as_deref()),
+            app_version: about(req.app_version.as_deref()),
             ip: ip.as_deref(),
         };
         let issued = s.auth.store.pair_device(&new, now());
-        let mut pairings = s.auth.pairings();
-        match &issued {
-            Ok(Some((device, _))) => pairings.paired(&id, *device),
-            // The device to replace was removed while this one paired: it
-            // doesn't come back.
-            Ok(None) => pairings.replaced_gone(&id),
-            Err(_) => pairings.failed(&id),
-        }
-        unsettled.settled = true;
+        let state = match &issued {
+            Ok(Some((device, _))) => pairing::State::Paired(*device),
+            _ => pairing::State::Failed,
+        };
+        s.auth.pairings().set_state(&id, state);
         issued
     })
     .await?

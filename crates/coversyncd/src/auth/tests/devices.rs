@@ -265,37 +265,6 @@ async fn code_of(res: Response) -> (StatusCode, String) {
 }
 
 #[tokio::test]
-async fn ten_failures_cancel_the_waiting_codes() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (a, code) = app.new_code(&cookie, phone()).await;
-    let (b, _) = app
-        .new_code(&cookie, json!({ "name": "Player", "scope": "sync" }))
-        .await;
-    // From many addresses, so the per-client limit doesn't stop them first.
-    for i in 0..9 {
-        let res = app
-            .pair_from(&format!("127.0.1.{i}:1"), pair("00000000"))
-            .await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "attempt {i}");
-    }
-    assert_eq!(app.pairing(&cookie, &a).await["state"], "waiting");
-    app.pair_from("127.0.1.9:1", pair("00000000")).await;
-    for id in [&a, &b] {
-        let status = app.pairing(&cookie, id).await;
-        assert_eq!(status, json!({ "state": "cancelled", "why": "failures" }));
-    }
-    let res = app.pair_from("127.0.2.1:1", pair(&code)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::GONE, "code_expired".into())
-    );
-    // A new code works.
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from("127.0.2.2:1", pair(&code)).await).await;
-}
-
-#[tokio::test]
 async fn pairing_attempts_are_rate_limited_per_client() {
     let app = App::with_password();
     let cookie = app.cookie().await;
@@ -332,7 +301,7 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
     );
     // The code crossed the network in the clear, so it's cancelled.
     let status = app.pairing(&cookie, &id).await;
-    assert_eq!(status, json!({ "state": "cancelled", "why": "insecure" }));
+    assert_eq!(status, json!({ "state": "cancelled" }));
     let res = app
         .pair_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
         .await;
@@ -375,7 +344,7 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
         }
         let res = app.pair_from(LOCAL, req).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{proto:?} {client:?}");
-        assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure");
+        assert_eq!(app.pairing(&cookie, &id).await["state"], "cancelled");
     }
     // A client's own "https" before the proxy's "http", on lines of their
     // own or joined: the proxy's, the last, is the one believed.
@@ -390,13 +359,12 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
             .insert("x-forwarded-for", "192.168.1.20".parse().unwrap());
         let res = app.pair_from(LOCAL, req).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{lines:?}");
-        assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure");
+        assert_eq!(app.pairing(&cookie, &id).await["state"], "cancelled");
     }
-    // Through the proxy over HTTPS: fine. (Another client: each refusal so
-    // far counted against 192.168.1.20's tries.)
+    // Through the proxy over HTTPS: fine.
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(
-        app.pair_from(LOCAL, proxied(&code, "https", "192.168.1.21"))
+        app.pair_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
             .await,
     )
     .await;
@@ -406,152 +374,12 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(app.pair_from(LOCAL, pair(&code)).await).await;
 
-    // A code sent in the clear is cancelled even when the rest of the
-    // request is wrong.
-    for malformed in [
-        json!({ "platform": "x".repeat(33) }),
-        json!({ "platform": 123 }),
-        json!({ "app_version": ["1"], "hostname": {} }),
-    ] {
-        let (id, code) = app.new_code(&cookie, phone()).await;
-        let mut body = malformed.clone();
-        body["code"] = json!(code);
-        let res = app
-            .pair_from(LAN, request("POST", "/api/pair", None, Some(body)))
-            .await;
-        assert_eq!(
-            code_of(res).await,
-            (StatusCode::FORBIDDEN, "https_required".into()),
-            "{malformed}"
-        );
-        assert_eq!(
-            app.pairing(&cookie, &id).await["why"],
-            "insecure",
-            "{malformed}"
-        );
-    }
-
     // With the override, for a network that's encrypted already.
     let res = app.pairing_setup(&cookie, true).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(body(res).await["setup"]["allow_http"], true);
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(app.pair_from("100.64.0.7:5000", pair(&code)).await).await;
-}
-
-#[tokio::test]
-async fn a_code_another_origins_page_sends_in_the_clear_is_cancelled_too() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    let mut req = pair(&code);
-    req.headers_mut().insert(
-        "sec-fetch-site",
-        axum::http::HeaderValue::from_static("same-site"),
-    );
-    let res = app.pair_from(LAN, req).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::FORBIDDEN, "https_required".into())
-    );
-    assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure");
-}
-
-/// `POST /api/pair` with a body as it is, of the type given.
-fn raw_pair(content_type: Option<&str>, body: String) -> Request<Body> {
-    let mut req = Request::post("/api/pair");
-    if let Some(t) = content_type {
-        req = req.header(header::CONTENT_TYPE, t);
-    }
-    req.body(Body::from(body)).unwrap()
-}
-
-/// A body's content type, and the body made from a code.
-type Written = (Option<&'static str>, fn(&str) -> String);
-
-#[tokio::test]
-async fn a_code_sent_in_the_clear_is_cancelled_however_the_body_is_written() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let bodies: [Written; 7] = [
-        // A form, with the code as typed.
-        (Some("application/x-www-form-urlencoded"), |c| {
-            format!("code={}&platform=android", typed(c))
-        }),
-        // JSON, but not said to be.
-        (Some("text/plain"), |c| json!({ "code": c }).to_string()),
-        // No type at all, and the code alone.
-        (None, |c| c.to_owned()),
-        // JSON cut short, with other fields first.
-        (Some("application/json"), |c| {
-            format!(r#"{{"platform": "android", "hostname": "pixel-8", "code": "{c}""#)
-        }),
-        // Not even text around it.
-        (Some("application/octet-stream"), |c| {
-            format!("\u{0}\u{1}{}\u{2}", typed(c))
-        }),
-        // Valid JSON, with the code where it belongs.
-        (Some("application/json"), |c| {
-            json!({ "code": c }).to_string()
-        }),
-        // Many code-shaped words before the code, in JSON that doesn't parse.
-        (Some("application/json"), |c| {
-            let words: Vec<String> = (1..=12).map(|i| format!("\"2026{i:04}\"")).collect();
-            format!(
-                r#"{{"platform": "releases", "x": [{}], "code": "{c}""#,
-                words.join(", ")
-            )
-        }),
-    ];
-    // Each from a client of its own, with its tries left: past the limits,
-    // only a JSON code is looked for.
-    for (i, (kind, body)) in bodies.into_iter().enumerate() {
-        let (id, code) = app.new_code(&cookie, phone()).await;
-        let client = format!("192.168.2.{i}:1000");
-        let res = app.pair_from(&client, raw_pair(kind, body(&code))).await;
-        let what = format!("{kind:?} {:?}", body(&code));
-        assert_eq!(
-            code_of(res).await,
-            (StatusCode::FORBIDDEN, "https_required".into()),
-            "{what}"
-        );
-        assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure", "{what}");
-    }
-
-    // Over HTTPS the same bodies are refused strictly, and leave the code be.
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    let res = app
-        .pair_from(
-            LOCAL,
-            raw_pair(Some("text/plain"), json!({ "code": code }).to_string()),
-        )
-        .await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request".into())
-    );
-    let res = app
-        .pair_from(
-            LOCAL,
-            raw_pair(Some("application/json"), format!(r#"{{"code": "{code}""#)),
-        )
-        .await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::BAD_REQUEST, "bad_request".into())
-    );
-    assert_eq!(app.pairing(&cookie, &id).await["state"], "waiting");
-    // A type with parameters is JSON all the same.
-    let res = app
-        .pair_from(
-            LOCAL,
-            raw_pair(
-                Some("application/json; charset=utf-8"),
-                json!({ "code": code }).to_string(),
-            ),
-        )
-        .await;
-    paired(res).await;
 }
 
 /// JSON that nests far past serde_json's depth limit by hiding each layer in
@@ -571,26 +399,21 @@ fn nested_out_of_sight(layers: usize) -> String {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
-    use super::super::devices::codes_in;
     let app = App::with_password();
     let cookie = app.cookie().await;
-    let json = |body: String| raw_pair(Some("application/json"), body);
-    // As deep as a request may carry: refused as a bad request, or for
-    // plain HTTP before it's read as one.
-    let small = nested_out_of_sight(10);
-    let res = app.pair_from(LOCAL, json(small.clone())).await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    let res = app.pair_from("192.168.3.1:1000", json(small)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::FORBIDDEN, "https_required".into())
-    );
+    let json = |body: String| {
+        Request::post("/api/pair")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    // As deep as a request may carry: read, and refused for having no code.
+    let res = app.pair_from(LOCAL, json(nested_out_of_sight(10))).await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     // Deep enough to have overflowed the stack: too long to be read at all.
     let deep = nested_out_of_sight(400);
-    for peer in [LOCAL, "192.168.3.1:1000"] {
-        let res = app.pair_from(peer, json(deep.clone())).await;
-        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE, "{peer}");
-    }
+    let res = app.pair_from(LOCAL, json(deep)).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
     // Up to 4 KiB is read, and no more.
     for (length, status) in [
         (4096, StatusCode::BAD_REQUEST),
@@ -599,49 +422,9 @@ async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
         let res = app.pair_from(LOCAL, json(" ".repeat(length))).await;
         assert_eq!(res.status(), status, "{length} bytes");
     }
-    // The parser itself is safe too, whatever the limit.
-    let deep = format!(r#"{{"code": "K7QM-4ZTD", "x": {deep}}}"#);
-    assert!(codes_in(deep.as_bytes()).contains(&"K7QM4ZTD".to_owned()));
     // And a device can still pair.
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(app.pair_from(LOCAL, pair(&code)).await).await;
-}
-
-/// A body as big as is read, all of it distinct code-shaped words: found
-/// at once, as they're sorted once rather than checked against each other.
-#[test]
-fn thousands_of_code_shaped_words_are_found_fast() {
-    use super::super::devices::codes_in;
-    use super::super::pairing::{Cancelled, Pairings};
-    let words: Vec<String> = (0..7000).map(|i| format!("{:08}", i * 7919)).collect();
-    // A 63 KiB body of them: only the first 4 KiB's are taken.
-    let body = words.join(" ");
-    let started = std::time::Instant::now();
-    let found = codes_in(body.as_bytes());
-    let took = started.elapsed();
-    assert_eq!(found.len(), 4096 / 9, "the words whole in the first 4 KiB");
-    assert!(
-        found.windows(2).all(|w| w[0] < w[1]),
-        "sorted, without repeats"
-    );
-    assert!(took < Duration::from_millis(100), "{took:?}");
-    // Cancelling thousands looks each waiting code up once.
-    let mut sorted = words.clone();
-    sorted.sort();
-    let mut pairings = Pairings::default();
-    for _ in 0..16 {
-        pairings
-            .create(
-                "Phone".into(),
-                Scope::Manage,
-                None,
-                std::time::Instant::now(),
-            )
-            .unwrap();
-    }
-    let started = std::time::Instant::now();
-    pairings.cancel_codes(&sorted, Cancelled::Insecure, std::time::Instant::now());
-    assert!(started.elapsed() < Duration::from_millis(50));
 }
 
 #[tokio::test]
@@ -691,140 +474,6 @@ async fn event_streams_end_with_their_devices() {
     app.call("DELETE", &path, &cookie, None).await;
     assert!(!still_valid(&app.state, &by_new).await);
     assert!(still_valid(&app.state, &cookie_header(&cookie)).await);
-}
-
-#[test]
-fn code_shaped_words_are_found_in_any_body() {
-    use super::super::devices::codes_in;
-    assert_eq!(codes_in(br#"{"code": "k7qm-4ztd"}"#), ["K7QM4ZTD"]);
-    assert_eq!(codes_in(b"code=K7QM-4ZTD&x=1"), ["K7QM4ZTD"]);
-    assert_eq!(codes_in(b"nothing here"), Vec::<String>::new());
-    // Words that look like codes don't push the real one out, however many
-    // come before it.
-    let form = "platform=releases&hostname=desktop1&version=20261107&channel=nightlys\
-                &a=20261101&b=20261102&c=20261103&d=20261104&e=20261105&code=K7QM-4ZTD";
-    let found = codes_in(form.as_bytes());
-    assert!(found.len() > 8, "{found:?}");
-    assert!(found.contains(&"K7QM4ZTD".to_owned()), "{found:?}");
-    // Only the first 4 KiB is searched for words...
-    let long = format!("{}code=K7QM-4ZTD", " ".repeat(4 * 1024));
-    assert!(codes_in(long.as_bytes()).is_empty());
-    let near = format!("{}code=K7QM-4ZTD", " ".repeat(4 * 1024 - 20));
-    assert_eq!(codes_in(near.as_bytes()), ["K7QM4ZTD"]);
-    // ...but a JSON code is found wherever it is.
-    let padded = format!(
-        r#"{{"x": "{}", "code": "K7QM-4ZTD"}}"#,
-        " ".repeat(64 * 1024)
-    );
-    assert_eq!(codes_in(padded.as_bytes()), ["K7QM4ZTD"]);
-}
-
-#[tokio::test]
-async fn a_panic_while_issuing_a_token_fails_the_code() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    app.state.auth.probe.issue_panics.store(true, SeqCst);
-    let res = app.pair_from(LOCAL, pair(&code)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::INTERNAL_SERVER_ERROR, "internal".into())
-    );
-    // Not left pairing: the dialog says it failed.
-    assert_eq!(
-        app.pairing(&cookie, &id).await,
-        json!({ "state": "failed" })
-    );
-    app.state.auth.probe.issue_panics.store(false, SeqCst);
-    assert_eq!(app.devices(&cookie).await["devices"], json!([]));
-}
-
-#[tokio::test]
-async fn plain_http_requests_count_against_the_pairing_limits() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let me = "192.168.1.50:1000";
-    for _ in 0..5 {
-        let (_, code) = app.new_code(&cookie, phone()).await;
-        let res = app.pair_from(me, pair(&code)).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    }
-    // The same client through the proxy over HTTPS now waits, right code or not.
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let res = app
-        .pair_from(LOCAL, proxied(&code, "https", "192.168.1.50"))
-        .await;
-    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
-    // Past the limits, a code sent in the clear is still cancelled, however
-    // the body is written, and nobody who saw it can use it.
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    let res = app.pair_from(me, pair(&code)).await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure");
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    let form = raw_pair(Some("text/plain"), format!("code={}", typed(&code)));
-    assert_eq!(
-        app.pair_from(me, form).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(app.pairing(&cookie, &id).await["why"], "insecure");
-    let res = app.pair_from(LOCAL, pair(&code)).await;
-    assert_eq!(
-        code_of(res).await,
-        (StatusCode::GONE, "code_expired".into())
-    );
-    // Another client isn't held up.
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from(LOCAL, pair(&code)).await).await;
-}
-
-#[tokio::test]
-async fn a_device_hanging_up_mid_pair_still_ends_its_code() {
-    use std::sync::atomic::Ordering::SeqCst;
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (id, code) = app.new_code(&cookie, phone()).await;
-    // Keep the token's issue running a while, and hang up during it.
-    *app.state.auth.probe.issue_delay.lock().unwrap() = Duration::from_millis(600);
-    let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let device = {
-        let (app, asked) = (app.clone(), asked.clone());
-        tokio::spawn(async move {
-            asked.store(true, SeqCst);
-            app.pair_from(LOCAL, pair(&code)).await
-        })
-    };
-    // Claimed: the dialog sees it pairing.
-    for _ in 0..250 {
-        if asked.load(SeqCst) && app.pairing(&cookie, &id).await["state"] == "pairing" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(
-        app.pairing(&cookie, &id).await,
-        json!({ "state": "pairing" })
-    );
-    device.abort();
-    assert!(device.await.unwrap_err().is_cancelled());
-    // The issue runs to its end, and the dialog learns of the device.
-    for _ in 0..250 {
-        let status = app.pairing(&cookie, &id).await;
-        if status["state"] == "paired" {
-            assert_eq!(status["device"]["name"], "Pixel 8");
-            assert_eq!(
-                app.devices(&cookie).await["devices"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                1
-            );
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("the code stayed claimed after the device hung up");
 }
 
 #[tokio::test]
@@ -991,8 +640,7 @@ async fn replacing_a_device_keeps_its_id() {
         code_of(res).await,
         (StatusCode::NOT_FOUND, "no_device".into())
     );
-    // Removing the device cancels a code that would have replaced it, and
-    // the dialog says why.
+    // Removed before its replacement pairs: it doesn't come back.
     let (id, code) = app
         .new_code(
             &cookie,
@@ -1001,13 +649,12 @@ async fn replacing_a_device_keeps_its_id() {
         .await;
     app.call("DELETE", &format!("/api/devices/{device}"), &cookie, None)
         .await;
-    let status = app.pairing(&cookie, &id).await;
-    assert_eq!(status, json!({ "state": "cancelled", "why": "removed" }));
     let res = app.pair_from(LOCAL, pair(&code)).await;
     assert_eq!(
         code_of(res).await,
-        (StatusCode::GONE, "code_expired".into())
+        (StatusCode::NOT_FOUND, "no_device".into())
     );
+    assert_eq!(app.pairing(&cookie, &id).await["state"], "failed");
     assert_eq!(app.devices(&cookie).await["devices"], json!([]));
 }
 
@@ -1137,53 +784,33 @@ async fn using_a_token_notes_where_from_and_the_app_version() {
     panic!("the token's use wasn't noted");
 }
 
+// Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn what_devices_say_about_themselves_is_checked() {
+async fn what_a_device_says_about_itself_is_trimmed_and_optional() {
     let app = App::with_password();
     let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    for body in [
-        json!({ "code": code, "platform": "x".repeat(33) }),
-        json!({ "code": code, "app_version": "1\n2" }),
-        json!({ "code": code, "hostname": "h".repeat(254) }),
-        json!({ "code": code, "platform": 123 }),
-        json!({ "code": code, "app_version": ["1"] }),
+    for (about, kept) in [
+        (
+            json!({ "platform": " android ", "app_version": "0.1.0", "hostname": "pixel-8" }),
+            [Some("android"), Some("0.1.0"), Some("pixel-8")],
+        ),
+        (json!({ "platform": null, "hostname": "  " }), [None; 3]),
     ] {
+        let (_, code) = app.new_code(&cookie, phone()).await;
+        let mut body = about;
+        body["code"] = json!(code);
         let res = app
-            .pair_from(
-                LOCAL,
-                request("POST", "/api/pair", None, Some(body.clone())),
-            )
+            .pair_from(LOCAL, request("POST", "/api/pair", None, Some(body)))
             .await;
+        let (device, _) = paired(res).await;
+        let d = app.state.auth.store().device_info(device).unwrap().unwrap();
         assert_eq!(
-            code_of(res).await,
-            (StatusCode::BAD_REQUEST, "bad_request".into()),
-            "{body}"
+            [d.platform, d.app_version, d.hostname]
+                .each_ref()
+                .map(Option::as_deref),
+            kept
         );
     }
-    // A code that isn't text, or none at all.
-    for body in [json!({ "code": 12345678 }), json!({}), json!(["K7QM4ZTD"])] {
-        let res = app
-            .pair_from(
-                LOCAL,
-                request("POST", "/api/pair", None, Some(body.clone())),
-            )
-            .await;
-        assert_eq!(
-            code_of(res).await,
-            (StatusCode::BAD_REQUEST, "bad_code".into()),
-            "{body}"
-        );
-    }
-    // None of that used the code; a bare one is fine, and nulls are as good
-    // as leaving a field out.
-    let body = json!({ "code": code, "platform": null, "hostname": null });
-    let res = app
-        .pair_from(LOCAL, request("POST", "/api/pair", None, Some(body)))
-        .await;
-    let (device, _) = paired(res).await;
-    let d = app.state.auth.store().device_info(device).unwrap().unwrap();
-    assert_eq!((d.platform, d.hostname, d.app_version), (None, None, None));
 }
 
 #[tokio::test]
