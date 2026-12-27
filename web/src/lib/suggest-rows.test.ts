@@ -70,9 +70,9 @@ const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOpti
 
 // Bugs caught: 0, False positives: 0
 it('lists the empty tags of the same kind apart from those with a value, and first', () => {
-	const label = (current: string | null) => [suggest('label', current, 'Tidal')];
+	const sort = (current: string | null) => [suggest('artist_sort', current, 'Vale, Mira')];
 	const rows = buildSuggestionRows(
-		makeResult(label('Harbor'), label(null), label(null)),
+		makeResult(sort('Mira Vale'), sort(null), sort(null)),
 		baseOpts(3)
 	);
 	expect(rows.map((r) => [r.scope, r.fill, r.ids])).toEqual([

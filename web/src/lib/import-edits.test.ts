@@ -23,17 +23,24 @@ function makeTrack(id: number, values: Record<string, string>): PlanTrack {
 	};
 }
 
-/** What an import writes; `series` (album) and `mood` (track) are the custom tags. */
-const written = (input: Partial<ImportEditsInput> & Pick<ImportEditsInput, 'tracks'>) =>
+/** What an import writes; `series` (album) and `mood_note` (track) are the custom tags. */
+const written = ({
+	albumValues = {},
+	trackValues = {},
+	...input
+}: Partial<ImportEditsInput> & {
+	tracks: PlanTrack[];
+	albumValues?: Record<string, string>;
+	trackValues?: Record<number, Record<string, string>>;
+}) =>
 	buildImportEdits({
 		base: {},
 		accepted: {},
 		albumCols: ['series'],
-		trackCols: ['mood'],
-		custom: new Set(['series', 'mood']),
+		trackCols: ['mood_note'],
+		custom: new Set(['series', 'mood_note']),
 		required: [],
-		albumValues: {},
-		trackValues: {},
+		value: (id, kind) => (id === null ? albumValues : trackValues[id])?.[kind] ?? '',
 		collection: '',
 		...input
 	});
@@ -79,16 +86,19 @@ describe('import-edits', () => {
 	// Bugs caught: 0, False positives: 0
 	it('clears a custom tag for a blank track cell, needed or not, but no other tag', () => {
 		const tracks = [
-			makeTrack(1, { mood: 'Calm', title: 'One' }),
-			makeTrack(2, { mood: '', title: 'Two' })
+			makeTrack(1, { mood_note: 'Calm', title: 'One' }),
+			makeTrack(2, { mood_note: '', title: 'Two' })
 		];
 		expect(
 			written({
 				tracks,
-				trackCols: ['title', 'mood'],
-				trackValues: { 1: { mood: '', title: '' }, 2: { mood: '  Upbeat  ', title: 'Second' } }
+				trackCols: ['title', 'mood_note'],
+				trackValues: {
+					1: { mood_note: '', title: '' },
+					2: { mood_note: '  Upbeat  ', title: 'Second' }
+				}
 			})
-		).toEqual({ 1: { mood: '' }, 2: { mood: 'Upbeat', title: 'Second' } });
+		).toEqual({ 1: { mood_note: '' }, 2: { mood_note: 'Upbeat', title: 'Second' } });
 	});
 
 	// Bugs caught: 0, False positives: 0

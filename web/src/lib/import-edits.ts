@@ -10,8 +10,8 @@ export interface ImportEditsInput {
 	custom: ReadonlySet<string>;
 	/** The album fields that need a value. */
 	required: readonly string[];
-	albumValues: Readonly<Record<string, string>>;
-	trackValues: Readonly<Record<number, Readonly<Record<string, string>>>>;
+	/** What a track's field holds, or the album's (`id` null). */
+	value: (id: number | null, kind: string) => string;
 	collection: string;
 }
 
@@ -44,18 +44,18 @@ export function buildImportEdits(input: ImportEditsInput): ImportEdits {
 		Object.assign((out[id] ??= {}), values);
 	for (const [id, values] of Object.entries(input.accepted)) set(+id, values);
 
-	const clearable = new Set(
-		input.albumCols.filter(
-			(k) => custom.has(k) && !required.includes(k) && tracksAgreeOn(tracks, k)
-		)
-	);
+	const album = input.albumCols.map((k) => ({
+		k,
+		value: input.value(null, k),
+		clears: custom.has(k) && !required.includes(k) && tracksAgreeOn(tracks, k)
+	}));
 	for (const t of tracks) {
-		const write = (k: string, value: string | undefined, clears: boolean) => {
-			const typed = (value ?? '').trim();
+		const write = (k: string, value: string, clears: boolean) => {
+			const typed = value.trim();
 			if ((typed || clears) && typed !== (t.values[k] ?? '')) set(t.id, { [k]: typed });
 		};
-		for (const k of input.albumCols) write(k, input.albumValues[k], clearable.has(k));
-		for (const k of input.trackCols) write(k, input.trackValues[t.id]?.[k], custom.has(k));
+		for (const { k, value, clears } of album) write(k, value, clears);
+		for (const k of input.trackCols) write(k, input.value(t.id, k), custom.has(k));
 		write('collection', collection, true);
 	}
 	return out;
