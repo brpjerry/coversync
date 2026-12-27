@@ -44,7 +44,8 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let pairing = $state<NewPairing | null>(null);
-	let status = $state<PairingStatus | null>(null);
+	/** `removed` is this dialog's own: the device it paired was removed here. */
+	let status = $state<PairingStatus | { state: 'removed' } | null>(null);
 	/** When the code expires, by this browser's clock. */
 	let deadline = $state(0);
 	let now = $state(Date.now());
@@ -168,12 +169,10 @@
 			if (s.state === 'waiting') {
 				// Keep the countdown to the server's clock.
 				deadline = Date.now() + s.expires_in * 1000;
-			} else if (s.state !== 'pairing') {
+			} else {
 				stop();
 				phase = s.state === 'paired' ? 'paired' : 'ended';
-				// The list changed: a device paired, or the one to replace went.
-				if (s.state === 'paired' || (s.state === 'cancelled' && s.why === 'removed'))
-					devices.load();
+				if (s.state === 'paired') devices.load();
 				return;
 			}
 		} catch (e) {
@@ -222,7 +221,7 @@
 		// Another code is for a new device: this one can't be replaced any more.
 		replacing = false;
 		replace = null;
-		status = { state: 'cancelled', why: 'removed' };
+		status = { state: 'removed' };
 		phase = 'ended';
 	}
 
@@ -295,14 +294,11 @@
 
 	const ended: Record<string, string> = {
 		expired: 'This code has expired. Codes are valid for 10 minutes.',
-		failures: 'Canceled after too many invalid attempts.',
-		insecure: 'Canceled because a device sent it over unencrypted HTTP.',
+		cancelled: 'Canceled because a device sent it over unencrypted HTTP.',
 		removed: 'The device was removed.',
 		failed: "Couldn't issue device token. Check coversyncd logs for details."
 	};
-	let endedWhy = $derived(
-		status?.state === 'cancelled' ? ended[status.why] : ended[status?.state ?? 'expired']
-	);
+	let endedWhy = $derived(ended[status?.state ?? 'expired']);
 	const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	const describe = (d: Device) =>
 		[
@@ -431,12 +427,8 @@
 					<p class="code tabular" aria-label="Pairing code {shown.split('').join(' ')}">
 						{shown}
 					</p>
-					<p class={['expires tabular', { soon: left < 60 && status?.state !== 'pairing' }]}>
-						{#if status?.state === 'pairing'}
-							Used just now
-						{:else}
-							{left > 0 ? `Expires in ${clock(left)}` : 'Expiring…'}
-						{/if}
+					<p class={['expires tabular', { soon: left < 60 }]}>
+						{left > 0 ? `Expires in ${clock(left)}` : 'Expiring…'}
 					</p>
 					<ul class="steps">
 						<li><b>Phone:</b> scan the QR code.</li>
@@ -450,7 +442,7 @@
 					</div>
 					<p class="waiting">
 						<span class="spin"><LoaderCircle size={14} /></span>
-						{status?.state === 'pairing' ? 'Pairing…' : `Waiting for ${name} to pair…`}
+						Waiting for {name} to pair…
 					</p>
 				</div>
 				{#if insecure}

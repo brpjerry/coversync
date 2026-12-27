@@ -76,26 +76,10 @@ pub struct Auth {
     hashing: Arc<Semaphore>,
     /// Sessions and devices whose last use is being written.
     touching: Mutex<HashSet<Touch>>,
+    /// A stopped clock for the rate limits and pairing codes, so tests don't
+    /// depend on how fast password checks run.
     #[cfg(test)]
-    probe: Probe,
-}
-
-/// What tests steer and watch.
-#[cfg(test)]
-#[derive(Default)]
-struct Probe {
-    /// A stopped clock for the rate limits, so tests don't depend on how
-    /// fast password checks run.
     stopped: Mutex<Option<Instant>>,
-    /// Added to each password check, to keep it running a while.
-    check_delay: Mutex<std::time::Duration>,
-    /// Added before a paired device's token is issued, likewise.
-    issue_delay: Mutex<std::time::Duration>,
-    /// Issuing a paired device's token panics.
-    issue_panics: std::sync::atomic::AtomicBool,
-    /// Password checks running now, and the most that ran at once.
-    running: std::sync::atomic::AtomicUsize,
-    most_running: std::sync::atomic::AtomicUsize,
 }
 
 impl Auth {
@@ -110,7 +94,7 @@ impl Auth {
             hashing: Arc::new(Semaphore::new(HASHING)),
             touching: Mutex::new(HashSet::new()),
             #[cfg(test)]
-            probe: Probe::default(),
+            stopped: Mutex::new(None),
         })
     }
 
@@ -132,28 +116,10 @@ impl Auth {
     /// The time the rate limits count by.
     fn instant(&self) -> Instant {
         #[cfg(test)]
-        if let Some(at) = *self.probe.stopped.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(at) = *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) {
             return at;
         }
         Instant::now()
-    }
-
-    /// Check a password against the stored hash. Slow on purpose: run it
-    /// on a blocking thread, holding a hashing slot.
-    fn check_password(&self, password: &str, stored: &str) -> bool {
-        #[cfg(test)]
-        {
-            use std::sync::atomic::Ordering::SeqCst;
-            let now = self.probe.running.fetch_add(1, SeqCst) + 1;
-            self.probe.most_running.fetch_max(now, SeqCst);
-            std::thread::sleep(*self.probe.check_delay.lock().unwrap());
-        }
-        let right = store::verify_password(password, stored);
-        #[cfg(test)]
-        self.probe
-            .running
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        right
     }
 
     fn limiter(&self) -> std::sync::MutexGuard<'_, Limiter> {
@@ -213,13 +179,13 @@ impl Auth {
     /// refills, and no code expires, from here on.
     #[cfg(test)]
     pub fn stop_clock(&self) {
-        *self.probe.stopped.lock().unwrap() = Some(Instant::now());
+        *self.stopped.lock().unwrap() = Some(Instant::now());
     }
 
     /// Move the stopped clock on.
     #[cfg(test)]
     pub fn advance_clock(&self, by: std::time::Duration) {
-        let mut stopped = self.probe.stopped.lock().unwrap();
+        let mut stopped = self.stopped.lock().unwrap();
         *stopped = Some(stopped.expect("the clock is stopped first") + by);
     }
 }
@@ -277,11 +243,8 @@ struct ErrorBody<'a> {
 /// The browser's own pages (`same-origin`), what's typed or bookmarked
 /// (`none`) and clients that aren't browsers (no header) pass; so does
 /// reading. Browsers send the header only to https (or loopback) addresses.
-/// The pairing exchange goes on to its own checks: a code is what it's
-/// sent with, and one that came in the clear has to be seen to be cancelled.
 pub async fn refuse_cross_site(req: Request, next: Next) -> Response {
-    let path = req.uri().path();
-    let checked = path.starts_with("/api/") && path != "/api/pair";
+    let checked = req.uri().path().starts_with("/api/");
     let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let site = req.headers().get("sec-fetch-site");
     if checked && !reading && site.is_some_and(|site| site != "same-origin" && site != "none") {
@@ -770,12 +733,11 @@ async fn login(
             Err(e) => return internal(e),
         };
         let password = body.password;
-        let s = state.clone();
         tokio::task::spawn_blocking(move || {
             // The slot goes with the check: a client that gives up can't
             // free it while argon2 is still running.
             let _slot = slot;
-            s.auth.check_password(&password, &stored)
+            store::verify_password(&password, &stored)
         })
         .await
         .unwrap_or(false)
