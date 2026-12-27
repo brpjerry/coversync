@@ -11,8 +11,6 @@
 //! Every command has to be safe for any script on the server's page: see
 //! [`coversync_proxy::AppCommands`].
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use coversync_proxy::{AppAnswer, AppCommands, AppError, Upstream};
@@ -36,13 +34,10 @@ pub enum Feature {
     Settings,
 }
 
-/// The app's features, once it knows them.
-pub type Features = Pin<Box<dyn Future<Output = Vec<Feature>> + Send>>;
-
 /// The app around the window, as the commands see it.
 pub trait Host: Send + Sync {
-    /// What this app can do now, on this desktop.
-    fn features(&self) -> Features;
+    /// What this app can do.
+    fn features(&self) -> Vec<Feature>;
 
     /// Shows the app's own settings page, over the server's. The page
     /// asking learns nothing from it and can't reach into it: what's on it
@@ -66,9 +61,7 @@ impl AppCommands for Commands {
         match command {
             "capabilities" => {
                 let features = self.host.features();
-                Box::pin(
-                    async move { Ok(json!({ "version": VERSION, "features": features.await })) },
-                )
+                Box::pin(async move { Ok(json!({ "version": VERSION, "features": features })) })
             }
             "open-settings" => {
                 self.host.open_settings();
@@ -90,9 +83,8 @@ mod tests {
     struct Fixed(Vec<Feature>, AtomicUsize);
 
     impl Host for Fixed {
-        fn features(&self) -> Features {
-            let features = self.0.clone();
-            Box::pin(async move { features })
+        fn features(&self) -> Vec<Feature> {
+            self.0.clone()
         }
 
         fn open_settings(&self) {
@@ -119,7 +111,7 @@ mod tests {
             ask(vec![Feature::Notify], "capabilities"),
             Ok(json!({ "version": 1, "features": ["notify"] }))
         );
-        // An app that can't notify here, or an older one.
+        // An older app.
         assert_eq!(
             ask(Vec::new(), "capabilities"),
             Ok(json!({ "version": 1, "features": [] }))

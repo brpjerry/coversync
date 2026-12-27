@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use coversync_desktop_core::bridge::{Commands, Feature, Features, Host};
+use coversync_desktop_core::bridge::{Commands, Feature, Host};
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{self, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
@@ -20,7 +20,7 @@ use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Stor
 use coversync_proxy::{AboutApp, Cookies, Upstream};
 use serde::Serialize;
 use tokio::runtime::Handle;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use url::Url;
 
 use crate::bridge::{self, Reply, Request};
@@ -40,33 +40,11 @@ static APP: OnceLock<App> = OnceLock::new();
 
 /// The app, as the commands for the servers' pages see it
 /// ([`coversync_desktop_core::bridge`]).
-struct Desktop {
-    /// Whether the desktop has anything to show notifications with, once
-    /// the window knows.
-    notifications: watch::Receiver<Option<bool>>,
-}
+struct Desktop;
 
 impl Host for Desktop {
-    /// Waits for the window to find out whether the desktop shows
-    /// notifications, however long that takes: the page asks once and keeps
-    /// the answer, so an early "no" would stand until it's reloaded. The
-    /// window always finds out; a desktop that doesn't answer is a "no"
-    /// once the call to it times out.
-    fn features(&self) -> Features {
-        let mut notifications = self.notifications.clone();
-        Box::pin(async move {
-            let known = notifications
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|known| *known);
-            let mut features = Vec::new();
-            if known == Some(true) {
-                features.push(Feature::Notify);
-            }
-            features.push(Feature::Settings);
-            features
-        })
+    fn features(&self) -> Vec<Feature> {
+        vec![Feature::Notify, Feature::Settings]
     }
 
     fn open_settings(&self) {
@@ -114,9 +92,6 @@ pub struct App {
     sync: Panel,
     /// This computer's copy, as the proxies play from it.
     local: Arc<Local>,
-    /// Whether the desktop shows notifications: `None` until the window has
-    /// found out.
-    notifications: watch::Sender<Option<bool>>,
     /// Held for the whole run: see [`ConfigLock`].
     _lock: ConfigLock,
 }
@@ -147,16 +122,12 @@ impl App {
         // Tracks this computer holds a copy of are played from the copy,
         // while sync is on.
         let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd)));
-        let (notifications, found) = watch::channel(None);
-        let desktop = Desktop {
-            notifications: found,
-        };
         let shell = Arc::new(Shell::new(
             config,
             Cookies::open(Some(config_dir.join("cookies.json"))),
             // The proxy logs it.
             Arc::new(|unreachable| App::get().show_fallback(Problem::unreachable(unreachable))),
-            Arc::new(Commands::new(Arc::new(desktop))),
+            Arc::new(Commands::new(Arc::new(Desktop))),
             local.clone(),
             Pairing {
                 tokens: Arc::new(Keychain::new(APP_ID)),
@@ -189,7 +160,6 @@ impl App {
             next_question: AtomicU64::new(1),
             sync: Panel::new(sync::file(), Arc::new(Systemd)),
             local,
-            notifications,
             _lock: lock,
         });
         Ok(first_url)
@@ -488,30 +458,6 @@ impl App {
         Url::parse(origin).is_ok_and(|origin| self.shell.is_proxied(&origin))
     }
 
-    /// Whether a notification from the page at `origin` is shown now: only
-    /// while the window is in the background. In front, the page's own
-    /// messages are in view.
-    pub fn shows_notification(&self, origin: &str, window_active: bool) -> bool {
-        let shown = !window_active && self.may_notify(origin);
-        if !shown {
-            let why = if window_active {
-                "the window has the focus"
-            } else {
-                "it isn't a server's page"
-            };
-            tracing::debug!("not showing a notification from {origin}: {why}");
-        }
-        shown
-    }
-
-    /// The window has found out whether the desktop shows notifications.
-    pub fn notifications_found(&self, available: bool) {
-        if !available {
-            tracing::info!("no notifications: the desktop has nothing that shows them");
-        }
-        self.notifications.send_replace(Some(available));
-    }
-
     /// The process that draws the page ended (`status` is Qt's
     /// `RenderProcessTerminationStatus`): the view would keep its last frame,
     /// or a blank one, and never come back.
@@ -536,48 +482,4 @@ fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|name| name.trim().to_owned())
         .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    // Bugs caught: 0, False positives: 1
-    // (It listed the features exactly, and failed when the app gained one.)
-    #[test]
-    fn the_features_wait_for_the_window_to_find_out() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let features = |found: Option<bool>| async move {
-                let (notifications, heard) = watch::channel(None);
-                let desktop = Desktop {
-                    notifications: heard,
-                };
-                let asked = desktop.features();
-                tokio::pin!(asked);
-                // However long the page has waited, there's no answer until
-                // the window has one: the page keeps what it's told.
-                let early = tokio::time::timeout(Duration::from_millis(50), &mut asked).await;
-                assert!(early.is_err(), "answered before the window knew");
-                match found {
-                    Some(found) => drop(notifications.send(Some(found))),
-                    // The window is gone without ever finding out.
-                    None => drop(notifications),
-                }
-                asked.await
-            };
-            // The settings page is the app's own, whatever the desktop has.
-            assert_eq!(
-                features(Some(true)).await,
-                [Feature::Notify, Feature::Settings]
-            );
-            assert_eq!(features(Some(false)).await, [Feature::Settings]);
-            assert_eq!(features(None).await, [Feature::Settings]);
-        });
-    }
 }

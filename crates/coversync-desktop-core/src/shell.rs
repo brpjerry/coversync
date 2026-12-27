@@ -661,7 +661,7 @@ mod tests {
     use coversync_proxy::{Asker, LocalFile};
 
     use super::*;
-    use crate::bridge::{Commands, Feature, Features, Host};
+    use crate::bridge::{Commands, Feature, Host};
     use crate::tokens::Memory;
 
     /// A server that answers every request with `status`, and coversync's
@@ -718,8 +718,8 @@ mod tests {
     struct Notifies;
 
     impl Host for Notifies {
-        fn features(&self) -> Features {
-            Box::pin(async { vec![Feature::Notify] })
+        fn features(&self) -> Vec<Feature> {
+            vec![Feature::Notify]
         }
 
         fn open_settings(&self) {}
