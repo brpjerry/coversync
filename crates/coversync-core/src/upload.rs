@@ -558,8 +558,8 @@ impl Uploads {
 
     /// Move a complete upload into the uploads folder. An incomplete one is
     /// refused, and stays for the rest to be sent. One being finished, or
-    /// finished already (within [`IDLE_LIMIT`], before a restart), gives the
-    /// same answer.
+    /// finished already (within [`IDLE_LIMIT`] and since coversyncd started),
+    /// gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
         let before = || {
             self.inner
