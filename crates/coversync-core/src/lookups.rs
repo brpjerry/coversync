@@ -1,11 +1,7 @@
-//! AcoustID and MusicBrainz answers saved on disk, so an album identified
-//! once is identified again (when it's imported again, say) without asking
-//! either service. Each answer is kept as the JSON the service sent, under
-//! the request that asked for it, so a newer build that reads more of an
-//! answer still finds all of it. Answers are kept until a lookup asks the
-//! services again (Look up again, in the import dialog), which replaces them.
-//! Answers that found nothing aren't kept: the services may learn of the
-//! recording or release later, and asking again costs one request.
+//! AcoustID and MusicBrainz answers saved on disk, each as the JSON the service
+//! sent, so a newer build that reads more of one finds it. Kept until a lookup
+//! asks again (Look up again). Answers that found nothing aren't kept: the
+//! services may learn of the release later.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -34,7 +30,6 @@ CREATE TABLE IF NOT EXISTS answers (
 );
 ";
 
-/// The web service an answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     AcoustId,
@@ -50,7 +45,6 @@ impl Service {
     }
 }
 
-/// An answer saved earlier.
 #[derive(Debug)]
 pub struct Saved {
     pub body: String,
@@ -89,7 +83,6 @@ impl LookupCache {
         })
     }
 
-    /// A cache in memory, forgotten when dropped.
     pub fn in_memory() -> Self {
         let conn = Connection::open_in_memory().expect("SQLite opens a database in memory");
         conn.execute_batch(SCHEMA)
@@ -142,7 +135,6 @@ impl LookupCache {
         }
     }
 
-    /// Drop the answer saved for `request`, if there is one.
     pub fn forget(&self, service: Service, request: &str) {
         if let Err(e) = self.conn.lock().execute(
             "DELETE FROM answers WHERE service = ?1 AND request = ?2",

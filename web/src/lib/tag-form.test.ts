@@ -196,22 +196,13 @@ describe('a kept draft’s tracks', () => {
 		paths: { 1: 'A/Record/01.flac', 2: 'A/Record/02.flac' }
 	};
 
-	it('are the same id at the same path, or one a save moved it from', () => {
+	it('are found by id, wherever their files are now', () => {
 		const tracks = [
-			{ id: 1, rel_path: 'A/Record 2/01.flac', moved_from: ['A/Record/01.flac'] },
-			{ id: 2, rel_path: 'A/Record/02.flac' }
+			{ id: 1, rel_path: 'A/Record 2/01.flac' },
+			{ id: 3, rel_path: 'A/Record/02.flac' }
 		];
 		expect(stillHere(draft, tracks, 1)).toBe(true);
-		expect(stillHere(draft, tracks, 2)).toBe(true);
-		expect(lostTracks(draft, tracks)).toBe(0);
-	});
-
-	it('aren’t an id at a path it never had, as a restored database can give', () => {
-		const tracks = [
-			{ id: 1, rel_path: 'B/Other/01.flac' },
-			{ id: 2, rel_path: 'A/Record 2/02.flac', moved_from: ['A/Elsewhere/02.flac'] }
-		];
-		expect(stillHere(draft, tracks, 1)).toBe(false);
-		expect(lostTracks(draft, tracks)).toBe(2);
+		expect(stillHere(draft, tracks, 2)).toBe(false);
+		expect(lostTracks(draft, tracks)).toBe(1);
 	});
 });

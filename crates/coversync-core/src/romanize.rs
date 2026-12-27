@@ -1,8 +1,6 @@
-//! Romanized tags for releases whose titles and names don't sort A–Z
-//! (Japanese, Chinese, Korean, Cyrillic…), from what MusicBrainz offers: a
-//! transliterated or translated tracklist (a pseudo-release linked to the
-//! release, or sharing its recordings), artist and label aliases, and the
-//! Latin sort names MusicBrainz gives artists in other scripts.
+//! Romanized tags for releases whose titles and names don't sort A–Z, from what
+//! MusicBrainz offers: a transliterated or translated tracklist, aliases, and
+//! Latin sort names.
 
 use std::collections::{HashMap, HashSet};
 

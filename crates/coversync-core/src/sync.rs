@@ -1,10 +1,6 @@
-//! Sync: what each paired device gets.
-//!
-//! Every device gets the whole Library. coversyncd keeps each device's
-//! [`DeviceSettings`] with the device, and works out where each Library
-//! file goes on it ([`device_paths`]). The settings never say where the
-//! device keeps its copy: that is the device's own business. The Library's
-//! own database folder (`db::LIBRARY_DB`) isn't a track, so it never syncs.
+//! What each paired device gets: the whole Library but its hidden tracks, each
+//! file where [`device_paths`] puts it by the device's [`DeviceSettings`]. Where
+//! the device keeps its copy is its own business, so the settings don't say.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -148,7 +144,6 @@ pub struct DeviceSync {
 /// go (see [`crate::Library::sync_catalog`]).
 pub struct Catalog {
     pub library: LibraryVersion,
-    /// The Library folder.
     pub root: PathBuf,
     /// In order of their paths.
     pub tracks: Vec<CatalogTrack>,
@@ -269,7 +264,6 @@ pub fn device_paths(
     }
 }
 
-/// `path` with another extension.
 pub fn with_extension(path: &str, extension: &str) -> String {
     Path::new(path)
         .with_extension(extension)

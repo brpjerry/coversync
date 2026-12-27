@@ -716,76 +716,48 @@ fn an_albums_version_changes_with_its_tracks_and_only_then() {
     }
 }
 
+// Bugs caught: 0, False positives: 0
 #[test]
 fn an_albums_tracks_find_it_under_a_new_id() {
     let s = setup();
     for n in 1..=3 {
-        track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
+        track(&s.root.join(format!("Rec/{n}.flac")), "T", "Record", n);
     }
     s.scan();
-    let record = s.album(Collection::Inbox, "Record");
-    let tracks = s.tracks_of(&record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(record.as_str())
-    );
-    // A track counts only at the path it had: its id can name another file.
-    let moved: Vec<(i64, String)> = tracks
-        .iter()
-        .map(|(id, path)| (*id, format!("{path}.old")))
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&moved).unwrap(), None);
+    let ids = |album: &str| -> Vec<i64> {
+        let tracks = s.tracks_of(&s.album(Collection::Library, album));
+        tracks.into_iter().map(|(id, _)| id).collect()
+    };
+    let tracks = ids("Record");
+    assert_eq!(tracks.len(), 3);
+    let record = s.album(Collection::Library, "Record");
+    let found = |ids: &[i64]| s.lib.album_of_tracks(ids).unwrap();
+    assert_eq!(found(&tracks), Some(record.clone()));
 
     // A new title gives the album a new id.
     for n in 1..=3 {
         retag(
-            &s.inbox.join(format!("Rec/{n}.flac")),
+            &s.root.join(format!("Rec/{n}.flac")),
             &[("album", "Renamed".into())],
         );
     }
     s.scan();
-    let renamed = s.album(Collection::Inbox, "Renamed");
+    let renamed = s.album(Collection::Library, "Renamed");
     assert_ne!(renamed, record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
+    assert_eq!(found(&tracks), Some(renamed.clone()));
 
     // Split across albums: the one most of them are in.
-    retag(&s.inbox.join("Rec/1.flac"), &[("album", "Single".into())]);
+    retag(&s.root.join("Rec/1.flac"), &[("album", "Single".into())]);
     s.scan();
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
-    let single = s.album(Collection::Inbox, "Single");
-    let first = s.tracks_of(&single);
-    assert_eq!(first.len(), 1);
-    assert_eq!(
-        s.lib.album_of_tracks(&first).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-
-    // Imported in Copy mode: the Inbox files are hidden, and the Library's
-    // copies are found by their own ids.
-    let library = s.import(&renamed).album_id;
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-    let hidden: Vec<(i64, String)> = tracks
-        .iter()
-        .filter(|t| !first.contains(t))
-        .cloned()
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&hidden).unwrap(), None);
-    let copies = s.tracks_of(&library);
-    assert!(copies.iter().all(|(id, _)| *id < 0));
-    assert_eq!(
-        s.lib.album_of_tracks(&copies).unwrap().as_deref(),
-        Some(library.as_str())
-    );
-    assert_eq!(s.lib.album_of_tracks(&[]).unwrap(), None);
+    assert_eq!(found(&tracks), Some(renamed));
+    let single = s.album(Collection::Library, "Single");
+    assert_eq!(found(&ids("Single")), Some(single.clone()));
+    // Those gone don't count.
+    fs::remove_file(s.root.join("Rec/2.flac")).unwrap();
+    fs::remove_file(s.root.join("Rec/3.flac")).unwrap();
+    s.scan();
+    assert_eq!(found(&tracks), Some(single));
+    assert_eq!(found(&[]), None);
 }
 
 #[test]

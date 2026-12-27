@@ -880,9 +880,7 @@ pub(crate) struct TagWrite {
     pub version: String,
     /// The tracks the edits were made on, from the same details. The album is
     /// found by these, as an edit elsewhere can have given it a new id; with
-    /// none left, or without them, by the id in the URL. A track counts only at
-    /// the path it had: a database restored from an older copy can give a
-    /// removed track's id to a new file.
+    /// none left, or without them, by the id in the URL.
     pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag kinds (catalog ids) to set on every track; an empty value removes
     /// the kind.
@@ -893,11 +891,11 @@ pub(crate) struct TagWrite {
     pub kinds: HashMap<i64, HashMap<String, String>>,
 }
 
-/// A track a tag save's edits were made on.
+/// A track a tag save's edits were made on. Clients also send its `rel_path`,
+/// which isn't needed.
 #[derive(Deserialize)]
 pub(crate) struct BaseTrack {
     pub id: i64,
-    pub rel_path: String,
 }
 
 #[derive(Serialize)]
@@ -1054,14 +1052,12 @@ pub(crate) fn find_edits(
     id: &str,
     body: &TagWrite,
 ) -> coversync_core::Result<Result<(AlbumDetail, Edits), TagWriteError>> {
-    // Found by its tracks, at the paths the editor had them or ones a save
-    // moved them from. With none of them left, the one its id names, whose
+    // Found by its tracks. With none of them left, the one its id names, whose
     // version then can't match: other tracks make another digest.
     let current = match &body.base_tracks {
         Some(tracks) => {
-            let tracks: Vec<(i64, String)> =
-                tracks.iter().map(|t| (t.id, t.rel_path.clone())).collect();
-            match s.lib.album_of_tracks(&tracks)? {
+            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+            match s.lib.album_of_tracks(&ids)? {
                 Some(album) => s.lib.album(&album)?,
                 None => s.lib.album(id)?,
             }
@@ -1415,16 +1411,6 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
         // Saved on the version found, so one changed meanwhile is reported, not moved.
         let body = TagWrite {
             version: detail.version.clone(),
-            base_tracks: Some(
-                detail
-                    .tracks
-                    .iter()
-                    .map(|t| BaseTrack {
-                        id: t.id,
-                        rel_path: t.rel_path.clone(),
-                    })
-                    .collect(),
-            ),
             ..Default::default()
         };
         let error = match write_tags_inner(&state, detail.album.id.clone(), body).await {
@@ -1998,10 +1984,6 @@ mod tests {
         let by_id = |id: i64| album.tracks.iter().find(|t| t.id == id).unwrap();
         assert_eq!(by_id(one.id).rel_path, two.rel_path);
         assert_eq!(by_id(two.id).rel_path, one.rel_path);
-        assert_eq!(
-            by_id(one.id).moved_from,
-            std::slice::from_ref(&one.rel_path)
-        );
         let file = tags::read(&root.join(&two.rel_path), &[]).unwrap();
         assert_eq!(file.title.as_deref(), Some("Song 2"));
         // The dates stayed.
@@ -2035,8 +2017,7 @@ mod tests {
         assert!(added_less_id(&root).iter().all(|(_, d)| *d == 1000));
 
         // Another editor, still on the album as it was before: its tracks are
-        // found at the paths they had, and the save refused with the album
-        // as it is now.
+        // found, and the save refused with the album as it is now.
         let stale = Json(TagWrite {
             kinds: HashMap::from([(album.tracks[2].id, genre("Jazz"))]),
             version: album.version.clone(),
@@ -2045,15 +2026,6 @@ mod tests {
         });
         let found = conflict(put(&state, &album.album.id, stale).await).expect("found");
         assert_eq!(found.album.id, now.album.id);
-        let third = found
-            .tracks
-            .iter()
-            .find(|t| t.id == album.tracks[2].id)
-            .unwrap();
-        assert_eq!(
-            third.moved_from,
-            std::slice::from_ref(&album.tracks[2].rel_path)
-        );
 
         // A scan finds them all where the index has them.
         rescan_now(&state);
@@ -2873,10 +2845,7 @@ mod tests {
         album
             .tracks
             .iter()
-            .map(|t| BaseTrack {
-                id: t.id,
-                rel_path: t.rel_path.clone(),
-            })
+            .map(|t| BaseTrack { id: t.id })
             .collect()
     }
 
@@ -2921,24 +2890,6 @@ mod tests {
             Err(TagWriteError::Api(e)) => panic!("not a conflict: {e:?}"),
             Ok(r) => panic!("saved {} files", r.files_written),
         }
-    }
-
-    /// Give the Library file at `path` the track id `id`, as a Library
-    /// database restored from an older copy can: the ids it had given out
-    /// since the copy was made go to other files.
-    fn give_id(root: &FsPath, path: &FsPath, id: i64) {
-        let db = root.join(coversync_core::db::LIBRARY_DB);
-        // The row's id, without the database's prefix (see `db`).
-        let row = -id & 0xFFFF_FFFF;
-        let rel = path.strip_prefix(root).unwrap();
-        let moved = rusqlite::Connection::open(db)
-            .unwrap()
-            .execute(
-                "UPDATE tracks SET id = ?1 WHERE path = ?2",
-                rusqlite::params![row, rel.to_string_lossy()],
-            )
-            .unwrap();
-        assert_eq!(moved, 1, "{}", path.display());
     }
 
     /// The genre each of an album's files is tagged with now.
@@ -3047,12 +2998,7 @@ mod tests {
         }
         rescan_now(&state);
         let ids: Vec<i64> = base.tracks.iter().map(|t| t.id).collect();
-        let tracks: Vec<(i64, String)> = base
-            .tracks
-            .iter()
-            .map(|t| (t.id, t.rel_path.clone()))
-            .collect();
-        assert_eq!(state.lib.album_of_tracks(&tracks).unwrap(), None);
+        assert_eq!(state.lib.album_of_tracks(&ids).unwrap(), None);
         let now = conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await)
             .expect("found by its id");
         assert_eq!(now.album.id, base.album.id);
@@ -3067,60 +3013,6 @@ mod tests {
             genres(&state, &saved.album.unwrap()),
             vec![Some("Rock".to_string()); 3]
         );
-    }
-
-    #[tokio::test]
-    async fn a_track_id_used_again_comes_back_at_another_path() {
-        let (state, root, _dir) = editing_daemon();
-        let base = detail(&state, "Record");
-        let last = base.tracks.last().unwrap();
-        let folder = root.join(&base.album.title);
-        std::fs::remove_file(root.join(&last.rel_path)).unwrap();
-        rescan_now(&state);
-        track(&root, &base.album.title, 9);
-        rescan_now(&state);
-        // The new file gets the removed track's id.
-        give_id(&root, &folder.join("09.flac"), last.id);
-        let now =
-            conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await).unwrap();
-        let again = now
-            .tracks
-            .iter()
-            .find(|t| t.id == last.id)
-            .expect("id used again");
-        assert_ne!(again.rel_path, last.rel_path);
-        assert!(folder.join("09.flac").ends_with(&again.rel_path));
-        assert!(genres(&state, &now).iter().all(Option::is_none));
-    }
-
-    #[tokio::test]
-    async fn an_album_whose_ids_all_went_to_new_files_is_not_followed() {
-        let (state, root, _dir) = editing_daemon();
-        let base = detail(&state, "Record");
-        std::fs::remove_dir_all(root.join(&base.album.title)).unwrap();
-        rescan_now(&state);
-        for n in 1..=base.tracks.len() {
-            track(&root, "Fresh", n as u32);
-        }
-        rescan_now(&state);
-        // The new files get the removed tracks' ids.
-        for (n, t) in (1..).zip(&base.tracks) {
-            give_id(&root, &root.join(format!("Fresh/{n:02}.flac")), t.id);
-        }
-        let fresh = detail(&state, "Fresh");
-        let ids = |a: &AlbumDetail| {
-            let mut ids: Vec<i64> = a.tracks.iter().map(|t| t.id).collect();
-            ids.sort();
-            ids
-        };
-        assert_eq!(ids(&fresh), ids(&base), "every id went to the new album");
-        let refused = conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await);
-        assert!(
-            refused.is_none(),
-            "followed to {:?}",
-            refused.map(|a| a.album.title)
-        );
-        assert!(genres(&state, &fresh).iter().all(Option::is_none));
     }
 
     /// Once the files a save or scan queued are hashed (which raises the
@@ -3445,6 +3337,7 @@ mod tests {
 
         let body = serde_json::json!({
             "version": album.version,
+            "base_tracks": [{ "id": album.tracks[0].id, "rel_path": "Where/it was.flac" }],
             "album_kinds": { "genre": "Rock" },
             "kinds": { first.as_str(): { "genre": "Jazz" } }
         });
@@ -4020,10 +3913,7 @@ mod tests {
         let Json(before) = album_tags(State(state.clone()), Path(album.id.clone()))
             .await
             .unwrap();
-        let base = before.tracks.iter().map(|t| BaseTrack {
-            id: t.id,
-            rel_path: t.rel_path.clone(),
-        });
+        let base = before.tracks.iter().map(|t| BaseTrack { id: t.id });
         let series = kinds(&[("series", "Macross")]);
         let tracks = before.tracks.iter();
         let body = Json(TagWrite {
