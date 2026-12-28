@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
@@ -6,7 +7,6 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade, scale } from 'svelte/transition';
 	import { coverUrl, type Album } from '#lib/api.ts';
-	import { accent, shade } from '#lib/color.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 
@@ -18,9 +18,8 @@
 		onplay: (album: Album) => void;
 		/** Open the album's context menu at a viewport position. */
 		onmenu: (album: Album, x: number, y: number) => void;
-		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `flagTitle` as tooltip. */
-		flag?: string | null;
-		flagTitle?: string;
+		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `title` as tooltip. */
+		flag?: { text: string; title: string } | null;
 		/** Albums are being selected: a click selects this one rather than opening it. */
 		selecting?: boolean;
 		/** Selected. */
@@ -39,8 +38,7 @@
 		onopen,
 		onplay,
 		onmenu,
-		flag = null,
-		flagTitle,
+		flag,
 		selecting = false,
 		checked = false,
 		onselect,
@@ -75,10 +73,9 @@
 </script>
 
 <article
-	class={['card', { selecting, checked, waiting: busy === 'waiting' }]}
+	class={['card cover-colors', { selecting, checked, waiting: busy === 'waiting' }]}
 	data-album={album.id}
-	style:--tint={shade(album.color, 16)}
-	style:--glow={accent(album.color)}
+	style:--cover={album.color}
 	oncontextmenu={(e) => {
 		e.preventDefault();
 		onmenu(album, e.clientX, e.clientY);
@@ -125,16 +122,16 @@
 				<span class="placeholder" aria-hidden="true"><Disc3 size={40} strokeWidth={1.25} /></span>
 			{/if}
 			{#if flag}
-				<span class="flag" title={flagTitle} transition:scale={{ start: 0.6, duration: 220 }}>
+				<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
 					<CircleAlert size={13} strokeWidth={2.2} />
-					{flag}
+					{flag.text}
 				</span>
 			{/if}
 			{#if playing}
-				<span class="now" aria-hidden="true"><i></i><i></i><i></i></span>
+				<span class="now cover-colors" aria-hidden="true"><AudioLines size={18} /></span>
 			{/if}
 			{#if busy === 'saving'}
-				<span class="saving" title="Saving tags…" transition:fade={{ duration: 180 }}>
+				<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
 					<LoaderCircle size={22} />
 				</span>
 			{/if}
@@ -311,11 +308,6 @@
 	.saving :global(svg) {
 		animation: spin 900ms linear infinite;
 	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 	.selecting .flag {
 		left: 40px;
 		max-width: calc(100% - 48px);
@@ -346,27 +338,13 @@
 		left: 10px;
 		bottom: 10px;
 		display: flex;
-		align-items: flex-end;
-		gap: 3px;
-		height: 18px;
 		padding: 5px 6px;
-		box-sizing: content-box;
 		border-radius: 8px;
-		background: rgb(0 0 0 / 0.55);
+		/* It is dark in both themes, so it takes the dark one's accent. */
+		color-scheme: dark;
+		color: var(--glow);
+		background: rgb(0 0 0 / 0.75);
 		backdrop-filter: blur(8px);
-	}
-	.now i {
-		width: 3px;
-		height: 100%;
-		border-radius: 2px;
-		background: var(--glow);
-	}
-	/* Still: moving bars have the whole window redrawn on every frame while music plays. */
-	.now i:nth-child(1) {
-		height: 60%;
-	}
-	.now i:nth-child(3) {
-		height: 40%;
 	}
 
 	.meta {

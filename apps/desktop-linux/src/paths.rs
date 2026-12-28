@@ -24,9 +24,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The web view's data: local storage and the like
-/// (`~/.local/share/io.github.brpjerry.coversync/webengine`). The builds on
-/// WebKitGTK kept theirs in the folder above, in WebKit's own format, which
-/// Qt WebEngine can't read: a server's settings in local storage start anew.
+/// (`~/.local/share/io.github.brpjerry.coversync/webengine`).
 pub fn storage_dir() -> PathBuf {
     base("XDG_DATA_HOME", ".local/share", from_env)
         .join(APP_ID)

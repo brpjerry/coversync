@@ -196,11 +196,10 @@ fn read(stat: &FileStat, custom: &[CustomTag]) -> Result<IndexedFile> {
     Ok((stat.clone(), id, dir, t))
 }
 
-/// Index what a tag save wrote and moved, all in one transaction with the
-/// moves (see [`Library::upsert_moving`]), after reading every file: one
-/// that can't be read leaves the index as it was. `moved` pairs Library
-/// tracks' old paths with their new, and `batch` names the record of those
-/// moves, which goes with them.
+/// Index what a tag save wrote and moved, in one transaction with the moves
+/// (see [`Library::upsert_moving`]): `moved` pairs the tracks' old paths with
+/// their new, and `batch` names their record. A file that can't be read leaves
+/// the index as it was.
 pub fn index_moved(
     lib: &Library,
     files: Vec<FileStat>,

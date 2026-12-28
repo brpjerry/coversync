@@ -7,15 +7,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -23,12 +26,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +55,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,7 +80,6 @@ val edge: BorderStroke
 val Int.withText: Dp
     @Composable get() = with(LocalDensity.current) { sp.toDp() }
 
-/** A round button with an icon. */
 @Composable
 fun RoundButton(
     @DrawableRes icon: Int,
@@ -101,11 +107,50 @@ fun Pill(onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false
     border = if (on) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else edge,
 ) {
     Row(
-        Modifier.defaultMinSize(minHeight = 40.dp).padding(PaddingValues(horizontal = 14.dp, vertical = 8.dp)),
+        Modifier.defaultMinSize(minHeight = 40.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         Arrangement.spacedBy(8.dp),
         Alignment.CenterVertically,
         content,
     )
+}
+
+@Composable
+fun PillText(text: String, modifier: Modifier = Modifier) = Text(
+    text, modifier,
+    fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+)
+
+@Composable
+fun IconText(@DrawableRes icon: Int, text: String) {
+    Icon(painterResource(icon), null, Modifier.size(20.dp))
+    Spacer(Modifier.width(8.dp))
+    Text(text)
+}
+
+@Composable
+fun Confirm(title: String, text: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(title) },
+    text = { Text(text) },
+    confirmButton = {
+        TextButton({
+            onDismiss()
+            onConfirm()
+        }) { Text(action) }
+    },
+    dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+)
+
+/** Fills a page that has nothing to show, and says why. */
+@Composable
+fun Message(title: String, text: String, modifier: Modifier = Modifier, action: @Composable () -> Unit = {}) = Column(
+    modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 72.dp),
+    Arrangement.spacedBy(8.dp),
+    Alignment.CenterHorizontally,
+) {
+    Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    action()
 }
 
 /** A rounded field to search in, as [hint] says. */
@@ -153,7 +198,7 @@ fun SearchField(query: TextFieldState, hint: String, modifier: Modifier = Modifi
 
 /** An album's cover, or a disc on its color. */
 @Composable
-fun CoverImage(album: Album, modifier: Modifier = Modifier, corner: Dp = 14.dp, large: Boolean = false) {
+fun CoverImage(album: Album, modifier: Modifier = Modifier, corner: Dp, large: Boolean = false) {
     val tones = tones(album.color)
     val shape = RoundedCornerShape(corner)
     var missing by remember(album.coverVersion) { mutableStateOf(album.coverVersion == null) }
@@ -201,9 +246,8 @@ fun HereMark(here: Int, of: Int, color: Color, modifier: Modifier = Modifier) {
 /** In words, for the album's page and for who can't see the mark. */
 fun hereWords(here: Int, of: Int): String = if (here == 0) "Not on this phone yet" else "$here of $of tracks on this phone"
 
-/** [HereMark] on a cover. */
 @Composable
-fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier, size: Dp = 28.dp) = Box(
+fun HereBadge(here: Int, of: Int, modifier: Modifier = Modifier, size: Dp) = Box(
     modifier.size(size).background(Color.Black.copy(alpha = 0.75f), CircleShape)
         .semantics { contentDescription = hereWords(here, of) },
     Alignment.Center,

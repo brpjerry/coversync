@@ -27,10 +27,7 @@ class DevicesStore {
 	/** Devices whose change is being saved. */
 	busy = $state<Record<number, boolean>>({});
 
-	/**
-	 * Bumped by each load and each change: a load answered after a change
-	 * started may have read the list before it, so it's dropped.
-	 */
+	/** Bumped by each load: only the newest one's answer counts. */
 	#version = 0;
 
 	async load() {
@@ -148,51 +145,34 @@ class DevicesStore {
 		}
 	}
 
-	#put(device: Device) {
-		const i = this.list.findIndex((d) => d.id === device.id);
-		// A change's answer leaves out the sync settings, which stay.
-		if (i >= 0) this.list[i] = { ...this.list[i], ...device };
-		else this.list.push(device);
-	}
-
-	/** Run a change to one device; says what went wrong, and returns whether it worked. */
-	async #change(id: number, run: () => Promise<Device | void>) {
+	/**
+	 * Run a change to one device, and read the list again; says what went wrong,
+	 * and returns whether it worked.
+	 */
+	async #change(id: number, run: () => Promise<unknown>) {
 		this.busy[id] = true;
-		this.#version++;
+		let done = true;
 		try {
-			const device = await run();
-			this.#version++;
-			if (device) this.#put(device);
-			return true;
+			await run();
 		} catch (e) {
 			toast((e as Error).message, 'error', 6000);
-			return false;
-		} finally {
-			delete this.busy[id];
-			// A load answered during the change was dropped, and the device
-			// may be gone or changed elsewhere: read the list again.
-			void this.load();
+			done = false;
 		}
+		await this.load();
+		delete this.busy[id];
+		return done;
 	}
 
-	update(id: number, change: { name?: string; scope?: Scope }) {
-		return this.#change(id, () => api.updateDevice(id, change));
+	update(id: number, name: string, scope: Scope) {
+		return this.#change(id, () => api.updateDevice(id, { name, scope }));
 	}
 
 	saveSync(id: number, settings: DeviceSettings) {
-		return this.#change(id, async () => {
-			const sync = await api.saveDeviceSync(id, settings);
-			const device = this.list.find((d) => d.id === id);
-			// Not over newer settings a reload already brought.
-			if (device && (!device.sync || device.sync.version <= sync.version)) device.sync = sync;
-		});
+		return this.#change(id, () => api.saveDeviceSync(id, settings));
 	}
 
 	remove(id: number) {
-		return this.#change(id, async () => {
-			await api.removeDevice(id);
-			this.list = this.list.filter((d) => d.id !== id);
-		});
+		return this.#change(id, () => api.removeDevice(id));
 	}
 }
 
@@ -200,7 +180,6 @@ export const devices = new DevicesStore();
 
 const PLATFORMS: Record<string, string> = {
 	android: 'Android',
-	ios: 'iOS',
 	linux: 'Linux',
 	windows: 'Windows',
 	macos: 'macOS',
@@ -209,9 +188,7 @@ const PLATFORMS: Record<string, string> = {
 
 /** "Android" for "android"; anything else as the device said it. */
 export function platformName(p: string) {
-	const key = p.toLowerCase();
-	// Only the names listed: not "constructor" or "__proto__" from the object itself.
-	return Object.hasOwn(PLATFORMS, key) ? PLATFORMS[key] : p;
+	return PLATFORMS[p.toLowerCase()] ?? p;
 }
 
 export const SCOPES: Record<Scope, { label: string; description: string }> = {

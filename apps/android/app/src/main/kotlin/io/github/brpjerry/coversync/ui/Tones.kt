@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.toColorInt
 
-/** What a cover's main color gives its album, as in the web UI (its color.ts). */
+/** What a cover's main color gives its album. */
 data class Tones(
     /** Vivid and readable on the background. */
     val accent: Color,

@@ -1,9 +1,6 @@
-//! Clients for the AcoustID and MusicBrainz web services, each kept to the
-//! request rate the service asks for (AcoustID 3 a second, MusicBrainz 1),
-//! and for MusicBrainz's cover images on the Cover Art Archive (paced at 1 a
-//! second on its own throttle so covers don't queue behind lookups). Answers
-//! from AcoustID and MusicBrainz are saved in a [`LookupCache`] and used
-//! instead of asking again (see [`Client`]).
+//! Clients for AcoustID, MusicBrainz and the Cover Art Archive, each kept to
+//! its own request rate, so covers don't queue behind lookups. Answers from the
+//! first two are saved in a [`LookupCache`] (see [`Client`]).
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -49,7 +46,6 @@ impl Throttle {
         }
     }
 
-    /// Wait for the next request slot.
     fn wait(&self) {
         let mut next = self.next.lock();
         if let Some(at) = *next {
@@ -254,11 +250,9 @@ fn unreadable(service: &str, e: impl std::fmt::Display) -> Error {
 }
 
 impl Client<'_> {
-    /// Look up Chromaprint fingerprints, each with its audio's length in
-    /// seconds; the matches come back in the same order. `key` is the
-    /// AcoustID API key. Only fingerprints without saved matches are sent;
-    /// one AcoustID had no match for isn't saved, so it's asked about again
-    /// next time, in case AcoustID has learned the recording since.
+    /// Look up Chromaprint fingerprints with their audio's lengths in seconds;
+    /// matches come back in the same order. Only ones without a saved match are
+    /// sent: one AcoustID didn't know is asked about again next time.
     pub fn lookup(
         &self,
         key: &str,
@@ -377,10 +371,9 @@ impl Client<'_> {
         self.release_search_by(&phrase(album), ids)
     }
 
-    /// Releases matching words of `album` credited to any of the artists `ids`.
-    /// Used when an exact phrase search finds nothing (e.g. a local tag adding
-    /// "Single" or using different punctuation). Returns empty when `album` has
-    /// fewer than two terms, since a single-word title matches the phrase search.
+    /// Releases matching words of `album` by any of the artists `ids`, for when
+    /// the exact phrase finds nothing (other punctuation, an added "Single").
+    /// Empty for a one-word title, which the phrase search covers.
     pub fn search_releases_by_terms(
         &self,
         album: &str,
@@ -654,7 +647,6 @@ pub struct ReleaseGroup {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoverArtArchive {
-    /// There is a front cover image.
     #[serde(default)]
     pub front: bool,
 }
@@ -847,7 +839,6 @@ fn phrase(value: &str) -> String {
 
 const COVER_ART_URL: &str = "https://coverartarchive.org";
 
-/// Where a front cover came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverFrom {
@@ -902,10 +893,9 @@ fn fetch_image(url: &str, limit: usize, throttle: &Throttle) -> Result<Fetched> 
     }
 }
 
-/// The release's front cover from the Cover Art Archive, or failing that its
-/// release group's: the original, or the 1200 px version when the original
-/// is over `limit` bytes. None when neither has one. `release` is None when
-/// MusicBrainz already says it has no front cover.
+/// The release's front cover, or failing that its release group's; the 1200 px
+/// version when the original is over `limit` bytes. `release` is None when
+/// MusicBrainz already says it has none.
 pub fn front_cover(
     release: Option<&str>,
     group: Option<&str>,

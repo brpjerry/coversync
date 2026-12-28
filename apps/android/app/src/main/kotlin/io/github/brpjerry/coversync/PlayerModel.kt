@@ -14,20 +14,20 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
 
@@ -66,17 +66,14 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     val open: StateFlow<Boolean> = _open.asStateFlow()
 
     /** The current track's album, unless the Library no longer has it. */
-    val album: StateFlow<Album?> = combine(app.library.catalog, _now.map { it?.track?.track }.distinctUntilChanged()) { catalog, id ->
+    val album: StateFlow<Album?> = combine((app as App).library.catalog, _now.map { it?.track?.track }.distinctUntilChanged()) { catalog, id ->
         catalog?.albums?.find { album -> album.tracks.any { it.id == id } }
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Whether it has been out of sound for longer than a file or a good connection takes. */
-    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    @kotlin.OptIn(FlowPreview::class)
     val waiting: StateFlow<Boolean> = _now.map { it != null && it.playing && it.buffering }.distinctUntilChanged()
-        .transformLatest {
-            if (it) delay(2.seconds)
-            emit(it)
-        }
+        .debounce { if (it) 2.seconds else Duration.ZERO }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
@@ -88,8 +85,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
             look(events = null)
         }
     }
-
-    private val Application.library get() = (this as App).library
 
     private fun MediaController.look(events: Player.Events?) {
         _now.value = currentMediaItem?.queued()?.let {
@@ -155,7 +150,6 @@ class PlayerModel(app: Application) : AndroidViewModel(app) {
     /** Goes there within the track. By its index, as it works before the track is opened, too. */
     fun seekTo(position: Long) = use { seekTo(currentMediaItemIndex, position) }
 
-    /** Plays the track at [index]. */
     fun jumpTo(index: Int) = use {
         seekToDefaultPosition(index)
         prepare()

@@ -5,7 +5,8 @@
 	import { cubicOut } from 'svelte/easing';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
-	import { flat, move, place, typed, type Option, type OptionGroup } from '#lib/listbox.ts';
+	import { measure } from '#lib/anchored.ts';
+	import { flat, move, typed, type Option, type OptionGroup } from '#lib/listbox.ts';
 
 	interface Props {
 		/** What it's for, read out with the value in use. */
@@ -15,22 +16,12 @@
 		/** Another option was chosen. The value shown stays `value`. */
 		onchoose: (value: V) => void;
 		id?: string;
-		title?: string;
-		/** `changed` and `elsewhere` mark it as they do inputs; `bare` leaves the box to what it's in. */
+		/** `changed` marks it as it does inputs; `bare` leaves the box to what it's in. */
 		class?: ClassValue;
 		/** Its value has to change before saving. */
 		invalid?: boolean;
 	}
-	let {
-		label,
-		value,
-		options,
-		onchoose,
-		id,
-		title,
-		class: className,
-		invalid = false
-	}: Props = $props();
+	let { label, value, options, onchoose, id, class: className, invalid = false }: Props = $props();
 
 	const uid = $props.id();
 	let all = $derived(flat(options));
@@ -90,7 +81,6 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.isComposing) return;
 		const chord = e.ctrlKey || e.metaKey;
 		const letter = e.key.length === 1 && !chord && !e.altKey;
 		if (e.repeat && ['Enter', ' ', 'Escape'].includes(e.key)) {
@@ -135,45 +125,25 @@
 		if (e.key === ' ') e.preventDefault();
 	}
 
-	/** Shows the list over everything else, and keeps it by the button while it's open. */
+	/** Shows the list over everything else, and closes it when the button moves on. */
 	function shown(layer: HTMLElement) {
 		// The top layer: no dialog's scrolling or movement clips or shifts it, and
 		// it's still in the dialog for screen readers, which ignore what's outside.
 		layer.showPopover?.();
-		const follow = () => {
-			if (!button || !list) return;
-			const r = button.getBoundingClientRect();
-			// Gone, with a dialog hidden for another one, or out of the window.
-			if ((!r.width && !r.height) || r.bottom < 0 || r.top > innerHeight) return (open = false);
-			list.style.minWidth = `${Math.min(r.width, innerWidth - 16)}px`;
-			const p = place(
-				r,
-				{
-					width: list.offsetWidth,
-					height: list.scrollHeight + list.offsetHeight - list.clientHeight
-				},
-				{ width: innerWidth, height: innerHeight }
-			);
-			list.style.left = `${p.left}px`;
-			list.style.top = `${p.top}px`;
-			list.style.maxHeight = `${p.height}px`;
-			list.style.transformOrigin = p.above ? 'bottom' : 'top';
-		};
-		untrack(() => {
-			follow();
-			reveal(true);
+		measure(list!, 380);
+		untrack(() => reveal(true));
+		// Gone, with a dialog hidden for another one, or out of the window.
+		const seen = new IntersectionObserver(([e]) => {
+			if (!e.isIntersecting) open = false;
 		});
-		let frame = requestAnimationFrame(function next() {
-			follow();
-			frame = requestAnimationFrame(next);
-		});
+		seen.observe(button!);
 		// Scrolling what the button is in is moving on from it.
 		const scrolled = (e: Event) => {
 			if (button && (e.target as Node).contains(button)) open = false;
 		};
 		addEventListener('scroll', scrolled, true);
 		return () => {
-			cancelAnimationFrame(frame);
+			seen.disconnect();
 			removeEventListener('scroll', scrolled, true);
 		};
 	}
@@ -183,8 +153,8 @@
 	bind:this={button}
 	type="button"
 	{id}
-	{title}
 	class={['listbox', className, { invalid }]}
+	style:anchor-name="--{uid}"
 	role="combobox"
 	aria-label={label}
 	aria-haspopup="listbox"
@@ -240,7 +210,8 @@
 		<div
 			bind:this={list}
 			id="{uid}-list"
-			class="list"
+			class="list anchored"
+			style:position-anchor="--{uid}"
 			role="listbox"
 			aria-label={label}
 			in:scale={{ start: 0.96, duration: 140, easing: cubicOut }}
@@ -289,17 +260,9 @@
 	.listbox:hover {
 		border-color: var(--border-strong);
 	}
-	.listbox.elsewhere {
-		border-color: var(--warn-border);
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
-	}
 	.listbox.changed {
 		border-color: color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 8%, var(--surface));
-	}
-	/* Edited here and changed elsewhere too: the edit is on top. */
-	.listbox.changed.elsewhere {
-		background: color-mix(in oklab, var(--warn-surface) 70%, var(--surface));
 	}
 	.listbox:focus,
 	.listbox[aria-expanded='true'] {
@@ -336,7 +299,6 @@
 	.layer {
 		position: fixed;
 		inset: 0;
-		z-index: 1000;
 		width: auto;
 		height: auto;
 		margin: 0;
@@ -348,10 +310,10 @@
 		cursor: default;
 	}
 	.list {
-		position: absolute;
 		width: max-content;
-		max-width: min(560px, 100vw - 16px);
-		overflow-y: auto;
+		min-width: min(anchor-size(width), 100vw - 16px);
+		/* Room for 8 px at each side and for the page's scrollbar. */
+		max-width: min(560px, 100vw - 32px);
 		overscroll-behavior: contain;
 		padding: 6px;
 		border-radius: 14px;
@@ -380,10 +342,6 @@
 		/* Room for a finger. */
 		.option {
 			min-height: 44px;
-		}
-		/* Safari on phones only clicks what has a pointer. */
-		.layer {
-			cursor: pointer;
 		}
 	}
 	.option.at {

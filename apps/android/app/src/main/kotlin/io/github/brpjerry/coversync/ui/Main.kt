@@ -30,15 +30,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +50,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -106,21 +101,8 @@ fun Main(model: MainModel, library: LibraryModel, player: PlayerModel) {
 
     // A link can come from any web page, so it only ever leads to a question.
     link?.let {
-        AlertDialog(
-            onDismissRequest = model::dismissLink,
-            title = { Text("Pair with this server?") },
-            text = {
-                Text(
-                    it.server + if (pairing != null) {
-                        "\n\nThis replaces the pairing with ${pairing?.server}."
-                    } else {
-                        ""
-                    },
-                )
-            },
-            confirmButton = { TextButton({ model.pair(it.server, it.code) }) { Text("Pair") } },
-            dismissButton = { TextButton(model::dismissLink) { Text("Cancel") } },
-        )
+        val replaces = pairing?.let { old -> "\n\nThis replaces the pairing with ${old.server}." }.orEmpty()
+        Confirm("Pair with this server?", it.server + replaces, "Pair", model::dismissLink) { model.pair(it.server, it.code) }
     }
 }
 
@@ -212,22 +194,16 @@ private fun Paired(model: MainModel, library: LibraryModel, player: PlayerModel,
                     when {
                         place.part == Part.SYNC -> Page("Sync", { go(Part.LIBRARY) }) { SyncScreen(model, library) }
                         place.part == Part.SETTINGS -> Page("Settings", { go(Part.LIBRARY) }) { SettingsScreen(model, pairing) }
-                        // Set closer than Material's body text, as the web UI is.
-                        else -> ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
-                            if (place.album != null) {
-                                // Going from one album to another starts at the top of its page.
-                                key(place.album.tracks.first().id) {
-                                    AlbumScreen(place.album, files, player, cover(place.album.id)) { open = null }
-                                }
-                            } else {
-                                LibraryScreen(
-                                    model, library, grid, player, cover,
-                                    onOpen = { open = it.tracks.first().id },
-                                    onMenu = { scope.launch { menu.open() } },
-                                    onSync = { go(Part.SYNC) },
-                                )
-                            }
+                        // Going from one album to another starts at the top of its page.
+                        place.album != null -> key(place.album.tracks.first().id) {
+                            AlbumScreen(place.album, files, player, cover(place.album.id)) { open = null }
                         }
+                        else -> LibraryScreen(
+                            model, library, grid, player, cover,
+                            onOpen = { open = it.tracks.first().id },
+                            onMenu = { scope.launch { menu.open() } },
+                            onSync = { go(Part.SYNC) },
+                        )
                     }
                 }
             }

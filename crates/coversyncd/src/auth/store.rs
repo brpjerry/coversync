@@ -83,7 +83,6 @@ const DEVICE_REFRESH: i64 = 60;
 /// App tokens start with this, so they're easy to spot in logs and secret scanners.
 pub const TOKEN_PREFIX: &str = "cst_";
 
-/// What a device or session may do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -152,7 +151,6 @@ pub fn random_secret() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// A new app token: `cst_` and 32 random bytes in base64url.
 pub fn new_token() -> String {
     format!("{TOKEN_PREFIX}{}", random_secret())
 }
@@ -166,8 +164,7 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
     Ok(hash.to_string())
 }
 
-/// Whether `password` is the one `stored` was made from. A hash that can't
-/// be read matches nothing.
+/// A hash that can't be read matches nothing.
 pub fn verify_password(password: &str, stored: &str) -> bool {
     match PasswordHash::new(stored) {
         Ok(hash) => Argon2::default()
@@ -261,8 +258,6 @@ pub struct Store {
 }
 
 impl Store {
-    /// Open the login tables in the local database at `path`, creating them
-    /// if need be.
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
@@ -306,11 +301,9 @@ impl Store {
         Ok(replaced)
     }
 
-    /// Start a password login's session, if `checked` (the hash the password
-    /// was checked against) is still the stored one. Comparing and inserting
-    /// in one statement orders it against a reset: before it, the reset ends
-    /// the session; after it, nothing matches. Returns the session id for
-    /// the cookie; only its hash is kept.
+    /// Start a session if `checked` (the hash the password was checked against)
+    /// is still the stored one, and return its id for the cookie. One
+    /// statement, so a password reset can't slip in between.
     pub fn create_password_session(
         &self,
         checked: &str,
@@ -424,11 +417,9 @@ impl Store {
             .optional()
     }
 
-    /// Issue a token to a device that redeemed a pairing code. Returns the
-    /// device's id and the token; only the token's hash is kept. A device
-    /// that replaces another takes over its entry, revoked or not: the id
-    /// and whatever hangs off it stay, while the old token ends. `None` if
-    /// that entry has been removed meanwhile: a device removed by hand
+    /// Issue a token to a device that redeemed a code, and return its id and
+    /// the token. One that replaces another takes over its id and settings, and
+    /// the old token ends. `None` if that one has been removed meanwhile: it
     /// doesn't come back.
     pub fn pair_device(
         &self,
@@ -510,12 +501,10 @@ impl Store {
         Ok(found == 1)
     }
 
-    /// A device's sync settings, if there is such a device.
     pub fn device_sync(&self, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
         device_sync(&self.conn.lock(), id)
     }
 
-    /// Every device's sync settings, by device.
     pub fn device_syncs(&self) -> rusqlite::Result<HashMap<i64, DeviceSync>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
@@ -607,7 +596,6 @@ impl Store {
     }
 }
 
-/// A device's sync settings, if there is such a device.
 fn device_sync(conn: &Connection, id: i64) -> rusqlite::Result<Option<DeviceSync>> {
     conn.query_row(
         "SELECT s.version, s.settings

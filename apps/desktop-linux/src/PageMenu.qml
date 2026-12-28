@@ -121,9 +121,7 @@ Item {
         acceptedButtons: Qt.AllButtons
         hoverEnabled: true
         onPressed: menu.close()
-        onWheel: function (wheel) {
-            menu.close();
-        }
+        onWheel: menu.close()
     }
 
     Rectangle {

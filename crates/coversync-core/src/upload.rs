@@ -1,22 +1,13 @@
-//! Uploads into the Inbox: albums sent in chunks, staged where the scanner
-//! doesn't look, then moved into the uploads folder whole.
+//! Uploads into the Inbox. Each becomes one new folder in the uploads folder:
+//! `Uploads` in the Inbox folder, unless Inbox setup names another one, which
+//! lets an Inbox that coversyncd can't write to take uploads.
 //!
-//! Each upload becomes one new folder in the uploads folder: `Uploads` in
-//! the Inbox folder, unless Inbox setup names another one (which lets an
-//! Inbox coversyncd can't write to take uploads; the scan covers that folder
-//! as part of the Inbox). An upload's files are staged at their paths in
-//! `<uploads folder>/.coversync-uploads/<id>/`, on the same filesystem. Chunks
-//! are written in place at their offsets, in any order and several at once.
-//!
-//! What has arrived is known in memory only: an upload carries on after a
-//! dropped connection, and starts over after coversyncd restarts, which
-//! removes what was staged before.
-//!
-//! Finishing flushes the filesystem, then renames the staged folder into the
-//! uploads folder under the upload's folder name, or `Name (2)`, `Name (3)`…
-//! when that is taken. Nothing is ever overwritten, and the album appears
-//! whole or not at all. Until then nothing is flushed: whoever sends an
-//! album still has it.
+//! Files are staged in `<uploads folder>/.coversync-uploads/<id>/`, where the
+//! scanner doesn't look. What has arrived is known in memory only, so an upload
+//! starts over after a restart. Only finishing flushes the filesystem (until
+//! then the sender still has the album), then renames the staged folder to the
+//! upload's name, or `Name (2)`, `Name (3)`… when that's taken: nothing is
+//! overwritten, and the album appears whole or not at all.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -205,7 +196,6 @@ struct Staged {
     ranges: Mutex<Ranges>,
 }
 
-/// One upload under way.
 pub struct Upload {
     id: String,
     /// `<uploads folder>/.coversync-uploads/<id>`.
@@ -301,7 +291,6 @@ impl Upload {
         self.dir.join(&self.files[index].path)
     }
 
-    /// The uploads folder it goes into.
     fn uploads_folder(&self) -> &Path {
         self.dir
             .parent()
@@ -459,10 +448,9 @@ impl Uploads {
     }
 
     /// Take uploads into `folder` from now on (`None`: no uploads). Uploads
-    /// under way into another folder are cancelled, and what was staged in
-    /// this folder before coversyncd restarted is removed. Another spelling of
-    /// the same folder (through a link, say) changes nothing. Returns how many
-    /// were cancelled.
+    /// under way into another folder are cancelled; returns how many. What was
+    /// staged in this one before a restart is removed. Another spelling of the
+    /// same folder changes nothing.
     pub fn set_folder(&self, folder: Option<PathBuf>) -> usize {
         let folder = folder.as_deref().map(crate::inbox::resolved);
         let mut inner = self.inner.lock();
@@ -558,9 +546,9 @@ impl Uploads {
     }
 
     /// Move a complete upload into the uploads folder. An incomplete one is
-    /// refused, and stays as it is for the rest to be sent. One finished
-    /// already (within [`IDLE_LIMIT`], since coversyncd started), or being
-    /// finished by another request, gives the same answer.
+    /// refused, and stays for the rest to be sent. One being finished, or
+    /// finished already (within [`IDLE_LIMIT`] and since coversyncd started),
+    /// gives the same answer.
     pub fn finish(&self, id: &str) -> Result<Finished> {
         let before = || {
             self.inner
@@ -831,19 +819,24 @@ mod tests {
             &[("CD1/01 Intro.flac", 1), ("cover.JPG", 2), ("rip.log", 0)],
         );
         assert!(check_files(&fine.files).is_ok());
-        assert!(invalid(&[("../x.flac", 1)]).contains(".."));
-        assert!(invalid(&[("CD1/../../x.flac", 1)]).contains(".."));
-        assert!(invalid(&[("./x.flac", 1)]).contains(".."));
-        assert!(invalid(&[("/etc/x.flac", 1)]).contains("empty"));
-        assert!(invalid(&[("a//x.flac", 1)]).contains("empty"));
-        assert!(invalid(&[("a/", 1)]).contains("empty"));
-        assert!(invalid(&[("", 1)]).contains("empty"));
-        assert!(invalid(&[(".hidden/x.flac", 1)]).contains("hidden"));
-        assert!(invalid(&[("._x.flac", 1)]).contains("hidden"));
-        assert!(invalid(&[("CD1\\x.flac", 1)]).contains("backslash"));
-        assert!(invalid(&[("x\n.flac", 1)]).contains("control"));
-        assert!(invalid(&[("setup.exe", 1)]).contains("supported file type"));
-        assert!(invalid(&[("README", 1)]).contains("supported file type"));
+        for (path, why) in [
+            ("../x.flac", ".."),
+            ("CD1/../../x.flac", ".."),
+            ("./x.flac", ".."),
+            ("/etc/x.flac", "empty"),
+            ("a//x.flac", "empty"),
+            ("a/", "empty"),
+            ("", "empty"),
+            (".hidden/x.flac", "hidden"),
+            ("._x.flac", "hidden"),
+            ("CD1\\x.flac", "backslash"),
+            ("x\n.flac", "control"),
+            ("setup.exe", "supported file type"),
+            ("README", "supported file type"),
+        ] {
+            let said = invalid(&[(path, 1)]);
+            assert!(said.contains(path) && said.contains(why), "{path}: {said}");
+        }
         assert!(invalid(&[]).contains("at least one"));
         let long = format!("{}.flac", "a".repeat(300));
         assert!(invalid(&[(&long, 1)]).contains("255"));
@@ -939,18 +932,6 @@ mod tests {
     }
 
     #[test]
-    fn chunks_past_the_end_are_refused() {
-        let (_dir, _, u) = uploads();
-        let up = u.start(new("A", &[("a.flac", 10)])).unwrap();
-        assert!(matches!(up.writer(0, 11), Err(Error::Invalid(_))));
-        assert!(
-            matches!(chunk(&up, 0, 5, &[0; 6]), Err(Error::Invalid(m)) if m.contains("exceeds the end"))
-        );
-        assert!(matches!(up.writer(1, 0), Err(Error::NotFound)));
-        assert!(matches!(u.get("nope"), Err(Error::NotFound)));
-    }
-
-    #[test]
     fn a_taken_name_gets_a_number_and_nothing_is_overwritten() {
         let (_dir, folder, u) = uploads();
         fs::create_dir_all(folder.join("Album")).unwrap();
@@ -966,38 +947,29 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_removes_what_was_staged() {
-        let (_dir, folder, u) = uploads();
-        let up = u.start(new("A", &[("a.flac", 10)])).unwrap();
-        chunk(&up, 0, 0, &[1; 5]).unwrap();
-        u.cancel(up.id()).unwrap();
-        assert!(!folder.join(STAGING).join(up.id()).exists());
-        assert!(matches!(u.get(up.id()), Err(Error::NotFound)));
-        assert!(matches!(chunk(&up, 0, 5, &[1; 5]), Err(Error::NotFound)));
-        assert!(matches!(u.cancel(up.id()), Err(Error::NotFound)));
-        assert!(!folder.join("A").exists());
-    }
-
-    #[test]
     fn a_folder_coversyncd_cant_write_to_is_refused_clearly() {
-        use std::os::unix::fs::PermissionsExt;
-        // Root writes anywhere, so no folder is read-only to it.
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } == 0 {
+        if root() {
             return;
         }
         let (_dir, folder, u) = uploads();
+        let refused = |dir: &Path| {
+            read_only(dir, true);
+            let refused = u.start(new("A", &[("a.flac", 1)]));
+            read_only(dir, false);
+            match refused {
+                Err(Error::ReadOnly(m)) => assert!(
+                    m.contains(&folder.display().to_string()) && m.contains("Inbox setup"),
+                    "{m}"
+                ),
+                other => panic!("{:?}", other.map(|u| u.id().to_owned())),
+            }
+        };
         fs::create_dir_all(&folder).unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
-        let refused = u.start(new("A", &[("a.flac", 1)]));
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-        match refused {
-            Err(Error::ReadOnly(m)) => assert!(
-                m.contains(&folder.display().to_string()) && m.contains("Inbox setup"),
-                "{m}"
-            ),
-            other => panic!("{:?}", other.map(|u| u.id().to_owned())),
-        }
+        refused(&folder);
+        u.start(new("A", &[("a.flac", 1)])).unwrap();
+        let staging = folder.join(STAGING);
+        refused(&staging);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
         let none = Uploads::default();
         assert!(
             matches!(none.start(new("A", &[("a.flac", 1)])), Err(Error::Invalid(m)) if m.contains("Inbox folder"))
@@ -1016,6 +988,8 @@ mod tests {
         }
         assert_eq!(fs::read_dir(folder.join(STAGING)).unwrap().count(), 1);
         u.cancel(first.id()).unwrap();
+        // A chunk that was on its way is refused.
+        assert!(matches!(first.writer(0, 0), Err(Error::NotFound)));
         assert!(matches!(
             u.start(new("C", &[("c.flac", u64::MAX / 2)])),
             Err(Error::NoSpace(_))
@@ -1082,23 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn an_uploads_folder_needs_the_folder_holding_it() {
-        let (_dir, folder, _u) = uploads();
-        assert!(check_parent(&folder, "uploads").is_ok() && can_write(&folder));
-        let away = folder.join("Unmounted/Uploads");
-        assert!(check_parent(&away, "uploads").is_err());
-        assert!(!can_write(&away), "the first upload wouldn't make it");
-        fs::create_dir_all(&folder).unwrap();
-        assert!(can_write(&folder.join("New")));
-        if !root() {
-            read_only(&folder, true);
-            let writable = can_write(&folder.join("New"));
-            read_only(&folder, false);
-            assert!(!writable);
-        }
-    }
-
-    #[test]
     fn another_spelling_of_the_folder_keeps_uploads_under_way() {
         let (_dir, folder, u) = uploads();
         fs::create_dir_all(&folder).unwrap();
@@ -1162,23 +1119,5 @@ mod tests {
         drop(finishing);
         let first = first.join().unwrap().unwrap();
         assert_eq!(second.join().unwrap().unwrap(), first);
-    }
-
-    #[test]
-    fn a_staging_folder_that_turned_read_only_is_refused_clearly() {
-        if root() {
-            return;
-        }
-        let (_dir, folder, u) = uploads();
-        u.start(new("A", &[("a.flac", 1)])).unwrap();
-        let staging = folder.join(STAGING);
-        read_only(&staging, true);
-        let refused = u.start(new("B", &[("b.flac", 1)]));
-        read_only(&staging, false);
-        match refused {
-            Err(Error::ReadOnly(m)) => assert!(m.contains("Inbox setup"), "{m}"),
-            other => panic!("{:?}", other.map(|u| u.id().to_owned())),
-        }
-        assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
     }
 }

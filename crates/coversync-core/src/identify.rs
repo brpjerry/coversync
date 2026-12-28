@@ -1,13 +1,9 @@
 //! Smart suggestions: identify an Inbox album on MusicBrainz, by its audio
-//! (Chromaprint fingerprints looked up on AcoustID) where possible and by its
-//! tags otherwise, then propose MusicBrainz's values for its tags: changes
-//! where a tag differs, and values for tags that are empty.
+//! (fingerprints looked up on AcoustID) or its tags, and propose MusicBrainz's
+//! values.
 //!
-//! `identify` does the slow part once (reading, fingerprinting, lookups) and
-//! keeps it as `Evidence`, so `suggest` can switch to another release with a
-//! single MusicBrainz request. Lookups are answered from the
-//! [`LookupCache`] where they were made before, so an album identified once
-//! is identified again without asking either service.
+//! `identify` does the slow part once and keeps it as `Evidence`, so `suggest`
+//! can switch to another release without repeating it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -33,10 +29,9 @@ const FILL_ONLY: &[&str] = &["genre", "language", "script", "compilation", "acou
 /// AcoustID matches scoring below this are ignored.
 const MIN_SCORE: f64 = 0.5;
 
-/// What a recording credited to the album's own artist counts on top of its
-/// fingerprint score: as much again, more than a release's exact track count
-/// earns, so a cover AcoustID has merged into the same track (another
-/// artist's single of the song) doesn't win over the album's own release.
+/// What a recording credited to the album's own artist adds to its fingerprint
+/// score: more than an exact track count earns, so a cover that AcoustID merged
+/// into the same track doesn't win over the album's own release.
 const SAME_ARTIST: f64 = 1.0;
 /// MusicBrainz search results scoring below this (out of 100) are ignored.
 const MIN_SEARCH_SCORE: u32 = 70;
@@ -252,7 +247,6 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    /// The release chosen automatically for this evidence, if any.
     pub fn auto_release(&self) -> Option<&str> {
         self.auto_release.as_deref()
     }
@@ -768,10 +762,9 @@ fn audio_candidates(
             })
             .then_with(|| a.1.release.id.cmp(&b.1.release.id))
     });
-    // Trust an audio candidate only when it covers at least half of recognized
-    // tracks and either covers at least half of the album or is corroborated
-    // by at least two distinct tracks (a single shared track on a 3+ track
-    // album can easily belong to an unrelated solo album or compilation).
+    // Trust an audio candidate only with half of the recognized tracks, and
+    // with half of the album or two distinct tracks: one shared track on a
+    // larger album can belong to an unrelated compilation.
     let trusted = ranked.first().is_some_and(|(_, t)| {
         let matched = t.matched_count();
         matched > 0 && matched * 2 >= recognized && (matched * 2 >= tracks.len() || matched >= 2)
@@ -1243,13 +1236,11 @@ fn should_auto_select(tracks: &[Local], method: Method, trusted: bool, best: &Ca
         .is_some_and(|a| !a.is_empty() && a == title_key(&best.title))
 }
 
-/// Suggest tags from release `release_id`; `chosen` when picked by hand.
-/// With `romanize`, titles and names that don't sort A–Z are suggested in
-/// Latin script where MusicBrainz has them, written as its options say.
-/// Tags with several values have them joined by `split`'s separator, and
-/// names are split at its phrases (on the album's side too). Releases are
-/// fetched as `identify` fetched the evidence: from `cache` where they were
-/// fetched before, unless it asked the services again.
+/// Suggest tags from release `release_id`; `chosen` when picked by hand. With
+/// `romanize`, titles and names that don't sort A–Z are suggested in Latin
+/// script where MusicBrainz has them. Values are joined and names split as
+/// `split` says. A release fetched before comes from `cache`, unless `identify`
+/// asked the services again.
 pub fn suggest(
     evidence: &Evidence,
     cache: &LookupCache,
@@ -1465,10 +1456,9 @@ struct Slot<'a> {
     titles: Vec<String>,
 }
 
-/// Pair each local track with a release track: by fingerprint, then by
-/// ISRC, then by disc and track number (when the release has as many tracks
-/// as the album and the fingerprint/ISRC pairs back the numbering up), then
-/// by title. Returns (medium, track, how).
+/// Pair each local track with a release track: by fingerprint, ISRC, disc and
+/// track number (when the release is laid out like the album, unless the pairs
+/// so far contradict it), then title. Returns (medium, track, how).
 fn map_tracks(
     tracks: &[Local],
     release: &Release,
@@ -1836,13 +1826,9 @@ fn track_suggestions(
                 before
                     .is_some_and(|o| !title_key(o).is_empty() && title_key(current) == title_key(o))
             };
-            // A sort name sorts its artist: when the track's artist differs
-            // from MusicBrainz (and isn't just being romanized), mark the sort
-            // name as following that artist change rather than dropping it so
-            // the UI doesn't auto-tick it on its own, yet applies it if the
-            // user accepts MusicBrainz's artist. If the differing parent artist
-            // isn't suggested at all (e.g. kept in Latin over non-Latin), the
-            // sort name is dropped too.
+            // A sort name follows its artist: when the artist differs (in more
+            // than script), mark it so it isn't ticked on its own, and drop it
+            // when the artist itself isn't suggested.
             let disagrees = |parent: &str| {
                 let current = ours.get(parent).filter(|v| !v.trim().is_empty());
                 let theirs = values.iter().find(|(k, _)| *k == parent).map(|(_, v)| v);

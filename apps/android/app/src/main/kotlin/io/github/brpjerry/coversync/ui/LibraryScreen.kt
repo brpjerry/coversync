@@ -4,11 +4,9 @@ import android.text.format.DateUtils
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -65,7 +63,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -83,8 +80,9 @@ import io.github.brpjerry.coversync.Shown
 import io.github.brpjerry.coversync.Trouble
 import io.github.brpjerry.coversync.albums
 import io.github.brpjerry.coversync.count
+import io.github.brpjerry.coversync.doing
+import io.github.brpjerry.coversync.fraction
 import io.github.brpjerry.coversync.valueLabel
-import io.github.brpjerry.coversync.words
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -94,7 +92,6 @@ private val BAR = 48.dp
 private val BAR_ROOM = 8.dp
 
 /** The Library's albums. [cover] is put on each album's cover, for it to grow into the album's page. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     model: MainModel,
@@ -216,15 +213,15 @@ fun needsLook(model: MainModel): Boolean {
 @Composable
 private fun SyncButton(model: MainModel, onClick: () -> Unit) {
     val running by model.running.collectAsStateWithLifecycle()
-    val words = running?.words(LocalContext.current)
     val dot = needsLook(model)
     Box {
-        RoundButton(R.drawable.ic_sync, words?.title ?: if (dot) "Sync, needs attention" else "Sync", onClick)
+        RoundButton(R.drawable.ic_sync, running?.doing() ?: if (dot) "Sync, needs attention" else "Sync", onClick)
         val ring = Modifier.size(BAR)
+        val fraction = running?.fraction
         when {
-            words == null -> if (dot) Dot(Modifier.align(Alignment.TopEnd))
-            words.fraction == null -> CircularProgressIndicator(ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
-            else -> CircularProgressIndicator({ words.fraction }, ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
+            running == null -> if (dot) Dot(Modifier.align(Alignment.TopEnd))
+            fraction == null -> CircularProgressIndicator(ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
+            else -> CircularProgressIndicator({ fraction }, ring.clearAndSetSemantics {}, strokeWidth = 2.5.dp)
         }
     }
 }
@@ -286,12 +283,6 @@ private fun Controls(library: LibraryModel, shown: Shown) {
 
 @Composable
 private fun PillIcon(icon: Int, size: Int = 18) = Icon(painterResource(icon), null, Modifier.size(size.withText))
-
-@Composable
-private fun PillText(text: String, modifier: Modifier = Modifier) = Text(
-    text, modifier,
-    fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-)
 
 @Composable
 private fun StorageNotice(onSync: () -> Unit) = Surface(
@@ -363,21 +354,10 @@ private fun Nothing(library: LibraryModel, shown: Shown) {
 }
 
 @Composable
-private fun Message(title: String, text: String, action: @Composable () -> Unit = {}) = Column(
-    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 72.dp),
-    Arrangement.spacedBy(8.dp),
-    Alignment.CenterHorizontally,
-) {
-    Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    action()
-}
-
-@Composable
 private fun AlbumCard(
     album: Album, here: Int, needs: Boolean, playing: Boolean, dense: Float, gap: Dp, cover: Modifier, onClick: () -> Unit,
 ) = Column(
-    Modifier.clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick),
+    Modifier.clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
 ) {
     val scale = LocalDensity.current.fontScale
     Box {

@@ -1,10 +1,7 @@
-//! Bringing an Inbox album into the Library.
-//!
-//! `plan` reports what an import would do and what stands in its way: tags
-//! the rules or the folder structure need but the files lack, and problems
-//! such as a missing library folder. `execute` re-plans with the user's edits
-//! and, if nothing is missing, copies each file into place with the new tags,
-//! then places the album art as Library setup's art rule says.
+//! Bringing an Inbox album into the Library. `plan` reports what an import
+//! would do and what stands in its way; `execute` plans again with the user's
+//! edits and, if nothing is missing, copies the files with their new tags and
+//! places the album art.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -718,10 +715,8 @@ pub fn execute(
         .collect();
 
     let now = crate::now();
-    // Index the copies before the originals leave the Inbox, so a failure
-    // here leaves them where they were, and takes the copies back out. They
-    // count as added now, or at the album's Inbox date (Preserve
-    // modification date).
+    // Index the copies before the originals leave the Inbox, so a failure here
+    // takes the copies back out and leaves the originals.
     let added = Some(plan.added.unwrap_or(now));
     let stats = written
         .iter()
@@ -856,14 +851,11 @@ pub struct Undone {
     pub files: usize,
 }
 
-/// Undo the import of Library album `album_id`: its files leave the Library,
-/// and the Inbox files they were copied from, never changed, show again. A
-/// Move import's come back from the trash folder first. Only for an album
-/// every track of which is such a copy (see [`Library::import_links`]), and
-/// refused, with nothing changed, while any original is missing from the
-/// Inbox or trash folder. Edits made to the album in the Library go with it,
-/// and so does its cover file (the art rule's) from a folder left with
-/// nothing else.
+/// Undo the import of Library album `album_id`: delete its files, with any
+/// edits (and the art rule's cover file, from a folder left with nothing else),
+/// and show the Inbox files they were copied from again (a Move import's come
+/// back from the trash folder first). Refused, with nothing changed, unless
+/// every track has its original (see [`Library::import_links`]).
 pub fn undo(lib: &Library, covers: &CoverCache, album_id: &str) -> Result<Undone> {
     let progress = &Progress::default();
     let links = lib.import_links(album_id)?.ok_or_else(|| {

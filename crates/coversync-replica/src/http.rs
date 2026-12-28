@@ -30,11 +30,9 @@ pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Https = hyper_rustls::HttpsConnector<HttpConnector>;
 
-/// Where the server is, and how to talk to it.
 pub struct Server {
     /// The server's address, as paired: `https://host/coversync`.
     pub url: String,
-    /// The `Authorization` header that carries the device's token.
     pub authorization: HeaderValue,
 }
 
@@ -171,7 +169,6 @@ pub(crate) fn parse<R: DeserializeOwned>(body: &[u8]) -> Result<R, Error> {
     serde_json::from_slice(body).map_err(|e| Error::Protocol(e.to_string()))
 }
 
-/// The error a refused request stands for.
 pub(crate) fn refusal(status: StatusCode, body: &[u8]) -> Error {
     let problem: Option<Problem> = serde_json::from_slice(body).ok();
     let (code, message) = match problem {
@@ -192,7 +189,6 @@ pub(crate) fn refusal(status: StatusCode, body: &[u8]) -> Error {
     }
 }
 
-/// A body read to its end.
 pub(crate) async fn read_all(mut body: Incoming) -> Result<Bytes, Error> {
     let mut out = BytesMut::new();
     while let Some(chunk) = next_chunk(&mut body, IDLE_TIMEOUT).await? {

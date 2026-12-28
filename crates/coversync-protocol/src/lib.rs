@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 /// The API's version, in its paths.
 pub const VERSION: u32 = 1;
 
-/// Where the API's routes start.
 pub const PREFIX: &str = "/api/sync/v1";
 
 /// Most operations on one plan page.
@@ -78,7 +77,6 @@ pub struct Capabilities {
     /// The longest path, in UTF-8 bytes, relative to the sync folder. None:
     /// no limit beyond the names'.
     pub max_path_bytes: Option<u32>,
-    /// The longest name of a file or folder, in UTF-8 bytes.
     pub max_name_bytes: Option<u32>,
     /// The storage ignores case in names (FAT, exFAT, Android's shared
     /// storage). The server keeps such names apart for every device anyway.
@@ -396,7 +394,6 @@ pub struct Sampled {
     pub hash: Option<String>,
 }
 
-/// Files and their bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Count {
     pub files: u64,
@@ -416,7 +413,6 @@ pub struct ReconcileDone {
     pub other: Count,
 }
 
-/// How a sync ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -612,6 +608,12 @@ mod tests {
     fn samples_cover_the_size_and_the_ranges() {
         let data: Vec<u8> = (0..200u8).collect();
         let a = sample(&mut Cursor::new(&data), 200, &[[0, 10], [190, 200]]).unwrap();
+        // Of c800000000000000, 00 to 09 and be to c7, worked out apart from
+        // this code: apps of other versions have to get the same.
+        assert_eq!(
+            a,
+            "d65a099eae3877ad90b30b04015074671a15bbd1b727d857e14d61562a95b19a"
+        );
         let mut changed = data.clone();
         changed[100] = 0;
         // A byte outside the ranges doesn't count; one inside does.

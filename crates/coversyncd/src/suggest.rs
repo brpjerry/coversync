@@ -1,9 +1,6 @@
-//! Smart suggestions as background jobs. Identifying an album takes a few
-//! seconds (fingerprinting, rate-limited web lookups), so the import dialog
-//! starts a job and polls it for progress and the result. The lookups'
+//! Smart suggestions as background jobs: identifying an album takes a few
+//! seconds, so the import dialog starts a job and polls it. The lookups'
 //! answers are saved, so identifying the album again only fingerprints it.
-//! MusicBrainz's cover art is downloaded when the dialog asks for it, and
-//! cached.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,7 +24,6 @@ use crate::api::{ApiResult, blocking, serve_file};
 use crate::events::Notice;
 use crate::{AppState, Shared};
 
-/// Identification jobs by album id.
 #[derive(Default)]
 pub struct Jobs(Mutex<HashMap<String, Job>>);
 
@@ -245,7 +241,6 @@ pub async fn start_job(
     Ok(rx)
 }
 
-/// Start identifying an album, or report on the job already under way.
 pub async fn start(
     State(state): State<Shared>,
     Json(req): Json<IdentifyRequest>,
@@ -268,7 +263,6 @@ fn update(state: &Shared, album_id: &str, generation: u64, f: impl FnOnce(&mut J
         .is_some()
 }
 
-/// The album's identification job, as it stands.
 pub async fn status(
     State(state): State<Shared>,
     Path(album_id): Path<String>,
@@ -357,8 +351,7 @@ fn fetch_art(
     Ok(Some((meta, image)))
 }
 
-/// Download MusicBrainz's front cover for a release (once) and describe it;
-/// null when the Cover Art Archive has none.
+/// Null when the Cover Art Archive has none.
 pub async fn art(
     State(state): State<Shared>,
     Path(release): Path<String>,
@@ -371,7 +364,6 @@ pub async fn art(
     .map(|found| Json(found.map(|(meta, _)| meta)))
 }
 
-/// The cover image `art` downloaded.
 pub async fn art_image(
     State(state): State<Shared>,
     Path(release): Path<String>,

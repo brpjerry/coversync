@@ -1,19 +1,13 @@
-//! Opus files for the devices that take those instead of FLACs, made ahead
-//! of their syncs on every core, behind whoever is waiting for the server.
+//! Opus files for the devices that take those instead of FLACs, made ahead of
+//! their syncs on every core, behind whoever is waiting for the server.
 //!
-//! [`target`] says which files a device still lacks; workers make them and
-//! leave when there are none. A file is kept by its FLAC's hash, bitrate and
-//! art width, so a restart carries on with what's left. A FLAC with other
+//! A file is kept by its FLAC's hash, bitrate and art width. A FLAC with other
 //! tags than before takes its audio from the file made then
-//! (`coversync_core::opus`), and nothing is encoded. The last worker to leave
-//! removes the files no device takes any more.
+//! (`coversync_core::opus`).
 //!
-//! Each file made changes the targets that lack it, and a device told of
-//! every one would plan its sync over and over. So listeners and syncs under
-//! way hear of them every [`SHOW`] and at the end, while a sync that starts
-//! takes in all there are ([`SyncState::take_made`]).
-//!
-//! [`SyncState::take_made`]: super::SyncState::take_made
+//! A device told of every file made would plan its sync over and over, so
+//! listeners and syncs under way hear of them every [`SHOW`] and at the end,
+//! while a sync that starts takes in all there are (`SyncState::take_made`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -40,7 +34,6 @@ const RETRY: Duration = Duration::from_secs(60);
 /// Browsers hear of a run's progress at most this often.
 const NOTICE: Duration = Duration::from_secs(1);
 
-/// An Opus file to make.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Job {
     /// The FLAC's hash.
@@ -96,7 +89,6 @@ struct Jobs {
 }
 
 impl Jobs {
-    /// What a worker could make now.
     fn ready(&self) -> impl Iterator<Item = &Job> {
         self.wanted
             .values()
@@ -115,7 +107,6 @@ impl Jobs {
     }
 }
 
-/// How far a device's Opus files are.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Progress {
     /// The FLACs the device takes.
@@ -159,9 +150,8 @@ impl Opus {
         self.jobs.lock().workers > 0
     }
 
-    /// The files a device with these settings can have, by their FLAC's
-    /// hash, and the FLACs that can't be made into any. The cache folder can
-    /// be cleared: a file that isn't there any more is made again.
+    /// The files made for these settings, by their FLAC's hash, and the FLACs
+    /// that can't be made into any. One gone from the cache is made again.
     pub fn files(
         &self,
         store: &Store,
@@ -199,7 +189,6 @@ fn kind(settings: &DeviceSettings) -> (u32, u32) {
     (settings.audio.bitrate, settings.art.max_width.unwrap_or(0))
 }
 
-/// Set what a device lacks, and have it made.
 pub fn want(state: &Shared, device: i64, files: Vec<Job>) {
     let mut jobs = state.sync.opus.jobs.lock();
     if files.is_empty() {

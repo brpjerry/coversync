@@ -62,8 +62,6 @@ export interface Track {
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
-	/** Paths a tag save moved this Library track from (album details only). */
-	moved_from?: string[];
 	/** Hidden in the Library by Library setup's hide-tracks rules. */
 	hidden?: boolean;
 }
@@ -247,10 +245,8 @@ export interface SetupResponse {
 }
 
 export interface StructurePreview {
-	error: string | null;
-	/** 1-based line and column of `error`, if any. */
-	error_line: number | null;
-	error_column: number | null;
+	/** `line` and `column` start at 1. */
+	error: { message: string; line: number; column: number } | null;
 	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
@@ -905,20 +901,14 @@ export const api = {
 	/**
 	 * Start looking the album up on MusicBrainz (or get the lookup under way).
 	 * `romanize` overrides Inbox setup's Prefer English for this album.
-	 * `refresh` starts over; `fresh` also asks AcoustID and MusicBrainz again
-	 * instead of using their saved answers.
+	 * `fresh` starts over, and asks AcoustID and MusicBrainz again instead of
+	 * using their saved answers.
 	 */
-	identify: (
-		album_id: string,
-		release_id?: string,
-		refresh = false,
-		romanize?: boolean,
-		fresh = false
-	) =>
+	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
 		request<IdentifyState>('/api/identify', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, release_id, refresh, romanize, fresh })
+			body: JSON.stringify({ album_id, release_id, romanize, fresh })
 		}),
 	identifyStatus: (album_id: string) =>
 		request<IdentifyState>(`/api/identify/${encodeURIComponent(album_id)}`),
@@ -977,7 +967,7 @@ export const api = {
 		}),
 	devices: () => request<DevicesResponse>('/api/devices'),
 	/** Rename or re-scope a device (needs a password login). */
-	updateDevice: (id: number, change: { name?: string; scope?: Scope }) =>
+	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
@@ -993,8 +983,8 @@ export const api = {
 		request<NewPairing>('/api/pairings', json('POST', { name, scope, replace })),
 	pairing: (id: string) => request<PairingStatus>(`/api/pairings/${encodeURIComponent(id)}`),
 	/** The dialog closed: its code stops working. */
-	closePairing: (id: string, keepalive = false) =>
-		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	closePairing: (id: string) =>
+		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }),
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
 	savePairingSetup: (setup: PairingSetup) =>
 		request<PairingSetupResponse>('/api/pairing/setup', json('PUT', setup)),

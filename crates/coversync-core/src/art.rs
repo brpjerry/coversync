@@ -1,8 +1,4 @@
-//! Album art rules, and the cover image an import writes.
-//!
-//! Imported albums keep their art the way Library setup says: as a cover
-//! file beside the tracks (named by the rule, whatever the source was
-//! called), embedded in every audio file, or both.
+//! Library setup's album art rules, and the cover image an import writes.
 
 #[cfg(feature = "server")]
 use std::io::Cursor;
@@ -68,11 +64,9 @@ impl Default for ArtRules {
     }
 }
 
-/// A cover file name as typed, without its extension: "cover.jpg" means
-/// "cover", as the extension follows the image, and nothing means "cover".
-/// Every image extension at the end goes, so a name taken once stays.
-/// With `used` (a cover file is written), a name no file can have is
-/// refused; one kept while it's off is only tidied.
+/// A cover file name as typed, without image extensions ("cover.jpg" means
+/// "cover"); empty means "cover". With `used` (a cover file is written), a name
+/// no file can have is refused.
 pub fn cover_file_name(typed: &str, used: bool) -> Result<String> {
     let mut name = typed.trim();
     while let Some((stem, ext)) = name.rsplit_once('.')
@@ -137,7 +131,6 @@ const FILE_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png, Imag
 #[cfg(feature = "server")]
 const EMBED_FORMATS: &[ImageFormat] = &[ImageFormat::Jpeg, ImageFormat::Png];
 
-/// The media type of image data, for serving it.
 #[cfg(feature = "server")]
 pub fn media_type(data: &[u8]) -> &'static str {
     image::guess_format(data).map_or("application/octet-stream", |f| f.to_mime_type())

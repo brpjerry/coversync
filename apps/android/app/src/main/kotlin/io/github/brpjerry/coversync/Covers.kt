@@ -23,7 +23,6 @@ fun Album.cover(): Cover? = coverVersion?.let { Cover(id, it) }
 
 fun Album.largeCover(library: Library): Cover? = coverVersion?.let { Cover(id, it, large = true, library.coverFile(id)?.lastModified()) }
 
-/** Has Coil get covers from [library]. */
 fun ComponentRegistry.Builder.covers(library: Library) {
     add(Keyer<Cover> { cover, _ -> cover.toString() })
     add(
@@ -41,7 +40,6 @@ fun ComponentRegistry.Builder.covers(library: Library) {
     )
 }
 
-/** The picture in a music file's tags. */
 fun embeddedCover(file: File): ByteArray? = MediaMetadataRetriever().use {
     try {
         it.setDataSource(file.path)

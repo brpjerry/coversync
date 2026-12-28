@@ -90,7 +90,6 @@ impl From<NoTarget> for Refusal {
     }
 }
 
-/// The device a request is from.
 pub(super) fn device(access: &Access) -> Answer<i64> {
     access.device.ok_or_else(|| {
         Refusal::new(
@@ -107,7 +106,6 @@ fn ndjson(body: String) -> Response {
     ([(header::CONTENT_TYPE, "application/x-ndjson")], body).into_response()
 }
 
-/// The NDJSON lines of a request body.
 fn lines<T: serde::de::DeserializeOwned>(body: &[u8]) -> Answer<Vec<T>> {
     body.split(|&b| b == b'\n')
         .filter(|l| !l.trim_ascii().is_empty())
@@ -161,7 +159,6 @@ struct Wanted {
     contents: HashMap<String, String>,
 }
 
-/// What Sync setup shows of a session under way.
 #[derive(Debug, Clone, Serialize)]
 pub struct Running {
     pub progress: Progress,
@@ -170,7 +167,6 @@ pub struct Running {
 }
 
 impl Sessions {
-    /// Run `f` on a device's own session.
     fn with<T>(&self, id: &str, device: i64, f: impl FnOnce(&mut Session) -> T) -> Answer<T> {
         let mut sessions = self.0.lock();
         let session = sessions
@@ -194,7 +190,6 @@ impl Sessions {
             })
     }
 
-    /// The free space a device last reported in a session under way.
     pub fn free_bytes(&self, device: i64) -> Option<u64> {
         self.0.lock().get(&device)?.free_bytes
     }
@@ -202,7 +197,6 @@ impl Sessions {
 
 // Routes
 
-/// `POST sessions`: start a sync.
 async fn start(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -297,17 +291,13 @@ async fn reconcile(
         return Ok(ndjson(String::new()));
     };
     let s = state.clone();
-    // Read while no save moves files (see `AppState::moving`).
     let moving = state.moving.read().await;
     let (target, wanted) = blocking(move || {
         let target = target(&s, device)?;
-        // A file that might be content being hashed or made right now is
-        // worth waiting for: the device tries again shortly, and the file
-        // is adopted then rather than downloaded again. Content that isn't
-        // on its way (a file that can't be read) doesn't hold a check up,
-        // and neither does any in a folder the server knows: what it can't
-        // match there keeps its record, and stays until its new content is
-        // ready.
+        // A file that might be content being hashed or made right now is worth
+        // waiting for: it's adopted then rather than downloaded again. In a
+        // folder the server knows, what can't be matched keeps its record, and
+        // stays until its new content is ready.
         if !known
             && super::preparing_now(&s)
             && listing
@@ -703,7 +693,6 @@ async fn facts(
     }))
 }
 
-/// `POST sessions/{s}/end`: the device's report; the session is over.
 async fn end(
     State(state): State<Shared>,
     Extension(access): Extension<Access>,
@@ -891,7 +880,6 @@ async fn content(
 ) -> Answer {
     let device = device(&access)?;
     let (s, h) = (state.clone(), hash.clone());
-    // Found and opened while no save moves files (see `AppState::moving`).
     let moving = state.moving.read().await;
     let found = blocking(move || {
         let target = target(&s, device)?;

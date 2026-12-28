@@ -713,12 +713,7 @@ mod devices;
 fn set_password_works_on_a_new_state_directory() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().join("new");
-    // What the command does after reading the password.
-    let db = dir.join(coversync_core::db::LOCAL_DB);
-    coversync_core::Library::open_in(&dir).unwrap();
-    let store = Store::open(&db).unwrap();
-    let hash = store::hash_password(PASSWORD).unwrap();
-    assert!(!store.set_password_hash(&hash, now()).unwrap());
+    save_password(&dir, PASSWORD).unwrap();
     // The service, started afterwards, finds it.
     let auth = Auth::open(&dir).unwrap();
     let stored = auth.store.password_hash().unwrap().unwrap();

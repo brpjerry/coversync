@@ -117,7 +117,6 @@ pub(crate) async fn sync(
     })
 }
 
-/// Why a sync stopped starting new work.
 #[derive(Debug, Clone)]
 enum Stop {
     NoSpace,
@@ -616,7 +615,6 @@ fn read_page(body: &[u8]) -> Result<Page, Error> {
     Ok(page)
 }
 
-/// Run one plan, from its first page.
 async fn plan(ctx: &Arc<Ctx>, report: &mut Report) -> Result<(), Error> {
     let mut puts = JoinSet::new();
     let result = pages(ctx, report, &mut puts).await;
@@ -861,10 +859,11 @@ async fn start_put(ctx: &Arc<Ctx>, put: PutOp, puts: &mut JoinSet<()>) {
                 Err(_) => Err(Halt::Cancelled),
             };
         }
-        // What it still owed, it won't now.
+        // What it still owed, it won't now. One that grew on the server brought
+        // more than it owed, which is taken back.
         c.stats
             .owed
-            .fetch_sub(size - counted.min(size), Ordering::Relaxed);
+            .fetch_sub(size.wrapping_sub(counted), Ordering::Relaxed);
         c.stats.downloading.lock().retain(|path| *path != put.path);
         match result {
             Ok(()) => {}

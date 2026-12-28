@@ -68,7 +68,6 @@ import io.github.brpjerry.coversync.Files
 import io.github.brpjerry.coversync.Now
 import io.github.brpjerry.coversync.PlayerModel
 import io.github.brpjerry.coversync.R
-import io.github.brpjerry.coversync.Track
 import io.github.brpjerry.coversync.cover
 import io.github.brpjerry.coversync.discs
 import io.github.brpjerry.coversync.duration
@@ -204,7 +203,7 @@ private fun Facts(album: Album, here: Int, modifier: Modifier = Modifier) = Colu
     val colors = MaterialTheme.colorScheme
     val tones = tones(album.color)
     Text(
-        album.tracks.firstOrNull()?.quality() ?: album.format,
+        album.tracks.first().quality(),
         color = tones.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
     )
     Text(
@@ -248,7 +247,7 @@ private fun DiscHeading(label: String, modifier: Modifier) = Text(
 @Composable
 private fun TrackRow(album: Album, row: Entry.Song, away: Boolean, player: PlayerModel, now: Now?, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val track: Track = row.track
+    val track = row.track
     val current = track.id == now?.track?.track
     val accent = tones(album.color).accent
     Line(
