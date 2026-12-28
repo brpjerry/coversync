@@ -1,6 +1,5 @@
 package io.github.brpjerry.coversync
 
-import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
@@ -11,7 +10,6 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
@@ -29,16 +27,13 @@ class AnswerException(code: Int) : IOException("HTTP $code")
 val json = Json { ignoreUnknownKeys = true }
 
 /** What the library view reads from the server, over Android's own HTTPS: a CA the user installed is trusted. */
-class Server(cache: File) {
+class Server {
     val client = OkHttpClient.Builder()
         // The token is for this address only.
         .followRedirects(false)
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
         .connectTimeout(5, TimeUnit.SECONDS)
         .build()
-
-    /** Its cache holds the large covers looked at last. */
-    private val keeping = client.newBuilder().cache(Cache(cache, 100L shl 20)).build()
 
     data class NewCatalog(val body: ByteArray, val etag: String?)
 
@@ -75,12 +70,12 @@ class Server(cache: File) {
         } while (after != null)
     }
 
-    /** An album's cover at most [size] pixels wide. [keep] it in the cache, unless the app keeps it itself. */
-    suspend fun cover(pairing: Pairing, album: String, version: String, size: Int, keep: Boolean): ByteArray {
+    /** An album's cover at most [size] pixels wide. */
+    suspend fun cover(pairing: Pairing, album: String, version: String, size: Int): ByteArray {
         val request = pairing.request("api/albums/$album/cover") {
             addQueryParameter("size", "$size").addQueryParameter("v", version)
         }
-        return (if (keep) keeping else client).newCall(request.build()).answer {
+        return client.newCall(request.build()).answer {
             it.check()
             it.body.bytes()
         }

@@ -31,6 +31,7 @@
 	--sidebar-w: 248px;
 	--font:
 		'Inter Variable', system-ui, 'Noto Sans CJK JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
+	--mono: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
 }
 
 /* The player's two rows on narrow screens (PlayerBar's breakpoint). */
@@ -41,7 +42,7 @@
 }
 
 @media (prefers-color-scheme: light) {
-	:root:not([data-theme='dark']) {
+	:root {
 		color-scheme: light;
 		--bg: #f5f5f7;
 		--bg-raised: #ffffff;
@@ -174,6 +175,84 @@ button {
 .tabular {
 	font-variant-numeric: tabular-nums;
 }
+.truncate {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+/* A small heading over a group. */
+.eyebrow {
+	margin: 0;
+	font-size: 12px;
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+	color: var(--text-3);
+}
+
+.logo {
+	--hole: var(--bg);
+	width: 22px;
+	aspect-ratio: 1;
+	border-radius: 32%;
+	background:
+		radial-gradient(closest-side, var(--hole) 0 27%, transparent 32%),
+		conic-gradient(
+			from 200deg,
+			hsl(252 85% 74%),
+			hsl(320 80% 70%),
+			hsl(30 90% 66%),
+			hsl(252 85% 74%)
+		);
+	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
+}
+/* The tinted square with an icon at the head of a card or dialog. */
+.card-icon {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 40px;
+	height: 40px;
+	border-radius: 12px;
+	color: var(--accent);
+	background: color-mix(in oklab, var(--accent) 14%, transparent);
+}
+/* A line of text with an icon in front. */
+.icon-line {
+	display: flex;
+	align-items: flex-start;
+	gap: 7px;
+	margin: 0;
+}
+.icon-line svg {
+	flex: none;
+	margin-top: 2px;
+}
+/* A small round label: a state or a count. */
+.pill {
+	flex: none;
+	padding: 1px 8px;
+	border-radius: 999px;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--text-3);
+	background: var(--surface-hover);
+}
+/* A progress bar: its span is filled up to --p, from 0 to 1. */
+.progress-bar {
+	height: 6px;
+	border-radius: 999px;
+	background: var(--surface-hover);
+	overflow: hidden;
+}
+.progress-bar span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+	transform-origin: left;
+	transform: scaleX(var(--p));
+	transition: transform 260ms linear;
+}
 
 /* Shared buttons */
 .btn {
@@ -212,6 +291,240 @@ button {
 .btn.primary:hover:not(:disabled) {
 	background: color-mix(in oklab, var(--accent) 88%, white);
 }
+.btn.sm {
+	height: 32px;
+	padding: 0 12px;
+	font-size: 13px;
+}
+.btn.danger {
+	color: var(--danger);
+	border-color: color-mix(in oklab, var(--danger) 40%, transparent);
+}
+/* What a notice or an upload offers to do. */
+.act {
+	flex: none;
+	padding: 4px 10px;
+	border-radius: 999px;
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--accent);
+	background: color-mix(in oklab, var(--accent) 14%, transparent);
+	white-space: nowrap;
+}
+.act:hover {
+	background: color-mix(in oklab, var(--accent) 22%, transparent);
+}
+/* An option on a card of its own, with its radio button in the corner. */
+.choice {
+	position: relative;
+	display: grid;
+	align-content: start;
+	gap: 4px;
+	padding: 14px 40px 16px 16px;
+	border-radius: 14px;
+	border: 1px solid var(--border);
+	background: var(--surface);
+	cursor: pointer;
+	transition:
+		border-color 200ms,
+		background 200ms,
+		box-shadow 260ms,
+		transform 200ms var(--ease-out);
+}
+.choice:hover:not(.on) {
+	border-color: var(--border-strong);
+	transform: translateY(-1px);
+}
+.choice.on {
+	border-color: color-mix(in oklab, var(--accent) 60%, transparent);
+	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+	box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 12%, transparent);
+}
+.choice input {
+	position: absolute;
+	top: 14px;
+	right: 14px;
+	appearance: none;
+	margin: 0;
+	width: 18px;
+	height: 18px;
+	border-radius: 999px;
+	border: 1.5px solid var(--border-strong);
+	background: var(--bg);
+	cursor: pointer;
+	transition:
+		border-color 160ms,
+		box-shadow 220ms var(--ease-spring);
+}
+.choice input:checked {
+	border-color: var(--accent);
+	box-shadow: inset 0 0 0 4px var(--bg-raised);
+	background: var(--accent);
+}
+.choice-title {
+	font-weight: 620;
+	font-size: 14.5px;
+}
+.choice-desc {
+	font-size: 13px;
+	color: var(--text-2);
+}
+
+/* Checkboxes: real inputs, with a check that draws in. */
+input[type='checkbox'] {
+	flex: none;
+	appearance: none;
+	margin: 0;
+	width: 18px;
+	height: 18px;
+	border-radius: 6px;
+	border: 1.5px solid var(--border-strong);
+	background: var(--bg);
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+	transition:
+		background 160ms,
+		border-color 160ms,
+		transform 160ms var(--ease-spring);
+}
+input[type='checkbox']::before {
+	content: '';
+	width: 10px;
+	height: 6px;
+	margin-top: -2px;
+	border: 2px solid var(--accent-ink);
+	border-top: 0;
+	border-right: 0;
+	transform: rotate(-45deg) scale(0);
+	transition: transform 220ms var(--ease-spring);
+}
+input[type='checkbox']:checked,
+input[type='checkbox']:indeterminate {
+	background: var(--accent);
+	border-color: var(--accent);
+}
+input[type='checkbox']:checked::before {
+	transform: rotate(-45deg) scale(1);
+}
+input[type='checkbox']:indeterminate::before {
+	width: 8px;
+	height: 0;
+	margin-top: 0;
+	border-left: 0;
+	border-bottom: 2px solid var(--accent-ink);
+	transform: none;
+}
+input[type='checkbox']:active {
+	transform: scale(0.88);
+}
+input[type='checkbox']:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* A text field. */
+.input {
+	width: 100%;
+	min-width: 0;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: var(--radius-sm);
+	border: 1px solid var(--border);
+	background: var(--surface);
+	color: var(--text);
+	font: inherit;
+	outline: none;
+	transition:
+		border-color 160ms,
+		background 160ms,
+		box-shadow 200ms;
+}
+textarea.input {
+	height: auto;
+	/* As tall as its text, from 3 lines to 20. */
+	field-sizing: content;
+	min-height: calc(3lh + 18px);
+	max-height: calc(20lh + 18px);
+	padding: 8px 12px;
+	resize: none;
+}
+/* On a setup card: smaller, and darker than the card. */
+.input.inset {
+	height: 36px;
+	border-color: var(--border-strong);
+	background: var(--bg);
+	font-size: 14px;
+}
+.input::placeholder {
+	color: var(--text-3);
+}
+.input:hover:where(:read-write) {
+	border-color: var(--border-strong);
+}
+.input:focus {
+	border-color: color-mix(in oklab, var(--accent) 70%, transparent);
+	background: var(--bg-raised);
+	box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+}
+/* Needs a value, with one pulse when it comes up. */
+.input.missing {
+	border-color: color-mix(in oklab, var(--danger) 70%, transparent);
+	background: color-mix(in oklab, var(--danger) 7%, var(--surface));
+	animation: flag 1.2s var(--ease-out) 250ms 1;
+}
+.input.missing::placeholder {
+	color: color-mix(in oklab, var(--danger) 70%, var(--text-3));
+}
+@keyframes flag {
+	30% {
+		box-shadow: 0 0 0 5px color-mix(in oklab, var(--danger) 25%, transparent);
+	}
+}
+.input.changed {
+	border-color: color-mix(in oklab, var(--accent) 55%, transparent);
+	background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+}
+.input.invalid,
+.input:user-invalid {
+	border-color: var(--danger);
+	box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 18%, transparent);
+}
+.input[readonly] {
+	color: var(--text-3);
+}
+.input:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+/* Number fields without the browser's small arrows. */
+input[type='number'] {
+	appearance: textfield;
+}
+::-webkit-inner-spin-button {
+	appearance: none;
+}
+
+.warn-box {
+	display: flex;
+	gap: 10px;
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: var(--warn-surface);
+	border: 1px solid var(--warn-border);
+	color: var(--warn-text);
+	font-size: 13.5px;
+}
+.warn-box > svg {
+	flex: none;
+	margin-top: 2px;
+	color: var(--warn);
+}
+.warn-box p {
+	margin: 0;
+}
+
 .icon-btn {
 	display: inline-grid;
 	place-items: center;
@@ -224,12 +537,126 @@ button {
 		color 160ms,
 		transform 160ms var(--ease-out);
 }
+/* A small one, --size wide: the x that clears or removes something. */
+.icon-btn.sm {
+	flex: none;
+	width: var(--size, 28px);
+	height: var(--size, 28px);
+	color: var(--text-3);
+}
 .icon-btn:hover {
 	background: var(--surface-hover);
 	color: var(--text);
 }
 .icon-btn:active {
 	transform: scale(0.92);
+}
+
+/* What `--cover`, a cover's main color, gives an album: an accent for its
+   buttons and marks, and a tint to lie behind it. At one lightness every hue
+   reads about the same: white on the light theme's accent has a contrast of
+   4.7 or more on all of them, the dark theme's ink on its accent 6 or more.
+   The chroma is scaled, so gray covers stay gray. */
+.cover-colors {
+	--glow: light-dark(
+		oklch(from var(--cover, #7c8aa5) 0.51 min(c * 1.5, 0.17) h),
+		oklch(from var(--cover, #7c8aa5) clamp(0.7, l, 0.88) min(c * 1.5, 0.19) h)
+	);
+	--tint: light-dark(
+		oklch(from var(--cover, #7c8aa5) 0.92 min(c * 0.3, 0.03) h),
+		oklch(from var(--cover, #7c8aa5) 0.28 min(c * 0.5, 0.08) h)
+	);
+}
+
+/* A list or menu by its anchor: under it from its left edge, over it or from
+   its right edge where only that has room, in the middle of the window where
+   it is too wide for both. Too tall for both sides, it takes the roomier one
+   and scrolls: min-height rules the other out. --tallest: see anchored.ts.
+   Chromium tries no more than five fallbacks. */
+.anchored {
+	position: fixed;
+	position-area: bottom span-right;
+	position-try-fallbacks:
+		flip-block,
+		flip-inline,
+		flip-block flip-inline,
+		--middle,
+		flip-block --middle;
+	margin: 6px 0;
+	min-height: min(var(--tallest), 50dvh - anchor-size(height) / 2 - 13px);
+	max-height: min(var(--tallest), 100% - 12px);
+	overflow-y: auto;
+}
+/* `justify-self`: before Chromium 144 (the desktop app), what is centered on
+   its anchor isn't moved in from the window's edge. */
+@position-try --middle {
+	position-area: bottom span-all;
+	justify-self: center;
+	margin: 6px 8px;
+}
+
+/* A pill floating over the page for what is unsaved, selected or being imported.
+   On phones, a sheet along the window's edge. */
+.float-bar {
+	display: flex;
+	align-items: center;
+	border-radius: 999px;
+	background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
+	backdrop-filter: blur(18px);
+	border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
+	box-shadow:
+		var(--shadow),
+		0 0 0 4px color-mix(in oklab, var(--accent) 10%, transparent);
+}
+@media (max-width: 600px) {
+	.float-bar {
+		left: 0;
+		right: 0;
+		border-radius: 0;
+		border-width: 1px 0 0;
+		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
+	}
+}
+
+/* A fold-out: an arrow of ours, not the browser's triangle. */
+summary {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	cursor: pointer;
+}
+summary > svg {
+	flex: none;
+	transition: rotate 260ms var(--ease-out);
+}
+details[open] > summary > svg {
+	rotate: 90deg;
+}
+
+/* Shared loading motion: .spin around a spinner's icon, .skeleton around placeholders. */
+.spin {
+	display: inline-grid;
+	animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+	to {
+		rotate: 360deg;
+	}
+}
+.skeleton > * {
+	background: linear-gradient(
+			90deg,
+			var(--surface) 0%,
+			var(--surface-hover) 50%,
+			var(--surface) 100%
+		)
+		0 0 / 200% 100%;
+	animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer {
+	to {
+		background-position: -200% 0;
+	}
 }
 
 /* Album cover morph between grid and detail. The two snapshots cross-fade as
@@ -245,19 +672,6 @@ button {
    then) 350-410 ms on each open, during which nothing moved. */
 :root {
 	view-transition-name: none;
-}
-/* Browsers with view transitions but not :active-view-transition (Chromium
-   111-124, Safari 18.0-18.1) can't time those fades, so there the window is
-   captured and crossfades, as it used to. */
-@supports not selector(:active-view-transition) {
-	:root {
-		view-transition-name: root;
-	}
-	::view-transition-old(root),
-	::view-transition-new(root) {
-		animation-duration: 280ms;
-		animation-timing-function: var(--ease-out);
-	}
 }
 
 @media (prefers-reduced-motion: reduce) {

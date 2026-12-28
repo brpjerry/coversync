@@ -1,46 +1,34 @@
 //! The upload API: albums sent into the Inbox in resumable chunks.
 //!
-//! - `POST /api/uploads` starts one, from its folder name and each file's
-//!   path and size, and answers with its id.
-//! - `PUT /api/uploads/{id}/files/{index}?offset=N` writes the request body
-//!   into file `index` from byte `N`. Chunks of any size, in any order,
-//!   several at once.
-//! - `GET /api/uploads/{id}` tells how far each file got, as the byte ranges
-//!   written so far, to send the rest after a dropped connection. A chunk
-//!   cut short keeps the bytes that arrived. An upload doesn't outlive a
-//!   restart of coversyncd: it answers 404 then.
-//! - `POST /api/uploads/{id}/finish` moves the files into the uploads folder
-//!   and starts a scan, so the album shows up in the Inbox.
-//!   `DELETE /api/uploads/{id}` cancels.
-//! - `GET /api/uploads/albums?path=PATH` names the Inbox albums with files
-//!   in the folder a finished upload went into, once a scan has found them:
-//!   the albums it became.
+//! Chunks may be of any size, in any order, several at once.
+//! `GET /api/uploads/{id}` gives the byte ranges written so far, to send the
+//! rest after a dropped connection; a chunk cut short keeps the bytes that
+//! arrived. An upload doesn't outlive a restart of coversyncd: it answers 404
+//! then. `finish` moves the files into the uploads folder and starts a scan.
 //!
-//! Uploads take no lock that other uploads, scans or imports wait on, and
-//! never the jobs lock: chunks stream from the network to their file at
-//! their offset through large buffers, the disk writes overlapping the
-//! network reads.
+//! Uploads never take the jobs lock, or another that uploads, scans or imports
+//! wait on.
 
-use std::path::{Component, PathBuf};
-use std::pin::Pin;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
-use axum::body::{Body, HttpBody};
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use coversync_core::upload::{self, FileStatus, Finished, NewUpload, UploadStatus};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::api::{ApiError, ApiResult, FolderStatus, blocking, folder_status};
 use crate::{Shared, spawn_scan};
 
-/// Bytes handed to the disk at a time.
+/// A chunk goes to the disk in pieces of about this many bytes.
 const BUFFER: usize = 1 << 20;
-/// Buffers waiting for the disk, per chunk, while the next one fills.
+/// How many of them may wait for the disk.
 const QUEUED: usize = 2;
 /// How often abandoned uploads are looked for.
 const EXPIRE_EVERY: Duration = Duration::from_secs(60);
@@ -119,15 +107,8 @@ async fn albums(
     Query(q): Query<AlbumsQuery>,
 ) -> ApiResult<Json<AlbumsResponse>> {
     blocking(&state, move |s| {
-        let dir = q.path;
-        if !dir.is_absolute() || dir.components().any(|c| c == Component::ParentDir) {
-            return Err(coversync_core::Error::Invalid(format!(
-                "\"{}\" isn't a valid upload path (expected an absolute path without '..').",
-                dir.display()
-            )));
-        }
         // As the scan found it: links followed.
-        let dir = dir.canonicalize().unwrap_or(dir);
+        let dir = q.path.canonicalize().unwrap_or(q.path);
         Ok(AlbumsResponse {
             albums: s.lib.inbox_albums_under(&dir)?,
         })
@@ -141,130 +122,69 @@ struct ChunkQuery {
     offset: u64,
 }
 
-/// Write one chunk: the body, from `offset`.
+/// Write one chunk: the body, from `offset`. What arrived before the connection
+/// broke is kept.
 async fn chunk(
     State(state): State<Shared>,
     Path((id, index)): Path<(String, usize)>,
     Query(q): Query<ChunkQuery>,
-    headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Json<FileStatus>> {
     let upload = state.uploads.get(&id)?;
-    let size = upload.file_size(index)?;
-    let room = size.checked_sub(q.offset);
-    let length = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let Some(room) = room.filter(|r| length.is_none_or(|n| n <= *r)) else {
-        return Err(past_the_end(size));
-    };
-    // The disk side: a blocking thread writing buffers as they fill, and
-    // handing them back to be filled again.
-    let (full_tx, mut full_rx) = mpsc::channel::<Vec<u8>>(QUEUED);
-    let (empty_tx, mut empty_rx) = mpsc::channel::<Vec<u8>>(QUEUED + 2);
-    let offset = q.offset;
+    let (full, mut arrived) = mpsc::channel::<Vec<u8>>(QUEUED);
     let writer = tokio::task::spawn_blocking(move || {
-        let mut w = upload.writer(index, offset)?;
-        while let Some(mut buf) = full_rx.blocking_recv() {
+        let mut w = upload.writer(index, q.offset)?;
+        while let Some(buf) = arrived.blocking_recv() {
             w.write(&buf)?;
-            buf.clear();
-            let _ = empty_tx.try_send(buf);
         }
         w.close()
     });
-    let pumped = pump(body, room, &full_tx, &mut empty_rx).await;
-    drop(full_tx);
-    let written = writer.await?;
-    match pumped {
-        // The writer stopped first; its error says why.
-        Ok(()) | Err(Pumped::WriterGone) => Ok(Json(written?)),
-        Err(Pumped::TooLong) => Err(past_the_end(size)),
-        Err(Pumped::Cut(e)) => {
-            // Nobody is left to read this; what arrived is kept.
-            tracing::debug!(upload = id, index, "chunk cut short: {e}");
-            written?;
-            Err(ApiError(
-                StatusCode::BAD_REQUEST,
-                "Upload chunk was interrupted. Check upload status and resend the remaining bytes."
-                    .into(),
-            ))
-        }
-    }
-}
-
-enum Pumped {
-    /// More bytes than fit in the file.
-    TooLong,
-    /// The connection broke.
-    Cut(axum::Error),
-    WriterGone,
-}
-
-/// Read the body into buffers of [`BUFFER`] bytes and send each to the
-/// writer, at most `room` bytes. What arrived before an error is sent too.
-async fn pump(
-    mut body: Body,
-    room: u64,
-    full: &mpsc::Sender<Vec<u8>>,
-    empty: &mut mpsc::Receiver<Vec<u8>>,
-) -> Result<(), Pumped> {
-    let mut buf = Vec::with_capacity(BUFFER);
-    let mut taken = 0u64;
-    let outcome = loop {
-        let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
-        else {
-            break Ok(());
-        };
-        let data = match frame.map(|f| f.into_data()) {
-            Ok(Ok(data)) => data,
-            // Trailers.
-            Ok(Err(_)) => continue,
-            Err(e) => break Err(Pumped::Cut(e)),
-        };
-        taken += data.len() as u64;
-        if taken > room {
-            break Err(Pumped::TooLong);
-        }
-        let mut data = &data[..];
-        while !data.is_empty() {
-            let n = (BUFFER - buf.len()).min(data.len());
-            buf.extend_from_slice(&data[..n]);
-            data = &data[n..];
-            if buf.len() == BUFFER {
-                let next = empty
-                    .try_recv()
-                    .unwrap_or_else(|_| Vec::with_capacity(BUFFER));
-                if full.send(std::mem::replace(&mut buf, next)).await.is_err() {
-                    return Err(Pumped::WriterGone);
-                }
+    let mut cut = None;
+    let mut body = body.into_data_stream();
+    // With room for the piece that fills it.
+    let empty = || Vec::with_capacity(2 * BUFFER);
+    let mut buf = empty();
+    while let Some(piece) = body.next().await {
+        match piece {
+            Ok(piece) => buf.extend_from_slice(&piece),
+            Err(e) => {
+                cut = Some(e);
+                break;
             }
         }
-    };
-    if !buf.is_empty() && full.send(buf).await.is_err() {
-        return Err(Pumped::WriterGone);
+        if buf.len() >= BUFFER
+            && full
+                .send(std::mem::replace(&mut buf, empty()))
+                .await
+                .is_err()
+        {
+            // The writer stopped; its error says why.
+            break;
+        }
     }
-    outcome
-}
-
-fn past_the_end(size: u64) -> ApiError {
-    ApiError(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("Chunk exceeds the end of the file ({size} bytes)."),
-    )
+    if !buf.is_empty() {
+        let _ = full.send(buf).await;
+    }
+    drop(full);
+    let written = writer.await??;
+    if let Some(e) = cut {
+        // Nobody is left to read this.
+        tracing::debug!(upload = id, index, "chunk cut short: {e}");
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Upload chunk was interrupted. Check upload status and resend the remaining bytes."
+                .into(),
+        ));
+    }
+    Ok(Json(written))
 }
 
 /// Finish an upload, then scan. That goes on even if the client hangs up,
-/// so the album still appears; asking again gives the same answer. The scan
-/// runs whenever the album was moved into place, even if flushing that move
-/// failed (asking again tries the flush again).
+/// so the album still appears; asking again gives the same answer.
 async fn finish(State(state): State<Shared>, Path(id): Path<String>) -> ApiResult<Json<Finished>> {
     let task = tokio::spawn(async move {
-        let asked = id.clone();
-        let done = blocking(&state, move |s| s.uploads.finish(&asked)).await;
-        if done.is_ok() || state.uploads.published(&id) {
-            spawn_scan(state);
-        }
-        let done = done?;
+        let done = blocking(&state, move |s| s.uploads.finish(&id)).await?;
+        spawn_scan(state);
         tracing::info!(path = done.path, "upload finished");
         Ok(done)
     });

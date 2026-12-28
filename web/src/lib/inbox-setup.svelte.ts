@@ -6,201 +6,105 @@ import {
 	type Autofill,
 	type FolderStatus,
 	type HiddenStats,
-	type IngestMode,
+	type InboxSetup,
 	type InboxSetupResponse
 } from './api';
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 
-class InboxSetupStore extends SetupStore<InboxSetupResponse> {
-	unhiding = $state(false);
-	/** As last saved on the daemon. */
-	saved = $state({
-		ingest: 'copy' as IngestMode,
-		folder: '',
-		uploads: '',
-		autofill: null as Autofill | null,
-		suggestions: false,
-		preferEnglish: false,
-		familyNameFirst: false,
-		keepAdded: false,
-		trash: '',
-		trashDays: 30
-	});
-	ingest = $state<IngestMode>('copy');
-	folder = $state('');
+type Settings = Omit<InboxSetup, 'folder' | 'uploads' | 'trash' | 'trash_days'> & {
+	folder: string;
 	/** '' means Uploads in the Inbox folder. */
-	uploads = $state('');
-	autofill = $state<Autofill | null>(null);
-	suggestions = $state(false);
-	preferEnglish = $state(false);
-	familyNameFirst = $state(false);
-	/** Preserve modification date: imports keep the album's Inbox date as its date added. */
-	keepAdded = $state(false);
+	uploads: string;
 	/** Where deleted albums go; '' deletes them outright. */
-	trash = $state('');
-	/** Days the trash folder keeps files, and tag saves can be undone; null while the field is empty. */
-	trashDays = $state<number | null>(30);
+	trash: string;
+	/** null while the field is empty. */
+	trash_days: number | null;
+	/** A new AcoustID key to save; '' leaves the saved one be. */
+	key: string;
+	/** The saved key goes on the next save, unless there's a new one. */
+	remove_key: boolean;
+};
+
+class InboxSetupStore extends SetupStore<InboxSetupResponse, Settings> {
+	unhiding = $state(false);
 	/** The saved AcoustID key's last characters; null if none is saved. */
 	keyHint = $state<string | null>(null);
-	/** A new AcoustID key to save; '' leaves the saved one be. */
-	keyDraft = $state('');
-	/** The saved key goes on the next save. */
-	keyRemoved = $state(false);
 	/** The installed fpcalc's version, null if it's missing. */
 	fpcalc = $state<string | null>(null);
 	/** The saved folder as the daemon sees it. */
 	folderStatus = $state<FolderStatus | null>(null);
 	hidden = $state<HiddenStats>({ files: 0, albums: 0 });
 
-	changes = $derived(
-		(this.ingest === this.saved.ingest ? 0 : 1) +
-			(this.folder.trim() === this.saved.folder ? 0 : 1) +
-			(this.uploads.trim() === this.saved.uploads ? 0 : 1) +
-			Object.keys(this.autofill ?? {}).filter(
-				(k) => this.autofill?.[k as keyof Autofill] !== this.saved.autofill?.[k as keyof Autofill]
-			).length +
-			(this.suggestions === this.saved.suggestions ? 0 : 1) +
-			(this.preferEnglish === this.saved.preferEnglish ? 0 : 1) +
-			(this.familyNameFirst === this.saved.familyNameFirst ? 0 : 1) +
-			(this.keepAdded === this.saved.keepAdded ? 0 : 1) +
-			(this.trash.trim() === this.saved.trash ? 0 : 1) +
-			(this.trashDays === this.saved.trashDays ? 0 : 1) +
-			(this.keyDraft.trim() || this.keyRemoved ? 1 : 0)
-	);
+	constructor() {
+		super({
+			ingest: 'copy',
+			folder: '',
+			uploads: '',
+			autofill: {} as Autofill, // The daemon says which there are.
+			suggestions: { enabled: false, prefer_english: false, family_name_first: false },
+			keep_added: false,
+			trash: '',
+			trash_days: 30,
+			key: '',
+			remove_key: false
+		});
+	}
 
-	/** The setup as saved, and what the daemon owns, leaving edits be. */
-	#rebase(r: InboxSetupResponse) {
-		const was = this.saved;
-		this.saved = {
-			ingest: r.setup.ingest,
-			folder: r.setup.folder ?? '',
-			uploads: r.setup.uploads ?? '',
-			autofill: r.setup.autofill,
-			suggestions: r.setup.suggestions.enabled,
-			preferEnglish: r.setup.suggestions.prefer_english,
-			familyNameFirst: r.setup.suggestions.family_name_first,
-			keepAdded: r.setup.keep_added,
-			trash: r.setup.trash ?? '',
-			trashDays: r.setup.trash_days
+	protected clean(s: Settings) {
+		const key = s.key.trim();
+		return {
+			...s,
+			folder: s.folder.trim(),
+			uploads: s.uploads.trim(),
+			trash: s.trash.trim(),
+			key,
+			remove_key: s.remove_key && !key
 		};
-		// Fields not edited here follow what's saved.
-		const now = this.saved;
-		if (this.ingest === was.ingest) this.ingest = now.ingest;
-		if (this.folder.trim() === was.folder) this.folder = now.folder;
-		if (this.uploads.trim() === was.uploads) this.uploads = now.uploads;
-		if (this.suggestions === was.suggestions) this.suggestions = now.suggestions;
-		if (this.preferEnglish === was.preferEnglish) this.preferEnglish = now.preferEnglish;
-		if (this.familyNameFirst === was.familyNameFirst) this.familyNameFirst = now.familyNameFirst;
-		if (this.keepAdded === was.keepAdded) this.keepAdded = now.keepAdded;
-		if (this.trash.trim() === was.trash) this.trash = now.trash;
-		if (this.trashDays === was.trashDays) this.trashDays = now.trashDays;
-		if (this.autofill && now.autofill)
-			for (const key of Object.keys(now.autofill) as (keyof Autofill)[])
-				if (this.autofill[key] === was.autofill?.[key]) this.autofill[key] = now.autofill[key];
-		this.#status(r);
-	}
-
-	#apply(r: InboxSetupResponse) {
-		this.#rebase(r);
-		this.ingest = this.saved.ingest;
-		this.folder = this.saved.folder;
-		this.uploads = this.saved.uploads;
-		this.autofill = { ...r.setup.autofill };
-		this.suggestions = this.saved.suggestions;
-		this.preferEnglish = this.saved.preferEnglish;
-		this.familyNameFirst = this.saved.familyNameFirst;
-		this.keepAdded = this.saved.keepAdded;
-		this.trash = this.saved.trash;
-		this.trashDays = this.saved.trashDays;
-		this.keyDraft = '';
-		this.keyRemoved = false;
-	}
-
-	/** What the daemon owns, refreshed even over unsaved edits. */
-	#status(r: InboxSetupResponse) {
-		this.folderStatus = r.folder;
-		this.hidden = r.hidden;
-		this.keyHint = r.suggest.key_hint;
-		this.fpcalc = r.suggest.fpcalc;
 	}
 
 	protected fetch() {
 		return api.inboxSetup();
 	}
 
-	protected take(r: InboxSetupResponse, first: boolean) {
-		// Keep unsaved choices; what's saved (elsewhere, say) still moves under
-		// them, so Revert goes back to it.
-		if (!first && this.changes) this.#rebase(r);
-		else this.#apply(r);
+	protected async send({ key, remove_key, ...setup }: Settings) {
+		const r = await api.saveInboxSetup(
+			{
+				...setup,
+				folder: setup.folder || null,
+				uploads: setup.uploads || null,
+				trash: setup.trash || null,
+				// Whole, for the daemon to read; it says itself which it takes.
+				trash_days: Math.max(0, Math.round(setup.trash_days ?? 0))
+			},
+			key || (remove_key ? '' : undefined)
+		);
+		toast('Inbox setup saved', 'success');
+		return r;
 	}
 
-	revert() {
-		this.ingest = this.saved.ingest;
-		this.folder = this.saved.folder;
-		this.uploads = this.saved.uploads;
-		this.autofill = this.saved.autofill && { ...this.saved.autofill };
-		this.suggestions = this.saved.suggestions;
-		this.preferEnglish = this.saved.preferEnglish;
-		this.familyNameFirst = this.saved.familyNameFirst;
-		this.keepAdded = this.saved.keepAdded;
-		this.trash = this.saved.trash;
-		this.trashDays = this.saved.trashDays;
-		this.keyDraft = '';
-		this.keyRemoved = false;
-	}
-
-	/**
-	 * The days typed, as a whole number the daemon reads: out of range, empty
-	 * or not a number, it says what it takes rather than failing to read it.
-	 */
-	#days() {
-		const d = this.trashDays;
-		return typeof d === 'number' && Number.isFinite(d)
-			? Math.min(0xffffffff, Math.max(0, Math.round(d)))
-			: 0;
-	}
-
-	save(): Promise<void> {
-		return this.write(async () => {
-			try {
-				this.#apply(
-					await api.saveInboxSetup(
-						{
-							ingest: this.ingest,
-							folder: this.folder.trim() || null,
-							uploads: this.uploads.trim() || null,
-							autofill: this.autofill!,
-							suggestions: {
-								enabled: this.suggestions,
-								prefer_english: this.preferEnglish,
-								family_name_first: this.familyNameFirst
-							},
-							keep_added: this.keepAdded,
-							trash: this.trash.trim() || null,
-							trash_days: this.#days()
-						},
-						this.keyDraft.trim() || (this.keyRemoved ? '' : undefined)
-					)
-				);
-				toast('Inbox setup saved', 'success');
-			} catch (e) {
-				toast((e as Error).message, 'error', 6000);
-			}
-		});
+	protected take(r: InboxSetupResponse) {
+		this.folderStatus = r.folder;
+		this.hidden = r.hidden;
+		this.keyHint = r.suggest.key_hint;
+		this.fpcalc = r.suggest.fpcalc;
+		return {
+			...r.setup,
+			folder: r.setup.folder ?? '',
+			uploads: r.setup.uploads ?? '',
+			trash: r.setup.trash ?? '',
+			key: '',
+			remove_key: false
+		};
 	}
 
 	/** Returns how many files came back, or null if it failed. */
 	async unhideAll(): Promise<number | null> {
 		this.unhiding = true;
 		try {
-			// Hidden counts read meanwhile could be from before.
-			return await this.write(async () => {
-				const r = await api.unhideAll();
-				this.hidden = r.hidden;
-				return r.unhidden;
-			}, true);
+			const r = await api.unhideAll();
+			this.hidden = r.hidden;
+			return r.unhidden;
 		} catch (e) {
 			toast((e as Error).message, 'error', 6000);
 			return null;

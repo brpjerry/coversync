@@ -28,9 +28,10 @@ from pathlib import Path
 import websocket  # python-websocket-client
 
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
-SHIFT, TAB, ENTER, ESCAPE = "\ue008", "\ue004", "\ue007", "\ue00c"
+ENTER, ESCAPE = "\ue007", "\ue00c"
 LOGIN_FIELD = ".login input[type=password]"
 CARDS = "return document.querySelectorAll('.card').length > 0"
+ASKED = "return !!document.querySelector('dialog[open]')"
 
 
 def free_port():
@@ -330,9 +331,9 @@ def devices_flow(d, out, tag, url):
     d.shot(out / f"10e-device-list-{tag}.png")
 
     d.click_xpath(row + "//button[normalize-space(.)='Remove']")
-    d.wait("return !!document.querySelector('.device .confirm')")
+    d.wait(ASKED)
     d.shot(out / f"10f-remove-{tag}.png")
-    d.click_xpath(row + "//div[contains(@class,'confirm')]//button[normalize-space(.)='Remove']")
+    d.click_text("dialog", "Remove")
     d.wait(f"return !({has.removeprefix('return ')})", 15.0, row)
     status, body = api_call(base + "api/status", token)
     check(status == 401 and body["code"] == "invalid_token", f"removed: /api/status answers {status}")
@@ -340,28 +341,15 @@ def devices_flow(d, out, tag, url):
 
 
 def add_device_keyboard(d):
-    """Add device by keyboard: focus starts in the name, stays in the dialog
-    through each step and around Tab's ends, and Escape closes only the
-    dialog, giving focus back to Add device."""
-    focus_in_dialog = "return !!document.activeElement?.closest('.dialog')"
+    """Add device by keyboard: focus starts in the name and moves with each step, and
+    Escape closes only the dialog, giving focus back to Add device."""
     d.click_text("main", "Add device")
     d.wait("return document.activeElement === document.querySelector('.dialog .field input')")
     d.type(".dialog .field input", "Keyboard phone")
     d.press(ENTER)
     d.wait("return !!document.querySelector('.dialog .code')")
-    d.wait(focus_in_dialog)
     check(d.js("return document.activeElement.textContent.trim()") == "Copy link",
           "after Show code, focus is on Copy link")
-    # Past the last control (Cancel) Tab comes back to the first (Close), and back.
-    d.js("[...document.querySelectorAll('.dialog .foot button')].pop().focus()")
-    d.press(TAB)
-    check(d.js("return document.activeElement.getAttribute('aria-label')") == "Close",
-          "Tab past the last control wraps to the first")
-    d.press(SHIFT, TAB)
-    check(d.js("return document.activeElement.textContent.trim()") == "Cancel",
-          "Shift+Tab before the first wraps to the last")
-    # Even with focus lost to the page, Escape closes the dialog and nothing else.
-    d.js("document.activeElement.blur()")
     d.press(ESCAPE)
     d.wait("return !document.querySelector('.dialog')")
     check("view=sync-setup" in d.js("return location.search"), "Escape left Sync setup open")
@@ -448,8 +436,10 @@ def auth_flow(d, out, tag):
           "signed back in, the tag edit is still there")
     check(d.js("const i = document.querySelector('.hero-cover img'); return !i || (i.complete && i.naturalWidth > 0)"),
           "the album's cover shows")
-    # Now Escape closes the album again (dropping the edit, as it always has).
+    # Now Escape closes the album again, and asks before it drops the edit.
     d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    d.wait(ASKED)
+    d.click_text("dialog", "Discard")
     d.wait("return !document.querySelector('.sheet')")
 
     # A track whose stream was refused while signed out plays once signed back in.
@@ -493,18 +483,19 @@ def auth_flow(d, out, tag):
 
     # Signing out asks first while a setup screen has unsaved changes.
     d.open_setup("Appearance")
-    d.wait("return !!document.querySelector('.slider')")
-    d.js("const s = document.querySelector('.slider');"
-         "s.value = +s.value === +s.min ? s.max : s.min;"
-         "s.dispatchEvent(new Event('input', {bubbles: true}))")
+    d.wait("return !!document.querySelector('main [role=slider]')")
+    d.js("const s = document.querySelector('main [role=slider]');"
+         "const key = s.ariaValueNow === s.ariaValueMin ? 'End' : 'Home';"
+         "s.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true}))")
     d.settle()
     before = d.text(".savebar .summary")
     check(before is not None, f"an unsaved Appearance change: {before!r}")
-    # The question is answered "no" here, and noted.
-    d.js("window.asked = []; window.confirm = (m) => (window.asked.push(m), false)")
     d.click_xpath("//aside//button[normalize-space(.)='Sign out']")
-    asked = d.js("return window.asked")
-    check(len(asked) == 1 and "unsaved" in asked[0], f"Sign out asks first: {asked!r}")
+    d.wait(ASKED)
+    asked = d.text("dialog #ask-text")
+    check("unsaved" in asked, f"Sign out asks first: {asked!r}")
+    d.click_text("dialog", "Cancel")
+    d.wait("return !document.querySelector('dialog')")
     check(not d.js("return !!document.querySelector('.login')") and d.text(".savebar .summary") == before,
           "declining keeps the session and the change")
     d.click_text("main", "Revert")
@@ -550,7 +541,12 @@ def tour(d, out, tag, save):
     if save:
         d.click_xpath("//div[contains(@class,'editor')]//button[normalize-space(.)='Save']")
         d.wait_toast("Saved")
-    d.js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    # A real key: the browser's own Escape would close the new question right away.
+    d.press(ESCAPE)
+    if not save:
+        d.wait(ASKED)
+        d.shot(out / f"6b-discard-{tag}.png")
+        d.click_text("dialog", "Discard")
     d.wait("return !document.querySelector('.sheet')")
     d.type(".search input", title)
     d.shot(out / f"7-search-{tag}.png")

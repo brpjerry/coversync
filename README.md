@@ -97,11 +97,11 @@ This is an early-stage project designed for a single user with a password (see
   a move, imports, and deletes don't.
   A save is rejected before writing anything if the album changed after the
   editor loaded it—whether saved from another browser or app, or modified,
-  added, or removed on disk and detected by a scan. The editor displays a notice
-  that the album changed elsewhere (including in real time while editing; see
-  Live updates), loads the current state with changed fields highlighted, and
-  keeps your unsaved edits on top so you can save again to apply them or click
-  **Reload** to discard them. API clients get the same conflict check by sending
+  added, or removed on disk and detected by a scan. The editor then displays a
+  notice that the album was modified elsewhere, as it does in real time while
+  you're editing (see Live updates). Your edits stay visible but can't be saved:
+  **Reload** discards them and shows the album as it is now. An album without
+  unsaved edits just updates. API clients get the same conflict check by sending
   back the album's `version`, which is required, along with track IDs and paths
   in `PUT /api/albums/{id}/tags`, receiving HTTP 409 with the current album
   state on a mismatch. The `album_changed` event includes the album's new
@@ -120,27 +120,33 @@ This is an early-stage project designed for a single user with a password (see
   (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
   `collection != "Live"`), membership (`collection in ("Anime", "Games")`, `not
   in`), boolean operators (`and`, `or`, `not`, `(…)`), and the album flags
-  `multi_disc` and `single`. For multi-value tags, `==` and `in` match if any
-  split value matches, and an absent tag satisfies `!=` and `not in`. Newlines
-  and indentation around line breaks are ignored, while inline spaces are
-  preserved. Reusable segments can be declared at the top with `{% set name = …
-  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. `< >` marks
-  optional segments: a segment inside `< >` is omitted when any
-  contained variable is empty, when it contains `{disc_number}` on a single-disc
-  album, or when it contains `{track_number}` on a single. A folder segment
-  containing only omitted parts and whitespace is dropped (earlier versions
-  turned whitespace between two omitted parts into `_`, so re-applying the
-  structure to existing files can move them up one folder). The default
-  template, `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`,
-  names files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
+  `multi_disc` and `single`. An album has one disc when its disc total is 1, or
+  when it has neither a disc number nor a total; it's a single when its track
+  total is 1, too. Totals come from their own tags or from a number like `2/3`.
+  A quoted value ends at the next quote of the same kind and can't contain `%}`.
+  For multi-value tags, `==` and `in` match if any split value matches, and an
+  absent tag satisfies `!=` and `not in`. Newlines and indentation around line
+  breaks are ignored, while inline spaces are preserved. Reusable segments can
+  be declared at the top with `{% set name = … %}` or `{% set name %}…{% endset
+  %}` and referenced as `{name}`, which wins over a tag of that name; they take
+  no length limit and can't be used in conditions or inside `< >`. `< >` marks
+  optional segments: a segment inside `< >` is omitted when any contained
+  variable is empty, when it contains `{disc_number}` on a single-disc album, or
+  when it contains `{track_number}` on a single. A folder segment containing
+  only omitted parts and whitespace is dropped (earlier versions turned
+  whitespace between two omitted parts into `_`, so re-applying the structure to
+  existing files can move them up one folder). The default template,
+  `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
+  files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
   creates disc subfolders only for multi-disc albums. Generated paths are safe
   for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
   replaced in tag values and disallowed in template text, Windows reserved names
   (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
-  skip) get a leading `_`, and trailing dots and spaces are stripped. Tags
-  referenced on the template branch an album takes (outside
-  `< >`, other than `{collection}`) are automatically required on import. Rules
-  and the Library index are stored inside the Library folder itself (see
+  skip) get a leading `_`, trailing dots and spaces are stripped, and names are
+  cut to 180 bytes, not counting the file extension. Tags referenced on the
+  template branch an album takes (outside `< >`, other than `{collection}`) are
+  automatically required on import. Rules and the Library index are stored
+  inside the Library folder itself (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): configures the separator joining multiple
   values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,
@@ -412,12 +418,11 @@ This is an early-stage project designed for a single user with a password (see
   sign-out or password reset); while signed out, the page waits and reconnects
   after sign-in. In-progress tag edits are preserved: if the album changes
   elsewhere while you're editing, the editor displays a notice with a reload
-  option, and saving applies your edits on top of the updated state (see Tag
-  editor). Each visible coversync tab holds an open connection for the event
-  stream (tabs hidden for a few seconds release it). Over plain HTTP/1.1, such
-  as at <http://127.0.0.1:8770/>, browsers limit connections to six per server
-  across all tabs, so multiple visible tabs can block one another; placing an
-  HTTPS (HTTP/2) reverse proxy in front removes this limit.
+  option (see Tag editor). Each visible coversync tab holds an open connection
+  for the event stream (tabs hidden for a few seconds release it). Over plain
+  HTTP/1.1, such as at <http://127.0.0.1:8770/>, browsers limit connections to
+  six per server across all tabs, so multiple visible tabs can block one
+  another; placing an HTTPS (HTTP/2) reverse proxy in front removes this limit.
 
 ```text
 crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz
@@ -624,11 +629,11 @@ into the new uploads folder or import them before changing the setting.
 
 While in progress, uploads are staged in `.coversync-uploads` inside the uploads
 folder, which scans ignore. Chunks are written directly to their target offsets
-and finishing is a directory rename, so data is never copied twice. Each
-filename is flushed to disk when the upload starts, its contents are flushed
-when complete, and finishing flushes any remaining data before the rename.
-Uploads that receive no chunks for 24 hours are removed, as are in-progress
-uploads if the uploads folder setting changes or `coversyncd` restarts.
+and finishing is a directory rename, so data is never copied twice. Finishing
+flushes the whole album to disk before the rename; after a power cut in the
+middle of an upload, the album has to be sent again. Uploads that receive no
+chunks for 24 hours are removed, as are in-progress uploads if the uploads
+folder setting changes or `coversyncd` restarts.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
 click the top bar's Upload button (**Folder…** or **Files…**). Each folder
@@ -787,11 +792,8 @@ by `/api/status`. The counter increments once for each committed batch of
 changes: an import, a tag edit, or a scan that detects added, modified, or
 removed files (large scans and imports commit in multiple batches). Devices
 detect updates from the sync API's `target`, a hash of the files they should
-hold. If a Library's counter is ever lower than the highest value this
-installation previously recorded (for example, after restoring an older backup),
-`coversyncd` assigns a new Library ID so clients start fresh rather than trusting
-stale state. Moving a Library to another installation keeps its existing ID.
-Older `coversyncd` versions, back to v0.1.0, can still open the database.
+hold. A Library moved to another installation or restored from a backup keeps its
+ID. Older `coversyncd` versions, back to v0.1.0, can still open the database.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
@@ -929,10 +931,11 @@ cargo build --release        # builds target/release/coversync-desktop
 The window is implemented in C++ and QML (`cpp/`, `src/*.qml`) and the rest
 in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
 Wayland. Single-instance launches forward their arguments to the running process
-over a socket and exit. The fallback page is served from `coversync://app/` and
-communicates with the app through an isolated script world invisible to server
-pages, with origin verification on every command. Debug builds forward web page
-console output to stdout.
+over a socket and exit. The fallback page and the settings page
+are served from `coversync://app/`, which server pages can't reach, and send
+their commands there, with origin verification on every command. Qt logs web
+pages' warnings and errors; run with `QT_LOGGING_RULES="js=true"` to see all
+their console messages.
 
 Desktop integration—light/dark theme preference and the file chooser behind
 "Choose image"—uses `xdg-desktop-portal`, matching GTK apps and browsers. The
@@ -1033,8 +1036,8 @@ once. Done in a terminal, it takes effect when the list is next refreshed, which
 the first track played after those 5 minutes starts.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
-app implements scroll momentum directly (`cpp/momentum.h` documents the
-environment variables for tuning it; set `COVERSYNC_MOMENTUM=0` to disable it).
+app implements scroll momentum directly. Set `COVERSYNC_MOMENTUM=0` to disable
+it.
 
 Qt WebEngine does not report the display's refresh rate to Chromium
 (QTBUG-123640), so stock Qt packages cap rendering at 60 FPS regardless of the
@@ -1042,10 +1045,10 @@ monitor. `patches/qt6-webengine-use-the-screens-refresh-rate.patch` forwards the
 real refresh rate; it was written for Qt WebEngine 6.11.3 (apply it in
 `prepare()` of Arch's `qt6-webengine` PKGBUILD). On a 120 Hz laptop, two-finger
 drags across the album grid ran at 55 FPS on Arch's stock package and 111 FPS
-with the patch. Without the patch, `COVERSYNC_FRAME_RATE=unlimited` removes
-Chromium's cap so scrolling matches the display, but it is for testing only:
-view transitions (such as opening an album) then fail to complete and stop page
-repaints.
+with the patch. Without the patch,
+`QTWEBENGINE_CHROMIUM_FLAGS=--disable-frame-rate-limit` removes Chromium's cap
+so scrolling matches the display, but it is for testing only: view transitions
+(such as opening an album) then fail to complete and stop page repaints.
 
 The desktop app uses its own Cargo workspace and lockfile, separate from the
 root repository, so building and testing the rest of the project doesn't require

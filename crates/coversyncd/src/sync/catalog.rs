@@ -14,13 +14,14 @@ use tower_http::CompressionLevel;
 use tower_http::compression::CompressionLayer;
 
 use super::NoTarget;
-use super::api::{device, json_or_unchanged};
+use super::api::{device, inventory, json_or_unchanged};
 use crate::auth::{Access, Answer, blocking};
 use crate::{AppState, Shared};
 
 pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/sync/v1/catalog", get(catalog))
+        .route("/api/sync/v1/inventory", get(inventory))
         // Megabytes of text, about a tenth of that compressed.
         .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
 }

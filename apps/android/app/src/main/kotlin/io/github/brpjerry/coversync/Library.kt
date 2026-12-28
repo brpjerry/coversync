@@ -38,7 +38,6 @@ import kotlinx.serialization.SerializationException
 data class Files(
     val tracks: Map<Long, String> = emptyMap(),
     val covers: Map<String, String> = emptyMap(),
-    /** Their size in all. */
     val bytes: Long = 0,
 )
 
@@ -58,7 +57,7 @@ class Library(private val context: Context, private val store: Store, private va
     private val filesFile = AtomicFile(folder.resolve("files.json"))
     private val coversFolder = folder.resolve("covers")
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
-    val server = Server(context.cacheDir.resolve("covers"))
+    val server = Server()
     private val conditions = Conditions(context)
     private val changing = Mutex()
     private val _catalog = MutableStateFlow<Catalog?>(null)
@@ -187,7 +186,9 @@ class Library(private val context: Context, private val store: Store, private va
     }
 
     /** The file of a track that's on this phone. For any thread, once it's [loaded]. */
-    fun file(track: Long): File? = _files.value.tracks[track]?.let(store.folder.value::resolve)?.takeIf(File::canRead)
+    fun file(track: Long): File? = synced(_files.value.tracks[track])
+
+    private fun synced(path: String?): File? = path?.let(store.folder.value::resolve)?.takeIf(File::canRead)
 
     /** The name of a small cover's file. What the server says never leads out of the folder. */
     private fun coverName(album: String, version: String) = "$album-$version".replace('/', '_')
@@ -197,7 +198,7 @@ class Library(private val context: Context, private val store: Store, private va
         val file = coversFolder.resolve(coverName(album, version))
         if (file.length() == 0L) {
             val pairing = store.pairing.value ?: throw IOException("no server")
-            val bytes = server.cover(pairing, album, version, SMALL, keep = false)
+            val bytes = server.cover(pairing, album, version, SMALL)
             coversFolder.mkdirs()
             // The grid and fillCovers may get the same one at once.
             File.createTempFile("cover", null).apply { writeBytes(bytes) }.renameTo(file)
@@ -231,21 +232,19 @@ class Library(private val context: Context, private val store: Store, private va
         }
     }
 
-    /** An album's cover as its page shows it: the server's, else the one in the synced folder. */
-    suspend fun largeCover(album: String, version: String): ByteArray? {
-        suspend fun fromServer() = store.pairing.value?.let {
+    /**
+     * An album's cover as its page shows it: the file in the synced folder, else
+     * the server's. A picture in a track's tags can be another one, so it's the
+     * last resort.
+     */
+    suspend fun largeCover(album: String, version: String): ByteArray? = withContext(Dispatchers.IO) {
+        coverFile(album)?.readBytes() ?: store.pairing.value?.let {
             try {
-                server.cover(it, album, version, LARGE, keep = true)
+                server.cover(it, album, version, LARGE)
             } catch (_: IOException) {
                 null
             }
-        }
-        // A server that's away takes its time to say so.
-        return if (_trouble.value == null) {
-            fromServer() ?: syncedCover(album)
-        } else {
-            syncedCover(album) ?: fromServer()
-        }
+        } ?: embeddedCover(album)
     }
 
     /** A [coverUri]'s: the small one, or what there is without the server. */
@@ -254,17 +253,16 @@ class Library(private val context: Context, private val store: Store, private va
         try {
             smallCover(album, version).readBytes()
         } catch (e: IOException) {
-            syncedCover(album) ?: throw e
+            coverFile(album)?.readBytes() ?: embeddedCover(album) ?: throw e
         }
     }
 
-    private suspend fun syncedCover(album: String): ByteArray? = withContext(Dispatchers.IO) {
-        val folder = store.folder.value
-        val files = _files.value
-        files.covers[album]?.let(folder::resolve)?.takeIf(File::canRead)?.readBytes()
-            ?: _catalog.value?.albums?.find { it.id == album }?.tracks
-                ?.firstNotNullOfOrNull { files.tracks[it.id] }
-                ?.let(folder::resolve)?.takeIf(File::canRead)?.let(::embeddedCover)
+    /** An album's cover in the synced folder. */
+    fun coverFile(album: String): File? = synced(_files.value.covers[album])
+
+    private fun embeddedCover(album: String): ByteArray? {
+        val tracks = _catalog.value?.albums?.find { it.id == album }?.tracks
+        return synced(tracks?.firstNotNullOfOrNull { _files.value.tracks[it.id] })?.let(::embeddedCover)
     }
 
     /** Runs what asks the server something, and notes how that went if it didn't work. */

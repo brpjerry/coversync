@@ -269,6 +269,8 @@ pub struct Report {
     pub bytes: u64,
     pub moved: u64,
     pub deleted: u64,
+    /// The folder was checked first: the server learned what was in it.
+    pub reconciled: bool,
     pub failed: Vec<FailedFile>,
     /// Room the phone would still need.
     pub short_bytes: u64,
@@ -287,6 +289,7 @@ impl From<coversync_replica::Report> for Report {
             bytes: r.bytes,
             moved: r.moved,
             deleted: r.deleted,
+            reconciled: r.reconciled.is_some(),
             failed: r
                 .failed
                 .into_iter()

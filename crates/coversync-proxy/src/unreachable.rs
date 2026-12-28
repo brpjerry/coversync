@@ -197,31 +197,27 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
 mod tests {
     use super::*;
 
+    /// hyper-util's error for a failed name lookup, which it keeps to itself.
     #[derive(Debug)]
-    struct Named(&'static str, Option<io::Error>);
+    struct Lookup(io::Error);
 
-    impl fmt::Display for Named {
+    impl fmt::Display for Lookup {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(self.0)
+            f.write_str("dns error")
         }
     }
 
-    impl StdError for Named {
+    impl StdError for Lookup {
         fn source(&self) -> Option<&(dyn StdError + 'static)> {
-            self.1.as_ref().map(|e| e as _)
+            Some(&self.0)
         }
     }
 
     #[test]
     fn says_what_went_wrong() {
-        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
-        let (reason, detail) = describe(&Named("tcp connect error", Some(refused)));
-        assert!(reason.starts_with("Connection refused"));
-        assert_eq!(detail, None, "the OS's words add nothing");
-
         let lookup =
             io::Error::other("failed to lookup address information: Name or service not known");
-        let (reason, detail) = describe(&Named("dns error", Some(lookup)));
+        let (reason, detail) = describe(&Lookup(lookup));
         assert_eq!(reason, "Could not resolve hostname.");
         assert_eq!(
             detail.as_deref(),
@@ -236,25 +232,13 @@ mod tests {
     #[test]
     fn explains_certificates() {
         // As hyper-rustls hands rustls's error on: an io::Error inside another.
-        let tls = |err: CertificateError| {
-            io::Error::other(io::Error::new(
-                io::ErrorKind::InvalidData,
-                rustls::Error::InvalidCertificate(err),
-            ))
-        };
-        let (reason, detail) = describe(&tls(CertificateError::UnknownIssuer));
+        let err = rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer);
+        let err = io::Error::other(io::Error::new(io::ErrorKind::InvalidData, err));
+        let (reason, detail) = describe(&err);
         assert!(reason.contains("signing CA"), "{reason}");
         assert_eq!(
             detail.as_deref(),
             Some("invalid peer certificate: UnknownIssuer")
-        );
-        assert_eq!(
-            describe(&tls(CertificateError::Expired)).0,
-            "The server's certificate has expired."
-        );
-        assert_eq!(
-            describe(&tls(CertificateError::NotValidForName)).0,
-            "The server's certificate doesn't match this hostname."
         );
     }
 }

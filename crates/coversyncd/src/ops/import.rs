@@ -76,7 +76,6 @@ fn edits_and_cover(
     Ok((edits, art))
 }
 
-/// Plan importing an Inbox album with unified `album_tags` + `track_tags`.
 pub async fn plan_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportPlan> {
     blocking(state, move |s| {
         let (edits, art) = edits_and_cover(s, &p)?;
@@ -106,14 +105,12 @@ pub async fn execute_import(
     result
 }
 
-/// Execute importing an Inbox album with unified `album_tags` + `track_tags`.
 pub async fn execute_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportResult> {
     let id = p.album_id.clone();
     let (edits, art) = blocking(state, move |s| edits_and_cover(s, &p)).await?;
     execute_import(state, id, edits, art).await
 }
 
-/// Undo the import of a Library album, guarded by its `version`.
 pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResult<Undone> {
     exclusively(state, move |s| {
         match s.lib.album(&id)? {

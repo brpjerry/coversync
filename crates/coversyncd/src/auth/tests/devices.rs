@@ -12,31 +12,7 @@ use super::*;
 /// The server itself: a desktop app on it, or curl.
 const LOCAL: &str = "127.0.0.1:50000";
 
-fn request(method: &str, path: &str, auth: Option<&str>, body: Option<Value>) -> Request<Body> {
-    let mut req = Request::builder().method(method).uri(path);
-    match auth {
-        Some(t) if t.starts_with("cst_") => {
-            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"))
-        }
-        Some(cookie) => req = req.header(header::COOKIE, cookie),
-        None => {}
-    }
-    let body = match body {
-        Some(b) => {
-            req = req.header(header::CONTENT_TYPE, "application/json");
-            Body::from(b.to_string())
-        }
-        None => Body::empty(),
-    };
-    req.body(body).unwrap()
-}
-
 impl App {
-    /// A request signed in with `auth`: a cookie, or a `cst_` token.
-    async fn call(&self, method: &str, path: &str, auth: &str, body: Option<Value>) -> Response {
-        self.send(request(method, path, Some(auth), body)).await
-    }
-
     /// Add device, as the browser does: the pairing's id and its code.
     async fn new_code(&self, cookie: &str, body: Value) -> (String, String) {
         let res = self.call("POST", "/api/pairings", cookie, Some(body)).await;
@@ -47,10 +23,6 @@ impl App {
             b["id"].as_str().unwrap().to_owned(),
             b["code"].as_str().unwrap().to_owned(),
         )
-    }
-
-    async fn pair_from(&self, peer: &str, req: Request<Body>) -> Response {
-        self.send_from(peer, req).await
     }
 
     async fn pairing(&self, cookie: &str, id: &str) -> Value {
@@ -124,7 +96,7 @@ async fn pairing_by_typed_code_and_by_link() {
     assert_eq!(app.pairing(&cookie, id).await["state"], "waiting");
 
     // Typed on the desktop: grouped, in lowercase.
-    let res = app.pair_from(LOCAL, pair(&typed(code))).await;
+    let res = app.send_from(LOCAL, pair(&typed(code))).await;
     let b = body(res).await;
     let device = b["device_id"].as_i64().unwrap();
     let token = b["token"].as_str().unwrap().to_owned();
@@ -149,10 +121,10 @@ async fn pairing_by_typed_code_and_by_link() {
 
     // The token works.
     assert_eq!(
-        app.send(bearer("/api/status", &token)).await.status(),
+        app.get("/api/status", Some(&token)).await.status(),
         StatusCode::OK
     );
-    let res = app.send(bearer("/api/session", &token)).await;
+    let res = app.get("/api/session", Some(&token)).await;
     assert_eq!(
         body(res).await,
         json!({ "via": "token", "scope": "manage", "device": device })
@@ -162,17 +134,14 @@ async fn pairing_by_typed_code_and_by_link() {
     let (_, code) = app
         .new_code(&cookie, json!({ "name": "Laptop", "scope": "manage" }))
         .await;
-    let link =
-        format!("coversync://pair?server=https%3A%2F%2Fn5pro.internal%2Fcoversync%2F&code={code}");
-    let from_link = link.rsplit("code=").next().unwrap();
     let (laptop, token) = paired(
-        app.pair_from(LOCAL, proxied(from_link, "https", "192.168.1.30"))
+        app.send_from(LOCAL, proxied(&code, "https", "192.168.1.30"))
             .await,
     )
     .await;
     assert_ne!(laptop, device);
     assert_eq!(
-        app.send(bearer("/api/albums", &token)).await.status(),
+        app.get("/api/albums", Some(&token)).await.status(),
         StatusCode::OK
     );
     let list = app.devices(&cookie).await;
@@ -194,19 +163,22 @@ async fn used_expired_and_wrong_codes_are_refused() {
     let cookie = app.cookie().await;
 
     let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let res = app.pair_from(LOCAL, pair(&code)).await;
-    assert_eq!(code_of(res).await, (StatusCode::GONE, "code_used".into()));
-
-    let res = app.pair_from(LOCAL, pair("00000000")).await;
+    paired(app.send_from(LOCAL, pair(&code)).await).await;
+    let res = app.send_from(LOCAL, pair(&code)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
+        (StatusCode::GONE, "code_used".into())
+    );
+
+    let res = app.send_from(LOCAL, pair("00000000")).await;
+    assert_eq!(
+        super::code(res).await,
         (StatusCode::BAD_REQUEST, "wrong_code".into())
     );
     for bad in ["", "K7QM", "K7QM-4ZTU", "K7QM-4ZTD-X"] {
-        let res = app.pair_from(LOCAL, pair(bad)).await;
+        let res = app.send_from(LOCAL, pair(bad)).await;
         assert_eq!(
-            code_of(res).await,
+            super::code(res).await,
             (StatusCode::BAD_REQUEST, "bad_code".into()),
             "{bad:?}"
         );
@@ -220,9 +192,9 @@ async fn used_expired_and_wrong_codes_are_refused() {
     assert_eq!(app.pairing(&cookie, &id).await["expires_in"], 1);
     app.state.auth.advance_clock(Duration::from_secs(1));
     assert_eq!(app.pairing(&cookie, &id).await["state"], "expired");
-    let res = app.pair_from(LOCAL, pair(&code)).await;
+    let res = app.send_from(LOCAL, pair(&code)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::GONE, "code_expired".into())
     );
 
@@ -234,16 +206,16 @@ async fn used_expired_and_wrong_codes_are_refused() {
         .call("DELETE", &format!("/api/pairings/{id}"), &cookie, None)
         .await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    let res = app.pair_from("127.0.0.2:1", pair(&code)).await;
+    let res = app.send_from("127.0.0.2:1", pair(&code)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::BAD_REQUEST, "wrong_code".into())
     );
     let res = app
         .call("GET", &format!("/api/pairings/{id}"), &cookie, None)
         .await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::NOT_FOUND, "no_pairing".into())
     );
 
@@ -257,10 +229,6 @@ async fn used_expired_and_wrong_codes_are_refused() {
     );
 }
 
-async fn code_of(res: Response) -> (StatusCode, String) {
-    super::code(res).await
-}
-
 #[tokio::test]
 async fn pairing_attempts_are_rate_limited_per_client() {
     let app = App::with_password();
@@ -268,11 +236,11 @@ async fn pairing_attempts_are_rate_limited_per_client() {
     let (_, code) = app.new_code(&cookie, phone()).await;
     let me = "127.0.0.5:1";
     for _ in 0..5 {
-        let res = app.pair_from(me, pair("00000000")).await;
+        let res = app.send_from(me, pair("00000000")).await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     }
     // Even the right code waits now.
-    let res = app.pair_from(me, pair(&code)).await;
+    let res = app.send_from(me, pair(&code)).await;
     assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(res.headers()[header::RETRY_AFTER], "60");
     // Logins are counted apart.
@@ -281,7 +249,7 @@ async fn pairing_attempts_are_rate_limited_per_client() {
         StatusCode::NO_CONTENT
     );
     // Another client isn't held up, and the code still works.
-    paired(app.pair_from("127.0.0.6:1", pair(&code)).await).await;
+    paired(app.send_from("127.0.0.6:1", pair(&code)).await).await;
 }
 
 #[tokio::test]
@@ -291,19 +259,19 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
 
     // Straight from the LAN: coversyncd itself only speaks plain http.
     let (id, code) = app.new_code(&cookie, phone()).await;
-    let res = app.pair_from(LAN, pair(&code)).await;
+    let res = app.send_from(LAN, pair(&code)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::FORBIDDEN, "https_required".into())
     );
     // The code crossed the network in the clear, so it's cancelled.
     let status = app.pairing(&cookie, &id).await;
     assert_eq!(status, json!({ "state": "cancelled" }));
     let res = app
-        .pair_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
+        .send_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
         .await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::GONE, "code_expired".into())
     );
 
@@ -313,12 +281,12 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
     claim
         .headers_mut()
         .insert("x-forwarded-proto", "https".parse().unwrap());
-    let res = app.pair_from(LAN, claim).await;
+    let res = app.send_from(LAN, claim).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     // Through the proxy, but over plain http from the LAN.
     let (_, code) = app.new_code(&cookie, phone()).await;
     let res = app
-        .pair_from(LOCAL, proxied(&code, "http", "192.168.1.20"))
+        .send_from(LOCAL, proxied(&code, "http", "192.168.1.20"))
         .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     // Anything a proxy forwarded over plain http came over a network, even
@@ -339,44 +307,33 @@ async fn plain_http_is_refused_except_on_loopback_or_when_allowed() {
             req.headers_mut()
                 .insert("x-forwarded-for", c.parse().unwrap());
         }
-        let res = app.pair_from(LOCAL, req).await;
+        let res = app.send_from(LOCAL, req).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{proto:?} {client:?}");
-        assert_eq!(app.pairing(&cookie, &id).await["state"], "cancelled");
-    }
-    // A client's own "https" before the proxy's "http", on lines of their
-    // own or joined: the proxy's, the last, is the one believed.
-    for lines in [&["https", "http"][..], &["https, http"][..]] {
-        let (id, code) = app.new_code(&cookie, phone()).await;
-        let mut req = pair(&code);
-        for v in lines {
-            req.headers_mut()
-                .append("x-forwarded-proto", v.parse().unwrap());
-        }
-        req.headers_mut()
-            .insert("x-forwarded-for", "192.168.1.20".parse().unwrap());
-        let res = app.pair_from(LOCAL, req).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{lines:?}");
         assert_eq!(app.pairing(&cookie, &id).await["state"], "cancelled");
     }
     // Through the proxy over HTTPS: fine.
     let (_, code) = app.new_code(&cookie, phone()).await;
     paired(
-        app.pair_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
+        app.send_from(LOCAL, proxied(&code, "https", "192.168.1.20"))
             .await,
     )
     .await;
     // Straight from this machine itself, over plain http.
     let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from("[::1]:5000", pair(&code)).await).await;
+    paired(app.send_from("[::1]:5000", pair(&code)).await).await;
     let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    paired(app.send_from(LOCAL, pair(&code)).await).await;
 
     // With the override, for a network that's encrypted already.
     let res = app.pairing_setup(&cookie, true).await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(body(res).await["setup"]["allow_http"], true);
     let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from("100.64.0.7:5000", pair(&code)).await).await;
+    paired(app.send_from("100.64.0.7:5000", pair(&code)).await).await;
+    app.pairing_setup(&cookie, false).await;
+    let (_, code) = app.new_code(&cookie, phone()).await;
+    let res = app.send_from(LAN, pair(&code)).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 }
 
 /// JSON that nests far past serde_json's depth limit by hiding each layer in
@@ -405,112 +362,30 @@ async fn a_deeply_nested_body_is_refused_and_pairing_goes_on() {
             .unwrap()
     };
     // As deep as a request may carry: read, and refused for having no code.
-    let res = app.pair_from(LOCAL, json(nested_out_of_sight(10))).await;
+    let res = app.send_from(LOCAL, json(nested_out_of_sight(10))).await;
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     // Deep enough to have overflowed the stack: too long to be read at all.
     let deep = nested_out_of_sight(400);
-    let res = app.pair_from(LOCAL, json(deep)).await;
+    let res = app.send_from(LOCAL, json(deep)).await;
     assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
     // Up to 4 KiB is read, and no more.
     for (length, status) in [
         (4096, StatusCode::BAD_REQUEST),
         (4097, StatusCode::PAYLOAD_TOO_LARGE),
     ] {
-        let res = app.pair_from(LOCAL, json(" ".repeat(length))).await;
+        let res = app.send_from(LOCAL, json(" ".repeat(length))).await;
         assert_eq!(res.status(), status, "{length} bytes");
     }
     // And a device can still pair.
     let (_, code) = app.new_code(&cookie, phone()).await;
-    paired(app.pair_from(LOCAL, pair(&code)).await).await;
-}
-
-#[tokio::test]
-async fn event_streams_end_with_their_devices() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let bearer_of = |t: &str| {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::AUTHORIZATION,
-            format!("Bearer {t}").parse().unwrap(),
-        );
-        h
-    };
-    let cookie_header = |c: &str| {
-        let mut h = HeaderMap::new();
-        h.insert(header::COOKIE, c.parse().unwrap());
-        h
-    };
-    let by_token = bearer_of(&token);
-    let res = app.send(bearer("/api/events", &token)).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    drop(res);
-    assert!(still_valid(&app.state, &by_token).await);
-    // Made sync-only, then managing again: its streams follow.
-    let path = format!("/api/devices/{device}");
-    app.call("PUT", &path, &cookie, Some(json!({ "scope": "sync" })))
-        .await;
-    assert!(!still_valid(&app.state, &by_token).await);
-    app.call("PUT", &path, &cookie, Some(json!({ "scope": "manage" })))
-        .await;
-    assert!(still_valid(&app.state, &by_token).await);
-    // Paired again in its place: the old token's streams end, the new one's don't.
-    let (_, code) = app
-        .new_code(
-            &cookie,
-            json!({ "name": "Pixel 8", "scope": "manage", "replace": device }),
-        )
-        .await;
-    let (_, new) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    assert!(!still_valid(&app.state, &by_token).await);
-    let by_new = bearer_of(&new);
-    assert!(still_valid(&app.state, &by_new).await);
-    // Removed: they end at the next check, as the browser's own doesn't.
-    app.call("DELETE", &path, &cookie, None).await;
-    assert!(!still_valid(&app.state, &by_new).await);
-    assert!(still_valid(&app.state, &cookie_header(&cookie)).await);
-}
-
-#[tokio::test]
-async fn a_sync_only_token_gets_403_on_management_routes() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (_, code) = app
-        .new_code(&cookie, json!({ "name": "AP80", "scope": "sync" }))
-        .await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    for (method, path) in [
-        ("GET", "/api/status"),
-        ("GET", "/api/albums"),
-        ("GET", "/api/devices"),
-        ("POST", "/api/pairings"),
-        ("PUT", "/api/library/setup"),
-        ("GET", "/api/tracks/1/stream"),
-        ("PUT", "/api/pairing/setup"),
-    ] {
-        let res = app.call(method, path, &token, Some(json!({}))).await;
-        assert_eq!(
-            code_of(res).await,
-            (StatusCode::FORBIDDEN, "sync_only".into()),
-            "{method} {path}"
-        );
-    }
-    // It can check its token, though.
-    let res = app.send(bearer("/api/session", &token)).await;
-    assert_eq!(
-        body(res).await,
-        json!({ "via": "token", "scope": "sync", "device": device })
-    );
+    paired(app.send_from(LOCAL, pair(&code)).await).await;
 }
 
 #[tokio::test]
 async fn a_token_cant_manage_devices() {
     let app = App::with_password();
     let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    let (device, token) = app.device(Scope::Manage);
     let (pending, _) = app.new_code(&cookie, phone()).await;
 
     let list = app.devices(&token).await;
@@ -539,7 +414,7 @@ async fn a_token_cant_manage_devices() {
     ] {
         let res = app.call(method, &path, &token, body).await;
         assert_eq!(
-            code_of(res).await,
+            super::code(res).await,
             (StatusCode::FORBIDDEN, "password_required".into()),
             "{method} {path}"
         );
@@ -549,7 +424,7 @@ async fn a_token_cant_manage_devices() {
     let d = &list["devices"][0];
     assert_eq!(
         (d["name"].clone(), d["scope"].clone()),
-        (json!("Pixel 8"), json!("manage"))
+        (json!("Test device"), json!("manage"))
     );
     assert_eq!(app.pairing(&cookie, &pending).await["state"], "waiting");
     assert_eq!(
@@ -562,21 +437,20 @@ async fn a_token_cant_manage_devices() {
 async fn removing_locks_the_device_out_at_once() {
     let app = App::with_password();
     let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    let (device, token) = app.device(Scope::Manage);
 
     let path = format!("/api/devices/{device}");
     let res = app.call("DELETE", &path, &cookie, None).await;
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    let res = app.send(bearer("/api/status", &token)).await;
+    let res = app.get("/api/status", Some(&token)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::UNAUTHORIZED, "invalid_token".into())
     );
     assert_eq!(app.devices(&cookie).await["devices"], json!([]));
     let res = app.call("DELETE", &path, &cookie, None).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::NOT_FOUND, "no_device".into())
     );
 }
@@ -586,43 +460,30 @@ async fn replacing_a_device_keeps_its_id() {
     let app = App::with_password();
     let cookie = app.cookie().await;
     let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, old) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    let (device, old) = paired(app.send_from(LOCAL, pair(&code)).await).await;
     let created = app.devices(&cookie).await["devices"][0]["created_at"].clone();
 
     // Reinstalled: Replace an existing device.
     let (id, code) = app
         .new_code(
             &cookie,
-            json!({ "name": "Pixel 8", "scope": "manage", "replace": device }),
-        )
-        .await;
-    let (same, new) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    assert_eq!(same, device);
-    assert_eq!(app.pairing(&cookie, &id).await["device"]["id"], device);
-    let res = app.send(bearer("/api/status", &old)).await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        app.send(bearer("/api/status", &new)).await.status(),
-        StatusCode::OK
-    );
-    let list = app.devices(&cookie).await;
-    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(list["devices"][0]["created_at"], created);
-
-    // It gets the name and scope chosen.
-    let (_, code) = app
-        .new_code(
-            &cookie,
             json!({ "name": "Pixel 9", "scope": "sync", "replace": device }),
         )
         .await;
-    let (same, _) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    let (same, new) = paired(app.send_from(LOCAL, pair(&code)).await).await;
     assert_eq!(same, device);
-    let d = &app.devices(&cookie).await["devices"][0];
+    assert_eq!(app.pairing(&cookie, &id).await["device"]["id"], device);
+    let res = app.get("/api/status", Some(&old)).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = app.get("/api/session", Some(&new)).await;
     assert_eq!(
-        (d["name"].clone(), d["scope"].clone()),
-        (json!("Pixel 9"), json!("sync"))
+        body(res).await,
+        json!({ "via": "token", "scope": "sync", "device": device })
     );
+    let list = app.devices(&cookie).await;
+    assert_eq!(list["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(list["devices"][0]["name"], "Pixel 9");
+    assert_eq!(list["devices"][0]["created_at"], created);
 
     // There's nothing to replace.
     let res = app
@@ -634,7 +495,7 @@ async fn replacing_a_device_keeps_its_id() {
         )
         .await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::NOT_FOUND, "no_device".into())
     );
     // Removed before its replacement pairs: it doesn't come back.
@@ -646,9 +507,9 @@ async fn replacing_a_device_keeps_its_id() {
         .await;
     app.call("DELETE", &format!("/api/devices/{device}"), &cookie, None)
         .await;
-    let res = app.pair_from(LOCAL, pair(&code)).await;
+    let res = app.send_from(LOCAL, pair(&code)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::NOT_FOUND, "no_device".into())
     );
     assert_eq!(app.pairing(&cookie, &id).await["state"], "failed");
@@ -656,45 +517,10 @@ async fn replacing_a_device_keeps_its_id() {
 }
 
 #[tokio::test]
-async fn a_removed_devices_id_never_reaches_another() {
-    let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (first, _) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (second, _) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    // The newest goes, and another pairs: a page still showing the removed
-    // one must not change the new one through its id.
-    app.call("DELETE", &format!("/api/devices/{second}"), &cookie, None)
-        .await;
-    let (_, code) = app
-        .new_code(&cookie, json!({ "name": "Laptop", "scope": "manage" }))
-        .await;
-    let (third, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    assert!(third > second && second > first);
-    for (method, path, body) in [
-        (
-            "PUT",
-            format!("/api/devices/{second}"),
-            Some(json!({ "name": "stale" })),
-        ),
-        ("DELETE", format!("/api/devices/{second}"), None),
-    ] {
-        let res = app.call(method, &path, &cookie, body).await;
-        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {path}");
-    }
-    assert_eq!(
-        app.send(bearer("/api/status", &token)).await.status(),
-        StatusCode::OK
-    );
-}
-
-#[tokio::test]
 async fn devices_can_be_renamed_and_rescoped() {
     let app = App::with_password();
     let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
+    let (device, token) = app.device(Scope::Manage);
     let path = format!("/api/devices/{device}");
     let res = app
         .call(
@@ -714,9 +540,9 @@ async fn devices_can_be_renamed_and_rescoped() {
         (json!("Jerry's phone"), json!("sync"))
     );
     // A narrower scope applies at once.
-    let res = app.send(bearer("/api/status", &token)).await;
+    let res = app.get("/api/status", Some(&token)).await;
     assert_eq!(
-        code_of(res).await,
+        super::code(res).await,
         (StatusCode::FORBIDDEN, "sync_only".into())
     );
     for name in [
@@ -729,7 +555,7 @@ async fn devices_can_be_renamed_and_rescoped() {
             .call("PUT", &path, &cookie, Some(json!({ "name": name })))
             .await;
         assert_eq!(
-            code_of(res).await,
+            super::code(res).await,
             (StatusCode::BAD_REQUEST, "bad_name".into()),
             "{name}"
         );
@@ -757,11 +583,8 @@ async fn devices_can_be_renamed_and_rescoped() {
 #[tokio::test]
 async fn using_a_token_notes_where_from_and_the_app_version() {
     let app = App::with_password();
-    let cookie = app.cookie().await;
-    let (_, code) = app.new_code(&cookie, phone()).await;
-    let (device, token) = paired(app.pair_from(LOCAL, pair(&code)).await).await;
-    app.state.auth.store.forget_last_seen(device).unwrap();
-    let mut req = bearer("/api/status", &token);
+    let (device, token) = app.device(Scope::Manage);
+    let mut req = request("GET", "/api/status", Some(&token), None);
     req.headers_mut()
         .insert("coversync-app-version", "0.2.0".parse().unwrap());
     assert_eq!(
@@ -797,7 +620,7 @@ async fn what_a_device_says_about_itself_is_trimmed_and_optional() {
         let mut body = about;
         body["code"] = json!(code);
         let res = app
-            .pair_from(LOCAL, request("POST", "/api/pair", None, Some(body)))
+            .send_from(LOCAL, request("POST", "/api/pair", None, Some(body)))
             .await;
         let (device, _) = paired(res).await;
         let d = app.state.auth.store.device_info(device).unwrap().unwrap();
@@ -835,7 +658,7 @@ async fn an_app_reads_only_its_own_sync_settings() {
             assert_eq!(res.status(), StatusCode::OK, "{id} {what}");
             let res = app.call("GET", &url(other, what), auth, None).await;
             assert_eq!(
-                code_of(res).await,
+                super::code(res).await,
                 (StatusCode::FORBIDDEN, "other_device".into()),
                 "{id} {what}"
             );

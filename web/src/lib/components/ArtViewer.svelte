@@ -15,6 +15,7 @@
 	import { fade, scale } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import X from '@lucide/svelte/icons/x';
+	import { pixels } from '#lib/format.ts';
 
 	interface Props {
 		images: ViewedArt[];
@@ -28,9 +29,6 @@
 	let index = $state(untrack(() => start));
 	let shown = $derived(images[Math.min(index, images.length - 1)]);
 	let el = $state<HTMLElement>();
-
-	const size = (a: ViewedArt) =>
-		a.width && a.height ? `${a.width} × ${a.height}` : 'size unknown';
 
 	onMount(() => {
 		// Focus comes back to the thumbnail that opened it.
@@ -73,12 +71,12 @@
 							class={{ on: i === index }}
 							onclick={() => (index = i)}
 						>
-							{image.label} <span class="tabular">{size(image)}</span>
+							{image.label} <span class="tabular">{pixels(image)}</span>
 						</button>
 					{/each}
 				</div>
 			{:else}
-				<b>{shown.label}</b> <span class="tabular">{size(shown)}</span>
+				<b>{shown.label}</b> <span class="tabular">{pixels(shown)}</span>
 			{/if}
 			{#if shown.note}<span class="note">{shown.note}</span>{/if}
 		</figcaption>

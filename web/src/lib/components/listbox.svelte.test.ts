@@ -13,18 +13,29 @@ let props: {
 };
 let chosen: Value[];
 let outer: string[];
+/** Say whether the button is in view. */
+let see: (inView: boolean) => void;
 let component: Record<string, unknown> | undefined;
 
 beforeEach(() => {
-	vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
 	// Not in jsdom: transitions are over at once.
 	Element.prototype.animate = function () {
 		const animation = { cancel() {}, onfinish: null as (() => void) | null };
 		queueMicrotask(() => animation.onfinish?.());
 		return animation as unknown as Animation;
 	};
-	// Nor layout: every button is somewhere in the window.
-	HTMLButtonElement.prototype.getBoundingClientRect = () => new DOMRect(20, 100, 200, 40);
+	// Nor layout: the button is in the window until the test says otherwise.
+	vi.stubGlobal(
+		'IntersectionObserver',
+		class {
+			constructor(private tell: (seen: { isIntersecting: boolean }[]) => void) {}
+			observe(target: Element) {
+				see = (isIntersecting) => target === button() && this.tell([{ isIntersecting }]);
+				see(true);
+			}
+			disconnect() {}
+		}
+	);
 	chosen = [];
 	outer = [];
 	// Keys that the dialog or page around it gets.
@@ -34,7 +45,7 @@ afterEach(async () => {
 	if (component) await unmount(component);
 	component = undefined;
 	document.body.innerHTML = '';
-	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 const collections: Option<Value>[] = [
@@ -298,6 +309,18 @@ it('works inside its label', () => {
 	click(list()!.querySelectorAll('[role=option]')[2]);
 	expect(chosen).toEqual(['Albums']);
 	expect(isOpen()).toBe(false);
+});
+
+// Bugs caught: 0, False positives: 0
+it('closes when its button goes out of view', () => {
+	show('Albums');
+	button().click();
+	flushSync();
+	expect(isOpen()).toBe(true);
+	see(false);
+	flushSync();
+	expect(isOpen()).toBe(false);
+	expect(chosen).toEqual([]);
 });
 
 // Bugs caught: 0, False positives: 0

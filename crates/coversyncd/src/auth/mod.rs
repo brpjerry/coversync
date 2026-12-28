@@ -1,16 +1,13 @@
-//! Logging in: the password, browser sessions, app tokens, pairing devices,
-//! and the guard in front of the API.
+//! Logging in: the password, browser sessions, app tokens, pairing devices, and
+//! the guard in front of the API.
 //!
-//! The API is the boundary. Every `/api` route needs a session cookie or an
-//! app token, except the few [`OPEN`] lists: `/api/hello`, logging in and
-//! out, and pairing with a code. The UI's own files stay open (they are the
-//! app's source and hold no data); it shows its login view when the API
-//! answers 401. Covers and streams are loaded by `<img>` and `<audio>`, which
-//! send the cookie, being same-origin.
+//! The API is the boundary: every `/api` route but the few in [`OPEN`] needs a
+//! session cookie or an app token. The UI's own files are open (they hold no
+//! data); it shows its login view when the API answers 401. Covers and streams
+//! are loaded by `<img>` and `<audio>`, which send the cookie.
 //!
-//! The password is set on the server with `coversyncd set-password`, never
-//! from the web. Until it is, the API answers 401 with the code
-//! `no_password`.
+//! The password is set on the server with `coversyncd set-password`, never from
+//! the web.
 
 mod devices;
 mod limit;
@@ -22,7 +19,7 @@ use std::convert::Infallible;
 use std::io::{BufRead, IsTerminal};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
@@ -33,6 +30,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use coversync_core::now;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
@@ -41,7 +39,6 @@ use limit::Limiter;
 pub use store::{Access, Scope};
 use store::{Store, Via};
 
-/// The session cookie's name.
 pub const COOKIE: &str = "coversync_session";
 /// How long browsers keep the cookie (400 days, the most Chrome allows). The
 /// session itself ends sooner once idle ([`store::SESSION_IDLE`]).
@@ -101,14 +98,10 @@ impl Auth {
     /// The time the rate limits count by.
     fn instant(&self) -> Instant {
         #[cfg(test)]
-        if let Some(at) = *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) {
+        if let Some(at) = *self.stopped.lock() {
             return at;
         }
         Instant::now()
-    }
-
-    fn pairings(&self) -> MutexGuard<'_, pairing::Pairings> {
-        lock(&self.pairings)
     }
 
     /// Take one of `client`'s tries (`logins` or `pair_tries`), or say how
@@ -118,46 +111,39 @@ impl Auth {
         tries: &Mutex<Limiter>,
         client: limit::Client,
     ) -> Result<(), std::time::Duration> {
-        lock(tries).take(client, self.instant())
+        tries.lock().take(client, self.instant())
     }
 
     /// Give back a try that succeeded.
     fn give_back(&self, tries: &Mutex<Limiter>, client: limit::Client) {
-        lock(tries).refund(client, self.instant());
+        tries.lock().refund(client, self.instant());
     }
 
     /// Count a try that failed against the overall limit.
     fn failed(&self, tries: &Mutex<Limiter>, client: limit::Client) {
-        lock(tries).failed(client, self.instant());
+        tries.lock().failed(client, self.instant());
     }
 
     /// Stop the clock that rate limits and pairing codes count by: no bucket
     /// refills, and no code expires, from here on.
     #[cfg(test)]
     pub fn stop_clock(&self) {
-        *self.stopped.lock().unwrap() = Some(Instant::now());
+        *self.stopped.lock() = Some(Instant::now());
     }
 
-    /// Move the stopped clock on.
     #[cfg(test)]
     pub fn advance_clock(&self, by: std::time::Duration) {
-        let mut stopped = self.stopped.lock().unwrap();
+        let mut stopped = self.stopped.lock();
         *stopped = Some(stopped.expect("the clock is stopped first") + by);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Why a request was turned away; the API's `code` for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Denied {
-    /// No password has been set on the server yet.
     NoPassword,
     /// No session cookie or token.
     LoginRequired,
-    /// A session cookie that has expired or been ended.
     SessionExpired,
     /// A token that isn't valid, or whose device was removed.
     InvalidToken,
@@ -196,13 +182,10 @@ struct ErrorBody<'a> {
     retry_after: Option<u64>,
 }
 
-/// Refuse an API request that changes something when the browser says a
-/// page of another site or origin sent it (`Sec-Fetch-Site`, which a page
-/// can't set): a form or script elsewhere, another service on this host's
-/// other port say, would otherwise act with the browser's session cookie.
-/// The browser's own pages (`same-origin`), what's typed or bookmarked
-/// (`none`) and clients that aren't browsers (no header) pass; so does
-/// reading. Browsers send the header only to https (or loopback) addresses.
+/// Refuse a change that the browser says a page of another origin sent, such as
+/// one on another port (`Sec-Fetch-Site`, which a page can't set): it would act
+/// with the session cookie. Clients that aren't browsers send no header and
+/// pass. Browsers send it only to https (or loopback) addresses.
 pub async fn refuse_cross_site(req: Request, next: Next) -> Response {
     let checked = req.uri().path().starts_with("/api/");
     let reading = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
@@ -325,7 +308,6 @@ fn no_store(res: &mut Response) {
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
-/// Whether `path` needs a login: all of `/api` but the [`OPEN`] routes.
 fn guarded(path: &str) -> bool {
     (path == "/api" || path.starts_with("/api/")) && !OPEN.contains(&path)
 }
@@ -438,7 +420,7 @@ impl Seen {
 /// Note a use in the background: a request never waits for the write, which
 /// can queue behind a scan's.
 fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
-    if !lock(&state.auth.touching).insert(touch) {
+    if !state.auth.touching.lock().insert(touch) {
         return;
     }
     let state = state.clone();
@@ -453,7 +435,7 @@ fn touch(state: &Shared, touch: Touch, now: i64, seen: Seen) {
         if let Err(e) = result {
             tracing::debug!("couldn't note a login's use: {e}");
         }
-        lock(&state.auth.touching).remove(&touch);
+        state.auth.touching.lock().remove(&touch);
     });
 }
 
@@ -499,27 +481,18 @@ pub async fn guard(
     }
 }
 
-/// Whether the credentials a request came with would still get it past the
-/// guard. A long request, such as an event stream, ends once they don't: its
-/// browser signed out, the password was reset, the device was removed.
-pub async fn still_valid(state: &Shared, headers: &HeaderMap) -> bool {
-    still(state, headers, |a| a.scope != Scope::Sync).await
-}
-
-/// Whether a device's sync event stream may go on: its credentials still
-/// name `device`, any scope. Removing the device, or pairing it again with
-/// a new token, ends it.
-pub async fn still_device(state: &Shared, headers: &HeaderMap, device: i64) -> bool {
-    still(state, headers, |a| a.device == Some(device)).await
-}
-
-/// Whether the credentials in `headers` are good for access that `suits`.
-/// When that can't be told (the database is busy, say), they're taken as
-/// good.
-async fn still(state: &Shared, headers: &HeaderMap, suits: impl FnOnce(Access) -> bool) -> bool {
+/// Whether the credentials a request came with are still good for access that
+/// `suits` it. A long request, such as an event stream, ends once they aren't:
+/// its browser signed out, the password was reset, the device was removed.
+/// When that can't be told (the database is busy, say), they're taken as good.
+pub async fn still_valid(
+    state: &Shared,
+    headers: &HeaderMap,
+    suits: impl FnOnce(&Access) -> bool,
+) -> bool {
     let (found, now) = (credentials(headers), now());
     match db(state, move |s| check(s, found, now)).await {
-        Ok(checked) => checked.access.is_ok_and(suits),
+        Ok(checked) => checked.access.is_ok_and(|a| suits(&a)),
         Err(_) => true,
     }
 }
@@ -537,7 +510,6 @@ fn keep_private(res: &mut Response) {
     }
 }
 
-/// Where a request came from.
 pub struct ClientAddr {
     /// The connecting peer: on this machine, a proxy (or a local client).
     peer: Option<IpAddr>,
@@ -751,7 +723,11 @@ async fn logout(
 pub fn set_password(state_dir: &Path) -> anyhow::Result<()> {
     // First, so a refused password leaves no new state directory behind.
     let password = read_password()?;
-    let hash = store::hash_password(&password)?;
+    save_password(state_dir, &password)
+}
+
+fn save_password(state_dir: &Path, password: &str) -> anyhow::Result<()> {
+    let hash = store::hash_password(password)?;
     let db = state_dir.join(coversync_core::db::LOCAL_DB);
     // A new state directory gets its database the way the service makes it.
     if !db.exists() {

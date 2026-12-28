@@ -68,6 +68,19 @@ const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOpti
 	fields: { track: [], album: [] }
 });
 
+// Bugs caught: 0, False positives: 0
+it('lists the empty tags of the same kind apart from those with a value, and first', () => {
+	const sort = (current: string | null) => [suggest('artist_sort', current, 'Vale, Mira')];
+	const rows = buildSuggestionRows(
+		makeResult(sort('Mira Vale'), sort(null), sort(null)),
+		baseOpts(3)
+	);
+	expect(rows.map((r) => [r.scope, r.fill, r.ids])).toEqual([
+		['bundle', true, [2, 3]],
+		['bundle', false, [1]]
+	]);
+});
+
 describe("suggest-rows for a tag that can't be read", () => {
 	// Bugs caught: 0, False positives: 0
 	it('is not empty, so only the user ticks what replaces it', () => {

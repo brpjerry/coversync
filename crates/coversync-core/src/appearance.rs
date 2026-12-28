@@ -1,6 +1,4 @@
-//! Appearance settings: how the album browser looks, from which tags the
-//! top bar's sort menu offers and the sidebar filters by to how big the
-//! album grid's covers are.
+//! Appearance settings: the album browser's sorts, filters and cover size.
 
 use std::collections::HashSet;
 

@@ -1,15 +1,11 @@
-//! Keeping a Library album where the folder structure says: after its tags
-//! are saved, each file goes to the path its tags now give, and the album's
-//! other files (its cover file, say) follow it out of a folder it leaves.
+//! Keeping a Library album where the folder structure says: after a save, each
+//! track goes to the path its tags now give. Covers follow when the tracks leave
+//! a folder together and no other audio stays in it.
 //!
-//! Every path is opened one name at a time from the Library folder, never
-//! following a link (`O_NOFOLLOW`), and no move replaces anything
-//! (`RENAME_NOREPLACE`): a link in the Library can't send a file outside it,
-//! or take one from there. A save records its moves in the Library's
-//! database before it makes any, and the index takes the new paths and
-//! forgets the record in one transaction (see [`Library::upsert_moving`]);
-//! moves left unindexed, by a failure or by coversyncd stopping, are put
-//! back by [`recover`].
+//! Paths are opened one name at a time, never following a link, and no move
+//! replaces anything. A save records its moves in the Library's database first,
+//! and the index clears the record as it takes the new paths (see
+//! [`Library::upsert_moving`]); [`recover`] puts back moves left unindexed.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -30,7 +26,6 @@ use crate::inbox::own;
 use crate::template::{self, Template};
 use crate::{Error, Result, cover, random_id, rules, scan, tags};
 
-/// A file to move, or moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Move {
     pub from: PathBuf,
@@ -130,10 +125,9 @@ fn make_dirs(root: BorrowedFd<'_>, rel: &Path) -> io::Result<OwnedFd> {
     Ok(fd)
 }
 
-/// Write each of `dirs` (relative to the Library folder) and the folders
-/// above it to disk: the names moves gave and took are there, should the
-/// power go, before the index says so. A folder gone is left out; one that
-/// fails is only logged, as its files are where they should be all the same.
+/// Write each of `dirs` (relative to the Library folder) and the folders above
+/// it to disk, so the moves outlast a power cut before the index has them. One
+/// that fails is only logged, as its files are where they should be.
 fn sync_dirs(root: BorrowedFd<'_>, dirs: impl IntoIterator<Item = PathBuf>) {
     let mut all: BTreeSet<PathBuf> = BTreeSet::new();
     for dir in dirs {
@@ -200,17 +194,15 @@ fn list(dir: BorrowedFd<'_>) -> io::Result<Vec<(OsString, FileType)>> {
 }
 
 /// Where the folder structure puts each of `files` (all of an album's, under
-/// the Library folder `root`, with their tag values as they'll be on disk),
-/// and the album's covers that follow them out of a folder they all leave.
-/// Refused, with what's wrong, when the structure needs a value a file
-/// doesn't have, two files would be one, a file or a link is where a folder
-/// has to be, a file that stays has the name already, a file to move is a
-/// link, or a folder the album leaves holds more than tracks and covers.
+/// the Library folder `root`, with their tag values as they'll be on disk), and
+/// the covers that follow them. Refused, with what's wrong, when a value is
+/// missing, two tracks would be one file, something is in a track's way, a
+/// track to move is a link, or a folder the album leaves holds files other than
+/// tracks and covers.
 ///
-/// With `keep_album_together`, a move that would split an album currently in
-/// one album directory across several is refused too: it would make separate
-/// albums of it and leave its cover art behind. Move all asks for that, as no
-/// tags are being edited to split an album.
+/// With `keep_album_together`, a move that would split an album now in one
+/// album directory across several is refused too: it would make separate albums
+/// of it and leave its cover behind. Move all asks for that.
 pub fn plan(
     template: &Template,
     root: &Path,
@@ -350,14 +342,12 @@ fn plan_moves(root: &Path, placed: Vec<(PathBuf, PathBuf)>) -> Result<Plan> {
     Ok(plan)
 }
 
-/// The album's covers that follow its tracks: the images in a folder the
-/// tracks all leave for one other folder (an album folder, above disc
-/// folders, goes where the album goes), each to the same name there. One
-/// that's taken is found as they move (see [`apply`]). A folder where other
-/// audio stays keeps them. Refused when a folder the tracks leave holds
-/// anything but audio, images, folders and coversync's own files: an album's
-/// folder in the Library holds what its import put there, its tracks and its
-/// cover.
+/// The album's covers that follow its tracks: the images in a folder the tracks
+/// all leave for one other (an album folder, above disc folders, goes where the
+/// album goes), to the same name there. One that's taken is found as they move
+/// (see [`apply`]). A folder where other audio stays keeps them. Refused when a
+/// folder the tracks leave holds anything but audio, images, folders and
+/// coversync's own files.
 fn companions(
     root: BorrowedFd<'_>,
     placed: &[(PathBuf, PathBuf)],
@@ -447,14 +437,11 @@ fn prune(root: BorrowedFd<'_>, dirs: &[PathBuf]) {
     }
 }
 
-/// Delete `files`, tracks in the Library folder `root` (absolute paths),
-/// each reached as moves reach theirs, a name at a time without following
-/// a link; one already gone counts as deleted. Then an album folder they
-/// leave holding nothing but cover files (`is_cover` says which names are)
-/// loses those, and folders left empty go, short of the Library folder.
-/// Any other file (a booklet scan, say) keeps its folder. Returns how many
-/// of `files`, from the first, were deleted, and why the next one wasn't,
-/// if one wasn't: it and those after it are left as they are.
+/// Delete `files`, tracks in the Library folder `root` (absolute paths), never
+/// following a link; one already gone counts as deleted. Then cover files
+/// (`is_cover`) in an album folder left with nothing else go, and empty
+/// folders. Returns how many of `files`, from the first, were deleted, and why
+/// the next one wasn't.
 pub fn remove(
     root: &Path,
     files: &[PathBuf],
@@ -577,12 +564,11 @@ fn remove_copy(root: BorrowedFd<'_>, r: &MoveRecord) -> io::Result<bool> {
 }
 
 /// Make the moves [`plan`] gave, after putting back any left unindexed and
-/// recording these (see the module's documentation). Tracks go aside first,
-/// under names no file has, so one can take another's place; one that can't
-/// reach its own puts them all back. Then the album's other files follow, each
-/// on its own: one gone or that can't stays where it was, but for a second copy
-/// of a cover (an import puts one in every disc folder), which goes. Folders
-/// the album left empty go.
+/// recording these (see the module's documentation). Tracks go aside first, so
+/// one can take another's place; one that can't reach its own puts them all
+/// back. The album's other files follow, each on its own: one that can't stays
+/// where it was, but for a second copy of a cover (an import puts one in every
+/// disc folder), which goes. So do folders left empty.
 pub fn apply(lib: &Library, plan: &Plan) -> Result<Applied> {
     if plan.is_empty() {
         return Ok(Applied::default());
@@ -734,11 +720,10 @@ fn put_back(root: BorrowedFd<'_>, records: &[MoveRecord]) -> Vec<i64> {
     settled
 }
 
-/// Put back the files of moves recorded and never indexed (see the module's
-/// documentation): a save that failed after moving files, or coversyncd
-/// stopping while one did. Gives how many moves are still recorded: their
-/// files aren't all back where the index has them, so nothing should forget
-/// those tracks yet.
+/// Put back the files of moves recorded and never indexed: a save that failed
+/// after moving files, or coversyncd stopping while one did. Gives how many
+/// moves are still recorded: their files aren't all back where the index has
+/// them, so nothing should forget those tracks yet.
 pub fn recover(lib: &Library) -> Result<usize> {
     let batches = lib.recorded_moves()?;
     if batches.is_empty() {

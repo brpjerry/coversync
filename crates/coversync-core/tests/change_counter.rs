@@ -425,7 +425,7 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
     let ran = while_unreadable(&folder, || {
         s.scan();
         assert!(known(&a) == before, "ids, dates and links are kept");
-        assert_eq!(s.progress.read().unwrap().errors, 1, "one folder unread");
+        assert_eq!(s.progress.read().errors, 1, "one folder unread");
         assert_eq!(s.library().generation, generation);
         // What was deleted from a folder that can be read still goes.
         fs::remove_file(&gone).unwrap();
@@ -440,13 +440,13 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
     // Readable again: nothing to report, and a file deleted meanwhile goes.
     fs::remove_file(s.root.join("A/02 - Two.flac")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     assert_eq!(s.tracks_of(&a), before.0[..1]);
     // The folder itself deleted goes with all it held.
     fs::remove_dir_all(&folder).unwrap();
     s.scan();
     assert!(s.lib.album(&a).unwrap().is_none());
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
 }
 
 // Bugs caught: 0, False positives: 0
@@ -471,7 +471,7 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
             s.scan();
             assert_eq!(s.tracks_of(&album), tracks);
             assert!(undo());
-            assert_eq!(s.progress.read().unwrap().errors, 1);
+            assert_eq!(s.progress.read().errors, 1);
         });
     }
 
@@ -527,7 +527,7 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     track(&s.root.join("B/1.flac"), "One", "B", 1);
     symlink(&s.root, s.root.join("B/up")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     let linked = s.tracks_of(&s.album(Collection::Library, "A"));
     assert_eq!(linked.len(), 1);
 
@@ -535,13 +535,13 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     let away = disk.with_extension("away");
     fs::rename(&disk, &away).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 1);
+    assert_eq!(s.progress.read().errors, 1);
     assert_eq!(s.tracks_of(&s.album(Collection::Library, "A")), linked);
     fs::rename(&away, &disk).unwrap();
     // The link itself removed: gone.
     fs::remove_file(s.root.join("A")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     assert_eq!(s.lib.track_path(linked[0].0).unwrap(), None);
 }
 
@@ -562,7 +562,7 @@ fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     s.scan();
     mode(0o755);
     assert_eq!(s.tracks_of(&album), tracks);
-    assert_eq!(s.progress.read().unwrap().errors, u64::from(locked));
+    assert_eq!(s.progress.read().errors, u64::from(locked));
 }
 
 // Bugs caught: 0, False positives: 0
@@ -607,7 +607,7 @@ fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
     paint(&s.root.join("A/cover.png"), [200, 40, 40]);
     paint(&s.root.join("C/cover.png"), [200, 40, 40]);
     s.scan();
-    let looked = || s.progress.read().unwrap().covers_total;
+    let looked = || s.progress.read().covers_total;
     let version = |title: &str| {
         let cover = s.lib.cover(&s.album(Collection::Library, title)).unwrap();
         cover.unwrap().1
@@ -716,76 +716,48 @@ fn an_albums_version_changes_with_its_tracks_and_only_then() {
     }
 }
 
+// Bugs caught: 0, False positives: 0
 #[test]
 fn an_albums_tracks_find_it_under_a_new_id() {
     let s = setup();
     for n in 1..=3 {
-        track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
+        track(&s.root.join(format!("Rec/{n}.flac")), "T", "Record", n);
     }
     s.scan();
-    let record = s.album(Collection::Inbox, "Record");
-    let tracks = s.tracks_of(&record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(record.as_str())
-    );
-    // A track counts only at the path it had: its id can name another file.
-    let moved: Vec<(i64, String)> = tracks
-        .iter()
-        .map(|(id, path)| (*id, format!("{path}.old")))
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&moved).unwrap(), None);
+    let ids = |album: &str| -> Vec<i64> {
+        let tracks = s.tracks_of(&s.album(Collection::Library, album));
+        tracks.into_iter().map(|(id, _)| id).collect()
+    };
+    let tracks = ids("Record");
+    assert_eq!(tracks.len(), 3);
+    let record = s.album(Collection::Library, "Record");
+    let found = |ids: &[i64]| s.lib.album_of_tracks(ids).unwrap();
+    assert_eq!(found(&tracks), Some(record.clone()));
 
     // A new title gives the album a new id.
     for n in 1..=3 {
         retag(
-            &s.inbox.join(format!("Rec/{n}.flac")),
+            &s.root.join(format!("Rec/{n}.flac")),
             &[("album", "Renamed".into())],
         );
     }
     s.scan();
-    let renamed = s.album(Collection::Inbox, "Renamed");
+    let renamed = s.album(Collection::Library, "Renamed");
     assert_ne!(renamed, record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
+    assert_eq!(found(&tracks), Some(renamed.clone()));
 
     // Split across albums: the one most of them are in.
-    retag(&s.inbox.join("Rec/1.flac"), &[("album", "Single".into())]);
+    retag(&s.root.join("Rec/1.flac"), &[("album", "Single".into())]);
     s.scan();
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
-    let single = s.album(Collection::Inbox, "Single");
-    let first = s.tracks_of(&single);
-    assert_eq!(first.len(), 1);
-    assert_eq!(
-        s.lib.album_of_tracks(&first).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-
-    // Imported in Copy mode: the Inbox files are hidden, and the Library's
-    // copies are found by their own ids.
-    let library = s.import(&renamed).album_id;
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-    let hidden: Vec<(i64, String)> = tracks
-        .iter()
-        .filter(|t| !first.contains(t))
-        .cloned()
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&hidden).unwrap(), None);
-    let copies = s.tracks_of(&library);
-    assert!(copies.iter().all(|(id, _)| *id < 0));
-    assert_eq!(
-        s.lib.album_of_tracks(&copies).unwrap().as_deref(),
-        Some(library.as_str())
-    );
-    assert_eq!(s.lib.album_of_tracks(&[]).unwrap(), None);
+    assert_eq!(found(&tracks), Some(renamed));
+    let single = s.album(Collection::Library, "Single");
+    assert_eq!(found(&ids("Single")), Some(single.clone()));
+    // Those gone don't count.
+    fs::remove_file(s.root.join("Rec/2.flac")).unwrap();
+    fs::remove_file(s.root.join("Rec/3.flac")).unwrap();
+    s.scan();
+    assert_eq!(found(&tracks), Some(single));
+    assert_eq!(found(&[]), None);
 }
 
 #[test]
@@ -854,7 +826,7 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     assert_eq!(s.version(&album), version);
     let before = s.lib.library_hashes().unwrap()[Path::new("A/1.flac")].clone();
     let generation = s.library().generation;
-    assert!(!progress.read().unwrap().running);
+    assert!(!progress.read().running);
     // Replace just an audio byte: tags and file length stay unchanged.
     let mut bytes = fs::read(&path).unwrap();
     // The last: the fixture's audio frame ends the file.
@@ -966,7 +938,7 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     let progress = Default::default();
     hashes::run_cancellable(&s.lib, &progress, &AtomicBool::new(true)).unwrap();
     assert!(s.lib.library_hashes().unwrap().is_empty());
-    assert!(!progress.read().unwrap().running);
+    assert!(!progress.read().running);
     hashes::run(&s.lib, &progress).unwrap();
     assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
     let own = rusqlite::Connection::open(s.root.join(coversync_core::db::LIBRARY_DB)).unwrap();

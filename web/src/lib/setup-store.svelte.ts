@@ -1,107 +1,117 @@
-// What every setup store (Library, Inbox, Sync, Appearance) shares: a first
-// load, re-reads after saves made elsewhere, and its own saves, kept in order.
-// Only the newest read lands, and nothing read before or during a save lands
-// on top of it: such a read is asked again once the save is done, so it's
-// never applied against the baseline the save replaced.
+// What every setup store (Library, Inbox, Sync, Appearance) shares: the
+// settings as saved and as edited, reading them again after saves made
+// elsewhere, and saving them.
 
-export abstract class SetupStore<R> {
+import { toast } from './toast.svelte';
+
+/** Settings by name, some in groups of their own (album art, say). */
+type Settings = Record<string, unknown>;
+
+const isGroup = (v: unknown): v is Settings =>
+	typeof v === 'object' && v !== null && !Array.isArray(v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** How many settings differ: those in a group one by one, a list as one. */
+function differing(a: Settings, b: Settings): number {
+	return Object.keys(a).reduce((n, key) => {
+		const [x, y] = [a[key], b[key]];
+		return n + (isGroup(x) && isGroup(y) ? differing(x, y) : Number(!same(x, y)));
+	}, 0);
+}
+
+/** Move the settings of `draft` that `edited` still has as they `were` on to `next`. */
+function follow(draft: Settings, edited: Settings, were: Settings, next: Settings) {
+	for (const [key, value] of Object.entries(next)) {
+		if (isGroup(value))
+			follow(draft[key] as Settings, edited[key] as Settings, were[key] as Settings, value);
+		else if (same(edited[key], were[key])) draft[key] = value;
+	}
+}
+
+/** `R` is the daemon's answer, `S` the settings in it that can be edited. */
+export abstract class SetupStore<R, S extends object> {
+	/** As last saved on the daemon. */
+	saved = $state() as S;
+	/** Being edited. */
+	draft = $state() as S;
+	/** How many settings are edited. */
+	changes = $derived(
+		differing(this.clean(this.saved) as Settings, this.clean(this.draft) as Settings)
+	);
+
 	loaded = $state(false);
 	failed = $state(false);
 	saving = $state(false);
 
-	/** Bumped by each read: only the newest lands. */
-	#reads = 0;
-	/** Bumped as each write starts and ends. */
-	#writes = 0;
-	/** Writes under way. */
-	#writing = 0;
-	/** A read was put off for a write: read again once writes are done. */
-	#again = false;
-	#loading: Promise<void> | null = null;
+	/** `settings` stand in until the first load. */
+	constructor(settings: S) {
+		this.saved = settings;
+		this.revert();
+	}
 
 	/** Ask the daemon for the setup. */
 	protected abstract fetch(): Promise<R>;
-	/** Take an answer: the first one whole; later ones keeping unsaved edits. */
-	protected abstract take(r: R, first: boolean): void;
+	/** Save these settings, and say so. */
+	protected abstract send(settings: S): Promise<R>;
+	/** Keep what else an answer has, and return its settings. */
+	protected abstract take(r: R): S;
 
-	/**
-	 * The first load. Once the setup has loaded, it returns at once; while it
-	 * loads, it returns the same promise. After a failure (`failed`), calling
-	 * it again tries again.
-	 */
-	load(): Promise<void> {
-		if (this.loaded) return Promise.resolve();
-		this.#loading ??= this.#read()
-			.then(() => {
-				// Asked again while it loaded: its answer may be from before that.
-				if (this.#again && !this.#writing) this.#rerun();
-			})
-			.catch(() => {
-				this.failed = !this.loaded;
-			})
-			.finally(() => (this.#loading = null));
-		return this.#loading;
+	/** The settings as they are compared and sent (trimmed, say). */
+	protected clean(settings: S): S {
+		return settings;
 	}
 
-	/**
-	 * Read the saved setup again (after a save elsewhere, say), keeping
-	 * unsaved edits; the first load if there hasn't been one.
-	 */
-	refresh(): Promise<void> {
-		if (!this.loaded) {
-			// A first load under way may have been answered before what this
-			// was asked about: it reads again once it lands.
-			if (this.#loading) this.#again = true;
-			return this.load();
-		}
-		return this.#read().catch(() => {});
+	/** Counts reads, to tell whether a newer one has started. */
+	#reads = 0;
+
+	/** Go back to what was last saved. */
+	revert() {
+		this.draft = $state.snapshot(this.saved) as S;
 	}
 
-	async #read() {
+	/** Read the setup, unless it has loaded. */
+	async load() {
+		if (!this.loaded) await this.refresh();
+	}
+
+	/** Read the setup as saved, keeping unsaved edits. */
+	async refresh() {
 		const read = ++this.#reads;
-		const writes = this.#writes;
-		// The first answer has no baseline to be wrong about.
-		if (this.loaded && this.#writing) {
-			this.#again = true;
-			return;
-		}
-		const r = await this.fetch().catch((e) => {
-			// The newest read failed: one sent before it, still under way, lands instead.
-			if (read === this.#reads) this.#reads--;
-			throw e;
-		});
-		// A newer read lands instead.
-		if (read !== this.#reads) return;
-		if (this.loaded && (this.#writing || writes !== this.#writes)) {
-			this.#again = true;
-			if (!this.#writing) this.#rerun();
-			return;
-		}
-		this.take(r, !this.loaded);
-		this.loaded = true;
-		this.failed = false;
-	}
-
-	#rerun() {
-		this.#again = false;
-		void this.refresh();
-	}
-
-	/**
-	 * Run a write (a save): reads asked for meanwhile wait until it's done.
-	 * `saving` shows it, unless `quiet`.
-	 */
-	protected async write<T>(send: () => Promise<T>, quiet = false): Promise<T> {
-		this.#writing++;
-		this.#writes++;
-		if (!quiet) this.saving = true;
 		try {
-			return await send();
-		} finally {
-			this.#writing--;
-			this.#writes++;
-			if (!quiet) this.saving = false;
-			if (!this.#writing && this.#again) this.#rerun();
+			const r = await this.fetch();
+			// It may be from before a save: the newer read, or the one after the save, has it right.
+			if (this.loaded && (read !== this.#reads || this.saving)) return;
+			this.#land(r, this.clean(this.saved));
+			this.loaded = true;
+			this.failed = false;
+		} catch {
+			this.failed = !this.loaded;
 		}
+	}
+
+	/** Save the edits, then read once, for what was saved elsewhere meanwhile. */
+	async save() {
+		const sent = this.clean($state.snapshot(this.draft) as S);
+		this.saving = true;
+		try {
+			this.#land(await this.send(sent), sent);
+		} catch (e) {
+			toast((e as Error).message, 'error', 6000);
+		} finally {
+			this.saving = false;
+		}
+		await this.refresh();
+	}
+
+	/** Settings still as they `were` follow the answer; edited since, they stay. */
+	#land(r: R, were: S) {
+		const edited = this.clean(this.draft);
+		this.saved = this.take(r);
+		follow(
+			this.draft as Settings,
+			edited as Settings,
+			were as Settings,
+			$state.snapshot(this.saved) as Settings
+		);
 	}
 }

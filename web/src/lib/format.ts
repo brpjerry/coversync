@@ -24,6 +24,10 @@ export function quality(t: {
 	return parts.join(' · ');
 }
 
+/** An image's size. */
+export const pixels = ({ width, height }: { width: number | null; height: number | null }) =>
+	width && height ? `${width} × ${height}` : 'size unknown';
+
 const number = new Intl.NumberFormat();
 export const count = (n: number) => number.format(n);
 

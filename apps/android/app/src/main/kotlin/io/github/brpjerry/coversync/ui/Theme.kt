@@ -2,10 +2,12 @@ package io.github.brpjerry.coversync.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
 
 // The web UI's colors (web/src/app.css).
 private val Dark = darkColorScheme(
@@ -44,6 +46,9 @@ private val Light = lightColorScheme(
     onError = Color.White,
 )
 
+/** Set closer than Material's body text, as the web UI is. */
+private val Letters = Typography().run { copy(bodyLarge = bodyLarge.copy(letterSpacing = 0.sp)) }
+
 @Composable
 fun CoversyncTheme(content: @Composable () -> Unit) =
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, content = content)
+    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light, typography = Letters, content = content)

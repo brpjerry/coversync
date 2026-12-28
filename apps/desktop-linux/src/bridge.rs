@@ -1,11 +1,9 @@
 //! How the app's own pages (the fallback page and the settings page) call
 //! the app's commands.
 //!
-//! The page side is `ui/bridge.js`: it sends each command as an event. A script of the app's own
-//! (`relay.js`), which the window runs in a script world apart from the
-//! page's, passes them on as POSTs to the app's own origin
-//! ([`crate::pages::BRIDGE`]) and the answers back. Only the app's pages can
-//! send those: the scheme is local, so a server's pages can't reach it, and
+//! The page side is `ui/bridge.js`: it sends each command as a POST to the
+//! app's own origin ([`crate::pages::BRIDGE`]). Only the app's pages can do
+//! that: the scheme is local, so a server's pages can't reach it, and
 //! [`allowed`] checks each request's origin and the page the window shows
 //! regardless.
 //!

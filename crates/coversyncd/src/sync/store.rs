@@ -1,17 +1,14 @@
-//! What the server keeps about each device's sync, in the local database:
-//! what the device holds (its inventory), the files in its folder that
-//! coversync didn't put there, puts that failed, the epoch its marker must
-//! carry, and its last session. Also the indexes of the cover and Opus files
-//! made for devices. It has a connection of its own, so a device's reports
-//! never wait on a scan's or an import's work on the index.
+//! What the server keeps about each device's sync, in the local database. It
+//! has a connection of its own, so a device's reports never wait on a scan's or
+//! an import's work on the index.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use coversync_core::opus::Made;
 use coversync_protocol::{Capabilities, EndReport, Fact, Failure};
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -99,10 +96,8 @@ BEGIN
 END;
 "#;
 
-/// A device's last session, as Sync setup shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastSession {
-    pub started_at: i64,
     pub ended_at: i64,
     pub reason: coversync_protocol::Reason,
     pub report: EndReport,
@@ -120,18 +115,14 @@ pub struct DeviceState {
     pub last: Option<LastSession>,
 }
 
-/// A put that failed, as Sync setup lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FailedPut {
     pub path: String,
     pub hash: String,
-    pub op: String,
     pub error: String,
     pub detail: Option<String>,
-    pub at: i64,
 }
 
-/// A cover file made for devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverFile {
     pub hash: String,
@@ -158,12 +149,10 @@ impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(10))?;
-        // Bookkeeping (the target last seen, Sync setup's flags) commits
-        // without waiting for the disk, which a hash pass or a sync can keep
-        // busy for seconds while the commit holds the write lock: losing the
-        // last of it to a power cut costs nothing. What devices did doesn't:
-        // they forget a report once it's acknowledged, so `durably` commits
-        // those in full.
+        // Commits don't wait for the disk, which a hash pass or a sync can
+        // keep busy for seconds while the commit holds the write lock. After
+        // a power cut, a device may fetch its last files again, or have its
+        // folder checked.
         conn.execute_batch("PRAGMA synchronous = NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
@@ -171,30 +160,22 @@ impl Store {
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Run `f` in a transaction that's on disk when it commits.
-    fn durably<T>(
+    /// Run `f` in a transaction.
+    fn transaction<T>(
         &self,
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let mut conn = self.conn();
-        conn.execute_batch("PRAGMA synchronous = FULL")?;
-        let done = (|| {
-            let tx = conn.transaction()?;
-            let out = f(&tx)?;
-            tx.commit()?;
-            Ok(out)
-        })();
-        conn.execute_batch("PRAGMA synchronous = NORMAL")?;
-        done
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 
     pub fn device(&self, id: i64) -> rusqlite::Result<DeviceState> {
         let found = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT epoch, capabilities, check_requested, sync_requested,
                     remove_other, changed_at, last
@@ -227,9 +208,8 @@ impl Store {
         Ok(())
     }
 
-    /// What a starting session says about the device.
     pub fn session_started(&self, id: i64, capabilities: &Capabilities) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         conn.execute(
             "UPDATE sync_devices SET capabilities = ?2 WHERE device_id = ?1",
@@ -238,26 +218,21 @@ impl Store {
         Ok(())
     }
 
-    /// Record the device's target, if it's another than last seen; returns
-    /// when it last changed.
-    pub fn saw_target(&self, id: i64, target: &str, now: i64) -> rusqlite::Result<i64> {
-        let conn = self.conn();
-        conn.execute(
+    /// Record the device's target and when it changed, if it's another than
+    /// last seen.
+    pub fn saw_target(&self, id: i64, target: &str, now: i64) -> rusqlite::Result<()> {
+        self.conn.lock().execute(
             "INSERT INTO sync_devices (device_id, target, changed_at) VALUES (?1, ?2, ?3)
              ON CONFLICT (device_id) DO UPDATE SET target = excluded.target,
                  changed_at = excluded.changed_at
              WHERE target IS NOT excluded.target",
             params![id, target, now],
         )?;
-        conn.query_row(
-            "SELECT changed_at FROM sync_devices WHERE device_id = ?1",
-            [id],
-            |r| r.get(0),
-        )
+        Ok(())
     }
 
     pub fn set_flag(&self, id: i64, flag: Flag, on: bool) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         let column = match flag {
             Flag::Check => "check_requested",
@@ -272,7 +247,7 @@ impl Store {
     }
 
     pub fn set_last(&self, id: i64, last: &LastSession) -> rusqlite::Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Self::ensure(&conn, id)?;
         conn.execute(
             "UPDATE sync_devices SET last = ?2 WHERE device_id = ?1",
@@ -281,9 +256,8 @@ impl Store {
         Ok(())
     }
 
-    /// The device's files: its inventory, other files, and held-back puts.
     pub fn files(&self, id: i64) -> rusqlite::Result<DeviceFiles> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let inventory = conn
             .prepare_cached(
                 "SELECT path, hash, size, track, album FROM sync_inventory WHERE device_id = ?1",
@@ -324,7 +298,7 @@ impl Store {
         after: Option<&str>,
         limit: usize,
     ) -> rusqlite::Result<Vec<(String, Held)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         conn.prepare_cached(
             "SELECT path, hash, size, track, album FROM sync_inventory
              WHERE device_id = ?1 AND path > ?2
@@ -346,19 +320,17 @@ impl Store {
 
     /// Puts that failed on the device, newest first.
     pub fn failures(&self, id: i64) -> rusqlite::Result<Vec<FailedPut>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         conn.prepare_cached(
-            "SELECT path, hash, op, error, detail, at FROM sync_failures
+            "SELECT path, hash, error, detail FROM sync_failures
              WHERE device_id = ?1 ORDER BY at DESC, path",
         )?
         .query_map([id], |r| {
             Ok(FailedPut {
                 path: r.get(0)?,
                 hash: r.get(1)?,
-                op: r.get(2)?,
-                error: r.get(3)?,
-                detail: r.get(4)?,
-                at: r.get(5)?,
+                error: r.get(2)?,
+                detail: r.get(3)?,
             })
         })?
         .collect()
@@ -372,9 +344,7 @@ impl Store {
         id: i64,
         owners: &[(String, Held, Option<i64>, String)],
     ) -> rusqlite::Result<()> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        {
+        self.transaction(|tx| {
             let mut set = tx.prepare_cached(
                 "UPDATE sync_inventory SET track = ?4, album = ?5
                  WHERE device_id = ?1 AND path = ?2 AND hash = ?3
@@ -385,18 +355,18 @@ impl Store {
                     id, path, seen.hash, track, album, seen.track, seen.album
                 ])?;
             }
-        }
-        tx.commit()
+            Ok(())
+        })
     }
 
-    /// Let the failed puts be tried again.
     pub fn clear_failures(&self, id: i64) -> rusqlite::Result<()> {
-        self.conn()
+        self.conn
+            .lock()
             .execute("DELETE FROM sync_failures WHERE device_id = ?1", [id])?;
         Ok(())
     }
 
-    /// Apply a device's report in one transaction, on disk once it commits.
+    /// Apply a device's report in one transaction.
     /// Applying the same report again changes nothing: puts say what's there
     /// now, and a move or delete applies only while its path holds the
     /// content it names. `of` says what a put's content is of (a track, or
@@ -409,7 +379,7 @@ impl Store {
         of: impl Fn(&str, &str) -> Option<(Option<i64>, String)>,
         now: i64,
     ) -> rusqlite::Result<()> {
-        self.durably(|tx| {
+        self.transaction(|tx| {
             let mut put = tx.prepare_cached(
                 "INSERT INTO sync_inventory (device_id, path, hash, size, track, album)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -502,7 +472,7 @@ impl Store {
         other: &HashMap<String, u64>,
         epoch: &str,
     ) -> rusqlite::Result<()> {
-        self.durably(|tx| {
+        self.transaction(|tx| {
             Self::ensure(tx, id)?;
             tx.execute("DELETE FROM sync_inventory WHERE device_id = ?1", [id])?;
             tx.execute("DELETE FROM sync_other WHERE device_id = ?1", [id])?;
@@ -534,7 +504,7 @@ impl Store {
 
     /// Every cover file made, by (art version, width).
     pub fn covers(&self) -> rusqlite::Result<HashMap<(String, u32), CoverFile>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT version, width, hash, size, ext FROM sync_covers")?;
         stmt.query_map([], |r| {
             Ok((
@@ -550,7 +520,7 @@ impl Store {
     }
 
     pub fn add_cover(&self, version: &str, width: u32, file: &CoverFile) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT OR REPLACE INTO sync_covers (version, width, hash, size, ext)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![version, width, file.hash, file.size as i64, file.ext],
@@ -565,7 +535,7 @@ impl Store {
         keep: impl Fn(&str, u32) -> bool,
     ) -> rusqlite::Result<HashSet<String>> {
         let covers = self.covers()?;
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let mut kept = HashSet::new();
         for ((version, width), file) in covers {
@@ -584,7 +554,7 @@ impl Store {
 
     /// The Opus files made at a bitrate and art width, by their FLAC's hash.
     pub fn opus(&self, kbps: u32, width: u32) -> rusqlite::Result<HashMap<String, Made>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn
             .prepare("SELECT source, hash, size FROM sync_opus WHERE kbps = ?1 AND width = ?2")?;
         stmt.query_map([kbps, width], |r| {
@@ -601,7 +571,7 @@ impl Store {
 
     /// The Opus files that hold this audio at a bitrate, by hash.
     pub fn opus_of(&self, audio: &str, kbps: u32) -> rusqlite::Result<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt =
             conn.prepare("SELECT DISTINCT hash FROM sync_opus WHERE audio = ?1 AND kbps = ?2")?;
         stmt.query_map(params![audio, kbps], |r| r.get(0))?
@@ -616,7 +586,7 @@ impl Store {
         audio: &str,
         made: &Made,
     ) -> rusqlite::Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT OR REPLACE INTO sync_opus (source, kbps, width, audio, hash, size)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![source, kbps, width, audio, made.hash, made.size as i64],
@@ -630,7 +600,7 @@ impl Store {
         &self,
         keep: impl Fn(&str, u32, u32) -> bool,
     ) -> rusqlite::Result<HashSet<String>> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let rows: Vec<(String, u32, u32, String)> = tx
             .prepare("SELECT source, kbps, width, hash FROM sync_opus")?
@@ -652,7 +622,6 @@ impl Store {
     }
 }
 
-/// A flag set from Sync setup.
 #[derive(Debug, Clone, Copy)]
 pub enum Flag {
     /// Reconcile the device's folder at its next session.
@@ -664,7 +633,6 @@ pub enum Flag {
     RemoveOther,
 }
 
-/// A device's files, as plans need them.
 #[derive(Debug, Default)]
 pub struct DeviceFiles {
     pub inventory: HashMap<String, Held>,

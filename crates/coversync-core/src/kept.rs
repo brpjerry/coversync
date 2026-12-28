@@ -1,10 +1,6 @@
-//! What a tag save takes from a file, kept so the save can be undone.
-//!
-//! A save changes a file's tags and leaves its audio as it was, only moved
-//! up or down in the file. So the file before the save is a run of the file
-//! after it, with another beginning and perhaps another end: those are kept
-//! (a few kilobytes, unless a cover is among them), not the audio. A file
-//! whose audio did change (Ogg's pages can) is kept whole.
+//! What a tag save takes from a file, kept so the save can be undone: its
+//! beginning and end, as the audio between only moves. A file whose audio did
+//! change (Ogg's pages can) is kept whole.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};

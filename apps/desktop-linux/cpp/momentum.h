@@ -11,13 +11,7 @@
 // fast the fingers were at the very end, which the coast eases towards from the speed that was on screen.
 // Otherwise it's scrolled after all.
 //
-// Environment, for tuning:
-//   COVERSYNC_MOMENTUM=0               no coast: the page stops when the fingers lift
-//   COVERSYNC_MOMENTUM_MS=<ms>         the coast's speed falls to 1/e in this time (325)
-//   COVERSYNC_MOMENTUM_RECENT_MS=<ms>  how far back the speed on screen is weighted (30)
-//   COVERSYNC_LIFT_LAG_MS=<ms>         the movement a lift's last report is taken to hold (45); 0 ignores its size
-//   COVERSYNC_LIFT_BLEND_MS=<ms>       how fast the coast moves from the speed on screen to the fingers' (40)
-//   COVERSYNC_SCROLL_TRACE=1           logs each wheel event (W), held report (F), coast (M) and coast step (T)
+// COVERSYNC_MOMENTUM=0 in the environment turns it off: the page stops when the fingers lift.
 #pragma once
 
 #include "coversync-desktop-linux/src/ffi.cxx.h"
@@ -55,13 +49,10 @@ private:
     void tick();
 
     QQuickWindow *m_window;
-    Tuning m_tuning { 0.325, 0.030, 0.045, 0.040 };
-    bool m_trace = false;
     QElapsedTimer m_clock;
 
     // The gesture under way: its movements, and the last one's details, which the coast's events copy.
     std::vector<Sample> m_samples;
-    QObject *m_target = nullptr;
     QPointF m_position;
     QPointF m_globalPosition;
     Qt::MouseButtons m_buttons;

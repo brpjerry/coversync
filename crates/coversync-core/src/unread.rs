@@ -1,10 +1,7 @@
-//! The ID3v2 frames of an MP3 that lofty can't read. One that is too short
-//! for what it is, or a date it can't parse, and it refuses the whole file;
-//! other dates it drops or cuts short without a word. Its lenient mode reads
-//! the rest of a refused file, which is enough to list it, but saving that
-//! would erase the frame. So an edit reads a copy of the file (in memory) in
-//! which each such frame goes by a name lofty doesn't know: it keeps those as
-//! they are, and they get their own name back as the tag is written.
+//! The ID3v2 frames of an MP3 that lofty can't read: it refuses the whole file,
+//! or drops or cuts short a date, and saving would erase them. So an edit reads
+//! a copy (in memory) in which each goes by a name lofty doesn't know, and gets
+//! its own back as the tag is written.
 
 use std::io::{self, Cursor, Read};
 use std::ops::Range;
