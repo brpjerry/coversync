@@ -1221,7 +1221,10 @@ fn primary_tag_mut(file: &mut TaggedFile) -> &mut Tag {
         if let Some(existing) = file.first_tag() {
             // Every value, not the last of each key (two ratings, say).
             for item in existing.items() {
-                tag.push(item.clone());
+                // ID3v1 has a year, ID3v2 only a date.
+                if !tag.push(item.clone()) && item.key() == ItemKey::Year {
+                    tag.push(TagItem::new(ItemKey::RecordingDate, item.value().clone()));
+                }
             }
             for picture in existing.pictures() {
                 tag.push_picture(picture.clone());
@@ -1686,6 +1689,7 @@ mod tests {
         file.save_to_path(path, WriteOptions::default()).unwrap();
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
     #[cfg(feature = "server")]
     fn a_new_primary_tag_keeps_values_from_the_old_one() {
@@ -1696,6 +1700,8 @@ mod tests {
         let mut old = [MP3, b"TAGSong"].concat();
         old.resize(MP3.len() + 63, 0);
         old.extend(b"Record");
+        old.resize(MP3.len() + 93, 0);
+        old.extend(b"1998");
         old.resize(MP3.len() + 128, 0);
         fs::write(&src, old).unwrap();
         let values = [("track_number", "1".to_string())];
@@ -1703,6 +1709,7 @@ mod tests {
         let t = read(&dest, &[]).unwrap();
         assert_eq!(t.title.as_deref(), Some("Song"));
         assert_eq!(t.album.as_deref(), Some("Record"));
+        assert_eq!((t.year, t.values["date"].as_str()), (Some(1998), "1998"));
         assert_eq!(t.track_no, Some(1));
         assert!(embedded_cover(&dest).unwrap().is_some());
         // The source is only read.
