@@ -8,9 +8,9 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fly, scale } from 'svelte/transition';
 	import { coverUrl } from '#lib/api.ts';
-	import { accent } from '#lib/color.ts';
 	import { duration, quality } from '#lib/format.ts';
 	import { player } from '#lib/player.svelte.ts';
+	import Slider from './Slider.svelte';
 
 	interface Props {
 		/** Absent while the album can't be opened (a batch import is up): the button is off. */
@@ -19,38 +19,16 @@
 	let { onopen }: Props = $props();
 
 	let track = $derived(player.current);
-	let progress = $derived(player.duration ? player.time / player.duration : 0);
+	/** Where a drag on the seek bar is, in seconds: the music moves there once it ends. */
 	let scrubbing = $state<number | null>(null);
-	let bar = $state<HTMLElement>();
-
-	function ratioAt(e: PointerEvent) {
-		const r = bar!.getBoundingClientRect();
-		return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-	}
-	function down(e: PointerEvent) {
-		bar!.setPointerCapture(e.pointerId);
-		scrubbing = ratioAt(e);
-	}
-	function move(e: PointerEvent) {
-		if (scrubbing !== null) scrubbing = ratioAt(e);
-	}
-	function up() {
-		if (scrubbing !== null) player.seek(scrubbing * player.duration);
-		scrubbing = null;
-	}
-	function key(e: KeyboardEvent) {
-		if (e.key === 'ArrowRight') player.seek(player.time + 5);
-		else if (e.key === 'ArrowLeft') player.seek(player.time - 5);
-		else return;
-		e.preventDefault();
-	}
-	let shown = $derived(scrubbing ?? progress);
+	let time = $derived(scrubbing ?? player.time);
+	let volume = $derived(player.muted ? 0 : player.volume);
 </script>
 
 {#if track}
 	<div
-		class="player"
-		style:--accent={accent(player.album?.color ?? null)}
+		class="player cover-colors"
+		style:--cover={player.album?.color}
 		transition:fly={{ y: 100, duration: 520, opacity: 1 }}
 		role="region"
 		aria-label="Player"
@@ -103,28 +81,19 @@
 				</button>
 			</div>
 			<div class="timeline">
-				<span class="t tabular">
-					{duration((scrubbing !== null ? scrubbing * player.duration : player.time) * 1000)}
-				</span>
-				<div
-					class={['bar', { active: scrubbing !== null }]}
-					bind:this={bar}
-					onpointerdown={down}
-					onpointermove={move}
-					onpointerup={up}
-					onpointercancel={up}
-					onkeydown={key}
-					role="slider"
-					tabindex="0"
-					aria-label="Seek"
-					aria-valuemin={0}
-					aria-valuemax={Math.round(player.duration)}
-					aria-valuenow={Math.round(player.time)}
-					aria-valuetext={duration(player.time * 1000)}
-				>
-					<span class="track"><span class="fill" style:transform="scaleX({shown})"></span></span>
-					<span class="knob" style:left="{shown * 100}%"></span>
-				</div>
+				<span class="t tabular">{duration(time * 1000)}</span>
+				<Slider
+					label="Seek"
+					value={time}
+					max={player.duration}
+					step={5}
+					text={duration(time * 1000)}
+					oninput={(to) => (scrubbing = to)}
+					onchange={(to) => {
+						player.seek(to);
+						scrubbing = null;
+					}}
+				/>
 				<span class="t tabular">{duration(player.duration * 1000)}</span>
 			</div>
 		</div>
@@ -140,23 +109,23 @@
 						size={18}
 					/>{/if}
 			</button>
-			<input
-				class="volume"
-				type="range"
-				min="0"
-				max="1"
-				step="0.01"
-				value={player.muted ? 0 : player.volume}
-				oninput={(e) => player.setVolume(+e.currentTarget.value)}
-				style:--v={player.muted ? 0 : player.volume}
-				aria-label="Volume"
-			/>
+			<div class="volume">
+				<Slider
+					label="Volume"
+					value={volume}
+					max={1}
+					step={0.01}
+					text="{Math.round(volume * 100)}%"
+					oninput={(to) => player.setVolume(Math.round(to * 100) / 100)}
+				/>
+			</div>
 		</div>
 	</div>
 {/if}
 
 <style>
 	.player {
+		--accent: var(--glow);
 		position: fixed;
 		inset: auto 12px 12px;
 		z-index: 40;
@@ -282,14 +251,6 @@
 	.nudge {
 		padding-left: 2px;
 	}
-	.spin {
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 
 	.timeline {
 		display: grid;
@@ -301,49 +262,6 @@
 		font-size: 11.5px;
 		color: var(--text-3);
 		text-align: center;
-	}
-	.bar {
-		position: relative;
-		height: 16px;
-		display: flex;
-		align-items: center;
-		cursor: pointer;
-		touch-action: none;
-	}
-	.track {
-		width: 100%;
-		height: 4px;
-		border-radius: 999px;
-		background: var(--border-strong);
-		overflow: hidden;
-		transition: height 180ms var(--ease-out);
-	}
-	.fill {
-		display: block;
-		height: 100%;
-		background: var(--accent);
-		transform-origin: left;
-	}
-	.knob {
-		position: absolute;
-		top: 50%;
-		width: 12px;
-		height: 12px;
-		margin: -6px 0 0 -6px;
-		border-radius: 999px;
-		background: var(--text);
-		box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
-		transform: scale(0);
-		transition: transform 200ms var(--ease-spring);
-	}
-	.bar:hover .track,
-	.bar.active .track {
-		height: 6px;
-	}
-	.bar:hover .knob,
-	.bar.active .knob,
-	.bar:focus-visible .knob {
-		transform: scale(1);
 	}
 
 	.side {
@@ -360,44 +278,6 @@
 	}
 	.volume {
 		width: 96px;
-		height: 16px;
-		appearance: none;
-		background: transparent;
-		cursor: pointer;
-	}
-	.volume::-moz-range-track {
-		height: 4px;
-		border-radius: 999px;
-		background: var(--border-strong);
-	}
-	.volume::-moz-range-progress {
-		height: 4px;
-		border-radius: 999px;
-		background: var(--text-2);
-	}
-	.volume::-moz-range-thumb {
-		width: 12px;
-		height: 12px;
-		border: 0;
-		border-radius: 999px;
-		background: var(--text);
-	}
-	.volume::-webkit-slider-runnable-track {
-		height: 4px;
-		border-radius: 999px;
-		background: linear-gradient(
-			to right,
-			var(--text-2) calc(var(--v) * 100%),
-			var(--border-strong) 0
-		);
-	}
-	.volume::-webkit-slider-thumb {
-		appearance: none;
-		width: 12px;
-		height: 12px;
-		margin-top: -4px;
-		border-radius: 999px;
-		background: var(--text);
 	}
 
 	@media (max-width: 800px) {

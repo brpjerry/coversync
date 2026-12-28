@@ -12,12 +12,17 @@ import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 
-/** An album's cover for Coil to show: [large] for its page, else for the grid. */
-data class Cover(val album: String, val version: String, val large: Boolean = false)
+/**
+ * An album's cover for Coil to show: [large] for its page, else for the grid.
+ * A large one comes from the synced folder, so another one is there once the
+ * file with it [changed].
+ */
+data class Cover(val album: String, val version: String, val large: Boolean = false, val changed: Long? = null)
 
-fun Album.cover(large: Boolean = false): Cover? = coverVersion?.let { Cover(id, it, large) }
+fun Album.cover(): Cover? = coverVersion?.let { Cover(id, it) }
 
-/** Has Coil get covers from [library]. */
+fun Album.largeCover(library: Library): Cover? = coverVersion?.let { Cover(id, it, large = true, library.coverFile(id)?.lastModified()) }
+
 fun ComponentRegistry.Builder.covers(library: Library) {
     add(Keyer<Cover> { cover, _ -> cover.toString() })
     add(
@@ -35,7 +40,6 @@ fun ComponentRegistry.Builder.covers(library: Library) {
     )
 }
 
-/** The picture in a music file's tags. */
 fun embeddedCover(file: File): ByteArray? = MediaMetadataRetriever().use {
     try {
         it.setDataSource(file.path)

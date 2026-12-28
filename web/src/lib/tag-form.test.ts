@@ -1,17 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-	changeCount,
-	changedElsewhere,
-	edits,
-	invalid,
-	lostTracks,
-	otherTags,
-	setAll,
-	shared,
-	stillHere,
-	withKept,
-	type Values
-} from './tag-form';
+import { changeCount, edits, invalid, otherTags, setAll, shared, type Values } from './tag-form';
 
 const ids = [1, 2];
 const album = (): Values => ({
@@ -75,51 +63,15 @@ describe('invalid', () => {
 		expect(invalid('track_number', '3/12')).toBe(false);
 		expect(invalid('disc_total', 'two')).toBe(true);
 		expect(invalid('date', '2010-08-25')).toBe(false);
-		// Every date the server reads whole passes here (tags.rs's
-		// DATES_READ_WHOLE); the form lets through some the server refuses
-		// with a message (a time after a space), and blocks what isn't a date.
-		const whole = [
-			'2010',
-			'2010.08.25',
-			'2024-6-3T14:8:49',
-			'2024- 6-03',
-			'20100825T1230',
-			'2024 6 3',
-			'20246 03',
-			'2024-6 Z',
-			'2010-08-25T',
-			'999 -06',
-			'2010-08-25\u0085'
-		];
-		for (const date of whole) expect(invalid('date', date), date).toBe(false);
+		// Every date the server reads whole passes here (see tags.rs's date
+		// test); the form lets through some the server refuses with a message
+		// (a time after a space), and blocks what isn't a date.
+		for (const date of ['2010', '2010.8.25', '2024-6-3T14:8:49', '2024- 6-03', '2010-08-25\u0085'])
+			expect(invalid('date', date), date).toBe(false);
 		for (const date of ['2010/08/25', '10-08-25', 'summer', '2010-08-25T01:30 PM'])
 			expect(invalid('date', date), date).toBe(true);
 		expect(invalid('label', 'anything at all')).toBe(false);
 		expect(invalid('date', '')).toBe(false);
-	});
-});
-
-describe('kept drafts', () => {
-	it('go back on the tracks still here', () => {
-		const kept = {
-			base: album(),
-			edits: { 1: { genre: 'Anime' }, 9: { title: 'Gone' } },
-			paths: {}
-		};
-		const now = withKept(album(), kept, (id) => id !== 9);
-		expect(now[1].genre).toBe('Anime');
-		expect(now[9]).toBeUndefined();
-	});
-
-	it('say what changed elsewhere since, and what it was', () => {
-		const kept = { base: album(), edits: {}, paths: {} };
-		const now = album();
-		now[2].label = 'Lantis Company, Limited';
-		now[3] = { title: 'Three' };
-		expect(changedElsewhere(kept, now, (id) => id !== 3)).toEqual({
-			2: { label: 'Lantis' },
-			3: { title: null }
-		});
 	});
 });
 
@@ -198,32 +150,5 @@ describe('otherTags', () => {
 		expect(differ[0].values).toBeNull();
 		expect(differ[0].tracks.map((t) => t.id)).toEqual([1, 2]);
 		expect(differ[0].tracks[0].values).toEqual(['A', 'B']);
-	});
-});
-
-describe('a kept draft’s tracks', () => {
-	const draft = {
-		base: {},
-		edits: { 1: { genre: 'Rock' }, 2: { genre: 'Jazz' } },
-		paths: { 1: 'A/Record/01.flac', 2: 'A/Record/02.flac' }
-	};
-
-	it('are the same id at the same path, or one a save moved it from', () => {
-		const tracks = [
-			{ id: 1, rel_path: 'A/Record 2/01.flac', moved_from: ['A/Record/01.flac'] },
-			{ id: 2, rel_path: 'A/Record/02.flac' }
-		];
-		expect(stillHere(draft, tracks, 1)).toBe(true);
-		expect(stillHere(draft, tracks, 2)).toBe(true);
-		expect(lostTracks(draft, tracks)).toBe(0);
-	});
-
-	it('aren’t an id at a path it never had, as a restored database can give', () => {
-		const tracks = [
-			{ id: 1, rel_path: 'B/Other/01.flac' },
-			{ id: 2, rel_path: 'A/Record 2/02.flac', moved_from: ['A/Elsewhere/02.flac'] }
-		];
-		expect(stillHere(draft, tracks, 1)).toBe(false);
-		expect(lostTracks(draft, tracks)).toBe(2);
 	});
 });

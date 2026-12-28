@@ -7,8 +7,8 @@
 	import LibraryBig from '@lucide/svelte/icons/library-big';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade } from 'svelte/transition';
-	import { api, type FolderStatus } from '#lib/api.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { api } from '#lib/api.ts';
+	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 
 	interface Props {
 		value: string;
@@ -16,12 +16,14 @@
 		label: string;
 		placeholder: string;
 		/**
-		 * Inbox folders must exist; a Library folder can be created on first import, an
-		 * uploads folder by the first upload, and a trash folder once files go there.
+		 * Inbox folders must exist; a Library folder can be created on Save, an uploads
+		 * folder by the first upload, and a trash folder once files go there.
 		 */
 		purpose: 'inbox' | 'library' | 'uploads' | 'trash';
 		/** The folder as saved, to tell switching to another library from keeping this one. */
 		saved?: string;
+		/** Why the folder as saved isn't available, if it isn't. */
+		problem?: string | null;
 		/** The folder used while the field is empty, checked in its place. */
 		fallback?: string;
 	}
@@ -32,110 +34,83 @@
 		placeholder,
 		purpose,
 		saved,
+		problem = null,
 		fallback = ''
 	}: Props = $props();
 
-	let status = $state<FolderStatus | null>(null);
-	let error = $state<string | null>(null);
-	let checking = $state(false);
-	let seq = 0;
-
-	// Ask the daemon about the folder as it's typed, after a short pause, and
-	// again after signing back in (an answer while signed out was a 401).
-	$effect(() => {
-		void session.generation;
+	const check = new LiveAnswer(() => {
+		// Again after a save, which can create it, and once it's back.
+		void [saved, problem];
 		const path = value.trim() || fallback.trim();
-		const mine = ++seq;
-		error = null;
-		if (!path) {
-			status = null;
-			checking = false;
-			return;
-		}
-		checking = true;
-		const timer = setTimeout(async () => {
-			try {
-				// Uploads and the trash folder are made only where the folder holding them is.
-				const s = await api.checkFolder(path, purpose === 'uploads' || purpose === 'trash');
-				if (mine === seq) status = s;
-			} catch (e) {
-				if (mine === seq) {
-					status = null;
-					error = (e as Error).message;
-				}
-			} finally {
-				if (mine === seq) checking = false;
-			}
-		}, 300);
-		return () => clearTimeout(timer);
+		return path ? () => api.checkFolder(path) : undefined;
 	});
 
 	type Tone = 'ok' | 'info' | 'library' | 'warn' | 'error';
-	let verdict = $derived.by((): { tone: Tone; text: string } | null => {
-		if (error) return { tone: 'error', text: error };
-		if (purpose === 'trash') return trashVerdict();
-		if (!value.trim() && !fallback.trim())
-			return purpose === 'library'
-				? { tone: 'warn', text: 'Not set. A Library folder is required to import.' }
-				: purpose === 'uploads'
-					? { tone: 'warn', text: 'Not set. Set an Inbox or uploads folder to enable uploads.' }
-					: { tone: 'warn', text: 'Not set. Scanning is disabled.' };
+	type Verdict = { tone: Tone; text: string };
+	/** What each kind of folder says when it's not set, read-only or fine, and when it would be created. */
+	const TEXTS: Record<
+		Props['purpose'],
+		{ unset: Verdict; created?: string; readOnly: Verdict; ok: string }
+	> = {
+		inbox: {
+			unset: { tone: 'warn', text: 'Not set. Scanning is disabled.' },
+			readOnly: {
+				tone: 'warn',
+				text: 'Found. Read-only for coversyncd, so only Copy mode works.'
+			},
+			ok: 'Found and writable.'
+		},
+		library: {
+			unset: { tone: 'warn', text: 'Not set. A Library folder is required to import.' },
+			created: 'when you save',
+			readOnly: { tone: 'error', text: 'Read-only for coversyncd. Choose a writable folder.' },
+			ok: 'Ready for imports.'
+		},
+		uploads: {
+			unset: { tone: 'warn', text: 'Not set. Set an Inbox or uploads folder to enable uploads.' },
+			created: 'on first upload',
+			readOnly: {
+				tone: 'error',
+				text: 'Read-only for coversyncd. Choose a writable folder for uploads.'
+			},
+			ok: 'Ready for uploads.'
+		},
+		trash: {
+			unset: { tone: 'info', text: 'Not set. Files are deleted permanently.' },
+			created: 'when needed',
+			readOnly: { tone: 'error', text: 'Read-only for coversyncd. Choose a writable folder.' },
+			ok: 'Ready.'
+		}
+	};
+	let verdict = $derived.by((): Verdict | null => {
+		const texts = TEXTS[purpose];
+		const status = check.value;
+		if (check.error) return { tone: 'error', text: check.error };
+		if (problem && value.trim() === saved) return { tone: 'error', text: problem };
+		if (!value.trim() && !fallback.trim()) return texts.unset;
 		if (!status) return null;
 		if (status.exists && !status.dir)
 			return { tone: 'error', text: "That's a file, not a folder." };
 		if (!status.exists) {
-			if (purpose === 'inbox') return { tone: 'error', text: 'Folder not found.' };
-			if (purpose === 'uploads')
-				return status.creatable
-					? { tone: 'info', text: "Doesn't exist yet; will be created on first upload." }
-					: {
-							tone: 'error',
-							text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
-						};
+			if (!texts.created) return { tone: 'error', text: 'Folder not found.' };
 			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; will be created on first import." }
-				: { tone: 'error', text: "Doesn't exist and coversyncd can't create it here." };
-		}
-		if (!status.writable)
-			return purpose === 'inbox'
-				? { tone: 'warn', text: 'Found. Read-only for coversyncd, so only Copy mode works.' }
-				: purpose === 'uploads'
-					? {
-							tone: 'error',
-							text: 'Read-only for coversyncd. Choose a writable folder for uploads.'
-						}
-					: { tone: 'error', text: 'Read-only for coversyncd; imports will fail.' };
-		if (purpose === 'uploads') return { tone: 'ok', text: 'Ready for uploads.' };
-		if (purpose === 'library' && status.library !== null && value.trim() !== saved) {
-			const n = status.library;
-			const holds =
-				n === 0
-					? 'Contains an existing coversync library (0 tracks).'
-					: `Contains an existing coversync library (${n} ${n === 1 ? 'track' : 'tracks'}).`;
-			return { tone: 'library', text: `${holds} Saving switches to it and loads its rules.` };
-		}
-		return { tone: 'ok', text: purpose === 'inbox' ? 'Found and writable.' : 'Ready for imports.' };
-	});
-
-	function trashVerdict(): { tone: Tone; text: string } | null {
-		if (!value.trim()) return { tone: 'info', text: 'Not set. Files are deleted permanently.' };
-		if (!status) return null;
-		if (status.exists && !status.dir)
-			return { tone: 'error', text: "That's a file, not a folder." };
-		if (!status.exists)
-			return status.creatable
-				? { tone: 'info', text: "Doesn't exist yet; will be created when needed." }
+				? { tone: 'info', text: `Doesn't exist yet; will be created ${texts.created}.` }
 				: {
 						tone: 'error',
 						text: "Doesn't exist and can't be created. The parent folder must exist and be writable by coversyncd."
 					};
-		if (!status.writable)
+		}
+		if (!status.writable) return texts.readOnly;
+		if (purpose === 'library' && value.trim() !== saved) {
+			const n = status.library;
+			if (n === null) return { tone: 'info', text: 'Saving starts a new library here.' };
 			return {
-				tone: 'error',
-				text: 'Read-only for coversyncd. Choose a writable folder.'
+				tone: 'library',
+				text: `Contains an existing coversync library (${n} ${n === 1 ? 'track' : 'tracks'}). Saving switches to it and loads its rules.`
 			};
-		return { tone: 'ok', text: 'Ready.' };
-	}
+		}
+		return { tone: 'ok', text: texts.ok };
+	});
 </script>
 
 <div class="folder-field">
@@ -151,7 +126,7 @@
 			autocapitalize="off"
 		/>
 	</div>
-	{#if checking}
+	{#if check.busy}
 		<p class="verdict muted"><span class="spin"><LoaderCircle size={14} /></span> Checking…</p>
 	{:else if verdict}
 		{#key verdict.text}
@@ -207,7 +182,7 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 14px;
 	}
 	.verdict {
@@ -235,14 +210,5 @@
 	}
 	.muted {
 		color: var(--text-3);
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 </style>

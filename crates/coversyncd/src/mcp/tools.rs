@@ -1,5 +1,4 @@
-//! MCP tool definitions and handlers (discovery, cover art, Smart suggestions
-//! identification, import, tag editing, setup, and maintenance).
+//! MCP tools and their parameters.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -29,7 +28,7 @@ use crate::ops::identify::{
     MAX_RESCAN_TIMEOUT_SECS, identify_and_wait, rescan_and_wait,
 };
 use crate::ops::import::{ImportParams, execute_import_unified, plan_import_unified, undo_import};
-use crate::ops::maintenance::{apply_restructure, delete_albums, preview_restructure};
+use crate::ops::maintenance::{apply_restructure, preview_restructure};
 use crate::ops::saves::undo_saves;
 use crate::ops::setup::{
     InboxSetupPatch, LibrarySetupPatch, patch_inbox_setup, patch_library_setup,
@@ -37,6 +36,7 @@ use crate::ops::setup::{
 use crate::ops::tags::{batch_update_albums_with_progress, dry_run_album_tags, update_album_tags};
 use crate::spawn_scan;
 use crate::suggest::{IdentifyRequest, mb_cover};
+use crate::trash;
 
 /// Why a tool did nothing: the text of its reply, which is marked as an error.
 pub struct ToolError(String);
@@ -251,8 +251,8 @@ pub struct RestructureLibraryToolParams {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TriggerRescanToolParams {
-    /// If true, wait for the scan to finish and emit progress notifications when a
-    /// progressToken is supplied. Defaults to false (returns immediately after queueing).
+    /// If true, wait for the scan to finish. Defaults to false (returns once
+    /// it's queued).
     #[serde(default)]
     pub wait: bool,
     /// Maximum seconds to wait when `wait` is true (5–300, default 120).
@@ -315,9 +315,9 @@ impl CoversyncMcp {
         json_ok(&resources::status_json(&self.state).await?)
     }
 
-    /// Get coversync Library setup (rules, folder structure, collections, custom
-    /// tags, splitter, substitutions), Inbox setup (ingest mode, autofill, trash,
-    /// suggestions — secrets redacted), and the recognized tag catalog.
+    /// Get Library setup (rules, folder structure, collections, custom tags,
+    /// splitter, substitutions), Inbox setup (ingest mode, autofill, trash,
+    /// suggestions), and the recognized tag catalog.
     #[tool(annotations(
         title = "Get setup and tag catalog",
         read_only_hint = true,
@@ -397,8 +397,7 @@ impl CoversyncMcp {
         )
     }
 
-    /// Visually inspect an album's cover art thumbnail (returns MCP image content
-    /// alongside cover source and version metadata).
+    /// See an album's cover art, with its source and version.
     #[tool(annotations(
         title = "Get album cover image",
         read_only_hint = true,
@@ -453,17 +452,12 @@ impl CoversyncMcp {
         open_world_hint = false
     ))]
     async fn get_inbox_coverage(&self) -> ToolResult {
-        let coverage = blocking(&self.state, |s| {
-            let autofill = s.lib.inbox_setup()?.autofill;
-            s.lib.tag_coverage(Some(&autofill))
-        });
-        json_ok(&coverage.await?)
+        json_ok(&blocking(&self.state, |s| s.lib.tag_coverage()).await?)
     }
 
     /// Identify an Inbox album on MusicBrainz (via Chromaprint/AcoustID when
     /// available, falling back to barcode/ISRCs or title/artist) and wait for
-    /// Smart suggestions to complete. Streams MCP progress notifications when
-    /// the client provides a progressToken.
+    /// its Smart suggestions.
     #[tool(annotations(
         title = "Identify Inbox album on MusicBrainz",
         read_only_hint = true,
@@ -493,8 +487,7 @@ impl CoversyncMcp {
         json_ok(&identify_reply(found))
     }
 
-    /// Fetch and visually inspect a MusicBrainz release's front cover from the
-    /// Cover Art Archive (cached on the server and scaled for LLM inspection).
+    /// See a MusicBrainz release's front cover from the Cover Art Archive.
     #[tool(annotations(
         title = "Get MusicBrainz cover image",
         read_only_hint = true,
@@ -644,10 +637,9 @@ impl CoversyncMcp {
         }
     }
 
-    /// Apply album-wide tag updates (e.g. `collection`, `genre`, `album_artist`,
-    /// or custom tags) across up to 50 Library albums. Albums that already match
-    /// are skipped; supports `dry_run: true` to preview changes first and streams
-    /// progress notifications when a progressToken is supplied.
+    /// Apply album-wide tag updates (e.g. `collection`, `genre`,
+    /// `album_artist`, or custom tags) to up to 50 Library albums. Albums that
+    /// already match are skipped; `dry_run: true` previews the changes.
     #[tool(annotations(
         title = "Batch update Library album tags",
         read_only_hint = false,
@@ -688,7 +680,7 @@ impl CoversyncMcp {
         open_world_hint = false
     ))]
     async fn delete_albums(&self, Parameters(p): Parameters<DeleteAlbumsToolParams>) -> ToolResult {
-        json_ok(&delete_albums(&self.state, p.album_ids, p.confirm_permanent).await?)
+        json_ok(&trash::delete_albums(&self.state, p.album_ids, p.confirm_permanent).await?)
     }
 
     /// Patch Library setup rules, folder structure, collections, custom tags,
@@ -712,9 +704,9 @@ impl CoversyncMcp {
         })
     }
 
-    /// Patch Inbox setup (ingest mode, autofill rules, Smart suggestion toggles,
-    /// `keep_added`, trash folder/retention, Inbox/uploads folders). Only supplied
-    /// fields are modified; the AcoustID API key is never exposed or changed.
+    /// Patch Inbox setup (ingest mode, autofill rules, Smart suggestion
+    /// toggles, `keep_added`, trash folder/retention, Inbox/uploads folders).
+    /// Only supplied fields are modified.
     #[tool(annotations(
         title = "Update Inbox setup",
         read_only_hint = false,
@@ -753,9 +745,8 @@ impl CoversyncMcp {
         })
     }
 
-    /// Trigger a full rescan of the Inbox and Library folders. Set `wait: true`
-    /// to wait for the scan to finish (streaming MCP progress notifications when
-    /// a progressToken is provided).
+    /// Rescan the Inbox and Library folders. Set `wait: true` to wait for the
+    /// scan to finish.
     #[tool(annotations(
         title = "Trigger Inbox and Library rescan",
         read_only_hint = false,

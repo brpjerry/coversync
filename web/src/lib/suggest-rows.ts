@@ -53,6 +53,18 @@ export function sameSuggestionValue(kind: string, a: string, b: string): boolean
 	return a.trim() === b.trim();
 }
 
+/**
+ * Whether an album row fills the dialog's album field, which every track gets:
+ * the tracks it leaves out have the value already, or the year of a date.
+ */
+export function fillsAlbumField(row: Row, tracks: readonly ImportTrack[]) {
+	const value = row.suggested[row.ids[0]];
+	const has = (own = '') => own === value || (/^\d{4}$/.test(own) && value.startsWith(`${own}-`));
+	return (
+		row.scope === 'album' && tracks.every((t) => row.ids.includes(t.id) || has(t.values[row.kind]))
+	);
+}
+
 export interface BuildRowsOptions {
 	tracks: readonly ImportTrack[];
 	base: ImportEdits;
@@ -124,89 +136,55 @@ export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): 
 				: '';
 		const sameFollows = new Set(entries.map(parentOf)).size === 1;
 		const core = coreKinds.includes(kind) || field !== null;
-		const values = (list: Entry[]) => Object.fromEntries(list.map((e) => [e.id, e.value]));
-		const script = (list: Entry[]) => {
-			const originals = new Set(list.map((e) => e.original));
-			return {
-				original: originals.size === 1 ? list[0].original : null,
-				romanizes: list.every((e) => e.romanizes)
+		const row = (key: string, scope: Scope, list: Entry[]): Row => {
+			const values = () => Object.fromEntries(list.map((e) => [e.id, e.value]));
+			const same = (get: (e: Entry) => string | null) => new Set(list.map(get)).size === 1;
+			const mixed = !same((e) => e.current);
+			const made: Row = {
+				key,
+				kind,
+				scope,
+				ids: list.map((e) => e.id),
+				values: values(),
+				suggested: values(),
+				value: list[0].value,
+				current: mixed ? null : list[0].current,
+				mixed,
+				fill: list.every((e) => !e.current),
+				core,
+				field,
+				original: same((e) => e.original) ? list[0].original : null,
+				romanizes: list.every((e) => e.romanizes),
+				followsArtist: list[0].followsArtist
 			};
+			if (field === 'album' && !fillsAlbumField(made, tracks)) made.field = null;
+			return made;
 		};
-		const currents = new Set(entries.map((e) => e.current ?? ''));
+		const all = row(`album:${kind}`, 'album', entries);
 		// One row for the album when every track gets the same value: album
 		// tags, and track tags making the same change everywhere (an artist).
 		const shared =
 			uniform &&
 			sameFollows &&
-			(albumKinds.includes(kind) ? field !== 'track' : currents.size === 1 && entries.length > 1);
+			(albumKinds.includes(kind) ? field !== 'track' : !all.mixed && entries.length > 1);
 		if (shared) {
-			out.push({
-				key: `album:${kind}`,
-				kind,
-				scope: 'album',
-				ids: entries.map((e) => e.id),
-				values: values(entries),
-				suggested: values(entries),
-				value: entries[0].value,
-				current: currents.size === 1 ? entries[0].current : null,
-				mixed: currents.size > 1,
-				fill: entries.every((e) => !e.current),
-				core,
-				// One album field holds one value for every track.
-				field: field === 'album' ? (entries.length === tracks.length ? 'album' : null) : field,
-				...script(entries),
-				followsArtist: entries[0].followsArtist
-			});
+			out.push(all);
 		} else if (core) {
-			for (const e of entries) {
-				out.push({
-					key: `${e.id}:${kind}`,
-					kind,
-					scope: 'track',
-					ids: [e.id],
-					values: values([e]),
-					suggested: values([e]),
-					value: e.value,
-					current: e.current,
-					mixed: false,
-					fill: !e.current,
-					core,
-					field: field === 'track' ? 'track' : null,
-					...script([e]),
-					followsArtist: e.followsArtist
-				});
-			}
+			out.push(...entries.map((e) => row(`${e.id}:${kind}`, 'track', [e])));
 		} else {
-			for (const followsArtist of [false, true]) {
-				for (const fill of [true, false]) {
-					const groups = new Map<string, Entry[]>();
-					for (const e of entries) {
-						if (!e.current !== fill || e.followsArtist !== followsArtist) continue;
-						const by = parentOf(e);
-						const list = groups.get(by) ?? [];
-						list.push(e);
-						groups.set(by, list);
-					}
-					for (const [by, part] of groups) {
-						out.push({
-							key: `bundle:${kind}:${fill}${by ? `:${by}` : ''}`,
-							kind,
-							scope: 'bundle',
-							ids: part.map((e) => e.id),
-							values: values(part),
-							suggested: values(part),
-							value: part[0].value,
-							current: null,
-							mixed: false,
-							fill,
-							core,
-							field: null,
-							...script(part),
-							followsArtist
-						});
-					}
-				}
-			}
+			const bundles = Map.groupBy(entries, (e) => {
+				const by = parentOf(e);
+				return `bundle:${kind}:${!e.current}${by ? `:${by}` : ''}`;
+			});
+			// Those not tied to an artist first, and of each the empty tags.
+			out.push(
+				...[...bundles]
+					.map(([key, part]) => row(key, 'bundle', part))
+					.sort(
+						(a, b) =>
+							Number(a.followsArtist) - Number(b.followsArtist) || Number(b.fill) - Number(a.fill)
+					)
+			);
 		}
 	}
 	return out;

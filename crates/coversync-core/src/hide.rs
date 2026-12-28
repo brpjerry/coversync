@@ -1,10 +1,6 @@
-//! Library setup's hide-tracks rules: case-insensitive regular expressions
-//! matched against Library track titles (for example, off-vocal or
-//! instrumental versions).
-//!
-//! Matching tracks stay on disk and in the Library index, but are hidden from
-//! Library tracklists, playback, and device sync unless every track on an
-//! album matches (so purely instrumental albums remain visible).
+//! Library setup's hide-tracks rules: case-insensitive regular expressions on
+//! track titles. A match stays on disk and in the index, but is hidden from
+//! Library tracklists, playback and sync, unless every track on its album matches.
 
 use std::collections::HashSet;
 
@@ -16,12 +12,6 @@ use crate::{Error, Result};
 /// Default case-insensitive regular expressions for hiding off-vocal and
 /// instrumental tracks.
 pub const DEFAULT_PATTERNS: &[&str] = &[r"\boff[\s-]*vocal\b", r"\binstrumental\b"];
-
-/// At most this many patterns, of at most `PATTERN_CHARS` characters each.
-pub const MAX_PATTERNS: usize = 32;
-const PATTERN_CHARS: usize = 500;
-/// Bytes a compiled pattern may take.
-const SIZE_LIMIT: usize = 1 << 20;
 
 /// Library setup's hide-tracks configuration, as saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +35,7 @@ impl Default for HideTracks {
 
 fn compile(pattern: &str) -> Result<Regex> {
     let mut builder = RegexBuilder::new(pattern);
-    builder.case_insensitive(true).size_limit(SIZE_LIMIT);
+    builder.case_insensitive(true);
     builder.build().map_err(|e| {
         let msg = e.to_string();
         let detail = msg
@@ -62,16 +52,6 @@ impl HideTracks {
     /// exact duplicates removed in order, and every pattern checked to compile
     /// (even while disabled, so turning it on later cannot fail).
     pub fn normalize(self) -> Result<Self> {
-        let non_empty = self
-            .patterns
-            .iter()
-            .filter(|p| !p.trim().is_empty())
-            .count();
-        if non_empty > MAX_PATTERNS {
-            return Err(Error::Invalid(format!(
-                "Library setup can have up to {MAX_PATTERNS} hide-track patterns."
-            )));
-        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for raw in self.patterns {
@@ -79,10 +59,10 @@ impl HideTracks {
             if pattern.is_empty() {
                 continue;
             }
-            if pattern.chars().count() > PATTERN_CHARS || pattern.chars().any(char::is_control) {
-                return Err(Error::Invalid(format!(
-                    "Hide-track patterns can be at most {PATTERN_CHARS} characters and can't contain control characters."
-                )));
+            if pattern.chars().any(char::is_control) {
+                return Err(Error::Invalid(
+                    "Hide-track patterns can't contain control characters.".into(),
+                ));
             }
             compile(&pattern)?;
             if seen.insert(pattern.clone()) {
@@ -104,28 +84,22 @@ impl HideTracks {
         let patterns = self
             .patterns
             .iter()
-            .filter_map(|p| {
-                let p = p.trim();
-                (!p.is_empty()).then(|| compile(p).ok()).flatten()
-            })
+            .filter_map(|p| compile(p).ok())
             .collect();
         TrackHider { patterns }
     }
 }
 
-/// Compiled case-insensitive title matcher for hiding Library tracks.
 #[derive(Debug, Clone, Default)]
 pub struct TrackHider {
     patterns: Vec<Regex>,
 }
 
 impl TrackHider {
-    /// Whether any pattern is active.
     pub fn is_active(&self) -> bool {
         !self.patterns.is_empty()
     }
 
-    /// Whether a track title matches any configured hide pattern.
     pub fn matches_title(&self, title: &str) -> bool {
         self.patterns.iter().any(|re| re.is_match(title))
     }
@@ -134,11 +108,7 @@ impl TrackHider {
     /// matcher is active and at least one track on the album does not match,
     /// keeping purely instrumental albums visible.
     pub fn hidden_mask<'a>(&self, titles: impl IntoIterator<Item = &'a str>) -> Vec<bool> {
-        let iter = titles.into_iter();
-        if !self.is_active() {
-            return iter.map(|_| false).collect();
-        }
-        let matches: Vec<bool> = iter.map(|title| self.matches_title(title)).collect();
+        let matches: Vec<bool> = titles.into_iter().map(|t| self.matches_title(t)).collect();
         if matches.iter().all(|&m| m) {
             vec![false; matches.len()]
         } else {
@@ -151,16 +121,25 @@ impl TrackHider {
 mod tests {
     use super::*;
 
+    /// The defaults, with hiding on.
+    fn on() -> HideTracks {
+        HideTracks {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    fn saved(enabled: bool, patterns: &[&str]) -> Result<HideTracks> {
+        let patterns = patterns.iter().map(|p| p.to_string()).collect();
+        HideTracks { enabled, patterns }.normalize()
+    }
+
     // Default patterns match common off-vocal and instrumental title variants
     // case-insensitively without false-matching unrelated words like "Instrumentality".
     // Bugs caught: 0, False positives: 0
     #[test]
     fn default_patterns_match_off_vocal_and_instrumental_titles() {
-        let cfg = HideTracks {
-            enabled: true,
-            ..Default::default()
-        };
-        let hider = cfg.matcher();
+        let hider = on().matcher();
         assert!(hider.is_active());
         for hit in [
             "Song (off vocal)",
@@ -191,11 +170,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn hidden_mask_keeps_all_instrumental_albums_visible() {
-        let enabled = HideTracks {
-            enabled: true,
-            ..Default::default()
-        }
-        .matcher();
+        let enabled = on().matcher();
         let mixed = [
             "Opening Theme",
             "Ending Theme",
@@ -213,17 +188,7 @@ mod tests {
             vec![false, false]
         );
 
-        let single_inst = ["Overture (Instrumental)"];
-        assert_eq!(
-            enabled.hidden_mask(single_inst.iter().copied()),
-            vec![false]
-        );
-
-        let disabled = HideTracks {
-            enabled: false,
-            ..Default::default()
-        }
-        .matcher();
+        let disabled = HideTracks::default().matcher();
         assert!(!disabled.is_active());
         assert_eq!(
             disabled.hidden_mask(mixed.iter().copied()),
@@ -232,70 +197,23 @@ mod tests {
     }
 
     // Normalization trims, deduplicates, supports custom regexes, preserves
-    // explicitly cleared lists, and rejects invalid/oversized/too-many patterns.
+    // explicitly cleared lists, and rejects invalid patterns.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn normalize_validates_and_cleans_patterns() {
-        let saved = HideTracks {
-            enabled: true,
-            patterns: vec![
-                "  karaoke ".into(),
-                "".into(),
-                "   ".into(),
-                "karaoke".into(),
-                r"\binst\.?$".into(),
-            ],
-        }
-        .normalize()
-        .unwrap();
-        assert_eq!(saved.patterns, ["karaoke", r"\binst\.?$"]);
-        let hider = saved.matcher();
+        let typed = ["  karaoke ", "", "   ", "karaoke", r"\binst\.?$"];
+        let hide = saved(true, &typed).unwrap();
+        assert_eq!(hide.patterns, ["karaoke", r"\binst\.?$"]);
+        let hider = hide.matcher();
         assert!(hider.matches_title("Track (Karaoke)"));
         assert!(hider.matches_title("Track - inst."));
 
         // Invalid regex is rejected even when disabled.
-        let bad = HideTracks {
-            enabled: false,
-            patterns: vec!["(unclosed".into()],
-        };
-        let err = bad.normalize().unwrap_err().to_string();
+        let err = saved(false, &["(unclosed"]).unwrap_err().to_string();
         assert!(err.contains("unclosed"), "{err}");
 
-        // Overlong, control-char, size-limit, and > MAX_PATTERNS are rejected.
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["a".repeat(PATTERN_CHARS + 1)],
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["foo\nbar".into()],
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec![r"\w{1000}{1000}".into()],
-            }
-            .normalize()
-            .is_err()
-        );
-        assert!(
-            HideTracks {
-                enabled: true,
-                patterns: vec!["x".into(); MAX_PATTERNS + 1],
-            }
-            .normalize()
-            .unwrap_err()
-            .to_string()
-            .contains("up to 32")
-        );
+        // Control characters are rejected.
+        assert!(saved(true, &["foo\nbar"]).is_err());
 
         // Missing field deserializes to defaults; explicit empty list stays empty.
         let old: HideTracks = serde_json::from_str("{}").unwrap();

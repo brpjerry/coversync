@@ -2,18 +2,18 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Check from '@lucide/svelte/icons/check';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import { ART, coverUrl } from '#lib/api.ts';
+	import { ART } from '#lib/api.ts';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
+	import { setup } from '#lib/setup.svelte.ts';
+	import AlbumThumb from './AlbumThumb.svelte';
 	import ContextMenu from './ContextMenu.svelte';
 
 	interface Props {
 		batch: ImportBatch;
 		/** Go to the album at this place in the batch. */
 		onjump: (index: number) => void;
-		label: (kind: string) => string;
 	}
-	let { batch, onjump, label }: Props = $props();
+	let { batch, onjump }: Props = $props();
 
 	type Mark = 'looking' | 'needs' | 'importing' | 'imported' | 'skipped' | 'failed' | null;
 
@@ -38,8 +38,8 @@
 		const p = item.plan;
 		if (!p) return { mark: null, text: 'Waiting' };
 		const needs = [
-			...[...p.failing, ...p.disagree].map((k) => label(k)),
-			...(p.art.missing ? [label(ART)] : [])
+			...[...p.failing, ...p.disagree].map((k) => setup.label(k)),
+			...(p.art.missing ? [setup.label(ART)] : [])
 		];
 		if (needs.length) return { mark: 'needs', text: `Needs ${needs.join(', ')}` };
 		if (p.problems.length) return { mark: 'needs', text: p.problems[0] };
@@ -47,12 +47,7 @@
 	}
 
 	let button = $state<HTMLButtonElement>();
-	let menu = $state<{ x: number; y: number } | null>(null);
-	function list() {
-		if (menu || !button) return (menu = null);
-		const r = button.getBoundingClientRect();
-		menu = { x: r.left, y: r.bottom + 6 };
-	}
+	let open = $state(false);
 
 	// The current album's cover stays in view as the batch moves on.
 	let strip = $state<HTMLElement>();
@@ -68,10 +63,9 @@
 	<button
 		bind:this={button}
 		class="where tabular"
-		onclick={list}
+		onclick={() => (open = !open)}
 		aria-haspopup="menu"
-		aria-expanded={!!menu}
-		title="Albums in this import"
+		aria-expanded={open}
 	>
 		{batch.index + 1} of {batch.items.length}
 		<ChevronDown size={14} />
@@ -84,20 +78,10 @@
 					class="cover {s.mark ?? ''}"
 					aria-current={i === batch.index}
 					onclick={() => onjump(i)}
-					title="{item.album.title} · {s.text}"
+					data-tip="{item.album.title} · {s.text}"
 					aria-label="{i + 1}: {item.album.title}, {s.text}"
 				>
-					{#if item.album.has_cover}
-						<!-- Gone with a moved album: the box stays, empty. -->
-						<img
-							src={coverUrl(item.album, 256)}
-							alt=""
-							loading="lazy"
-							onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
-						/>
-					{:else}
-						<Disc3 size={16} strokeWidth={1.5} />
-					{/if}
+					<AlbumThumb album={item.album} size={30} />
 					{#if s.mark === 'imported'}
 						<span class="mark"><Check size={11} strokeWidth={3.2} /></span>
 					{:else if s.mark === 'importing' || s.mark === 'looking'}
@@ -111,10 +95,8 @@
 	</ol>
 </nav>
 
-{#if menu}
+{#if open}
 	<ContextMenu
-		x={menu.x}
-		y={menu.y}
 		title="Albums in this import"
 		items={batch.items.map((item, i) => ({
 			label: `${i + 1}. ${item.album.title} · ${standing(item).text}`,
@@ -122,7 +104,7 @@
 			run: () => onjump(i)
 		}))}
 		anchor={button}
-		onclose={() => (menu = null)}
+		onclose={() => (open = false)}
 	/>
 {/if}
 
@@ -165,23 +147,11 @@
 	}
 	.cover {
 		position: relative;
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 30px;
-		height: 30px;
+		display: block;
 		border-radius: 6px;
-		color: var(--text-3);
-		background: var(--surface);
 		transition:
 			opacity 160ms,
 			box-shadow 160ms;
-	}
-	.cover img {
-		width: 100%;
-		height: 100%;
-		border-radius: inherit;
-		object-fit: cover;
 	}
 	.cover[aria-current='true'] {
 		box-shadow:
@@ -208,7 +178,8 @@
 	.imported .mark {
 		background: var(--success);
 	}
-	.needs .mark {
+	.needs .mark,
+	.failed .mark {
 		width: 11px;
 		height: 11px;
 		right: -2px;
@@ -216,24 +187,12 @@
 		background: var(--warn);
 	}
 	.failed .mark {
-		width: 11px;
-		height: 11px;
-		right: -2px;
-		bottom: -2px;
 		background: var(--danger);
 	}
 	.importing .mark,
 	.looking .mark {
 		color: var(--accent-ink);
 		background: var(--accent);
-	}
-	.spin :global(svg) {
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	/* Phones: the list under "2 of 7" stands in for the covers. */
 	@media (max-width: 600px) {

@@ -6,20 +6,22 @@ use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::get;
 use axum::{Extension, Router};
-use coversync_core::appearance::{self, Sortable};
+use coversync_core::appearance;
+use coversync_core::rules::KindInfo;
 use coversync_core::{Album, Collection, Track};
 use serde::Serialize;
 use tower_http::CompressionLevel;
 use tower_http::compression::CompressionLayer;
 
 use super::NoTarget;
-use super::api::{Answer, Problem, blocking, device, json_or_unchanged};
-use crate::auth::Access;
+use super::api::{device, inventory, json_or_unchanged};
+use crate::auth::{Access, Answer, blocking};
 use crate::{AppState, Shared};
 
 pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/sync/v1/catalog", get(catalog))
+        .route("/api/sync/v1/inventory", get(inventory))
         // Megabytes of text, about a tenth of that compressed.
         .layer(CompressionLayer::new().quality(CompressionLevel::Fastest))
 }
@@ -88,7 +90,7 @@ impl From<Track> for CatalogTrack {
 }
 
 /// What was picked of `offered`, in the order Appearance has it.
-fn choices(picked: &[String], offered: Vec<Sortable>) -> Vec<Choice> {
+fn choices(picked: &[String], offered: Vec<KindInfo>) -> Vec<Choice> {
     picked
         .iter()
         .filter_map(|id| offered.iter().find(|o| o.id == *id))
@@ -102,12 +104,11 @@ fn choices(picked: &[String], offered: Vec<Sortable>) -> Vec<Choice> {
 fn read(s: &AppState) -> coversync_core::Result<Catalog> {
     let setup = s.lib.appearance()?;
     let custom = s.lib.library_setup()?.rules.custom_tags;
-    let owned = |keys: Vec<&str>| keys.into_iter().map(String::from).collect::<Vec<_>>();
     let albums = crate::ops::albums::load_albums_and_tracks(
         s,
         Collection::Library,
-        &owned(setup.extra_sort_keys()),
-        &owned(setup.filter_keys()),
+        &setup.extra_sort_keys(),
+        &setup.filter_keys(),
     )?;
     Ok(Catalog {
         appearance: Appearance {
@@ -134,17 +135,12 @@ async fn catalog(
 ) -> Answer {
     device(&access)?;
     let body = blocking(move || {
-        let catalog = read(&state).map_err(Problem::failed)?;
+        let catalog = read(&state)?;
         // Checked last: a folder that went away meanwhile reads as empty.
-        if state
-            .lib
-            .sync_location()
-            .map_err(Problem::failed)?
-            .is_none()
-        {
+        if state.lib.sync_location()?.is_none() {
             return Err(NoTarget::NoLibrary.into());
         }
-        serde_json::to_vec(&catalog).map_err(Problem::failed)
+        Ok(serde_json::to_vec(&catalog)?)
     })
     .await?;
     Ok(json_or_unchanged(&headers, body))
@@ -157,7 +153,7 @@ mod tests {
     use coversync_core::hide::HideTracks;
     use serde_json::{Value, json};
 
-    use super::super::tests::{Daemon, PNG, json as body, tags, write_track};
+    use super::super::tests::{Daemon, json as body, tags, write_track};
     use crate::auth::store::Scope;
 
     async fn ask(d: &Daemon, token: &str, etag: Option<&str>) -> Response {
@@ -173,7 +169,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_syncing_device_reads_the_albums_with_their_tracks_and_covers() {
-        let d = Daemon::new("catalog");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         let catalog: Value = body(ask(&d, &token, None).await).await;
         assert_eq!(
@@ -218,7 +214,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn the_etag_follows_the_library_its_art_and_the_settings() {
-        let d = Daemon::new("catalog-etag");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         let mut known = etag(&ask(&d, &token, None).await);
         let edits: [&dyn Fn(); 4] = [
@@ -230,7 +226,7 @@ mod tests {
             &|| {
                 // The same picture, in another file.
                 let cover = d.library.join("Artist A/Album One/cover.png");
-                std::fs::write(cover, [PNG, b"."].concat()).unwrap();
+                std::fs::write(cover, [crate::samples::PNG, b"."].concat()).unwrap();
                 d.scan();
             },
             &|| {
@@ -257,7 +253,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn two_editions_of_an_album_keep_their_order() {
-        let d = Daemon::new("catalog-editions");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         for (edition, len) in [("First", 70_002), ("Second", 70_003)] {
             let track = d.library.join(edition).join("01 - Same.flac");
@@ -275,7 +271,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_library_thats_away_has_no_catalog() {
-        let d = Daemon::new("catalog-away");
+        let d = Daemon::new();
         let (_, token) = d.device(Scope::Sync);
         std::fs::rename(&d.library, d.dir.join("elsewhere")).unwrap();
         let res = ask(&d, &token, None).await;

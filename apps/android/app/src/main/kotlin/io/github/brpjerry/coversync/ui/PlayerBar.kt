@@ -26,9 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,9 +113,9 @@ fun PlayerBar(player: PlayerModel, now: Now, modifier: Modifier = Modifier) = Su
 /** What the mini player takes of the page's bottom, with Android's own bar. The page leaves that clear. */
 val LocalPlayerRoom = compositionLocalOf { 0.dp }
 
-/** The mini player along the bottom of any [page], and Now playing over it once that's open. */
+/** The mini player along the bottom of any [page], and Now playing over it once that's open. [onAlbum] opens an album from there. */
 @Composable
-fun WithPlayer(player: PlayerModel, page: @Composable () -> Unit) = Box {
+fun WithPlayer(player: PlayerModel, onAlbum: (Album) -> Unit, page: @Composable () -> Unit) = Box {
     val now by player.now.collectAsStateWithLifecycle()
     val open by player.open.collectAsStateWithLifecycle()
     var height by remember { mutableIntStateOf(0) }
@@ -129,21 +127,19 @@ fun WithPlayer(player: PlayerModel, page: @Composable () -> Unit) = Box {
     CompositionLocalProvider(LocalPlayerRoom provides room) {
         Box(if (open) Modifier.semantics { hideFromAccessibility() } else Modifier) { page() }
     }
-    ProvideTextStyle(LocalTextStyle.current.copy(letterSpacing = 0.sp)) {
-        now?.let {
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { size -> height = size.height }
-                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.4f to MaterialTheme.colorScheme.background))
-                    // It stays behind the keyboard, which leaves little room as it is.
-                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 8.dp),
-                Alignment.Center,
-            ) {
-                PlayerBar(player, it)
-            }
+    now?.let {
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { size -> height = size.height }
+                .background(Brush.verticalGradient(0f to Color.Transparent, 0.4f to MaterialTheme.colorScheme.background))
+                // It stays behind the keyboard, which leaves little room as it is.
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 8.dp),
+            Alignment.Center,
+        ) {
+            PlayerBar(player, it)
         }
-        AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player) }
     }
+    AnimatedVisibility(open, enter = slideInVertically { it }, exit = slideOutVertically { it }) { PlayingScreen(player, onAlbum) }
 }
 
 const val WAITING = "Waiting for the server"
@@ -185,7 +181,6 @@ fun PlayingMark(color: Color, modifier: Modifier = Modifier) = Row(
     }
 }
 
-/** [PlayingMark] on a cover. */
 @Composable
 fun PlayingBadge(size: Dp, modifier: Modifier = Modifier) =
     Box(modifier.size(size).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)), Alignment.Center) { PlayingMark(Color.White) }

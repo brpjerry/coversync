@@ -14,8 +14,7 @@ use coversync_core::db::{CoverSource, FileStat, PreparedCopy, SavedFile};
 use coversync_core::import::{self, ImportPlan, ImportResult};
 use coversync_core::kept::{self, Kept};
 use coversync_core::scan;
-use coversync_core::sync::SyncSetup;
-use coversync_core::template::{self, Template};
+use coversync_core::template::{self, ParseError, Template};
 use coversync_core::{
     AlbumDetail, Collection, HiddenStats, InboxSetup, LibrarySetup, LibraryVersion, TagCoverage,
     relocate, rules, tags, upload,
@@ -63,7 +62,6 @@ pub fn router() -> Router<Shared> {
             post(import_album).layer(DefaultBodyLimit::max(art::MAX_BYTES / 3 * 4 + (1 << 20))),
         )
         .route("/api/appearance", get(appearance).put(save_appearance))
-        .route("/api/sync/setup", get(sync_setup).put(save_sync_setup))
         .route("/api/identify", post(crate::suggest::start))
         .route("/api/identify/{album_id}", get(crate::suggest::status))
         .route("/api/musicbrainz/art/{release}", get(crate::suggest::art))
@@ -126,7 +124,6 @@ pub(crate) async fn exclusively<T: Send + 'static>(
     .await?
 }
 
-/// Run blocking library work off the async runtime.
 pub(crate) async fn blocking<T: Send + 'static>(
     state: &Shared,
     f: impl FnOnce(&crate::AppState) -> coversync_core::Result<T> + Send + 'static,
@@ -149,20 +146,12 @@ async fn status(State(state): State<Shared>) -> ApiResult<Json<Status>> {
 }
 
 pub(crate) async fn current_status(state: &Shared) -> ApiResult<Status> {
-    let scan = state
-        .progress
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let scan = state.scan_progress();
     let library = blocking(state, |s| s.lib.library_version()).await?;
     Ok(Status {
         version: env!("CARGO_PKG_VERSION"),
         scan,
-        hashes: state
-            .hashes
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
+        hashes: state.hash_progress(),
         library,
     })
 }
@@ -181,17 +170,12 @@ async fn albums(State(state): State<Shared>, Query(q): Query<AlbumsQuery>) -> Ap
     let collection = Collection::parse(q.collection.as_deref().unwrap_or("inbox"));
     let albums = blocking(&state, move |s| {
         let appearance = s.lib.appearance()?;
-        let sort_keys: Vec<String> = appearance
-            .extra_sort_keys()
-            .into_iter()
-            .map(String::from)
-            .collect();
-        let filter_keys: Vec<String> = appearance
-            .filter_keys()
-            .into_iter()
-            .map(String::from)
-            .collect();
-        crate::ops::albums::load_albums(s, collection, &sort_keys, &filter_keys)
+        crate::ops::albums::load_albums(
+            s,
+            collection,
+            &appearance.extra_sort_keys(),
+            &appearance.filter_keys(),
+        )
     })
     .await?;
     let mut res = Json(albums).into_response();
@@ -211,14 +195,6 @@ async fn album(
     .map(Json)
 }
 
-#[derive(Serialize)]
-pub(crate) struct Variable {
-    pub id: String,
-    pub label: String,
-    /// Tag group, as in the rule catalog; `{year}` counts as core.
-    pub group: String,
-}
-
 /// What a configured folder looks like on disk, as coversyncd sees it.
 #[derive(Serialize)]
 pub(crate) struct FolderStatus {
@@ -226,7 +202,8 @@ pub(crate) struct FolderStatus {
     exists: bool,
     dir: bool,
     writable: bool,
-    /// Missing folders are created on first import (or upload) if this is true.
+    /// A missing folder can be made: the folder above it is there, and can be
+    /// written to.
     creatable: bool,
     /// Tracks in the coversync Library this folder holds, if it holds one.
     library: Option<u64>,
@@ -240,17 +217,8 @@ pub(crate) fn folder_status(path: &str) -> FolderStatus {
         exists: meta.is_some(),
         dir: meta.as_ref().is_some_and(|m| m.is_dir()),
         writable: import::writable(p),
-        creatable: import::creatable(p),
+        creatable: upload::can_write(p),
         library: coversync_core::Library::library_in(p),
-    }
-}
-
-/// [`folder_status`] for an uploads folder, which the first upload makes
-/// only if the folder holding it is there (see `upload::check_parent`).
-pub(crate) fn uploads_folder_status(path: &str) -> FolderStatus {
-    FolderStatus {
-        creatable: upload::can_write(std::path::Path::new(path)),
-        ..folder_status(path)
     }
 }
 
@@ -261,7 +229,7 @@ pub(crate) struct SetupResponse {
     /// Saving opened a Library that has its own setup, which replaced the
     /// one sent.
     pub adopted: bool,
-    /// Why the Library folder can't hold its database, if it can't.
+    /// Why the folder isn't available, if one is set and it isn't.
     pub library_problem: Option<String>,
     pub groups: Vec<rules::GroupInfo>,
     pub kinds: Vec<rules::KindInfo>,
@@ -269,7 +237,7 @@ pub(crate) struct SetupResponse {
     pub album_kinds: Vec<String>,
     pub not_editable: &'static [&'static str],
     pub suggestions: &'static [&'static str],
-    pub variables: Vec<Variable>,
+    pub variables: Vec<rules::KindInfo>,
     pub art_file_names: &'static [&'static str],
     /// Default regular expressions for hiding tracks (off-vocal, instrumental).
     pub hide_track_defaults: &'static [&'static str],
@@ -288,25 +256,20 @@ pub(crate) fn setup_response(
     let groups = rules::all_groups(custom);
     let kinds = rules::all_kinds(custom);
     let album_kinds = rules::all_album_kinds(custom);
-    let mut variables = vec![Variable {
+    let mut variables = vec![rules::KindInfo {
         id: template::YEAR.to_string(),
         label: "Year (from date)".to_string(),
         group: "core".to_string(),
     }];
-    variables.extend(kinds.iter().map(|k| Variable {
-        id: k.id.clone(),
-        // The date tag is "Year" everywhere else; here {year} is the four digits and
-        // {date} the tag as written, which may be a full date.
-        label: if k.id == "date" {
-            "Date, as tagged".to_string()
-        } else {
-            k.label.clone()
-        },
-        group: k.group.clone(),
-    }));
+    variables.extend(kinds.iter().cloned());
+    // The date tag is "Year" everywhere else; here {year} is the four digits and
+    // {date} the tag as written, which may be a full date.
+    for date in variables.iter_mut().filter(|v| v.id == "date") {
+        date.label = "Date, as tagged".to_string();
+    }
     let parsed = setup
         .template()
-        .unwrap_or_else(|_| Template::parse(template::DEFAULT).expect("default parses"));
+        .unwrap_or_else(|_| Template::parse(template::DEFAULT, &[]).expect("default parses"));
     let structure_uses = parsed.used_kinds();
     let structure_requires = parsed.required_kinds();
     SetupResponse {
@@ -337,7 +300,7 @@ pub(crate) async fn current_library_setup(state: &Shared) -> ApiResult<SetupResp
         Ok(setup_response(
             s.lib.library_setup()?,
             false,
-            s.lib.library_problem()?,
+            s.lib.library_problem(),
         ))
     })
     .await
@@ -365,13 +328,9 @@ async fn save_library_setup(
         .map(Json)
 }
 
-/// Run a setup save on a blocking thread, holding the jobs lock: not under
-/// a scan, import or tag write, nor beside another save. It runs in a task
-/// of its own, which holds the lock until the save is done, even if the
-/// request is dropped (its client gone). Once it's saved, clients hear of
-/// it (`setup_saved`); then a scan runs if the save moved a folder (the
-/// `bool` it returns). A scan asked for meanwhile has been waiting for the
-/// lock, and runs either way (see `spawn_scan`).
+/// Run a setup save under the jobs lock, in a task of its own as
+/// [`exclusively`] does. Once it's saved, clients hear of it (`setup_saved`),
+/// and a scan runs if the save moved a folder (the `bool` it returns).
 pub(crate) async fn save_exclusively<T: Send + 'static>(
     state: &Shared,
     setup: Setup,
@@ -394,12 +353,7 @@ pub(crate) async fn save_exclusively<T: Send + 'static>(
 }
 
 async fn inbox_coverage(State(state): State<Shared>) -> ApiResult<Json<TagCoverage>> {
-    blocking(&state, |s| {
-        let autofill = s.lib.inbox_setup()?.autofill;
-        s.lib.tag_coverage(Some(&autofill))
-    })
-    .await
-    .map(Json)
+    blocking(&state, |s| s.lib.tag_coverage()).await.map(Json)
 }
 
 #[derive(Serialize)]
@@ -431,7 +385,7 @@ pub(crate) fn inbox_response(
         folder: setup.folder.as_deref().map(folder_status),
         uploads: setup
             .uploads_folder()
-            .map(|f| uploads_folder_status(&f.display().to_string())),
+            .map(|f| folder_status(&f.display().to_string())),
         setup,
         hidden: s.lib.hidden_stats()?,
         suggest: SuggestStatus {
@@ -458,11 +412,8 @@ struct SaveInboxSetup {
     acoustid_key: Option<String>,
 }
 
-/// A new Inbox folder must exist; changing it, or the uploads folder,
-/// rescans. A new uploads folder cancels uploads under way into the old one.
-/// Saves take turns with each other and with Library setup, scans, imports
-/// and tag writes, so the folders checked are the folders saved, and the
-/// uploads follow the setup last saved.
+/// A new Inbox folder must exist; changing it, or the uploads folder, rescans.
+/// A new uploads folder cancels uploads under way into the old one.
 async fn save_inbox_setup(
     State(state): State<Shared>,
     Json(body): Json<SaveInboxSetup>,
@@ -487,8 +438,7 @@ struct UnhideResult {
 
 async fn unhide_all(State(state): State<Shared>) -> ApiResult<Json<UnhideResult>> {
     // Showing files again changes albums' tracks: not between a tag save's
-    // version check and its write. Notices go out from the work itself,
-    // which carries on if the request is dropped.
+    // version check and its write.
     exclusively(&state, |s| {
         let unhidden = s.lib.unhide_all()?;
         s.events.publish(Notice::SetupSaved {
@@ -506,12 +456,9 @@ async fn unhide_all(State(state): State<Shared>) -> ApiResult<Json<UnhideResult>
 #[derive(Serialize)]
 struct AppearanceResponse {
     setup: AppearanceSetup,
-    defaults: &'static [&'static str],
-    filter_defaults: &'static [&'static str],
-    sortable: Vec<appearance::Sortable>,
-    filterable: Vec<appearance::Sortable>,
-    groups: Vec<appearance::SortGroup>,
-    cover_sizes: appearance::CoverSizes,
+    sortable: Vec<rules::KindInfo>,
+    filterable: Vec<rules::KindInfo>,
+    groups: Vec<rules::GroupInfo>,
 }
 
 fn appearance_response(
@@ -520,12 +467,9 @@ fn appearance_response(
 ) -> Json<AppearanceResponse> {
     Json(AppearanceResponse {
         setup,
-        defaults: appearance::DEFAULT_TABS,
-        filter_defaults: appearance::DEFAULT_FILTERS,
         sortable: appearance::sortable(custom),
         filterable: appearance::filterable(custom),
         groups: appearance::groups(custom),
-        cover_sizes: appearance::COVER_SIZES,
     })
 }
 
@@ -554,36 +498,9 @@ async fn save_appearance(
     .map(|(saved, custom)| appearance_response(saved, &custom))
 }
 
-#[derive(Serialize)]
-struct SyncSetupResponse {
-    setup: SyncSetup,
-}
-
-async fn sync_setup(State(state): State<Shared>) -> ApiResult<Json<SyncSetupResponse>> {
-    blocking(&state, |s| s.lib.sync_setup())
-        .await
-        .map(|setup| Json(SyncSetupResponse { setup }))
-}
-
-async fn save_sync_setup(
-    State(state): State<Shared>,
-    Json(setup): Json<SyncSetup>,
-) -> ApiResult<Json<SyncSetupResponse>> {
-    blocking(&state, move |s| {
-        let setup = s.lib.set_sync_setup(setup)?;
-        s.events.publish(Notice::SetupSaved { setup: Setup::Sync });
-        Ok(SyncSetupResponse { setup })
-    })
-    .await
-    .map(Json)
-}
-
 #[derive(Deserialize)]
 struct FolderQuery {
     path: String,
-    /// Checked as an uploads folder (see [`uploads_folder_status`]).
-    #[serde(default)]
-    uploads: bool,
 }
 
 /// Live feedback while a folder path is typed in setup.
@@ -594,13 +511,7 @@ async fn folder_check(
     blocking(&state, move |_| {
         Ok(rules::folder_setting(Some(q.path), "folder")?
             .as_deref()
-            .map(|p| {
-                if q.uploads {
-                    uploads_folder_status(p)
-                } else {
-                    folder_status(p)
-                }
-            }))
+            .map(folder_status))
     })
     .await
     .map(Json)
@@ -614,7 +525,8 @@ pub(crate) struct PreviewQuery {
     pub separator: Option<String>,
     /// Optional collection override for preview ("" simulates no collection).
     pub collection: Option<String>,
-    /// True when previewing a device's folder structure (skips Library split warning).
+    /// True for a device's own folder structure: files with missing tags get
+    /// their path, too, and a split album gives no warning.
     #[serde(default)]
     #[schemars(skip)]
     pub device: bool,
@@ -627,12 +539,9 @@ pub(crate) struct PreviewExample {
     pub missing: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct Preview {
-    pub error: Option<String>,
-    /// 1-based line and column of `error`, if any.
-    pub error_line: Option<usize>,
-    pub error_column: Option<usize>,
+    pub error: Option<ParseError>,
     /// Non-blocking warning for valid structures that would split an indexed album.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -661,40 +570,13 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
             }),
             Err(e) => {
                 return Ok(Preview {
-                    error: Some(e.message),
-                    error_line: Some(e.line),
-                    error_column: Some(e.column),
-                    warning: None,
-                    requires: vec![],
-                    examples: vec![],
+                    error: Some(e),
+                    ..Default::default()
                 });
             }
         };
-        // With length limits, albums with values a limit cuts come first, so
-        // the preview shows what gets cut.
-        let limits = t.limits();
-        let overlong = if limits.is_empty() {
-            Vec::new()
-        } else {
-            s.lib.overlong(&limits)?
-        };
-        let cut: std::collections::HashSet<i64> = overlong.iter().map(|(_, t)| *t).collect();
-        let mut albums: Vec<String> = Vec::new();
-        for (album, _) in &overlong {
-            if albums.len() == 6 {
-                break;
-            }
-            if !albums.contains(album) {
-                albums.push(album.clone());
-            }
-        }
-        for col in [Collection::Inbox, Collection::Library] {
-            for id in s.lib.preview_album_ids(col, 24)? {
-                if !albums.contains(&id) {
-                    albums.push(id);
-                }
-            }
-        }
+        let mut albums = s.lib.album_ids(Collection::Inbox, Some(24))?;
+        albums.extend(s.lib.album_ids(Collection::Library, Some(24))?);
         let warning = if q.device {
             None
         } else {
@@ -712,14 +594,12 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                     }
                 })
         };
-        let mut fallback = None;
+        let mut examples = Vec::new();
         for album_id in &albums {
-            let Some(mut detail) = s.lib.album(album_id)? else {
+            let Some(detail) = s.lib.album(album_id)? else {
                 continue;
             };
-            // Shortened tracks first; otherwise in album order.
-            detail.tracks.sort_by_key(|t| !cut.contains(&t.id));
-            let mut examples = Vec::new();
+            let mut found = Vec::new();
             for track in detail.tracks.iter().take(3) {
                 let Some(path) = s.lib.track_path(track.id)? else {
                     continue;
@@ -737,42 +617,32 @@ pub(crate) async fn preview_structure(state: &Shared, q: PreviewQuery) -> ApiRes
                         values.insert(rules::COLLECTION.to_string(), col.to_string());
                     }
                 }
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let (to, missing) = match t.render(&values, &ext) {
-                    Ok(p) => (Some(p.display().to_string()), vec![]),
-                    Err(m) => (None, m),
-                };
-                examples.push(PreviewExample {
+                let ext = template::extension(&path);
+                let (to, missing) = t.render_partial(&values, ext);
+                // A sync leaves missing values out; an import needs them.
+                let goes = q.device || missing.is_empty();
+                found.push(PreviewExample {
                     from: track.rel_path.clone(),
-                    to,
+                    to: goes.then(|| to.display().to_string()),
                     missing,
                 });
             }
-            if examples.is_empty() {
+            if found.is_empty() {
                 continue;
             }
-            if examples.iter().all(|e| e.to.is_some()) {
-                return Ok(Preview {
-                    error: None,
-                    error_line: None,
-                    error_column: None,
-                    warning,
-                    requires: t.required_kinds(),
-                    examples,
-                });
+            let complete = found.iter().all(|e| e.missing.is_empty());
+            if complete || examples.is_empty() {
+                examples = found;
             }
-            fallback.get_or_insert(examples);
+            if complete {
+                break;
+            }
         }
         Ok(Preview {
-            error: None,
-            error_line: None,
-            error_column: None,
             warning,
             requires: t.required_kinds(),
-            examples: fallback.unwrap_or_default(),
+            examples,
+            ..Default::default()
         })
     })
     .await
@@ -808,7 +678,6 @@ async fn import_plan(
     .map(Json)
 }
 
-/// Import one album. Runs exclusively with scans and tag writes.
 async fn import_album(
     State(state): State<Shared>,
     Json(req): Json<ImportRequest>,
@@ -840,8 +709,6 @@ struct UndoImport {
     version: String,
 }
 
-/// Undo a Library album's import (see `import::undo`). Runs exclusively
-/// with scans, imports and tag writes.
 async fn undo_import(
     State(state): State<Shared>,
     Path(id): Path<String>,
@@ -872,19 +739,17 @@ fn cover_caching(current: bool) -> &'static str {
 }
 
 pub(crate) async fn serve_file(path: PathBuf, req: Request, cache: &'static str) -> Response {
-    match ServeFile::new(path).oneshot(req).await {
-        Ok(mut res) => {
-            // Never keep an error, least of all under a URL kept for good.
-            let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
-            let cache = if served { cache } else { "no-store" };
-            res.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-            res.into_response()
-        }
-        // ServeFile reports file errors as HTTP responses; its service error
-        // type is Infallible. Newer Rust rejects trying to format that value.
-        Err(never) => match never {},
-    }
+    serve(ServeFile::new(path), req, cache).await
+}
+
+pub(crate) async fn serve(file: ServeFile, req: Request, cache: &'static str) -> Response {
+    let Ok(mut res) = file.oneshot(req).await;
+    // Never keep an error, least of all under a URL kept for good.
+    let served = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
+    let cache = if served { cache } else { "no-store" };
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    res.into_response()
 }
 
 async fn cover(
@@ -894,8 +759,6 @@ async fn cover(
     req: Request,
 ) -> ApiResult<Response> {
     let size = q.size.unwrap_or(512);
-    // A thumbnail not made yet reads the art where the album's files are
-    // (see `AppState::moving`).
     let moving = state.moving.read().await;
     let (path, current) = blocking(&state, move |s| {
         s.covers.thumbnail(&s.lib, &id, size, q.v.as_deref())
@@ -912,7 +775,6 @@ async fn full_cover(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult<Response> {
-    // Read where the album's files are (see `AppState::moving`).
     let _moving = state.moving.read().await;
     let source = blocking(&state, move |s| {
         s.lib
@@ -944,12 +806,8 @@ async fn stream(
     Path(id): Path<i64>,
     req: Request,
 ) -> ApiResult<Response> {
-    // Found and opened while no save moves files (see `moving`).
     let _moving = state.moving.read().await;
-    let path = blocking(&state, move |s| {
-        s.lib.track_path(id)?.ok_or(coversync_core::Error::NotFound)
-    })
-    .await?;
+    let path = blocking(&state, move |s| s.lib.track_file(id)).await?;
     Ok(serve_file(path, req, "private, max-age=3600").await)
 }
 
@@ -973,45 +831,39 @@ async fn album_tags(
     State(state): State<Shared>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<AlbumTags>> {
-    blocking(&state, move |s| {
-        // No save writes the files while they're read (a save indexes them
-        // before it lets go), and a scan that indexes meanwhile shows in
-        // the version: read again then.
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let lib_setup = s.lib.library_setup()?;
-        let separator = &lib_setup.rules.separator;
-        let custom = &lib_setup.rules.custom_tags;
-        for _ in 0..3 {
-            let detail = s.lib.album(&id)?.ok_or(coversync_core::Error::NotFound)?;
-            let tracks = detail
-                .tracks
-                .iter()
-                .map(|t| {
-                    let (path, _) = s
-                        .lib
-                        .track_root(t.id)?
-                        .ok_or(coversync_core::Error::NotFound)?;
-                    Ok(TrackTags {
-                        id: t.id,
-                        rel_path: t.rel_path.clone(),
-                        tags: tags::file_tags(&path, separator, custom)?,
-                    })
-                })
-                .collect::<coversync_core::Result<_>>()?;
-            let now = s.lib.album(&id)?.map(|d| d.version);
-            if now.as_ref() == Some(&detail.version) {
-                return Ok(AlbumTags {
-                    version: detail.version,
-                    tracks,
-                });
-            }
-        }
-        Err(coversync_core::Error::Invalid(
-            "The album changed while reading its tags. Try again.".into(),
-        ))
+    let (album, tags) = album_and_tags(&state, id).await?;
+    let tracks = album.tracks.into_iter().zip(tags);
+    Ok(Json(AlbumTags {
+        version: album.version,
+        tracks: tracks
+            .map(|(t, tags)| TrackTags {
+                id: t.id,
+                rel_path: t.rel_path,
+                tags,
+            })
+            .collect(),
+    }))
+}
+
+/// An album, and the tags of each of its tracks. The album is read first: a
+/// save or scan that comes between leaves newer tags with an older version,
+/// and a save made on those is refused.
+pub(crate) async fn album_and_tags(
+    state: &Shared,
+    id: String,
+) -> ApiResult<(AlbumDetail, Vec<tags::FileTags>)> {
+    let _moving = state.moving.read().await;
+    blocking(state, move |s| {
+        let rules = s.lib.library_setup()?.rules;
+        let album = s.lib.album(&id)?.ok_or(coversync_core::Error::NotFound)?;
+        let tags = album.tracks.iter().map(|t| {
+            let path = s.lib.track_file(t.id)?;
+            tags::file_tags(&path, &rules.separator, &rules.custom_tags)
+        });
+        let tags = tags.collect::<coversync_core::Result<_>>()?;
+        Ok((album, tags))
     })
     .await
-    .map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -1020,17 +872,10 @@ pub(crate) struct TagWrite {
     /// The album's `version` (from its details) the edits were made on.
     /// If the album has changed since, nothing is written and the answer
     /// is 409 Conflict, with the album as it is now (see [`TagConflict`]).
-    /// Without one, the edits are written whatever changed since, as for
-    /// clients from before versions.
-    pub version: Option<String>,
-    /// The album's tracks the edits were made on, from the same details:
-    /// their ids and paths. With a version, the album is found by these, so
-    /// an edit elsewhere that gave it a new id (a new title does) is
-    /// reported as a conflict with the album under its new id. A track
-    /// counts only at the path it had, since a removed track's id can go to
-    /// a new file in a database restored from an older copy. When none of
-    /// them is left (its files were all re-created or renamed, say), or
-    /// without them, the album is the one its id names now.
+    pub version: String,
+    /// The tracks the edits were made on, from the same details. The album is
+    /// found by these, as an edit elsewhere can have given it a new id; with
+    /// none left, or without them, by the id in the URL.
     pub base_tracks: Option<Vec<BaseTrack>>,
     /// Tag kinds (catalog ids) to set on every track; an empty value removes
     /// the kind.
@@ -1041,11 +886,11 @@ pub(crate) struct TagWrite {
     pub kinds: HashMap<i64, HashMap<String, String>>,
 }
 
-/// A track a tag save's edits were made on.
+/// A track a tag save's edits were made on. Clients also send its `rel_path`,
+/// which isn't needed.
 #[derive(Deserialize)]
 pub(crate) struct BaseTrack {
     pub id: i64,
-    pub rel_path: String,
 }
 
 #[derive(Serialize)]
@@ -1117,109 +962,35 @@ pub(crate) async fn write_tags_inner(
     id: String,
     body: TagWrite,
 ) -> Result<TagWriteResult, TagWriteError> {
-    // The jobs lock, from before resolving the album (saving Library setup
-    // can switch the Library) until the files are written and indexed, so
-    // nothing can change the album between the version check and the
-    // write: everything that writes tracks, or shows or hides them, takes
-    // it. The write, once begun, goes on if the request is dropped.
+    // The jobs lock, from before the album is resolved (saving Library setup
+    // can switch the Library) until the files are written and indexed: nothing
+    // changes the album between the version check and the write.
     let saved = exclusively(state, move |s| {
-        // The album the edits are for, as it is now: found by its tracks, at
-        // the paths the editor had them or ones a save moved them from. With
-        // none of them left, the one its id names, whose version then can't
-        // match: other tracks make another digest.
-        let current = match (&body.version, &body.base_tracks) {
-            (Some(_), Some(tracks)) => {
-                let tracks: Vec<(i64, String)> =
-                    tracks.iter().map(|t| (t.id, t.rel_path.clone())).collect();
-                match s.lib.album_of_tracks(&tracks)? {
-                    Some(album) => s.lib.album(&album)?,
-                    None => s.lib.album(&id)?,
-                }
-            }
-            _ => s.lib.album(&id)?,
+        let (current, edits) = match find_edits(s, &id, &body)? {
+            Ok(found) => found,
+            Err(refused) => return Ok(Err(refused)),
         };
-        // Inbox files are read-only: an album's tags are edited on its way
-        // into the Library, and there.
-        if current
-            .as_ref()
-            .is_some_and(|d| d.album.collection == Collection::Inbox)
-        {
-            return Ok(Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-            )
-            .into()));
-        }
-        if let Some(version) = &body.version
-            && current.as_ref().map(|d| &d.version) != Some(version)
-        {
-            return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
-                error: "This album has changed since it was loaded, so nothing was saved.",
-                album: current,
-            }))));
-        }
-        let current = current.ok_or(coversync_core::Error::NotFound)?;
         let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
-        let by_track = expand_unified_kinds(&ids, &body.album_kinds, &body.kinds)?;
-        let edits: Vec<(i64, Vec<(&str, String)>)> = ids
-            .iter()
-            .filter_map(|t| {
-                let mut kinds: Vec<(&str, String)> = by_track
-                    .get(t)?
-                    .iter()
-                    .map(|(id, v)| (id.as_str(), v.clone()))
-                    .collect();
-                kinds.sort();
-                Some((*t, kinds))
-            })
-            .collect();
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
-        // Validate every edit before writing anything, so a bad field can't
-        // leave the album half-written.
-        for (_, kinds) in &edits {
-            for (id, value) in kinds {
-                if !coversync_core::rules::is_known(id, custom) {
-                    return Err(coversync_core::Error::Invalid(format!(
-                        "unknown tag kind '{id}'"
-                    )));
-                }
-                tags::validate_kind(id, value)?;
-            }
-        }
-        // The files are checked, written, moved and indexed before the tag
-        // editor can read them again (see `tag_files`).
-        let files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
         reclaim_copies(&s.lib)?;
-        moves_put_back(s, "saved")?;
-        // Every file can take its edits, as it is, before any is written: an
-        // album of mixed formats or files isn't left half edited.
-        for (track, kinds) in &edits {
-            let (path, _) = s
-                .lib
-                .track_root(*track)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            tags::check_kinds(&path, kinds, custom).map_err(|e| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                coversync_core::Error::Invalid(format!("{name}: {e}"))
-            })?;
-        }
-        // The album keeps to the folder structure (see `relocate`).
         let template = lib_setup.template()?;
-        let layout = s.lib.library_folder()?.map(|root| (template, root));
+        let root = s
+            .lib
+            .library_folder()?
+            .ok_or(coversync_core::Error::NotFound)?;
         // Each file's edit, written to a copy beside it: what can refuse an
-        // edit does so before any file changes.
+        // edit does so before any file changes, so an album of mixed formats
+        // or files isn't left half edited.
         let mut prepared = Vec::new();
         let mut recorded = Vec::new();
         let mut kept = Some(HashMap::new());
         for (track, kinds) in &edits {
-            let (path, root) = s
-                .lib
-                .track_root(*track)?
-                .ok_or(coversync_core::Error::NotFound)?;
+            let path = s.lib.track_file(*track)?;
+            let kinds: Vec<_> = kinds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             // Recorded as soon as it exists, so one left by coversyncd
             // stopping before it's in place or gone is found again.
-            let copy = tags::prepare_owned(&path, kinds, custom, |copy, file| {
+            let copy = tags::prepare_owned(&path, &kinds, custom, |copy, file| {
                 record_copy(&s.lib, copy, file)?;
                 recorded.extend(copy.to_str().map(String::from));
                 Ok(())
@@ -1237,74 +1008,20 @@ pub(crate) async fn write_tags_inner(
                     kept = None;
                 }
             }
-            prepared.push((*track, root, copy));
+            prepared.push((*track, copy));
         }
-        // Where the folder structure puts the album's files, with their tags
-        // as saved (the edited ones read from their copies), refused too.
-        let plan = match &layout {
-            Some((template, root)) => {
-                let copies: HashMap<i64, &FsPath> = prepared
-                    .iter()
-                    .map(|(id, _, copy)| (*id, copy.copy.as_path()))
-                    .collect();
-                let mut placed = Vec::new();
-                let mut pre_edit_dirs = std::collections::BTreeSet::new();
-                for t in &ids {
-                    let (path, _) = s
-                        .lib
-                        .track_root(*t)?
-                        .ok_or(coversync_core::Error::NotFound)?;
-                    let ext = path
-                        .extension()
-                        .map(|e| e.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let values = match copies.get(t).copied() {
-                        Some(saved) => {
-                            if let Ok(before) = tags::read_kinds(&path, false, custom)
-                                && let Ok(dest) = template.render(&before.values, &ext)
-                            {
-                                pre_edit_dirs.insert(scan::album_dir(&dest));
-                            }
-                            tags::read_kinds(saved, false, custom)?.values
-                        }
-                        None => {
-                            let v = tags::read_kinds(&path, false, custom)?.values;
-                            if let Ok(dest) = template.render(&v, &ext) {
-                                pre_edit_dirs.insert(scan::album_dir(&dest));
-                            }
-                            v
-                        }
-                    };
-                    placed.push((path, values));
-                }
-                // Refuse to split an album on Move all (no tag edits) or when
-                // the structure already split it before this edit (so unrelated
-                // tag edits can't split an album Move all just refused). An
-                // edit that itself causes the split (e.g. changing one track's
-                // album title) remains allowed.
-                let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
-                let plan = relocate::plan(template, root, &placed, custom, keep_together)
-                    .map_err(|e| match e {
-                        coversync_core::Error::Invalid(m) => {
-                            coversync_core::Error::Invalid(format!("{m} Nothing was saved."))
-                        }
-                        e => e,
-                    })?;
-                // Moves are recorded in the Library folder's own database
-                // (see `relocate::apply`), which its first import makes.
-                if !plan.is_empty() && !s.lib.library_stored()? {
-                    return Err(coversync_core::Error::Invalid(
-                        "Moving files to match the folder structure requires the Library database (created on first import). Nothing was saved.".into(),
-                    ));
-                }
-                Some(plan)
-            }
-            None => None,
-        };
+        // Where the album's files go, with their tags as saved, refused too.
+        let edited = prepared.iter().map(|(id, copy)| {
+            let saved = tags::read_kinds(&copy.copy, false, custom)?;
+            Ok((*id, saved.values))
+        });
+        let edited = edited.collect::<coversync_core::Result<_>>()?;
+        let closing = "Nothing was saved.";
+        let plan = plan_moves(s, &template, &root, custom, &ids, edited, closing)?;
         put_in_place(
             s,
-            files,
             Placing {
+                root,
                 tracks: ids,
                 prepared,
                 recorded,
@@ -1320,17 +1037,106 @@ pub(crate) async fn write_tags_inner(
     saved?
 }
 
+/// An album's edits: tag kinds and their values, by track.
+type Edits = Vec<(i64, Vec<(String, String)>)>;
+
+/// The album `body`'s edits are for, as it is now, and the edits; or why
+/// nothing can be saved.
+pub(crate) fn find_edits(
+    s: &crate::AppState,
+    id: &str,
+    body: &TagWrite,
+) -> coversync_core::Result<Result<(AlbumDetail, Edits), TagWriteError>> {
+    // Found by its tracks. With none of them left, the one its id names, whose
+    // version then can't match: other tracks make another digest.
+    let current = match &body.base_tracks {
+        Some(tracks) => {
+            let ids: Vec<i64> = tracks.iter().map(|t| t.id).collect();
+            match s.lib.album_of_tracks(&ids)? {
+                Some(album) => s.lib.album(&album)?,
+                None => s.lib.album(id)?,
+            }
+        }
+        None => s.lib.album(id)?,
+    };
+    // Inbox files are read-only: an album's tags are edited on its way
+    // into the Library, and there.
+    if current
+        .as_ref()
+        .is_some_and(|d| d.album.collection == Collection::Inbox)
+    {
+        return Err(coversync_core::Error::ReadOnly(
+            "Inbox files are read-only. Import the album to edit its Library copy.".into(),
+        ));
+    }
+    if current.as_ref().map(|d| &d.version) != Some(&body.version) {
+        return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
+            error: "This album has changed since it was loaded, so nothing was saved.",
+            album: current,
+        }))));
+    }
+    let current = current.ok_or(coversync_core::Error::NotFound)?;
+    let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
+    let mut by_track = expand_unified_kinds(&ids, &body.album_kinds, &body.kinds)?;
+    let edits = ids.iter().filter_map(|t| {
+        let mut kinds: Vec<_> = by_track.remove(t)?.into_iter().collect();
+        kinds.sort();
+        Some((*t, kinds))
+    });
+    let edits = edits.collect();
+    Ok(Ok((current, edits)))
+}
+
+/// Where the folder structure puts an album's files `ids`, with the tag
+/// values `edited` gives for those with edits. Refused as [`relocate::plan`]
+/// does, with `closing` at the end.
+pub(crate) fn plan_moves(
+    s: &crate::AppState,
+    template: &Template,
+    root: &FsPath,
+    custom: &[rules::CustomTag],
+    ids: &[i64],
+    mut edited: HashMap<i64, HashMap<String, String>>,
+    closing: &str,
+) -> coversync_core::Result<relocate::Plan> {
+    let unedited = edited.is_empty();
+    let mut placed = Vec::new();
+    let mut pre_edit_dirs = std::collections::BTreeSet::new();
+    for t in ids {
+        let path = s.lib.track_file(*t)?;
+        let before = tags::read_kinds(&path, false, custom).map(|k| k.values);
+        if let Ok(before) = &before
+            && let Ok(dest) = template.render(before, template::extension(&path))
+        {
+            pre_edit_dirs.insert(scan::album_dir(&dest));
+        }
+        let values = edited.remove(t).map_or(before, Ok)?;
+        placed.push((path, values));
+    }
+    // An edit may split the album (one track's new album title). Move all may
+    // not, nor an edit to one that the structure split before it.
+    let keep_together = unedited || pre_edit_dirs.len() > 1;
+    relocate::plan(template, root, &placed, custom, keep_together).map_err(|e| match e {
+        coversync_core::Error::Invalid(m) => {
+            coversync_core::Error::Invalid(format!("{m} {closing}"))
+        }
+        e => e,
+    })
+}
+
 /// Files ready to be put in place by a save, or by undoing one: every one
 /// checked, and its new content in a copy beside it.
 pub(crate) struct Placing {
+    /// The Library folder.
+    pub root: PathBuf,
     /// The tracks concerned: the album's, or an undone save's.
     pub tracks: Vec<i64>,
-    /// Each track with new content, its folder's root, and the copy.
-    pub prepared: Vec<(i64, PathBuf, tags::Prepared)>,
+    /// Each track with new content, and the copy.
+    pub prepared: Vec<(i64, tags::Prepared)>,
     /// The copies recorded (see `record_copy`).
     pub recorded: Vec<String>,
     /// Where files go then.
-    pub plan: Option<relocate::Plan>,
+    pub plan: relocate::Plan,
     /// What each file with new content loses, by its path, to undo this
     /// save; None when this save can't be undone.
     pub kept: Option<HashMap<PathBuf, Kept>>,
@@ -1342,14 +1148,14 @@ pub(crate) struct Placing {
 /// and what it took from each. One that can't be remembered can't be undone.
 fn remember_save(
     lib: &coversync_core::Library,
-    written: &[(i64, PathBuf, PathBuf)],
+    written: &[PathBuf],
     moved: &[relocate::Move],
     mut kept: HashMap<PathBuf, Kept>,
 ) -> Option<i64> {
     let mut to: HashMap<&PathBuf, &PathBuf> = moved.iter().map(|m| (&m.from, &m.to)).collect();
     let mut files: Vec<SavedFile> = written
         .iter()
-        .map(|(_, path, _)| SavedFile {
+        .map(|path| SavedFile {
             from: path.clone(),
             to: to.remove(path).unwrap_or(path).clone(),
             kept: kept.remove(path),
@@ -1369,21 +1175,20 @@ fn remember_save(
 }
 
 /// Put a save's files in place, move them, and index and announce them.
-/// Under the jobs lock, with `files` keeping readers of tags out.
+/// Under the jobs lock.
 pub(crate) fn put_in_place(
     s: &crate::AppState,
-    files: std::sync::RwLockWriteGuard<'_, ()>,
     placing: Placing,
 ) -> coversync_core::Result<TagWriteResult> {
     let Placing {
+        root,
         tracks: ids,
         prepared,
         mut recorded,
         plan,
-        mut kept,
+        kept,
         undoes,
     } = placing;
-    let library = s.lib.library_folder()?;
     // The albums the tracks are in now, each with the track that says where
     // it went: the first written, or the first.
     let mut before: Vec<(String, i64)> = Vec::new();
@@ -1400,22 +1205,20 @@ pub(crate) fn put_in_place(
         .ok_or(coversync_core::Error::NotFound)?;
     // Files put in place before one fails are indexed all the same, so
     // their tracks (and the album's version) say they changed.
-    let mut written: Vec<(i64, PathBuf, PathBuf)> = Vec::new();
+    let mut written: Vec<PathBuf> = Vec::new();
     let mut failed = None;
-    for (track, root, copy) in prepared {
+    for (_, copy) in prepared {
         let path = copy.path.clone();
         match copy.commit() {
-            Ok(()) => written.push((track, path, root)),
+            Ok(()) => written.push(path),
             Err(e) => {
                 failed = Some(named(&path, e));
                 break;
             }
         }
     }
-    // Every copy is in place or gone (those after a failure with it,
-    // unless removing one failed: its record stays for the next save).
-    // The records only matter to the next save, which checks them
-    // again: one not forgotten now doesn't hold this save up.
+    // The next save checks the records again, so one that can't be forgotten
+    // now doesn't hold this save up.
     recorded.retain(|copy| {
         matches!(std::fs::symlink_metadata(copy), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     });
@@ -1430,65 +1233,28 @@ pub(crate) fn put_in_place(
     };
     // Then the files go where their tags now put them, and the index
     // follows, before a stream can look for one (see `moving`).
-    let moving = plan
-        .as_ref()
-        .filter(|p| failed.is_none() && !p.is_empty())
-        .map(|_| s.moving.blocking_write());
+    let moves = failed.is_none() && !plan.is_empty();
+    let moving = moves.then(|| s.moving.blocking_write());
     let mut moved = relocate::Applied::default();
     let mut warning = None;
-    // Files a failed move couldn't put back: what's at their old paths
-    // now isn't theirs, so those aren't indexed until they're back
-    // (scans and saves wait for that too).
-    let mut pending = HashSet::new();
-    if failed.is_none()
-        && let Some(plan) = &plan
-    {
-        match relocate::apply(&s.lib, plan) {
+    if moves {
+        match relocate::apply(&s.lib, &plan) {
             Ok(done) => moved = done,
             Err(e) => {
                 tracing::warn!(error = %e, "{unmoved}");
-                pending = pending_moves(&s.lib)?;
-                warning = Some(match pending.len() {
-                    0 => format!("{unmoved}: {e}"),
-                    n => format!(
-                        "{unmoved} ({e}), and {n} couldn't be restored. Check coversyncd logs."
-                    ),
-                });
+                warning = Some(format!("{unmoved}: {e}"));
             }
         }
     }
-    let stat_all = |paths: Vec<(PathBuf, PathBuf)>| -> Vec<FileStat> {
-        paths
-            .into_iter()
-            .filter_map(|(path, root)| scan::stat(path, &root, Collection::Library))
-            .collect()
-    };
-    let at_first: Vec<(PathBuf, PathBuf)> = written
-        .iter()
-        .map(|(_, path, root)| (path.clone(), root.clone()))
-        .collect();
-    // The files written, where they are now, and the tracks moved.
-    let now: HashMap<&FsPath, &FsPath> = moved
+    // The files moved and written, where they are now.
+    let from: HashSet<&PathBuf> = moved.tracks.iter().map(|m| &m.from).collect();
+    let stats: Vec<FileStat> = moved
         .tracks
         .iter()
-        .map(|m| (m.from.as_path(), m.to.as_path()))
+        .map(|m| &m.to)
+        .chain(written.iter().filter(|path| !from.contains(path)))
+        .filter_map(|path| scan::stat(path.clone(), &root, Collection::Library).ok())
         .collect();
-    let mut paths: Vec<(PathBuf, PathBuf)> = written
-        .iter()
-        .map(|(_, path, root)| {
-            let path = now.get(path.as_path()).copied().unwrap_or(path);
-            (path.to_path_buf(), root.clone())
-        })
-        .filter(|(path, _)| !pending.contains(path))
-        .collect();
-    if let Some(root) = &library {
-        let mut indexed: HashSet<PathBuf> = paths.iter().map(|(p, _)| p.clone()).collect();
-        for m in &moved.tracks {
-            if indexed.insert(m.to.clone()) {
-                paths.push((m.to.clone(), root.clone()));
-            }
-        }
-    }
     let pairs: Vec<(PathBuf, PathBuf)> = moved
         .tracks
         .iter()
@@ -1497,54 +1263,17 @@ pub(crate) fn put_in_place(
     let batch = (!moved.batch.is_empty()).then_some(moved.batch.as_str());
     // Publishing the edit invalidates old digests immediately. The hash
     // worker queued by exclusively() rehashes after the save can return.
-    // Every moved track is found where it went, or none is indexed there.
-    let stats = stat_all(paths);
-    let found: HashSet<&FsPath> = stats.iter().map(|f| f.path.as_path()).collect();
-    let lost = moved
-        .tracks
-        .iter()
-        .find(|m| !found.contains(m.to.as_path()))
-        .map(|m| m.to.clone());
-    let indexed = match lost {
-        Some(to) => Err(coversync_core::Error::Invalid(format!(
-            "{} couldn't be read at its new path",
-            to.display()
-        ))),
-        None => scan::index_moved(&s.lib, stats, &pairs, batch, &s.progress),
-    };
-    if let Err(e) = indexed {
-        if pairs.is_empty() {
-            return Err(e);
+    if let Err(e) = scan::index_moved(&s.lib, stats, &pairs, batch, &s.progress) {
+        // The files go back to where the index has them; the next scan reads
+        // their new tags.
+        if let Err(e) = relocate::recover(&s.lib) {
+            tracing::error!("couldn't put back moved files: {e}");
         }
-        // The index can't take the moves: the files go back to where it
-        // has them.
-        tracing::warn!(error = %e, "moved files not indexed; restoring them");
-        let stuck = relocate::recover(&s.lib)?.stuck;
-        warning = Some(match stuck {
-            0 => format!("{unmoved}: {e}"),
-            _ => {
-                format!("{unmoved} ({e}), and {stuck} couldn't be restored. Check coversyncd logs.")
-            }
-        });
-        moved = relocate::Applied::default();
-        // Back where the index has them: indexed as saved, but for any
-        // not back. A new title's album leaves its old cover behind.
-        let pending = pending_moves(&s.lib)?;
-        let back: Vec<(PathBuf, PathBuf)> = at_first
-            .into_iter()
-            .filter(|(path, _)| !pending.contains(path))
-            .collect();
-        scan::index_files(&s.lib, stat_all(back), &s.progress)?;
-        s.lib.forget_orphan_covers()?;
+        return Err(e);
     }
     drop(moving);
-    // To undo it later, unless a file isn't where the index has it.
-    let save_id = match kept.take() {
-        Some(kept) if pending_moves(&s.lib)?.is_empty() => {
-            remember_save(&s.lib, &written, &moved.tracks, kept)
-        }
-        _ => None,
-    };
+    // To undo it later.
+    let save_id = kept.and_then(|kept| remember_save(&s.lib, &written, &moved.tracks, kept));
     // Before anyone is told: the album then offers the save before it.
     if let Some(id) = undoes
         && failed.is_none()
@@ -1552,7 +1281,6 @@ pub(crate) fn put_in_place(
     {
         s.lib.forget_save(id)?;
     }
-    drop(files);
     scan::refresh_covers(&s.lib, &s.covers, &s.progress)?;
     // The albums the tracks are in now (a moved track keeps its id):
     // the first written track's, which the editor follows, and any other.
@@ -1642,7 +1370,6 @@ struct UndoSaves {
     saves: Vec<i64>,
 }
 
-/// Undo tag saves and moves to fit the folder structure (see `ops::saves`).
 async fn undo_saves(
     State(state): State<Shared>,
     Json(req): Json<UndoSaves>,
@@ -1652,12 +1379,9 @@ async fn undo_saves(
         .map(Json)
 }
 
-/// Put every Library album where the folder structure says, as saving its
-/// tags with no edits does (see `write_tags`), for a structure changed since
-/// albums were imported. Albums already in place are left alone; one that
-/// can't move stays, with why. The body is JSON (`{}`), which a form on
-/// another site can't send. Once begun, the moves go on if the request is
-/// dropped.
+/// Put every Library album where the folder structure says; one that can't move
+/// stays, with why. The body is JSON (`{}`), which a form on another site can't
+/// send. Once begun, the moves go on if the request is dropped.
 async fn restructure(
     State(state): State<Shared>,
     _: Json<serde_json::Value>,
@@ -1668,68 +1392,39 @@ async fn restructure(
 }
 
 pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
-    let mut done = Restructured::default();
-    // A second pass for albums another one was in the way of.
-    for pass in 0..2 {
-        let moved = done.files;
-        // Under the jobs lock, as other work on the Library is; the saves
-        // take it themselves (and queue the hashing they need).
-        let checked = {
-            let _jobs = state.jobs.lock().await;
-            blocking(&state, misplaced).await
+    // Under the jobs lock, as other work on the Library is; the saves
+    // take it themselves (and queue the hashing they need).
+    let (to_move, failed) = {
+        let _jobs = state.jobs.lock().await;
+        blocking(&state, misplaced).await?
+    };
+    let mut done = Restructured {
+        failed,
+        ..Default::default()
+    };
+    for (detail, dir, _) in to_move {
+        // Saved on the version found, so one changed meanwhile is reported, not moved.
+        let body = TagWrite {
+            version: detail.version.clone(),
+            ..Default::default()
         };
-        let (to_move, mut failed) = match checked {
-            Ok(found) => found,
-            Err(e) if pass == 0 => return Err(e),
-            // The first pass's moves and report stand, saying why they
-            // weren't looked at again.
-            Err(ApiError(_, e)) => {
-                for failure in &mut done.failed {
-                    failure.error.push_str(&format!(" (Not rechecked: {e})"));
+        let error = match write_tags_inner(&state, detail.album.id.clone(), body).await {
+            Ok(saved) => {
+                done.saves.extend(saved.save_id);
+                if saved.files_moved > 0 {
+                    done.albums += 1;
+                    done.files += saved.files_moved;
                 }
-                break;
+                saved.warning
             }
+            Err(TagWriteError::Api(ApiError(_, error))) => Some(error),
+            Err(TagWriteError::Conflict(c)) => Some(c.error.into()),
         };
-        for (detail, dir, _) in to_move {
-            // Saved on the version found, so one changed meanwhile is reported, not moved.
-            let body = TagWrite {
-                version: Some(detail.version.clone()),
-                base_tracks: Some(
-                    detail
-                        .tracks
-                        .iter()
-                        .map(|t| BaseTrack {
-                            id: t.id,
-                            rel_path: t.rel_path.clone(),
-                        })
-                        .collect(),
-                ),
-                ..Default::default()
-            };
-            let unmoved = |error: String| Unmoved {
-                title: detail.album.title.clone(),
-                dir: dir.clone(),
-                error,
-            };
-            match write_tags_inner(&state, detail.album.id.clone(), body).await {
-                Ok(saved) => {
-                    done.saves.extend(saved.save_id);
-                    if saved.files_moved > 0 {
-                        done.albums += 1;
-                        done.files += saved.files_moved;
-                    }
-                    if let Some(error) = saved.warning {
-                        failed.push(unmoved(error));
-                    }
-                }
-                Err(TagWriteError::Api(ApiError(_, error))) => failed.push(unmoved(error)),
-                Err(TagWriteError::Conflict(c)) => failed.push(unmoved(c.error.into())),
-            }
-        }
-        done.failed = failed;
-        if done.files == moved || done.failed.is_empty() {
-            break;
-        }
+        done.failed.extend(error.map(|error| Unmoved {
+            title: detail.album.title,
+            dir,
+            error,
+        }));
     }
     Ok(done)
 }
@@ -1738,7 +1433,6 @@ pub(crate) async fn restructure_all(state: Shared) -> ApiResult<Restructured> {
 /// folder and its moves, and those that can't be placed, with why.
 pub(crate) type Misplaced = (Vec<(AlbumDetail, String, relocate::Plan)>, Vec<Unmoved>);
 
-/// The Library's albums the folder structure puts elsewhere (see [`Misplaced`]).
 pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced> {
     let root = s
         .lib
@@ -1747,11 +1441,6 @@ pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced
         .ok_or_else(|| {
             coversync_core::Error::Invalid("The Library folder isn't available.".into())
         })?;
-    // Files a stopped save left moved away are back where the index has them.
-    if !s.lib.recorded_moves()?.is_empty() {
-        let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-        moves_put_back(s, "moved")?;
-    }
     let lib_setup = s.lib.library_setup()?;
     let template = lib_setup.template()?;
     let custom = &lib_setup.rules.custom_tags;
@@ -1768,10 +1457,7 @@ pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced
             .tracks
             .iter()
             .map(|t| {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
+                let path = s.lib.track_file(t.id)?;
                 let values = tags::read_kinds(&path, false, custom)?.values;
                 Ok((path, values))
             })
@@ -1790,33 +1476,6 @@ pub(crate) fn misplaced(s: &crate::AppState) -> coversync_core::Result<Misplaced
         }
     }
     Ok((to_move, failed))
-}
-
-/// Put back the moves saves made and never indexed (see `relocate`), before
-/// a file is looked at where the index has it or written where one has to
-/// come back to; refused, nothing `done`, while any can't be.
-pub(crate) fn moves_put_back(s: &crate::AppState, done: &str) -> coversync_core::Result<()> {
-    let _moving = s.moving.blocking_write();
-    match relocate::recover(&s.lib)?.stuck {
-        0 => Ok(()),
-        _ => Err(coversync_core::Error::Invalid(format!(
-            "Files from an earlier incomplete move couldn't all be restored (check coversyncd logs), so nothing was {done}."
-        ))),
-    }
-}
-
-/// The Library paths moves recorded and not yet put back are to come back
-/// to (see `relocate::recover`).
-fn pending_moves(lib: &coversync_core::Library) -> coversync_core::Result<HashSet<PathBuf>> {
-    let Some(root) = lib.library_folder()? else {
-        return Ok(HashSet::new());
-    };
-    Ok(lib
-        .recorded_moves()?
-        .into_iter()
-        .flat_map(|(_, records)| records)
-        .map(|r| root.join(r.from))
-        .collect())
 }
 
 /// Record a copy a save is making, as the file it is (see `PreparedCopy`):
@@ -1838,33 +1497,29 @@ pub(crate) fn record_copy(
     }
 }
 
-/// Remove the copies saves recorded and never put in place or took away
-/// (coversyncd stopped meanwhile), each only while it's the file recorded:
-/// nothing else is removed by its name. Saves take turns, so before one
-/// starts, every copy recorded is one of these. A record is forgotten once
-/// its copy is gone or its name is another file's; one that can't be told
-/// or removed (a share away, say) is kept for the next save.
+/// Remove the copies left by saves that stopped, each only while it's still the
+/// file recorded. Saves take turns, so before one starts, every copy recorded
+/// is such a copy. One that can't be looked at or removed is kept for the next
+/// save.
 pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let mut done = Vec::new();
     for copy in lib.recorded_copies()? {
         let path = FsPath::new(&copy.path);
         let settled = match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() && m.dev() == copy.dev && m.ino() == copy.ino => {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {
-                        tracing::info!(path = copy.path, "removed a copy a stopped save left");
-                        true
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            path = copy.path,
-                            "couldn't remove a copy a stopped save left: {e}"
-                        );
-                        false
-                    }
+            Ok(m) if m.is_file() && m.ino() == copy.ino => match std::fs::remove_file(path) {
+                Ok(()) => {
+                    tracing::info!(path = copy.path, "removed a copy a stopped save left");
+                    true
                 }
-            }
+                Err(e) => {
+                    tracing::warn!(
+                        path = copy.path,
+                        "couldn't remove a copy a stopped save left: {e}"
+                    );
+                    false
+                }
+            },
             Ok(_) => true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => {
@@ -1885,71 +1540,15 @@ pub(crate) fn reclaim_copies(lib: &coversync_core::Library) -> coversync_core::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::{self, flac, flac_with};
     use crate::scan_now as rescan_now;
-
-    /// A FLAC file with these Vorbis comments and a few bytes standing for its audio.
-    fn flac(path: &FsPath, comments: &[&str]) {
-        flac_with_icons(path, comments, 0);
-    }
-
-    /// As `flac`, with `icons` 32x32 file icons (PICTURE blocks of type 1),
-    /// which FLAC allows one of: a save refuses a file with two, as only its
-    /// write finds out (the check before reads no pictures).
-    fn flac_with_icons(path: &FsPath, comments: &[&str], icons: usize) {
-        let mut b = b"fLaC".to_vec();
-        // STREAMINFO: 4096-sample blocks, 44.1 kHz, stereo, 16 bits, no samples.
-        b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        b.extend(packed.to_be_bytes());
-        b.extend([0u8; 16]);
-        for _ in 0..icons {
-            let mut picture = Vec::new();
-            picture.extend(1u32.to_be_bytes());
-            picture.extend(9u32.to_be_bytes());
-            picture.extend(b"image/png");
-            picture.extend(0u32.to_be_bytes());
-            for v in [32u32, 32, 24, 0] {
-                picture.extend(v.to_be_bytes());
-            }
-            picture.extend(4u32.to_be_bytes());
-            picture.extend([1, 2, 3, 4]);
-            b.push(6);
-            b.extend(&(picture.len() as u32).to_be_bytes()[1..]);
-            b.extend(picture);
-        }
-        let mut block = Vec::new();
-        block.extend(9u32.to_le_bytes());
-        block.extend(b"coversync");
-        block.extend((comments.len() as u32).to_le_bytes());
-        for c in comments {
-            block.extend((c.len() as u32).to_le_bytes());
-            block.extend(c.as_bytes());
-        }
-        // The last block: VORBIS_COMMENT.
-        b.push(0x80 | 4);
-        b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-        b.extend(block);
-        // A frame header's sync code and some bytes: lofty's writer expects audio after the metadata.
-        b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b).unwrap();
-    }
-
-    /// Removes a test's scratch folder when the test ends.
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::suggest::Snapshot;
 
     /// A daemon's state over an Inbox holding one album and an empty Library
     /// folder, scanned; the Inbox album's id; and the folder, removed with it.
-    fn daemon(name: &str) -> (Shared, String, Scratch) {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let inbox = dir.join("inbox");
+    fn daemon() -> (Shared, String, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
         flac(
             &inbox.join("Artist/Record/01.flac"),
             &[
@@ -1961,37 +1560,76 @@ mod tests {
                 "CDTOC=1+96",
             ],
         );
-        std::fs::create_dir_all(dir.join("library")).unwrap();
-        let state = crate::test_state(&dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(dir.join("library").display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
-        let albums = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let library = dir.path().join("library");
+        let state = state_over(dir.path(), Some(&inbox), Some(&library));
+        let albums = listed(&state, Collection::Inbox);
         assert_eq!(albums.len(), 1);
         let id = albums[0].id.clone();
-        (state, id, Scratch(dir))
+        (state, id, dir)
+    }
+
+    /// A daemon's state in `dir`, over the Inbox and Library folders given, scanned.
+    fn state_over(dir: &FsPath, inbox: Option<&FsPath>, library: Option<&FsPath>) -> Shared {
+        let state = crate::test_state(dir);
+        let named = |folder: &FsPath| Some(folder.display().to_string());
+        if let Some(inbox) = inbox {
+            let setup = InboxSetup {
+                folder: named(inbox),
+                ..Default::default()
+            };
+            state.lib.set_inbox_setup(setup).unwrap();
+        }
+        if let Some(library) = library {
+            let setup = LibrarySetup {
+                folder: named(library),
+                ..Default::default()
+            };
+            state.lib.set_library_setup(setup).unwrap();
+        }
+        rescan_now(&state);
+        state
+    }
+
+    /// The albums of `collection`.
+    fn listed(state: &Shared, collection: Collection) -> Vec<coversync_core::model::Album> {
+        let splitter = coversync_core::split::Splitter::default();
+        state
+            .lib
+            .albums(collection, &[], &[], &splitter, &[], None)
+            .unwrap()
+    }
+
+    /// The folder preview of `structure`, for tracks in `collection` if given.
+    async fn preview(state: &Shared, structure: &str, collection: Option<&str>) -> Preview {
+        let query = PreviewQuery {
+            structure: structure.into(),
+            collection: collection.map(Into::into),
+            ..Default::default()
+        };
+        let previewed = structure_preview(State(state.clone()), Query(query)).await;
+        previewed.unwrap().0
+    }
+
+    /// The folder preview of a device's own `structure`.
+    async fn device_preview(state: &Shared, structure: &str) -> Preview {
+        let query = PreviewQuery {
+            structure: structure.into(),
+            device: true,
+            ..Default::default()
+        };
+        let previewed = structure_preview(State(state.clone()), Query(query)).await;
+        previewed.unwrap().0
+    }
+
+    /// Save Library setup as the web UI does, and wait for the scan that new
+    /// custom tags start: beside a test's own, it could store older tags last.
+    async fn save_setup(state: &Shared, setup: LibrarySetup) -> SetupResponse {
+        let saved = save_library_setup(State(state.clone()), Json(setup)).await;
+        while state.rescan.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+        let _scanned = state.jobs.lock().await;
+        saved.unwrap().0
     }
 
     /// Tag values by kind.
@@ -2012,12 +1650,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_editor_reads_and_writes_every_kind() {
-        let (state, inbox_id, _dir) = daemon("kinds");
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let id = imported.album_id;
+        let (state, _, _dir) = daemon();
+        let id = import_titled(&state, "Record").await;
         let read = |id: &str| album_tags(State(state.clone()), Path(id.to_string()));
         let Json(tags) = read(&id).await.unwrap();
         assert_eq!(tags.tracks.len(), 1);
@@ -2033,14 +1667,12 @@ mod tests {
         assert_eq!(tags.version, detail.version);
 
         // Any kind, on its track; an empty value removes one.
-        let kinds = |values: &[(&str, &str)]| HashMap::from([(track.id, kinds(values))]);
+        let on_track = |values: &[(&str, &str)]| HashMap::from([(track.id, kinds(values))]);
         let body = TagWrite {
-            kinds: kinds(&[("label", "Lantis"), ("track_total", "1"), ("artist", "")]),
+            kinds: on_track(&[("label", "Lantis"), ("track_total", "1"), ("artist", "")]),
             ..Default::default()
         };
-        let Json(saved) = write_tags(State(state.clone()), Path(id.clone()), Json(body))
-            .await
-            .unwrap();
+        let saved = put(&state, &id, Json(body)).await.unwrap();
         assert_eq!(saved.files_written, 1);
         let Json(after) = read(&saved.album_id).await.unwrap();
         let values = &after.tracks[0].tags.values;
@@ -2059,15 +1691,10 @@ mod tests {
         // value: refused, and nothing written.
         for bad in [("nope", "x"), ("rating", "5"), ("track_total", "many")] {
             let body = TagWrite {
-                kinds: kinds(&[bad, ("label", "Other")]),
+                kinds: on_track(&[bad, ("label", "Other")]),
                 ..Default::default()
             };
-            let result = write_tags(
-                State(state.clone()),
-                Path(saved.album_id.clone()),
-                Json(body),
-            )
-            .await;
+            let result = put(&state, &saved.album_id, Json(body)).await;
             assert!(result.is_err(), "{bad:?}");
         }
         let Json(unchanged) = read(&saved.album_id).await.unwrap();
@@ -2076,14 +1703,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_kind_one_format_cant_hold_writes_no_track() {
-        let (state, _, dir) = daemon("mixed");
+        let (state, _, dir) = daemon();
         // An M4A beside the FLAC, in the same album: MP4 has no publisher field.
-        let m4a = dir.0.join("inbox/Artist/Record/02.m4a");
-        std::fs::write(
-            &m4a,
-            include_bytes!("../../coversync-core/tests/fixtures/silence.m4a"),
-        )
-        .unwrap();
+        let m4a = dir.path().join("inbox/Artist/Record/02.m4a");
+        samples::m4a(&m4a);
         let tags_of = [
             ("title", "Other".into()),
             ("artist", "Artist".into()),
@@ -2096,19 +1719,9 @@ mod tests {
         // The index was filled by this tag reader.
         assert_eq!(
             state.lib.tag_reader(Collection::Inbox).unwrap(),
-            tags::READER
+            Some(tags::reader(&[]))
         );
-        let albums = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&state, Collection::Inbox);
         assert_eq!(albums.len(), 1);
         // The import's plan: a track number the M4A can't hold isn't ready,
         // and says which track.
@@ -2134,40 +1747,24 @@ mod tests {
             plan.problems
         );
         // In the Library, where the editor writes.
-        let request =
-            serde_json::from_value(serde_json::json!({ "album_id": albums[0].id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let id = imported.album_id;
+        let id = import_titled(&state, "Record").await;
         let detail = state.lib.album(&id).unwrap().unwrap();
         assert_eq!(detail.tracks.len(), 2);
         assert!(detail.tracks[0].rel_path.ends_with(".flac"));
-        let (flac, _) = state.lib.track_root(detail.tracks[0].id).unwrap().unwrap();
-        let before = std::fs::read(&flac).unwrap();
+        let library = dir.path().join("library");
+        let before = files_in(&library);
         // Publisher on every track: the FLAC (first) could take it, the M4A can't.
-        let kinds = detail
-            .tracks
-            .iter()
-            .map(|t| {
-                (
-                    t.id,
-                    HashMap::from([("publisher".to_string(), "Lantis".to_string())]),
-                )
-            })
-            .collect();
+        let publisher = kinds(&[("publisher", "Lantis")]);
+        let tracks = detail.tracks.iter();
         let body = TagWrite {
-            kinds,
+            kinds: tracks.map(|t| (t.id, publisher.clone())).collect(),
             ..Default::default()
         };
-        let refused = write_tags(State(state.clone()), Path(id.clone()), Json(body)).await;
-        // The FLAC is as it was.
-        assert_eq!(std::fs::read(&flac).unwrap(), before);
-        let Err(TagWriteError::Api(e)) = refused else {
-            panic!("not refused");
-        };
+        let refused = put(&state, &id, Json(body)).await;
+        // The FLAC is as it was, and the copy made of it is gone.
+        assert!(files_in(&library) == before);
         // Named by the file that can't take it.
-        let said = format!("{e:?}");
+        let said = refusal(refused).1;
         assert!(
             said.contains(".m4a: ") && said.contains("Publisher"),
             "{said}"
@@ -2177,21 +1774,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_that_leaves_a_file_without_a_name_is_refused() {
-        let (state, inbox_id, _dir) = daemon("relocate");
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
-        let detail = state.lib.album(&imported.album_id).unwrap().unwrap();
-        let track = detail.tracks[0].id;
+        let (state, _, _dir) = daemon();
+        let id = import_titled(&state, "Record").await;
+        let track = state.lib.album(&id).unwrap().unwrap().tracks[0].id;
         let body = TagWrite {
-            kinds: HashMap::from([(track, HashMap::from([("title".to_string(), String::new())]))]),
+            kinds: HashMap::from([(track, kinds(&[("title", "")]))]),
             ..Default::default()
         };
-        let refused = write_tags(State(state.clone()), Path(imported.album_id), Json(body)).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &id, Json(body)).await).1;
         assert!(said.contains("is missing Title"), "{said}");
         assert!(said.ends_with("Nothing was saved."), "{said}");
         let path = state.lib.track_path(track).unwrap().unwrap();
@@ -2201,50 +1791,72 @@ mod tests {
         );
     }
 
+    /// How the next scan ends, as clients hear it.
+    async fn scanned(state: &Shared) -> coversync_core::model::ScanProgress {
+        let mut heard = state.events.subscribe();
+        crate::spawn_scan(state.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Ok(Notice::ScanFinished(p)) = heard.recv().await {
+                    return p;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_scan_moves_left_stuck_keep_from_starting_is_announced_as_failed() {
-        let (state, _root, _) =
-            library_record("relocate-scan", coversync_core::template::DEFAULT).await;
-        // A record recovery won't act on (not one it made): stuck.
-        let stuck = coversync_core::db::MoveRecord {
-            seq: 0,
-            from: "A/x.flac".into(),
-            staged: Some("not-ours".into()),
-            to: "B/x.flac".into(),
-            dev: 0,
-            ino: 0,
-        };
-        state
-            .lib
-            .record_moves("00000000000000cc", &[stuck])
-            .unwrap();
-        let scanned = |state: &Shared| {
-            let mut heard = state.events.subscribe();
-            crate::spawn_scan(state.clone());
-            async move {
-                tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                    loop {
-                        if let Ok(Notice::ScanFinished(p)) = heard.recv().await {
-                            return p;
-                        }
-                    }
-                })
-                .await
-                .unwrap()
-            }
-        };
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
+        let rel = &base.tracks[0].rel_path;
+        leave_aside(&state, &root, rel);
+        std::fs::write(root.join(rel), b"someone else's").unwrap();
         let p = scanned(&state).await;
         assert_eq!(p.phase, "failed");
         assert!(!p.running);
-        // Once the record's gone, scans finish again.
-        state.lib.forget_moves("00000000000000cc", None).unwrap();
+        // Its place free again, the file is back and scans finish.
+        std::fs::remove_file(root.join(rel)).unwrap();
         let p = scanned(&state).await;
         assert_eq!(p.phase, "idle");
+        assert_eq!(detail(&state, "Record").tracks[0].id, base.tracks[0].id);
     }
 
+    // The record of a move put back, but never forgotten, fits the same move
+    // made again: the scan would take that one for unfinished.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_leftover_record_doesnt_undo_the_same_move_made_later() {
+        use std::os::unix::fs::MetadataExt;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
+        let track = &base.tracks[0];
+        let file = std::fs::metadata(root.join(&track.rel_path)).unwrap();
+        let left = coversync_core::db::MoveRecord {
+            seq: 0,
+            from: track.rel_path.clone(),
+            staged: Some(".coversync-move-00000000000000dd-0".into()),
+            to: "Record/Song 1.flac".into(),
+            dev: file.dev(),
+            ino: file.ino(),
+        };
+        state.lib.record_moves("00000000000000dd", &[left]).unwrap();
+        set_structure(&state, "{album}/{title}");
+        let moved = restructure_all(state.clone()).await.unwrap();
+        assert_eq!((moved.files, moved.failed.len()), (3, 0));
+
+        assert_eq!(scanned(&state).await.phase, "idle");
+        assert!(root.join("Record/Song 1.flac").is_file());
+        let now = detail(&state, "Record");
+        assert_eq!(now.tracks[0].rel_path, "Record/Song 1.flac");
+        let ids = |album: &AlbumDetail| album.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&now), ids(&base));
+    }
+
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_copy_a_stopped_save_left_goes_and_nothing_else_by_its_name() {
-        let (state, root) = editing_daemon("copies-left");
+        let (state, root, _dir) = editing_daemon();
         let album = detail(&state, "Record");
         // A save that stopped once its copy was made: no cleanup ran.
         let file = root.join("Record/01.flac");
@@ -2255,6 +1867,10 @@ mod tests {
         let copy = left.copy.clone();
         std::mem::forget(left);
         assert!(copy.is_file());
+        // The disk has another number since, as a restart can give it.
+        let mut recorded = state.lib.recorded_copies().unwrap().remove(0);
+        recorded.dev += 1;
+        state.lib.record_copy(recorded).unwrap();
         // A recorded name that's another file now, and one named like a copy.
         let other = root.join("Record/.coversync-tmp-dead-1.flac");
         std::fs::write(&other, "someone's").unwrap();
@@ -2301,113 +1917,17 @@ mod tests {
         assert!(state.lib.recorded_copies().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn an_import_waits_for_moves_that_couldnt_be_put_back() {
-        let (state, _root, _) =
-            library_record("relocate-import", coversync_core::template::DEFAULT).await;
-        // A record recovery won't act on (not one it made): stuck.
-        let stuck = coversync_core::db::MoveRecord {
-            seq: 0,
-            from: "A/x.flac".into(),
-            staged: Some("not-ours".into()),
-            to: "B/x.flac".into(),
-            dev: 0,
-            ino: 0,
-        };
-        state
-            .lib
-            .record_moves("00000000000000cd", &[stuck])
-            .unwrap();
-        let request = serde_json::from_value(
-            serde_json::json!({ "album_id": detail(&state, "Other").album.id }),
-        )
-        .unwrap();
-        let refused = import_album(State(state.clone()), Json(request)).await;
-        let Err(ApiError(_, said)) = refused else {
-            panic!("not refused");
-        };
-        assert!(said.contains("nothing was imported"), "{said}");
-        // Once it's settled, the import goes through.
-        state.lib.forget_moves("00000000000000cd", None).unwrap();
-        import_titled(&state, "Other").await;
-    }
-
-    #[tokio::test]
-    async fn a_save_that_would_move_files_waits_for_the_librarys_database() {
-        // A Library folder scanned, never imported into: indexed for now only.
-        let (state, inbox) = inbox_daemon("relocate-unstored");
-        with_library(&state, &inbox);
-        let root = state.lib.library_folder().unwrap().unwrap();
-        std::fs::create_dir_all(root.join("Artist/Record")).unwrap();
-        std::fs::copy(
-            inbox.join("Record/01.flac"),
-            root.join("Artist/Record/01 - Song 1.flac"),
-        )
-        .unwrap();
-        state.lib.refresh_library().unwrap();
-        rescan_now(&state);
-        assert!(!state.lib.library_stored().unwrap());
-        let albums = state
-            .lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        let album = state.lib.album(&albums[0].id).unwrap().unwrap();
-        let body = TagWrite {
-            kinds: HashMap::from([(
-                album.tracks[0].id,
-                HashMap::from([("album".to_string(), "Renamed".to_string())]),
-            )]),
-            ..Default::default()
-        };
-        let refused = write_tags(
-            State(state.clone()),
-            Path(album.album.id.clone()),
-            Json(body),
-        )
-        .await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
-        assert!(said.contains("database"), "{said}");
-        let file = root.join("Artist/Record/01 - Song 1.flac");
-        assert_eq!(
-            tags::read(&file, &[]).unwrap().album.as_deref(),
-            Some("Record")
-        );
-
-        // One that moves none goes through, and can still be undone once the
-        // first import has made the database.
-        let genre = |g: &str| TagWrite {
-            album_kinds: kinds(&[("genre", g)]),
-            ..Default::default()
-        };
-        let before = files_in(&root);
-        let saved = save(&state, &album.album.id, genre("Jazz")).await;
-        import_titled(&state, "Other").await;
-        assert!(state.lib.library_stored().unwrap());
-        let now = state.lib.album(&album.album.id).unwrap().unwrap();
-        assert_eq!(now.undo_save.map(|s| s.id), saved.save_id);
-        undo(&state, &[saved.save_id.unwrap()]).await.unwrap();
-        assert!(before.iter().all(|f| files_in(&root).contains(f)));
-    }
-
     /// The "Record" album (three tracks) imported from `editing_daemon`'s
     /// Inbox into a Library with `structure`: the daemon, the Library
     /// folder, and the album as imported.
-    async fn library_record(name: &str, structure: &str) -> (Shared, PathBuf, AlbumDetail) {
-        let (state, inbox) = inbox_daemon(name);
+    async fn library_record(structure: &str) -> (Shared, PathBuf, AlbumDetail, tempfile::TempDir) {
+        let (state, inbox, dir) = inbox_daemon();
         with_library(&state, &inbox);
         set_structure(&state, structure);
         let id = import_titled(&state, "Record").await;
         let root = state.lib.library_folder().unwrap().unwrap();
-        (state.clone(), root, state.lib.album(&id).unwrap().unwrap())
+        let album = state.lib.album(&id).unwrap().unwrap();
+        (state, root, album, dir)
     }
 
     fn set_structure(state: &Shared, structure: &str) {
@@ -2434,10 +1954,10 @@ mod tests {
             .unwrap()
     }
 
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
     async fn moved_tracks_keep_their_ids_dates_and_rows_and_a_stale_editor_finds_them() {
-        let (state, root, base) =
-            library_record("relocate-ids", coversync_core::template::DEFAULT).await;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         // Imported long ago, each track at its own time.
         rusqlite::Connection::open(root.join(".coversync/library.sqlite3"))
             .unwrap()
@@ -2451,7 +1971,7 @@ mod tests {
         let swap = |n: &str, title: &str| kinds(&[("track_number", n), ("title", title)]);
         let body = Json(TagWrite {
             kinds: HashMap::from([(one.id, swap("2", "Song 2")), (two.id, swap("1", "Song 1"))]),
-            version: Some(base.version.clone()),
+            version: base.version.clone(),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
         });
@@ -2464,10 +1984,6 @@ mod tests {
         let by_id = |id: i64| album.tracks.iter().find(|t| t.id == id).unwrap();
         assert_eq!(by_id(one.id).rel_path, two.rel_path);
         assert_eq!(by_id(two.id).rel_path, one.rel_path);
-        assert_eq!(
-            by_id(one.id).moved_from,
-            std::slice::from_ref(&one.rel_path)
-        );
         let file = tags::read(&root.join(&two.rel_path), &[]).unwrap();
         assert_eq!(file.title.as_deref(), Some("Song 2"));
         // The dates stayed.
@@ -2501,25 +2017,15 @@ mod tests {
         assert!(added_less_id(&root).iter().all(|(_, d)| *d == 1000));
 
         // Another editor, still on the album as it was before: its tracks are
-        // found at the paths they had, and the save refused with the album
-        // as it is now.
+        // found, and the save refused with the album as it is now.
         let stale = Json(TagWrite {
             kinds: HashMap::from([(album.tracks[2].id, genre("Jazz"))]),
-            version: Some(album.version.clone()),
+            version: album.version.clone(),
             base_tracks: Some(base_tracks(&album)),
             ..Default::default()
         });
         let found = conflict(put(&state, &album.album.id, stale).await).expect("found");
         assert_eq!(found.album.id, now.album.id);
-        let third = found
-            .tracks
-            .iter()
-            .find(|t| t.id == album.tracks[2].id)
-            .unwrap();
-        assert_eq!(
-            third.moved_from,
-            std::slice::from_ref(&album.tracks[2].rel_path)
-        );
 
         // A scan finds them all where the index has them.
         rescan_now(&state);
@@ -2527,10 +2033,10 @@ mod tests {
         assert_eq!(scanned.version, now.version);
     }
 
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
     async fn a_new_structure_moves_the_tracks_a_save_left_alone() {
-        let (state, root, base) =
-            library_record("relocate-structure", coversync_core::template::DEFAULT).await;
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         set_structure(
             &state,
@@ -2539,7 +2045,7 @@ mod tests {
         // One track edited; the other two move all the same.
         let body = Json(TagWrite {
             kinds: HashMap::from([(base.tracks[2].id, genre("Rock"))]),
-            version: Some(base.version.clone()),
+            version: base.version.clone(),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
         });
@@ -2570,8 +2076,7 @@ mod tests {
 
     #[tokio::test]
     async fn restructuring_moves_the_albums_a_new_structure_puts_elsewhere() {
-        let (state, root, _) =
-            library_record("restructure", coversync_core::template::DEFAULT).await;
+        let (state, root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         import_titled(&state, "Other").await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         // A folder holding more than an album's tracks and cover stays, and says why.
@@ -2632,10 +2137,7 @@ mod tests {
     }
 
     async fn save(state: &Shared, album: &str, body: TagWrite) -> TagWriteResult {
-        let Json(saved) = write_tags(State(state.clone()), Path(album.into()), Json(body))
-            .await
-            .unwrap();
-        saved
+        put(state, album, Json(body)).await.unwrap()
     }
 
     async fn undo(state: &Shared, saves: &[i64]) -> ApiResult<crate::ops::saves::Undone> {
@@ -2654,8 +2156,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn saves_are_undone_one_after_another() {
-        let (state, root, album) =
-            library_record("undo-saves", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         std::fs::write(root.join("Artist/Record/cover.jpg"), b"art").unwrap();
         assert_eq!(album.undo_save, None, "an import isn't a save");
         let first = files_in(&root);
@@ -2703,8 +2204,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_run_of_saves_is_undone_together() {
-        let (state, root, album) =
-            library_record("undo-run", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         let split = TagWrite {
             kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", "Bonus disc")]))]),
@@ -2731,16 +2231,12 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_isnt_undone_over_later_changes() {
-        let (state, root, album) =
-            library_record("undo-changed", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
-        let genre = |g: &str| TagWrite {
-            album_kinds: kinds(&[("genre", g)]),
-            ..Default::default()
-        };
+        let jazz = || edit(genre("Jazz")).0;
         let run = [
-            save(&state, &album.album.id, genre("Jazz")).await,
-            save(&state, &other, genre("Jazz")).await,
+            save(&state, &album.album.id, jazz()).await,
+            save(&state, &other, jazz()).await,
         ];
         let run: Vec<i64> = run.iter().map(|s| s.save_id.unwrap()).collect();
         let path = root.join("Artist/Record/01 - Song 1.flac");
@@ -2766,13 +2262,12 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_undo_tells_every_album_it_takes_tracks_from() {
-        let (state, _root, album) =
-            library_record("undo-told", coversync_core::template::DEFAULT).await;
+        let (state, _root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let other = import_titled(&state, "Other").await;
         let here = album.album.id;
         for (title, last_there) in [("Bonus disc", true), ("Other", false)] {
             let split = TagWrite {
-                album_kinds: kinds(&[("genre", title)]),
+                album_kinds: genre(title),
                 kinds: HashMap::from([(album.tracks[2].id, kinds(&[("album", title)]))]),
                 ..Default::default()
             };
@@ -2804,8 +2299,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_older_move_waits_for_the_later_ones() {
-        let (state, root, album) =
-            library_record("undo-older", coversync_core::template::DEFAULT).await;
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         let mut saves = Vec::new();
         for structure in ["{album}/{title}", "{title}", "{album}/{title}"] {
@@ -2823,7 +2317,6 @@ mod tests {
         assert_eq!(now.undo_save, None);
     }
 
-    // Moves that can't be taken back leave the save to be undone later.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_move_that_cant_be_undone_yet_can_be_later() {
@@ -2832,8 +2325,7 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return; // Root writes anywhere.
         }
-        let (state, root, _) =
-            library_record("undo-move-later", coversync_core::template::DEFAULT).await;
+        let (state, root, _, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let first = files_in(&root);
         set_structure(&state, "{album}/{title}");
         let Json(moved) = restructure(State(state.clone()), Json(serde_json::json!({})))
@@ -2854,8 +2346,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn saves_are_forgotten_after_their_days() {
-        let (state, _root, album) =
-            library_record("undo-days", coversync_core::template::DEFAULT).await;
+        let (state, _root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         let saved = save(&state, &album.album.id, titled("Renamed")).await;
         let offered = || {
             let album = state.lib.album(&saved.album_id).unwrap().unwrap();
@@ -2870,40 +2361,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restructuring_moves_an_album_into_a_place_another_one_left() {
-        let (state, root, record) =
-            library_record("restructure-chain", "{album}/<{track_number} - >{title}").await;
-        let other = state
-            .lib
-            .album(&import_titled(&state, "Other").await)
-            .unwrap()
-            .unwrap();
-        // Record's files go where Other's are; Other's go somewhere free.
-        put(&state, &record.album.id, save_on(&record, genre("Other")))
-            .await
-            .unwrap();
-        put(&state, &other.album.id, save_on(&other, genre("Third")))
-            .await
-            .unwrap();
-        set_structure(&state, "{genre}/<{track_number} - >{title}");
-        let Json(done) = restructure(State(state.clone()), Json(serde_json::json!({})))
-            .await
-            .unwrap();
-        assert_eq!((done.albums, done.files, done.failed.len()), (2, 5, 0));
-        assert!(root.join("Other/03 - Song 3.flac").is_file());
-        assert!(root.join("Third/02 - Song 2.flac").is_file());
-        assert!(!root.join("Record").exists());
-    }
-
-    #[tokio::test]
     async fn a_track_moved_to_another_album_leaves_the_rest_and_both_are_told() {
         let structure = "<{genre}>/{album_artist}/{album}/<{track_number} - >{title}";
-        let (state, root, base) = library_record("relocate-split", structure).await;
+        let (state, root, base, _dir) = library_record(structure).await;
         let mut heard = state.events.subscribe();
         let first = base.tracks[0].id;
         let body = Json(TagWrite {
             kinds: HashMap::from([(first, genre("Rock"))]),
-            version: Some(base.version.clone()),
+            version: base.version.clone(),
             base_tracks: Some(base_tracks(&base)),
             ..Default::default()
         });
@@ -2938,16 +2403,11 @@ mod tests {
 
     #[tokio::test]
     async fn placement_uses_the_values_the_files_will_hold() {
-        let (state, inbox) = inbox_daemon("relocate-values");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // An MP3, whose ID3v2 genre 17 reads back as Rock.
         let mp3 = inbox.join("Tape/song.mp3");
-        std::fs::create_dir_all(mp3.parent().unwrap()).unwrap();
-        std::fs::write(
-            &mp3,
-            include_bytes!("../../coversync-core/tests/fixtures/silence.mp3"),
-        )
-        .unwrap();
+        samples::mp3(&mp3);
         let tagged = [
             ("title", "Song".into()),
             ("artist", "Artist".into()),
@@ -2987,10 +2447,7 @@ mod tests {
         // A file where the tag's value would go does: refused, nothing written.
         std::fs::create_dir_all(root.join("Blues/Artist/Tape")).unwrap();
         std::fs::write(root.join("Blues/Artist/Tape/Song.mp3"), b"other").unwrap();
-        let refused = put(&state, &saved.album_id, edit(genre("0"))).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &saved.album_id, edit(genre("0"))).await).1;
         assert!(
             said.contains("Blues/Artist/Tape/Song.mp3 already exists"),
             "{said}"
@@ -3014,98 +2471,117 @@ mod tests {
         // The FLAC's vendor string isn't an encoder: a structure that needs
         // one says the file has none, as the tag editor shows it.
         set_structure(&state, "{encoder}/{title}");
-        let refused = put(&state, &saved.album_id, edit(genre("Jazz"))).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
+        let said = refusal(put(&state, &saved.album_id, edit(genre("Jazz"))).await).1;
         assert!(said.contains("is missing Encoder"), "{said}");
     }
 
-    #[tokio::test]
-    async fn a_save_puts_back_unindexed_moves_before_it_reads_a_file() {
-        let (state, root, base) =
-            library_record("relocate-first", coversync_core::template::DEFAULT).await;
-        // Left aside by a save coversyncd didn't finish: where the index has
-        // the track, nothing.
-        let rel = &base.tracks[0].rel_path;
-        let dir = root.join(rel).parent().unwrap().to_path_buf();
-        let staged = coversync_core::db::MoveRecord {
+    /// The track at `rel` as a stopped move leaves it: aside, and recorded.
+    fn leave_aside(state: &Shared, root: &FsPath, rel: &str) {
+        use std::os::unix::fs::MetadataExt;
+        let staged = ".coversync-move-00000000000000aa-0";
+        let file = root.join(rel);
+        let meta = std::fs::metadata(&file).unwrap();
+        std::fs::rename(&file, file.with_file_name(staged)).unwrap();
+        let left = coversync_core::db::MoveRecord {
             seq: 0,
-            from: rel.clone(),
-            staged: Some(".coversync-move-00000000000000aa-0".into()),
-            to: "Elsewhere/01 - Song 1.flac".into(),
-            dev: 0,
-            ino: 0,
+            from: rel.into(),
+            staged: Some(staged.into()),
+            to: "Elsewhere/Song.flac".into(),
+            dev: meta.dev(),
+            ino: meta.ino(),
         };
-        let meta = {
-            use std::os::unix::fs::MetadataExt;
-            let m = std::fs::metadata(root.join(rel)).unwrap();
-            (m.dev(), m.ino())
-        };
-        std::fs::rename(
-            root.join(rel),
-            dir.join(".coversync-move-00000000000000aa-0"),
-        )
-        .unwrap();
-        state
-            .lib
-            .record_moves(
-                "00000000000000aa",
-                &[coversync_core::db::MoveRecord {
-                    dev: meta.0,
-                    ino: meta.1,
-                    ..staged
-                }],
-            )
+        state.lib.record_moves("00000000000000aa", &[left]).unwrap();
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_file_that_cant_be_put_back_holds_up_moves_and_nothing_else() {
+        let (state, root, base, dir) = library_record(coversync_core::template::DEFAULT).await;
+        track(&dir.path().join("inbox"), "Third", 1);
+        rescan_now(&state);
+        let rel = &base.tracks[0].rel_path;
+        leave_aside(&state, &root, rel);
+        std::fs::write(root.join(rel), b"someone else's").unwrap();
+
+        let other = import_titled(&state, "Other").await;
+        let third = import_titled(&state, "Third").await;
+        let saved = put(&state, &other, edit(genre("Jazz"))).await.unwrap();
+        assert_eq!(saved.warning, None);
+        crate::trash::delete_albums(&state, vec![third], true)
+            .await
             .unwrap();
-        let body = Json(TagWrite {
-            kinds: HashMap::from([(base.tracks[0].id, genre("Rock"))]),
-            ..Default::default()
-        });
-        let saved = put(&state, &base.album.id, body).await.unwrap();
-        assert_eq!(saved.files_written, 1);
-        let back = tags::read(&root.join(rel), &[]).unwrap();
-        assert_eq!(back.genre.as_deref(), Some("Rock"));
+        let retitled = |title| edit(kinds(&[("album", title)]));
+        let saved = put(&state, &other, retitled("Other 2")).await.unwrap();
+        assert_eq!((saved.files_written, saved.files_moved), (2, 0));
+        let said = saved.warning.unwrap();
+        assert!(said.contains("couldn't all be put back"), "{said}");
+        assert_eq!(state.lib.recorded_moves().unwrap().len(), 1);
+
+        // Its place free again, the next move puts it back first.
+        std::fs::remove_file(root.join(rel)).unwrap();
+        let saved = put(&state, &saved.album_id, retitled("Other 3")).await;
+        assert_eq!(saved.unwrap().files_moved, 2);
+        assert!(tags::read(&root.join(rel), &[]).is_ok());
+        assert!(state.lib.recorded_moves().unwrap().is_empty());
+    }
+
+    /// A trigger in the Library's database that fails `on` until it's dropped.
+    fn failing(root: &FsPath, on: &str) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open(root.join(".coversync/library.sqlite3")).unwrap();
+        let fail = "BEGIN SELECT RAISE(ABORT, 'disk full'); END";
+        db.execute_batch(&format!("CREATE TRIGGER failing BEFORE {on} {fail}"))
+            .unwrap();
+        db
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_save_that_cant_be_indexed_puts_its_files_back() {
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
+        let db = failing(&root, "UPDATE OF path ON tracks");
+        let body = save_on(&base, kinds(&[("album", "Record 2")]));
+        let said = refusal(put(&state, &base.album.id, body).await).1;
+        assert!(said.contains("disk full"), "{said}");
+        for t in &base.tracks {
+            let file = tags::read(&root.join(&t.rel_path), &[]).unwrap();
+            assert_eq!(file.album.as_deref(), Some("Record 2"));
+        }
         assert!(state.lib.recorded_moves().unwrap().is_empty());
 
-        // One that can't be put back (its place taken) stops saves on the
-        // Library, rather than forget the track.
-        std::fs::rename(
-            root.join(rel),
-            dir.join(".coversync-move-00000000000000bb-0"),
-        )
-        .unwrap();
-        std::fs::write(root.join(rel), b"someone else's").unwrap();
-        let meta = {
-            use std::os::unix::fs::MetadataExt;
-            let m = std::fs::metadata(dir.join(".coversync-move-00000000000000bb-0")).unwrap();
-            (m.dev(), m.ino())
-        };
-        state
-            .lib
-            .record_moves(
-                "00000000000000bb",
-                &[coversync_core::db::MoveRecord {
-                    seq: 0,
-                    from: rel.clone(),
-                    staged: Some(".coversync-move-00000000000000bb-0".into()),
-                    to: "Elsewhere/01 - Song 1.flac".into(),
-                    dev: meta.0,
-                    ino: meta.1,
-                }],
-            )
+        // The next scan finds them all, the same tracks with the new tags.
+        db.execute_batch("DROP TRIGGER failing").unwrap();
+        rescan_now(&state);
+        let ids = |album: &AlbumDetail| album.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&detail(&state, "Record 2")), ids(&base));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_save_whose_files_cant_move_keeps_the_tags_and_can_be_undone() {
+        let (state, root, base, _dir) = library_record(coversync_core::template::DEFAULT).await;
+        let db = failing(&root, "INSERT ON moves");
+        let body = save_on(&base, kinds(&[("album", "Record 2")]));
+        let saved = put(&state, &base.album.id, body).await.unwrap();
+        let said = saved.warning.unwrap();
+        assert!(
+            said.starts_with("Tags saved, but files couldn't be moved: "),
+            "{said}"
+        );
+        assert_eq!((saved.files_written, saved.files_moved), (3, 0));
+        let now = saved.album.unwrap();
+        assert_eq!(now.album.title, "Record 2");
+        assert_eq!(now.tracks[0].rel_path, base.tracks[0].rel_path);
+
+        db.execute_batch("DROP TRIGGER failing").unwrap();
+        crate::ops::saves::undo_saves(&state, vec![saved.save_id.unwrap()])
+            .await
             .unwrap();
-        let refused = put(&state, &base.album.id, edit(genre("Jazz"))).await;
-        let Err(TagWriteError::Api(ApiError(_, said))) = refused else {
-            panic!("not refused");
-        };
-        assert!(said.contains("couldn't all be restored"), "{said}");
-        assert_eq!(state.lib.recorded_moves().unwrap().len(), 1);
+        assert_eq!(detail(&state, "Record").tracks.len(), 3);
     }
 
     #[tokio::test]
     async fn a_new_title_drops_the_old_albums_cover_row() {
-        let (state, _) = editing_daemon("retitle-cover");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         scan::refresh_covers(&state.lib, &state.covers, &state.progress).unwrap();
         assert!(state.lib.cover(&base.album.id).unwrap().is_some());
@@ -3119,7 +2595,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_finds_its_file_only_once_moves_are_indexed() {
-        let (state, inbox_id, _dir) = daemon("stream-moving");
+        let (state, inbox_id, _dir) = daemon();
         let track = state.lib.album(&inbox_id).unwrap().unwrap().tracks[0].id;
         let moving = state.moving.write().await;
         let request = Request::builder()
@@ -3136,19 +2612,16 @@ mod tests {
 
     #[tokio::test]
     async fn imports_and_edits_are_published() {
-        let (state, inbox_id, _dir) = daemon("notices");
+        let (state, inbox_id, _dir) = daemon();
         let mut heard = state.events.subscribe();
 
-        let request = serde_json::from_value(serde_json::json!({ "album_id": inbox_id })).unwrap();
-        let Json(imported) = import_album(State(state.clone()), Json(request))
-            .await
-            .unwrap();
+        let imported = import_titled(&state, "Record").await;
         match heard.try_recv().unwrap() {
             Notice::Imported {
                 album_id,
                 inbox_id: from,
             } => {
-                assert_eq!(album_id, imported.album_id);
+                assert_eq!(album_id, imported);
                 assert_eq!(from, inbox_id);
                 assert_ne!(album_id, inbox_id);
             }
@@ -3156,12 +2629,8 @@ mod tests {
         }
 
         // An edit that keeps the album's id comes with no previous id.
-        let genre = kinds(&[("genre", "Rock")]);
-        let path = Path(imported.album_id.clone());
-        let Json(kept) = write_tags(State(state.clone()), path, edit(genre))
-            .await
-            .unwrap();
-        assert_eq!(kept.album_id, imported.album_id);
+        let kept = put(&state, &imported, edit(genre("Rock"))).await.unwrap();
+        assert_eq!(kept.album_id, imported);
         match heard.try_recv().unwrap() {
             Notice::AlbumChanged {
                 id,
@@ -3169,7 +2638,7 @@ mod tests {
                 collection,
                 version,
             } => {
-                assert_eq!(id, imported.album_id);
+                assert_eq!(id, imported);
                 assert_eq!(previous_id, None);
                 assert_eq!(collection, Collection::Library);
                 // The version the album has after the edit, as its details give it.
@@ -3183,17 +2652,14 @@ mod tests {
 
         // A new album title gives the album a new id, and the old one comes along.
         let title = kinds(&[("album", "Another record")]);
-        let path = Path(imported.album_id.clone());
-        let Json(renamed) = write_tags(State(state.clone()), path, edit(title))
-            .await
-            .unwrap();
-        assert_ne!(renamed.album_id, imported.album_id);
+        let renamed = put(&state, &imported, edit(title)).await.unwrap();
+        assert_ne!(renamed.album_id, imported);
         match heard.try_recv().unwrap() {
             Notice::AlbumChanged {
                 id, previous_id, ..
             } => {
                 assert_eq!(id, renamed.album_id);
-                assert_eq!(previous_id.as_deref(), Some(imported.album_id.as_str()));
+                assert_eq!(previous_id.as_deref(), Some(imported.as_str()));
             }
             other => panic!("{other:?}"),
         }
@@ -3234,44 +2700,37 @@ mod tests {
 
     #[tokio::test]
     async fn suggestions_are_forgotten_when_names_would_split_or_join_otherwise() {
-        let (state, _, _dir) = daemon("phrases");
+        let (state, _, _dir) = daemon();
         let library = state.lib.library_setup().unwrap();
-        state.identify.finished("a");
+        let failed = || Snapshot::Failed { error: "x".into() };
+        state.identify.stand_in("a", failed());
         // Saved as it was: kept.
-        let _ = save_library_setup(State(state.clone()), Json(library.clone()))
-            .await
-            .unwrap();
+        save_setup(&state, library.clone()).await;
         assert_eq!(state.identify.count(), 1);
         let mut phrases = library.clone();
         phrases.rules.split_at = vec!["vs.".into()];
-        let _ = save_library_setup(State(state.clone()), Json(phrases))
-            .await
-            .unwrap();
+        save_setup(&state, phrases).await;
         assert_eq!(state.identify.count(), 0);
         // The separator alone, from the setup as saved now.
-        state.identify.finished("a");
+        state.identify.stand_in("a", failed());
         let mut separator = state.lib.library_setup().unwrap();
         separator.rules.separator = " / ".into();
-        let _ = save_library_setup(State(state.clone()), Json(separator))
-            .await
-            .unwrap();
+        save_setup(&state, separator).await;
         assert_eq!(state.identify.count(), 0);
         // And the substitutions.
-        state.identify.finished("a");
+        state.identify.stand_in("a", failed());
         let mut substitutions = state.lib.library_setup().unwrap();
         substitutions.rules.substitutions = vec![coversync_core::substitute::Substitution {
             expression: "s/a/b/".into(),
             tags: vec!["title".into()],
         }];
-        let _ = save_library_setup(State(state.clone()), Json(substitutions))
-            .await
-            .unwrap();
+        save_setup(&state, substitutions).await;
         assert_eq!(state.identify.count(), 0);
     }
 
     #[tokio::test]
     async fn saved_setups_are_published_and_failed_saves_are_not() {
-        let (state, _, dir) = daemon("setups");
+        let (state, _, dir) = daemon();
         let mut heard = state.events.subscribe();
         let saved = |heard: &mut tokio::sync::broadcast::Receiver<Notice>| match heard.try_recv() {
             Ok(Notice::SetupSaved { setup }) => Some(serde_json::to_value(setup).unwrap()),
@@ -3286,15 +2745,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved(&mut heard), Some("appearance".into()));
-        let sync = state.lib.sync_setup().unwrap();
-        let _ = save_sync_setup(State(state.clone()), Json(sync))
-            .await
-            .unwrap();
-        assert_eq!(saved(&mut heard), Some("sync".into()));
         let library = state.lib.library_setup().unwrap();
-        let _ = save_library_setup(State(state.clone()), Json(library.clone()))
-            .await
-            .unwrap();
+        save_setup(&state, library.clone()).await;
         assert_eq!(saved(&mut heard), Some("library".into()));
         let inbox = serde_json::to_value(state.lib.inbox_setup().unwrap()).unwrap();
         let request = || serde_json::from_value(inbox.clone()).unwrap();
@@ -3304,7 +2756,7 @@ mod tests {
         assert_eq!(saved(&mut heard), Some("inbox".into()));
 
         // Saves that fail tell nobody.
-        let file = dir.0.join("a file");
+        let file = dir.path().join("a file");
         std::fs::write(&file, b"").unwrap();
         let bad_library = LibrarySetup {
             folder: Some(file.display().to_string()),
@@ -3316,7 +2768,7 @@ mod tests {
                 .is_err()
         );
         let mut bad_inbox = inbox.clone();
-        bad_inbox["folder"] = dir.0.join("missing").display().to_string().into();
+        bad_inbox["folder"] = dir.path().join("missing").display().to_string().into();
         let bad_inbox = serde_json::from_value(bad_inbox).unwrap();
         assert!(
             save_inbox_setup(State(state.clone()), Json(bad_inbox))
@@ -3350,49 +2802,26 @@ mod tests {
         }
     }
 
-    fn daemon_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
-    }
-
     /// A daemon's state over an Inbox holding `two_albums`, scanned; and the
     /// Inbox folder.
-    fn inbox_daemon(name: &str) -> (Shared, PathBuf) {
-        let dir = daemon_dir(name);
-        let inbox = dir.join("inbox");
+    fn inbox_daemon() -> (Shared, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = dir.path().join("inbox");
         two_albums(&inbox);
-        let state = crate::test_state(&dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
-        (state, inbox)
+        let state = state_over(dir.path(), Some(&inbox), None);
+        (state, inbox, dir)
     }
 
     /// A daemon's state over a Library holding `two_albums`, scanned, whose
     /// structure (`{album}/{track_number}`) keeps them where they are, so
     /// tag saves move nothing; and the Library folder.
-    fn editing_daemon(name: &str) -> (Shared, PathBuf) {
-        let dir = daemon_dir(name);
-        let root = dir.join("library");
+    fn editing_daemon() -> (Shared, PathBuf, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
         two_albums(&root);
-        let state = crate::test_state(&dir);
-        state
-            .lib
-            .set_library_setup(LibrarySetup {
-                folder: Some(root.display().to_string()),
-                structure: "{album}/{track_number}".into(),
-                ..Default::default()
-            })
-            .unwrap();
-        state.lib.prepare_library(&root).unwrap();
-        rescan_now(&state);
-        (state, root)
+        let state = state_over(dir.path(), None, Some(&root));
+        set_structure(&state, "{album}/{track_number}");
+        (state, root, dir)
     }
 
     /// The details of the album titled `title`: in the Library, or else the Inbox.
@@ -3400,11 +2829,7 @@ mod tests {
         let album = [Collection::Library, Collection::Inbox]
             .into_iter()
             .find_map(|collection| {
-                let splitter = coversync_core::split::Splitter::default();
-                let albums = state
-                    .lib
-                    .albums(collection, &[], &[], &splitter, &[], None)
-                    .unwrap();
+                let albums = listed(state, collection);
                 albums.into_iter().find(|a| a.title == title)
             })
             .unwrap();
@@ -3420,10 +2845,7 @@ mod tests {
         album
             .tracks
             .iter()
-            .map(|t| BaseTrack {
-                id: t.id,
-                rel_path: t.rel_path.clone(),
-            })
+            .map(|t| BaseTrack { id: t.id })
             .collect()
     }
 
@@ -3431,21 +2853,34 @@ mod tests {
     /// sends it: with its version and tracks.
     fn save_on(base: &AlbumDetail, album_kinds: HashMap<String, String>) -> Json<TagWrite> {
         Json(TagWrite {
-            version: Some(base.version.clone()),
+            version: base.version.clone(),
             base_tracks: Some(base_tracks(base)),
             album_kinds,
             ..Default::default()
         })
     }
 
+    /// Save `body`, on the album as it is now if it names no version.
     async fn put(
         state: &Shared,
         id: &str,
-        body: Json<TagWrite>,
+        Json(mut body): Json<TagWrite>,
     ) -> Result<TagWriteResult, TagWriteError> {
-        write_tags(State(state.clone()), Path(id.to_string()), body)
+        if body.version.is_empty() {
+            body.version = state.lib.album(id).unwrap().unwrap().version;
+        }
+        write_tags(State(state.clone()), Path(id.to_string()), Json(body))
             .await
             .map(|Json(r)| r)
+    }
+
+    /// Why a save was refused, other than for a conflict.
+    fn refusal(result: Result<TagWriteResult, TagWriteError>) -> ApiError {
+        match result {
+            Err(TagWriteError::Api(e)) => e,
+            Err(TagWriteError::Conflict(_)) => panic!("a conflict"),
+            Ok(r) => panic!("saved {} files", r.files_written),
+        }
     }
 
     /// The album a save was refused with.
@@ -3455,24 +2890,6 @@ mod tests {
             Err(TagWriteError::Api(e)) => panic!("not a conflict: {e:?}"),
             Ok(r) => panic!("saved {} files", r.files_written),
         }
-    }
-
-    /// Give the Library file at `path` the track id `id`, as a Library
-    /// database restored from an older copy can: the ids it had given out
-    /// since the copy was made go to other files.
-    fn give_id(root: &FsPath, path: &FsPath, id: i64) {
-        let db = root.join(coversync_core::db::LIBRARY_DB);
-        // The row's id, without the database's prefix (see `db`).
-        let row = -id & 0xFFFF_FFFF;
-        let rel = path.strip_prefix(root).unwrap();
-        let moved = rusqlite::Connection::open(db)
-            .unwrap()
-            .execute(
-                "UPDATE tracks SET id = ?1 WHERE path = ?2",
-                rusqlite::params![row, rel.to_string_lossy()],
-            )
-            .unwrap();
-        assert_eq!(moved, 1, "{}", path.display());
     }
 
     /// The genre each of an album's files is tagged with now.
@@ -3489,7 +2906,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_save_from_the_same_version_is_refused() {
-        let (state, _) = editing_daemon("conflict-twice");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let first = put(&state, &base.album.id, save_on(&base, genre("Rock")))
             .await
@@ -3539,7 +2956,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rename_saves_and_saves_after_it_follow_the_new_id() {
-        let (state, _) = editing_daemon("conflict-rename");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let title = kinds(&[("album", "Renamed")]);
         let renamed = put(&state, &base.album.id, save_on(&base, title))
@@ -3567,7 +2984,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_after_every_file_was_re_created_is_refused_with_the_album() {
-        let (state, root) = editing_daemon("conflict-recreated");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         // Renamed in place, as a tagger that names files after their tags
         // does: new tracks, under new ids, in the same album.
@@ -3581,12 +2998,7 @@ mod tests {
         }
         rescan_now(&state);
         let ids: Vec<i64> = base.tracks.iter().map(|t| t.id).collect();
-        let tracks: Vec<(i64, String)> = base
-            .tracks
-            .iter()
-            .map(|t| (t.id, t.rel_path.clone()))
-            .collect();
-        assert_eq!(state.lib.album_of_tracks(&tracks).unwrap(), None);
+        assert_eq!(state.lib.album_of_tracks(&ids).unwrap(), None);
         let now = conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await)
             .expect("found by its id");
         assert_eq!(now.album.id, base.album.id);
@@ -3601,60 +3013,6 @@ mod tests {
             genres(&state, &saved.album.unwrap()),
             vec![Some("Rock".to_string()); 3]
         );
-    }
-
-    #[tokio::test]
-    async fn a_track_id_used_again_comes_back_at_another_path() {
-        let (state, root) = editing_daemon("conflict-reused-id");
-        let base = detail(&state, "Record");
-        let last = base.tracks.last().unwrap();
-        let folder = root.join(&base.album.title);
-        std::fs::remove_file(root.join(&last.rel_path)).unwrap();
-        rescan_now(&state);
-        track(&root, &base.album.title, 9);
-        rescan_now(&state);
-        // The new file gets the removed track's id.
-        give_id(&root, &folder.join("09.flac"), last.id);
-        let now =
-            conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await).unwrap();
-        let again = now
-            .tracks
-            .iter()
-            .find(|t| t.id == last.id)
-            .expect("id used again");
-        assert_ne!(again.rel_path, last.rel_path);
-        assert!(folder.join("09.flac").ends_with(&again.rel_path));
-        assert!(genres(&state, &now).iter().all(Option::is_none));
-    }
-
-    #[tokio::test]
-    async fn an_album_whose_ids_all_went_to_new_files_is_not_followed() {
-        let (state, root) = editing_daemon("conflict-reused-album");
-        let base = detail(&state, "Record");
-        std::fs::remove_dir_all(root.join(&base.album.title)).unwrap();
-        rescan_now(&state);
-        for n in 1..=base.tracks.len() {
-            track(&root, "Fresh", n as u32);
-        }
-        rescan_now(&state);
-        // The new files get the removed tracks' ids.
-        for (n, t) in (1..).zip(&base.tracks) {
-            give_id(&root, &root.join(format!("Fresh/{n:02}.flac")), t.id);
-        }
-        let fresh = detail(&state, "Fresh");
-        let ids = |a: &AlbumDetail| {
-            let mut ids: Vec<i64> = a.tracks.iter().map(|t| t.id).collect();
-            ids.sort();
-            ids
-        };
-        assert_eq!(ids(&fresh), ids(&base), "every id went to the new album");
-        let refused = conflict(put(&state, &base.album.id, save_on(&base, genre("Rock"))).await);
-        assert!(
-            refused.is_none(),
-            "followed to {:?}",
-            refused.map(|a| a.album.title)
-        );
-        assert!(genres(&state, &fresh).iter().all(Option::is_none));
     }
 
     /// Once the files a save or scan queued are hashed (which raises the
@@ -3677,7 +3035,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_scan_asked_for_while_another_waits_sees_the_files_added_since() {
-        let (state, inbox) = inbox_daemon("rescan-queued");
+        let (state, inbox, _dir) = inbox_daemon();
         let mut heard = state.events.subscribe();
         let guard = state.jobs.lock().await;
         crate::spawn_scan(state.clone());
@@ -3701,7 +3059,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn work_keeps_the_jobs_lock_after_its_request_is_dropped() {
-        let (state, _inbox) = inbox_daemon("cancelled");
+        let (state, _inbox, _dir) = inbox_daemon();
         let (started, wait_started) = tokio::sync::oneshot::channel();
         let (release, wait_release) = std::sync::mpsc::channel::<()>();
         let s = state.clone();
@@ -3722,7 +3080,7 @@ mod tests {
         let _free = free.await.expect("the lock comes free when it's done");
     }
 
-    /// Point Library setup at a folder beside the Inbox.
+    /// Point Library setup at a folder beside the Inbox, and scan it.
     fn with_library(state: &Shared, inbox: &FsPath) {
         let root = inbox.parent().unwrap().join("library");
         std::fs::create_dir_all(&root).unwrap();
@@ -3733,6 +3091,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        rescan_now(state);
     }
 
     /// Import the Inbox album titled `title`; its id in the Library.
@@ -3751,29 +3110,16 @@ mod tests {
     async fn scans_and_tag_saves_hash_automatically_and_queue_behind_an_active_pass() {
         use coversync_core::hashes;
         use std::sync::atomic::Ordering;
-        use std::time::Duration;
 
-        let (state, inbox) = inbox_daemon("hash-queue");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // Laid out as `track` lays files, so a save doesn't move them.
-        let mut setup = state.lib.library_setup().unwrap();
-        setup.structure = "{album}/{track_number}".into();
-        state.lib.set_library_setup(setup).unwrap();
-        let root = std::path::PathBuf::from(state.lib.library_setup().unwrap().folder.unwrap());
+        set_structure(&state, "{album}/{track_number}");
+        let root = state.lib.library_folder().unwrap().unwrap();
         for n in 1..=3 {
             track(&root, "Library album", n);
         }
-        let mut heard = state.events.subscribe();
-        crate::spawn_scan(state.clone());
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if matches!(heard.recv().await.unwrap(), Notice::ScanFinished(_)) {
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
+        scanned(&state).await;
         // Scan completion schedules the pass before yielding its task.
         wait_idle(&state).await;
         let before = state.lib.library_hashes().unwrap();
@@ -3785,31 +3131,12 @@ mod tests {
             serde_json::json!({"id": library.id, "generation": library.generation})
         );
         assert!(!report.hashes.running);
-        let id = state
-            .lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
-        let base = state.lib.album(&id).unwrap().unwrap();
+        let base = detail(&state, "Library album");
+        let id = base.album.id.clone();
 
-        // Hold a pass in the queue after its snapshot has finished. An API
-        // save during it must arrange a subsequent pass, even when several
-        // requests coalesce before the current pass releases its slot.
-        let (started, wait_started) = tokio::sync::oneshot::channel();
-        let (release, wait_release) = tokio::sync::oneshot::channel();
-        crate::queue_hashes(state.clone(), move |_| async move {
-            started.send(()).unwrap();
-            wait_release.await.unwrap();
-        });
-        wait_started.await.unwrap();
+        // Hold the lock as a running pass does. An API save during it must
+        // arrange another pass, which later requests join.
+        let running = state.hash_jobs.lock().await;
         let saved = put(&state, &id, save_on(&base, genre("Rock")))
             .await
             .unwrap()
@@ -3820,7 +3147,7 @@ mod tests {
         for _ in 0..5 {
             crate::spawn_hashes(state.clone());
         }
-        release.send(()).unwrap();
+        drop(running);
         wait_idle(&state).await;
         let after = state.lib.library_hashes().unwrap();
         assert_eq!(after.len(), 3, "tag save automatically queues its rehash");
@@ -3836,12 +3163,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_one_file_cant_take_changes_no_file() {
-        let (state, root) = editing_daemon("conflict-partial");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         // The second file has two icons, which only writing it finds: every
         // file's edit is written to a copy before any file changes, so the
         // first stays as it was too.
-        flac_with_icons(
+        flac_with(
             &root.join(&base.tracks[1].rel_path),
             &[
                 "TITLE=Song 2",
@@ -3851,14 +3178,11 @@ mod tests {
                 "TRACKNUMBER=2",
             ],
             2,
+            8,
         );
         let failed = put(&state, &base.album.id, save_on(&base, genre("Rock"))).await;
-        match failed {
-            Err(TagWriteError::Api(ApiError(_, message))) => {
-                assert!(message.contains("02"), "names the file: {message}")
-            }
-            _ => panic!("saved"),
-        }
+        let message = refusal(failed).1;
+        assert!(message.contains("02"), "names the file: {message}");
         let first = state.lib.track_path(base.tracks[0].id).unwrap().unwrap();
         assert_eq!(tags::read(&first, &[]).unwrap().genre, None);
         assert_eq!(detail(&state, "Record").version, base.version);
@@ -3882,17 +3206,12 @@ mod tests {
 
     #[tokio::test]
     async fn inbox_albums_are_never_saved_and_library_saves_find_theirs_by_its_tracks() {
-        let (state, inbox) = inbox_daemon("conflict-writes-off");
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         // Inbox files are read-only.
         let other = detail(&state, "Other");
-        match put(&state, &other.album.id, save_on(&other, genre("Rock"))).await {
-            Err(TagWriteError::Api(ApiError(status, _))) => {
-                assert_eq!(status, StatusCode::FORBIDDEN)
-            }
-            Err(TagWriteError::Conflict(_)) => panic!("a conflict"),
-            Ok(_) => panic!("written"),
-        }
+        let refused = put(&state, &other.album.id, save_on(&other, genre("Rock"))).await;
+        assert_eq!(refusal(refused).0, StatusCode::FORBIDDEN);
         assert_eq!(genres(&state, &other), [None, None]);
 
         // A Library album, renamed: a save made on it as it is now, sent to the
@@ -3918,7 +3237,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_save_on_an_album_no_longer_there_is_refused_with_none() {
-        let (state, root) = editing_daemon("conflict-gone");
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Other");
         std::fs::remove_dir_all(root.join("Other")).unwrap();
         rescan_now(&state);
@@ -3927,31 +3246,72 @@ mod tests {
         );
     }
 
+    // Bugs caught: 0, False positives: 1
     #[tokio::test]
-    async fn a_save_without_a_version_is_written_as_before() {
-        let (state, _) = editing_daemon("conflict-unversioned");
+    async fn the_editor_opens_while_another_album_is_saved() {
+        let (state, root, _dir) = editing_daemon();
+        let (saved, opened) = (detail(&state, "Record"), detail(&state, "Other"));
+        // A pipe held open here: saving it waits until this lets go of it, at
+        // the latest when the test fails.
+        let pipe = root.join(&saved.tracks[1].rel_path);
+        std::fs::remove_file(&pipe).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let held = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&pipe)
+            .unwrap();
+        let s = state.clone();
+        let id = saved.album.id.clone();
+        let saving =
+            tokio::spawn(async move { put(&s, &id, save_on(&saved, genre("Rock"))).await });
+        let limit = std::time::Duration::from_secs(5);
+        let copying = async {
+            while state.lib.recorded_copies().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let copying = tokio::time::timeout(limit, copying).await;
+        copying.expect("the save makes its copies");
+        let open = album_tags(State(state.clone()), Path(opened.album.id));
+        let open = tokio::time::timeout(limit, open).await;
+        // Its name goes first, or the hash pass after the save would wait at it.
+        std::fs::remove_file(&pipe).unwrap();
+        drop(held);
+        assert!(saving.await.unwrap().is_err());
+        let Json(tags) = open.expect("no wait").unwrap();
+        assert_eq!(tags.version, opened.version);
+    }
+
+    // A save's files are written before they're indexed. Tags read in between
+    // are new, but go with the old version.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_save_on_tags_read_during_another_is_refused() {
+        let (state, root, _dir) = editing_daemon();
         let base = detail(&state, "Record");
-        put(&state, &base.album.id, save_on(&base, genre("Rock")))
-            .await
-            .unwrap();
-        // A save without one, made on the album before that save.
-        let saved = put(&state, &base.album.id, edit(genre("Jazz")))
-            .await
-            .unwrap();
-        assert_eq!(
-            genres(&state, &saved.album.unwrap()),
-            vec![Some("Jazz".to_string()); 3]
-        );
+        let path = root.join(&base.tracks[0].rel_path);
+        tags::write(&path, &[("genre", "Rock".into())], &[]).unwrap();
+        let id = base.album.id.clone();
+        let Json(read) = album_tags(State(state.clone()), Path(id)).await.unwrap();
+        assert_eq!(read.tracks[0].tags.values["genre"], "Rock");
+        rescan_now(&state);
+        let body = Json(TagWrite {
+            version: read.version,
+            album_kinds: genre("Jazz"),
+            ..Default::default()
+        });
+        assert!(conflict(put(&state, &base.album.id, body).await).is_some());
     }
 
     // Saving would also move the files, so a form it doesn't know has to be
-    // refused rather than taken for a save of no tags.
+    // refused rather than taken for a save of no tags. So is one that doesn't
+    // say which version of the album it was made on.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_save_takes_only_tags_by_kind_a_tracks_own_over_the_albums() {
-        let (state, root, album) =
-            library_record("save-form", coversync_core::template::DEFAULT).await;
-        let _scratch = Scratch(root.parent().unwrap().to_path_buf());
+        let (state, root, album, _dir) = library_record(coversync_core::template::DEFAULT).await;
         set_structure(&state, "{album}/{title}");
         let before = files_in(&root);
         let first = album.tracks[0].id.to_string();
@@ -3964,14 +3324,20 @@ mod tests {
             app.oneshot(request).await.unwrap().status()
         };
         for body in [
-            serde_json::json!({ "album": { "genre": "Rock" } }),
-            serde_json::json!({ "tracks": { first.as_str(): { "genre": "Rock" } } }),
+            serde_json::json!({ "version": album.version, "album": { "genre": "Rock" } }),
+            serde_json::json!({
+                "version": album.version,
+                "tracks": { first.as_str(): { "genre": "Rock" } }
+            }),
+            serde_json::json!({ "album_kinds": { "genre": "Rock" } }),
         ] {
             assert_eq!(send(body).await, StatusCode::UNPROCESSABLE_ENTITY);
         }
         assert!(files_in(&root) == before);
 
         let body = serde_json::json!({
+            "version": album.version,
+            "base_tracks": [{ "id": album.tracks[0].id, "rel_path": "Where/it was.flac" }],
             "album_kinds": { "genre": "Rock" },
             "kinds": { first.as_str(): { "genre": "Jazz" } }
         });
@@ -3982,11 +3348,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_version_without_tracks_is_checked_against_the_albums_id() {
-        let (state, _) = editing_daemon("conflict-by-id");
+        let (state, _, _dir) = editing_daemon();
         let base = detail(&state, "Record");
         let by_id = |album_kinds| {
             Json(TagWrite {
-                version: Some(base.version.clone()),
+                version: base.version.clone(),
                 album_kinds,
                 ..Default::default()
             })
@@ -3998,16 +3364,10 @@ mod tests {
         assert_eq!(now.album.genre.as_deref(), Some("Rock"));
     }
 
-    #[test]
-    fn only_current_cover_renderings_are_kept() {
-        assert_eq!(cover_caching(false), "no-cache");
-        assert!(cover_caching(true).contains("immutable"));
-    }
-
     #[tokio::test]
     async fn errors_are_never_kept() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-serve-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         std::fs::write(dir.join("c.jpg"), b"jpeg").unwrap();
         let get = || {
             axum::http::Request::builder()
@@ -4015,9 +3375,12 @@ mod tests {
                 .body(axum::body::Body::empty())
                 .unwrap()
         };
-        let served = serve_file(dir.join("c.jpg"), get(), cover_caching(true)).await;
-        assert_eq!(served.status(), StatusCode::OK);
-        assert_eq!(served.headers()[header::CACHE_CONTROL], cover_caching(true));
+        for (current, policy) in [(true, "immutable"), (false, "no-cache")] {
+            let served = serve_file(dir.join("c.jpg"), get(), cover_caching(current)).await;
+            assert_eq!(served.status(), StatusCode::OK);
+            let kept = served.headers()[header::CACHE_CONTROL].to_str().unwrap();
+            assert!(kept.contains(policy), "{kept}");
+        }
         let missing = serve_file(dir.join("gone.jpg"), get(), cover_caching(true)).await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
@@ -4034,14 +3397,8 @@ mod tests {
 
     /// The titles of a collection's albums, sorted.
     fn titles(state: &Shared, collection: Collection) -> Vec<String> {
-        let splitter = coversync_core::split::Splitter::default();
-        let mut t: Vec<String> = state
-            .lib
-            .albums(collection, &[], &[], &splitter, &[], None)
-            .unwrap()
-            .into_iter()
-            .map(|a| a.title)
-            .collect();
+        let albums = listed(state, collection).into_iter();
+        let mut t: Vec<String> = albums.map(|a| a.title).collect();
         t.sort();
         t
     }
@@ -4053,14 +3410,11 @@ mod tests {
         state.lib.set_inbox_setup(setup).unwrap();
     }
 
-    // Without a trash folder, an Inbox album in a folder of its own goes
-    // outright, folder, extras and all; the other album stays, and clients
-    // hear of it.
+    // Extras and all; the other album stays, and clients hear of it.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_without_a_trash_folder_is_deleted_outright_with_its_folder() {
-        let (state, inbox) = inbox_daemon("delete-outright");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, inbox, _dir) = inbox_daemon();
         std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
         let mut heard = state.events.subscribe();
         let id = detail(&state, "Record").album.id;
@@ -4076,16 +3430,13 @@ mod tests {
         }
     }
 
-    // With a trash folder, a Library album moves there whole, marked, and
-    // leaves the Library (and its empty folder); emptying takes it once
-    // it's been kept its days. A second album of the same folder name
-    // gets one of its own.
+    // Moved whole and marked. A second album of the same folder name gets one
+    // of its own.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_library_album_goes_to_the_trash_folder_and_is_emptied_after_its_days() {
-        let (state, root) = editing_daemon("delete-trash");
-        let dir = root.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, root, dir) = editing_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let before = state.lib.library_version().unwrap();
@@ -4119,7 +3470,7 @@ mod tests {
             .unwrap();
         assert!(trash.join("Record (2)/01.flac").exists());
 
-        let now = upload::now();
+        let now = coversync_core::now();
         assert_eq!(
             coversync_core::trash::empty(&trash, 30, now).unwrap().len(),
             0
@@ -4138,8 +3489,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_sharing_its_folder_takes_only_its_tracks() {
-        let dir = daemon_dir("delete-shared");
-        let _scratch = Scratch(dir.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("inbox");
         for (file, album) in [("a1.flac", "A"), ("a2.flac", "A"), ("b1.flac", "B")] {
             flac(
@@ -4148,15 +3499,7 @@ mod tests {
             );
         }
         std::fs::write(inbox.join("Mixed/notes.txt"), b"notes").unwrap();
-        let state = crate::test_state(&dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir, Some(&inbox), None);
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         delete_ids(&state, &[detail(&state, "A").album.id])
@@ -4169,13 +3512,33 @@ mod tests {
         assert_eq!(titles(&state, Collection::Inbox), ["B"]);
     }
 
-    // A Library album imported by copying, deleted, leaves its Inbox
-    // originals hidden, as they were.
+    // An Inbox folder that is itself named like a disc's is as far up as an
+    // album in it goes: it stays, and so does what's beside it.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn an_album_in_an_inbox_folder_named_cd1_takes_nothing_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let inbox = dir.join("Music/CD1");
+        flac(
+            &inbox.join("01.flac"),
+            &["ARTIST=Artist", "ALBUM=A", "TITLE=Song"],
+        );
+        std::fs::write(dir.join("Music/notes.txt"), b"notes").unwrap();
+        let state = state_over(dir, Some(&inbox), None);
+        let trash = dir.join("trash");
+        with_trash(&state, &trash);
+        delete_ids(&state, &[detail(&state, "A").album.id])
+            .await
+            .unwrap();
+        assert!(trash.join("A/01.flac").exists() && !inbox.join("01.flac").exists());
+        assert!(inbox.is_dir() && dir.join("Music/notes.txt").exists());
+    }
+
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn deleting_a_copied_import_leaves_its_originals_hidden() {
-        let (state, inbox) = inbox_daemon("delete-copied");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, inbox, _dir) = inbox_daemon();
         with_library(&state, &inbox);
         let id = import_titled(&state, "Record").await;
         assert_eq!(titles(&state, Collection::Inbox), ["Other"]);
@@ -4191,8 +3554,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn albums_not_there_are_refused() {
-        let (state, inbox) = inbox_daemon("delete-missing");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, _, _dir) = inbox_daemon();
         let err = delete_ids(&state, &["nope".into()]).await.unwrap_err();
         assert_eq!(err.0, StatusCode::NOT_FOUND);
         let r = delete_ids(&state, &["nope".into(), detail(&state, "Other").album.id])
@@ -4202,14 +3564,11 @@ mod tests {
         assert_eq!(r["deleted"].as_array().unwrap().len(), 1);
     }
 
-    // A trash folder inside the Inbox or Library folder, or holding one,
-    // isn't saved.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_trash_folder_must_be_apart_from_the_inbox_and_library() {
-        let (state, inbox) = inbox_daemon("delete-setup");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         with_library(&state, &inbox);
         let save = |trash: PathBuf| {
             let mut setup = state.lib.inbox_setup().unwrap();
@@ -4217,7 +3576,7 @@ mod tests {
             let body = serde_json::from_value(serde_json::to_value(setup).unwrap()).unwrap();
             save_inbox_setup(State(state.clone()), Json(body))
         };
-        for bad in [inbox.join("Trash"), dir.join("library/Trash"), dir.clone()] {
+        for bad in [inbox.join("Trash"), dir.join("library/Trash"), dir.into()] {
             let err = save(bad.clone())
                 .await
                 .err()
@@ -4249,9 +3608,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_moved_back_from_the_trash_goes_whole_again() {
-        let (state, inbox) = inbox_daemon("delete-restored");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         std::fs::write(inbox.join("Record/scan.jpg"), b"jpg").unwrap();
@@ -4282,14 +3640,11 @@ mod tests {
         assert!(json["deleted_at"].as_u64().unwrap() >= started.as_secs());
     }
 
-    // An album whose files are gone already is forgotten without a fuss,
-    // and leaves no empty folder in the trash folder.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn an_album_already_gone_from_disk_is_forgotten_and_trashes_nothing() {
-        let (state, inbox) = inbox_daemon("delete-gone");
-        let dir = inbox.parent().unwrap().to_path_buf();
-        let _scratch = Scratch(dir.clone());
+        let (state, inbox, dir) = inbox_daemon();
+        let dir = dir.path();
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let id = detail(&state, "Record").album.id;
@@ -4301,14 +3656,13 @@ mod tests {
         assert_eq!(std::fs::read_dir(&trash).unwrap().count(), 0);
     }
 
-    // A move that fails leaves nothing in the trash folder: no empty or
-    // unmarked folder that emptying would never take.
+    // Emptying would never take an empty or unmarked folder.
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_failed_move_leaves_nothing_in_the_trash_folder() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = daemon_dir("delete-readonly");
-        let _scratch = Scratch(dir.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let inbox = dir.join("inbox");
         for (file, album) in [("a1.flac", "A"), ("b1.flac", "B")] {
             flac(
@@ -4316,15 +3670,7 @@ mod tests {
                 &["ARTIST=Artist", &format!("ALBUM={album}"), "TITLE=Song"],
             );
         }
-        let state = crate::test_state(&dir);
-        state
-            .lib
-            .set_inbox_setup(InboxSetup {
-                folder: Some(inbox.display().to_string()),
-                ..Default::default()
-            })
-            .unwrap();
-        rescan_now(&state);
+        let state = state_over(dir, Some(&inbox), None);
         let trash = dir.join("trash");
         with_trash(&state, &trash);
         let mixed = inbox.join("Mixed");
@@ -4350,17 +3696,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn setup_and_preview_understand_conditional_structures() {
-        let (state, inbox) = inbox_daemon("conditional-api");
-        let _scratch = Scratch(inbox.parent().unwrap().to_path_buf());
+        let (state, _, _dir) = inbox_daemon();
         let structure = r#"{% if collection == "Soundtracks" %}
   {collection}/{album}
 {% else %}
   {album_artist}/{album}
 {% endif %}
 /{title}"#;
-        let mut lib_setup = state.lib.library_setup().unwrap();
-        lib_setup.structure = structure.into();
-        state.lib.set_library_setup(lib_setup).unwrap();
+        set_structure(&state, structure);
 
         let Json(resp) = library_setup(State(state.clone())).await.unwrap();
         assert_eq!(
@@ -4370,17 +3713,7 @@ mod tests {
         assert_eq!(resp.structure_requires, ["album", "title"]);
 
         // Preview with no collection override -> else branch.
-        let Json(plain) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some(String::new()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let plain = preview(&state, structure, Some("")).await;
         assert_eq!(plain.error, None);
         assert_eq!(plain.requires, ["album", "title"]);
         assert!(
@@ -4394,17 +3727,7 @@ mod tests {
         );
 
         // Preview pretending the tracks are in "Soundtracks" -> first branch.
-        let Json(ost) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some("Soundtracks".into()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let ost = preview(&state, structure, Some("Soundtracks")).await;
         assert!(
             ost.examples[0]
                 .to
@@ -4416,24 +3739,13 @@ mod tests {
         );
 
         // Parse error carries line and column for the multi-line editor.
-        let Json(bad) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{album}/\n  {% if nope %}{title}{% endif %}/{title}".into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(bad.error.is_some());
-        assert_eq!((bad.error_line, bad.error_column), (Some(2), Some(9)));
+        let broken = "{album}/\n  {% if nope %}{title}{% endif %}/{title}";
+        let bad = preview(&state, broken, None).await.error.unwrap();
+        assert_eq!((bad.line, bad.column), (2, 9));
 
         // Library-only installation (empty Inbox) falls back to Library tracks,
         // skips unreadable files, and distinguishes omitted vs cleared collection.
-        let (lib_state, lib_root) = editing_daemon("conditional-lib-preview");
-        let _lib_scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (lib_state, lib_root, _dir) = editing_daemon();
         for album in ["Record", "Other"] {
             tags::write(
                 &lib_root.join(format!("{album}/01.flac")),
@@ -4446,17 +3758,7 @@ mod tests {
         }
 
         // Omitted collection keeps the track's own "Soundtracks" tag.
-        let Json(own) = structure_preview(
-            State(lib_state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let own = preview(&lib_state, structure, None).await;
         assert!(
             own.examples.iter().any(|e| e
                 .to
@@ -4467,17 +3769,7 @@ mod tests {
         );
 
         // Explicit empty collection clears the track's collection -> else branch.
-        let Json(cleared) = structure_preview(
-            State(lib_state.clone()),
-            Query(PreviewQuery {
-                structure: structure.into(),
-                separator: None,
-                collection: Some(String::new()),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let cleared = preview(&lib_state, structure, Some("")).await;
         assert!(
             cleared
                 .examples
@@ -4496,11 +3788,44 @@ mod tests {
         );
     }
 
+    // A device gets its files even when they lack tags, so its preview shows
+    // the paths the sync gives them. The Library's says what an import needs.
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn a_devices_preview_gives_files_with_missing_tags_their_synced_path() {
+        let (state, _, _dir) = editing_daemon();
+        let structure = "{album_artist}/{year} - {album}/{title}";
+        let settings = coversync_core::sync::DeviceSettings {
+            structure: Some(structure.into()),
+            ..Default::default()
+        };
+        let sync = coversync_core::sync::DeviceSync {
+            version: 1,
+            settings,
+        };
+        let template = Template::parse(structure, &[]).unwrap();
+        let catalog = state.lib.sync_catalog(true).unwrap().unwrap();
+        let synced: HashMap<String, String> =
+            coversync_core::sync::device_paths(catalog, &sync, Some(template))
+                .files
+                .into_iter()
+                .map(|f| (f.source, f.path))
+                .collect();
+        let device = device_preview(&state, structure).await;
+        assert!(!device.examples.is_empty());
+        for e in &device.examples {
+            assert_eq!(e.to.as_ref(), synced.get(&e.from));
+        }
+
+        let library = preview(&state, structure, None).await;
+        assert_eq!(library.examples[0].to, None);
+        assert_eq!(library.examples[0].missing, ["year"]);
+    }
+
     // Bugs caught: 1, False positives: 3
     #[tokio::test]
     async fn custom_tags_api_setup_preview_tags_and_device_protection() {
-        let (state, lib_root) = editing_daemon("custom-tags-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
         let mut heard = state.events.subscribe();
 
         // 1. Add custom tags via PUT /api/library/setup and check catalog + appearance responses.
@@ -4518,9 +3843,7 @@ mod tests {
             },
         ];
         ls.rules.required_tags = vec!["series".into()];
-        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        let saved_setup = save_setup(&state, ls).await;
         assert!(!saved_setup.adopted);
         assert_eq!(saved_setup.setup.rules.required_tags, ["series"]);
         assert_eq!(saved_setup.groups[0].id, "core");
@@ -4582,52 +3905,20 @@ mod tests {
         );
 
         // 2. Write `series` via PUT /api/albums/{id}/tags and read back via GET /api/albums/{id}/tags.
-        let albums = state
-            .lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &saved_setup.setup.rules.splitter(),
-                &[],
-                None,
-            )
-            .unwrap();
-        let album = &albums[0];
+        let album = &listed(&state, Collection::Library)[0];
         let Json(before) = album_tags(State(state.clone()), Path(album.id.clone()))
             .await
             .unwrap();
-        let track_kinds: HashMap<i64, HashMap<String, String>> = before
-            .tracks
-            .iter()
-            .map(|t| {
-                (
-                    t.id,
-                    HashMap::from([("series".to_string(), "Macross".to_string())]),
-                )
-            })
-            .collect();
-        let Json(written) = write_tags(
-            State(state.clone()),
-            Path(album.id.clone()),
-            Json(TagWrite {
-                kinds: track_kinds,
-                version: Some(before.version.clone()),
-                base_tracks: Some(
-                    before
-                        .tracks
-                        .iter()
-                        .map(|t| BaseTrack {
-                            id: t.id,
-                            rel_path: t.rel_path.clone(),
-                        })
-                        .collect(),
-                ),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let base = before.tracks.iter().map(|t| BaseTrack { id: t.id });
+        let series = kinds(&[("series", "Macross")]);
+        let tracks = before.tracks.iter();
+        let body = Json(TagWrite {
+            kinds: tracks.map(|t| (t.id, series.clone())).collect(),
+            version: before.version.clone(),
+            base_tracks: Some(base.collect()),
+            ..Default::default()
+        });
+        let written = put(&state, &album.id, body).await.unwrap();
         let Json(after) = album_tags(State(state.clone()), Path(written.album_id.clone()))
             .await
             .unwrap();
@@ -4640,17 +3931,8 @@ mod tests {
         );
 
         // 3. Structure preview resolves `{series}` from the saved custom tags.
-        let Json(prev) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{% if series %}{series}/{% endif %}{album}/{title}".into(),
-                separator: None,
-                collection: None,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let by_series = "{% if series %}{series}/{% endif %}{album}/{title}";
+        let prev = preview(&state, by_series, None).await;
         assert!(prev.error.is_none(), "{:?}", prev.error);
         assert!(
             prev.examples
@@ -4673,7 +3955,7 @@ mod tests {
             .add_device("DAP", crate::auth::Scope::Sync, 1_700_000_000)
             .unwrap();
         let dev_settings = coversync_core::sync::DeviceSettings {
-            structure: Some("{% if series %}{series}/{% endif %}{album}/{title}".into()),
+            structure: Some(by_series.into()),
             ..Default::default()
         };
         store.set_device_sync(dev_id, &dev_settings).unwrap();
@@ -4691,17 +3973,14 @@ mod tests {
         store
             .set_device_sync(dev_id, &coversync_core::sync::DeviceSettings::default())
             .unwrap();
-        let Json(final_setup) = save_library_setup(State(state.clone()), Json(drop_series))
-            .await
-            .unwrap();
+        let final_setup = save_setup(&state, drop_series).await;
         assert!(!final_setup.kinds.iter().any(|k| k.id == "series"));
     }
 
     // Bugs caught: 2, False positives: 1
     #[tokio::test]
     async fn restructure_refuses_album_split_and_preview_warns() {
-        let (state, lib_root) = editing_daemon("split-guard-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
 
         // Give Record's tracks different track artists and add a cover.jpg.
         let rec = lib_root.join("Record");
@@ -4716,28 +3995,14 @@ mod tests {
         rescan_now(&state);
 
         // Preview of an accidental duplicated template fails statically with line/col.
-        let Json(bad) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(bad.error.as_deref().is_some_and(|e| e.contains("{title}")));
-        assert_eq!(bad.error_line, Some(1));
+        let twice = "{% if collection %}{collection}/{album}/{title}{% else %}{album}/{title}{% endif %}\n{album}/{title}";
+        let bad = preview(&state, twice, None).await.error.unwrap();
+        assert!(bad.message.contains("{title}"));
+        assert_eq!(bad.line, 1);
 
         // Preview of `{artist:10}/{album}/{title}` warns that Record splits.
-        let Json(warned) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{artist:10}/{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let by_artist = "{artist:10}/{album}/{title}";
+        let warned = preview(&state, by_artist, None).await;
         assert!(warned.error.is_none());
         assert!(
             warned
@@ -4749,16 +4014,7 @@ mod tests {
         );
 
         // Device structure preview skips the Library album-split warning.
-        let Json(dev_prev) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{artist:10}/{album}/{title}".into(),
-                device: true,
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let dev_prev = device_preview(&state, by_artist).await;
         assert!(dev_prev.warning.is_none(), "{:?}", dev_prev.warning);
 
         // Disagreeing album-wide tags don't falsely trigger the structure-split warning.
@@ -4769,15 +4025,7 @@ mod tests {
         )
         .unwrap();
         rescan_now(&state);
-        let Json(stock) = structure_preview(
-            State(state.clone()),
-            Query(PreviewQuery {
-                structure: "{album_artist}/{album}/{title}".into(),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap();
+        let stock = preview(&state, "{album_artist}/{album}/{title}", None).await;
         assert!(stock.warning.is_none(), "{:?}", stock.warning);
         // Restore Other's album_artist so Other can move cleanly in Move all below.
         tags::write(
@@ -4792,9 +4040,7 @@ mod tests {
         // while Other (same artist on both tracks) moves cleanly.
         let mut ls = state.lib.library_setup().unwrap();
         ls.structure = "{artist}/{album}/{title}".into();
-        let _ = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
         let moved = restructure_all(state.clone()).await.unwrap();
         assert_eq!(moved.albums, 1);
         assert!(
@@ -4817,18 +4063,11 @@ mod tests {
 
         // Saving an unrelated tag edit (genre) on Record under `{artist}/{album}/{title}`
         // is also refused rather than splitting Record and leaving cover.jpg behind.
-        let rec_detail = detail(&state, "Record");
-        let unrelated = write_tags(
-            State(state.clone()),
-            Path(rec_detail.album.id.clone()),
-            Json(TagWrite {
-                album_kinds: kinds(&[("genre", "Electronic")]),
-                ..Default::default()
-            }),
-        )
-        .await;
+        let id = detail(&state, "Record").album.id;
+        let ApiError(status, msg) = refusal(put(&state, &id, edit(genre("Electronic"))).await);
         assert!(
-            matches!(unrelated, Err(TagWriteError::Api(ApiError(StatusCode::UNPROCESSABLE_ENTITY, ref msg))) if msg.contains("split this album across 3 folders")),
+            status == StatusCode::UNPROCESSABLE_ENTITY
+                && msg.contains("split this album across 3 folders"),
             "unrelated tag edit should not split an already-splitting album"
         );
         assert!(rec.join("01.flac").exists());
@@ -4838,14 +4077,12 @@ mod tests {
         // (changing one track's album title via TagEditor) still succeeds.
         let mut ls = state.lib.library_setup().unwrap();
         ls.structure = "{album_artist}/{album}/{title}".into();
-        let _ = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
         let rec_detail = detail(&state, "Record");
         let first_track = rec_detail.tracks[0].id;
-        let intentional = write_tags(
-            State(state.clone()),
-            Path(rec_detail.album.id.clone()),
+        let intentional = put(
+            &state,
+            &rec_detail.album.id,
             Json(TagWrite {
                 kinds: HashMap::from([(first_track, kinds(&[("album", "Split Out")]))]),
                 ..Default::default()
@@ -4858,11 +4095,10 @@ mod tests {
         );
     }
 
-    // Bugs caught: 0, False positives: 2
+    // Bugs caught: 0, False positives: 3
     #[tokio::test]
     async fn custom_tag_values_and_optional_import_plan_values() {
-        let (state, lib_root) = editing_daemon("custom-tag-values-api");
-        let _scratch = Scratch(lib_root.parent().unwrap().to_path_buf());
+        let (state, lib_root, _dir) = editing_daemon();
         let inbox_root = lib_root.parent().unwrap().join("inbox");
         std::fs::create_dir_all(&inbox_root).unwrap();
         let mut is = state.lib.inbox_setup().unwrap();
@@ -4883,9 +4119,7 @@ mod tests {
         let mut ls = state.lib.library_setup().unwrap();
         ls.rules.custom_tags = custom.clone();
         // Default structure does not mention `series` or `mood_note`; neither is required.
-        let Json(saved_setup) = save_library_setup(State(state.clone()), Json(ls))
-            .await
-            .unwrap();
+        save_setup(&state, ls).await;
 
         // Populate Library tracks with mixed-case custom tag values.
         let rec = lib_root.join("Record");
@@ -4928,24 +4162,10 @@ mod tests {
         assert_eq!(vals["series"], vec!["Made in Abyss", "nichijou"]);
         assert_eq!(vals["mood_note"], vec!["calm", "Upbeat"]);
 
-        let inbox_album = state
-            .lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &saved_setup.setup.rules.splitter(),
-                &[],
-                None,
-            )
-            .unwrap()
-            .into_iter()
-            .find(|a| a.title == "Incoming Album")
-            .unwrap();
         let Json(plan) = import_plan(
             State(state.clone()),
             Json(ImportRequest {
-                album_id: inbox_album.id.clone(),
+                album_id: detail(&state, "Incoming Album").album.id,
                 edits: HashMap::new(),
                 art: None,
                 musicbrainz_art: None,

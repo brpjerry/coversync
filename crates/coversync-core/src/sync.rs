@@ -1,10 +1,6 @@
-//! Sync: the sidebar's Sync setting, and what each paired device gets.
-//!
-//! Every device gets the whole Library. coversyncd keeps each device's
-//! [`DeviceSettings`] with the device, and works out where each Library
-//! file goes on it ([`device_paths`]). The settings never say where the
-//! device keeps its copy: that is the device's own business. The Library's
-//! own database folder (`db::LIBRARY_DB`) isn't a track, so it never syncs.
+//! What each paired device gets: the whole Library but its hidden tracks, each
+//! file where [`device_paths`] puts it by the device's [`DeviceSettings`]. Where
+//! the device keeps its copy is its own business, so the settings don't say.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -17,19 +13,6 @@ use crate::rules::Rules;
 use crate::template::{self, Template};
 use crate::{Error, Result, art};
 pub use coversync_protocol::AutoSync;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SyncSetup {
-    /// Sync is on: the sidebar shows its Sync section.
-    pub enabled: bool,
-}
-
-impl Default for SyncSetup {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
 
 /// The art widths a device can be limited to, in pixels.
 pub const ART_WIDTHS: RangeInclusive<u32> = 16..=16384;
@@ -111,22 +94,17 @@ impl DeviceSettings {
         let Some(structure) = &self.structure else {
             return Ok(None);
         };
-        let template = Template::parse_stored_with_custom(structure, &rules.custom_tags)?;
+        let template = Template::parse(structure, &rules.custom_tags)?;
         Ok(Some(template.with_separator(&rules.separator)))
     }
 
     /// Check settings as typed, and tidy them. A folder structure of its
-    /// own must be one: a blank one is refused, not taken for the Library's.
-    pub fn normalize(self) -> Result<Self> {
-        self.normalize_with_custom(&[])
-    }
-
-    /// Check settings as typed, and tidy them, accepting user-defined custom tags
-    /// in the folder structure.
-    pub fn normalize_with_custom(mut self, custom: &[crate::rules::CustomTag]) -> Result<Self> {
+    /// own must be one, which may use the Library's `custom` tags: a blank
+    /// one is refused, not taken for the Library's.
+    pub fn normalize(mut self, custom: &[crate::rules::CustomTag]) -> Result<Self> {
         self.structure = self.structure.map(|s| s.trim().to_string());
         if let Some(structure) = &self.structure {
-            Template::parse_with_custom(structure, custom)?;
+            Template::parse(structure, custom)?;
         }
         self.art.cover_name = art::cover_file_name(&self.art.cover_name, self.art.cover_file)?;
         if !OPUS_BITRATES.contains(&self.audio.bitrate) {
@@ -166,7 +144,6 @@ pub struct DeviceSync {
 /// go (see [`crate::Library::sync_catalog`]).
 pub struct Catalog {
     pub library: LibraryVersion,
-    /// The Library folder.
     pub root: PathBuf,
     /// In order of their paths.
     pub tracks: Vec<CatalogTrack>,
@@ -231,21 +208,16 @@ pub struct DevicePaths {
 }
 
 /// Where each Library track in `catalog` goes on a device with the settings
-/// `sync` and their `template`, in one pass, without touching the files or
-/// the database.
+/// `sync` and their `template`, without touching the files or the database.
 ///
-/// - Following the Library's folder structure, a track keeps its path in the
-///   Library.
-/// - With its own, the path comes from the track's tags. A variable the
-///   track has no value for is left empty, and a name left empty is `_`, so
-///   every track still goes to the device.
-/// - A name that a folder structure or an import made is one a FAT32 or
-///   exFAT card can hold (see [`template`]). Other names in the Library go
-///   as they are, and how long a whole path may be is up to the device.
-/// - A FLAC goes as `.opus` to a device that takes Opus.
-/// - Tracks that would share a path, case aside (FAT, exFAT and Android's
-///   shared storage ignore it), are kept apart: in order of their Library
-///   paths, the first keeps it and the next get " (2)", " (3)" and so on.
+/// With the Library's folder structure a track keeps its path there. With the
+/// device's own, the path comes from its tags: a missing value is left empty,
+/// and a name left empty is `_`, so every track still goes. Names that a
+/// structure or an import made are ones a FAT32 or exFAT card can hold (see
+/// [`template`]); others go as they are. A FLAC goes as `.opus` to a device
+/// that takes Opus. Of tracks that would share a path, case aside (FAT, exFAT
+/// and Android's shared storage ignore it), the first by Library path keeps it
+/// and the others get " (2)", " (3)" and so on.
 pub fn device_paths(
     catalog: Catalog,
     sync: &DeviceSync,
@@ -262,7 +234,11 @@ pub fn device_paths(
             Some(template) => {
                 let values: HashMap<String, String> =
                     serde_json::from_str(&track.values).unwrap_or_default();
-                let ext = if opus { "opus" } else { extension(&track.path) };
+                let ext = if opus {
+                    "opus"
+                } else {
+                    template::extension(&track.path)
+                };
                 let (path, missing) = template.render_partial(&values, ext);
                 incomplete += usize::from(!missing.is_empty());
                 path.to_string_lossy().into_owned()
@@ -288,15 +264,6 @@ pub fn device_paths(
     }
 }
 
-/// A path's extension, or nothing.
-pub fn extension(path: &str) -> &str {
-    Path::new(path)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-}
-
-/// `path` with another extension.
 pub fn with_extension(path: &str, extension: &str) -> String {
     Path::new(path)
         .with_extension(extension)
@@ -304,23 +271,10 @@ pub fn with_extension(path: &str, extension: &str) -> String {
         .into_owned()
 }
 
-/// Number the files whose path, case aside, a folder or an earlier file
-/// has. Returns how many were numbered.
+/// Number the files whose path, case aside, an earlier file has. Returns how
+/// many were numbered.
 fn keep_apart(files: &mut [DeviceFile]) -> usize {
-    let mut taken: HashSet<String> = HashSet::with_capacity(files.len() * 2);
-    // Folders first: a file can take another name, a folder holds files.
-    // Once a folder is taken, so are the folders it is in.
-    let mut last = "";
-    for file in files.iter() {
-        let mut dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        if dir == last {
-            continue;
-        }
-        last = dir;
-        while !dir.is_empty() && taken.insert(case_key(dir)) {
-            dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
-        }
-    }
+    let mut taken: HashSet<String> = HashSet::with_capacity(files.len());
     let clashes: Vec<usize> = (0..files.len())
         .filter(|&i| !taken.insert(case_key(&files[i].path)))
         .collect();
@@ -344,7 +298,7 @@ fn keep_apart(files: &mut [DeviceFile]) -> usize {
 /// A path as FAT, exFAT and Android's shared storage compare names, or a
 /// little more strictly: in capitals, so case aside, σ and ς alike, and ᾀ
 /// and ᾈ too. (ß and SS also match, which those don't: a needless number.)
-fn case_key(path: &str) -> String {
+pub fn case_key(path: &str) -> String {
     path.to_uppercase()
 }
 
@@ -354,7 +308,7 @@ fn numbered(path: &str, n: usize) -> String {
         Some((dir, name)) => (format!("{dir}/"), name),
         None => (String::new(), path),
     };
-    let (stem, ext) = template::split_extension(name);
+    let (stem, ext) = name.split_at(name.rfind('.').unwrap_or(name.len()));
     let suffix = format!(" ({n})");
     let stem = template::cut(stem, template::MAX_NAME - suffix.len() - ext.len()).trim_end();
     format!("{dir}{stem}{suffix}{ext}")
@@ -389,7 +343,7 @@ mod tests {
         };
         let sync = DeviceSync {
             version: 1,
-            settings: settings.normalize().unwrap(),
+            settings: settings.normalize(&[]).unwrap(),
         };
         let template = sync.settings.template(&Rules::default()).unwrap();
         let p = device_paths(catalog, &sync, template);
@@ -398,20 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn library_paths_go_as_they_are() {
-        let tracks = [("A/B/01 - x.flac", ""), ("a/b/01 - X.flac", "")];
-        // Only a name that differs by case alone is numbered.
-        let (got, _, renamed) = paths(&tracks, DeviceSettings::default());
-        assert_eq!(got, ["A/B/01 - x.flac", "a/b/01 - X (2).flac"]);
-        assert_eq!(renamed, 1);
-    }
-
-    #[test]
     fn clashing_paths_are_numbered() {
         let tracks = [
-            ("A.flac", ""),
+            ("A/B/01 - x.flac", ""),
             ("X.flac", ""),
-            ("a.flac/1.flac", ""),
+            ("a/b/01 - X.flac", ""),
             ("x (2).flac", ""),
             ("x.flac", ""),
             ("Σ.flac", ""),
@@ -423,10 +368,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                // A folder has the name, case aside.
-                "A (2).flac",
+                "A/B/01 - x.flac",
                 "X.flac",
-                "a.flac/1.flac",
+                // Only the name is numbered.
+                "a/b/01 - X (2).flac",
                 "x (2).flac",
                 // Its first free number.
                 "x (3).flac",
@@ -465,7 +410,7 @@ mod tests {
         let (got, _, _) = paths(&tracks, opus.clone());
         assert_eq!(got, ["T.opus", "T (2).opus", "T.mp3"]);
         opus.audio.bitrate = 100;
-        assert!(opus.normalize().is_err());
+        assert!(opus.normalize(&[]).is_err());
     }
 
     #[test]
@@ -500,14 +445,5 @@ mod tests {
         };
         let (got, _, _) = paths(&[("x/1.flac", track)], own);
         assert_eq!(got, ["Ado/Kyougen/Usseewa.flac"]);
-    }
-
-    #[test]
-    fn on_unless_turned_off() {
-        assert!(SyncSetup::default().enabled);
-        let empty: SyncSetup = serde_json::from_str("{}").unwrap();
-        assert!(empty.enabled);
-        let off: SyncSetup = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
-        assert!(!off.enabled);
     }
 }

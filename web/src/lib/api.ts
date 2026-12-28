@@ -62,8 +62,6 @@ export interface Track {
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
-	/** Paths a tag save moved this Library track from (album details only). */
-	moved_from?: string[];
 	/** Hidden in the Library by Library setup's hide-tracks rules. */
 	hidden?: boolean;
 }
@@ -94,7 +92,7 @@ export interface Status {
 	version: string;
 	scan: ScanProgress;
 	hashes: { running: boolean };
-	/** null while no Library folder is set up. */
+	/** null while there's no Library. */
 	library: { id: string; generation: number } | null;
 }
 
@@ -102,7 +100,7 @@ export interface TagWrite {
 	/** Tag kinds (catalog ids) to set, by track id; '' removes one. */
 	kinds?: Record<number, Record<string, string>>;
 	/** The album's version the edits were made on: if it has changed since, nothing is saved (see TagConflict). */
-	version?: string;
+	version: string;
 	/**
 	 * The album's tracks then (ids and paths, from its details), to find it by if it
 	 * has a new id since (a new title gives it one).
@@ -215,7 +213,7 @@ export interface FolderStatus {
 	exists: boolean;
 	dir: boolean;
 	writable: boolean;
-	/** A missing folder can be created (on first import or upload). */
+	/** A missing folder can be made: the one above it is there and can be written to. */
 	creatable: boolean;
 	/** Tracks in the coversync library this folder already holds, if it holds one. */
 	library: number | null;
@@ -225,7 +223,7 @@ export interface SetupResponse {
 	setup: LibrarySetup;
 	/** Saving opened a library that has its own rules, which replaced the ones sent. */
 	adopted: boolean;
-	/** Why the library folder can't hold its database, if it can't. */
+	/** Why the library folder isn't available, if one is set and it isn't. */
 	library_problem: string | null;
 	groups: TagGroup[];
 	kinds: TagKind[];
@@ -235,7 +233,7 @@ export interface SetupResponse {
 	not_editable: string[];
 	suggestions: string[];
 	/** Folder structure variables; `group` is the tag group ('core' includes {year}). */
-	variables: { id: string; label: string; group: string }[];
+	variables: TagKind[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
 	/** Default regular expressions for hiding off-vocal/instrumental tracks. */
@@ -247,10 +245,8 @@ export interface SetupResponse {
 }
 
 export interface StructurePreview {
-	error: string | null;
-	/** 1-based line and column of `error`, if any. */
-	error_line: number | null;
-	error_column: number | null;
+	/** `line` and `column` start at 1. */
+	error: { message: string; line: number; column: number } | null;
 	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
@@ -341,18 +337,11 @@ export type IngestMode = 'copy' | 'move';
 
 /** Assumptions import may make to fill empty tags (see Inbox setup). */
 export interface Autofill {
-	album_artist_from_artist: boolean;
-	various_artists: boolean;
-	artist_from_album_artist: boolean;
+	artists_from_each_other: boolean;
 	album_tags_from_tracks: boolean;
-	single_track: boolean;
-	single_disc: boolean;
-	disc_from_folder: boolean;
-	totals: boolean;
-	track_from_file_name: boolean;
-	title_from_file_name: boolean;
-	album_from_folder: boolean;
-	year_from_folder: boolean;
+	numbers_and_totals: boolean;
+	number_and_title_from_file_name: boolean;
+	album_and_year_from_folder: boolean;
 }
 
 export interface InboxSetup {
@@ -486,16 +475,13 @@ export interface Identification {
 		suggestions: Suggestion[];
 	}[];
 	/**
-	 * The release's tracks none of the album's were paired with; a disc with
-	 * none paired is in `missing_discs` instead. Both empty when nothing was.
+	 * The release's tracks none of the album's were paired with, a disc with
+	 * none paired as one, in release order. Empty when nothing was paired.
 	 */
-	missing: { position: string; title: string; length_ms: number | null }[];
-	missing_discs: {
-		position: number;
-		format: string | null;
-		title: string | null;
-		tracks: number;
-	}[];
+	missing: (
+		| { position: string; title: string; length_ms: number | null }
+		| { disc: number; format: string | null; title: string | null; tracks: number }
+	)[];
 	notes: string[];
 	/**
 	 * When the oldest saved lookup used was made (Unix seconds); null when
@@ -511,14 +497,6 @@ export interface Identification {
 	romanization: {
 		/** Suggestions are romanized, rather than in the original script. */
 		applied: boolean;
-		/** People's names from Chinese, Japanese or Korean put the family name first. */
-		family_first: boolean;
-		/** The release Latin track titles came from, if any. */
-		tracklist: { id: string; title: string; translated: boolean } | null;
-		/** Album, disc and track titles romanized. */
-		titles: number;
-		/** Artist and label names romanized. */
-		names: number;
 		/** Titles and names MusicBrainz has nothing Latin for. */
 		left: number;
 	} | null;
@@ -550,36 +528,12 @@ export interface AppearanceSetup {
 	cover_size: number;
 }
 
-export interface CoverSizes {
-	min: number;
-	max: number;
-	default: number;
-}
-
-export interface Sortable {
-	id: string;
-	label: string;
-	group: string;
-}
-
 export interface AppearanceResponse {
 	setup: AppearanceSetup;
-	defaults: string[];
-	filter_defaults: string[];
-	sortable: Sortable[];
+	sortable: TagKind[];
 	/** What the sidebar can filter by: Needs attention, Collection, and tags of `sortable`. */
-	filterable: Sortable[];
-	groups: { id: string; label: string }[];
-	cover_sizes: CoverSizes;
-}
-
-export interface SyncSetup {
-	/** Sync is on: the sidebar shows its Sync section. */
-	enabled: boolean;
-}
-
-export interface SyncSetupResponse {
-	setup: SyncSetup;
+	filterable: TagKind[];
+	groups: TagGroup[];
 }
 
 /** What a paired device may do: everything but managing devices, or only syncing. */
@@ -598,7 +552,6 @@ export interface Device {
 	paired_at: number;
 	last_seen_at: number | null;
 	last_ip: string | null;
-	revoked_at: number | null;
 	/**
 	 * Its sync settings, when this login may read them: a password login
 	 * reads every device's, an app only its own. Changes to the device leave
@@ -667,7 +620,6 @@ export interface SyncFailure {
 export interface DeviceSyncState {
 	/** A sync under way. */
 	running: {
-		reason: SyncReason;
 		/** What it has done so far; `rate` in bytes a second, lately. */
 		progress: { files: number; bytes: number; rate: number | null };
 		/** The whole sync's size, once it's planned. */
@@ -734,7 +686,7 @@ export interface DevicesResponse {
 	devices: Device[];
 	/** The device this page is signed in as, through its token. */
 	this_device: number | null;
-	/** Signed in with the password: only that may add, change or revoke devices. */
+	/** Signed in with the password: only that may add, change or remove devices. */
 	can_manage: boolean;
 }
 
@@ -749,11 +701,10 @@ export interface NewPairing {
 
 export type PairingStatus =
 	| { state: 'waiting'; expires_in: number }
-	/** A device used it; its token is being issued. */
-	| { state: 'pairing' }
 	| { state: 'paired'; device: Device | null }
 	| { state: 'expired' }
-	| { state: 'cancelled'; why: 'failures' | 'insecure' | 'removed' }
+	/** A device sent it over unencrypted HTTP. */
+	| { state: 'cancelled' }
 	| { state: 'failed' };
 
 export interface PairingSetup {
@@ -950,20 +901,14 @@ export const api = {
 	/**
 	 * Start looking the album up on MusicBrainz (or get the lookup under way).
 	 * `romanize` overrides Inbox setup's Prefer English for this album.
-	 * `refresh` starts over; `fresh` also asks AcoustID and MusicBrainz again
-	 * instead of using their saved answers.
+	 * `fresh` starts over, and asks AcoustID and MusicBrainz again instead of
+	 * using their saved answers.
 	 */
-	identify: (
-		album_id: string,
-		release_id?: string,
-		refresh = false,
-		romanize?: boolean,
-		fresh = false
-	) =>
+	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
 		request<IdentifyState>('/api/identify', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, release_id, refresh, romanize, fresh })
+			body: JSON.stringify({ album_id, release_id, romanize, fresh })
 		}),
 	identifyStatus: (album_id: string) =>
 		request<IdentifyState>(`/api/identify/${encodeURIComponent(album_id)}`),
@@ -981,11 +926,8 @@ export const api = {
 	},
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	customTagValues: () => request<Record<string, string[]>>('/api/library/custom-tag-values'),
-	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */
-	checkFolder: (path: string, uploads = false) =>
-		request<FolderStatus | null>(
-			`/api/fs/check?path=${encodeURIComponent(path)}${uploads ? '&uploads=true' : ''}`
-		),
+	checkFolder: (path: string) =>
+		request<FolderStatus | null>(`/api/fs/check?path=${encodeURIComponent(path)}`),
 	importPlan: (album_id: string, edits: ImportEdits = {}) =>
 		request<ImportPlan>('/api/import/plan', {
 			method: 'POST',
@@ -1023,18 +965,10 @@ export const api = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(setup)
 		}),
-	syncSetup: () => request<SyncSetupResponse>('/api/sync/setup'),
-	saveSyncSetup: (setup: SyncSetup) =>
-		request<SyncSetupResponse>('/api/sync/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
 	devices: () => request<DevicesResponse>('/api/devices'),
 	/** Rename or re-scope a device (needs a password login). */
-	updateDevice: (id: number, change: { name?: string; scope?: Scope }) =>
+	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
-	revokeDevice: (id: number) => request<Device>(`/api/devices/${id}/revoke`, { method: 'POST' }),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
 		request<DeviceSync>(`/api/devices/${id}/sync/settings`, json('PUT', settings)),
@@ -1049,8 +983,8 @@ export const api = {
 		request<NewPairing>('/api/pairings', json('POST', { name, scope, replace })),
 	pairing: (id: string) => request<PairingStatus>(`/api/pairings/${encodeURIComponent(id)}`),
 	/** The dialog closed: its code stops working. */
-	closePairing: (id: string, keepalive = false) =>
-		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	closePairing: (id: string) =>
+		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }),
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
 	savePairingSetup: (setup: PairingSetup) =>
 		request<PairingSetupResponse>('/api/pairing/setup', json('PUT', setup)),
@@ -1067,9 +1001,8 @@ export const api = {
 	/** The Inbox albums with files where an upload went (finishing's `path`), as the last scan found them. */
 	uploadAlbums: (path: string) =>
 		request<{ albums: string[] }>(`/api/uploads/albums?path=${encodeURIComponent(path)}`),
-	/** `keepalive`: sent even as the page goes away. */
-	cancelUpload: (id: string, keepalive = false) =>
-		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	cancelUpload: (id: string) =>
+		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 	albumTags: (id: string) => request<AlbumTags>(`/api/albums/${id}/tags`),
 	/** Throws TagConflict when `body.version` is no longer the album's. */
 	writeTags: (id: string, body: TagWrite) =>

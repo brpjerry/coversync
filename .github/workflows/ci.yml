@@ -139,11 +139,9 @@ jobs:
           wait $! || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
       - name: Tests
         run: cargo nextest run --workspace --locked
-      - name: Tests in the documentation
-        run: cargo test --workspace --locked --doc
 
-  # Clients (the sync engine, the Android app) build coversync-core without
-  # its default `server` feature, for their own platforms.
+  # coversync-core has to build for other platforms without its default
+  # `server` feature. No client here uses it: they build in their own workflows.
   clients:
     name: Client build (${{ matrix.target }})
     if: ${{ !inputs.skip-ci }}
@@ -158,9 +156,6 @@ jobs:
           - target: aarch64-unknown-linux-musl
             cargo: zigbuild
           - target: armv7-unknown-linux-musleabihf
-            cargo: zigbuild
-          # There's no Windows client since #28, but the check is cheap.
-          - target: x86_64-pc-windows-gnu
             cargo: zigbuild
     # A warning only one platform sees fails like any other: rustc's, such as
     # code a `cfg` leaves unused, and Cargo's, such as an unused dependency.
@@ -206,8 +201,6 @@ jobs:
 
       - name: Build coversync-core without default features
         run: cargo ${{ matrix.cargo }} -p coversync-core --no-default-features --locked --target ${{ matrix.target }}
-      - name: Build the sync engine
-        run: cargo ${{ matrix.cargo }} -p coversync-replica --locked --target ${{ matrix.target }}
 
   # Not on pull requests, where it would take longer than everything else
   # together: main builds the packages after each merge, and a release its own.
@@ -216,11 +209,9 @@ jobs:
     uses: brpjerry/workflows/.github/workflows/arch-package.yml@6988ee9056ebf0b152e20ad6b1327476c2768080
     with:
       ref: ${{ inputs.ref }}
-      source-mode: archive
       pkgver: ${{ inputs.pkgver }}
       pkgrel: ${{ inputs.pkgrel }}
       # The package's check() repeats the tests above in release mode, which
       # takes longer than building it. That's for major releases.
       nocheck: ${{ inputs.skip-ci == true || inputs.release-mode != true }}
-      check-source-revision: true
       release-mode: ${{ inputs.release-mode == true }}

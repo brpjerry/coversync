@@ -3,10 +3,11 @@
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
+use parking_lot::RwLock;
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -123,7 +124,7 @@ fn run_jobs(
     hash_file: impl Fn(&HashJob) -> io::Result<FileHash> + Sync,
 ) -> Result<()> {
     let set_running = |running| {
-        progress.write().unwrap_or_else(|e| e.into_inner()).running = running;
+        progress.write().running = running;
     };
     set_running(true);
     let result = (|| {
@@ -169,23 +170,12 @@ mod tests {
 
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "coversync-hashes-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        path
-    }
-
-    fn pending_files(count: usize) -> (Library, PathBuf) {
+    fn pending_files(count: usize) -> (tempfile::TempDir, Library, PathBuf) {
         use crate::{Collection, LibrarySetup, db::FileStat, tags::TrackTags};
-        let dir = scratch("jobs");
-        let root = dir.join("Library");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Library");
         std::fs::create_dir_all(&root).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
+        let lib = Library::open_in(&dir.path().join("state")).unwrap();
         lib.set_library_setup(LibrarySetup {
             folder: Some(root.display().to_string()),
             ..Default::default()
@@ -214,12 +204,12 @@ mod tests {
             })
             .collect();
         lib.upsert(&rows).unwrap();
-        (lib, root)
+        (dir, lib, root)
     }
 
     #[test]
     fn switching_libraries_stops_the_old_pass_before_the_next_batch() {
-        let (lib, root) = pending_files(BATCH + 1);
+        let (_dir, lib, root) = pending_files(BATCH + 1);
         let jobs = lib.hash_jobs().unwrap();
         let progress = Progress::default();
         let read = AtomicUsize::new(0);
@@ -235,14 +225,14 @@ mod tests {
         })
         .unwrap();
         assert_eq!(read.into_inner(), BATCH);
-        assert!(!progress.read().unwrap().running);
+        assert!(!progress.read().running);
         assert!(lib.library_hashes().unwrap().is_empty());
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn files_that_cant_be_read_or_changed_get_no_hash() {
-        let (lib, root) = pending_files(3);
+        let (_dir, lib, root) = pending_files(3);
         std::fs::remove_file(root.join("0000.wav")).unwrap();
         std::fs::write(root.join("0001.wav"), b"other bytes").unwrap();
         run(&lib, &Progress::default()).unwrap();

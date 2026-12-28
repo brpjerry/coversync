@@ -74,37 +74,38 @@ This is an early-stage project designed for a single user with a password (see
   folder structure does not move existing files automatically; **Move files to
   match** below it in Library setup (`POST /api/library/restructure` with `{}`)
   moves every non-conforming album the same way saving each album would, and
-  lists any albums that couldn't be moved along with the reason. When all tracks
+  lists any albums that couldn't be moved along with the reason (one whose new
+  folder another album was still in moves when you run it again). When all tracks
   in a folder move to the same destination folder, cover images move with them
   unless the filename already exists there or other audio files remain behind.
+  Disc folders that merge into one folder leave one copy of identical covers.
   Empty folders are deleted. A Library album folder should contain only what
   import placed there (its tracks and cover art); a save that would leave other
   files behind in a vacated folder is rejected. Moved tracks retain their IDs
   and import dates, so clients referencing a track at its previous path still
   find it. The Library must reside on a local case-sensitive filesystem (ext4,
-  btrfs, or NTFS as mounted on Linux), not a network share or FAT: saves that
-  move files are rejected if safe non-overwriting renames aren't supported or if
-  case folding applies. A save is rejected before any file is written if the
-  folder structure can't produce valid paths: an empty title, two tracks mapping
-  to the same path, an existing file at the target path or blocking a directory,
-  a symlinked folder, a target on another filesystem, any of the constraints
-  above, or a move attempted before the Library database exists (created on
-  first import). If some files fail to move after tags are
-  written (for example, due to a file appearing concurrently), all moved files
-  are rolled back and an error is reported. Moves are recorded in the Library
-  database before execution, and any moves not yet re-indexed if `coversyncd`
-  stops unexpectedly are rolled back on the next scan.
+  btrfs, or NTFS as mounted on Linux), not a network share or FAT. A save is
+  rejected before any file is written if the folder structure can't produce
+  valid paths: an empty title, two tracks mapping to the same path, an existing
+  file at the target path or blocking a directory, or a symlinked track or
+  folder. If some files fail to move after tags are written (for example,
+  because the disk doesn't support it), all moved files are rolled back and an
+  error is reported. Moves are recorded in the Library database before
+  execution, and any moves not yet re-indexed if `coversyncd` stops unexpectedly
+  are rolled back by the next scan or move. While a file can't be put back
+  (another one is in its place, say), scans and moves wait for it; saves without
+  a move, imports, and deletes don't.
   A save is rejected before writing anything if the album changed after the
   editor loaded it—whether saved from another browser or app, or modified,
-  added, or removed on disk and detected by a scan. The editor displays a notice
-  that the album changed elsewhere (including in real time while editing; see
-  Live updates), loads the current state with changed fields highlighted, and
-  keeps your unsaved edits on top so you can save again to apply them or click
-  **Reload** to discard them. API clients get the same conflict check by sending
-  back the album's `version` along with track IDs and paths in `PUT
-  /api/albums/{id}/tags`, receiving HTTP 409 with the current album state on a
-  mismatch; saves omitting those fields overwrite unconditionally as before. The
-  `album_changed` event includes the album's new `version`.
+  added, or removed on disk and detected by a scan. The editor then displays a
+  notice that the album was modified elsewhere, as it does in real time while
+  you're editing (see Live updates). Your edits stay visible but can't be saved:
+  **Reload** discards them and shows the album as it is now. An album without
+  unsaved edits just updates. API clients get the same conflict check by sending
+  back the album's `version`, which is required, along with track IDs and paths
+  in `PUT /api/albums/{id}/tags`, receiving HTTP 409 with the current album
+  state on a mismatch. The `album_changed` event includes the album's new
+  `version`.
 - **Library setup**: configures required tags, album art rules (external cover
   file, embedded art, or both; required or optional; and the cover filename),
   and the folder structure template, such as
@@ -119,27 +120,33 @@ This is an early-stage project designed for a single user with a password (see
   (`collection`), exact equality/inequality (`collection == "Soundtracks"`,
   `collection != "Live"`), membership (`collection in ("Anime", "Games")`, `not
   in`), boolean operators (`and`, `or`, `not`, `(…)`), and the album flags
-  `multi_disc` and `single`. For multi-value tags, `==` and `in` match if any
-  split value matches, and an absent tag satisfies `!=` and `not in`. Newlines
-  and indentation around line breaks are ignored, while inline spaces are
-  preserved. Reusable segments can be declared at the top with `{% set name = …
-  %}` or `{% set name %}…{% endset %}` and referenced as `{name}`. `< >` marks
-  optional segments: a segment inside `< >` is omitted when any
-  contained variable is empty, when it contains `{disc_number}` on a single-disc
-  album, or when it contains `{track_number}` on a single. A folder segment
-  containing only omitted parts and whitespace is dropped (earlier versions
-  turned whitespace between two omitted parts into `_`, so re-applying the
-  structure to existing files can move them up one folder). The default
-  template, `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`,
-  names files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
+  `multi_disc` and `single`. An album has one disc when its disc total is 1, or
+  when it has neither a disc number nor a total; it's a single when its track
+  total is 1, too. Totals come from their own tags or from a number like `2/3`.
+  A quoted value ends at the next quote of the same kind and can't contain `%}`.
+  For multi-value tags, `==` and `in` match if any split value matches, and an
+  absent tag satisfies `!=` and `not in`. Newlines and indentation around line
+  breaks are ignored, while inline spaces are preserved. Reusable segments can
+  be declared at the top with `{% set name = … %}` or `{% set name %}…{% endset
+  %}` and referenced as `{name}`, which wins over a tag of that name; they take
+  no length limit and can't be used in conditions or inside `< >`. `< >` marks
+  optional segments: a segment inside `< >` is omitted when any contained
+  variable is empty, when it contains `{disc_number}` on a single-disc album, or
+  when it contains `{track_number}` on a single. A folder segment containing
+  only omitted parts and whitespace is dropped (earlier versions turned
+  whitespace between two omitted parts into `_`, so re-applying the structure to
+  existing files can move them up one folder). The default template,
+  `{album_artist}/{album}/<{disc_number}-><{track_number} - >{title}`, names
+  files `2-05 - Title`, `05 - Title`, or `Title`; `<Disc {disc_number}>/`
   creates disc subfolders only for multi-disc albums. Generated paths are safe
   for Windows, SMB shares, and FAT32/exFAT cards: `/ \ : * ? " < > |` are
   replaced in tag values and disallowed in template text, Windows reserved names
   (`CON`, `NUL`, `COM1`, etc.) and file names starting with `.` (which scans
-  skip) get a leading `_`, and trailing dots and spaces are stripped. Tags
-  referenced on the template branch an album takes (outside
-  `< >`, other than `{collection}`) are automatically required on import. Rules
-  and the Library index are stored inside the Library folder itself (see
+  skip) get a leading `_`, trailing dots and spaces are stripped, and names are
+  cut to 180 bytes, not counting the file extension. Tags referenced on the
+  template branch an album takes (outside `< >`, other than `{collection}`) are
+  automatically required on import. Rules and the Library index are stored
+  inside the Library folder itself (see
   [Moving the Library](#moving-the-library)).
 - **Multiple values** (Library setup): configures the separator joining multiple
   values of a tag (`;` by default) and phrases that join names (`feat.`, `ft.`,
@@ -222,22 +229,21 @@ This is an early-stage project designed for a single user with a password (see
   (and the collection, if collections are defined), and copies or moves the
   files into place with the new tags and art. Original files are never modified:
   in Copy mode they are hidden from the Inbox afterward, and in Move mode they
-  leave the Inbox once the new files and their folders are safely on disk. They
-  go to Inbox setup's trash folder and stay there for its retention period, so
-  the import can be undone; without a trash folder, they are deleted. If writing
-  the new files to disk or moving the originals to the trash folder fails, the
-  originals are kept and hidden as in Copy mode, and a notice says so. Some
-  network filesystems can't confirm that folders are on disk; there, the
-  originals leave without that check. A read-only original produces a writable
-  copy in the Library.
+  leave the Inbox once the new files are safely on disk. They go to Inbox
+  setup's trash folder and stay there for its retention period, so the import
+  can be undone; without a trash folder, they are deleted. If the trash folder
+  can't take them, they are kept and hidden as in Copy mode, and a notice says
+  so. A read-only original produces a writable copy in the Library.
   Unrecognized tags (`TITLE_JP`, `CDTOC`, ripper-specific tags) are preserved as
   is, along with FLAC/Ogg ratings and the file's vendor string. Recognized tags
   are written in coversync's standard format: `ORGANIZATION` as `LABEL`,
   `TOTALTRACKS` as `TRACKTOTAL`, `TRACKNUMBER=01/12` as `TRACKNUMBER=1` and
   `TRACKTOTAL=12`, and ID3v2 tags as version 2.4. If a file contains tags that
-  can't be written back intact (for example, an ID3v2 chapter frame using byte
-  offsets), the file is left untouched and the import reports the reason. Tag
-  editor saves behave the same way. FLAC is the Library's only lossless format:
+  can't be written back intact (for example, a compressed or encrypted ID3v2
+  frame), the file is left untouched and the import reports the reason. Tag
+  editor saves behave the same way. An MP3's chapters by byte position, seek
+  index and second table of contents aren't checked: they can be wrong or
+  missing after a save. FLAC is the Library's only lossless format:
   WAV, AIFF, WavPack, Monkey's Audio, and ALAC files are converted to FLAC on
   import using `ffmpeg`, and kept only if the decoded audio matches the original
   sample-for-sample (floating-point or 32-bit audio that FLAC can't represent
@@ -399,26 +405,24 @@ This is an early-stage project designed for a single user with a password (see
   what each device holds, routine syncs don't need to scan the device. Sync
   setup displays each device's last sync, remaining changes, failed files, and
   unrecognized files in its sync folder, along with **Sync now** and **Check
-  files**. The sidebar Sync section can be disabled in Sync setup. The client
-  sync engine (`crates/coversync-replica`), shared by all clients, executes
-  server plans into a local folder using concurrent downloads, verifying hashes
-  as data arrives, resuming interrupted transfers, and moving each file into
-  place only once complete.
+  files**. The client sync engine (`crates/coversync-replica`), shared by all
+  clients, executes server plans into a local folder using concurrent downloads,
+  verifying hashes as data arrives, resuming interrupted transfers, and moving
+  each file into place only once complete.
 - **Live updates**: tag edits, imports, saved settings, and scans appear in all
   other open browser tabs immediately without reloading. Updates arrive over the
-  daemon's event stream at `/api/events`; when the stream is unavailable (for
-  example, while the daemon restarts), the page falls back to polling and
-  catches up once the stream reconnects. The stream requires authentication like
+  daemon's event stream at `/api/events`; when the stream drops (for
+  example, while the daemon restarts), the page keeps reconnecting, and reloads
+  everything once it's back. The stream requires authentication like
   the rest of the API and closes within 20 seconds after its session ends (on
   sign-out or password reset); while signed out, the page waits and reconnects
   after sign-in. In-progress tag edits are preserved: if the album changes
   elsewhere while you're editing, the editor displays a notice with a reload
-  option, and saving applies your edits on top of the updated state (see Tag
-  editor). Each visible coversync tab holds an open connection for the event
-  stream (tabs hidden for a few seconds release it). Over plain HTTP/1.1, such
-  as at <http://127.0.0.1:8770/>, browsers limit connections to six per server
-  across all tabs, so multiple visible tabs can block one another; placing an
-  HTTPS (HTTP/2) reverse proxy in front removes this limit.
+  option (see Tag editor). Each visible coversync tab holds an open connection
+  for the event stream (tabs hidden for a few seconds release it). Over plain
+  HTTP/1.1, such as at <http://127.0.0.1:8770/>, browsers limit connections to
+  six per server across all tabs, so multiple visible tabs can block one
+  another; placing an HTTPS (HTTP/2) reverse proxy in front removes this limit.
 
 ```text
 crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz
@@ -543,8 +547,7 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   `X-Forwarded-Proto: https`). It is scoped to the UI's path prefix and expires
   after 90 days of inactivity or via **Sign out** in the sidebar. Cover art and
   audio streams authenticate with the cookie alone. State-changing API requests
-  (except `POST /api/pair`, which authenticates via its pairing code) are
-  rejected with 403 `cross_site` when the browser reports a cross-site or
+  are rejected with 403 `cross_site` when the browser reports a cross-site or
   same-site origin (`Sec-Fetch-Site: cross-site` or `same-site`), such as
   another service on a different port of the same host. Browsers only send
   `Sec-Fetch-Site` over HTTPS or localhost, so always serve coversync over
@@ -559,10 +562,9 @@ you to run `coversyncd set-password`, and the API returns HTTP 401 with code
   device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
   `/sync/state`; everything else returns 403).
 - **All endpoints under `/api` require authentication**, except `GET /api/hello`
-  (server name, `coversyncd` version, and supported API versions for client
-  discovery), login and logout endpoints, and `POST /api/pair`. Static UI assets
-  remain unauthenticated since they contain only application code and no user
-  data.
+  (`coversyncd` version and supported API versions for client discovery), login
+  and logout endpoints, and `POST /api/pair`. Static UI assets remain
+  unauthenticated since they contain only application code and no user data.
 - **Failed logins are rate-limited.** Each client gets 5 attempts, then 1 per
   minute; any client with remaining attempts is always checked, so the correct
   password always succeeds. Globally, 20 failures are allowed, then 1 every 6
@@ -627,11 +629,11 @@ into the new uploads folder or import them before changing the setting.
 
 While in progress, uploads are staged in `.coversync-uploads` inside the uploads
 folder, which scans ignore. Chunks are written directly to their target offsets
-and finishing is a directory rename, so data is never copied twice. Each
-filename is flushed to disk when the upload starts, its contents are flushed
-when complete, and finishing flushes any remaining data before the rename.
-Uploads that receive no chunks for 24 hours are removed, as are in-progress
-uploads if the uploads folder setting changes or `coversyncd` restarts.
+and finishing is a directory rename, so data is never copied twice. Finishing
+flushes the whole album to disk before the rename; after a power cut in the
+middle of an upload, the album has to be sent again. Uploads that receive no
+chunks for 24 hours are removed, as are in-progress uploads if the uploads
+folder setting changes or `coversyncd` restarts.
 
 **From the browser**, drag and drop album folders or files onto the Inbox, or
 click the top bar's Upload button (**Folder…** or **Files…**). Each folder
@@ -646,8 +648,9 @@ itself after a restart of `coversyncd`. If the restart came while an upload was
 finishing, the panel asks you to check the Inbox before trying again, as the
 album may have arrived. Once an upload is indexed in the Inbox, clicking
 **Show** in the panel opens its album. Because browsers can't re-read local
-files after a reload, leaving the page prompts for confirmation and cancels
-active uploads on the server if you proceed.
+files after a reload, leaving the page during an upload asks for confirmation
+first. If you proceed, the server removes the partial upload after 24 hours, and
+keeps space free for the rest of it until then.
 
 Any reverse proxy in front of `coversyncd` must permit and stream chunk-sized
 request bodies. Caddy imposes no body limit and streams by default; nginx
@@ -655,7 +658,7 @@ defaults `client_max_body_size` to 1 MB unless increased.
 
 ### Pairing devices
 
-Each app or device gets its own token, which can be revoked independently
+Each app or device gets its own token, which can be removed independently
 without affecting other devices, and only the browser ever handles the password.
 
 1. In Sync setup, click **Add device**, enter a name, and choose its permissions
@@ -668,27 +671,24 @@ without affecting other devices, and only the browser ever handles the password.
    for a token via `POST /api/pair` with `{"code", "platform", "app_version",
    "hostname"}` (all fields except `code` are optional). The code can be entered
    in any case, with or without the hyphen. The response includes `device_id`,
-   `token`, `name`, `scope`, `server` (name and version), and `library_id`. The
-   dialog then displays the paired device with a **Didn't request this? Revoke** button.
+   `token`, `name`, and `scope`. The dialog then displays the paired device with
+   a **Didn't request this? Remove** button.
 
 - **Replace an existing device** (for example, after reinstalling the app or
   rebuilding a computer) issues a new token for that device entry while keeping
   its ID and associated settings; its previous token stops working immediately.
-  Removing the device while a pairing code is pending cancels the code. Removed
-  device IDs are never reused.
+  Removed device IDs are never reused.
 - Sync setup lists all devices along with when and where each was last seen and
   its app version (from pairing or sent in a `Coversync-App-Version` header).
-  Devices can be renamed, re-scoped, and revoked; revoked tokens immediately
-  receive 401, and scope changes take effect immediately. Revoked devices stay
-  listed so they can be replaced until explicitly removed.
-- **Only a password login can add, modify, or revoke devices** or allow pairing
+  Devices can be renamed, re-scoped, and removed. Scope changes take effect
+  immediately. A removed device's token immediately receives 401, and its sync
+  settings are deleted.
+- **Only a password login can add, modify, or remove devices** or allow pairing
   over plain HTTP. App tokens can list devices but receive 403
   `password_required` for all modifications, so a lost phone can't add devices
   or lock out other devices.
 - **Invalid pairing codes are rate-limited** like logins (5 tries per client,
-  then 1 per minute, tracked separately from logins). After 10 failed pairing
-  attempts overall, all pending codes are canceled. Retrying an already-used
-  code (for example, when a device lost the response) doesn't count as a guess.
+  then 1 per minute, tracked separately from logins).
 - **Tokens never travel over the network in plain text.** `/api/pair` accepts
   only requests that reached a local reverse proxy over HTTPS
   (`X-Forwarded-Proto: https`, trusted from loopback only) or came directly from
@@ -699,13 +699,11 @@ without affecting other devices, and only the browser ever handles the password.
   TCP-level forwarder on the same machine in front of `coversyncd` (such as
   `socat`, `ssh -R`, or certain container port forwarders): because it adds no
   HTTP headers, LAN clients appear local and would pair over plain HTTP.
-  Rejected requests return 403 `https_required` and immediately cancel any code
-  in the request—both the JSON `code` field and any code-shaped token in the
-  first 4 KiB, regardless of formatting or client attempt count—since it may
-  have been exposed in transit. Rejected requests also count against the invalid
-  code rate limit. A request over 4 KiB, far longer than any app sends, gets 413
-  unread; close the dialog to cancel a code sent in one. Sync setup includes an option to allow plain HTTP on networks
-  that are already encrypted (such as Tailscale or WireGuard).
+  A pairing request rejected for that returns 403 `https_required` and cancels
+  its code, since it may have been exposed in transit. One that isn't valid JSON
+  or is over 4 KiB is refused without canceling anything. Sync setup includes an
+  option to allow plain HTTP on networks that are already encrypted (such as
+  Tailscale or WireGuard).
 
 ### MCP server
 
@@ -716,7 +714,7 @@ and organize the library while keeping open browser tabs updated live over
 
 1. Pair a device in Sync setup (**Add device → Manage and sync**) to obtain a
    `manage`-scoped bearer token (`cst_…`). `sync`-only tokens are rejected with
-   `403`, and revoking the device immediately cuts off MCP access.
+   `403`, and removing the device immediately cuts off MCP access.
 2. Point any Streamable HTTP MCP client at `http://127.0.0.1:8770/api/mcp` (or
    your reverse-proxied address such as
    `https://n5pro.internal/coversync/api/mcp`):
@@ -774,13 +772,14 @@ the Inbox:
    detects the existing Library database and loads its rules in place of the
    on-screen defaults when you save.
 
-The database is created on the first import (along with the folder if needed).
-Until then, rules are saved in the local database and any existing folder is
-indexed in memory so selecting a folder by mistake writes nothing into it. A
-folder `coversyncd` can't write to is indexed the same way, and Library setup
-notes that imports are disabled. Rules saved while the Library folder is
-unavailable (for example, on an unmounted disk) overwrite the Library's stored
-rules once it becomes available again.
+Saving Library setup with a new folder creates the database, and the folder
+itself if the one above it exists. A folder `coversyncd` can't write to is
+refused. While the folder holds no database (for example, because its disk isn't
+mounted) or the database can't be opened, there is no Library: Library setup
+says why, its rules can't be changed, imports are refused, and nothing is
+written into the folder. The next scan after it's back opens it again. If the
+database is gone for good, clear the folder in Library setup, save, and choose
+it again to start a new one.
 
 Stopping `coversyncd` before copying ensures no import or scan is writing to the
 database. The database uses a rollback journal rather than a write-ahead log, so
@@ -793,16 +792,15 @@ by `/api/status`. The counter increments once for each committed batch of
 changes: an import, a tag edit, or a scan that detects added, modified, or
 removed files (large scans and imports commit in multiple batches). Devices
 detect updates from the sync API's `target`, a hash of the files they should
-hold. If a Library's counter is ever lower than the highest value this
-installation previously recorded (for example, after restoring an older backup),
-`coversyncd` assigns a new Library ID so clients start fresh rather than trusting
-stale state. Moving a Library to another installation keeps its existing ID.
-Older `coversyncd` versions, back to v0.1.0, can still open the database.
+hold. A Library moved to another installation or restored from a backup keeps its
+ID. Older `coversyncd` versions, back to v0.1.0, can still open the database.
 
 If a scan can't read a folder or file (for example, wrong permissions, a disk
 error, or a link whose target is missing), its tracks keep their IDs, dates
 added, and undo links, and devices keep their copies. The scan counts such paths
-in `/api/status` (`scan.errors`), and the log names each one. This can't cover a
+in `/api/status` (`scan.errors`), and the log names each one. For a link to a
+folder that can't be opened, it names only the Inbox or Library folder, and
+every track in that one stays until the link opens again. This can't cover a
 link to the mount point of a disk that isn't mounted: that is an empty folder
 like any other, and a scan removes the tracks that were in it.
 
@@ -814,11 +812,10 @@ refused and the file stays unchanged. Setting or clearing such a date yourself
 replaces it, while a damaged comment stays beside a new one. Autofill leaves such
 fields alone.
 
-After an update that reads tags differently, the next scan reads every file
-again. If an unchanged file it indexed before can't be read, or a folder holding
-such files, every scan reads the whole Inbox or Library again until it can. The
-log names the path: repair or remove the file, or restore access to the folder.
-New and changed files that can't be read don't cause this.
+After an update that reads tags differently, a new custom tag, or going back to
+an earlier version, the next scan reads every file again. While a folder holding
+files it indexed before can't be read, every scan reads the whole Inbox or
+Library again. The log names the folder: restore access to it, or remove it.
 
 Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
 hexadecimal characters), paired with the file size and nanosecond modification
@@ -833,9 +830,7 @@ be read are in the log. Switching Libraries stops the previous pass at its next
 batch boundary. Publishing a batch of hashes advances the Library's change
 counter while leaving album tag-edit versions unchanged. Inbox files are not
 hashed. Files with modification times outside the supported nanosecond range
-remain indexed without a digest until their timestamp is representable. A
-Library indexed only in memory keeps its hashes in memory too; the first import
-persists both the index and existing hashes.
+remain indexed without a digest until their timestamp is representable.
 
 ### As a systemd user service
 
@@ -844,7 +839,6 @@ The Arch package installs this unit using `/usr/bin/coversyncd`:
 ```ini
 [Unit]
 Description=coversync music library daemon
-After=network-online.target
 
 [Service]
 ExecStart=%h/.local/bin/coversyncd --listen 127.0.0.1:8770
@@ -878,17 +872,16 @@ network traffic from the window goes through a local proxy inside the app on
   and seeking, uploads, and server-sent events work just as in a browser.
 - The server's path prefix is preserved: `https://n5pro.internal/coversync/` is
   served at `http://127.0.0.1:<port>/coversync/`.
-- Each server is assigned a persistent port across runs, giving it an isolated
-  browser origin for cached pages, covers, and UI settings (sort order, sidebar
-  state). Ports are retained for the saved server and the 8 other most recently
-  used servers; an evicted server loses its cookies too, and its port is never
-  reassigned to another server. Rejected addresses also retain no cookies.
-  Retained server origins keep their cookies regardless of path prefix, and one
-  server's pages cannot send requests through another server's proxy.
-- The proxy stores each server's cookies separately and sends them just like a
-  browser, so logins work normally and cookies never leak between servers.
-  Persistent cookies (such as logins) are saved in `cookies.json` in the app's
-  config directory with user-only permissions.
+- The app remembers each server's port until you forget it and reuses it when
+  available. Cached pages, covers, and UI settings (sort order, sidebar state)
+  belong to the local port, so a random port can occasionally bring back those
+  of a server that used it before. Pages from one running proxy cannot send
+  requests through another.
+- The proxy keeps each server's session cookie separately and sends it to that
+  server only. It is saved in `cookies.json` in the app's config directory with
+  user-only permissions, so signing in with the password lasts across restarts.
+  No other cookies are kept, so a login page of another program in front of the
+  server doesn't work in the app.
 - Only the app's own window can access the proxy. The window authenticates to
   the proxy using a per-launch secret exchanged for a cookie, and requests
   without that cookie are rejected.
@@ -900,12 +893,12 @@ When no server is configured, the server is unreachable, or the web renderer
 process crashes, the window displays a bundled fallback page allowing you to
 retry or switch servers. A new server URL entered there is validated before
 being saved: its unauthenticated `/api/hello` endpoint must identify it as
-coversync. Outdated servers without `/api/hello`, HTTP errors, redirects outside
-the server's address, and servers behind external authentication (such as HTTP
-Basic Auth on a reverse proxy returning 401) fail this check. Passing `--server`
-or `COVERSYNC_SERVER` bypasses the check, whether starting a new instance or
-targeting a running one. The saved server address and port assignments are
-stored in `config.json` in the app's config directory
+coversync. Outdated servers without `/api/hello`, HTTP errors, redirects, and
+servers behind external authentication (such as HTTP Basic Auth on a reverse
+proxy returning 401) fail this check. Passing `--server` or `COVERSYNC_SERVER`
+bypasses the check, whether starting a new instance or targeting a running one.
+The saved server address and port assignments are stored in `config.json` in the
+app's config directory
 (`~/.config/io.github.brpjerry.coversync/`). `--server URL` or
 `COVERSYNC_SERVER=URL` selects a server for a single run without saving it. Only
 one instance runs at a time: launching the app again focuses the existing window
@@ -938,10 +931,11 @@ cargo build --release        # builds target/release/coversync-desktop
 The window is implemented in C++ and QML (`cpp/`, `src/*.qml`) and the rest
 in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
 Wayland. Single-instance launches forward their arguments to the running process
-over a socket and exit. The fallback page is served from `coversync://app/` and
-communicates with the app through an isolated script world invisible to server
-pages, with origin verification on every command. Debug builds forward web page
-console output to stdout.
+over a socket and exit. The fallback page and the settings page
+are served from `coversync://app/`, which server pages can't reach, and send
+their commands there, with origin verification on every command. Qt logs web
+pages' warnings and errors; run with `QT_LOGGING_RULES="js=true"` to see all
+their console messages.
 
 Desktop integration—light/dark theme preference and the file chooser behind
 "Choose image"—uses `xdg-desktop-portal`, matching GTK apps and browsers. The
@@ -975,12 +969,14 @@ can later be removed in the server's Sync setup without changing the password.
   token, cookies, and port assignment.
 
 The package installs a desktop entry, which has the desktop route pairing links
-to the app. For a local build, install it yourself, with `coversync-desktop` on
-your `PATH`:
+to the app, and the icon notifications use. For a local build, install both
+yourself, with `coversync-desktop` on your `PATH`:
 
 ```sh
 install -Dm644 apps/desktop-linux/io.github.brpjerry.coversync.desktop \
   ~/.local/share/applications/io.github.brpjerry.coversync.desktop
+install -Dm644 apps/desktop-linux/ui/logo.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/io.github.brpjerry.coversync.svg
 xdg-mime default io.github.brpjerry.coversync.desktop x-scheme-handler/coversync
 ```
 
@@ -990,21 +986,20 @@ the UI calls `POST /__coversync-app/v1/capabilities` once on its own origin to
 retrieve the capability list, showing app-dependent UI only when advertised so
 older apps remain compatible with newer UIs and vice versa. The proxy handles
 this path directly and never forwards it (`crates/coversync-proxy/src/app.rs`;
-commands are in `crates/coversync-desktop-core/src/bridge.rs`), and `coversyncd`
-serves nothing at that route. Only a page from the server's own UI can call it:
-requests require the proxy cookie, `Sec-Fetch-Site: same-origin`, the proxy's
-`Origin`, and a JSON body, blocking external pages, cross-origin or sandboxed
-frames, and pages from another server in the same window. All exposed commands
-are safe for page scripts: none accept file paths, expose credentials, or change
-the active server. In a normal browser, `Coversync-App` is absent and the UI
-never makes this request.
+commands are in `apps/desktop-linux/src/app.rs`). Only a page from the server's
+own UI can call it: requests require the proxy cookie,
+`Sec-Fetch-Site: same-origin`, the proxy's `Origin`, and a JSON body, blocking
+external pages, cross-origin or sandboxed frames, and pages from another server
+in the same window. All exposed commands are safe for page scripts: none accept
+file paths, expose credentials, or change the active server. In a normal
+browser, `Coversync-App` is absent and the UI never makes this request.
 
 While the window is in the background, the app shows desktop notifications for
 completed scans, imports, and suggestion lookups. The UI sends them via the
 standard Web `Notification` API only when the app advertises `notify`; the app
 grants permission automatically and forwards them to the desktop notification
-service (`org.freedesktop.Notifications`) or the portal in a sandbox. Clicking a
-notification raises the window where the desktop allows it.
+service (`org.freedesktop.Notifications`). Clicking a notification raises the
+window where the desktop allows it.
 
 The app includes a local settings view for settings stored on this computer
 rather than on the server: **This app**, under Setup in the sidebar or via
@@ -1023,8 +1018,6 @@ Currently it configures sync:
   computer and never sent to the server.
 - What the computer syncs and its automatic sync schedule are configured under
   the device's settings in the server's Sync setup.
-- If the app is launched with a custom `XDG_CONFIG_HOME`, sync settings are
-  disabled with a notice because the agent reads the default config directory.
 
 While sync is enabled, tracks that exist locally are played directly from the
 local copy: the app's proxy serves audio requests from the sync folder without
@@ -1037,12 +1030,14 @@ and size (as the sync engine does) without re-hashing on playback, so a file
 modified locally without changing its size plays as modified until **Check
 files** in Sync setup catches it. A track changed on the server plays as it was
 until the next sync. Fetching the device inventory requires pairing the app with
-the server rather than signing in with a password. Disabling sync (from the
-settings page or a terminal) stops local playback within 10 seconds.
+the server rather than signing in with a password. Disabling sync or changing
+its folder on the settings page stops local playback from the old folder at
+once. Done in a terminal, it takes effect when the list is next refreshed, which
+the first track played after those 5 minutes starts.
 
 Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
-app implements scroll momentum directly (`cpp/momentum.h` documents the
-environment variables for tuning it; set `COVERSYNC_MOMENTUM=0` to disable it).
+app implements scroll momentum directly. Set `COVERSYNC_MOMENTUM=0` to disable
+it.
 
 Qt WebEngine does not report the display's refresh rate to Chromium
 (QTBUG-123640), so stock Qt packages cap rendering at 60 FPS regardless of the
@@ -1050,10 +1045,10 @@ monitor. `patches/qt6-webengine-use-the-screens-refresh-rate.patch` forwards the
 real refresh rate; it was written for Qt WebEngine 6.11.3 (apply it in
 `prepare()` of Arch's `qt6-webengine` PKGBUILD). On a 120 Hz laptop, two-finger
 drags across the album grid ran at 55 FPS on Arch's stock package and 111 FPS
-with the patch. Without the patch, `COVERSYNC_FRAME_RATE=unlimited` removes
-Chromium's cap so scrolling matches the display, but it is for testing only:
-view transitions (such as opening an album) then fail to complete and stop page
-repaints.
+with the patch. Without the patch,
+`QTWEBENGINE_CHROMIUM_FLAGS=--disable-frame-rate-limit` removes Chromium's cap
+so scrolling matches the display, but it is for testing only: view transitions
+(such as opening an album) then fail to complete and stop page repaints.
 
 The desktop app uses its own Cargo workspace and lockfile, separate from the
 root repository, so building and testing the rest of the project doesn't require
@@ -1096,17 +1091,17 @@ device**.
 - **When it syncs.** The agent holds the server's event stream open and syncs
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
-  in case the event stream dropped silently, and whenever network connectivity
-  returns or changes.
+  in case the event stream dropped silently. After the network returns or
+  changes, it reconnects within about two minutes.
 - **Sync conditions** configured in Sync setup apply to automatic syncs:
   unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). An active automatic sync stops if
-  these conditions stop being met—due to network, power, or settings changes—and
-  resumes once they are met again. **Sync now** always runs immediately
-  regardless of conditions. Machines without NetworkManager or UPower are
-  treated as unmetered and on AC power. While waiting for those services to
-  respond, dependent syncs wait up to 10 seconds; any service that doesn't
-  respond in time is treated as absent and rechecked every minute.
+  (detected via UPower, i.e., not on battery). An active automatic sync stops
+  when the network becomes metered or the charger is unplugged, and resumes once
+  the conditions are met again. A condition switched on in Sync setup during a
+  sync applies from the next one. **Sync now** always runs immediately
+  regardless of conditions. Without NetworkManager, the network counts as
+  unmetered, and without UPower, the computer as on AC power. The same goes for
+  a service that takes over 10 seconds to respond when the agent starts.
 - **Server and network outages** are retried automatically. Failed syncs retry
   after 30 seconds with doubling intervals up to 10 minutes (or 5 minutes up to
   1 hour for local folder errors).
@@ -1116,7 +1111,7 @@ device**.
   folder is missing coversync's marker (`.coversync-replica/`), the agent treats
   it as an empty mount point rather than downloading a duplicate copy; only
   **Sync now** will populate it.
-- **A rejected token** (when the device is revoked or removed) causes the agent
+- **A rejected token** (when the device is removed) causes the agent
   to exit with status 3, preventing systemd from restarting it; re-pair and then
   start the unit again. Exit status 2 means sync hasn't been configured yet.
 
@@ -1160,13 +1155,15 @@ server's web UI.
   listed in Sync setup.
 - **Syncing** that starts with the app open continues with the screen off or
   another app open. A notification has its progress and a Stop button; Android
-  asks whether to allow it the first time you choose **Sync now**. Stop lasts
-  until the next automatic sync. Android allows this for 6 hours a day; opening
-  the app resets the limit, and the next sync picks up where the last one
-  stopped. The button at the top right opens the **Sync** page: how far a running
-  sync is, its speed (the average of the last 20 seconds) and the files it's
-  copying, or else what's waiting and why. It also shows what the last sync
-  copied, what it couldn't, and how much room is left.
+  asks whether to allow it the first time you choose **Sync now**. A sync
+  you stop stays stopped until something changes in the Library or in what the
+  phone syncs of it, or until you choose **Sync now**. Android allows syncing in
+  the background for 6 hours a day; opening the app resets the limit, and the
+  next sync picks up where the last one stopped. The button at the top right
+  opens the **Sync** page: how far a running sync is, its speed (the average of
+  the last 20 seconds) and the files it's copying, or else what's waiting and
+  why. It also shows what the last sync copied, what it couldn't, and how much
+  room is left.
 - **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
   period, and whether it needs an unmetered network or charging. With the app
   open, a change arrives once the quiet period is over, and **Sync now** in
@@ -1188,7 +1185,6 @@ later), and Rust's Android targets:
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 cd apps/android
-./bootstrap-wrapper.sh           # downloads Gradle's wrapper and checks it
 ./gradlew :app:installDebug :app:testDebugUnitTest
 ```
 
@@ -1211,11 +1207,12 @@ COVERSYNC_PASSWORD=… tools/upload.py http://127.0.0.1:8770/ ~/Music/Album   # 
 ```
 
 Set a password on a scratch daemon with
-`coversyncd set-password --state-dir <scratch state dir>`. The smoke test signs
-in using `COVERSYNC_PASSWORD` (or `--password`); `--auth` tests the login page
-itself. Its other modes are listed at the top of the script. `--save`,
-`--devices`, and `--import` modify settings, pair devices, or import albums—run
-them only against a daemon using a scratch `--state-dir` and Library folder.
+`coversyncd set-password --state-dir <scratch state dir>`. The two browser
+tests need Firefox, geckodriver, and python-websocket-client, and sign in with
+`COVERSYNC_PASSWORD`. The smoke test's tour needs an album in both the Inbox and
+the Library; `--help` lists its other modes. `--save`, `--devices`, and
+`--import` modify settings, pair devices, or import albums—run them only against
+a daemon using a scratch `--state-dir` and Library folder.
 
 On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 (`.github/workflows/ci.yml`) verifies that `[workspace.package].version` in
@@ -1223,9 +1220,10 @@ On every pull request, push to `main`, and manual `workflow_dispatch`, CI
 `packaging/arch/PKGBUILD` match, runs `pnpm lint`,
 `pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
 errors (with and without `server`), workspace tests (with `cargo-nextest`) and
-cross-platform client builds. Everywhere but on pull requests, where it would
-take longer than all the rest, it also builds and verifies the Arch packages
-(`packaging/arch/check.sh`) via `brpjerry/workflows`.
+builds of the core library without `server` for Android and ARM Linux.
+Everywhere but on pull requests, where it would take longer than all the rest,
+it also builds and verifies the Arch packages (`packaging/arch/check.sh`) via
+`brpjerry/workflows`.
 
 Changes to the desktop app or its proxy also run
 `.github/workflows/desktop.yml`, which runs rustfmt, Clippy, and the app's tests

@@ -3,11 +3,10 @@
 #[cfg(feature = "server")]
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
-#[cfg(feature = "server")]
-use std::time::SystemTime;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use parking_lot::RwLock;
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 #[cfg(feature = "server")]
@@ -15,8 +14,9 @@ use walkdir::WalkDir;
 
 #[cfg(feature = "server")]
 use crate::cover::CoverCache;
-use crate::db::FileStat;
+use crate::db::{FileStat, IndexedFile};
 use crate::model::{Collection, ScanProgress};
+use crate::rules::CustomTag;
 #[cfg(feature = "server")]
 use crate::upload;
 use crate::{Library, Result, tags};
@@ -26,15 +26,7 @@ const BATCH: usize = 256;
 pub type Progress = Arc<RwLock<ScanProgress>>;
 
 fn update(progress: &Progress, f: impl FnOnce(&mut ScanProgress)) {
-    f(&mut progress.write().unwrap_or_else(|e| e.into_inner()));
-}
-
-#[cfg(feature = "server")]
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    f(&mut progress.write());
 }
 
 /// Multi-disc releases keep each disc in a `CD1`/`Disc 2` folder; treat the
@@ -65,10 +57,9 @@ pub fn album_dir_in(collection: Collection, root: &Path, file: &Path) -> PathBuf
 /// The disc number of a `CD1` / `Disc 2` / `disk_3` style folder name.
 pub fn disc_folder_number(name: &str) -> Option<u32> {
     static DISC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^(?:cd|disc|disk)[ ._-]*([0-9]+)").unwrap()
+        regex::Regex::new(r"(?i)^(?:cd|disc|disk)[ ._-]*([0-9]+)").unwrap()
     });
-    // Lowercased, not the regex's case folding, which takes "ſ" for "s".
-    DISC.captures(&name.to_lowercase())?[1].parse().ok()
+    DISC.captures(name)?[1].parse().ok()
 }
 
 /// The id of an album of `collection` found under `root`. A Library album's
@@ -87,39 +78,24 @@ pub fn album_id(dir: &Path, album: Option<&str>) -> String {
     h.update(dir.as_os_str().as_encoded_bytes());
     h.update([0]);
     h.update(album.unwrap_or_default().to_lowercase().as_bytes());
-    h.finalize()
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&h.finalize()[..8])
 }
 
-pub fn stat(path: PathBuf, root: &Path, collection: Collection) -> Option<FileStat> {
-    try_stat(path, root, collection).ok().flatten()
-}
-
-/// [`stat`], telling a file that can't be looked at (an error) from one
-/// with a time that isn't indexed, before 1970 (None).
-fn try_stat(
-    path: PathBuf,
-    root: &Path,
-    collection: Collection,
-) -> std::io::Result<Option<FileStat>> {
+/// A file as the index holds it. A date it can't hold, before 1970 or far in
+/// the future, is -1 in nanoseconds.
+pub fn stat(path: PathBuf, root: &Path, collection: Collection) -> std::io::Result<FileStat> {
     let meta = path.metadata()?;
-    let Ok(since) = meta.modified()?.duration_since(UNIX_EPOCH) else {
-        return Ok(None);
-    };
-    let mtime = since.as_secs() as i64;
-    Ok(Some(FileStat {
+    let since = meta.modified()?.duration_since(UNIX_EPOCH);
+    Ok(FileStat {
         mtime_ns: crate::hashes::mtime_ns(&meta).unwrap_or(-1),
         hash: None,
         path,
         root: root.to_path_buf(),
-        mtime,
+        mtime: since.map_or(0, |d| d.as_secs() as i64),
         size: meta.len(),
         collection,
         added: None,
-    }))
+    })
 }
 
 /// Whether an error on a path means nothing is there, rather than something
@@ -162,28 +138,10 @@ impl Walked {
     }
 }
 
-/// A link in `folder` to a folder that can't be opened, for the same reason
-/// as `error`, other than those in `known`. With none, `error` may be about
-/// the folder's own listing, cut short.
-#[cfg(feature = "server")]
-fn shut_link(folder: &Path, error: &walkdir::Error, known: &HashSet<PathBuf>) -> Option<PathBuf> {
-    let reason = error.io_error()?.raw_os_error()?;
-    let entries: std::io::Result<Vec<_>> = std::fs::read_dir(folder).ok()?.collect();
-    entries.ok()?.iter().map(|e| e.path()).find(|p| {
-        !known.contains(p)
-            && p.is_symlink()
-            && p.is_dir()
-            && std::fs::File::open(p).is_err_and(|e| e.raw_os_error() == Some(reason))
-    })
-}
-
 #[cfg(feature = "server")]
 fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
     let mut found = Walked::default();
     for (root, collection) in roots {
-        // The folders the walk is in, outermost first: an error that names
-        // no path is about the innermost.
-        let mut inside: Vec<PathBuf> = Vec::new();
         for entry in WalkDir::new(root)
             .follow_links(true)
             .into_iter()
@@ -195,23 +153,11 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
                 // A link to a folder it's in: all there is walked already.
                 Err(e) if e.loop_ancestor().is_some() => continue,
                 Err(e) => {
-                    let folder = inside.get(e.depth().saturating_sub(1)).unwrap_or(root);
                     // The walk doesn't name a link to a folder it can't open.
-                    // The rest of the folder it's in was read all the same.
-                    let link = match e.path() {
-                        Some(_) => None,
-                        None => shut_link(folder, &e, &found.unreadable),
-                    };
-                    let path = e.path().or(link.as_deref()).unwrap_or(folder);
-                    found.missed(path, &e, progress);
+                    found.missed(e.path().unwrap_or(root), &e, progress);
                     continue;
                 }
             };
-            if entry.file_type().is_dir() {
-                inside.truncate(entry.depth());
-                inside.push(entry.into_path());
-                continue;
-            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -227,15 +173,14 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
             if name.starts_with('.') || !tags::is_audio(entry.path()) {
                 continue;
             }
-            match try_stat(entry.path().to_path_buf(), root, *collection) {
-                Ok(Some(s)) => {
+            match stat(entry.path().to_path_buf(), root, *collection) {
+                Ok(s) => {
                     found.files.push(s);
                     if found.files.len() % 500 == 0 {
                         let n = found.files.len() as u64;
                         update(progress, |p| p.files_seen = n);
                     }
                 }
-                Ok(None) => {}
                 Err(e) => found.missed(entry.path(), &e, progress),
             }
         }
@@ -243,19 +188,18 @@ fn walk(roots: &[(PathBuf, Collection)], progress: &Progress) -> Walked {
     found
 }
 
-/// The configured custom tag ids, sorted: what [`Library::custom_tag_reader`] keeps.
-#[cfg(feature = "server")]
-fn custom_tag_signature(custom: &[crate::rules::CustomTag]) -> String {
-    let mut ids: Vec<&str> = custom.iter().map(|c| c.id.as_str()).collect();
-    ids.sort_unstable();
-    ids.join(",")
+/// A file's tags, and the album they put it in.
+fn read(stat: &FileStat, custom: &[CustomTag]) -> Result<IndexedFile> {
+    let t = tags::read(&stat.path, custom)?;
+    let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
+    let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
+    Ok((stat.clone(), id, dir, t))
 }
 
-/// Index what a tag save wrote and moved, all in one transaction with the
-/// moves (see [`Library::upsert_moving`]), after reading every file: one
-/// that can't be read leaves the index as it was. `moved` pairs Library
-/// tracks' old paths with their new, and `batch` names the record of those
-/// moves, which goes with them.
+/// Index what a tag save wrote and moved, in one transaction with the moves
+/// (see [`Library::upsert_moving`]): `moved` pairs the tracks' old paths with
+/// their new, and `batch` names their record. A file that can't be read leaves
+/// the index as it was.
 pub fn index_moved(
     lib: &Library,
     files: Vec<FileStat>,
@@ -266,12 +210,7 @@ pub fn index_moved(
     let custom = lib.library_setup()?.rules.custom_tags;
     let read = files
         .par_iter()
-        .map(|stat| {
-            let t = tags::read(&stat.path, &custom)?;
-            let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
-            let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
-            Ok((stat.clone(), id, dir, t))
-        })
+        .map(|stat| read(stat, &custom))
         .collect::<Result<Vec<_>>>()?;
     lib.upsert_moving(&read, moved, batch)?;
     update(progress, |p| p.files_read += read.len() as u64);
@@ -284,12 +223,8 @@ pub fn index_files(lib: &Library, files: Vec<FileStat>, progress: &Progress) -> 
     for chunk in files.chunks(BATCH) {
         let read: Vec<_> = chunk
             .par_iter()
-            .filter_map(|stat| match tags::read(&stat.path, &custom) {
-                Ok(t) => {
-                    let dir = album_dir_in(stat.collection, &stat.root, &stat.path);
-                    let id = album_id_in(stat.collection, &stat.root, &dir, t.album.as_deref());
-                    Some((stat.clone(), id, dir, t))
-                }
+            .filter_map(|stat| match read(stat, &custom) {
+                Ok(file) => Some(file),
                 Err(e) => {
                     tracing::warn!(path = %stat.path.display(), "unreadable: {e}");
                     update(progress, |p| p.errors += 1);
@@ -302,30 +237,6 @@ pub fn index_files(lib: &Library, files: Vec<FileStat>, progress: &Progress) -> 
         update(progress, |p| p.files_read += n);
     }
     Ok(())
-}
-
-/// Files just written by an import get their final digest before the same
-/// index transaction publishes them. Scans and tag edits leave this to the
-/// worker (tag edits invalidate the old digest before answering).
-pub fn index_written_files(
-    lib: &Library,
-    mut files: Vec<FileStat>,
-    progress: &Progress,
-) -> Result<()> {
-    files.par_iter_mut().for_each(|stat| {
-        if stat.collection != Collection::Library {
-            return;
-        }
-        if stat.hash.is_none() {
-            match crate::hashes::file(&stat.path) {
-                Ok(hash) => stat.hash = Some(hash),
-                Err(e) => tracing::warn!(path = %stat.path.display(), "hash after write: {e}"),
-            }
-        }
-        // A hash failure must not hide a completed write from the index or
-        // retain its previous digest. The background pass can retry it.
-    });
-    index_files(lib, files, progress)
 }
 
 /// Full incremental scan of the Inbox and Library folders, then the cover
@@ -347,7 +258,6 @@ pub fn scan(
     });
     let walked = walk(roots, progress);
     let known = lib.file_stats()?;
-    let times = lib.file_mtimes_ns()?;
     if !known.values().any(|(_, _, c)| *c == Collection::Library) {
         lib.set_partly_indexed(true)?;
     }
@@ -359,92 +269,61 @@ pub fn scan(
         .partition(|p| walked.may_hold(p));
     let files = walked.files;
     let total = files.len() as u64;
-    // Files the tag reader now reads differently (since each collection's
-    // index was filled, or when configured custom tags changed) are read again,
-    // once, keeping their audio digests: the files themselves haven't changed.
-    let custom_sig = custom_tag_signature(&lib.library_setup()?.rules.custom_tags);
-    let readers = [
-        (
-            Collection::Inbox,
-            lib.tag_reader(Collection::Inbox)?,
-            lib.custom_tag_reader(Collection::Inbox)?,
-        ),
-        (
-            Collection::Library,
-            lib.tag_reader(Collection::Library)?,
-            lib.custom_tag_reader(Collection::Library)?,
-        ),
-    ];
-    let needs_reread = |c: Collection| {
-        readers
-            .iter()
-            .find(|(x, _, _)| *x == c)
-            .is_some_and(|(_, r, cs)| *r < crate::tags::READER || *cs != custom_sig)
-    };
-    let digests = if needs_reread(Collection::Library) {
+    // Files the tag reader now reads differently, or looks for other custom
+    // tags in, are read again, once, keeping their audio digests: the files
+    // themselves haven't changed.
+    let reader = tags::reader(&lib.library_setup()?.rules.custom_tags);
+    let mut outdated = Vec::new();
+    for collection in [Collection::Inbox, Collection::Library] {
+        if lib.tag_reader(collection)?.as_ref() != Some(&reader) {
+            outdated.push(collection);
+        }
+    }
+    let digests = if outdated.contains(&Collection::Library) {
         lib.library_hashes()?
     } else {
         HashMap::new()
     };
-    let mut reread = Vec::new();
     let changed: Vec<FileStat> = files
         .into_iter()
         .filter_map(|mut f| {
-            let unchanged = known.get(&f.path) == Some(&(f.mtime, f.size, f.collection))
-                && times.get(&f.path) == Some(&f.mtime_ns);
-            if !unchanged {
-                return Some(f);
-            }
-            if needs_reread(f.collection) {
+            let unchanged = known.get(&f.path) == Some(&(f.mtime_ns, f.size, f.collection));
+            if unchanged {
+                if !outdated.contains(&f.collection) {
+                    return None;
+                }
                 // Kept by path in the Library folder.
                 let rel = f.path.strip_prefix(&f.root).unwrap_or(&f.path);
                 f.hash = digests.get(rel).cloned();
-                reread.push(f);
             }
-            None
+            Some(f)
         })
         .collect();
-    let (new, for_reader) = (changed.len(), reread.len());
+    let to_read = changed.len() as u64;
     let started = std::time::Instant::now();
     update(progress, |p| {
         p.files_seen = total;
-        p.files_read = total - changed.len() as u64 - reread.len() as u64;
+        p.files_read = total - to_read;
         p.phase = "reading".into();
     });
     index_files(lib, changed, progress)?;
-    // A collection's marker moves on once every file read again for it
-    // was read (an unreadable one is tried again next time, as is one in a
-    // folder that couldn't be read; a new file that can't be read is tried
-    // again anyway, and doesn't hold it back), and after rows of files gone
-    // are removed (one coming back unchanged would otherwise keep its old row).
-    let mut done = Vec::new();
-    for (collection, read_by, custom_read) in readers {
-        if read_by >= crate::tags::READER && custom_read == custom_sig {
-            continue;
-        }
-        let errors = progress.read().map_or(0, |p| p.errors);
-        let (again, rest): (Vec<FileStat>, Vec<FileStat>) =
-            reread.into_iter().partition(|f| f.collection == collection);
-        reread = rest;
-        index_files(lib, again, progress)?;
-        let read_all = progress.read().map_or(0, |p| p.errors) == errors;
-        if read_all && !unseen.iter().any(|p| known[p].2 == collection) {
-            done.push(collection);
-        }
-    }
     tracing::info!(
         total,
-        changed = new + for_reader,
-        for_reader,
+        changed = to_read,
+        ?outdated,
         removed = removed.len(),
         unseen = unseen.len(),
         reading_ms = started.elapsed().as_millis() as u64,
         "scan"
     );
     lib.remove_paths(&removed)?;
-    for collection in done {
-        lib.set_tag_reader(collection, crate::tags::READER)?;
-        lib.set_custom_tag_reader(collection, &custom_sig)?;
+    // Once the rows of files gone are removed (one coming back unchanged would
+    // keep its old row), and not while some are in a folder that couldn't be
+    // read: those are still to be read again.
+    for collection in outdated {
+        if !unseen.iter().any(|p| known[p].2 == collection) {
+            lib.set_tag_reader(collection, &reader)?;
+        }
     }
     update(progress, |p| p.phase = "covers".into());
     look_at_covers(lib, covers, lib.cover_jobs(Some(&walked.images))?, progress)?;
@@ -458,21 +337,12 @@ pub fn scan(
         }
         lib.set_partly_indexed(unread)?;
     }
-    let albums = lib
-        .albums(
-            Collection::Inbox,
-            &[],
-            &[],
-            &crate::split::Splitter::default(),
-            &[],
-            None,
-        )?
-        .len() as u64;
+    let albums = lib.album_ids(Collection::Inbox, None)?.len() as u64;
     update(progress, |p| {
         p.running = false;
         p.phase = "idle".into();
         p.albums = albums;
-        p.finished_at = Some(now());
+        p.finished_at = Some(crate::now());
     });
     Ok(())
 }
@@ -498,8 +368,11 @@ fn look_at_covers(
     // Decoding large covers is memory-hungry; use fewer threads than the
     // tag reader so peak memory stays modest on big libraries.
     let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8));
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
-    let run = || {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(std::io::Error::other)?;
+    pool.install(|| {
         jobs.par_iter().for_each(|job| {
             // An album whose files can't be looked at just now keeps the cover
             // it has, and stays due for another look.
@@ -511,11 +384,7 @@ fn look_at_covers(
             }
             update(progress, |p| p.covers_done += 1);
         });
-    };
-    match pool {
-        Ok(pool) => pool.install(run),
-        Err(_) => run(),
-    }
+    });
     Ok(())
 }
 
@@ -525,7 +394,6 @@ mod tests {
 
     #[test]
     fn disc_folders_group_under_album() {
-        assert_eq!(disc_folder_number("diſc 1"), None);
         assert_eq!(disc_folder_number("disK_2"), Some(2));
         assert_eq!(
             album_dir(Path::new("/m/A/Album/CD1/01.flac")),

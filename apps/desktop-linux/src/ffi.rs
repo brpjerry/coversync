@@ -18,12 +18,6 @@ pub mod qt {
         storage_dir: String,
         /// Where it keeps its HTTP cache.
         cache_dir: String,
-        /// Clear the HTTP cache before the first page loads.
-        clear_cache: bool,
-        /// Print pages' console messages (debug builds).
-        console: bool,
-        /// The script that passes the commands of the app's own pages on.
-        relay_script: String,
         /// The Content-Security-Policy of the app's own pages.
         csp: String,
         /// The scheme of the app's own pages.
@@ -34,9 +28,6 @@ pub mod qt {
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
-        /// The app's icon as a file, for notifications on a desktop that has
-        /// no icon by the app's ID; empty if there is none.
-        icon_file: String,
     }
 
     /// A two-finger movement, as the window saw it: when (the device's time
@@ -49,32 +40,10 @@ pub mod qt {
         y: f64,
     }
 
-    /// Momentum's settings (`cpp/momentum.h`), in seconds.
-    struct Tuning {
-        /// The coast's speed falls to 1/e in this time.
-        tau: f64,
-        /// How far back the speed on screen is weighted.
-        recent: f64,
-        /// The movement a lift's last report is taken to hold; 0 ignores its
-        /// size.
-        lift_lag: f64,
-        /// How fast the coast moves from the speed on screen to the fingers'.
-        blend: f64,
-    }
-
-    /// Whether a coast starts, from which speed on screen, towards which
-    /// speed of the fingers'.
-    struct CoastStart {
-        starts: bool,
-        shown_x: f64,
-        shown_y: f64,
-        fingers_x: f64,
-        fingers_y: f64,
-    }
-
     /// A coast under way: the fingers' speed, slowing; what the speed on
     /// screen had over or under it, fading; and the fraction of an angle unit
     /// not sent yet.
+    #[derive(Clone, Copy)]
     struct CoastState {
         velocity_x: f64,
         velocity_y: f64,
@@ -151,14 +120,6 @@ pub mod qt {
         /// `RenderProcessTerminationStatus`.
         fn render_terminated(status: i32, exit_code: i32);
 
-        /// The address to hand to the default browser for a link that would
-        /// open a new window, or nothing if it isn't one for the browser.
-        fn browser_url(uri: &str) -> String;
-
-        /// The HTTP cache clear that [`Options::clear_cache`] asked for has
-        /// ended.
-        fn cache_cleared(cleared: bool);
-
         /// The first page is on its way.
         fn started();
 
@@ -175,28 +136,20 @@ pub mod qt {
         /// it asks for the permission.
         fn may_notify(origin: &str) -> bool;
 
-        /// Whether a notification from the page at `origin` is shown now.
-        /// `window_active` says whether the window has the focus.
-        fn shows_notification(origin: &str, window_active: bool) -> bool;
-
-        /// Whether the desktop has anything to show notifications with:
-        /// said once, soon after the window opens.
-        fn notifications_found(available: bool);
-
         // Momentum's arithmetic: see `crate::momentum`.
 
         fn momentum_looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> bool;
-        /// `holding` says whether `(held_x, held_y)` is a report held back.
+        /// Whether a coast starts, which `state` then is. `holding` says
+        /// whether `(held_x, held_y)` is a report held back.
         fn momentum_coast_start(
             samples: &[Sample],
             holding: bool,
             held_x: f64,
             held_y: f64,
             now: f64,
-            tuning: &Tuning,
-        ) -> CoastStart;
-        fn momentum_coast_state(start: &CoastStart) -> CoastState;
-        fn momentum_coast_step(state: &mut CoastState, dt: f64, tuning: &Tuning) -> CoastStep;
+            state: &mut CoastState,
+        ) -> bool;
+        fn momentum_coast_step(state: &mut CoastState, dt: f64) -> CoastStep;
     }
 }
 
@@ -212,67 +165,27 @@ fn app_page_body(path: &str) -> &'static [u8] {
 }
 
 fn bridge_request(id: u64, initiator: &str, page: &str, body: &[u8]) {
-    match App::get() {
-        Some(app) => app.on_request(id, initiator, page, body),
-        None => crate::bridge::Reply::new(id).err(coversync_desktop_core::Problem::new(
-            "Not ready",
-            "The app is still starting.",
-        )),
-    }
+    App::get().on_request(id, initiator, page, body);
 }
 
 fn render_terminated(status: i32, exit_code: i32) {
-    if let Some(app) = App::get() {
-        app.render_terminated(status, exit_code);
-    }
-}
-
-fn browser_url(uri: &str) -> String {
-    match coversync_desktop_core::links::for_browser(uri) {
-        Some(url) => url.into(),
-        None => {
-            tracing::info!("not opening {uri}: only web links go to the browser");
-            String::new()
-        }
-    }
-}
-
-fn cache_cleared(cleared: bool) {
-    if let Some(app) = App::get() {
-        app.cache_cleared(cleared);
-    }
+    App::get().render_terminated(status, exit_code);
 }
 
 fn started() {
-    if let Some(app) = App::get() {
-        app.started();
-    }
+    App::get().started();
 }
 
 fn answered(id: u64, accepted: bool) {
-    if let Some(app) = App::get() {
-        app.answered(id, accepted);
-    }
+    App::get().answered(id, accepted);
 }
 
 fn folder_chosen(id: u64, path: &str, available: bool) {
-    if let Some(app) = App::get() {
-        app.folder_chosen(id, path, available);
-    }
+    App::get().folder_chosen(id, path, available);
 }
 
 fn may_notify(origin: &str) -> bool {
-    App::get().is_some_and(|app| app.may_notify(origin))
-}
-
-fn shows_notification(origin: &str, window_active: bool) -> bool {
-    App::get().is_some_and(|app| app.shows_notification(origin, window_active))
-}
-
-fn notifications_found(available: bool) {
-    if let Some(app) = App::get() {
-        app.notifications_found(available);
-    }
+    App::get().may_notify(origin)
 }
 
 fn momentum_looks_like_lift_flush(samples: &[qt::Sample], dx: f64, dy: f64, now: f64) -> bool {
@@ -285,15 +198,15 @@ fn momentum_coast_start(
     held_x: f64,
     held_y: f64,
     now: f64,
-    tuning: &qt::Tuning,
-) -> qt::CoastStart {
-    momentum::coast_start(samples, holding.then_some((held_x, held_y)), now, tuning)
+    state: &mut qt::CoastState,
+) -> bool {
+    let start = momentum::coast_start(samples, holding.then_some((held_x, held_y)), now);
+    if let Some(start) = start {
+        *state = start;
+    }
+    start.is_some()
 }
 
-fn momentum_coast_state(start: &qt::CoastStart) -> qt::CoastState {
-    momentum::coast_state(start)
-}
-
-fn momentum_coast_step(state: &mut qt::CoastState, dt: f64, tuning: &qt::Tuning) -> qt::CoastStep {
-    momentum::coast_step(state, dt, tuning)
+fn momentum_coast_step(state: &mut qt::CoastState, dt: f64) -> qt::CoastStep {
+    momentum::coast_step(state, dt)
 }

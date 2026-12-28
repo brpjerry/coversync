@@ -11,8 +11,7 @@ use serde::Serialize;
 
 use crate::Shared;
 use crate::api::{
-    ApiResult, Placing, exclusively, moves_put_back, named, put_in_place, reclaim_copies,
-    record_copy,
+    ApiResult, Placing, exclusively, named, put_in_place, reclaim_copies, record_copy,
 };
 
 #[derive(Debug, Serialize)]
@@ -74,9 +73,7 @@ pub async fn undo_saves(state: &Shared, mut saves: Vec<i64>) -> ApiResult<Undone
 }
 
 fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave> {
-    let files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
     reclaim_copies(&s.lib)?;
-    moves_put_back(s, "undone")?;
     let saved = s.lib.saved_tracks(id)?;
     let root = s.lib.library_folder()?.ok_or(Error::NotFound)?;
     // As the index has them on disk, too: a file changed since the last scan
@@ -89,7 +86,7 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
     } in &saved
     {
         let same = scan::stat(file.to.clone(), &root, coversync_core::Collection::Library)
-            .is_some_and(|now| (now.size, now.mtime_ns) == (*size, *mtime_ns));
+            .is_ok_and(|now| (now.size, now.mtime_ns) == (*size, *mtime_ns));
         if !same {
             return Err(Error::Conflict(format!(
                 "{} has changed since this save, so it wasn't undone.",
@@ -112,16 +109,16 @@ fn undo_save(s: &crate::AppState, id: i64) -> coversync_core::Result<UndoneSave>
             Ok(())
         })
         .map_err(|e| named(&file.to, e))?;
-        prepared.push((*id, root.clone(), copy));
+        prepared.push((*id, copy));
     }
     let done = put_in_place(
         s,
-        files,
         Placing {
+            root,
             tracks: saved.iter().map(|t| t.id).collect(),
             prepared,
             recorded,
-            plan: Some(plan),
+            plan,
             kept: None,
             undoes: Some(id),
         },

@@ -1,12 +1,10 @@
-//! Appearance settings: how the album browser looks, from which tags the
-//! top bar's sort menu offers and the sidebar filters by to how big the
-//! album grid's covers are.
+//! Appearance settings: the album browser's sorts, filters and cover size.
 
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Result, rules};
+use crate::rules::{self, GroupInfo, KindInfo};
 
 /// Sort by when an album's files appeared in their folder.
 pub const ADDED: &str = "added";
@@ -20,8 +18,6 @@ pub const DEFAULT_TABS: &[&str] = &["album_artist", "album", "date", ADDED];
 /// key needs a per-album value from the index (`Album::sort_values`).
 pub const BUILT_IN: &[&str] = &["album_artist", "album", "date", "genre", ADDED];
 
-const MAX_TABS: usize = 16;
-
 /// Tags the sidebar filters by until Appearance says otherwise; the first is
 /// the one its dropdown starts on.
 pub const DEFAULT_FILTERS: &[&str] = &["genre", "album_artist", "date", ATTENTION];
@@ -29,100 +25,56 @@ pub const DEFAULT_FILTERS: &[&str] = &["genre", "album_artist", "date", ATTENTIO
 /// Long free text, of no use for picking albums by.
 const NOT_FILTERABLE: &[&str] = &["lyrics", "acoustid_fingerprint"];
 
-/// Sixteen tags, and Needs attention and Collection.
-const MAX_FILTERS: usize = 18;
-
 /// The narrowest an album grid cover may be, in CSS pixels.
 pub const MIN_COVER_SIZE: u32 = 120;
 pub const DEFAULT_COVER_SIZE: u32 = 176;
 pub const MAX_COVER_SIZE: u32 = 320;
 
-/// The cover size range, for the Appearance screen's slider.
-#[derive(Debug, Serialize)]
-pub struct CoverSizes {
-    pub min: u32,
-    pub max: u32,
-    pub default: u32,
-}
-
-pub const COVER_SIZES: CoverSizes = CoverSizes {
-    min: MIN_COVER_SIZE,
-    max: MAX_COVER_SIZE,
-    default: DEFAULT_COVER_SIZE,
-};
-
-/// A tag the album browser can sort or filter by.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Sortable {
-    pub id: String,
-    pub label: String,
-    pub group: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct SortGroup {
-    pub id: String,
-    pub label: String,
-}
-
 /// The group of what only coversync knows about an album.
 const LIBRARY: &str = "library";
 
+fn library_kind(id: &str, label: &str) -> KindInfo {
+    KindInfo {
+        id: id.to_string(),
+        label: label.to_string(),
+        group: LIBRARY.to_string(),
+    }
+}
+
 /// The text tag kinds, in their groups, but for Collection (a filter of the
 /// Library's own).
-fn tags(custom: &[rules::CustomTag]) -> Vec<Sortable> {
+fn tags(custom: &[rules::CustomTag]) -> impl Iterator<Item = KindInfo> {
     rules::all_kinds(custom)
         .into_iter()
         .filter(|k| !rules::NOT_EDITABLE.contains(&k.id.as_str()) && k.id != rules::COLLECTION)
-        .map(|k| Sortable {
-            id: k.id,
-            label: k.label,
-            group: k.group,
-        })
-        .collect()
 }
 
 /// Everything the sort menu can offer: "Recently added" and the text tag kinds.
-pub fn sortable(custom: &[rules::CustomTag]) -> Vec<Sortable> {
-    let added = Sortable {
-        id: ADDED.to_string(),
-        label: "Recently added".to_string(),
-        group: LIBRARY.to_string(),
-    };
-    std::iter::once(added).chain(tags(custom)).collect()
+pub fn sortable(custom: &[rules::CustomTag]) -> Vec<KindInfo> {
+    std::iter::once(library_kind(ADDED, "Recently added"))
+        .chain(tags(custom))
+        .collect()
 }
 
 /// Everything the sidebar can filter by: what albums need and their
 /// collection, then the text tag kinds, less long free text.
-pub fn filterable(custom: &[rules::CustomTag]) -> Vec<Sortable> {
+pub fn filterable(custom: &[rules::CustomTag]) -> Vec<KindInfo> {
     let own = [
-        Sortable {
-            id: ATTENTION.to_string(),
-            label: "Needs attention".to_string(),
-            group: LIBRARY.to_string(),
-        },
-        Sortable {
-            id: rules::COLLECTION.to_string(),
-            label: "Collection".to_string(),
-            group: LIBRARY.to_string(),
-        },
+        library_kind(ATTENTION, "Needs attention"),
+        library_kind(rules::COLLECTION, "Collection"),
     ];
-    let tags = tags(custom)
-        .into_iter()
-        .filter(|s| !NOT_FILTERABLE.contains(&s.id.as_str()));
+    let tags = tags(custom).filter(|k| !NOT_FILTERABLE.contains(&k.id.as_str()));
     own.into_iter().chain(tags).collect()
 }
 
-pub fn groups(custom: &[rules::CustomTag]) -> Vec<SortGroup> {
-    let mut out = vec![SortGroup {
+pub fn groups(custom: &[rules::CustomTag]) -> Vec<GroupInfo> {
+    let mut groups = rules::all_groups(custom);
+    let library = GroupInfo {
         id: LIBRARY.to_string(),
         label: "Library".to_string(),
-    }];
-    out.extend(rules::all_groups(custom).into_iter().map(|g| SortGroup {
-        id: g.id,
-        label: g.label,
-    }));
-    out
+    };
+    groups.insert(0, library);
+    groups
 }
 
 fn default_tabs() -> Vec<String> {
@@ -152,60 +104,20 @@ impl Default for AppearanceSetup {
 }
 
 impl AppearanceSetup {
-    /// Keep known keys once, in the order given, and the cover size in range.
-    pub fn normalize(mut self, custom: &[rules::CustomTag]) -> Result<Self> {
-        self.cover_size = self.cover_size.clamp(MIN_COVER_SIZE, MAX_COVER_SIZE);
-        if self.sort_tabs.is_empty() {
-            return Err(Error::Invalid(
-                "At least one sort option is required.".into(),
-            ));
-        }
-        let known = sortable(custom);
-        if let Some(bad) = self
-            .sort_tabs
-            .iter()
-            .find(|t| !known.iter().any(|s| s.id == **t))
-        {
-            return Err(Error::Invalid(format!("Can't sort by '{bad}'.")));
-        }
-        let mut seen = HashSet::new();
-        self.sort_tabs.retain(|t| seen.insert(t.clone()));
-        if self.sort_tabs.len() > MAX_TABS {
-            return Err(Error::Invalid(format!(
-                "At most {MAX_TABS} sort options are allowed in the sort menu."
-            )));
-        }
-        let filterable = filterable(custom);
-        if let Some(bad) = self
-            .filter_tags
-            .iter()
-            .find(|t| !filterable.iter().any(|s| s.id == **t))
-        {
-            return Err(Error::Invalid(format!(
-                "'{bad}' can't be used as a tag filter."
-            )));
-        }
-        let mut seen = HashSet::new();
-        self.filter_tags.retain(|t| seen.insert(t.clone()));
-        if self.filter_tags.len() > MAX_FILTERS {
-            return Err(Error::Invalid(format!(
-                "At most {MAX_FILTERS} filters are allowed in the sidebar."
-            )));
-        }
-        Ok(self)
-    }
-
-    /// Drop any saved sort/filter keys that are no longer defined (e.g. a
-    /// custom tag removed from Library setup).
-    pub fn prune_unknown(mut self, custom: &[rules::CustomTag]) -> Self {
-        let known = sortable(custom);
-        self.sort_tabs.retain(|t| known.iter().any(|s| s.id == *t));
+    /// Keeps each known key once, in the order given, and the cover size in
+    /// range. A key that's gone, such as a custom tag since removed, is
+    /// dropped; a sort menu left empty gets the default one.
+    pub fn normalize(mut self, custom: &[rules::CustomTag]) -> Self {
+        let keep_known = |keys: &mut Vec<String>, known: Vec<KindInfo>| {
+            let mut left: HashSet<String> = known.into_iter().map(|k| k.id).collect();
+            keys.retain(|k| left.remove(k));
+        };
+        keep_known(&mut self.sort_tabs, sortable(custom));
+        keep_known(&mut self.filter_tags, filterable(custom));
         if self.sort_tabs.is_empty() {
             self.sort_tabs = default_tabs();
         }
-        let filterable = filterable(custom);
-        self.filter_tags
-            .retain(|t| filterable.iter().any(|s| s.id == *t));
+        self.cover_size = self.cover_size.clamp(MIN_COVER_SIZE, MAX_COVER_SIZE);
         self
     }
 
@@ -228,8 +140,9 @@ impl AppearanceSetup {
 mod tests {
     use super::*;
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn defaults_and_validation() {
+    fn known_sorts_are_kept_once_and_the_rest_dropped() {
         let d = AppearanceSetup::default();
         assert_eq!(d.sort_tabs, DEFAULT_TABS);
         assert!(d.extra_sort_keys().is_empty());
@@ -237,18 +150,19 @@ mod tests {
             sort_tabs: t.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        let s = tabs(&["label", "date", "label"]).normalize(&[]).unwrap();
+        let s = tabs(&["label", "nope", "date", "label", "rating"]).normalize(&[]);
         assert_eq!(s.sort_tabs, ["label", "date"]);
         assert_eq!(s.extra_sort_keys(), ["label"]);
-        assert!(tabs(&[]).normalize(&[]).is_err());
-        assert!(tabs(&["rating"]).normalize(&[]).is_err());
-        assert!(tabs(&["nope"]).normalize(&[]).is_err());
+        // The menu always has a sort.
+        assert_eq!(tabs(&[]).normalize(&[]).sort_tabs, DEFAULT_TABS);
+        assert_eq!(tabs(&["nope"]).normalize(&[]).sort_tabs, DEFAULT_TABS);
         let parsed: AppearanceSetup = serde_json::from_str("{}").unwrap();
         assert_eq!(parsed, d);
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn filter_tags_are_validated() {
+    fn known_filters_are_kept_once_and_the_rest_dropped() {
         let d = AppearanceSetup::default();
         assert_eq!(d.filter_tags, DEFAULT_FILTERS);
         assert_eq!(d.filter_keys(), DEFAULT_FILTERS);
@@ -256,15 +170,12 @@ mod tests {
             filter_tags: t.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         };
-        let s = filters(&["label", "genre", "label"])
-            .normalize(&[])
-            .unwrap();
-        assert_eq!(s.filter_tags, ["label", "genre"]);
+        let s = filters(&[
+            "label", "added", "genre", "lyrics", "label", "rating", "nope",
+        ]);
+        assert_eq!(s.normalize(&[]).filter_tags, ["label", "genre"]);
         // The sidebar can go without filters, unlike the sort menu without sorts.
-        assert!(filters(&[]).normalize(&[]).unwrap().filter_tags.is_empty());
-        for bad in ["added", "lyrics", "rating", "nope"] {
-            assert!(filters(&[bad]).normalize(&[]).is_err(), "{bad}");
-        }
+        assert!(filters(&[]).normalize(&[]).filter_tags.is_empty());
         // Needs attention and Collection filter, with the Library's own, and don't sort.
         let own: Vec<_> = filterable(&[])
             .into_iter()
@@ -278,9 +189,6 @@ mod tests {
                 .iter()
                 .all(|f| own.contains(&f.id) || sortable(&[]).iter().any(|s| s.id == f.id))
         );
-        // Settings saved before tag filters existed get the defaults.
-        let old: AppearanceSetup = serde_json::from_str(r#"{"sort_tabs":["genre"]}"#).unwrap();
-        assert_eq!(old.filter_tags, DEFAULT_FILTERS);
     }
 
     #[test]
@@ -291,18 +199,11 @@ mod tests {
                 ..Default::default()
             }
             .normalize(&[])
-            .unwrap()
             .cover_size
         };
         assert_eq!(AppearanceSetup::default().cover_size, DEFAULT_COVER_SIZE);
         assert_eq!(size(240), 240);
         assert_eq!(size(10), MIN_COVER_SIZE);
         assert_eq!(size(4000), MAX_COVER_SIZE);
-        // Settings saved before cover sizes existed keep their tabs.
-        let old: AppearanceSetup = serde_json::from_str(r#"{"sort_tabs":["genre"]}"#).unwrap();
-        assert_eq!(
-            (old.sort_tabs[0].as_str(), old.cover_size),
-            ("genre", DEFAULT_COVER_SIZE)
-        );
     }
 }

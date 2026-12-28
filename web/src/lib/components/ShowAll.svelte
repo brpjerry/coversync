@@ -22,8 +22,8 @@
 	<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class={['chev', { open }]}><ChevronRight size={15} /></span>
 		{open ? label.replace(/^Show all/, 'Hide') : label}
-		{#if count !== undefined && !open}<span class="count tabular">{count}</span>{/if}
-		{#if badge && !open}<span class="badge">{badge}</span>{/if}
+		{#if count !== undefined && !open}<span class="pill tabular">{count}</span>{/if}
+		{#if badge && !open}<span class="pill badge">{badge}</span>{/if}
 	</button>
 	{#if open}
 		<div class="content" transition:slide={{ duration: 280, easing: cubicOut }}>
@@ -59,18 +59,7 @@
 	.chev.open {
 		transform: rotate(90deg);
 	}
-	.count {
-		padding: 0 7px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		color: var(--text-3);
-		background: var(--surface-hover);
-	}
 	.badge {
-		padding: 0 8px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
 		color: var(--accent);
 		background: color-mix(in oklab, var(--accent) 16%, transparent);
 	}

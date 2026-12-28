@@ -5,7 +5,7 @@ use coversync_core::inbox::IngestMode;
 use coversync_core::rules::CustomTag;
 use coversync_core::substitute::Substitution;
 use coversync_core::template::Template;
-use coversync_core::{InboxSetup, LibrarySetup, inbox, upload};
+use coversync_core::{InboxSetup, LibrarySetup, inbox};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -27,14 +27,15 @@ pub(crate) fn apply_library_setup(
     // with `before`'s custom tags.
     for dev in s
         .auth
+        .store
         .devices()?
         .into_iter()
         .filter(|d| d.revoked_at.is_none())
     {
-        if let Some(sync) = s.auth.device_sync(dev.id)?
+        if let Some(sync) = s.auth.store.device_sync(dev.id)?
             && let Some(structure) = sync.settings.structure.as_deref()
-            && Template::parse_stored_with_custom(structure, &before.rules.custom_tags).is_ok()
-            && let Err(e) = Template::parse_stored_with_custom(structure, &setup.rules.custom_tags)
+            && Template::parse(structure, &before.rules.custom_tags).is_ok()
+            && let Err(e) = Template::parse(structure, &setup.rules.custom_tags)
         {
             return Err(coversync_core::Error::Invalid(format!(
                 "Device '{}' has a folder structure incompatible with these custom tags ({e}).",
@@ -44,18 +45,7 @@ pub(crate) fn apply_library_setup(
     }
     must_be_folder(setup.folder.as_deref(), "library folder")?;
     let inbox_setup = s.lib.inbox_setup()?;
-    inbox::check_folders(inbox_setup.folder.as_deref(), setup.folder.as_deref())?;
-    inbox::check_uploads(
-        inbox_setup.uploads.as_deref(),
-        inbox_setup.folder.as_deref(),
-        setup.folder.as_deref(),
-    )?;
-    inbox::check_trash(
-        inbox_setup.trash.as_deref(),
-        inbox_setup.folder.as_deref(),
-        inbox_setup.uploads_folder().as_deref(),
-        setup.folder.as_deref(),
-    )?;
+    inbox::check_folders(&inbox_setup, setup.folder.as_deref())?;
     let saved = s.lib.set_library_setup(setup.clone())?;
     // Suggestions joined, split or substituted the old way shouldn't linger.
     if before.rules.separator != saved.rules.separator
@@ -75,7 +65,7 @@ pub(crate) fn apply_library_setup(
     }
     let adopted = saved != setup;
     Ok((
-        setup_response(saved, adopted, s.lib.library_problem()?),
+        setup_response(saved, adopted, s.lib.library_problem()),
         rescan,
     ))
 }
@@ -145,8 +135,7 @@ pub struct LibrarySetupPatch {
     pub hide_tracks: Option<HideTracksPatch>,
 }
 
-/// Atomically read, patch, validate, and save Library setup under the jobs lock.
-/// Returns `(SetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_library_setup(
     state: &Shared,
     patch: LibrarySetupPatch,
@@ -238,25 +227,13 @@ pub(crate) fn apply_inbox_setup(
     }
     must_be_folder(setup.uploads.as_deref(), "uploads folder")?;
     if let Some(u) = &setup.uploads {
-        upload::check_parent(std::path::Path::new(u))?;
+        inbox::check_parent(std::path::Path::new(u), "uploads")?;
     }
-    let library = s.lib.library_setup()?.folder;
-    inbox::check_folders(setup.folder.as_deref(), library.as_deref())?;
-    inbox::check_uploads(
-        setup.uploads.as_deref(),
-        setup.folder.as_deref(),
-        library.as_deref(),
-    )?;
     must_be_folder(setup.trash.as_deref(), "trash folder")?;
     if let Some(t) = &setup.trash {
-        coversync_core::trash::check_parent(std::path::Path::new(t))?;
+        inbox::check_parent(std::path::Path::new(t), "trash")?;
     }
-    inbox::check_trash(
-        setup.trash.as_deref(),
-        setup.folder.as_deref(),
-        setup.uploads_folder().as_deref(),
-        library.as_deref(),
-    )?;
+    inbox::check_folders(&setup, s.lib.library_setup()?.folder.as_deref())?;
     if let Some(key) = key {
         s.lib.set_acoustid_key(key.as_deref())?;
     }
@@ -272,18 +249,16 @@ pub(crate) fn apply_inbox_setup(
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutofillPatch {
-    pub album_artist_from_artist: Option<bool>,
-    pub various_artists: Option<bool>,
-    pub artist_from_album_artist: Option<bool>,
+    /// Artist and album artist from each other ("Various Artists" when the tracks' artists differ).
+    pub artists_from_each_other: Option<bool>,
+    /// Album-wide tags some tracks have, copied to the rest when they agree.
     pub album_tags_from_tracks: Option<bool>,
-    pub single_track: Option<bool>,
-    pub single_disc: Option<bool>,
-    pub disc_from_folder: Option<bool>,
-    pub totals: Option<bool>,
-    pub track_from_file_name: Option<bool>,
-    pub title_from_file_name: Option<bool>,
-    pub album_from_folder: Option<bool>,
-    pub year_from_folder: Option<bool>,
+    /// Track 1 of 1, disc 1 of 1, disc numbers from CD1 / Disc 2 folders, and totals.
+    pub numbers_and_totals: Option<bool>,
+    /// Track and disc number and title from the file name.
+    pub number_and_title_from_file_name: Option<bool>,
+    /// Album and year from the album folder's name.
+    pub album_and_year_from_folder: Option<bool>,
 }
 
 /// Changes to the Smart suggestions toggles; omitted fields stay unchanged.
@@ -322,8 +297,7 @@ pub struct InboxSetupPatch {
     pub trash_days: Option<u32>,
 }
 
-/// Atomically read, patch, validate, and save Inbox setup under the jobs lock.
-/// Returns `(InboxSetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_inbox_setup(
     state: &Shared,
     patch: InboxSetupPatch,
@@ -337,18 +311,11 @@ pub async fn patch_inbox_setup(
         if let Some(autofill) = patch.autofill {
             apply!(
                 autofill => setup.autofill,
-                album_artist_from_artist,
-                various_artists,
-                artist_from_album_artist,
+                artists_from_each_other,
                 album_tags_from_tracks,
-                single_track,
-                single_disc,
-                disc_from_folder,
-                totals,
-                track_from_file_name,
-                title_from_file_name,
-                album_from_folder,
-                year_from_folder,
+                numbers_and_totals,
+                number_and_title_from_file_name,
+                album_and_year_from_folder,
             );
         }
         if let Some(suggestions) = patch.suggestions {

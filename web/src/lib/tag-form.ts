@@ -89,81 +89,8 @@ export function invalid(kind: string, value: string): boolean {
 	const v = value.replace(/\u0085/g, '\t').trim();
 	if (!v) return false;
 	if (NUMERIC.has(kind)) return !/^\d+(\/\d+)?$/.test(v);
-	if (kind === 'date') return !/^(?=[ \d]*\d)[ \d]{4}[\d\-.: TZ]*$/.test(v);
+	if (kind === 'date') return !/^\d{4}[\d\-.: TZ]*$/.test(v);
 	return false;
-}
-
-/**
- * Edits whose save was refused because the album had changed elsewhere,
- * kept to put on top of the album as it is now.
- */
-export interface TagDraft {
-	/** The values the edits were made on. */
-	base: Values;
-	/** The edits, by track (see `edits`). */
-	edits: Values;
-	/** Where each track's file was: an id freed by a removed track can name a new one. */
-	paths: Record<number, string>;
-}
-
-/** A track as an album's details list it: where its file is, and was. */
-export interface PlacedTrack {
-	id: number;
-	rel_path: string;
-	/** Paths a tag save moved it from. */
-	moved_from?: string[];
-}
-
-/**
- * Whether `tracks` still have the draft's track `id`: under that id and at
- * the same path, or one a save moved it from, as an id freed by a track
- * removed can name a new one.
- */
-export function stillHere(draft: TagDraft, tracks: PlacedTrack[], id: number): boolean {
-	const was = draft.paths[id];
-	return tracks.some(
-		(t) => t.id === id && (t.rel_path === was || (t.moved_from ?? []).includes(was))
-	);
-}
-
-/** How many tracks a draft edited that `tracks` no longer have: those edits can't be put back. */
-export function lostTracks(draft: TagDraft, tracks: PlacedTrack[]): number {
-	return Object.keys(draft.edits).filter((id) => !stillHere(draft, tracks, +id)).length;
-}
-
-/** `values` with a kept draft's edits on top, on the tracks `here` says are still the same. */
-export function withKept(values: Values, kept: TagDraft, here: (id: number) => boolean): Values {
-	for (const [id, edited] of Object.entries(kept.edits)) {
-		if (!here(+id)) continue;
-		values[+id] ??= {};
-		Object.assign(values[+id], edited);
-	}
-	return values;
-}
-
-/**
- * What changed elsewhere since a kept draft was made: each track's kinds
- * whose value differs from the draft's base, with the value it had then;
- * null for a track that has joined since (or isn't the same one).
- */
-export function changedElsewhere(
-	kept: TagDraft,
-	now: Values,
-	here: (id: number) => boolean
-): Record<number, Record<string, string | null>> {
-	const out: Record<number, Record<string, string | null>> = {};
-	for (const [key, values] of Object.entries(now)) {
-		const id = +key;
-		const old = here(id) ? kept.base[id] : undefined;
-		const kinds = new Set([...Object.keys(values), ...Object.keys(old ?? {})]);
-		const fields: Record<string, string | null> = {};
-		for (const kind of kinds) {
-			const was = old ? (old[kind] ?? '') : null;
-			if (was !== (values[kind] ?? '')) fields[kind] = was;
-		}
-		if (Object.keys(fields).length) out[id] = fields;
-	}
-	return out;
 }
 
 /**

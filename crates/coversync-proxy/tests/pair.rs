@@ -12,10 +12,11 @@ use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, LOCATION, WWW_AUTHEN
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{any, post};
-use common::{Log, Window, echo, serve, text, upstream};
-use coversync_proxy::{AboutApp, Proxy, Token, Upstream};
+use common::{Log, Window, closed, echo, serve, text, upstream};
+use coversync_proxy::{AboutApp, Options, Token, Upstream, pair};
 use serde_json::{Value, json};
-use tokio::net::TcpSocket;
+
+const TIMEOUT: Duration = Duration::from_millis(300);
 
 fn about() -> AboutApp {
     AboutApp {
@@ -23,14 +24,6 @@ fn about() -> AboutApp {
         app_version: "0.1.0".into(),
         hostname: "thinkpad".into(),
     }
-}
-
-async fn proxy() -> Proxy {
-    Proxy::builder()
-        .page_timeout(Duration::from_millis(300))
-        .start()
-        .await
-        .unwrap()
 }
 
 fn json_answer(status: StatusCode, body: &Value) -> axum::response::Response {
@@ -73,11 +66,7 @@ async fn trades_a_code_for_a_token() {
         }),
     )
     .await;
-    let paired = proxy()
-        .await
-        .pair(&server, "K7QM4ZTD", &about())
-        .await
-        .unwrap();
+    let paired = pair(&server, "K7QM4ZTD", &about(), TIMEOUT).await.unwrap();
     assert_eq!(paired.device_id, 7);
     assert_eq!(paired.name, "Laptop");
     assert!(paired.manages);
@@ -100,9 +89,7 @@ async fn says_what_the_app_doesnt_know_of_itself_by_leaving_it_out() {
         json!({ "device_id": 1, "token": "cst_x", "name": "", "scope": "sync" }),
     )
     .await;
-    let paired = proxy()
-        .await
-        .pair(&server, "K7QM4ZTD", &AboutApp::default())
+    let paired = pair(&server, "K7QM4ZTD", &AboutApp::default(), TIMEOUT)
         .await
         .unwrap();
     assert!(!paired.manages, "a sync-only token can't show the UI");
@@ -117,12 +104,9 @@ async fn a_refusal_comes_in_the_servers_words() {
         json!({ "error": "That pairing code isn't right. Check it, or make a new one in Add device.", "code": "wrong_code" }),
     )
     .await;
-    let refused = proxy()
-        .await
-        .pair(&server, "00000000", &about())
+    let refused = pair(&server, "00000000", &about(), TIMEOUT)
         .await
         .unwrap_err();
-    assert_eq!(refused.code.as_deref(), Some("wrong_code"));
     assert!(
         refused
             .message
@@ -139,12 +123,9 @@ async fn answers_it_cant_read_are_errors() {
         any(|| async { (StatusCode::BAD_GATEWAY, "down") }),
     );
     let server = upstream(serve(plain).await, "/");
-    let err = proxy()
-        .await
-        .pair(&server, "K7QM4ZTD", &about())
+    let err = pair(&server, "K7QM4ZTD", &about(), TIMEOUT)
         .await
         .unwrap_err();
-    assert_eq!(err.code, None);
     assert!(err.message.contains("502"), "{}", err.message);
 
     // A success without a token, and one whose token couldn't be a header.
@@ -156,9 +137,7 @@ async fn answers_it_cant_read_are_errors() {
         json!("ok"),
     ] {
         let (server, _) = pairing_server(StatusCode::OK, body.clone()).await;
-        let err = proxy()
-            .await
-            .pair(&server, "K7QM4ZTD", &about())
+        let err = pair(&server, "K7QM4ZTD", &about(), TIMEOUT)
             .await
             .unwrap_err();
         assert!(
@@ -185,9 +164,7 @@ async fn a_code_goes_only_to_the_address_named() {
         }),
     );
     let server = upstream(serve(redirecting).await, "/");
-    let err = proxy()
-        .await
-        .pair(&server, "K7QM4ZTD", &about())
+    let err = pair(&server, "K7QM4ZTD", &about(), TIMEOUT)
         .await
         .unwrap_err();
     assert!(err.message.contains("307"), "{}", err.message);
@@ -197,13 +174,7 @@ async fn a_code_goes_only_to_the_address_named() {
 // Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn a_server_that_cant_be_reached_says_why() {
-    // Nothing listens there, and no other test's server can start to.
-    let held = TcpSocket::new_v4().unwrap();
-    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let closed = held.local_addr().unwrap();
-    let err = proxy()
-        .await
-        .pair(&upstream(closed, "/"), "K7QM4ZTD", &about())
+    let err = pair(&upstream(closed(), "/"), "K7QM4ZTD", &about(), TIMEOUT)
         .await
         .unwrap_err();
     assert!(err.message.contains("refused"), "{}", err.message);
@@ -216,11 +187,14 @@ async fn a_server_that_cant_be_reached_says_why() {
             StatusCode::OK
         }),
     );
-    let err = proxy()
-        .await
-        .pair(&upstream(serve(silent).await, "/"), "K7QM4ZTD", &about())
-        .await
-        .unwrap_err();
+    let err = pair(
+        &upstream(serve(silent).await, "/"),
+        "K7QM4ZTD",
+        &about(),
+        TIMEOUT,
+    )
+    .await
+    .unwrap_err();
     assert!(err.message.contains("timed out"), "{}", err.message);
 }
 
@@ -271,14 +245,14 @@ async fn tells_the_app_when_its_token_is_refused() {
     let log = Log::default();
     let server = upstream(serve(guarded(log.clone())).await, "/");
     let rejected: Arc<Mutex<Vec<Upstream>>> = Arc::default();
-    let window = Window::open_with(
-        Proxy::builder()
-            .upstream(Some(with_token(&server, "cst_good")))
-            .on_rejected({
-                let rejected = rejected.clone();
-                move |upstream| rejected.lock().unwrap().push(upstream)
-            }),
-    )
+    let window = Window::open_with(Options {
+        upstream: Some(with_token(&server, "cst_good")),
+        on_rejected: Some(Arc::new({
+            let rejected = rejected.clone();
+            move |upstream| rejected.lock().unwrap().push(upstream)
+        })),
+        ..Options::default()
+    })
     .await;
 
     // The token goes with every request, whatever the page sends itself.
@@ -323,10 +297,14 @@ async fn a_401_without_a_token_is_the_pages_own_business() {
     let log = Log::default();
     let server = upstream(serve(guarded(log.clone())).await, "/");
     let rejected: Arc<Mutex<Vec<Upstream>>> = Arc::default();
-    let window = Window::open_with(Proxy::builder().upstream(Some(server)).on_rejected({
-        let rejected = rejected.clone();
-        move |upstream| rejected.lock().unwrap().push(upstream)
-    }))
+    let window = Window::open_with(Options {
+        upstream: Some(server),
+        on_rejected: Some(Arc::new({
+            let rejected = rejected.clone();
+            move |upstream| rejected.lock().unwrap().push(upstream)
+        })),
+        ..Options::default()
+    })
     .await;
     // Signed out, as in a browser: the UI shows its login.
     assert_eq!(

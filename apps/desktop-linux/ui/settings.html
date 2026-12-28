@@ -2,14 +2,13 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>Settings</title>
 		<link rel="stylesheet" href="fallback.css" />
 		<link rel="stylesheet" href="settings.css" />
 		<script type="module" src="settings.js"></script>
 	</head>
 	<body class="settings">
-		<main>
+		<main inert>
 			<header>
 				<h1>Settings</h1>
 				<button id="close" type="button" class="quiet" aria-label="Close settings">Close</button>
@@ -26,14 +25,14 @@
 						<span class="name">Folder</span>
 						<span id="folder" class="value">Not chosen</span>
 					</div>
-					<button id="choose" type="button">Choose…</button>
+					<button id="choose" type="button" disabled>Choose…</button>
 				</div>
 				<div class="setting">
 					<div class="about">
 						<span class="name" id="sync-name">Sync this device</span>
 						<span id="server" class="value"></span>
 					</div>
-					<button id="toggle" type="button" role="switch" aria-checked="false" aria-labelledby="sync-name">
+					<button id="toggle" type="button" role="switch" aria-checked="false" aria-labelledby="sync-name" disabled>
 						<span class="knob"></span>
 					</button>
 				</div>

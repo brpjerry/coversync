@@ -1,5 +1,4 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
@@ -9,73 +8,14 @@ use tower::ServiceExt;
 
 use crate::auth::Scope;
 use crate::events::Notice;
+use crate::samples::{self, flac};
 use crate::{Shared, app, test_state};
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-mcp-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Minimal valid FLAC file with Vorbis comments.
-fn flac(path: &Path, comments: &[&str]) {
-    let mut b = b"fLaC".to_vec();
-    b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    block.extend(9u32.to_le_bytes());
-    block.extend(b"coversync");
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b).unwrap();
-}
-
-/// Valid 1x1 red PNG image bytes (for cover art tests).
-fn tiny_png() -> Vec<u8> {
-    // 1x1 RGB red PNG generated with standard deflate/CRC.
-    let img = coversync_core::art::Art::new(
-        base64::engine::general_purpose::STANDARD
-            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")
-            .unwrap(),
-    )
-    .unwrap();
-    img.file_bytes().unwrap()
-}
 
 /// Keep a MusicBrainz cover for `release`, so that no test downloads one.
 fn cache_mb_cover(state: &Shared, release: &str) {
-    let about = json!({ "width": 1, "height": 1, "extension": "png", "from": "release" });
+    let about = json!({ "width": 8, "height": 6, "extension": "png", "from": "release" });
     std::fs::create_dir_all(&state.mb_art).unwrap();
-    std::fs::write(state.mb_art.join(format!("{release}.png")), tiny_png()).unwrap();
+    std::fs::write(state.mb_art.join(format!("{release}.png")), samples::PNG).unwrap();
     std::fs::write(
         state.mb_art.join(format!("{release}.json")),
         about.to_string(),
@@ -89,11 +29,11 @@ fn setup_mcp_state(dir: &Path) -> (Shared, Client) {
     std::fs::create_dir_all(&inbox).unwrap();
     std::fs::create_dir_all(&library).unwrap();
     let state = test_state(dir);
-    let store = state.auth.store();
-    store
-        .set_password_hash("$argon2id$v=19$m=19456,t=2,p=1$fake$hash", 1)
+    let (_, token) = state
+        .auth
+        .store
+        .add_device("llm-client", Scope::Manage, 1)
         .unwrap();
-    let (_, token) = store.add_device("llm-client", Scope::Manage, 1).unwrap();
     let mut inbox_setup = state.lib.inbox_setup().unwrap();
     inbox_setup.folder = Some(inbox.display().to_string());
     state.lib.set_inbox_setup(inbox_setup).unwrap();
@@ -198,9 +138,9 @@ fn album_id(list: &Value, index: usize) -> String {
 // Bugs caught: 1, False positives: 0
 #[tokio::test]
 async fn mcp_requires_manage_auth_and_enforces_origin() {
-    let tmp = Scratch::new("auth-origin");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
-    let store = state.auth.store();
+    let store = &state.auth.store;
     let (id, manage) = store.add_device("other", Scope::Manage, 1).unwrap();
     let (_, sync) = store.add_device("sync-only", Scope::Sync, 1).unwrap();
     let init = json!({
@@ -227,8 +167,8 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
     }
     assert_eq!(send(Some(&manage), None).await.0, StatusCode::OK);
 
-    // A revoked token stops working at once.
-    store.revoke_device(id, 2).unwrap();
+    // A removed device's token stops working at once.
+    store.remove_device(id).unwrap();
     let (status, _) = send(Some(&manage), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -236,7 +176,7 @@ async fn mcp_requires_manage_auth_and_enforces_origin() {
 // Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn mcp_handshake_lists_tools_resources_and_prompts() {
-    let tmp = Scratch::new("handshake");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     state.lib.set_acoustid_key(Some("top-secret-9876")).unwrap();
 
@@ -328,10 +268,10 @@ async fn mcp_handshake_lists_tools_resources_and_prompts() {
     assert!(text.contains("Studio Ghibli OSTs"));
 }
 
-// Bugs caught: 0, False positives: 0
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn mcp_read_tools_end_to_end_including_cover_images() {
-    let tmp = Scratch::new("read-tools");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
     let track = |file: &str, artist: &str, title: &str, number: &str| {
@@ -360,7 +300,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
         "TITLE=Afterglow",
         "TRACKNUMBER=2",
     );
-    std::fs::write(inbox.join("Album1/cover.png"), tiny_png()).unwrap();
+    std::fs::write(inbox.join("Album1/cover.png"), samples::PNG).unwrap();
     crate::scan_now(&state);
 
     let status = client.tool("get_status", json!({})).await;
@@ -429,7 +369,8 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["mimeType"], "image/png");
 
-    // An album without tags is looked up without asking MusicBrainz.
+    // An album without tags is looked up without asking MusicBrainz, which can
+    // be over before there is any progress to report.
     flac(&inbox.join("Bare/01.flac"), &[]);
     crate::scan_now(&state);
     let list = client
@@ -439,7 +380,7 @@ async fn mcp_read_tools_end_to_end_including_cover_images() {
         )
         .await;
     let found = client
-        .tool_with_progress("identify_album", json!({ "album_id": album_id(&list, 0) }))
+        .tool("identify_album", json!({ "album_id": album_id(&list, 0) }))
         .await;
     assert!(found["candidates"].is_array());
 }
@@ -498,7 +439,6 @@ fn identify_reply_moves_shared_suggestions_to_the_album() {
             },
         ],
         missing: vec![],
-        missing_discs: vec![],
         notes: vec![],
         romanization: None,
         saved: None,
@@ -519,7 +459,7 @@ fn identify_reply_moves_shared_suggestions_to_the_album() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
-    let tmp = Scratch::new("mcp-mutations");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -551,7 +491,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
             "GENRE=Pop",
         ],
     );
-    std::fs::write(inbox.join("Second/cover.png"), tiny_png()).unwrap();
+    std::fs::write(inbox.join("Second/cover.png"), samples::PNG).unwrap();
     crate::scan_now(&state);
     let release = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
     cache_mb_cover(&state, release);
@@ -696,7 +636,7 @@ async fn mcp_import_tag_edit_batch_and_undo_round_trip() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn mcp_setup_patch_restructure_rescan_and_delete() {
-    let tmp = Scratch::new("mcp-maintenance");
+    let tmp = tempfile::tempdir().unwrap();
     let (state, client) = setup_mcp_state(tmp.path());
     state
         .lib

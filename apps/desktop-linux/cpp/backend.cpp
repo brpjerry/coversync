@@ -12,8 +12,6 @@
 #include <QtDBus/QDBusPendingCallWatcher>
 #include <QtDBus/QDBusPendingReply>
 #include <QtGui/QDesktopServices>
-#include <QtGui/QGuiApplication>
-#include <QtGui/QStyleHints>
 
 #include <cstdio>
 #include <utility>
@@ -22,13 +20,8 @@ namespace {
 
 const QString kPortal = QStringLiteral("org.freedesktop.portal.Desktop");
 const QString kPortalPath = QStringLiteral("/org/freedesktop/portal/desktop");
-const QString kSettings = QStringLiteral("org.freedesktop.portal.Settings");
 const QString kFileChooser = QStringLiteral("org.freedesktop.portal.FileChooser");
 const QString kRequest = QStringLiteral("org.freedesktop.portal.Request");
-const QString kAppearance = QStringLiteral("org.freedesktop.appearance");
-const QString kColorScheme = QStringLiteral("color-scheme");
-// How long the window's setup waits for the portal's answer.
-constexpr int kPortalWaitMs = 400;
 
 // The file chooser's filters, as the portal takes them: a(sa(us)).
 struct Condition {
@@ -77,45 +70,19 @@ const QDBusArgument &operator>>(const QDBusArgument &argument, Filter &filter)
 Q_DECLARE_METATYPE(Condition)
 Q_DECLARE_METATYPE(Filter)
 
-Backend::Backend(bool console, QObject *parent) : QObject(parent), m_console(console)
+Backend::Backend(QObject *parent) : QObject(parent)
 {
     qDBusRegisterMetaType<Condition>();
     qDBusRegisterMetaType<QList<Condition>>();
     qDBusRegisterMetaType<Filter>();
     qDBusRegisterMetaType<QList<Filter>>();
 
-    QDBusConnection bus = QDBusConnection::sessionBus();
-    if (!bus.isConnected())
-        return;
-    bus.connect(kPortal, kPortalPath, kSettings, QStringLiteral("SettingChanged"), this,
-                SLOT(settingChanged(QString, QString, QDBusVariant)));
-    lookForFileChooser();
-    QDBusMessage read = QDBusMessage::createMethodCall(kPortal, kPortalPath, kSettings, QStringLiteral("Read"));
-    read << kAppearance << kColorScheme;
-    // The web view takes light or dark as it is set up, so this is asked before there is one, and waited for;
-    // not for long, since a session without the portal takes its time to say so.
-    const QDBusMessage answer = bus.call(read, QDBus::Block, kPortalWaitMs);
-    if (answer.type() == QDBusMessage::ReplyMessage && !answer.arguments().isEmpty()) {
-        portalAnswered(answer.arguments().constFirst());
-        return;
-    }
-    // Late is better than never: the scheme then changes under the page, and the file chooser turns up.
-    auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(read), this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *call) {
-        call->deleteLater();
-        const QDBusPendingReply<QDBusVariant> reply = *call;
-        if (!reply.isError())
-            portalAnswered(QVariant::fromValue(reply.value()));
-    });
+    if (QDBusConnection::sessionBus().isConnected())
+        lookForFileChooser();
 }
 
-void Backend::portalAnswered(const QVariant &colorScheme)
-{
-    applyColorScheme(colorScheme);
-}
-
-// The portal's parts come from different programs: that its settings answer doesn't mean it has a file chooser.
-// Its version is asked for, which only a file chooser that is there can tell.
+// The portal's parts come from different programs: that it's there doesn't mean it has a file chooser. Its
+// version is asked for, which only a file chooser that is there can tell.
 void Backend::lookForFileChooser()
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -138,41 +105,13 @@ void Backend::setFileChooser(bool there)
     emit hasFileChooserChanged();
 }
 
-// The desktop's preference (0: none, 1: dark, 2: light) decides what pages get for prefers-color-scheme.
-void Backend::applyColorScheme(const QVariant &value)
-{
-    // Read answers with a variant inside a variant.
-    QVariant inner = value;
-    while (inner.canConvert<QDBusVariant>())
-        inner = inner.value<QDBusVariant>().variant();
-    bool ok = false;
-    const uint preference = inner.toUInt(&ok);
-    if (!ok)
-        return;
-    QStyleHints *hints = QGuiApplication::styleHints();
-    if (preference == 1)
-        hints->setColorScheme(Qt::ColorScheme::Dark);
-    else if (preference == 2)
-        hints->setColorScheme(Qt::ColorScheme::Light);
-    else
-        hints->unsetColorScheme();
-}
-
-void Backend::settingChanged(const QString &group, const QString &key, const QDBusVariant &value)
-{
-    if (group == kAppearance && key == kColorScheme)
-        applyColorScheme(value.variant());
-}
-
 void Backend::openInBrowser(const QUrl &url)
 {
-    const QByteArray uri = url.toString(QUrl::FullyEncoded).toUtf8();
-    const rust::String target = browser_url(rust::Str(uri.constData(), static_cast<std::size_t>(uri.size())));
-    if (target.empty())
+    // Only web links: a page mustn't be able to have the system open a file or another app.
+    if (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
         return;
-    const QUrl address(QString::fromUtf8(target.data(), static_cast<qsizetype>(target.size())));
-    if (!QDesktopServices::openUrl(address))
-        std::fprintf(stderr, "coversync: couldn't open %s in the browser\n", uri.constData());
+    if (!QDesktopServices::openUrl(url))
+        std::fprintf(stderr, "coversync: couldn't open %s in the browser\n", url.toEncoded().constData());
 }
 
 void Backend::renderTerminated(int status, int exitCode)
@@ -189,16 +128,6 @@ bool Backend::mayNotify(const QUrl &origin)
 {
     const QByteArray asked = origin.toString(QUrl::FullyEncoded).toUtf8();
     return may_notify(rust::Str(asked.constData(), static_cast<std::size_t>(asked.size())));
-}
-
-void Backend::consoleMessage(int level, const QString &message, int line, const QString &source)
-{
-    if (!m_console)
-        return;
-    static const char *const kLevels[] = { "info", "warning", "error" };
-    std::fprintf(stdout, "[%s] %s:%d: %s\n", level >= 0 && level < 3 ? kLevels[level] : "log", qUtf8Printable(source), line,
-                 qUtf8Printable(message));
-    std::fflush(stdout);
 }
 
 // Opens the portal's file chooser with `options`, in place of one that is open: its request's path. The answer

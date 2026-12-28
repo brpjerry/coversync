@@ -26,7 +26,7 @@
 			<span class="message">{t.message}</span>
 			{#each t.actions as action (action.label)}
 				<button
-					class="action"
+					class="act"
 					onmousedown={keepFocus}
 					onclick={() => {
 						action.run();
@@ -37,7 +37,13 @@
 					{action.label}
 				</button>
 			{/each}
-			<button class="x" onmousedown={keepFocus} onclick={() => dismiss(t.id)} aria-label="Dismiss">
+			<button
+				class="icon-btn sm"
+				style:--size="24px"
+				onmousedown={keepFocus}
+				onclick={() => dismiss(t.id)}
+				aria-label="Dismiss"
+			>
 				<X size={14} />
 			</button>
 		</div>
@@ -89,38 +95,7 @@
 	.error > :global(svg) {
 		color: var(--danger);
 	}
-	.action {
-		padding: 4px 10px;
-		border-radius: 999px;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
-		white-space: nowrap;
-	}
-	.action:hover {
-		background: color-mix(in oklab, var(--accent) 22%, transparent);
-	}
 	.spin {
-		display: inline-grid;
 		color: var(--accent);
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
-	.x {
-		display: grid;
-		place-items: center;
-		width: 24px;
-		height: 24px;
-		border-radius: 999px;
-		color: var(--text-3);
-	}
-	.x:hover {
-		background: var(--surface-hover);
-		color: var(--text);
 	}
 </style>

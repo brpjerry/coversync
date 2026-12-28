@@ -1,10 +1,6 @@
-//! What a tag save takes from a file, kept so the save can be undone.
-//!
-//! A save changes a file's tags and leaves its audio as it was, only moved
-//! up or down in the file. So the file before the save is a run of the file
-//! after it, with another beginning and perhaps another end: those are kept
-//! (a few kilobytes, unless a cover is among them), not the audio. A file
-//! whose audio did change (Ogg's pages can) is kept whole.
+//! What a tag save takes from a file, kept so the save can be undone: its
+//! beginning and end, as the audio between only moves. A file whose audio did
+//! change (Ogg's pages can) is kept whole.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -132,20 +128,13 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn dir(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-kept-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     // Whatever a save changes around the audio, the file before it comes
     // back byte for byte with its date, and only what changed is kept.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_file_comes_back_from_the_one_a_save_made() {
-        let dir = dir("back");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let (old, new) = (dir.join("old"), dir.join("new"));
         // Longer than a chunk to either side of the middle, never repeating.
         let audio: Vec<u8> = (0..200_000u32).flat_map(u32::to_le_bytes).collect();
@@ -181,6 +170,5 @@ mod tests {
             assert!(fs::read(&new).unwrap() == was);
             assert_eq!(fs::metadata(&new).unwrap().modified().unwrap(), date);
         }
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

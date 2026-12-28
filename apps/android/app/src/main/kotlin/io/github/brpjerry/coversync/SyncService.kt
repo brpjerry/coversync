@@ -46,7 +46,7 @@ class SyncService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         started = startId
         if (intent?.action == STOP) {
-            syncer.stop()
+            syncer.stop(Stopped.BY_USER)
             if (syncing?.isActive != true) stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -83,7 +83,7 @@ class SyncService : Service() {
 
     /** Android's time for such services is up: [LIMIT] a day. The next sync carries on. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        syncer.stop()
+        syncer.stop(Stopped.OTHERWISE)
         stopSelf()
     }
 
@@ -98,12 +98,18 @@ class SyncService : Service() {
         val stop = PendingIntent.getService(
             this, 0, Intent(this, SyncService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE,
         )
-        val words = running.words(this)
+        val fraction = running.fraction
+        val copying = running.progress?.takeIf { fraction != null }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_sync)
-            .setContentTitle(words.title)
-            .setContentText(words.detail)
-            .setProgress(PROGRESS_STEPS, ((words.fraction ?: 0f) * PROGRESS_STEPS).toInt(), words.fraction == null)
+            .setContentTitle(copying?.let { "Syncing ${count(it.files)} of ${files(it.filesTotal)}" } ?: running.doing())
+            .setContentText(
+                copying?.let {
+                    "${size(this, it.bytes)} of ${size(this, it.bytesTotal)}" +
+                        if (it.rate > 0u) ", ${size(this, it.rate)}/s" else ""
+                },
+            )
+            .setProgress(PROGRESS_STEPS, ((fraction ?: 0f) * PROGRESS_STEPS).toInt(), fraction == null)
             .setContentIntent(open)
             .addAction(0, "Stop", stop)
             .setOngoing(true)

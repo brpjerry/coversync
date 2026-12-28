@@ -12,22 +12,11 @@ use coversync_desktop_core::sync::{Config, Service, ServiceState};
 use coversync_proxy::{Proxy, Upstream};
 use coversync_replica::{CancellationToken, Engine, FsStorage, Options, Reason, Server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
-use super::tests::{Daemon, covers_made, tree};
+use super::engine_tests::ready;
+use super::tests::{Daemon, tree};
 use crate::auth::store::Scope;
-
-/// The app on a port of its own: its address.
-async fn serve(d: &Daemon) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = d
-        .router
-        .clone()
-        .into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
-}
 
 /// The sync agent's service, on or off as told.
 struct Switch(AtomicBool);
@@ -115,10 +104,9 @@ async fn request(addr: SocketAddr, path: &str, headers: &str) -> Answer {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_synced_track_plays_from_this_computers_copy_while_sync_is_on() {
-    let d = Daemon::new("local-playback");
+    let d = Daemon::new();
     let (_, token) = d.device(Scope::Manage);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let url = format!("http://{addr}/");
 
     // The computer's copy, synced as the agent syncs it.
@@ -167,12 +155,12 @@ async fn a_synced_track_plays_from_this_computers_copy_while_sync_is_on() {
     let server = Upstream::parse(&url)
         .unwrap()
         .with_authorization(Some(format!("Bearer {token}").parse().unwrap()));
-    let proxy = Proxy::builder()
-        .upstream(Some(server))
-        .local_files(local.clone())
-        .start()
-        .await
-        .unwrap();
+    let options = coversync_proxy::Options {
+        upstream: Some(server),
+        local: Some(local.clone()),
+        ..coversync_proxy::Options::default()
+    };
+    let proxy = Proxy::start(options).await.unwrap();
     let window = Window::open(&proxy).await;
 
     // The first time, nothing is known of the copy: the server's own.

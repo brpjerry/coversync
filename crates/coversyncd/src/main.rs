@@ -17,15 +17,16 @@ mod web;
 
 use axum::serve::ListenerExt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use coversync_core::cover::CoverCache;
+use coversync_core::hashes::HashProgress;
 use coversync_core::inbox::resolved;
 use coversync_core::lookups::{self, LookupCache};
 use coversync_core::scan::{self, Progress};
@@ -41,7 +42,7 @@ struct Args {
     #[command(subcommand)]
     command: Option<Command>,
     /// Default Inbox folder to use until one is configured in Inbox setup.
-    #[arg(long, alias = "library")]
+    #[arg(long)]
     inbox: Option<PathBuf>,
     /// Address to listen on.
     #[arg(long, default_value = "127.0.0.1:8770")]
@@ -69,7 +70,7 @@ enum Command {
     SetPassword,
 }
 
-pub struct AppState {
+pub(crate) struct AppState {
     pub lib: Library,
     pub covers: CoverCache,
     /// MusicBrainz's cover images, downloaded for suggestions.
@@ -85,41 +86,64 @@ pub struct AppState {
     /// shown: scans, tag writes, imports, setup saves (which can switch the
     /// Library or Inbox folder) and showing hidden Inbox files again.
     pub jobs: Mutex<()>,
-    /// Held to write an album's files and index them (a tag save), and to
-    /// read them for the tag editor, so the editor never reads files a save
-    /// has written before their album's version says so. Not `jobs`: a scan
-    /// holds that for long, and only indexes.
-    pub tag_files: RwLock<()>,
     /// Held while a save moves Library files and indexes them where they
     /// went (or files are put back): a stream finds its track's file and
     /// opens it under a read, so it never opens a path another track's
-    /// file has taken, or one emptied for a moment. Not `tag_files`, so
-    /// playback goes on while a save writes tags.
+    /// file has taken, or one emptied for a moment. The tag editor reads an
+    /// album's files under one, too.
     pub moving: tokio::sync::RwLock<()>,
     /// A scan is waiting for `jobs`; scans asked for meanwhile join it.
     pub rescan: AtomicBool,
     /// Smart suggestion lookups, by album.
     pub identify: suggest::Jobs,
-    /// The password, sessions and app tokens.
     pub auth: auth::Auth,
-    /// Uploads under way into the Inbox.
     pub uploads: Uploads,
-    /// Change notices for clients listening on `/api/events`.
     pub events: events::Events,
-    /// Devices' syncs: their targets, inventories and sessions.
     pub sync: sync::SyncState,
 }
 
 impl AppState {
-    /// The folders to index, from the Inbox and Library settings.
-    pub fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
+    fn open(state_dir: &Path, cache_dir: &Path) -> anyhow::Result<Self> {
+        Ok(Self {
+            lib: Library::open_in(state_dir)?,
+            covers: CoverCache::new(cache_dir.join("covers"))?,
+            mb_art: cache_dir.join("musicbrainz"),
+            lookups: LookupCache::open_or_memory(&cache_dir.join(lookups::FILE)),
+            progress: Default::default(),
+            hashes: Default::default(),
+            hash_jobs: Mutex::new(()),
+            hash_pending: AtomicBool::new(false),
+            closing: AtomicBool::new(false),
+            jobs: Mutex::new(()),
+            moving: tokio::sync::RwLock::new(()),
+            rescan: AtomicBool::new(false),
+            identify: suggest::Jobs::default(),
+            auth: auth::Auth::open(state_dir)?,
+            uploads: Uploads::default(),
+            events: events::Events::default(),
+            sync: sync::SyncState::open(state_dir, cache_dir)?,
+        })
+    }
+
+    /// The running scan's progress, or the last one's.
+    pub(crate) fn scan_progress(&self) -> ScanProgress {
+        self.progress.read().clone()
+    }
+
+    /// The running hash pass's progress, or the last one's.
+    pub(crate) fn hash_progress(&self) -> HashProgress {
+        self.hashes.read().clone()
+    }
+
+    /// The folders to index, from the Inbox settings, and the open Library's.
+    pub(crate) fn roots(&self) -> coversync_core::Result<Vec<(PathBuf, Collection)>> {
         let setup = self.lib.inbox_setup()?;
-        let library = self.lib.library_setup()?.folder;
+        let library = self.lib.library_folder()?;
         Ok(index_roots(setup.folder, setup.uploads, library))
     }
 }
 
-/// The folders to index: the Inbox and Library folders that are there, and
+/// The folders to index: the Inbox folder if it's there, the Library's, and
 /// an uploads folder outside the Inbox folder, indexed as part of the Inbox
 /// (one inside it is anyway). One that's there but can't be looked at is
 /// among them, for the scan to report and keep what it knows of it. All
@@ -127,34 +151,25 @@ impl AppState {
 fn index_roots(
     inbox: Option<String>,
     uploads: Option<String>,
-    library: Option<String>,
+    library: Option<PathBuf>,
 ) -> Vec<(PathBuf, Collection)> {
-    let mut roots: Vec<_> = [(inbox, Collection::Inbox), (library, Collection::Library)]
-        .into_iter()
-        .filter_map(|(folder, c)| {
-            let path = PathBuf::from(folder?);
-            match path.canonicalize() {
-                Ok(p) => Some((p, c)),
-                Err(e) if !scan::is_gone(&e) => Some((resolved(&path), c)),
-                Err(e) => {
-                    // A library folder is created on first import.
-                    if c == Collection::Inbox {
-                        tracing::warn!(path = %path.display(), "Inbox folder unavailable: {e}");
-                    }
-                    None
-                }
-            }
-        })
-        .collect();
-    // Created by the first upload, so it may not exist yet; and the Inbox
-    // and Library folders may not be there either.
-    let uploads = uploads
-        .map(PathBuf::from)
-        .and_then(|u| match u.canonicalize() {
-            Ok(p) => Some(p),
-            Err(e) => (!scan::is_gone(&e)).then(|| resolved(&u)),
-        });
-    if let Some(uploads) = uploads
+    let there = |folder: &String| {
+        let path = PathBuf::from(folder);
+        match path.canonicalize() {
+            Err(e) if scan::is_gone(&e) => None,
+            found => Some(found.unwrap_or_else(|_| resolved(&path))),
+        }
+    };
+    let mut roots = Vec::new();
+    if let Some(folder) = &inbox {
+        match there(folder) {
+            Some(inbox) => roots.push((inbox, Collection::Inbox)),
+            None => tracing::warn!("Inbox folder {folder} unavailable"),
+        }
+    }
+    roots.extend(library.map(|root| (root, Collection::Library)));
+    // Created by the first upload, so it may not exist yet.
+    if let Some(uploads) = uploads.as_ref().and_then(there)
         && !roots.iter().any(|(r, _)| uploads.starts_with(r))
     {
         roots.push((uploads, Collection::Inbox));
@@ -162,7 +177,7 @@ fn index_roots(
     roots
 }
 
-pub type Shared = Arc<AppState>;
+pub(crate) type Shared = Arc<AppState>;
 
 /// The API, the login routes and the UI, behind the login guard.
 fn app(state: Shared) -> Router {
@@ -191,12 +206,10 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
         .join("coversync")
 }
 
-/// Run a full scan on a blocking thread, once whatever holds `jobs` (a
-/// scan, import, tag write, setup save or unhide) is done: the scan
-/// waits its turn for the lock, so none asked for is lost. Scans asked for
-/// while one waits join it; one asked for while a scan runs runs after it,
-/// as the files may have changed since it read them.
-pub fn spawn_scan(state: Shared) {
+/// Run a full scan when whatever holds `jobs` is done. Scans asked for while
+/// one waits join it; one asked for while a scan runs runs after it, as the
+/// files may have changed since it read them.
+pub(crate) fn spawn_scan(state: Shared) {
     if state.rescan.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -209,21 +222,15 @@ pub fn spawn_scan(state: Shared) {
         let result = tokio::task::spawn_blocking(move || {
             // The Library folder may have appeared (or gone) since the last scan.
             s.lib.refresh_library()?;
-            // Files a save moved and never indexed (coversyncd stopped
-            // meanwhile, say) go back to where the index has them, before
-            // the scan would miss them under the names they waited under.
-            // Any not back would be forgotten (their ids, dates and history
-            // with them), so then there's no scan until they are.
-            // (Nor while the tag editor reads a file there.)
-            let files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
+            // Files a save moved and never indexed go back to where the index
+            // has them. While any can't, there's no scan: it would forget their
+            // tracks, dates and history.
             let moving = s.moving.blocking_write();
-            let recovered = coversync_core::relocate::recover(&s.lib)?;
+            let stuck = coversync_core::relocate::recover(&s.lib)?;
             drop(moving);
-            drop(files);
-            if recovered.stuck > 0 {
+            if stuck > 0 {
                 return Err(coversync_core::Error::Invalid(format!(
-                    "{} moved files couldn't be restored to their indexed paths; scanning paused until resolved",
-                    recovered.stuck
+                    "{stuck} moved files couldn't be restored to their indexed paths; scanning paused until resolved"
                 )));
             }
             scan::scan(&s.lib, &s.covers, &s.roots()?, &s.progress)
@@ -239,7 +246,7 @@ pub fn spawn_scan(state: Shared) {
         // Once it has stopped, no `scan` notice can follow `scan_finished`.
         let _ = reporting.await;
         let progress = {
-            let mut p = state.progress.write().unwrap_or_else(|e| e.into_inner());
+            let mut p = state.progress.write();
             p.running = false;
             // One that didn't finish (or start: see recovery above) has no
             // count of its own to give.
@@ -256,8 +263,13 @@ pub fn spawn_scan(state: Shared) {
 
 /// Hashing has its own queue, independent of scans and interactive writes.
 /// A request during a pass queues another pass; later requests join that one.
-pub fn spawn_hashes(state: Shared) {
-    queue_hashes(state, |state| async move {
+pub(crate) fn spawn_hashes(state: Shared) {
+    if state.closing.load(Ordering::Relaxed) || state.hash_pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tokio::spawn(async move {
+        let _guard = state.hash_jobs.lock().await;
+        state.hash_pending.store(false, Ordering::SeqCst);
         let s = state.clone();
         match tokio::task::spawn_blocking(move || {
             coversync_core::hashes::run_cancellable(&s.lib, &s.hashes, &s.closing)
@@ -268,28 +280,6 @@ pub fn spawn_hashes(state: Shared) {
             Ok(Err(e)) => tracing::error!("hash pass failed: {e}"),
             Err(e) => tracing::error!("hash pass panicked: {e}"),
         }
-    });
-}
-
-/// Keep scheduling separate from file I/O, so a pass remains serialized even
-/// when its caller leaves, and requests during it queue one subsequent pass.
-fn queue_hashes<F, Work>(state: Shared, pass: F)
-where
-    F: FnOnce(Shared) -> Work + Send + 'static,
-    Work: std::future::Future<Output = ()> + Send,
-{
-    if state.closing.load(Ordering::Relaxed) || state.hash_pending.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    tokio::spawn(async move {
-        let _guard = state.hash_jobs.lock().await;
-        state.hash_pending.store(false, Ordering::SeqCst);
-        pass(state.clone()).await;
-        state
-            .hashes
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .running = false;
     });
 }
 
@@ -305,7 +295,7 @@ fn tune_allocator() {
 }
 
 /// Return freed heap pages to the OS after a scan or write.
-pub fn release_memory() {
+pub(crate) fn release_memory() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     // SAFETY: malloc_trim only releases free heap pages; it has no preconditions.
     unsafe {
@@ -336,42 +326,18 @@ async fn run() -> anyhow::Result<()> {
     let cache_dir = args
         .cache_dir
         .unwrap_or_else(|| xdg("XDG_CACHE_HOME", ".cache"));
-    let lib = Library::open_in(&state_dir)?;
+    let state = Arc::new(AppState::open(&state_dir, &cache_dir)?);
     // The command-line folder only seeds the setting; Inbox setup owns it after.
     if let Some(inbox) = &args.inbox {
-        let mut setup = lib.inbox_setup()?;
+        let mut setup = state.lib.inbox_setup()?;
         if setup.folder.is_none() {
             let path = inbox
                 .canonicalize()
                 .with_context(|| format!("inbox {}", inbox.display()))?;
             setup.folder = Some(path.display().to_string());
-            lib.set_inbox_setup(setup)?;
+            state.lib.set_inbox_setup(setup)?;
         }
     }
-    let covers = CoverCache::new(cache_dir.join("covers"))?;
-    let auth = auth::Auth::open(&state_dir)?;
-    let sync = sync::SyncState::open(&state_dir, &cache_dir)?;
-
-    let state = Arc::new(AppState {
-        lib,
-        covers,
-        mb_art: cache_dir.join("musicbrainz"),
-        lookups: LookupCache::open_or_memory(&cache_dir.join(lookups::FILE)),
-        progress: Arc::new(RwLock::new(ScanProgress::default())),
-        hashes: Default::default(),
-        hash_jobs: Mutex::new(()),
-        hash_pending: AtomicBool::new(false),
-        closing: AtomicBool::new(false),
-        jobs: Mutex::new(()),
-        tag_files: RwLock::new(()),
-        moving: tokio::sync::RwLock::new(()),
-        rescan: AtomicBool::new(false),
-        identify: suggest::Jobs::default(),
-        auth,
-        uploads: Uploads::default(),
-        events: events::Events::default(),
-        sync,
-    });
     tracing::info!(roots = ?state.roots()?, "starting");
     uploads::follow_folder(&state);
     sync::spawn_watcher(state.clone());
@@ -432,28 +398,8 @@ async fn serve(
 
 /// A daemon's state in a scratch directory, for tests of the whole app.
 #[cfg(test)]
-pub(crate) fn test_state(dir: &std::path::Path) -> Shared {
-    let state_dir = dir.join("state");
-    Arc::new(AppState {
-        lib: Library::open_in(&state_dir).unwrap(),
-        covers: CoverCache::new(dir.join("covers")).unwrap(),
-        mb_art: dir.join("musicbrainz"),
-        lookups: LookupCache::open_or_memory(&dir.join(lookups::FILE)),
-        progress: Arc::new(RwLock::new(ScanProgress::default())),
-        hashes: Default::default(),
-        hash_jobs: Mutex::new(()),
-        hash_pending: AtomicBool::new(false),
-        closing: AtomicBool::new(false),
-        jobs: Mutex::new(()),
-        tag_files: RwLock::new(()),
-        moving: tokio::sync::RwLock::new(()),
-        rescan: AtomicBool::new(false),
-        identify: suggest::Jobs::default(),
-        auth: auth::Auth::open(&state_dir).unwrap(),
-        uploads: Uploads::default(),
-        events: events::Events::default(),
-        sync: sync::SyncState::open(&state_dir, &dir.join("cache")).unwrap(),
-    })
+pub(crate) fn test_state(dir: &Path) -> Shared {
+    Arc::new(AppState::open(&dir.join("state"), &dir.join("cache")).unwrap())
 }
 
 /// Index the Inbox and the Library as they are now, for tests.
@@ -469,39 +415,37 @@ pub(crate) fn scan_now(state: &AppState) {
 }
 
 #[cfg(test)]
+#[path = "../../coversync-core/tests/common/mod.rs"]
+mod samples;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// A daemon with one track of `audio` bytes in its Inbox, indexed.
-    fn with_track(name: &str, audio: usize) -> (PathBuf, Shared) {
-        let dir = std::env::temp_dir().join(format!("coversyncd-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("Inbox/Album")).unwrap();
-        // An untagged FLAC: STREAMINFO, then zeros standing for the audio.
-        let mut flac = b"fLaC\x80\0\0\x22\x10\0\x10\0\0\0\0\0\0\0".to_vec();
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        flac.extend(packed.to_be_bytes());
-        flac.resize(flac.len() + 16 + audio, 0);
-        std::fs::write(dir.join("Inbox/Album/01.flac"), flac).unwrap();
-        let state = test_state(&dir);
+    fn with_track(audio: usize) -> (tempfile::TempDir, Shared) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        samples::flac_with(&dir.join("Inbox/Album/01.flac"), &[], 0, audio);
+        let state = test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("Inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
         scan_now(&state);
-        (dir, state)
+        (temp, state)
     }
 
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn settings_that_cant_be_read_forget_nothing() {
-        let (dir, state) = with_track("unreadable", 0);
+        let (dir, state) = with_track(0);
         uploads::follow_folder(&state);
         let new = serde_json::json!({ "files": [{ "path": "02.flac", "size": 9 }] });
-        state
+        let upload = state
             .uploads
             .start(serde_json::from_value(new).unwrap())
             .unwrap();
-        rusqlite::Connection::open(dir.join("state").join(coversync_core::db::LOCAL_DB))
+        rusqlite::Connection::open(dir.path().join("state").join(coversync_core::db::LOCAL_DB))
             .unwrap()
             .execute(
                 "UPDATE settings SET value = x'00' WHERE key = 'inbox_setup'",
@@ -524,8 +468,7 @@ mod tests {
         assert_eq!(ended.phase, "failed");
         assert_eq!(state.lib.file_stats().unwrap().len(), 1);
         uploads::follow_folder(&state);
-        assert_eq!(state.uploads.list().len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(state.uploads.get(upload.id()).is_ok());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -533,10 +476,10 @@ mod tests {
     async fn a_stop_doesnt_wait_for_a_paused_player() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // More than the connection's buffers hold.
-        let (dir, state) = with_track("stop", 32 << 20);
+        let (_dir, state) = with_track(32 << 20);
         let (_, token) = state
             .auth
-            .store()
+            .store
             .add_device("Player", auth::store::Scope::Manage, 0)
             .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -559,19 +502,18 @@ mod tests {
             .expect("the server stops")
             .unwrap()
             .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_uploads_folder_alone_is_indexed() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-roots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         std::fs::create_dir_all(dir.join("Uploads")).unwrap();
         let dir = dir.canonicalize().unwrap();
         let s = |p: &str| Some(dir.join(p).display().to_string());
-        // The Inbox disk isn't mounted, and nothing was imported yet.
+        // The Inbox disk isn't mounted.
         assert_eq!(
-            index_roots(s("Inbox"), s("Uploads"), s("Library")),
+            index_roots(s("Inbox"), s("Uploads"), None),
             [(dir.join("Uploads"), Collection::Inbox)]
         );
         assert_eq!(
@@ -579,9 +521,8 @@ mod tests {
             [(dir.join("Uploads"), Collection::Inbox)]
         );
         std::fs::create_dir_all(dir.join("Inbox/Uploads")).unwrap();
-        std::fs::create_dir_all(dir.join("Library")).unwrap();
         assert_eq!(
-            index_roots(s("Inbox"), s("Uploads"), s("Library")),
+            index_roots(s("Inbox"), s("Uploads"), Some(dir.join("Library"))),
             [
                 (dir.join("Inbox"), Collection::Inbox),
                 (dir.join("Library"), Collection::Library),
@@ -590,16 +531,14 @@ mod tests {
         );
         // One inside the Inbox folder is indexed with it.
         assert_eq!(index_roots(s("Inbox"), s("Inbox/Uploads"), None).len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // Bugs caught: 0, False positives: 0
-    #[cfg(unix)]
     #[test]
     fn a_folder_that_cant_be_looked_at_is_still_scanned() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("coversyncd-shut-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let shut = dir.join("shut");
         for sub in ["Inbox", "Uploads"] {
             std::fs::create_dir_all(shut.join(sub)).unwrap();
@@ -626,6 +565,5 @@ mod tests {
                 ]
             );
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

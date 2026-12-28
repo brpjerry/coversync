@@ -24,9 +24,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The web view's data: local storage and the like
-/// (`~/.local/share/io.github.brpjerry.coversync/webengine`). The builds on
-/// WebKitGTK kept theirs in the folder above, in WebKit's own format, which
-/// Qt WebEngine can't read: a server's settings in local storage start anew.
+/// (`~/.local/share/io.github.brpjerry.coversync/webengine`).
 pub fn storage_dir() -> PathBuf {
     base("XDG_DATA_HOME", ".local/share", from_env)
         .join(APP_ID)
@@ -39,15 +37,6 @@ pub fn cache_dir() -> PathBuf {
     base("XDG_CACHE_HOME", ".cache", from_env)
         .join(APP_ID)
         .join("webengine")
-}
-
-/// The app's icon as a file (`~/.cache/io.github.brpjerry.coversync/icon.svg`),
-/// for a desktop that has no icon by the app's ID: see
-/// [`crate::pages::icon_file`].
-pub fn icon_file() -> PathBuf {
-    base("XDG_CACHE_HOME", ".cache", from_env)
-        .join(APP_ID)
-        .join("icon.svg")
 }
 
 /// The session's runtime folder (`$XDG_RUNTIME_DIR`), which only the user

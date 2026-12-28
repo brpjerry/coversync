@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
 use std::time::Duration;
 
 use coversync_core::Collection;
+use coversync_core::identify::{Stage, Step};
 use coversync_core::rules::{CustomTag, CustomTagScope};
 
 use super::albums::{
@@ -17,58 +17,10 @@ use super::setup::{
 };
 use super::tags::{dry_run_album_tags, update_album_tags};
 use crate::Shared;
-use crate::api::TagWriteError;
 use crate::events::Notice;
+use crate::samples::{flac, mp3};
 use crate::scan_now;
-use crate::suggest::IdentifyRequest;
-
-static SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str) -> Self {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("coversyncd-ops-{name}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Minimal valid FLAC file with Vorbis comments and a short frame sync header.
-fn flac(path: &Path, comments: &[&str]) {
-    let mut b = b"fLaC".to_vec();
-    b.extend([0, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    let mut block = Vec::new();
-    block.extend(9u32.to_le_bytes());
-    block.extend(b"coversync");
-    block.extend((comments.len() as u32).to_le_bytes());
-    for c in comments {
-        block.extend((c.len() as u32).to_le_bytes());
-        block.extend(c.as_bytes());
-    }
-    b.push(0x80 | 4);
-    b.extend(&(block.len() as u32).to_be_bytes()[1..]);
-    b.extend(block);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, b).unwrap();
-}
+use crate::suggest::{IdentifyRequest, Snapshot};
 
 fn setup_state(dir: &Path) -> Shared {
     let inbox = dir.join("inbox");
@@ -88,7 +40,7 @@ fn setup_state(dir: &Path) -> Shared {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn list_albums_filters_sorts_searches_and_paginates() {
-    let tmp = Scratch::new("list-albums");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -172,7 +124,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(counts.inbox_albums, 3);
     assert_eq!(counts.inbox_needs_attention, 1);
 
-    // Search by track title including Unicode.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -250,7 +201,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Daybreak");
 
-    // Filter by __none__ on collection.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -263,7 +213,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     .unwrap();
     assert_eq!(res.total, 2);
 
-    // Only the incomplete ones.
     let res = list_albums(
         &state,
         ListAlbumsParams {
@@ -278,7 +227,6 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(res.total, 1);
     assert_eq!(res.albums[0].title, "Moonbeam");
 
-    // Sort by year descending + paginate.
     let page1 = list_albums(
         &state,
         ListAlbumsParams {
@@ -329,12 +277,51 @@ async fn list_albums_filters_sorts_searches_and_paginates() {
     assert_eq!(recent_titles, vec!["Moonbeam", "Daybreak", "Starlight"]);
 }
 
+/// A structure an earlier version accepted may stop parsing: albums are then
+/// judged by the rules alone.
+// Bugs caught: 0, False positives: 1
+#[tokio::test]
+async fn albums_are_listed_while_the_stored_structure_cant_be_parsed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = setup_state(tmp.path());
+    let mut lib_setup = state.lib.library_setup().unwrap();
+    lib_setup.rules.required_tags = vec!["genre".into()];
+    state.lib.set_library_setup(lib_setup).unwrap();
+    rusqlite::Connection::open(
+        tmp.path()
+            .join("library")
+            .join(coversync_core::db::LIBRARY_DB),
+    )
+    .unwrap()
+    .execute(
+        "UPDATE settings SET value = json_set(value, '$.structure', '{album')
+             WHERE key = 'library_setup'",
+        [],
+    )
+    .unwrap();
+    assert!(state.lib.library_setup().unwrap().template().is_err());
+
+    // No genre, and none of the album artist the default structure needs.
+    flac(
+        &tmp.path().join("inbox/A/01.flac"),
+        &["ALBUM=Starlight", "TITLE=Opening"],
+    );
+    scan_now(&state);
+    let params = ListAlbumsParams {
+        collection: Collection::Inbox,
+        ..Default::default()
+    };
+    let res = list_albums(&state, params).await.unwrap();
+    assert_eq!(res.total, 1);
+    assert_eq!(res.albums[0].attention.as_ref().unwrap().missing, ["genre"]);
+}
+
 /// As in the web UI and the Android app: albums without a value come last in
 /// either order, and equal ones stay by artist.
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn sorting_albums_puts_those_without_a_value_last() {
-    let tmp = Scratch::new("sort-albums");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     for (artist, tags) in [
         ("Alpha", &[][..]),
@@ -378,7 +365,7 @@ async fn sorting_albums_puts_those_without_a_value_last() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn list_tag_values_counts_facets_and_none() {
-    let tmp = Scratch::new("tag-values");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -423,7 +410,7 @@ async fn list_tag_values_counts_facets_and_none() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn get_album_view_compacts_shared_and_mixed_tags() {
-    let tmp = Scratch::new("compact-tags");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -491,7 +478,7 @@ async fn get_album_view_compacts_shared_and_mixed_tags() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn patch_library_and_inbox_setup_preserves_untouched_fields() {
-    let tmp = Scratch::new("setup-patch");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     state.lib.set_acoustid_key(Some("secret-key-1234")).unwrap();
 
@@ -567,56 +554,8 @@ async fn patch_library_and_inbox_setup_preserves_untouched_fields() {
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn dry_run_refuses_move_without_stored_library_db() {
-    let tmp = Scratch::new("dry-run-unstored");
-    let state = setup_state(tmp.path());
-    let library = tmp.path().join("library");
-    // Place a track directly in Library before any import (so no .coversync DB exists).
-    flac(
-        &library.join("Artist/Old/01.flac"),
-        &[
-            "ALBUM=Old",
-            "ALBUMARTIST=Artist",
-            "ARTIST=Artist",
-            "TITLE=Song",
-            "TRACKNUMBER=1",
-        ],
-    );
-    scan_now(&state);
-    assert!(!state.lib.library_stored().unwrap());
-
-    let album_id = list_albums(
-        &state,
-        ListAlbumsParams {
-            collection: Collection::Library,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap()
-    .albums[0]
-        .id
-        .clone();
-    let detail = state.lib.album(&album_id).unwrap().unwrap();
-    let rename = HashMap::from([("album".into(), "Renamed".into())]);
-
-    let dry = dry_run_album_tags(
-        &state,
-        album_id.clone(),
-        detail.version.clone(),
-        rename.clone(),
-        HashMap::new(),
-    )
-    .await;
-    let real = update_album_tags(&state, album_id, detail.version, rename, HashMap::new()).await;
-    assert!(matches!(dry, Err(TagWriteError::Api(_))));
-    assert!(matches!(real, Err(TagWriteError::Api(_))));
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
 async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
-    let tmp = Scratch::new("rescan-busy");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
     scan_now(&state);
@@ -650,32 +589,26 @@ async fn rescan_and_wait_waits_for_new_scan_after_held_jobs_lock() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn identify_and_wait_errors_when_job_is_forgotten() {
-    let tmp = Scratch::new("identify-forgotten");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let album_id = "album-replaced".to_string();
-    state.identify.running(&album_id);
+    let step = Step::new(Stage::Reading, 0, 1);
+    state.identify.stand_in(&album_id, Snapshot::Running(step));
 
-    let s = state.clone();
-    let id_c = album_id.clone();
-    let waiter = tokio::spawn(async move {
-        identify_and_wait(
-            &s,
-            IdentifyRequest {
-                album_id: id_c,
-                release_id: None,
-                romanize: None,
-                refresh: false,
-                fresh: false,
-            },
-            Duration::from_secs(5),
-            |_, _, _| async {},
-        )
-        .await
-    });
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    state.identify.forget(&album_id);
-
-    let err = waiter.await.unwrap().expect_err("must fail when forgotten");
+    let err = identify_and_wait(
+        &state,
+        IdentifyRequest {
+            album_id: album_id.clone(),
+            release_id: None,
+            romanize: None,
+            refresh: false,
+            fresh: false,
+        },
+        Duration::from_secs(5),
+        |_, _, _| async { state.identify.forget(&album_id) },
+    )
+    .await
+    .expect_err("must fail when forgotten");
     assert_eq!(err.0, axum::http::StatusCode::CONFLICT);
 }
 
@@ -685,7 +618,7 @@ async fn identify_and_wait_errors_when_job_is_forgotten() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn hide_tracks_imports_copies_hides_and_edits() {
-    let tmp = Scratch::new("hide-tracks-ops");
+    let tmp = tempfile::tempdir().unwrap();
     let state = setup_state(tmp.path());
     let inbox = tmp.path().join("inbox");
 
@@ -804,4 +737,86 @@ async fn hide_tracks_imports_copies_hides_and_edits() {
             .map(String::as_str),
         Some("J-Pop")
     );
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn a_dry_run_plans_the_moves_the_save_makes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = setup_state(tmp.path());
+    let mut setup = state.lib.library_setup().unwrap();
+    setup.structure = "{genre}/{album}/{disc_number}-{track_number} - {title}".into();
+    state.lib.set_library_setup(setup).unwrap();
+    let (one, two) = (
+        tmp.path().join("inbox/A/1.flac"),
+        tmp.path().join("inbox/A/2.mp3"),
+    );
+    flac(&one, &[]);
+    mp3(&two);
+    for (file, number) in [(one, "1"), (two, "2")] {
+        let kinds = [
+            ("title", "Song"),
+            ("artist", "Solo"),
+            ("album_artist", "Solo"),
+            ("album", "Drift"),
+            ("genre", "Pop"),
+            ("disc_number", "1"),
+            ("track_number", number),
+        ];
+        let kinds = kinds.map(|(kind, value)| (kind, value.to_string()));
+        coversync_core::tags::write(&file, &kinds, &[]).unwrap();
+    }
+    scan_now(&state);
+    let all = ListAlbumsParams {
+        collection: Collection::Inbox,
+        ..Default::default()
+    };
+    let import = ImportParams {
+        album_id: list_albums(&state, all).await.unwrap().albums[0].id.clone(),
+        ..Default::default()
+    };
+    let mut id = execute_import_unified(&state, import)
+        .await
+        .unwrap()
+        .album_id;
+    let ids: Vec<i64> = {
+        let album = state.lib.album(&id).unwrap().unwrap();
+        album.tracks.iter().map(|t| t.id).collect()
+    };
+    let root = state.lib.library_folder().unwrap().unwrap();
+    let places = || {
+        let place = |id: &i64| state.lib.track_file(*id).unwrap();
+        ids.iter().map(place).collect::<Vec<_>>()
+    };
+
+    let kinds = |pairs: &[(&str, &str)]| {
+        let pairs = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string()));
+        pairs.collect::<HashMap<_, _>>()
+    };
+    for (album_tags, second) in [
+        (&[("disc_number", "02")][..], &[("track_number", "007")][..]),
+        (&[("disc_number", "3/4")], &[("track_number", "8/9")]),
+        (&[("album", " Renamed ")], &[("title", "Intro")]),
+        // An MP3's genre by its number, which reads as its name.
+        (&[], &[("genre", "17")]),
+    ] {
+        let version = state.lib.album(&id).unwrap().unwrap().version;
+        let edit = (kinds(album_tags), HashMap::from([(ids[1], kinds(second))]));
+        let (album, tracks) = edit.clone();
+        let plan = dry_run_album_tags(&state, id.clone(), version.clone(), album, tracks)
+            .await
+            .unwrap();
+        let planned = |file: &std::path::PathBuf| {
+            let mut moves = plan.planned_moves.iter();
+            let here = moves.find(|m| root.join(&m.from) == *file);
+            here.map_or(file.clone(), |m| root.join(&m.to))
+        };
+        let expected: Vec<_> = places().iter().map(planned).collect();
+        let saved = update_album_tags(&state, id, version, edit.0, edit.1)
+            .await
+            .unwrap();
+        assert_eq!(places(), expected);
+        assert_eq!(saved.files_moved, plan.planned_moves.len());
+        id = saved.album_id;
+    }
 }

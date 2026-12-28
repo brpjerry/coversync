@@ -1,26 +1,22 @@
 //! A device's target: every file it should hold, at its path on the device,
 //! with the content's hash and size, and where the server reads the bytes.
 //!
-//! Tracks come from the device's paths, with the Library file's own
-//! hash. With a cover file on, each folder that holds one album's tracks
-//! gets the album's art as a file, scaled to the device's width. A device
-//! that takes Opus gets the files made of the FLACs ([`super::opus`]). Files
-//! the server is still hashing or making count as preparing and wait for a
-//! later plan; paths the device can't hold are left out and counted.
+//! Files the server is still hashing or making count as preparing and wait for
+//! a later plan; paths the device can't hold are left out and counted.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use coversync_core::db::CoverSource;
 use coversync_core::opus::Made;
-use coversync_core::sync::{DevicePaths, DeviceSettings, extension, with_extension};
+use coversync_core::sync::{DevicePaths, DeviceSettings, case_key, with_extension};
+use coversync_core::template::extension;
 use coversync_protocol::Capabilities;
 
 use super::opus::Job;
 use super::plan::{Entry, Held};
 use super::store::CoverFile;
 
-/// Where a content's bytes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     /// A Library file. Its bytes are the content only while it still has
@@ -73,12 +69,10 @@ pub struct Target {
 }
 
 impl Target {
-    /// Where the bytes of a content in this target are.
     pub fn source(&self, hash: &str) -> Option<&Source> {
         self.sources.get(hash)
     }
 
-    /// The entry at a path on the device.
     pub fn at(&self, path: &str) -> Option<&Entry> {
         self.paths.get(path).map(|&i| &self.entries[i])
     }
@@ -87,8 +81,8 @@ impl Target {
     /// whose new content isn't ready: its copy stays meanwhile, wherever it
     /// is. A file also stays where a track or cover that isn't ready goes, as
     /// its track or album may have a new id since. A file the server doesn't
-    /// know the owner of (one recorded before owners were, or of content that
-    /// has since left the target) stays while anything is being prepared.
+    /// know the owner of (its content has since left the target) stays while
+    /// anything is being prepared.
     pub fn waits(&self, path: &str, held: &Held) -> bool {
         match (held.track, &held.album) {
             (Some(track), _) => {
@@ -125,12 +119,6 @@ impl Target {
     }
 }
 
-/// A path as storage that ignores case compares it, as device paths are
-/// kept apart (see `coversync_core::sync`).
-fn case_key(path: &str) -> String {
-    path.to_uppercase()
-}
-
 /// A cover file a target needs, not made yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverWanted {
@@ -148,14 +136,12 @@ pub struct Inputs<'a> {
     pub art: &'a HashMap<String, (CoverSource, String)>,
     /// Cover files made, by (art version, width).
     pub covers: &'a HashMap<(String, u32), CoverFile>,
-    /// Where those are.
     pub cover_dir: &'a Path,
     /// Cover files that couldn't be made, by (art version, width).
     pub failed: &'a HashSet<(String, u32)>,
     /// Opus files made at the device's bitrate and art width, by their
     /// FLAC's hash.
     pub opus: &'a HashMap<String, Made>,
-    /// Where those are.
     pub opus_dir: &'a Path,
     /// FLACs that can't be made into Opus, by hash.
     pub not_opus: &'a HashSet<String>,
@@ -254,10 +240,8 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
     if i.settings.art.cover_file {
         // A folder gets a cover only when it holds one album's tracks: a
         // shared cover would be wrong for the others. Folders are told apart
-        // as storage that ignores case does, and a cover never takes a name
-        // a track or folder has.
+        // as storage that ignores case does.
         let mut folders: HashMap<String, (&str, HashSet<&str>)> = HashMap::new();
-        let mut taken: HashSet<String> = HashSet::new();
         for f in &i.paths.files {
             let dir = f.path.rsplit_once('/').map_or("", |(dir, _)| dir);
             folders
@@ -265,10 +249,6 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
                 .or_insert((dir, HashSet::new()))
                 .1
                 .insert(&f.album_id);
-            taken.insert(case_key(&f.path));
-            for (n, _) in f.path.match_indices('/') {
-                taken.insert(case_key(&f.path[..n]));
-            }
         }
         let width = i.settings.art.max_width.unwrap_or(0);
         let mut asked: HashSet<&str> = HashSet::new();
@@ -306,9 +286,6 @@ pub fn build(i: Inputs) -> (Target, Vec<CoverWanted>) {
                 continue;
             };
             let path = format!("{stem}.{}", made.ext);
-            if taken.contains(&case_key(&path)) {
-                continue;
-            }
             if !fits(&path) {
                 target.too_long += 1;
                 continue;
@@ -428,19 +405,21 @@ mod tests {
                 ext: "png".into(),
             },
         )]);
-        let settings = DeviceSettings::default();
-        let (target, wanted) = build(Inputs {
-            paths: &paths,
-            settings: &settings,
-            capabilities: &Capabilities::default(),
-            art: &art,
-            covers: &covers,
-            cover_dir: Path::new("/cache"),
-            failed: &HashSet::new(),
-            opus: &HashMap::new(),
-            opus_dir: Path::new("/opus"),
-            not_opus: &HashSet::new(),
-        });
+        let build = |capabilities: Capabilities| {
+            build(Inputs {
+                paths: &paths,
+                settings: &DeviceSettings::default(),
+                capabilities: &capabilities,
+                art: &art,
+                covers: &covers,
+                cover_dir: Path::new("/cache"),
+                failed: &HashSet::new(),
+                opus: &HashMap::new(),
+                opus_dir: Path::new("/opus"),
+                not_opus: &HashSet::new(),
+            })
+        };
+        let (target, wanted) = build(Capabilities::default());
         let got: Vec<&str> = target.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(
             got,
@@ -473,21 +452,9 @@ mod tests {
             })
         );
         // A path too long for the device is left out and counted.
-        let short = Capabilities {
+        let (limited, _) = build(Capabilities {
             max_path_bytes: Some(11),
             ..Default::default()
-        };
-        let (limited, _) = build(Inputs {
-            paths: &paths,
-            settings: &settings,
-            capabilities: &short,
-            art: &art,
-            covers: &covers,
-            cover_dir: Path::new("/cache"),
-            failed: &HashSet::new(),
-            opus: &HashMap::new(),
-            opus_dir: Path::new("/opus"),
-            not_opus: &HashSet::new(),
         });
         assert_eq!(limited.too_long, 3);
         assert_ne!(limited.version, target.version);

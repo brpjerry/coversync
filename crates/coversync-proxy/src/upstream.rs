@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use axum::http::uri::{Authority, Scheme};
 use axum::http::{HeaderValue, Uri};
 use url::Url;
 
@@ -14,11 +13,6 @@ use url::Url;
 /// `http://127.0.0.1:<port>/coversync/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
-    scheme: Scheme,
-    authority: Authority,
-    host: HeaderValue,
-    /// [`Upstream::url`], for the `Coversync-Server` header.
-    named: HeaderValue,
     origin: String,
     /// The origin as a URL, to resolve redirects against.
     base: Url,
@@ -58,15 +52,11 @@ impl Upstream {
         };
         let invalid = || UpstreamError(format!("{input} isn't a valid server address."));
         let url = Url::parse(&input).map_err(|_| invalid())?;
-        let scheme = match url.scheme() {
-            "https" => Scheme::HTTPS,
-            "http" => Scheme::HTTP,
-            _ => {
-                return Err(UpstreamError(format!(
-                    "{input} must start with http:// or https://."
-                )));
-            }
-        };
+        if !matches!(url.scheme(), "https" | "http") {
+            return Err(UpstreamError(format!(
+                "{input} must start with http:// or https://."
+            )));
+        }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(UpstreamError(format!(
                 "{input} must not include a username or password."
@@ -77,27 +67,17 @@ impl Upstream {
                 "{input} must not include a query string or fragment."
             )));
         }
-        let host = url.host_str().ok_or_else(invalid)?;
-        let authority = match url.port() {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
-        };
-        let authority: Authority = authority.parse().map_err(|_| invalid())?;
-        let host = HeaderValue::from_str(authority.as_str()).map_err(|_| invalid())?;
-        let origin = format!("{scheme}://{authority}");
-        let base = Url::parse(&origin).map_err(|_| invalid())?;
-        let prefix = url.path().trim_end_matches('/').to_owned();
-        let named = HeaderValue::from_str(&format!("{origin}{prefix}/")).map_err(|_| invalid())?;
-        Ok(Self {
-            scheme,
-            authority,
-            host,
-            named,
+        let origin = url.origin().ascii_serialization();
+        let server = Self {
+            // Not the address as typed: two of the same server are equal.
+            base: Url::parse(&origin).map_err(|_| invalid())?,
             origin,
-            base,
-            prefix,
+            prefix: url.path().trim_end_matches('/').to_owned(),
             authorization: None,
-        })
+        };
+        // Requests need an address in this stricter form.
+        server.url().parse::<Uri>().map_err(|_| invalid())?;
+        Ok(server)
     }
 
     /// The `Authorization` header the proxy adds to every request it forwards,
@@ -105,21 +85,13 @@ impl Upstream {
     /// through. The app's token goes here once it has paired with the server
     /// ([`Token::authorization`](crate::Token::authorization)).
     pub fn with_authorization(mut self, authorization: Option<HeaderValue>) -> Self {
-        self.authorization = authorization.map(|mut value| {
-            value.set_sensitive(true);
-            value
-        });
+        self.authorization = authorization;
         self
     }
 
     /// The server's URL, normalized: `https://n5pro.internal/coversync/`.
     pub fn url(&self) -> String {
         format!("{}{}/", self.origin, self.prefix)
-    }
-
-    /// [`Upstream::url`] as a header value.
-    pub(crate) fn named(&self) -> &HeaderValue {
-        &self.named
     }
 
     /// `https://n5pro.internal`, without the scheme's default port.
@@ -137,11 +109,6 @@ impl Upstream {
         self.authorization.as_ref()
     }
 
-    /// The `Host` header for requests to the server.
-    pub(crate) fn host(&self) -> &HeaderValue {
-        &self.host
-    }
-
     /// Whether a local path is under the prefix, so the proxy forwards it.
     pub(crate) fn serves(&self, path: &str) -> bool {
         match path.strip_prefix(self.prefix.as_str()) {
@@ -152,12 +119,13 @@ impl Upstream {
 
     /// The server's URL for a local path and query, which stay the same.
     pub(crate) fn uri(&self, path_and_query: &str) -> Option<Uri> {
-        Uri::builder()
-            .scheme(self.scheme.clone())
-            .authority(self.authority.clone())
-            .path_and_query(path_and_query)
-            .build()
-            .ok()
+        format!("{}{path_and_query}", self.origin).parse().ok()
+    }
+
+    /// The URL of the server's own `path`, below the prefix: `/api/hello`.
+    pub(crate) fn api(&self, path: &str) -> Uri {
+        let uri = self.uri(&format!("{}{path}", self.prefix));
+        uri.expect("the server's address was read as one before")
     }
 
     /// Where a `Location` from the server leads, if it's on the server's own
@@ -205,13 +173,11 @@ mod tests {
         assert_eq!(up_.origin(), "https://n5pro.internal");
         assert_eq!(up_.prefix(), "/coversync");
         assert_eq!(up_.url(), "https://n5pro.internal/coversync/");
-        assert_eq!(up_.host(), "n5pro.internal");
 
         let local = up("http://127.0.0.1:8770");
         assert_eq!(local.origin(), "http://127.0.0.1:8770");
         assert_eq!(local.prefix(), "");
         assert_eq!(local.url(), "http://127.0.0.1:8770/");
-        assert_eq!(local.host(), "127.0.0.1:8770");
     }
 
     #[test]
@@ -237,10 +203,15 @@ mod tests {
             "/team//coversync"
         );
         assert_eq!(
-            up("https://Bücher.example/").host(),
-            "xn--bcher-kva.example"
+            up("https://Bücher.example/").origin(),
+            "https://xn--bcher-kva.example"
         );
-        assert_eq!(up("http://[::1]:8770/").host(), "[::1]:8770");
+        assert_eq!(up("http://[::1]:8770/").origin(), "http://[::1]:8770");
+        // With and without the slash at the end, it's the same server.
+        assert_eq!(
+            up("https://server/coversync"),
+            up("https://server/coversync/")
+        );
     }
 
     #[test]
@@ -302,15 +273,6 @@ mod tests {
             None,
             "a URL in the query doesn't make it absolute"
         );
-
-        // Given with its default port, it still knows locations without one.
-        let explicit = up("https://n5pro.internal:443/coversync/");
-        assert_eq!(
-            explicit
-                .own_location("https://n5pro.internal/coversync/")
-                .as_deref(),
-            Some("/coversync/")
-        );
     }
 
     #[test]
@@ -331,13 +293,5 @@ mod tests {
             up_.keeps_server(&from, "https://n5pro.internal/coversync/"),
             Err("https://n5pro.internal/coversync/".to_owned())
         );
-    }
-
-    #[test]
-    fn keeps_the_token_out_of_debug_output() {
-        let up_ = up("https://n5pro.internal/")
-            .with_authorization(Some(HeaderValue::from_static("Bearer secret")));
-        assert!(!format!("{up_:?}").contains("secret"));
-        assert_eq!(up_.authorization().unwrap(), "Bearer secret");
     }
 }

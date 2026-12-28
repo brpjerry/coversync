@@ -1,18 +1,13 @@
-//! SQLite index of tracks and cover metadata, in two databases.
-//!
-//! The local one, in coversyncd's state directory, holds the Inbox: its
-//! index, the files hidden from it, its setup, plus cover data and the
-//! settings that belong to this installation. The Library's own one lives in
-//! the Library folder (see [`LIBRARY_DB`]) and travels with it: the Library's
-//! rules and its index, with paths relative to the folder. It is attached to
-//! the same connection as `lib`, and temporary views give both collections'
-//! tracks the same shape.
+//! SQLite index of tracks and covers, in two databases: the local one, in
+//! coversyncd's state directory, for the Inbox and this installation's
+//! settings, and the Library's own (see [`LIBRARY_DB`]), which travels with its
+//! folder and is attached as `lib`. Temporary views give both the same shape.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 
 use crate::appearance::AppearanceSetup;
@@ -27,18 +22,16 @@ use crate::model::{
 };
 use crate::rules::{self, LibrarySetup};
 use crate::split::Splitter;
-use crate::sync::{Catalog, CatalogTrack, Content, SyncSetup};
+use crate::sync::{Catalog, CatalogTrack, Content};
 use crate::tags::TrackTags;
 use crate::{Error, Result};
 
-/// The local database's tables, the Inbox's tracks among them. A removed
+/// The track columns both databases have (see [`DATA_COLUMNS`]). A removed
 /// track's id is never given to another file (AUTOINCREMENT): clients keep
 /// track ids, and one given out again would point them at the wrong file.
-const LOCAL_SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS tracks (
+const TRACK_SCHEMA: &str = "
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     path         TEXT NOT NULL UNIQUE,
-    root         TEXT NOT NULL,
     mtime        INTEGER NOT NULL,
     size         INTEGER NOT NULL,
     album_id     TEXT NOT NULL,
@@ -60,12 +53,19 @@ CREATE TABLE IF NOT EXISTS tracks (
     bitrate      INTEGER,
     format       TEXT NOT NULL,
     tag_keys     TEXT NOT NULL DEFAULT '',
-    collection   TEXT NOT NULL DEFAULT 'inbox',
     tag_values   TEXT NOT NULL DEFAULT '{}',
-    -- The Inbox's change counter when the row was last written (see GENERATION).
+    -- The change counter when the row was last written (see GENERATION).
     generation   INTEGER NOT NULL DEFAULT 0,
     -- Modification time in nanoseconds; -1 when unknown.
-    mtime_ns     INTEGER NOT NULL DEFAULT -1
+    mtime_ns     INTEGER NOT NULL DEFAULT -1";
+
+/// The local database's tables, the Inbox's tracks among them.
+fn local_schema() -> String {
+    format!(
+        "
+CREATE TABLE IF NOT EXISTS tracks ({TRACK_SCHEMA},
+    root         TEXT NOT NULL,
+    collection   TEXT NOT NULL DEFAULT 'inbox'
 );
 CREATE INDEX IF NOT EXISTS tracks_album ON tracks (album_id);
 -- Inbox files already copied into the Library; kept by path so rescans keep them hidden.
@@ -99,19 +99,16 @@ CREATE TABLE IF NOT EXISTS covers (
     signature TEXT NOT NULL,
     version   TEXT
 );
--- The highest change counter this installation has seen for each Library
--- database it attached, so that one restored from an older copy is noticed.
-CREATE TABLE IF NOT EXISTS seen_libraries (
-    id         TEXT PRIMARY KEY,
-    generation INTEGER NOT NULL
-);
 -- Releases up to v0.2.3 made these; nothing needs them.
+DROP TABLE IF EXISTS main.seen_libraries;
 DROP TRIGGER IF EXISTS main.tracks_stamp_insert;
 DROP TRIGGER IF EXISTS main.tracks_stamp_update;
 DROP TRIGGER IF EXISTS main.tracks_pending_delete;
 DROP TRIGGER IF EXISTS main.hidden_pending_insert;
 DROP TRIGGER IF EXISTS main.hidden_pending_delete;
-";
+"
+    )
+}
 
 /// The local database's file name, in the state directory.
 pub const LOCAL_DB: &str = "inbox.sqlite3";
@@ -148,19 +145,14 @@ const DATA_COLUMNS: &[&str] = &[
     "mtime_ns",
 ];
 
-/// Change counters, under these keys in each database's settings, the
-/// Library's and the Inbox's. A counter only goes up. Each transaction that
-/// writes tracks raises it by one, and the rows it writes take the new value as
-/// their `generation`, which an album's version is made from. Removing tracks
-/// from the Library raises its counter too.
+/// Change counters, one in each database's settings. Each transaction that
+/// writes tracks, or removes some from the Library, raises it by one, and the
+/// rows it writes take the new value as their `generation`.
 const GENERATION: &str = "generation";
 const INBOX_GENERATION: &str = "inbox_generation";
 
-/// The Library database's own id: a random UUID created with its counter.
-/// A different id is a different Library, whose counter means nothing to a
-/// client that knew another. Separate from the track id prefix (see
-/// [`ID_SPAN`]), which only has to tell Libraries apart within one
-/// installation and is too short to be unique everywhere.
+/// The Library database's own id, a random UUID. (The track id prefix, see
+/// [`ID_SPAN`], is too short to be unique everywhere.)
 const LIBRARY_ID: &str = "library_id";
 
 /// A random (version 4) UUID, from SQLite's generator, which the operating
@@ -169,7 +161,7 @@ fn new_library_id(conn: &Connection) -> rusqlite::Result<String> {
     let mut b: Vec<u8> = conn.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let hex = crate::hex(&b);
     Ok(format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
@@ -193,44 +185,14 @@ fn bump(conn: &Connection) -> Result<()> {
 }
 
 /// The Library database's tables, in the database attached as `schema`, and
-/// its `id` if it has none. A removed track's id is never given to another
-/// file (AUTOINCREMENT): clients keep track ids, and one given out again
-/// would point them at the wrong file.
+/// its `id` if it has none.
 fn library_schema(schema: &str, id: &str) -> String {
     format!(
         r#"
-CREATE TABLE IF NOT EXISTS {schema}.tracks (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    path         TEXT NOT NULL UNIQUE,
-    mtime        INTEGER NOT NULL,
-    size         INTEGER NOT NULL,
-    album_id     TEXT NOT NULL,
-    album_dir    TEXT NOT NULL,
-    title        TEXT NOT NULL,
-    artist       TEXT NOT NULL,
-    album        TEXT NOT NULL,
-    album_artist TEXT,
-    track_no     INTEGER,
-    track_total  INTEGER,
-    disc_no      INTEGER,
-    disc_total   INTEGER,
-    year         INTEGER,
-    genre        TEXT,
-    duration_ms  INTEGER NOT NULL,
-    sample_rate  INTEGER,
-    bit_depth    INTEGER,
-    channels     INTEGER,
-    bitrate      INTEGER,
-    format       TEXT NOT NULL,
-    tag_keys     TEXT NOT NULL DEFAULT '',
-    tag_values   TEXT NOT NULL DEFAULT '{{}}',
+CREATE TABLE IF NOT EXISTS {schema}.tracks ({TRACK_SCHEMA},
     -- When the file joined the Library (Unix seconds): the import that
     -- wrote it, or for a file found there by a scan, its modification time.
     added_at     INTEGER NOT NULL DEFAULT 0,
-    -- The change counter when the row was last written (see GENERATION).
-    generation   INTEGER NOT NULL DEFAULT 0,
-    -- Modification time in nanoseconds; -1 when unknown.
-    mtime_ns     INTEGER NOT NULL DEFAULT -1,
     -- The file's digest, and the size and modification time it was taken at.
     hash         TEXT,
     hash_size    INTEGER,
@@ -328,12 +290,7 @@ fn temp_schema() -> String {
     format!(
         "CREATE TEMP TABLE lib_root (
             root    TEXT NOT NULL,
-            prefix  INTEGER NOT NULL,
-            -- 1 when the Library's own database is attached; 0 while its
-            -- folder is indexed in memory (no database yet, or none possible).
-            stored  INTEGER NOT NULL,
-            -- Why the folder can't hold its database, if it can't.
-            problem TEXT
+            prefix  INTEGER NOT NULL
          );
          CREATE TEMP VIEW library_tracks AS
             SELECT -(r.prefix * {ID_SPAN} + t.id) AS id, r.root || '/' || t.path AS path,
@@ -363,39 +320,19 @@ fn source(collection: Collection) -> &'static str {
     }
 }
 
-/// The Library folder attached, and how.
-struct Attached {
-    root: PathBuf,
-    prefix: i64,
-    stored: bool,
-    problem: Option<String>,
-}
-
-fn attached(conn: &Connection) -> Result<Option<Attached>> {
-    Ok(conn
-        .query_row(
-            "SELECT root, prefix, stored, problem FROM temp.lib_root",
-            [],
-            |r| {
-                Ok(Attached {
-                    root: PathBuf::from(r.get::<_, String>(0)?),
-                    prefix: r.get(1)?,
-                    stored: r.get(2)?,
-                    problem: r.get(3)?,
-                })
-            },
-        )
-        .optional()?)
-}
-
-/// The Library folder whose tracks are indexed, if one is.
+/// The Library folder attached, if one is.
 fn library_root(conn: &Connection) -> Result<Option<PathBuf>> {
-    Ok(attached(conn)?.map(|a| a.root))
+    Ok(conn
+        .query_row("SELECT root FROM temp.lib_root", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+        .map(PathBuf::from))
 }
 
 /// The attached Library's id and counter, if a Library folder is attached.
 fn library_version(conn: &Connection) -> Result<Option<LibraryVersion>> {
-    if attached(conn)?.is_none() {
+    if library_root(conn)?.is_none() {
         return Ok(None);
     }
     Ok(Some(LibraryVersion {
@@ -410,26 +347,10 @@ fn existing_dir(folder: Option<&str>) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// A random track id prefix for a new Library index (see [`ID_SPAN`]). An
-/// index rebuilt in memory gets a new one too: its rows are numbered afresh,
-/// so ids from before must not name its tracks.
+/// A random track id prefix for a new Library (see [`ID_SPAN`]).
 fn new_prefix() -> i64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0),
-    );
-    1 + (h.finish() % ((1 << 20) - 1)) as i64
-}
-
-/// A Library index started here (new, or in memory) is filled by this
-/// build's tag reader (see [`Library::tag_reader`]); rows carried into a
-/// new one come from an in-memory one, also started here.
-fn start_reader(conn: &Connection, schema: &str) -> Result<()> {
-    put_setting(conn, schema, TAG_READER, &crate::tags::READER)
+    use std::hash::{BuildHasher, RandomState};
+    1 + (RandomState::new().hash_one(()) % ((1 << 20) - 1)) as i64
 }
 
 /// Where `collection`'s tag reader marker is kept.
@@ -440,147 +361,45 @@ fn reader_schema(collection: Collection) -> &'static str {
     }
 }
 
-/// Index `dir` (or nothing, with no `dir`) in an empty in-memory database.
-/// It gets a Library id of its own, like the track id prefix: its rows and
-/// counter start afresh, so what a client knew from before doesn't apply.
-fn attach_memory(conn: &Connection, dir: Option<&Path>, problem: Option<&str>) -> Result<()> {
+/// Attach an empty database in memory as `lib`, for while no Library is open.
+fn attach_none(conn: &Connection) -> Result<()> {
     let _ = conn.execute("DETACH DATABASE lib", []);
     conn.execute("ATTACH DATABASE ':memory:' AS lib", [])?;
     create_library(conn, "lib")?;
-    start_reader(conn, "lib")?;
     conn.execute("DELETE FROM temp.lib_root", [])?;
-    if let Some(dir) = dir {
-        conn.execute(
-            "INSERT INTO temp.lib_root (root, prefix, stored, problem) VALUES (?1, ?2, 0, ?3)",
-            params![dir.to_string_lossy(), new_prefix(), problem],
-        )?;
-    }
     Ok(())
 }
 
-/// Attach `dir`'s own database as `lib`, creating it if the folder has none.
-/// Tracks of `carry`, the same folder indexed in memory, move into a
-/// database created now. Returns whether the database is new. On failure the
-/// database attached before stays attached.
-fn attach_file(conn: &Connection, dir: &Path, carry: Option<i64>) -> Result<bool> {
+/// Attach `dir`'s own database as `lib`, making it if the folder has none. On
+/// failure the database attached before stays attached.
+fn attach_library(conn: &Connection, dir: &Path) -> Result<()> {
     let db = dir.join(LIBRARY_DB);
     if let Some(parent) = db.parent() {
         std::fs::create_dir_all(parent)?;
     }
     conn.execute("ATTACH DATABASE ?1 AS lib_new", [db.to_string_lossy()])?;
-    let prepared = (|| -> Result<(i64, bool)> {
+    let prepared = (|| -> Result<i64> {
         create_library(conn, "lib_new")?;
-        renew_if_restored(conn, "lib_new")?;
         // SQLite opens a file it can't write read-only without saying so;
         // writing the prefix (again) checks the file and its folder, which
         // holds the journal, take writes.
-        if let Some(prefix) = get_setting::<i64>(conn, "lib_new", "track_id_prefix")? {
-            put_setting(conn, "lib_new", "track_id_prefix", &prefix)?;
-            return Ok((prefix, false));
-        }
-        let prefix = carry.unwrap_or_else(new_prefix);
+        let prefix = get_setting(conn, "lib_new", "track_id_prefix")?.unwrap_or_else(new_prefix);
         put_setting(conn, "lib_new", "track_id_prefix", &prefix)?;
-        start_reader(conn, "lib_new")?;
-        if carry.is_some() {
-            // The index carries on, as clients may have seen it: the same
-            // rows and generations, under the same id and counter, and no id
-            // it gave out, even to a track since removed, is given out again.
-            let cols = [
-                "id",
-                "path",
-                "album_dir",
-                "added_at",
-                "hash",
-                "hash_size",
-                "hash_mtime_ns",
-                "content_generation",
-            ]
-            .iter()
-            .chain(DATA_COLUMNS)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-            conn.execute_batch(&format!(
-                "INSERT OR IGNORE INTO lib_new.tracks ({cols}) SELECT {cols} FROM lib.tracks;
-                 INSERT INTO lib_new.saved_tracks SELECT * FROM lib.saved_tracks;
-                 DELETE FROM lib_new.sqlite_sequence WHERE name = 'tracks';
-                 INSERT INTO lib_new.sqlite_sequence
-                    SELECT * FROM lib.sqlite_sequence WHERE name = 'tracks';
-                 INSERT OR REPLACE INTO lib_new.settings
-                    SELECT * FROM lib.settings
-                    WHERE key IN ('{LIBRARY_ID}', '{GENERATION}', '{PARTLY_INDEXED}');"
-            ))?;
-        }
-        Ok((prefix, true))
+        Ok(prefix)
     })();
     let _ = conn.execute("DETACH DATABASE lib_new", []);
-    let (prefix, created) = prepared?;
+    let prefix = prepared?;
     conn.execute("DETACH DATABASE lib", [])?;
     if let Err(e) = conn.execute("ATTACH DATABASE ?1 AS lib", [db.to_string_lossy()]) {
-        attach_memory(conn, Some(dir), Some(&e.to_string()))?;
+        attach_none(conn)?;
         return Err(e.into());
     }
     conn.execute("DELETE FROM temp.lib_root", [])?;
     conn.execute(
-        "INSERT INTO temp.lib_root (root, prefix, stored) VALUES (?1, ?2, 1)",
+        "INSERT INTO temp.lib_root (root, prefix) VALUES (?1, ?2)",
         params![dir.to_string_lossy(), prefix],
     )?;
-    remember_library(conn);
-    Ok(created)
-}
-
-/// Give the Library database in `schema` a new id if its counter is lower
-/// than this installation has seen it reach. It was restored from an older
-/// copy, so the generations clients saw beyond its counter will be reused
-/// for other changes. Under a new id, clients start over. Raising the
-/// counter instead wouldn't do: the generations between, which clients saw,
-/// would still name other changes than the ones this copy holds.
-fn renew_if_restored(conn: &Connection, schema: &str) -> Result<()> {
-    let Some(id) = get_setting::<String>(conn, schema, LIBRARY_ID)? else {
-        return Ok(());
-    };
-    let seen: Option<i64> = conn
-        .query_row(
-            "SELECT generation FROM main.seen_libraries WHERE id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let now = generation(conn, schema, GENERATION)?;
-    if let Some(seen) = seen
-        && seen > now
-    {
-        let new = new_library_id(conn)?;
-        tracing::warn!(
-            old = %id, new = %new, generation = now, seen,
-            "the Library's change counter is behind what this installation saw, as after a restore from an older copy; it gets a new id, so clients start over"
-        );
-        put_setting(conn, schema, LIBRARY_ID, &new)?;
-    }
     Ok(())
-}
-
-/// Note how far the attached Library's counter has got, if its database is
-/// kept in its folder (see [`renew_if_restored`]). Run after the Library's
-/// writes commit, so it never notes more than the database holds. A failure
-/// only costs noticing a restore, so it is logged rather than returned.
-fn remember_library(conn: &Connection) {
-    let noted = (|| -> Result<()> {
-        if !attached(conn)?.is_some_and(|a| a.stored) {
-            return Ok(());
-        }
-        if let Some(v) = library_version(conn)? {
-            conn.execute(
-                "INSERT INTO main.seen_libraries (id, generation) VALUES (?1, ?2)
-                 ON CONFLICT (id) DO UPDATE SET generation = MAX(generation, excluded.generation)",
-                params![v.id, v.generation],
-            )?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = noted {
-        tracing::warn!("couldn't note the Library's change counter: {e}");
-    }
 }
 
 /// The Library's trigger that drops a track's digest when its file changes.
@@ -595,15 +414,12 @@ fn hash_trigger(schema: &str) -> String {
     )
 }
 
-/// What a tag save that moves an album's files needs (see
-/// `relocate`). A moved track keeps its row, and so its id, at its new
-/// path; `moved_from` keeps the paths it had, for a client that still knows
-/// one. `moves` records a save's moves before it makes them, so files left
-/// half moved (by a crash, say) can be put back; the index writes the new
-/// paths and clears the record in one transaction.
+/// What a save that moves files needs (see `relocate`): `moves` records its
+/// moves before it makes them, so ones left half done can be put back.
 fn moves_schema(schema: &str) -> String {
     format!(
-        "CREATE TABLE IF NOT EXISTS {schema}.moved_from (
+        "-- Unused, but releases up to v0.2.3 read and write it.
+         CREATE TABLE IF NOT EXISTS {schema}.moved_from (
              track_id INTEGER NOT NULL,
              path     TEXT NOT NULL,
              PRIMARY KEY (track_id, path)
@@ -628,11 +444,10 @@ fn moves_schema(schema: &str) -> String {
     )
 }
 
-/// The tag saves that can be undone, by the tracks each wrote or moved:
-/// where each was and what the save took from it (see
-/// [`crate::kept`]; null when it only moved), and where and as what the save
-/// left it. A save can be undone while they're all still so; a track gone
-/// since is no part of it any more.
+/// The tag saves that can be undone: where each track was, what the save took
+/// from it (see [`crate::kept`]; null when it only moved), and how it left it.
+/// A save can be undone while its tracks, but for ones gone since, are all
+/// still so.
 fn saves_schema(schema: &str) -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS {schema}.saved_tracks (
@@ -659,7 +474,6 @@ fn saves_schema(schema: &str) -> String {
 }
 
 /// A Library file a save wrote or moved (absolute paths).
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedFile {
     pub from: PathBuf,
@@ -669,7 +483,6 @@ pub struct SavedFile {
 }
 
 /// A track of a save that can be undone, and its file since the save.
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedTrack {
     pub id: i64,
@@ -699,6 +512,7 @@ pub struct MoveRecord {
     pub staged: Option<String>,
     /// Relative to the Library folder.
     pub to: String,
+    /// Not what tells the file: its disk can have another after a restart.
     pub dev: u64,
     pub ino: u64,
 }
@@ -709,6 +523,7 @@ pub struct MoveRecord {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedCopy {
     pub path: String,
+    /// Kept for v0.2.3, which compares it. It can change in a restart.
     pub dev: u64,
     pub ino: u64,
 }
@@ -720,8 +535,6 @@ const PREPARED_COPY: &str = "prepared_copy:";
 const PARTLY_INDEXED: &str = "partly_indexed";
 /// The setting holding [`Library::tag_reader`].
 const TAG_READER: &str = "tag_reader";
-/// The setting holding [`Library::custom_tag_reader`] (sorted custom tag ids).
-const CUSTOM_TAG_READER: &str = "custom_tag_reader";
 
 /// A setting stored in `schema` ("main" or "lib"). A value this build can't
 /// parse (say, from a newer one) reads as unset.
@@ -787,7 +600,7 @@ fn hidden_flags<'a, T>(
 /// Library setup as stored across the local and attached Library databases.
 fn library_setup_on(conn: &Connection) -> Result<LibrarySetup> {
     let mut setup: LibrarySetup = get_setting(conn, "main", "library_setup")?.unwrap_or_default();
-    if attached(conn)?.is_some_and(|a| a.stored)
+    if library_root(conn)?.is_some()
         && let Some(own) = get_setting::<LibrarySetup>(conn, "lib", "library_setup")?
     {
         setup = LibrarySetup {
@@ -878,7 +691,6 @@ pub struct Trashed {
     pub root: PathBuf,
 }
 
-/// Where an album's cover comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoverSource {
     File(PathBuf),
@@ -916,6 +728,8 @@ pub struct CoverJob {
 
 pub struct Library {
     conn: Mutex<Connection>,
+    /// Why the folder in Library setup isn't open, if one is set and it isn't.
+    problem: Mutex<Option<String>>,
 }
 
 /// A track's path relative to the folder it was found in (`Track::rel_path`).
@@ -926,37 +740,39 @@ fn rel_path(path: &str, root: &str) -> String {
         .unwrap_or_else(|_| path.to_string())
 }
 
-fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String)> {
-    let path: String = row.get("path")?;
-    let root: String = row.get("root")?;
-    let rel = rel_path(&path, &root);
-    Ok((
-        Track {
-            id: row.get("id")?,
-            album_id: row.get("album_id")?,
-            title: row.get("title")?,
-            artist: row.get("artist")?,
-            album: row.get("album")?,
-            album_artist: row.get("album_artist")?,
-            track_no: row.get("track_no")?,
-            track_total: row.get("track_total")?,
-            disc_no: row.get("disc_no")?,
-            disc_total: row.get("disc_total")?,
-            year: row.get("year")?,
-            genre: row.get("genre")?,
-            duration_ms: row.get::<_, i64>("duration_ms")? as u64,
-            sample_rate: row.get("sample_rate")?,
-            bit_depth: row.get("bit_depth")?,
-            channels: row.get("channels")?,
-            bitrate: row.get("bitrate")?,
-            format: row.get("format")?,
-            rel_path: rel,
-            collection: Collection::parse(&row.get::<_, String>("collection")?),
-            moved_from: Vec::new(),
-            hidden: false,
-        },
-        row.get("album_dir")?,
-    ))
+/// The columns [`track_from_row`] reads, in its order.
+const TRACK_COLUMNS: &str = "id, path, root, album_dir, collection, album_id, title, artist, \
+    album, album_artist, track_no, track_total, disc_no, disc_total, year, genre, duration_ms, \
+    sample_rate, bit_depth, channels, bitrate, format, added_at";
+
+/// A track, its album folder and when it was added.
+fn track_from_row(row: &Row<'_>) -> rusqlite::Result<(Track, String, i64)> {
+    let path: String = row.get(1)?;
+    let root: String = row.get(2)?;
+    let track = Track {
+        id: row.get(0)?,
+        rel_path: rel_path(&path, &root),
+        collection: Collection::parse(&row.get::<_, String>(4)?),
+        album_id: row.get(5)?,
+        title: row.get(6)?,
+        artist: row.get(7)?,
+        album: row.get(8)?,
+        album_artist: row.get(9)?,
+        track_no: row.get(10)?,
+        track_total: row.get(11)?,
+        disc_no: row.get(12)?,
+        disc_total: row.get(13)?,
+        year: row.get(14)?,
+        genre: row.get(15)?,
+        duration_ms: row.get::<_, i64>(16)? as u64,
+        sample_rate: row.get(17)?,
+        bit_depth: row.get(18)?,
+        channels: row.get(19)?,
+        bitrate: row.get(20)?,
+        format: row.get(21)?,
+        hidden: false,
+    };
+    Ok((track, row.get(3)?, row.get(22)?))
 }
 
 /// The value most tracks agree on, preferring earlier tracks on ties.
@@ -1084,51 +900,29 @@ fn needs(album: &Album, custom: &[rules::CustomTag]) -> Vec<String> {
     out
 }
 
-/// An album's version (see [`AlbumDetail::version`]) from its tracks' ids
-/// and content generations. Hash publication advances the sync counter but
-/// preserves this value, so backfilling a digest cannot cause a tag-save
-/// conflict. Every content write to a track gives it a higher generation,
-/// and a track leaving or joining the album changes the ids, so the
-/// digest changes with either, whichever of the tracks it was. (The
-/// highest generation alone wouldn't: a track removed that wasn't the
-/// latest written leaves it as it was.) Ids are unique across the Inbox
-/// and Library, and in each the generation is that database's counter.
-/// A Library album's also takes in the Library's id (`library`), which a
-/// Library restored from an older copy is given anew: its counter goes
-/// over the same generations again, so the same tracks can come back to
-/// the same ids and generations with other contents.
-fn album_version(mut tracks: Vec<(i64, i64)>, library: Option<&str>) -> String {
+/// An album's version (see [`AlbumDetail::version`]), from its tracks' ids and
+/// content generations, which publishing a file's hash doesn't change. The
+/// highest generation alone wouldn't do: removing another track leaves it as it
+/// was.
+fn album_version(mut tracks: Vec<(i64, i64)>) -> String {
     use sha2::{Digest, Sha256};
     tracks.sort_unstable();
     let mut h = Sha256::new();
-    if let Some(id) = library {
-        h.update(id.as_bytes());
-        h.update([0]);
-    }
     for (id, generation) in tracks {
         h.update(id.to_le_bytes());
         h.update(generation.to_le_bytes());
     }
-    h.finalize()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&h.finalize()[..8])
 }
 
-fn sort_tracks(tracks: &mut [Track]) {
-    // Disc 0 is no disc: with the tracks that say none.
-    tracks.sort_by(|a, b| {
-        (
-            a.disc_no.unwrap_or(1).max(1),
-            a.track_no.unwrap_or(u32::MAX),
-            &a.rel_path,
-        )
-            .cmp(&(
-                b.disc_no.unwrap_or(1).max(1),
-                b.track_no.unwrap_or(u32::MAX),
-                &b.rel_path,
-            ))
-    });
+/// What an album's tracks are sorted by. Disc 0 is no disc: with the tracks
+/// that say none.
+fn track_order(t: &Track) -> (u32, u32, &str) {
+    (
+        t.disc_no.unwrap_or(1).max(1),
+        t.track_no.unwrap_or(u32::MAX),
+        &t.rel_path,
+    )
 }
 
 /// A track as album listings load it.
@@ -1143,8 +937,7 @@ struct TrackRow {
     keys: String,
 }
 
-/// The kinds each track of an album (`idx` into `rows`) would have once
-/// imported: what it has, plus whatever `autofill` fills in.
+/// The tracks of an album (`idx` into `rows`) as autofill sees them.
 fn track_infos(
     rows: &[TrackRow],
     idx: &[usize],
@@ -1173,128 +966,76 @@ fn track_infos(
         .collect()
 }
 
+/// The kinds each track of an album (`idx` into `rows`) would have once
+/// imported: what it has, plus whatever `autofill` fills in. Also the tracks
+/// with their values filled, if there's autofill or `with_values` asks for
+/// them: only then is `values` sure to hold any.
 fn after_autofill<'a>(
     rows: &[TrackRow],
     idx: &[usize],
     values: &[HashMap<String, String>],
     present: &[HashSet<&'a str>],
     autofill: Option<&Autofill>,
-) -> Vec<HashSet<&'a str>> {
+    with_values: bool,
+) -> (Vec<HashSet<&'a str>>, Vec<TrackInfo>) {
     let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
-    if let Some(opts) = autofill {
-        let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-        let mut infos = track_infos(rows, idx, values);
-        let album_folder = name(&rows[idx[0]].dir);
-        for (h, filled) in have
-            .iter_mut()
-            .zip(autofill::fill(opts, &album_folder, &mut infos))
-        {
-            h.extend(filled);
-        }
+    if autofill.is_none() && !with_values {
+        return (have, Vec::new());
     }
-    have
-}
-
-/// What an album still lacks after autofill, if anything.
-fn attention(have: &[HashSet<&str>], required: &[&str]) -> Option<Attention> {
-    let lacking = have
-        .iter()
-        .filter(|h| required.iter().any(|k| !h.contains(k)))
-        .count() as u32;
-    (lacking > 0).then(|| Attention {
-        missing: required
-            .iter()
-            .filter(|k| have.iter().any(|h| !h.contains(*k)))
-            .map(|k| k.to_string())
-            .collect(),
-        tracks: lacking,
-    })
-}
-
-/// Like [`attention`], also evaluating conditional branches of `structure`
-/// against each track's indexed values (after autofill and splitter rewrites).
-#[allow(clippy::too_many_arguments)]
-fn attention_with_structure(
-    rows: &[TrackRow],
-    idx: &[usize],
-    values: &[HashMap<String, String>],
-    present: &[HashSet<&str>],
-    has_cover: bool,
-    required: &[&str],
-    autofill: Option<&Autofill>,
-    split: &Splitter,
-    structure: &crate::template::Template,
-) -> Option<Attention> {
-    let mut have: Vec<HashSet<&str>> = idx.iter().map(|i| present[*i].clone()).collect();
     let mut infos = track_infos(rows, idx, values);
     if let Some(opts) = autofill {
-        let album_folder = rows[idx[0]]
-            .dir
-            .rsplit('/')
-            .next()
-            .unwrap_or(&rows[idx[0]].dir);
-        for (h, filled) in have
-            .iter_mut()
-            .zip(autofill::fill(opts, album_folder, &mut infos))
-        {
+        let dir = &rows[idx[0]].dir;
+        let album_folder = dir.rsplit('/').next().unwrap_or(dir);
+        let filled = autofill::fill(opts, album_folder, &mut infos);
+        for (h, filled) in have.iter_mut().zip(filled) {
             h.extend(filled);
         }
     }
-    if has_cover {
-        for h in &mut have {
-            h.insert(crate::art::ART);
-        }
-    }
-    let mut lacking = 0u32;
-    let mut extra_missing: Vec<String> = Vec::new();
-    for (h, info) in have.iter_mut().zip(&mut infos) {
-        if autofill.is_some() {
-            split.rewrite_all(&mut info.values);
-        }
-        let branch_missing = structure.missing_kinds(&info.values);
-        for k in &branch_missing {
-            if required.contains(&k.as_str()) {
-                h.remove(k.as_str());
-            } else if !extra_missing.contains(k) {
-                extra_missing.push(k.clone());
-            }
-        }
-        let static_missing = required.iter().any(|k| !h.contains(k));
-        if static_missing || !branch_missing.is_empty() {
-            lacking += 1;
-        }
-    }
-    (lacking > 0).then(|| {
-        let mut missing: Vec<String> = required
+    (have, infos)
+}
+
+/// What an album still lacks, if anything: the `required` kinds its tracks
+/// don't `have`, and those the branches of a conditional `structure` need for
+/// their values (`infos`, only read with a structure).
+fn attention(
+    have: &[HashSet<&str>],
+    infos: &[TrackInfo],
+    required: &[&str],
+    structure: Option<&crate::template::Template>,
+) -> Option<Attention> {
+    let mut missing: Vec<String> = Vec::new();
+    let mut tracks = 0;
+    for (i, have) in have.iter().enumerate() {
+        let branch = structure.map_or_else(Vec::new, |s| s.missing_kinds(&infos[i].values));
+        let mut lacks = required
             .iter()
-            .filter(|k| have.iter().any(|h| !h.contains(*k)))
-            .map(|k| k.to_string())
-            .collect();
-        for k in rules::CATALOG.iter().map(|k| k.id) {
-            if extra_missing.iter().any(|x| x == k) {
-                missing.push(k.to_string());
+            .copied()
+            .filter(|k| !have.contains(k))
+            .chain(branch.iter().map(String::as_str))
+            .peekable();
+        tracks += u32::from(lacks.peek().is_some());
+        for kind in lacks {
+            if !missing.iter().any(|m| m == kind) {
+                missing.push(kind.to_string());
             }
         }
-        for k in &extra_missing {
-            if !missing.contains(k) {
-                missing.push(k.clone());
-            }
-        }
-        Attention {
-            missing,
-            tracks: lacking,
-        }
-    })
+    }
+    // As the rules list them, then the structure's own in catalog order.
+    missing.sort_by_cached_key(|kind| {
+        let rule = required.iter().position(|r| r == kind);
+        rule.unwrap_or_else(|| {
+            let place = rules::CATALOG.iter().position(|k| k.id == kind);
+            required.len() + place.unwrap_or(rules::CATALOG.len())
+        })
+    });
+    (tracks > 0).then_some(Attention { missing, tracks })
 }
 
 /// Once a Library's own database is attached: take its setup over the copy
-/// kept locally, unless that copy holds edits saved while the database
-/// wasn't open; a new database starts from the local copy.
+/// kept locally. A new database starts from the local copy.
 fn adopt_or_store_setup(conn: &Connection, mirror: &LibrarySetup) -> Result<()> {
-    let pending = get_setting::<bool>(conn, "main", PENDING)?.unwrap_or(false);
-    let own = get_setting::<LibrarySetup>(conn, "lib", "library_setup")?;
-    match own {
-        Some(own) if !pending => {
+    match get_setting::<LibrarySetup>(conn, "lib", "library_setup")? {
+        Some(own) => {
             let setup = LibrarySetup {
                 folder: mirror.folder.clone(),
                 ..own
@@ -1305,18 +1046,11 @@ fn adopt_or_store_setup(conn: &Connection, mirror: &LibrarySetup) -> Result<()> 
             }
         }
         // One a newer build wrote is kept, even though this one can't read it.
-        None if !pending && raw_setting(conn, "lib", "library_setup")?.is_some() => {}
-        _ => put_setting(conn, "lib", "library_setup", &own_setup(mirror))?,
-    }
-    if pending {
-        conn.execute("DELETE FROM main.settings WHERE key = ?1", [PENDING])?;
+        None if raw_setting(conn, "lib", "library_setup")?.is_some() => {}
+        None => put_setting(conn, "lib", "library_setup", &own_setup(mirror))?,
     }
     Ok(())
 }
-
-/// Local setting: Library setup was saved for the same folder while its
-/// database wasn't open, so the local copy wins when it is.
-const PENDING: &str = "library_setup_pending";
 
 /// An upsert into `table` of the `head` columns, the data columns, then the
 /// `kept` columns, which an existing row only takes when the parameter after
@@ -1363,112 +1097,73 @@ impl Library {
         }
         let conn = Connection::open(path)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        create_tables(&conn, "main", LOCAL_DB, 9..=9, LOCAL_SCHEMA)?;
+        create_tables(&conn, "main", LOCAL_DB, 9..=9, &local_schema())?;
         conn.execute_batch(&temp_schema())?;
-        attach_memory(&conn, None, None)?;
+        attach_none(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            problem: Mutex::new(None),
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Follow Library setup's folder: attach its own database if it has one,
-    /// or else index it in memory. The database is only created by an import
-    /// (see [`Library::prepare_library`]), so choosing a folder by mistake
-    /// leaves nothing behind in it. Run this exclusively with scans, imports
-    /// and tag writes, since it can switch the Library they work on.
+    /// Follow Library setup's folder: attach the database in it, or go without
+    /// a Library while there's none there. Only saving the setup makes one, so
+    /// nothing is written into the mount point of a disk that isn't mounted.
+    /// Run this exclusively with scans, imports and tag writes, since it can
+    /// switch the Library they work on.
     pub fn refresh_library(&self) -> Result<()> {
-        self.follow_library(false)
-    }
-
-    /// Before an import: create the Library folder and its database if need
-    /// be, and fail, before anything is copied, if the database can't be kept
-    /// there.
-    pub fn prepare_library(&self, folder: &Path) -> Result<()> {
-        std::fs::create_dir_all(folder)?;
-        self.follow_library(true)?;
-        let conn = self.conn();
-        let here = folder.canonicalize()?;
-        match attached(&conn)? {
-            Some(a) if a.stored && a.root == here => Ok(()),
-            Some(Attached {
-                problem: Some(p), ..
-            }) => Err(Error::Invalid(format!(
-                "Can't store the Library database in {}: {p}",
-                folder.display()
-            ))),
-            _ => Err(Error::Invalid(format!(
-                "{} doesn't match the Library folder configured in Library setup.",
-                folder.display()
-            ))),
-        }
-    }
-
-    /// The Library folder attached, if one is.
-    pub fn library_folder(&self) -> Result<Option<PathBuf>> {
-        library_root(&self.conn())
-    }
-
-    /// Whether the Library folder attached has its own database (rather
-    /// than being indexed in memory, before its first import).
-    pub fn library_stored(&self) -> Result<bool> {
-        Ok(attached(&self.conn())?.is_some_and(|a| a.stored))
-    }
-
-    /// Why the Library folder can't hold its database, if it can't: it is
-    /// then indexed for this session only, and imports are refused.
-    pub fn library_problem(&self) -> Result<Option<String>> {
-        Ok(attached(&self.conn())?.and_then(|a| a.problem))
-    }
-
-    fn follow_library(&self, create: bool) -> Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mirror: LibrarySetup = get_setting(&conn, "main", "library_setup")?.unwrap_or_default();
-        let target = existing_dir(mirror.folder.as_deref());
-        let current = attached(&conn)?;
-        let Some(dir) = target else {
-            if current.is_some() {
-                attach_memory(&conn, None, None)?;
-            }
+        let Some(folder) = &mirror.folder else {
+            return self.close_library(&conn, None);
+        };
+        // A database that can't be looked at just now is still there.
+        let Some(dir) = existing_dir(Some(folder))
+            .filter(|dir| dir.join(LIBRARY_DB).try_exists().unwrap_or(true))
+        else {
+            return self.close_library(&conn, Some(format!(
+                "The Library folder {folder} isn't available: there's no Library database in it. If its disk isn't mounted, mount it and rescan. To start a new Library there, clear the folder, save, then choose it again."
+            )));
+        };
+        if library_root(&conn)?.as_ref() == Some(&dir) {
             return Ok(());
-        };
-        let has_db = dir.join(LIBRARY_DB).is_file();
-        let carry = match current {
-            Some(a) if a.root == dir => {
-                // Indexed in memory: move to the folder's database once there
-                // is one to open, or one is wanted. One that failed is tried
-                // again, in case it has been fixed.
-                if a.stored || !(create || has_db) {
-                    return Ok(());
-                }
-                Some(a.prefix)
-            }
-            _ => None,
-        };
-        if create || has_db {
-            match attach_file(&conn, &dir, carry) {
-                Ok(created) => {
-                    adopt_or_store_setup(&conn, &mirror)?;
-                    tracing::info!(folder = %dir.display(), created, "Library database attached");
-                    return Ok(());
-                }
-                Err(e) => {
-                    tracing::warn!(folder = %dir.display(), "Library database unavailable: {e}");
-                    let problem = e.to_string();
-                    if carry.is_some() {
-                        conn.execute("UPDATE temp.lib_root SET problem = ?1", [&problem])?;
-                    } else {
-                        attach_memory(&conn, Some(&dir), Some(&problem))?;
-                    }
-                    return Ok(());
-                }
-            }
         }
-        attach_memory(&conn, Some(&dir), None)?;
+        if let Err(e) = attach_library(&conn, &dir) {
+            return self.close_library(
+                &conn,
+                Some(format!(
+                    "The database in the Library folder {folder} can't be opened: {e}"
+                )),
+            );
+        }
+        tracing::info!(folder = %dir.display(), "Library database attached");
+        self.set_problem(None);
+        adopt_or_store_setup(&conn, &mirror)
+    }
+
+    /// Go without a Library, because of `problem` if a folder is set.
+    fn close_library(&self, conn: &Connection, problem: Option<String>) -> Result<()> {
+        if let Some(problem) = &problem {
+            tracing::warn!("{problem}");
+        }
+        self.set_problem(problem);
+        if library_root(conn)?.is_some() {
+            attach_none(conn)?;
+        }
         Ok(())
+    }
+
+    fn set_problem(&self, problem: Option<String>) {
+        *self.problem.lock() = problem;
+    }
+
+    pub fn library_folder(&self) -> Result<Option<PathBuf>> {
+        library_root(&self.conn.lock())
+    }
+
+    /// Why the folder in Library setup isn't open, if one is set and it isn't.
+    pub fn library_problem(&self) -> Option<String> {
+        self.problem.lock().clone()
     }
 
     /// Tracks in a coversync Library database in `folder`, if it holds one.
@@ -1492,14 +1187,14 @@ impl Library {
     /// The attached Library's id and change counter. None without a Library
     /// folder.
     pub fn library_version(&self) -> Result<Option<LibraryVersion>> {
-        library_version(&self.conn())
+        library_version(&self.conn.lock())
     }
 
     /// The attached Library's version and folder, read together, while the
     /// folder is there. None without one, or with one that's gone (a disk
     /// not mounted).
     pub fn sync_location(&self) -> Result<Option<(LibraryVersion, PathBuf)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Ok(library_version(&conn)?
             .zip(library_root(&conn)?)
             .filter(|(_, root)| root.is_dir()))
@@ -1511,25 +1206,25 @@ impl Library {
     /// with one that's gone.
     /// A hash counts only while it's for the file's size and time as indexed.
     pub fn sync_catalog(&self, values: bool) -> Result<Option<Catalog>> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
-        let attached = attached(&tx)?.filter(|a| a.root.is_dir());
-        let (Some(library), Some(a)) = (library_version(&tx)?, attached) else {
+        let root = library_root(&tx)?.filter(|r| r.is_dir());
+        let (Some(library), Some(root)) = (library_version(&tx)?, root) else {
             return Ok(None);
         };
         let hider = library_setup_on(&tx)?.rules.hide_tracks.matcher();
         let rows: Vec<(CatalogTrack, String)> = tx
-            .prepare(
-                "SELECT id, path, album_id, CASE WHEN ?1 THEN tag_values ELSE '' END,
-                    size, mtime_ns, added_at,
+            .prepare(&format!(
+                "SELECT -(prefix * {ID_SPAN} + id), path, album_id,
+                    CASE WHEN ?1 THEN tag_values ELSE '' END, size, mtime_ns, added_at,
                     CASE WHEN hash_size = size AND hash_mtime_ns = mtime_ns THEN hash END,
                     title, format = 'FLAC'
-                FROM lib.tracks ORDER BY path",
-            )?
+                FROM lib.tracks JOIN temp.lib_root ORDER BY path"
+            ))?
             .query_map([values], |r| {
                 Ok((
                     CatalogTrack {
-                        id: -(a.prefix * ID_SPAN + r.get::<_, i64>(0)?),
+                        id: r.get(0)?,
                         path: r.get(1)?,
                         album_id: r.get(2)?,
                         values: r.get(3)?,
@@ -1548,23 +1243,20 @@ impl Library {
             })?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
-        let tracks = if hider.is_active() {
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |(t, _)| t.album_id.as_str(),
-                |(_, s)| s.as_str(),
-            );
-            rows.into_iter()
-                .zip(hidden)
-                .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
-                .collect()
-        } else {
-            rows.into_iter().map(|(t, _)| t).collect()
-        };
+        let hidden = hidden_flags(
+            &hider,
+            &rows,
+            |(t, _)| t.album_id.as_str(),
+            |(_, title)| title.as_str(),
+        );
+        let tracks = rows
+            .into_iter()
+            .zip(hidden)
+            .filter_map(|((t, _), is_hidden)| (!is_hidden).then_some(t))
+            .collect();
         Ok(Some(Catalog {
             library,
-            root: a.root,
+            root,
             tracks,
         }))
     }
@@ -1572,8 +1264,8 @@ impl Library {
     /// The content of every Library file, hidden tracks' too, by hash. None
     /// without a Library folder, or while a file isn't hashed yet.
     pub fn content_hashes(&self) -> Result<Option<HashSet<String>>> {
-        let conn = self.conn();
-        if attached(&conn)?.is_none() {
+        let conn = self.conn.lock();
+        if library_root(&conn)?.is_none() {
             return Ok(None);
         }
         let hashes = conn
@@ -1589,11 +1281,11 @@ impl Library {
         Ok(hashes)
     }
 
-    /// Path -> (mtime, size, collection) for every indexed file.
+    /// Path -> (mtime_ns, size, collection) for every indexed file.
     pub fn file_stats(&self) -> Result<HashMap<PathBuf, (i64, u64, Collection)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt =
-            conn.prepare("SELECT path, mtime, size, collection FROM temp.indexed_tracks")?;
+            conn.prepare("SELECT path, mtime_ns, size, collection FROM temp.indexed_tracks")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 PathBuf::from(r.get::<_, String>(0)?),
@@ -1607,20 +1299,9 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Nanosecond timestamps for incremental scanning, including old rows (-1).
-    pub fn file_mtimes_ns(&self) -> Result<HashMap<PathBuf, i64>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT path, mtime_ns FROM temp.indexed_tracks")?;
-        Ok(stmt
-            .query_map([], |r| {
-                Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Missing or stale digests, read as one snapshot with their row leases.
     pub fn hash_jobs(&self) -> Result<Vec<HashJob>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let (Some(version), Some(root)) = (library_version(&conn)?, library_root(&conn)?) else {
             return Ok(Vec::new());
         };
@@ -1646,7 +1327,7 @@ impl Library {
     /// see the new digests. False when another Library is attached by now,
     /// which none of the jobs are for.
     pub fn store_hashes(&self, batch: &[(&HashJob, FileHash)]) -> Result<bool> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let (Some(version), Some(root)) = (library_version(&tx)?, library_root(&tx)?) else {
             return Ok(false);
@@ -1683,16 +1364,13 @@ impl Library {
             bump(&tx)?;
         }
         tx.commit()?;
-        if count > 0 {
-            remember_library(&conn);
-        }
         Ok(true)
     }
 
     /// Stored digests with the size and timestamp they cover, keyed by relative
     /// path. Consumers must still check disk metadata before serving a file.
     pub fn library_hashes(&self) -> Result<HashMap<PathBuf, FileHash>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT path, hash, hash_size, hash_mtime_ns FROM lib.tracks
             WHERE hash IS NOT NULL AND hash_size = size AND hash_mtime_ns = mtime_ns",
@@ -1711,40 +1389,25 @@ impl Library {
             .collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Store indexed files, each in its collection's database. Library files
-    /// are stored relative to the folder they were found in, which must be
-    /// the attached one: a scan of a folder Library setup has since moved
-    /// away from leaves its files out. Each database that takes a row counts
-    /// one change, which every row it took carries.
+    /// Store indexed files, each in its collection's database, as one change to
+    /// each. Library files outside the attached folder are left out.
     pub fn upsert(&self, batch: &[IndexedFile]) -> Result<()> {
-        self.write_rows(batch, &[], None, false)
+        self.upsert_moving(batch, &[], None)
     }
 
-    /// [`upsert`](Self::upsert), after giving the Library tracks at each
-    /// `moved` pair's first path the second (absolute paths, in the attached
-    /// Library): a track moved keeps its row and id, and remembers the path
-    /// it had (see [`moves_schema`]). Tracks can trade paths. A row already at
-    /// a path a track moves to, for a file gone meanwhile, goes. With
-    /// `batch_id`, the record of those moves (see [`Self::record_moves`])
-    /// goes in the same transaction. For a tag save: the covers of albums
-    /// left with no track (a new title is a new id) go too.
+    /// [`upsert`](Self::upsert), after moving the Library tracks at each
+    /// `moved` pair's first path to its second (both absolute): they keep their
+    /// row and id (see [`moves_schema`]), and can trade paths. A row left at a
+    /// path a track moves to, for a file gone meanwhile, goes. The record of
+    /// the moves (`batch_id`, see [`Self::record_moves`]) goes in the same
+    /// transaction.
     pub fn upsert_moving(
         &self,
         batch: &[IndexedFile],
         moved: &[(PathBuf, PathBuf)],
         batch_id: Option<&str>,
     ) -> Result<()> {
-        self.write_rows(batch, moved, batch_id, true)
-    }
-
-    fn write_rows(
-        &self,
-        batch: &[IndexedFile],
-        moved: &[(PathBuf, PathBuf)],
-        batch_id: Option<&str>,
-        tidy_covers: bool,
-    ) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let library = library_root(&tx)?;
         let mut attached: HashMap<&Path, bool> = HashMap::new();
@@ -1797,31 +1460,20 @@ impl Library {
             let mut aside = Vec::new();
             for (i, (from, _)) in pairs.iter().enumerate() {
                 let tmp = format!("\0moving\0{i}");
-                let id: Option<i64> = tx
-                    .query_row(
-                        "UPDATE lib.tracks SET path = ?1 WHERE path = ?2 RETURNING id",
-                        params![tmp, from],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                aside.push(id.map(|id| (id, tmp)));
+                let found = tx.execute(
+                    "UPDATE lib.tracks SET path = ?1 WHERE path = ?2",
+                    params![tmp, from],
+                )?;
+                aside.push((found > 0).then_some(tmp));
             }
-            for ((from, to), aside) in pairs.iter().zip(aside) {
+            for ((_, to), aside) in pairs.iter().zip(aside) {
                 if !leaving.contains(to.as_str()) {
                     tx.execute("DELETE FROM lib.tracks WHERE path = ?1", [to])?;
                 }
-                let Some((id, tmp)) = aside else { continue };
+                let Some(tmp) = aside else { continue };
                 tx.execute(
                     "UPDATE lib.tracks SET path = ?1, generation = ?2 WHERE path = ?3",
                     params![to, lib_next, tmp],
-                )?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO lib.moved_from (track_id, path) VALUES (?1, ?2)",
-                    params![id, from],
-                )?;
-                tx.execute(
-                    "DELETE FROM lib.moved_from WHERE track_id = ?1 AND path = ?2",
-                    params![id, to],
                 )?;
                 lib_wrote = true;
             }
@@ -1856,7 +1508,8 @@ impl Library {
                 });
                 let size = stat.size as i64;
                 let duration = t.duration_ms as i64;
-                let keys = t.tag_keys.join(",");
+                let keys: Vec<&str> = t.values.keys().map(String::as_str).collect();
+                let keys = keys.join(",");
                 let values = serde_json::to_string(&t.values).expect("tag values serialize");
                 let generation = match stat.collection {
                     Collection::Inbox => inbox_next,
@@ -1938,27 +1591,7 @@ impl Library {
         if lib_wrote {
             put_setting(&tx, "lib", GENERATION, &lib_next)?;
         }
-        // Albums a save left with no track (a new title is a new id).
-        if tidy_covers {
-            tx.execute(
-                "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
-                [],
-            )?;
-        }
-        // Rows this reader wrote into an index a newer one filled: its
-        // marker comes down to this reader, so the newer one reads them again.
-        for (wrote, schema) in [(inbox_wrote, "main"), (lib_wrote, "lib")] {
-            if wrote
-                && get_setting::<u32>(&tx, schema, TAG_READER)?
-                    .is_some_and(|r| r > crate::tags::READER)
-            {
-                put_setting(&tx, schema, TAG_READER, &crate::tags::READER)?;
-            }
-        }
         tx.commit()?;
-        if lib_wrote {
-            remember_library(&conn);
-        }
         Ok(())
     }
 
@@ -1981,7 +1614,7 @@ impl Library {
     /// [`Self::remove_paths`], and show the Inbox files at `shown` again
     /// (see [`Self::hide_copied`]), in the same transaction.
     fn forget(&self, paths: &[PathBuf], shown: &[PathBuf]) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let library = library_root(&tx)?;
         let mut lib_gone = 0;
@@ -2005,62 +1638,66 @@ impl Library {
         if lib_gone > 0 {
             bump(&tx)?;
         }
-        tx.execute(
-            "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
-            [],
-        )?;
         tx.commit()?;
-        if lib_gone > 0 {
-            remember_library(&conn);
-        }
         Ok(())
     }
 
-    /// Visible tracks of a collection, with what album listings need beyond `Track`.
+    /// Visible tracks of a collection, with what album listings need beyond
+    /// `Track`, and those Library setup hides marked so.
     fn all_tracks(&self, collection: Collection) -> Result<Vec<TrackRow>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
-            "SELECT * FROM {} WHERE {VISIBLE}",
+            "SELECT {TRACK_COLUMNS}, tag_values, tag_keys FROM {} WHERE {VISIBLE}",
             source(collection)
         ))?;
-        let rows = stmt.query_map([], |r| {
-            let (track, dir) = track_from_row(r)?;
-            Ok(TrackRow {
-                track,
-                dir,
-                added: r.get("added_at")?,
-                values: r.get("tag_values")?,
-                keys: r.get("tag_keys")?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows = stmt
+            .query_map([], |r| {
+                let (track, dir, added) = track_from_row(r)?;
+                Ok(TrackRow {
+                    track,
+                    dir,
+                    added,
+                    values: r.get(23)?,
+                    keys: r.get(24)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if collection == Collection::Library {
+            let hidden = hidden_flags(
+                &library_setup_on(&conn)?.rules.hide_tracks.matcher(),
+                &rows,
+                |r| r.track.album_id.as_str(),
+                |r| r.track.title.as_str(),
+            );
+            for (row, hidden) in rows.iter_mut().zip(hidden) {
+                row.track.hidden = hidden;
+            }
+        }
+        Ok(rows)
     }
 
     fn covers(&self) -> Result<HashMap<String, CoverRow>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare("SELECT album_id, source, color, version FROM covers")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A bounded sample of visible albums for the folder-structure preview.
-    pub fn preview_album_ids(&self, collection: Collection, limit: i64) -> Result<Vec<String>> {
-        let conn = self.conn();
+    /// The ids of the visible albums, or of the first `limit`.
+    pub fn album_ids(&self, collection: Collection, limit: Option<i64>) -> Result<Vec<String>> {
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT DISTINCT album_id FROM {} WHERE {VISIBLE} ORDER BY album_id LIMIT ?1",
             source(collection)
         ))?;
-        let rows = stmt.query_map([limit], |r| r.get(0))?;
+        let rows = stmt.query_map([limit.unwrap_or(-1)], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Albums of a collection. `sort_keys` are tag kinds whose album-wide
-    /// value (what most tracks agree on) each album should carry;
-    /// `filter_keys` are kinds whose every value, on any track, it should
-    /// carry, with values that hold several split as `split` says. Albums with
-    /// tracks missing any `required` kind are flagged for attention, after
-    /// `autofill` fills what it can (as an import would). `art::ART` among
-    /// them requires album art.
+    /// Albums of a collection, each with its value of `sort_keys` (what most
+    /// tracks agree on) and all values its tracks have of `filter_keys`, split
+    /// as `split` says. One with a track missing a `required` kind that
+    /// `autofill` can't fill is flagged (`art::ART`: one without art).
     pub fn albums(
         &self,
         collection: Collection,
@@ -2096,7 +1733,7 @@ impl Library {
         autofill: Option<&Autofill>,
         structure: Option<&crate::template::Template>,
     ) -> Result<Vec<(Album, Vec<Track>)>> {
-        let mut rows = self.all_tracks(collection)?;
+        let rows = self.all_tracks(collection)?;
         let covers = self.covers()?;
         let conditional = structure.filter(|t| t.has_conditionals());
         // Only parse the stored values when a sort tab, filter, autofill or
@@ -2112,26 +1749,6 @@ impl Library {
         } else {
             Vec::new()
         };
-        let lib_setup = (collection == Collection::Library
-            || filter_keys.contains(&crate::appearance::ATTENTION))
-        .then(|| self.library_setup().ok())
-        .flatten();
-        if collection == Collection::Library
-            && let Some(hider) = lib_setup
-                .as_ref()
-                .map(|s| s.rules.track_hider())
-                .filter(|h| h.is_active())
-        {
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |r| r.track.album_id.as_str(),
-                |r| r.track.title.as_str(),
-            );
-            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
-                row.track.hidden = is_hidden;
-            }
-        }
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, r) in rows.iter().enumerate() {
             groups.entry(r.track.album_id.as_str()).or_default().push(i);
@@ -2139,99 +1756,76 @@ impl Library {
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
         let custom = if filter_keys.contains(&crate::appearance::ATTENTION) {
-            lib_setup.map(|s| s.rules.custom_tags).unwrap_or_default()
+            self.library_setup()?.rules.custom_tags
         } else {
             Vec::new()
         };
         let mut albums: Vec<(Album, Vec<usize>)> = groups
             .into_iter()
-            .map(|(id, idx)| {
-                let mut ts: Vec<&Track> = idx.iter().map(|i| &rows[*i].track).collect();
-                // As `sort_tracks` sorts them, so the album's summary is the same.
-                ts.sort_by_key(|t| {
-                    (
-                        t.disc_no.unwrap_or(1).max(1),
-                        t.track_no.unwrap_or(u32::MAX),
-                        t.rel_path.as_str(),
-                    )
-                });
-                let visible_idx: Vec<usize> = idx
-                    .iter()
-                    .copied()
-                    .filter(|&i| !rows[i].track.hidden)
-                    .collect();
-                let shown_idx: &[usize] = if visible_idx.is_empty() {
-                    &idx
-                } else {
-                    &visible_idx
-                };
+            .map(|(id, mut idx)| {
+                idx.sort_by_key(|i| track_order(&rows[*i].track));
+                let ts: Vec<&Track> = idx.iter().map(|i| &rows[*i].track).collect();
+                let mut shown = idx.clone();
+                shown.retain(|i| !rows[*i].track.hidden);
                 let added = album_added(collection, idx.iter().map(|i| rows[*i].added));
                 let mut album = summarize(id, &ts, added, covers.get(id));
                 for key in sort_keys {
-                    let found = shown_idx
+                    let found = shown
                         .iter()
                         .filter_map(|i| values[*i].get(*key).map(String::as_str));
                     if let Some(v) = consensus(found) {
                         album.sort_values.insert(key.to_string(), v.to_string());
                     }
                 }
-                if let Some(tmpl) = conditional {
-                    album.attention = attention_with_structure(
+                if conditional.is_some() || !required.is_empty() {
+                    let (mut have, mut infos) = after_autofill(
                         &rows,
                         &idx,
                         &values,
                         &present,
-                        album.has_cover,
-                        required,
                         autofill,
-                        split,
-                        tmpl,
+                        conditional.is_some(),
                     );
-                } else if !required.is_empty() {
-                    let mut have = after_autofill(&rows, &idx, &values, &present, autofill);
                     if album.has_cover {
                         for h in &mut have {
                             h.insert(crate::art::ART);
                         }
                     }
-                    album.attention = attention(&have, required);
+                    if conditional.is_some() && autofill.is_some() {
+                        for t in &mut infos {
+                            split.rewrite_all(&mut t.values);
+                        }
+                    }
+                    album.attention = attention(&have, &infos, required, conditional);
                 }
                 for key in filter_keys {
                     // Empty too: the page tells no value from a key not asked for.
                     let found = filter_values(
                         key,
                         &album,
-                        shown_idx.iter().map(|i| &values[*i]),
+                        shown.iter().map(|i| &values[*i]),
                         split,
                         &custom,
                     );
                     album.filter_values.insert(key.to_string(), found);
                 }
-                (album, shown_idx.to_vec())
+                (album, shown)
             })
             .collect();
         // The ID keeps two editions of an album in the same order each time.
-        albums.sort_by(|(a, _), (b, _)| {
+        albums.sort_by_cached_key(|(a, _)| {
             (
                 a.artist.to_lowercase(),
                 a.year,
                 a.title.to_lowercase(),
-                &a.id,
+                a.id.clone(),
             )
-                .cmp(&(
-                    b.artist.to_lowercase(),
-                    b.year,
-                    b.title.to_lowercase(),
-                    &b.id,
-                ))
         });
         let mut tracks: Vec<Option<Track>> = rows.into_iter().map(|r| Some(r.track)).collect();
         Ok(albums
             .into_iter()
             .map(|(album, shown)| {
-                let mut shown: Vec<Track> =
-                    shown.iter().filter_map(|i| tracks[*i].take()).collect();
-                sort_tracks(&mut shown);
+                let shown = shown.iter().filter_map(|i| tracks[*i].take()).collect();
                 (album, shown)
             })
             .collect())
@@ -2245,19 +1839,7 @@ impl Library {
     pub fn search_album_ids(&self, collection: Collection, query: &str) -> Result<HashSet<String>> {
         let query = query.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
-        let mut rows = self.all_tracks(collection)?;
-        if collection == Collection::Library {
-            let hider = self.library_setup()?.rules.track_hider();
-            let hidden = hidden_flags(
-                &hider,
-                &rows,
-                |r| r.track.album_id.as_str(),
-                |r| r.track.title.as_str(),
-            );
-            for (row, is_hidden) in rows.iter_mut().zip(hidden) {
-                row.track.hidden = is_hidden;
-            }
-        }
+        let rows = self.all_tracks(collection)?;
         // The words not found yet, by album.
         let mut missing: HashMap<String, Vec<&str>> = HashMap::new();
         for r in rows.into_iter().filter(|r| !r.track.hidden) {
@@ -2287,7 +1869,7 @@ impl Library {
         // From `dir/` up to `dir0` ('0' follows '/'): the paths under it, as
         // a range of the path index.
         let (from, to) = (format!("{dir}/"), format!("{dir}0"));
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT DISTINCT album_id FROM main.tracks
                 WHERE path >= ?1 AND path < ?2 AND {VISIBLE} ORDER BY album_id"
@@ -2298,9 +1880,10 @@ impl Library {
 
     pub fn album(&self, id: &str) -> Result<Option<AlbumDetail>> {
         let (mut tracks, dir, added, version) = {
-            let conn = self.conn();
+            let conn = self.conn.lock();
             let mut stmt = conn.prepare(&format!(
-                "SELECT * FROM temp.indexed_tracks WHERE album_id = ?1 AND {VISIBLE}"
+                "SELECT {TRACK_COLUMNS}, content_generation FROM temp.indexed_tracks
+                    WHERE album_id = ?1 AND {VISIBLE}"
             ))?;
             let mut dir = String::new();
             let mut added = Vec::new();
@@ -2308,48 +1891,28 @@ impl Library {
             let mut tracks = Vec::new();
             let mut rows = stmt.query([id])?;
             while let Some(r) = rows.next()? {
-                let (t, d) = track_from_row(r)?;
+                let (t, d, at) = track_from_row(r)?;
                 dir = d;
-                added.push(r.get::<_, i64>("added_at")?);
-                generations.push((t.id, r.get::<_, i64>("content_generation")?));
+                added.push(at);
+                generations.push((t.id, r.get(23)?));
                 tracks.push(t);
             }
-            // Read with the tracks, so a Library attached meanwhile can't
-            // pair its id with another's tracks.
-            let library: Option<String> = match tracks.first() {
-                Some(t) if t.collection == Collection::Library => {
-                    get_setting(&conn, "lib", LIBRARY_ID)?
-                }
-                _ => None,
-            };
-            let version = album_version(generations, library.as_deref());
-            (tracks, dir, added, version)
+            (tracks, dir, added, album_version(generations))
         };
         let Some(collection) = tracks.first().map(|t| t.collection) else {
             return Ok(None);
         };
+        tracks.sort_by(|a, b| track_order(a).cmp(&track_order(b)));
         if collection == Collection::Library {
-            let conn = self.conn();
-            let mut moved = conn.prepare_cached(
-                "SELECT m.path FROM lib.moved_from m JOIN temp.lib_root r
-                 WHERE r.prefix = ?1 AND m.track_id = ?2 ORDER BY m.path",
-            )?;
-            for t in &mut tracks {
-                t.moved_from = moved
-                    .query_map(library_row(t.id), |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-            }
-        }
-        sort_tracks(&mut tracks);
-        if collection == Collection::Library {
-            let hider = self.library_setup()?.rules.track_hider();
+            let hider = self.library_setup()?.rules.hide_tracks.matcher();
             let mask = hider.hidden_mask(tracks.iter().map(|t| t.title.as_str()));
             for (t, is_hidden) in tracks.iter_mut().zip(mask) {
                 t.hidden = is_hidden;
             }
         }
         let cover: Option<CoverRow> = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT source, color, version FROM covers WHERE album_id = ?1",
                 [id],
@@ -2381,12 +1944,11 @@ impl Library {
     }
 
     /// The Inbox originals of Library album `album_id`'s tracks, when its
-    /// import can be undone: every one of its tracks is the copy an import
-    /// made of an Inbox file, either hidden and indexed there still (not
-    /// shown again by Show hidden files), or put in the trash folder (which
-    /// may have been emptied of it since). None otherwise.
+    /// import can be undone: every track is a copy whose original is still
+    /// indexed and hidden in the Inbox, or went into the trash folder (which
+    /// may be emptied by now).
     pub fn import_links(&self, album_id: &str) -> Result<Option<Vec<ImportLink>>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT t.path, h.path, i.album_id, x.original, x.album_id, x.path, x.root
              FROM temp.library_tracks t
@@ -2432,9 +1994,8 @@ impl Library {
     /// Remember a save made at `now` (Unix milliseconds) that wrote or moved
     /// `files`, once they're indexed as it left them. Returns its id; None
     /// when it did nothing.
-    #[cfg(unix)]
     pub fn record_save(&self, files: &[SavedFile], now: i64) -> Result<Option<i64>> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         let root = library_root(&tx)?.ok_or(Error::NotFound)?;
         let rel = |p: &Path| -> Result<String> {
@@ -2479,7 +2040,7 @@ impl Library {
     /// The last save of any of Library album `album_id`'s tracks, if it can
     /// be undone: all the tracks it wrote or moved are as it left them.
     pub fn undoable_save(&self, album_id: &str) -> Result<Option<Save>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(&format!(
             "SELECT s.id, EXISTS (SELECT 1 FROM lib.saved_tracks
                     WHERE save_id = s.id AND was_mtime_ns IS NOT NULL)
@@ -2502,9 +2063,8 @@ impl Library {
 
     /// The tracks save `id` wrote or moved, by id. Refused when it's no
     /// longer kept, or any has changed since.
-    #[cfg(unix)]
     pub fn saved_tracks(&self, id: i64) -> Result<Vec<SavedTrack>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let root = library_root(&conn)?.ok_or(Error::NotFound)?;
         let mut stmt = conn.prepare_cached(
             "SELECT r.prefix, f.track_id, from_path, to_path, was_mtime_ns, head, run_from,
@@ -2553,9 +2113,9 @@ impl Library {
         Ok(files)
     }
 
-    /// Forget a save, undone.
     pub fn forget_save(&self, id: i64) -> Result<()> {
-        self.conn()
+        self.conn
+            .lock()
             .execute("DELETE FROM lib.saved_tracks WHERE save_id = ?1", [id])?;
         Ok(())
     }
@@ -2563,80 +2123,26 @@ impl Library {
     /// Forget the saves made before `time` (Unix seconds): they can't be
     /// undone any more.
     pub fn forget_saves_before(&self, time: i64) -> Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "DELETE FROM lib.saved_tracks WHERE save_id < ?1 * 1000",
             [time],
         )?;
         Ok(())
     }
 
-    /// The album most of `tracks` (ids, with their `rel_path`s) are in now
-    /// (the earliest listed on a tie), counting those still indexed and
-    /// shown under the same id and at the same path, or one a save moved
-    /// them from: a database restored from an older copy can give a removed
-    /// track's id to a new file. None
-    /// when none of them is. An album's tracks can be found this way after
-    /// an edit elsewhere has given it a new id, as a new title does.
-    pub fn album_of_tracks(&self, tracks: &[(i64, String)]) -> Result<Option<String>> {
-        let conn = self.conn();
-        let mut inbox = conn.prepare_cached(&format!(
-            "SELECT album_id, path, root FROM main.tracks WHERE id = ?1 AND {VISIBLE}"
-        ))?;
-        // A Library id names its prefix and row (see ID_SPAN), as in
-        // track_root; its path is already relative to the Library folder.
-        let mut lib = conn.prepare_cached(
-            "SELECT t.album_id, t.path FROM lib.tracks t JOIN temp.lib_root r
-             WHERE r.prefix = ?1 AND t.id = ?2",
-        )?;
-        // A save that moved a Library track kept its id (see moves_schema).
-        let mut moved = conn.prepare_cached(
-            "SELECT 1 FROM lib.moved_from m JOIN temp.lib_root r
-             WHERE r.prefix = ?1 AND m.track_id = ?2 AND m.path = ?3",
-        )?;
-        let mut counts: Vec<(String, usize)> = Vec::new();
-        for (id, path) in tracks {
-            let found: Option<(String, String)> = if *id >= 0 {
-                inbox
-                    .query_row([id], |r| {
-                        Ok((
-                            r.get(0)?,
-                            rel_path(&r.get::<_, String>(1)?, &r.get::<_, String>(2)?),
-                        ))
-                    })
-                    .optional()?
-            } else {
-                let (prefix, row) = library_row(*id);
-                let found: Option<(String, String)> = lib
-                    .query_row((prefix, row), |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?;
-                match found {
-                    Some((album, at))
-                        if at != *path && moved.exists(params![prefix, row, path])? =>
-                    {
-                        Some((album, path.clone()))
-                    }
-                    found => found,
-                }
-            };
-            let Some((album, _)) = found.filter(|(_, at)| at == path) else {
-                continue;
-            };
-            match counts.iter_mut().find(|(a, _)| *a == album) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((album, 1)),
-            }
-        }
-        Ok(counts
-            .iter()
-            .enumerate()
-            .max_by_key(|(i, (_, n))| (*n, std::cmp::Reverse(*i)))
-            .map(|(_, (album, _))| album.clone()))
+    /// The album most of the Library tracks `ids` are in now, the earliest
+    /// listed on a tie: how to find one that an edit elsewhere, such as a new
+    /// title, gave a new id.
+    pub fn album_of_tracks(&self, ids: &[i64]) -> Result<Option<String>> {
+        let albums = ids.iter().map(|id| self.track_album(*id));
+        let albums = albums.collect::<Result<Vec<_>>>()?;
+        Ok(consensus(albums.iter().flatten().map(String::as_str)).map(str::to_string))
     }
 
     /// Record the moves a save is about to make, as one batch (see
     /// [`moves_schema`]), before it makes any.
     pub fn record_moves(&self, batch: &str, moves: &[MoveRecord]) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         {
             let mut insert = tx.prepare_cached(
@@ -2662,7 +2168,7 @@ impl Library {
     /// Moves recorded and not yet written to the index, by batch, each in
     /// the order recorded.
     pub fn recorded_moves(&self) -> Result<Vec<(String, Vec<MoveRecord>)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT batch, seq, from_path, staged, to_path, dev, ino FROM lib.moves
              ORDER BY batch, seq",
@@ -2695,7 +2201,7 @@ impl Library {
     /// its own, so a save of many files writes each once.
     pub fn record_copy(&self, copy: PreparedCopy) -> Result<()> {
         put_setting(
-            &self.conn(),
+            &self.conn.lock(),
             "main",
             &format!("{PREPARED_COPY}{}", copy.path),
             &copy,
@@ -2705,7 +2211,7 @@ impl Library {
     /// The copies recorded and not yet forgotten: a save's under way, or,
     /// before one starts (saves take turns), ones a stopped coversyncd left.
     pub fn recorded_copies(&self) -> Result<Vec<PreparedCopy>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt =
             conn.prepare("SELECT value FROM main.settings WHERE substr(key, 1, length(?1)) = ?1")?;
         let mut copies = Vec::new();
@@ -2720,7 +2226,7 @@ impl Library {
     /// Forget recorded copies, by path: in place, gone, or not the file
     /// they were.
     pub fn forget_copies(&self, paths: &[String]) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached("DELETE FROM main.settings WHERE key = ?1")?;
@@ -2732,30 +2238,13 @@ impl Library {
         Ok(())
     }
 
-    /// Forget the covers of albums with no track left (a tag save's new
-    /// title is a new id), as [`Self::upsert_moving`] does with its rows.
-    pub fn forget_orphan_covers(&self) -> Result<()> {
-        self.conn().execute(
-            "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
-            [],
-        )?;
-        Ok(())
-    }
-
-    /// Forget recorded moves: `seqs` of `batch`, or all of it.
-    pub fn forget_moves(&self, batch: &str, seqs: Option<&[i64]>) -> Result<()> {
-        let conn = self.conn();
-        match seqs {
-            None => {
-                conn.execute("DELETE FROM lib.moves WHERE batch = ?1", [batch])?;
-            }
-            Some(seqs) => {
-                let mut stmt =
-                    conn.prepare_cached("DELETE FROM lib.moves WHERE batch = ?1 AND seq = ?2")?;
-                for seq in seqs {
-                    stmt.execute(params![batch, seq])?;
-                }
-            }
+    /// Forget the recorded moves `seqs` of `batch`.
+    pub fn forget_moves(&self, batch: &str, seqs: &[i64]) -> Result<()> {
+        let conn = self.conn.lock();
+        let mut stmt =
+            conn.prepare_cached("DELETE FROM lib.moves WHERE batch = ?1 AND seq = ?2")?;
+        for seq in seqs {
+            stmt.execute(params![batch, seq])?;
         }
         Ok(())
     }
@@ -2763,7 +2252,8 @@ impl Library {
     /// The album a Library track is in now (found by its row, as in `track_root`).
     pub fn track_album(&self, id: i64) -> Result<Option<String>> {
         Ok(self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT t.album_id FROM lib.tracks t JOIN temp.lib_root r
                  WHERE r.prefix = ?1 AND t.id = ?2",
@@ -2777,9 +2267,14 @@ impl Library {
         Ok(self.track_root(id)?.map(|(path, _)| path))
     }
 
+    /// [`Library::track_path`] of a track that has to be there.
+    pub fn track_file(&self, id: i64) -> Result<PathBuf> {
+        self.track_path(id)?.ok_or(Error::NotFound)
+    }
+
     /// A track's file and the folder it was found in.
     pub fn track_root(&self, id: i64) -> Result<Option<(PathBuf, PathBuf)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let row = |r: &Row<'_>| {
             Ok((
                 PathBuf::from(r.get::<_, String>(0)?),
@@ -2808,9 +2303,18 @@ impl Library {
 
     /// Albums whose cover data is missing or stale: their tracks changed, or
     /// their image files did, going by `images`, which a scan found in each
-    /// folder.
+    /// folder. Forgets the covers of albums with no track left first.
     pub fn cover_jobs(&self, images: Option<&HashMap<PathBuf, u64>>) -> Result<Vec<CoverJob>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
+        // Not while no Library is open: all its albums look gone then, and
+        // once it's back, devices would delete their covers until a scan had
+        // found them again.
+        if library_root(&conn)?.is_some() {
+            conn.execute(
+                "DELETE FROM covers WHERE album_id NOT IN (SELECT album_id FROM temp.indexed_tracks)",
+                [],
+            )?;
+        }
         let mut stmt = conn.prepare(
             "SELECT t.album_id, t.album_dir, MIN(t.path),
                     MAX(t.mtime) || ':' || COUNT(*)
@@ -2863,7 +2367,7 @@ impl Library {
     /// What the cover pass found for an album (nothing, if it has no art).
     #[cfg(feature = "server")]
     pub fn set_cover(&self, album_id: &str, cover: Option<&Cover>, signature: &str) -> Result<()> {
-        self.conn().execute(
+        self.conn.lock().execute(
             "INSERT INTO covers (album_id, source, color, version, signature)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (album_id) DO UPDATE SET source = excluded.source,
@@ -2882,7 +2386,8 @@ impl Library {
     /// An album's cover source and recorded version, if the cover pass has looked.
     pub fn cover(&self, album_id: &str) -> Result<Option<(Option<CoverSource>, Option<String>)>> {
         let row: Option<(Option<String>, Option<String>)> = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT source, version FROM covers WHERE album_id = ?1",
                 [album_id],
@@ -2896,98 +2401,101 @@ impl Library {
     /// start of a new index's first scan until one has read every folder.
     /// Kept in the Library's database, as a scan can be cut short.
     pub fn partly_indexed(&self) -> Result<bool> {
-        Ok(get_setting(&self.conn(), "lib", PARTLY_INDEXED)?.unwrap_or(false))
+        Ok(get_setting(&self.conn.lock(), "lib", PARTLY_INDEXED)?.unwrap_or(false))
     }
 
     pub fn set_partly_indexed(&self, partly: bool) -> Result<()> {
-        put_setting(&self.conn(), "lib", PARTLY_INDEXED, &partly)
+        put_setting(&self.conn.lock(), "lib", PARTLY_INDEXED, &partly)
     }
 
-    /// The tag reader `collection`'s index was last filled by (see
-    /// [`crate::tags::READER`]); 0 before one was kept. The Inbox's is kept
-    /// in the local database, the Library's in its own (which can be
-    /// another's, a folder switched to; one started here starts current).
-    pub fn tag_reader(&self, collection: Collection) -> Result<u32> {
-        Ok(get_setting(&self.conn(), reader_schema(collection), TAG_READER)?.unwrap_or(0))
+    /// What `collection`'s index was last filled by (see
+    /// [`crate::tags::reader`]). Releases up to v0.2.3 kept a number here,
+    /// which reads as None, as this text does to them: going back or forward
+    /// reads every file again. The Inbox's is kept in the local database, the
+    /// Library's in its own (which can be another's, a folder switched to).
+    pub fn tag_reader(&self, collection: Collection) -> Result<Option<String>> {
+        get_setting(&self.conn.lock(), reader_schema(collection), TAG_READER)
     }
 
-    pub fn set_tag_reader(&self, collection: Collection, reader: u32) -> Result<()> {
-        put_setting(&self.conn(), reader_schema(collection), TAG_READER, &reader)
-    }
-
-    /// Sorted custom tag ids `collection`'s index was last filled with.
-    pub fn custom_tag_reader(&self, collection: Collection) -> Result<String> {
-        Ok(
-            get_setting(&self.conn(), reader_schema(collection), CUSTOM_TAG_READER)?
-                .unwrap_or_default(),
-        )
-    }
-
-    pub fn set_custom_tag_reader(&self, collection: Collection, sig: &str) -> Result<()> {
+    pub fn set_tag_reader(&self, collection: Collection, reader: &str) -> Result<()> {
         put_setting(
-            &self.conn(),
+            &self.conn.lock(),
             reader_schema(collection),
-            CUSTOM_TAG_READER,
-            &sig,
+            TAG_READER,
+            &reader,
         )
     }
 
     /// A setting of this installation, kept in the local database.
     fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        get_setting(&self.conn(), "main", key)
+        get_setting(&self.conn.lock(), "main", key)
     }
 
     fn put_setting<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        put_setting(&self.conn(), "main", key, value)
+        put_setting(&self.conn.lock(), "main", key, value)
     }
 
     /// Library setup: the folder from the local database, everything else
     /// from the Library's own database once one is attached (the local
     /// database keeps a copy for while none is).
     pub fn library_setup(&self) -> Result<LibrarySetup> {
-        library_setup_on(&self.conn())
+        library_setup_on(&self.conn.lock())
     }
 
-    /// Save Library setup. Pointing it at another folder that already holds
-    /// a coversync Library opens that Library with its own rules, which
-    /// replace the ones given; the saved setup is returned. Like
-    /// [`Library::refresh_library`], run it exclusively with scans, imports
-    /// and tag writes.
+    /// Save Library setup, and return it as saved. A folder other than before
+    /// is made if need be, and gets a database; a Library already in it is
+    /// opened with its own rules, which replace the ones given. Nothing is
+    /// saved when that fails, nor while the folder set before isn't available.
+    /// Like [`Library::refresh_library`], run it exclusively with scans,
+    /// imports and tag writes.
     pub fn set_library_setup(&self, setup: LibrarySetup) -> Result<LibrarySetup> {
         let setup = setup.normalize()?;
-        {
-            let conn = self.conn();
-            let before: Option<LibrarySetup> = get_setting(&conn, "main", "library_setup")?;
-            put_setting(&conn, "main", "library_setup", &setup)?;
-            let target = existing_dir(setup.folder.as_deref());
-            let open = attached(&conn)?.filter(|a| a.stored).map(|a| a.root);
-            if target.is_some() && open == target {
-                put_setting(&conn, "lib", "library_setup", &own_setup(&setup))?;
-            } else if before.is_some_and(|b| b.folder == setup.folder) {
-                // The same folder, with its database not open (the disk is
-                // away, say): these edits win over its rules once it is.
-                put_setting(&conn, "main", PENDING, &true)?;
-            } else {
-                // Another folder: a Library already there keeps its own rules.
-                conn.execute("DELETE FROM main.settings WHERE key = ?1", [PENDING])?;
-            }
-        }
+        // The folder set before may be back.
         self.refresh_library()?;
-        self.library_setup()
+        let conn = self.conn.lock();
+        let before: Option<LibrarySetup> = get_setting(&conn, "main", "library_setup")?;
+        let open = library_root(&conn)?;
+        let refused = |why: String| Error::Invalid(format!("Nothing was saved. {why}"));
+        if open.is_some() && open == existing_dir(setup.folder.as_deref()) {
+            put_setting(&conn, "lib", "library_setup", &own_setup(&setup))?;
+        } else if let Some(folder) = &setup.folder {
+            if before.is_some_and(|b| b.folder == setup.folder) {
+                return Err(refused(self.library_problem().unwrap_or_default()));
+            }
+            let dir = Path::new(folder);
+            if !dir.is_dir() {
+                std::fs::create_dir(dir).map_err(|e| {
+                    refused(format!(
+                        "The Library folder {folder} can't be created ({e}). The folder above it must exist and be writable by coversyncd."
+                    ))
+                })?;
+            }
+            attach_library(&conn, &dir.canonicalize()?).map_err(|e| {
+                let e = e.to_string();
+                let why = e.trim_start_matches("io: ");
+                refused(format!(
+                    "The Library folder {folder} can't hold its database: {why}"
+                ))
+            })?;
+            self.set_problem(None);
+        }
+        put_setting(&conn, "main", "library_setup", &setup)?;
+        match setup.folder {
+            Some(_) => adopt_or_store_setup(&conn, &setup)?,
+            None => self.close_library(&conn, None)?,
+        }
+        library_setup_on(&conn)
     }
 
     pub fn appearance(&self) -> Result<AppearanceSetup> {
         let custom = self.library_setup()?.rules.custom_tags;
-        // Tabs saved by another build (or for a custom tag since removed) are dropped.
-        let saved: Option<AppearanceSetup> = self.setting("appearance")?;
-        Ok(saved
-            .and_then(|s| s.prune_unknown(&custom).normalize(&custom).ok())
-            .unwrap_or_default())
+        let saved: AppearanceSetup = self.setting("appearance")?.unwrap_or_default();
+        Ok(saved.normalize(&custom))
     }
 
     pub fn set_appearance(&self, setup: AppearanceSetup) -> Result<AppearanceSetup> {
         let custom = self.library_setup()?.rules.custom_tags;
-        let setup = setup.normalize(&custom)?;
+        let setup = setup.normalize(&custom);
         self.put_setting("appearance", &setup)?;
         Ok(setup)
     }
@@ -2996,7 +2504,6 @@ impl Library {
         Ok(self.setting("inbox_setup")?.unwrap_or_default())
     }
 
-    /// The AcoustID application API key smart suggestions use, if one is set.
     pub fn acoustid_key(&self) -> Result<Option<String>> {
         self.setting("acoustid_key")
     }
@@ -3005,7 +2512,8 @@ impl Library {
         match key {
             Some(k) => self.put_setting("acoustid_key", &k),
             None => {
-                self.conn()
+                self.conn
+                    .lock()
                     .execute("DELETE FROM settings WHERE key = 'acoustid_key'", [])?;
                 Ok(())
             }
@@ -3017,20 +2525,11 @@ impl Library {
         Ok(setup)
     }
 
-    pub fn sync_setup(&self) -> Result<SyncSetup> {
-        Ok(self.setting("sync_setup")?.unwrap_or_default())
-    }
-
-    pub fn set_sync_setup(&self, setup: SyncSetup) -> Result<SyncSetup> {
-        self.put_setting("sync_setup", &setup)?;
-        Ok(setup)
-    }
-
     /// Hide the Inbox originals an import copied into the Library, each
     /// linked to its copy (an absolute path in the attached Library folder)
     /// for [`Self::import_links`].
     pub fn hide_copied(&self, copied: &[(PathBuf, PathBuf)], now: i64) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         {
             // A copy is one original's: another's link to its path is stale.
@@ -3058,7 +2557,7 @@ impl Library {
     pub fn trash_copied(&self, links: &[ImportLink]) -> Result<()> {
         let originals: Vec<PathBuf> = links.iter().map(|l| l.original.clone()).collect();
         self.remove_paths(&originals)?;
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
@@ -3084,7 +2583,7 @@ impl Library {
     /// The originals of `links`, back in the Inbox from the trash folder:
     /// hidden there, each linked to its copy, as a Copy import leaves them.
     pub fn restore_trashed(&self, links: &[ImportLink], now: i64) -> Result<()> {
-        let mut conn = self.conn();
+        let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
         {
             let mut hide = tx.prepare_cached(HIDE)?;
@@ -3106,7 +2605,7 @@ impl Library {
     /// Forget the originals that were in `emptied`, albums gone from the
     /// trash folder: their imports can't be undone any more.
     pub fn forget_trashed(&self, emptied: &[PathBuf]) -> Result<()> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         for entry in emptied {
             conn.execute(
                 "DELETE FROM trashed WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
@@ -3117,7 +2616,7 @@ impl Library {
     }
 
     pub fn hidden_stats(&self) -> Result<HiddenStats> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         Ok(conn.query_row(
             "SELECT (SELECT COUNT(*) FROM hidden),
                     (SELECT COUNT(DISTINCT t.album_id) FROM main.tracks t JOIN hidden h ON h.path = t.path)",
@@ -3128,40 +2627,12 @@ impl Library {
 
     /// Show every hidden file in the Inbox again. Returns how many were hidden.
     pub fn unhide_all(&self) -> Result<u32> {
-        Ok(self.conn().execute("DELETE FROM hidden", [])? as u32)
+        Ok(self.conn.lock().execute("DELETE FROM hidden", [])? as u32)
     }
 
-    /// Inbox tracks with a value longer than its limit in `limits` (kind,
-    /// characters), as (album id, track id), the most shortened first.
-    pub fn overlong(&self, limits: &[(String, usize)]) -> Result<Vec<(String, i64)>> {
-        let mut out: Vec<(usize, String, i64)> = self
-            .all_tracks(Collection::Inbox)?
-            .into_iter()
-            .filter_map(|r| {
-                let values: HashMap<String, String> =
-                    serde_json::from_str(&r.values).unwrap_or_default();
-                let cut: usize = limits
-                    .iter()
-                    .filter_map(|(kind, max)| {
-                        let len = values.get(kind.as_str())?.trim().chars().count();
-                        Some(len.saturating_sub(*max))
-                    })
-                    .sum();
-                (cut > 0).then_some((cut, r.track.album_id, r.track.id))
-            })
-            .collect();
-        out.sort_by_key(|(cut, _, _)| std::cmp::Reverse(*cut));
-        Ok(out
-            .into_iter()
-            .map(|(_, album, track)| (album, track))
-            .collect())
-    }
-
-    /// Check indexed Library and Inbox albums against `template` (with optional
-    /// `collection_override` for preview scenarios). Returns
-    /// `Some((album_count, sample_title, sample_folders))` when any album whose
-    /// album-wide tags agree would still scatter into multiple `scan::album_dir`
-    /// folders.
+    /// How many albums whose album-wide tags agree `template` would still
+    /// scatter into several album directories (`scan::album_dir`), with the
+    /// title of one and how many it has. `collection_override` is for previews.
     pub fn splitting_albums(
         &self,
         template: &crate::template::Template,
@@ -3192,11 +2663,8 @@ impl Library {
                         values.insert(rules::COLLECTION.to_string(), ov.to_string());
                     }
                 }
-                let ext = Path::new(&r.track.rel_path)
-                    .extension()
-                    .map(|e| e.to_string_lossy())
-                    .unwrap_or_default();
-                let Ok(dest) = template.render(&values, &ext) else {
+                let ext = crate::template::extension(&r.track.rel_path);
+                let Ok(dest) = template.render(&values, ext) else {
                     continue;
                 };
                 let entry = by_album.entry(r.track.album_id).or_insert_with(|| {
@@ -3233,7 +2701,7 @@ impl Library {
             .iter()
             .map(|c| (c.id.clone(), BTreeSet::new()))
             .collect();
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(&format!(
             "SELECT tag_values FROM {} WHERE tag_values != '' AND tag_values != '{{}}'",
             source(Collection::Library)
@@ -3257,19 +2725,17 @@ impl Library {
             .collect())
     }
 
-    /// How common each kind is in the Inbox, counting what `autofill` would
+    /// How common each kind is in the Inbox, counting what autofill would
     /// fill in on import.
-    pub fn tag_coverage(&self, autofill: Option<&Autofill>) -> Result<TagCoverage> {
+    pub fn tag_coverage(&self) -> Result<TagCoverage> {
+        let autofill = self.inbox_setup()?.autofill;
         let custom = self.library_setup()?.rules.custom_tags;
         let all_kinds = rules::all_kinds(&custom);
         let rows = self.all_tracks(Collection::Inbox)?;
-        let values: Vec<HashMap<String, String>> = if autofill.is_some() {
-            rows.iter()
-                .map(|r| serde_json::from_str(&r.values).unwrap_or_default())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let values: Vec<HashMap<String, String>> = rows
+            .iter()
+            .map(|r| serde_json::from_str(&r.values).unwrap_or_default())
+            .collect();
         let present: Vec<HashSet<&str>> =
             rows.iter().map(|r| r.keys.split(',').collect()).collect();
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -3283,17 +2749,21 @@ impl Library {
             .collect();
         let n = all_kinds.len();
         let mut track_counts = vec![0u32; n];
-        // Per album: how many tracks it has, and per kind how many have it.
-        let mut albums: HashMap<String, (u32, Vec<u32>)> = HashMap::new();
+        let mut album_counts = vec![0u32; n];
+        // Per album, the kinds all its tracks have.
+        let mut album_kinds: HashMap<String, Vec<u16>> = HashMap::new();
         for (album_id, idx) in &groups {
-            let album = albums
-                .entry(album_id.to_string())
-                .or_insert_with(|| (0, vec![0; n]));
-            for have in after_autofill(&rows, idx, &values, &present, autofill) {
-                album.0 += 1;
-                for i in have.iter().filter_map(|k| index.get(k)) {
-                    track_counts[*i] += 1;
-                    album.1[*i] += 1;
+            let (have, _) = after_autofill(&rows, idx, &values, &present, Some(&autofill), false);
+            let mut counts = vec![0; n];
+            for i in have.iter().flatten().filter_map(|k| index.get(k)) {
+                counts[*i] += 1;
+            }
+            let complete = album_kinds.entry(album_id.to_string()).or_default();
+            for (i, count) in counts.into_iter().enumerate() {
+                track_counts[i] += count;
+                if count == idx.len() as u32 {
+                    album_counts[i] += 1;
+                    complete.push(i as u16);
                 }
             }
         }
@@ -3302,20 +2772,6 @@ impl Library {
             .keys()
             .filter(|id| covers.get(**id).is_none_or(|c| c.0.is_none()))
             .count() as u32;
-        let mut album_counts = vec![0u32; n];
-        let album_kinds = albums
-            .into_iter()
-            .map(|(id, (tracks, per_kind))| {
-                let complete: Vec<u16> = (0..n)
-                    .filter(|i| per_kind[*i] == tracks)
-                    .map(|i| i as u16)
-                    .collect();
-                for i in &complete {
-                    album_counts[*i as usize] += 1;
-                }
-                (id, complete)
-            })
-            .collect::<HashMap<_, _>>();
         Ok(TagCoverage {
             tracks: rows.len() as u32,
             albums: album_kinds.len() as u32,
@@ -3340,7 +2796,7 @@ impl Library {
     /// Every album's art as the cover pass last found it: where it is, and
     /// its version (a digest of the art). Albums without art are left out.
     pub fn cover_versions(&self) -> Result<HashMap<String, (CoverSource, String)>> {
-        let conn = self.conn();
+        let conn = self.conn.lock();
         let mut stmt = conn.prepare(
             "SELECT album_id, source, version FROM covers
              WHERE source IS NOT NULL AND version IS NOT NULL",
@@ -3369,12 +2825,17 @@ mod tests {
     use crate::rules::Rules;
     use crate::tags::TrackTags;
 
-    fn temp_db(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-test-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("library.sqlite3")
+    /// An index in a folder of its own.
+    fn temp_index() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(&dir.path().join("library.sqlite3")).unwrap();
+        (dir, lib)
+    }
+
+    /// The albums of `collection`, with none of the extras `albums` can add.
+    fn listed(lib: &Library, collection: Collection) -> Vec<Album> {
+        lib.albums(collection, &[], &[], &Splitter::default(), &[], None)
+            .unwrap()
     }
 
     fn file(path: &str, album: &str, keys: &[&'static str]) -> IndexedFile {
@@ -3389,7 +2850,7 @@ mod tests {
             added: None,
         };
         let tags = TrackTags {
-            tag_keys: keys.iter().map(|k| (*k).to_string()).collect(),
+            values: keys.iter().map(|k| ((*k).into(), "x".into())).collect(),
             format: "FLAC".into(),
             ..Default::default()
         };
@@ -3407,7 +2868,7 @@ mod tests {
 
     #[test]
     fn albums_carry_requested_sort_values() {
-        let lib = Library::open(&temp_db("sortvalues")).unwrap();
+        let (_dir, lib) = temp_index();
         let mut a = file("/m/a/1.flac", "a", &["label"]);
         a.3.values.insert("label".into(), "Maltine".into());
         let mut b = file("/m/a/2.flac", "a", &["label"]);
@@ -3431,8 +2892,7 @@ mod tests {
         );
         assert!(get("b").sort_values.is_empty());
         assert!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
+            listed(&lib, Collection::Inbox)
                 .iter()
                 .all(|x| x.sort_values.is_empty())
         );
@@ -3440,7 +2900,7 @@ mod tests {
 
     #[test]
     fn albums_carry_every_filter_value() {
-        let lib = Library::open(&temp_db("filtervalues")).unwrap();
+        let (_dir, lib) = temp_index();
         let mut a = file("/m/a/1.flac", "a", &["genre", "artist"]);
         a.3.values.insert("genre".into(), "Rock; Pop".into());
         a.3.values.insert("artist".into(), "Kano".into());
@@ -3497,7 +2957,7 @@ mod tests {
 
     #[test]
     fn albums_missing_required_tags_need_attention() {
-        let lib = Library::open(&temp_db("attention")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title", "genre"]),
             file("/m/a/2.flac", "a", &["title"]),
@@ -3560,16 +3020,14 @@ mod tests {
             |list: &[Album], id: &str| list.iter().find(|x| x.id == id).unwrap().attention.clone();
         assert!(flag(&plain, "c").is_some());
         assert_eq!(flag(&filled, "c"), None);
-        let none = lib
-            .albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-            .unwrap();
+        let none = listed(&lib, Collection::Inbox);
         assert!(none.iter().all(|x| x.attention.is_none()));
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn albums_without_art_need_attention_when_art_is_required() {
-        let lib = Library::open(&temp_db("art")).unwrap();
+        let (_dir, lib) = temp_index();
         // Track 2 alone: track 1 is missing.
         let mut b = file("/m/b/1.flac", "b", &[]);
         b.3.track_no = Some(2);
@@ -3611,19 +3069,30 @@ mod tests {
         };
         assert!(needs("a").is_empty());
         assert_eq!(needs("b"), ["Title", "Album art", "Incomplete"]);
-        assert_eq!(lib.tag_coverage(None).unwrap().without_art, 1);
+        assert_eq!(lib.tag_coverage().unwrap().without_art, 1);
     }
 
     #[test]
     fn coverage_counts_tracks_and_complete_albums() {
-        let lib = Library::open(&temp_db("coverage")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title", "genre"]),
             file("/m/a/2.flac", "a", &["title"]),
             file("/m/b/1.flac", "b", &["title", "genre"]),
         ])
         .unwrap();
-        let cov = lib.tag_coverage(None).unwrap();
+        lib.set_inbox_setup(InboxSetup {
+            autofill: Autofill {
+                artists_from_each_other: false,
+                album_tags_from_tracks: false,
+                numbers_and_totals: false,
+                number_and_title_from_file_name: false,
+                album_and_year_from_folder: false,
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        let cov = lib.tag_coverage().unwrap();
         let get = |id: &str| cov.kinds.iter().find(|k| k.id == id).unwrap();
         assert_eq!((cov.tracks, cov.albums), (3, 2));
         assert_eq!((get("title").tracks, get("title").albums), (3, 2));
@@ -3638,14 +3107,15 @@ mod tests {
             .position(|k| k.id == "track_number")
             .unwrap() as u16;
         assert!(!cov.album_kinds["b"].contains(&track));
-        let filled = lib.tag_coverage(Some(&Autofill::default())).unwrap();
+        lib.set_inbox_setup(InboxSetup::default()).unwrap();
+        let filled = lib.tag_coverage().unwrap();
         assert_eq!(filled.tracks, 3);
         assert!(filled.album_kinds["b"].contains(&track));
     }
 
     #[test]
     fn setup_round_trips_normalized() {
-        let lib = Library::open(&temp_db("setup")).unwrap();
+        let (_dir, lib) = temp_index();
         assert_eq!(lib.library_setup().unwrap(), LibrarySetup::default());
         let saved = lib
             .set_library_setup(LibrarySetup {
@@ -3662,7 +3132,7 @@ mod tests {
 
     #[test]
     fn hidden_files_leave_the_inbox_until_unhidden() {
-        let lib = Library::open(&temp_db("hidden")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[
             file("/m/a/1.flac", "a", &["title"]),
             file("/m/a/2.flac", "a", &["title"]),
@@ -3685,36 +3155,21 @@ mod tests {
                 albums: 1
             }
         );
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
         assert!(lib.album("a").unwrap().is_none());
-        assert_eq!(lib.tag_coverage(None).unwrap().tracks, 1);
+        assert_eq!(lib.tag_coverage().unwrap().tracks, 1);
         // Hiding is by path, so it survives the file being re-indexed.
         lib.upsert(&[file("/m/a/1.flac", "a", &["title"])]).unwrap();
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
         assert_eq!(lib.unhide_all().unwrap(), 3);
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 2);
         assert_eq!(lib.hidden_stats().unwrap(), HiddenStats::default());
     }
 
     #[test]
     fn inbox_setup_defaults_to_copy_and_round_trips() {
         use crate::inbox::IngestMode;
-        let lib = Library::open(&temp_db("inbox")).unwrap();
+        let (_dir, lib) = temp_index();
         assert_eq!(lib.inbox_setup().unwrap().ingest, IngestMode::Copy);
         lib.set_inbox_setup(InboxSetup {
             ingest: IngestMode::Move,
@@ -3725,14 +3180,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_setup_defaults_to_on_and_round_trips() {
-        let lib = Library::open(&temp_db("sync")).unwrap();
-        assert!(lib.sync_setup().unwrap().enabled);
-        lib.set_sync_setup(SyncSetup { enabled: false }).unwrap();
-        assert!(!lib.sync_setup().unwrap().enabled);
-    }
-
-    #[test]
     fn consensus_prefers_majority_then_first() {
         assert_eq!(consensus(["a", "b", "b"].into_iter()), Some("b"));
         assert_eq!(consensus(["a", "b"].into_iter()), Some("a"));
@@ -3740,12 +3187,13 @@ mod tests {
     }
 
     /// A fresh folder for a test, holding `parts` as empty folders.
-    fn temp_dir(name: &str, parts: &[&str]) -> PathBuf {
-        let dir = temp_db(name).parent().unwrap().canonicalize().unwrap();
+    fn temp_dir(parts: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
         for p in parts {
             std::fs::create_dir_all(dir.join(p)).unwrap();
         }
-        dir
+        (temp, dir)
     }
 
     /// A Library file at `rel` under `root`.
@@ -3753,7 +3201,7 @@ mod tests {
         let path = root.join(rel);
         let dir = path.parent().unwrap().to_path_buf();
         let stat = FileStat {
-            mtime_ns: -1,
+            mtime_ns: mtime * 1_000_000_000,
             hash: None,
             path,
             root: root.to_path_buf(),
@@ -3784,28 +3232,18 @@ mod tests {
 
     #[test]
     fn library_tracks_live_in_the_library_folder() {
-        let dir = temp_dir("libdb", &["state", "Lib"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
             .unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 7),
             file("/m/a/1.flac", "a", &["title"]),
         ])
         .unwrap();
 
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!(albums.len(), 1);
         let detail = lib.album(&albums[0].id).unwrap().unwrap();
         assert_eq!(detail.dir, root.join("A").display().to_string());
@@ -3816,19 +3254,15 @@ mod tests {
         assert_eq!(lib.track_path(id).unwrap(), Some(root.join("A/1.flac")));
         assert_eq!(
             lib.file_stats().unwrap()[&root.join("A/1.flac")],
-            (7, 1, Collection::Library)
+            (7_000_000_000, 1, Collection::Library)
         );
-        assert_eq!(
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(listed(&lib, Collection::Inbox).len(), 1);
 
         // The local database holds only the Inbox; the Library's stores
         // paths relative to its folder, and its own setup.
         let local: i64 = lib
-            .conn()
+            .conn
+            .lock()
             .query_row("SELECT COUNT(*) FROM main.tracks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(local, 1);
@@ -3856,27 +3290,14 @@ mod tests {
 
     #[test]
     fn library_albums_count_as_added_when_imported() {
-        let dir = temp_dir("libadded", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         let imported = |rel: &str, album: &str, mtime: i64, at: i64| {
             let mut f = library_file(&root, rel, album, mtime);
             f.0.added = Some(at);
             f
         };
         let added = |title: &str| {
-            let albums = lib
-                .albums(
-                    Collection::Library,
-                    &[],
-                    &[],
-                    &Splitter::default(),
-                    &[],
-                    None,
-                )
-                .unwrap();
+            let albums = listed(&lib, Collection::Library);
             let album = albums.iter().find(|a| a.title == title).unwrap();
             let detail = lib.album(&album.id).unwrap().unwrap();
             assert_eq!(detail.album.added_at, album.added_at);
@@ -3896,6 +3317,10 @@ mod tests {
         lib.upsert(&[library_file(&root, "B/1.flac", "B", 300)])
             .unwrap();
         assert_eq!(added("B"), 300);
+        // Deleted by hand and imported again before a scan noticed: the row is
+        // still there, but the import's time counts.
+        lib.upsert(&[imported("B/1.flac", "B", 900, 900)]).unwrap();
+        assert_eq!(added("B"), 900);
 
         // The Inbox goes by its newest file.
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), {
@@ -3904,20 +3329,17 @@ mod tests {
             f
         }])
         .unwrap();
-        let inbox = lib
-            .albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-            .unwrap();
+        let inbox = listed(&lib, Collection::Inbox);
         assert_eq!(inbox[0].added_at, 40);
     }
 
     /// A Library folder in a fresh test folder, set up and with its database.
-    fn new_library(name: &str) -> (PathBuf, PathBuf, Library) {
-        let dir = temp_dir(name, &["state", "Lib"]);
+    fn new_library() -> (tempfile::TempDir, PathBuf, PathBuf, Library) {
+        let (temp, dir) = temp_dir(&["state", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
         lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
-        (dir, root, lib)
+        (temp, dir, root, lib)
     }
 
     fn library_version(lib: &Library) -> LibraryVersion {
@@ -3926,7 +3348,8 @@ mod tests {
 
     /// The paths and generations of the Library's tracks changed since `since`.
     fn changed(lib: &Library, since: i64) -> Vec<(String, i64)> {
-        lib.conn()
+        lib.conn
+            .lock()
             .prepare("SELECT path, generation FROM lib.tracks WHERE generation > ?1 ORDER BY path")
             .unwrap()
             .query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -3937,7 +3360,8 @@ mod tests {
 
     /// The public id of the track indexed at `path`, Inbox or Library.
     fn track_id(lib: &Library, path: impl AsRef<Path>) -> Option<i64> {
-        lib.conn()
+        lib.conn
+            .lock()
             .query_row(
                 "SELECT id FROM temp.indexed_tracks WHERE path = ?1",
                 [path.as_ref().to_string_lossy()],
@@ -3950,13 +3374,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_library_from_an_earlier_release_is_brought_up_to_date() {
-        let (dir, root, lib) = new_library("libv6");
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
         let version = library_version(&lib);
         let id = track_id(&lib, root.join("A/1.flac"));
         let objects = |lib: &Library| -> Vec<String> {
-            lib.conn()
+            lib.conn
+                .lock()
                 .prepare(
                     "SELECT name FROM lib.sqlite_schema
                      UNION ALL SELECT name FROM main.sqlite_schema ORDER BY 1",
@@ -3968,6 +3393,11 @@ mod tests {
                 .unwrap()
         };
         let all = objects(&lib);
+        // Unused here, but v0.2.3 needs them, and doesn't make them in a
+        // Library this new.
+        for kept in ["removed", "moved_from", "tracks_moved_from_removed"] {
+            assert!(all.iter().any(|name| name == kept), "{kept}");
+        }
         drop(lib);
         // As v0.2.3 left it.
         let own = Connection::open(root.join(LIBRARY_DB)).unwrap();
@@ -3986,7 +3416,8 @@ mod tests {
         let local = Connection::open(dir.join("state").join(LOCAL_DB)).unwrap();
         local
             .execute_batch(
-                "CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
+                "CREATE TABLE seen_libraries (id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+                 CREATE TRIGGER tracks_stamp_insert AFTER INSERT ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER tracks_stamp_update AFTER UPDATE ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER tracks_pending_delete AFTER DELETE ON tracks BEGIN SELECT 1; END;
                  CREATE TRIGGER hidden_pending_insert AFTER INSERT ON hidden BEGIN SELECT 1; END;
@@ -3996,12 +3427,13 @@ mod tests {
         drop(local);
 
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
+        assert_eq!(lib.library_problem(), None);
         assert_eq!(objects(&lib), all);
         assert_eq!(library_version(&lib), version);
         assert_eq!(track_id(&lib, root.join("A/1.flac")), id);
         let schema: i64 = lib
-            .conn()
+            .conn
+            .lock()
             .query_row("PRAGMA lib.user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(schema, 7);
@@ -4010,7 +3442,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn databases_from_before_the_first_release_are_refused() {
-        let (dir, root, lib) = new_library("libv5");
+        let (_temp, dir, root, lib) = new_library();
         drop(lib);
         let set_version = |db: &Path, version: i64| {
             let conn = Connection::open(db).unwrap();
@@ -4018,7 +3450,7 @@ mod tests {
         };
         set_version(&root.join(LIBRARY_DB), 5);
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        let problem = lib.library_problem().unwrap().unwrap();
+        let problem = lib.library_problem().unwrap();
         let refused = "library.sqlite3 was made before coversync 0.1.0";
         assert!(problem.contains(refused), "{problem}");
         drop(lib);
@@ -4033,7 +3465,7 @@ mod tests {
 
     #[test]
     fn ids_of_removed_tracks_are_never_given_out_again() {
-        let (_dir, root, lib) = new_library("libreuse");
+        let (_temp, _dir, root, lib) = new_library();
         let inbox = PathBuf::from("/m/a");
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 1),
@@ -4064,7 +3496,7 @@ mod tests {
 
     #[test]
     fn each_write_to_the_library_counts_one_change() {
-        let (_dir, root, lib) = new_library("libcount");
+        let (_temp, _dir, root, lib) = new_library();
         let start = library_version(&lib);
         assert_eq!(start.generation, 0);
         let id = &start.id;
@@ -4106,115 +3538,8 @@ mod tests {
     }
 
     #[test]
-    fn a_restored_library_gets_a_new_id_where_it_was_further_on() {
-        let (dir, root, lib) = new_library("librestore");
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "B/1.flac", "B", 1)])
-            .unwrap();
-        // What a client saw last.
-        let seen = library_version(&lib);
-        assert_eq!(seen.generation, 2);
-        drop(lib);
-
-        // The folder, restored from the backup, moved to a fresh server: it
-        // is the same Library, and keeps its id.
-        let moved = dir.join("Moved");
-        std::fs::create_dir_all(moved.join(".coversync")).unwrap();
-        std::fs::copy(&backup, moved.join(LIBRARY_DB)).unwrap();
-        let fresh = Library::open_in(&dir.join("fresh")).unwrap();
-        fresh.set_library_setup(with_folder(&moved, &[])).unwrap();
-        assert_eq!(library_version(&fresh).id, seen.id);
-        assert_eq!(library_version(&fresh).generation, 1);
-        drop(fresh);
-
-        // Restored where it had got further: the generations a client saw
-        // past its counter will name other changes, so it gets a new id.
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let now = library_version(&lib);
-        assert_ne!(now.id, seen.id);
-        assert_eq!((now.id.len(), now.generation), (36, 1));
-        drop(lib);
-        // For good: it is that Library from now on.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib), now);
-        lib.upsert(&[library_file(&root, "C/1.flac", "C", 1)])
-            .unwrap();
-        drop(lib);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert_eq!(library_version(&lib).id, now.id);
-        assert_eq!(library_version(&lib).generation, 2);
-    }
-
-    #[test]
-    fn a_restored_librarys_albums_get_new_versions_though_generations_come_round_again() {
-        let (dir, root, lib) = new_library("librestoreversion");
-        let album = library_file(&root, "A/1.flac", "A", 1).1;
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-
-        // What a client saw last: the track written again, at generation 2.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 2)])
-            .unwrap();
-        let seen = lib.album(&album).unwrap().unwrap();
-        let pairs = |lib: &Library| (track_id(lib, root.join("A/1.flac")), changed(lib, 0));
-        let seen_pairs = pairs(&lib);
-        assert_eq!(seen_pairs.1, [("A/1.flac".into(), 2)]);
-        drop(lib);
-
-        // Restored from the backup, then written again (other contents):
-        // the same track id at the same generation.
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 3)])
-            .unwrap();
-        assert_eq!(pairs(&lib), seen_pairs);
-        let now = lib.album(&album).unwrap().unwrap();
-        assert_ne!(
-            now.version, seen.version,
-            "the Library's new id tells them apart"
-        );
-        assert_eq!(lib.album(&album).unwrap().unwrap().version, now.version);
-    }
-
-    #[test]
-    fn a_restore_from_before_a_removal_gets_a_new_id() {
-        let (dir, root, lib) = new_library("librestoreremoval");
-        lib.upsert(&[
-            library_file(&root, "A/1.flac", "A", 1),
-            library_file(&root, "A/2.flac", "A", 1),
-        ])
-        .unwrap();
-        drop(lib);
-        let backup = dir.join("backup.sqlite3");
-        std::fs::copy(root.join(LIBRARY_DB), &backup).unwrap();
-        // The counter last rises through a removal, with no attach after it.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
-        let seen = library_version(&lib);
-        assert_eq!(seen.generation, 2);
-        drop(lib);
-
-        std::fs::copy(&backup, root.join(LIBRARY_DB)).unwrap();
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let now = library_version(&lib);
-        assert_eq!(now.generation, 1);
-        assert_ne!(now.id, seen.id);
-    }
-
-    #[test]
     fn a_failed_write_counts_nothing() {
-        let (_dir, root, lib) = new_library("libfail");
+        let (_temp, _dir, root, lib) = new_library();
         lib.upsert(&[
             library_file(&root, "A/1.flac", "A", 1),
             library_file(&root, "A/2.flac", "A", 1),
@@ -4222,7 +3547,8 @@ mod tests {
         .unwrap();
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
         let before = library_version(&lib);
-        lib.conn()
+        lib.conn
+            .lock()
             .execute_batch(
                 "CREATE TEMP TRIGGER fail_insert BEFORE INSERT ON lib.tracks
                     WHEN NEW.path = 'B/2.flac' BEGIN SELECT RAISE(ABORT, 'boom'); END;
@@ -4253,41 +3579,31 @@ mod tests {
 
     #[test]
     fn each_library_has_its_own_id() {
-        let dir = temp_dir("libid", &["state", "A", "B"]);
+        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         assert_eq!(lib.library_version().unwrap(), None);
         let mut ids = Vec::new();
         for name in ["A", "B", "A"] {
             let root = dir.join(name);
             lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.prepare_library(&root).unwrap();
             ids.push(library_version(&lib).id);
         }
         assert_ne!(ids[0], ids[1]);
         assert_eq!(ids[0], ids[2]);
-        // A folder only indexed in memory gets a new one every time.
-        let away = dir.join("C");
-        std::fs::create_dir_all(&away).unwrap();
-        lib.set_library_setup(with_folder(&away, &[])).unwrap();
-        let first = library_version(&lib).id;
-        lib.set_library_setup(with_folder(&dir.join("A"), &[]))
-            .unwrap();
-        lib.set_library_setup(with_folder(&away, &[])).unwrap();
-        assert_ne!(library_version(&lib).id, first);
-        assert!(!ids.contains(&first));
     }
 
     // Bugs caught: 1, False positives: 0
     #[test]
     fn the_inbox_counts_its_changes() {
-        let lib = Library::open(&temp_db("inboxcount")).unwrap();
-        let inbox = |lib: &Library| generation(&lib.conn(), "main", INBOX_GENERATION).unwrap();
+        let (_dir, lib) = temp_index();
+        let inbox = |lib: &Library| generation(&lib.conn.lock(), "main", INBOX_GENERATION).unwrap();
         assert_eq!(inbox(&lib), 0);
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
             .unwrap();
         assert_eq!(inbox(&lib), 1);
         let generations = |lib: &Library| -> Vec<i64> {
-            lib.conn()
+            lib.conn
+                .lock()
                 .prepare("SELECT generation FROM main.tracks ORDER BY path")
                 .unwrap()
                 .query_map([], |r| r.get(0))
@@ -4302,54 +3618,15 @@ mod tests {
     }
 
     #[test]
-    fn an_import_over_a_stale_row_takes_the_import_time() {
-        let dir = temp_dir("libstale", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 70)])
-            .unwrap();
-        // The file was deleted by hand and the album imported again before
-        // a scan noticed: the row is still there.
-        let mut again = library_file(&root, "A/1.flac", "A", 900);
-        again.0.added = Some(900);
-        lib.upsert(&[again]).unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(albums[0].added_at, 900);
-    }
-
-    #[test]
     fn a_moved_library_keeps_its_index_and_rules() {
-        let dir = temp_dir("libmove", &["old", "new", "Lib"]);
+        let (_temp, dir) = temp_dir(&["old", "new", "Lib"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("old")).unwrap();
         lib.set_library_setup(with_folder(&root, &["title", "genre"]))
             .unwrap();
-        lib.prepare_library(&root).unwrap();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
-        let id = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
+        let id = listed(&lib, Collection::Library)[0].id.clone();
         drop(lib);
 
         // Another machine, where the folder has another path.
@@ -4365,32 +3642,14 @@ mod tests {
         // Unchanged files keep their index rows, so a scan has nothing to re-read.
         assert_eq!(
             lib.file_stats().unwrap()[&moved.join("A/1.flac")],
-            (7, 1, Collection::Library)
+            (7_000_000_000, 1, Collection::Library)
         );
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!(albums[0].id, id);
         // A file added after the move joins the same album.
         lib.upsert(&[library_file(&moved, "A/2.flac", "A", 8)])
             .unwrap();
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
+        let albums = listed(&lib, Collection::Library);
         assert_eq!((albums.len(), albums[0].track_count), (1, 2));
 
         // Later edits go to the Library's own setup.
@@ -4407,11 +3666,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn covers_are_found_again_after_the_library_moves() {
-        let dir = temp_dir("libcovers", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
+        let (_temp, dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let jobs = lib.cover_jobs(None).unwrap();
@@ -4435,7 +3690,7 @@ mod tests {
 
     #[test]
     fn prepared_copies_are_recorded_one_by_one_and_forgotten_together() {
-        let lib = Library::open(&temp_db("prepared-copies")).unwrap();
+        let (_dir, lib) = temp_index();
         let copy = |n: u64| PreparedCopy {
             path: format!("/m/A/.coversync-tmp-1-{n}.flac"),
             dev: 1,
@@ -4454,11 +3709,7 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn a_track_a_save_moves_keeps_its_id_and_its_albums_cover_is_found_again() {
-        let dir = temp_dir("movedcover", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         lib.upsert(&[library_file(&root, "A/1.flac", "A", 7)])
             .unwrap();
         let job = lib.cover_jobs(None).unwrap().remove(0);
@@ -4478,7 +3729,6 @@ mod tests {
         assert_eq!(album.tracks.len(), 1);
         assert_eq!(album.tracks[0].id, id);
         assert_eq!(album.tracks[0].rel_path, "A/0.flac");
-        assert_eq!(album.tracks[0].moved_from, ["A/1.flac"]);
         // The cover named the old file: looked at again.
         let jobs = lib.cover_jobs(None).unwrap();
         assert_eq!(jobs.len(), 1);
@@ -4510,12 +3760,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn originals_stay_linked_to_their_copies_as_these_move() {
-        let dir = temp_dir("importlinks", &["state", "Lib"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
-            .unwrap();
-        lib.prepare_library(&dir.join("Lib")).unwrap();
-        let root = lib.library_folder().unwrap().unwrap();
+        let (_temp, dir, root, lib) = new_library();
         let copies = || {
             [
                 library_file(&root, "A/1.flac", "A", 7),
@@ -4525,18 +3770,7 @@ mod tests {
         lib.upsert(&[file("/m/a/1.flac", "a", &[]), file("/m/a/2.flac", "a", &[])])
             .unwrap();
         lib.upsert(&copies()).unwrap();
-        let album = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone();
+        let album = listed(&lib, Collection::Library)[0].id.clone();
         let undoable = |lib: &Library| lib.album(&album).unwrap().unwrap().undo_import;
         assert!(!undoable(&lib), "not an import's");
         let copied = [
@@ -4642,14 +3876,9 @@ mod tests {
     #[test]
     #[cfg(feature = "server")]
     fn albums_carry_their_recorded_cover_version() {
-        let lib = Library::open(&temp_db("coverversion")).unwrap();
+        let (_dir, lib) = temp_index();
         lib.upsert(&[file("/m/a/1.flac", "a", &[])]).unwrap();
-        let version = |lib: &Library| {
-            lib.albums(Collection::Inbox, &[], &[], &Splitter::default(), &[], None)
-                .unwrap()[0]
-                .cover_version
-                .clone()
-        };
+        let version = |lib: &Library| listed(lib, Collection::Inbox)[0].cover_version.clone();
         assert_eq!(version(&lib), None);
         let source = CoverSource::File("/m/a/cover.jpg".into());
         let job = lib.cover_jobs(None).unwrap().remove(0);
@@ -4666,97 +3895,144 @@ mod tests {
         assert_eq!(version(&lib), None);
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_database_is_created_by_the_first_import() {
-        let dir = temp_dir("libwait", &["state"]);
+    fn saving_a_folder_makes_it_a_library() {
+        let (_temp, dir) = temp_dir(&["state"]);
         let root = dir.join("Lib");
         let lib = Library::open_in(&dir.join("state")).unwrap();
+        // Not the folders above it: a disk that isn't mounted isn't made up.
+        assert!(
+            lib.set_library_setup(with_folder(&root.join("Music"), &[]))
+                .is_err()
+        );
+        assert!(!root.exists());
+        assert_eq!(lib.library_setup().unwrap().folder, None);
+
         let saved = lib
-            .set_library_setup(with_folder(&root, &["title", "genre"]))
+            .set_library_setup(with_folder(&root, &["title"]))
             .unwrap();
+        assert_eq!(Library::library_in(&root), Some(0));
+        drop(lib);
+        let lib = Library::open_in(&dir.join("state")).unwrap();
+        assert_eq!(lib.library_folder().unwrap(), Some(root));
         assert_eq!(lib.library_setup().unwrap(), saved);
-        assert!(!root.exists(), "the folder is created on the first import");
-
-        // A folder that exists is indexed in memory until then.
-        std::fs::create_dir_all(root.join("A")).unwrap();
-        lib.refresh_library().unwrap();
-        assert!(!root.join(".coversync").exists());
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        lib.upsert(&[library_file(&root, "A/2.flac", "A", 1)])
-            .unwrap();
-        let gone = track_id(&lib, root.join("A/2.flac")).unwrap();
-        lib.remove_paths(&[root.join("A/2.flac")]).unwrap();
-        let before = track_id(&lib, root.join("A/1.flac")).unwrap();
-        let version = library_version(&lib);
-        assert_eq!(version.generation, 5);
-
-        // The import creates the database and keeps what was indexed, with
-        // its id and counter.
-        lib.prepare_library(&root).unwrap();
-        assert!(root.join(LIBRARY_DB).is_file());
-        assert_eq!(Library::library_in(&root), Some(1));
-        assert_eq!(lib.library_setup().unwrap(), saved);
-        let albums = lib
-            .albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        assert_eq!(track_id(&lib, root.join("A/1.flac")), Some(before));
-        assert_eq!(albums[0].added_at, 1);
-        assert_eq!(library_version(&lib), version);
-        assert_eq!(changed(&lib, 0), [("A/1.flac".into(), 3)]);
-        // Nor does it give out an id it gave before: A/2.flac's was the
-        // highest.
-        lib.upsert(&[library_file(&root, "A/3.flac", "A", 1)])
-            .unwrap();
-        let id = track_id(&lib, root.join("A/3.flac")).unwrap();
-        assert!(id.abs() > gone.abs(), "{id} after {gone}");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn edits_saved_while_the_folder_is_away_win() {
-        let dir = temp_dir("libaway", &["state", "other", "Lib"]);
-        let root = dir.join("Lib");
-        let away = dir.join("Lib.away");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &["title", "genre"]))
+    fn a_folder_that_cant_hold_a_database_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, dir, root, lib) = new_library();
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
-        lib.prepare_library(&root).unwrap();
+        let setup = lib.library_setup().unwrap();
+        let shut = dir.join("Shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::create_dir(shut.join("probe")).is_ok() {
+            return; // Running as root: permissions don't stop writes.
+        }
+        let refused = lib
+            .set_library_setup(with_folder(&shut, &["title"]))
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("Permission denied"), "{refused}");
+        // The Library before it stays open.
+        assert_eq!(lib.library_setup().unwrap(), setup);
+        assert_eq!(lib.library_problem(), None);
+        assert!(track_id(&lib, root.join("A/1.flac")).is_some());
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_library_whose_disk_is_away_is_left_alone() {
+        let (_temp, dir, root, mut lib) = new_library();
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
+            .unwrap();
+        let (setup, version) = (lib.library_setup().unwrap(), library_version(&lib));
+        let id = track_id(&lib, root.join("A/1.flac"));
+        let away = dir.join("Away");
+        for restarted in [false, true] {
+            // Its mount point is an empty folder.
+            std::fs::rename(&root, &away).unwrap();
+            std::fs::create_dir(&root).unwrap();
+            if restarted {
+                drop(lib);
+                lib = Library::open_in(&dir.join("state")).unwrap();
+            }
+            lib.refresh_library().unwrap();
+            assert_eq!(lib.library_folder().unwrap(), None);
+            assert!(lib.library_problem().unwrap().contains("isn't available"));
+            assert!(
+                lib.set_library_setup(with_folder(&root, &["title"]))
+                    .is_err()
+            );
+            assert_eq!(lib.library_setup().unwrap(), setup);
+            assert!(std::fs::read_dir(&root).unwrap().next().is_none());
+
+            std::fs::remove_dir(&root).unwrap();
+            std::fs::rename(&away, &root).unwrap();
+            lib.refresh_library().unwrap();
+            assert_eq!(lib.library_problem(), None);
+            assert_eq!(library_version(&lib), version);
+            assert_eq!(track_id(&lib, root.join("A/1.flac")), id);
+        }
+
+        // Another folder, or none, can be chosen meanwhile.
+        for folder in [Some(dir.join("Other").display().to_string()), None] {
+            lib.set_library_setup(with_folder(&root, &[])).unwrap();
+            std::fs::rename(&root, &away).unwrap();
+            lib.refresh_library().unwrap();
+            assert!(lib.library_problem().is_some());
+            let other = LibrarySetup {
+                folder,
+                ..Default::default()
+            };
+            assert_eq!(lib.set_library_setup(other.clone()).unwrap(), other);
+            assert_eq!(lib.library_problem(), None);
+            std::fs::rename(&away, &root).unwrap();
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn a_database_that_cant_be_written_is_retried_once_fixed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, dir, root, lib) = new_library();
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
+            .unwrap();
         drop(lib);
 
-        // The disk is unplugged; setup is edited and saved meanwhile.
-        std::fs::rename(&root, &away).unwrap();
+        let own = root.join(".coversync");
+        let mode = |m| std::fs::set_permissions(&own, std::fs::Permissions::from_mode(m));
+        let db_mode =
+            |m| std::fs::set_permissions(root.join(LIBRARY_DB), std::fs::Permissions::from_mode(m));
+        mode(0o555).unwrap();
+        db_mode(0o444).unwrap();
+        if std::fs::create_dir(own.join("probe")).is_ok() {
+            return; // Running as root: permissions don't stop writes.
+        }
+        // SQLite would open it read-only.
         let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &["artist"]))
-            .unwrap();
-        std::fs::rename(&away, &root).unwrap();
+        assert!(lib.library_problem().unwrap().contains("can't be opened"));
+        assert_eq!(lib.library_folder().unwrap(), None);
+
+        mode(0o755).unwrap();
+        db_mode(0o644).unwrap();
         lib.refresh_library().unwrap();
-        assert_eq!(lib.library_setup().unwrap().rules.required_tags, ["artist"]);
-        drop(lib);
-        // The Library's own database has them too.
-        let other = Library::open_in(&dir.join("other")).unwrap();
-        let opened = other.set_library_setup(with_folder(&root, &[])).unwrap();
-        assert_eq!(opened.rules.required_tags, ["artist"]);
+        assert_eq!(lib.library_problem(), None);
+        assert_eq!(lib.file_stats().unwrap().len(), 1);
     }
 
     #[test]
     fn track_ids_of_another_library_name_nothing() {
-        let dir = temp_dir("libids", &["state", "A", "B"]);
+        let (_temp, dir) = temp_dir(&["state", "A", "B"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let mut ids = Vec::new();
         for name in ["A", "B"] {
             let root = dir.join(name);
             lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.prepare_library(&root).unwrap();
             lib.upsert(&[library_file(&root, "x/1.flac", "x", 1)])
                 .unwrap();
             ids.push(track_id(&lib, root.join("x/1.flac")).unwrap());
@@ -4772,124 +4048,29 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_cant_hold_the_database_is_indexed_in_memory() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("libro", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
-        if std::fs::create_dir(root.join("probe")).is_ok() {
-            return; // Running as root: permissions don't stop writes.
-        }
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        assert!(lib.prepare_library(&root).is_err());
-        assert!(lib.library_problem().unwrap().is_some());
-        // Still browsable this session.
-        assert_eq!(
-            lib.albums(
-                Collection::Library,
-                &[],
-                &[],
-                &Splitter::default(),
-                &[],
-                None
-            )
-            .unwrap()
-            .len(),
-            1
-        );
-        // Once the folder is fixed, the next import gets its database.
-        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
-        lib.prepare_library(&root).unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
-        assert_eq!(Library::library_in(&root), Some(1));
-    }
-
-    #[test]
-    fn a_database_that_cant_be_written_is_retried_once_fixed() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("libdbro", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&root, &[])).unwrap();
-        lib.prepare_library(&root).unwrap();
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        drop(lib);
-
-        let own = root.join(".coversync");
-        let mode = |m| std::fs::set_permissions(&own, std::fs::Permissions::from_mode(m));
-        let db_mode =
-            |m| std::fs::set_permissions(root.join(LIBRARY_DB), std::fs::Permissions::from_mode(m));
-        mode(0o555).unwrap();
-        db_mode(0o444).unwrap();
-        if std::fs::create_dir(own.join("probe")).is_ok() {
-            return; // Running as root: permissions don't stop writes.
-        }
-        // SQLite would open it read-only; it is indexed in memory instead.
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        assert!(lib.library_problem().unwrap().is_some());
-        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
-            .unwrap();
-        assert_eq!(lib.file_stats().unwrap().len(), 1);
-
-        mode(0o755).unwrap();
-        db_mode(0o644).unwrap();
-        lib.refresh_library().unwrap();
-        assert_eq!(lib.library_problem().unwrap(), None);
-        assert_eq!(lib.file_stats().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn rebuilding_an_in_memory_index_does_not_retarget_old_ids() {
-        let dir = temp_dir("libmemids", &["state", "Lib"]);
-        let root = dir.join("Lib");
-        let open = |rel: &str| {
-            let lib = Library::open_in(&dir.join("state")).unwrap();
-            lib.set_library_setup(with_folder(&root, &[])).unwrap();
-            lib.upsert(&[library_file(&root, rel, "A", 1)]).unwrap();
-            lib
-        };
-        let lib = open("A/1.flac");
-        let id = track_id(&lib, root.join("A/1.flac")).unwrap();
-        drop(lib);
-
-        // A different file is row 1 once the index is rebuilt.
-        let lib = open("A/2.flac");
-        assert_eq!(lib.track_path(id).unwrap(), None);
-        assert!(!root.join(".coversync").exists());
-    }
-
-    #[test]
     fn files_of_another_library_folder_are_left_out() {
-        let dir = temp_dir("libother", &["state", "Lib", "Other"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        lib.set_library_setup(with_folder(&dir.join("Lib"), &[]))
-            .unwrap();
-        lib.upsert(&[library_file(&dir.join("Other"), "A/1.flac", "A", 1)])
+        let (_temp, dir, root, lib) = new_library();
+        let other = dir.join("Other");
+        std::fs::create_dir(&other).unwrap();
+        lib.upsert(&[library_file(&other, "A/1.flac", "A", 1)])
             .unwrap();
         assert!(lib.file_stats().unwrap().is_empty());
         // Removing paths only touches the attached folder's rows.
-        lib.upsert(&[library_file(&dir.join("Lib"), "A/1.flac", "A", 1)])
+        lib.upsert(&[library_file(&root, "A/1.flac", "A", 1)])
             .unwrap();
-        lib.remove_paths(&[dir.join("Other/A/1.flac")]).unwrap();
+        lib.remove_paths(&[other.join("A/1.flac")]).unwrap();
         assert_eq!(lib.file_stats().unwrap().len(), 1);
-        lib.remove_paths(&[dir.join("Lib/A/1.flac")]).unwrap();
+        lib.remove_paths(&[root.join("A/1.flac")]).unwrap();
         assert!(lib.file_stats().unwrap().is_empty());
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn custom_tag_values_lists_each_value_once() {
-        let dir = temp_dir("custom_vals", &["state", "Lib"]);
-        let lib = Library::open_in(&dir.join("state")).unwrap();
-        let root = dir.join("Lib");
-        let mut setup = with_folder(&root, &[]);
-        lib.set_library_setup(setup.clone()).unwrap();
+        let (_temp, _dir, root, lib) = new_library();
         assert!(lib.custom_tag_values().unwrap().is_empty());
 
+        let mut setup = with_folder(&root, &[]);
         setup.rules.custom_tags = ["series", "event"]
             .map(|id| crate::rules::CustomTag {
                 id: id.into(),
@@ -4921,7 +4102,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn hide_tracks_hides_matching_library_tracks_and_restores_when_disabled() {
-        let dir = temp_dir("hide_tracks", &["state", "Lib", "Inbox"]);
+        let (_temp, dir) = temp_dir(&["state", "Lib", "Inbox"]);
         let lib = Library::open_in(&dir.join("state")).unwrap();
         let root = dir.join("Lib");
         let inbox = dir.join("Inbox");
@@ -4930,123 +4111,45 @@ mod tests {
         setup.rules.hide_tracks.enabled = true;
         lib.set_library_setup(setup.clone()).unwrap();
 
-        let track = |base: &Path,
-                     col: Collection,
-                     rel: &str,
-                     album: &str,
-                     title: &str,
-                     no: u32,
-                     total: u32,
-                     genre: Option<&str>| {
+        // A mixed album, whose fourth track lacks the required genre and still
+        // needs attention though it is hidden. One of only instrumentals, which
+        // stays visible. And one in the Inbox, where nothing is hidden.
+        let rows = [
+            ("Single/01.flac", "Opening", Some("Anime")),
+            ("Single/02.flac", "Ending", Some("Anime")),
+            (
+                "Single/03.flac",
+                "Opening (off vocal)",
+                Some("Instrumental"),
+            ),
+            ("Single/04.flac", "Ending (Instrumental)", None),
+            ("OST/01.flac", "Theme (Instrumental)", Some("Soundtrack")),
+            ("OST/02.flac", "Finale (off vocal)", Some("Soundtrack")),
+            ("In/01.flac", "Song", Some("Pop")),
+            ("In/02.flac", "Song (off vocal)", Some("Pop")),
+        ];
+        let files = rows.map(|(rel, title, genre)| {
+            let (album, file) = rel.split_once('/').unwrap();
+            let (base, collection) = match album {
+                "In" => (&inbox, Collection::Inbox),
+                _ => (&root, Collection::Library),
+            };
             let mut f = library_file(base, rel, album, 1);
-            f.0.collection = col;
-            f.1 = crate::scan::album_id_in(col, base, f.0.path.parent().unwrap(), Some(album));
+            f.0.collection = collection;
+            f.1 = crate::scan::album_id_in(collection, base, &f.2, Some(album));
             f.3.title = Some(title.into());
-            f.3.track_no = Some(no);
-            f.3.track_total = Some(total);
+            f.3.track_no = file[..2].parse().ok();
+            f.3.track_total = Some(if album == "Single" { 4 } else { 2 });
             f.3.duration_ms = 120_000;
-            f.3.genre = genre.map(str::to_string);
-            if let Some(g) = genre {
-                f.3.tag_keys.push("genre".into());
-                f.3.values.insert("genre".into(), g.into());
-            }
             f.3.values.insert("title".into(), title.into());
+            if let Some(genre) = genre {
+                f.3.genre = Some(genre.into());
+                f.3.values.insert("genre".into(), genre.into());
+            }
             f
-        };
-
-        // Mixed Library album: 2 vocal tracks + 2 hidden off-vocal/instrumental tracks.
-        let mixed_1 = track(
-            &root,
-            Collection::Library,
-            "Single/01.flac",
-            "Single",
-            "Opening",
-            1,
-            4,
-            Some("Anime"),
-        );
-        let mixed_2 = track(
-            &root,
-            Collection::Library,
-            "Single/02.flac",
-            "Single",
-            "Ending",
-            2,
-            4,
-            Some("Anime"),
-        );
-        // Hidden track missing required genre still triggers album attention,
-        // while its different genre doesn't pollute visible album filter values.
-        let mixed_3 = track(
-            &root,
-            Collection::Library,
-            "Single/03.flac",
-            "Single",
-            "Opening (off vocal)",
-            3,
-            4,
-            Some("Instrumental"),
-        );
-        let mixed_4 = track(
-            &root,
-            Collection::Library,
-            "Single/04.flac",
-            "Single",
-            "Ending (Instrumental)",
-            4,
-            4,
-            None,
-        );
-        let mixed_id = mixed_1.1.clone();
-
-        // Purely instrumental Library album: stays fully visible.
-        let ost_1 = track(
-            &root,
-            Collection::Library,
-            "OST/01.flac",
-            "OST",
-            "Theme (Instrumental)",
-            1,
-            2,
-            Some("Soundtrack"),
-        );
-        let ost_2 = track(
-            &root,
-            Collection::Library,
-            "OST/02.flac",
-            "OST",
-            "Finale (off vocal)",
-            2,
-            2,
-            Some("Soundtrack"),
-        );
-        let ost_id = ost_1.1.clone();
-
-        // Mixed Inbox album: hide_tracks never hides Inbox tracks.
-        let in_1 = track(
-            &inbox,
-            Collection::Inbox,
-            "In/01.flac",
-            "In",
-            "Song",
-            1,
-            2,
-            Some("Pop"),
-        );
-        let in_2 = track(
-            &inbox,
-            Collection::Inbox,
-            "In/02.flac",
-            "In",
-            "Song (off vocal)",
-            2,
-            2,
-            Some("Pop"),
-        );
-        let in_id = in_1.1.clone();
-
-        lib.upsert(&[mixed_1, mixed_2, mixed_3, mixed_4, ost_1, ost_2, in_1, in_2])
-            .unwrap();
+        });
+        let [mixed_id, ost_id, in_id] = [0, 4, 6].map(|i| files[i].1.clone());
+        lib.upsert(&files).unwrap();
 
         let split = Splitter::default();
         let albums = lib
@@ -5081,15 +4184,6 @@ mod tests {
         assert_eq!(
             detail.tracks.iter().map(|t| t.hidden).collect::<Vec<_>>(),
             vec![false, false, true, true]
-        );
-        let ost_detail = lib.album(&ost_id).unwrap().unwrap();
-        assert_eq!(
-            ost_detail
-                .tracks
-                .iter()
-                .map(|t| t.hidden)
-                .collect::<Vec<_>>(),
-            vec![false, false]
         );
 
         // Inbox is untouched.

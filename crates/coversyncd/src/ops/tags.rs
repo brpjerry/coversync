@@ -1,18 +1,16 @@
-//! Shared tag editing, dry-run validation + relocation preview, and batch
-//! album updates.
+//! Tag edits by kind, dry runs, and edits to many albums.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path as FsPath;
 
-use axum::http::StatusCode;
-use coversync_core::{Collection, relocate, rules, scan, tags};
+use coversync_core::{Collection, relocate, rules, tags};
 use serde::Serialize;
 
 use crate::Shared;
 use crate::api::{
-    ApiError, ApiResult, TagConflict, TagWrite, TagWriteError, TagWriteResult, blocking,
-    exclusively, write_tags_inner,
+    ApiResult, TagWrite, TagWriteError, TagWriteResult, blocking, exclusively, find_edits, named,
+    plan_moves, write_tags_inner,
 };
 
 pub const MAX_BATCH_ALBUMS: usize = 50;
@@ -82,8 +80,9 @@ pub fn format_plan_moves(root: &FsPath, plan: &relocate::Plan) -> Vec<PlannedMov
     moves
 }
 
-/// Validate unified tag edits and compute exact relocation moves in memory
-/// without modifying any files on disk.
+/// Validate unified tag edits and compute the moves in memory without
+/// modifying any files on disk. A cover listed may turn out not to move (see
+/// [`relocate::apply`]).
 pub async fn dry_run_album_tags(
     state: &Shared,
     id: String,
@@ -91,123 +90,45 @@ pub async fn dry_run_album_tags(
     album_tags: HashMap<String, String>,
     track_tags: HashMap<i64, HashMap<String, String>>,
 ) -> Result<DryRunTagResult, TagWriteError> {
+    let body = TagWrite {
+        version,
+        base_tracks: None,
+        album_kinds: album_tags,
+        kinds: track_tags,
+    };
     let checked = exclusively(state, move |s| {
-        let current = s.lib.album(&id)?;
-        if current
-            .as_ref()
-            .is_some_and(|d| d.album.collection == Collection::Inbox)
-        {
-            return Ok(Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Inbox files are read-only. Import the album to edit its Library copy.".into(),
-            )
-            .into()));
-        }
-        if current.as_ref().map(|d| d.version.as_str()) != Some(version.as_str()) {
-            return Ok(Err(TagWriteError::Conflict(Box::new(TagConflict {
-                error: "This album has changed since it was loaded, so nothing was saved.",
-                album: current,
-            }))));
-        }
-        let current = current.ok_or(coversync_core::Error::NotFound)?;
-        let ids: Vec<i64> = current.tracks.iter().map(|t| t.id).collect();
-        let kinds_map = expand_unified_kinds(&ids, &album_tags, &track_tags)?;
+        let (album, edits) = match find_edits(s, &id, &body)? {
+            Ok(found) => found,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        let ids: Vec<i64> = album.tracks.iter().map(|t| t.id).collect();
         let lib_setup = s.lib.library_setup()?;
         let custom = &lib_setup.rules.custom_tags;
-
-        let mut edits: Vec<(i64, Vec<(String, String)>)> = Vec::new();
-        for &track_id in &ids {
-            if let Some(kmap) = kinds_map.get(&track_id) {
-                let mut pairs: Vec<(String, String)> =
-                    kmap.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                pairs.sort();
-                for (kind, value) in &pairs {
-                    if !rules::is_known(kind, custom) {
-                        return Err(coversync_core::Error::Invalid(format!(
-                            "unknown tag kind '{kind}'"
-                        )));
-                    }
-                    tags::validate_kind(kind, value)?;
-                }
-                if !pairs.is_empty() {
-                    edits.push((track_id, pairs));
-                }
-            }
-        }
-
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        for (track_id, pairs) in &edits {
-            let (path, _) = s
-                .lib
-                .track_root(*track_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            let refs: Vec<(&str, String)> =
-                pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            tags::check_kinds(&path, &refs, custom).map_err(|e| {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                coversync_core::Error::Invalid(format!("{name}: {e}"))
-            })?;
-        }
-
         let template = lib_setup.template()?;
-        let mut planned_moves = Vec::new();
-        if let Some(root) = s.lib.library_folder()? {
-            let mut placed = Vec::new();
-            let mut pre_edit_dirs = BTreeSet::new();
-            for &track_id in &ids {
-                let (path, _) = s
-                    .lib
-                    .track_root(track_id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let mut values = tags::read_kinds(&path, false, custom)?.values;
-                if let Ok(dest) = template.render(&values, &ext) {
-                    pre_edit_dirs.insert(scan::album_dir(&dest));
-                }
-                if let Some(kmap) = kinds_map.get(&track_id) {
-                    for (k, v) in kmap {
-                        let trimmed = v.trim();
-                        if trimmed.is_empty() {
-                            values.remove(k);
-                        } else {
-                            values.insert(k.clone(), trimmed.to_string());
-                        }
-                    }
-                }
-                placed.push((path, values));
-            }
-            let keep_together = edits.is_empty() || pre_edit_dirs.len() > 1;
-            let plan = relocate::plan(&template, &root, &placed, custom, keep_together)
-                .map_err(|e| match e {
-                    coversync_core::Error::Invalid(m) => {
-                        coversync_core::Error::Invalid(format!("{m} Nothing would be saved."))
-                    }
-                    e => e,
-                })?;
-            if !plan.is_empty() && !s.lib.library_stored()? {
-                return Err(coversync_core::Error::Invalid(
-                    "Moving files to match the folder structure requires the Library database (created on first import). Nothing would be saved.".into(),
-                ));
-            }
-            planned_moves = format_plan_moves(&root, &plan);
+        let root = s
+            .lib
+            .library_folder()?
+            .ok_or(coversync_core::Error::NotFound)?;
+        let mut edited = HashMap::new();
+        for (track, kinds) in &edits {
+            let path = s.lib.track_file(*track)?;
+            let kinds: Vec<_> = kinds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let values = tags::check_kinds(&path, &kinds, custom).map_err(|e| named(&path, e))?;
+            edited.insert(*track, values);
         }
-
+        let closing = "Nothing would be saved.";
+        let plan = plan_moves(s, &template, &root, custom, &ids, edited, closing)?;
         Ok(Ok(DryRunTagResult {
-            album_id: current.album.id,
-            version: current.version,
+            album_id: album.album.id,
+            version: album.version,
             files_to_write: edits.len(),
-            planned_moves,
+            planned_moves: format_plan_moves(&root, &plan),
         }))
     })
     .await;
     checked?
 }
 
-/// Write unified `album_tags` + `track_tags` to a Library album with mandatory
-/// optimistic concurrency (`version`).
 pub async fn update_album_tags(
     state: &Shared,
     id: String,
@@ -216,7 +137,7 @@ pub async fn update_album_tags(
     track_tags: HashMap<i64, HashMap<String, String>>,
 ) -> Result<TagWriteResult, TagWriteError> {
     let body = TagWrite {
-        version: Some(version),
+        version,
         base_tracks: None,
         album_kinds: album_tags,
         kinds: track_tags,
@@ -303,7 +224,6 @@ where
         .into());
     }
 
-    // Validate tag kinds upfront before touching any album.
     {
         let tags_check = album_tags.clone();
         blocking(state, move |s| {
@@ -372,10 +292,7 @@ async fn update_batch_album(
         }
         let rules = s.lib.library_setup()?.rules;
         for t in &detail.tracks {
-            let (path, _) = s
-                .lib
-                .track_root(t.id)?
-                .ok_or(coversync_core::Error::NotFound)?;
+            let path = s.lib.track_file(t.id)?;
             let has = tags::file_tags(&path, &rules.separator, &rules.custom_tags)?;
             let differs = |(kind, value): (&String, &String)| {
                 has.values.get(kind).map_or("", |v| v.trim()) != value.trim()

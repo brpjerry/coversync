@@ -1,20 +1,19 @@
-//! Deleting albums (`POST /api/albums/delete`, see `coversync_core::trash`),
-//! and emptying the trash folder of those kept their days, along with the
-//! saves kept as long to be undone (see `ops::saves`).
+//! Deleting albums (see `coversync_core::trash`), and removing trashed albums
+//! and saves kept for undo once their days are over.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use coversync_core::InboxSetup;
 use coversync_core::inbox::resolved;
 use coversync_core::scan::{self, Progress};
 use coversync_core::trash::{self, Deleted};
-use coversync_core::{InboxSetup, upload};
 use serde::{Deserialize, Serialize};
 
 use crate::Shared;
-use crate::api::{ApiResult, exclusively, moves_put_back};
+use crate::api::{ApiResult, exclusively};
 use crate::events::Notice;
 
 /// How often the trash folder is emptied of albums kept their days.
@@ -33,19 +32,12 @@ pub struct NotDeleted {
 }
 
 #[derive(Serialize)]
-pub struct DeleteResult {
-    pub deleted: Vec<Deleted>,
-    /// Albums that weren't, or not whole, and why.
-    pub failed: Vec<NotDeleted>,
-}
-
-/// Outcome returned to callers (like MCP) that also want trash metadata.
-#[derive(Serialize)]
 pub struct DeleteOutcome {
     pub trashed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_days: Option<u32>,
     pub deleted: Vec<Deleted>,
+    /// Albums that weren't, or not whole, and why.
     pub failed: Vec<NotDeleted>,
 }
 
@@ -69,19 +61,13 @@ fn kept_folders(s: &crate::AppState, setup: &InboxSetup) -> coversync_core::Resu
     Ok(keep)
 }
 
-/// Delete albums, one after another: into the trash folder set in Inbox
-/// setup, or outright without one. Runs exclusively with scans, imports
-/// and tag writes. Albums that can't be deleted are listed with why; when
-/// none could, the first one's error is the answer.
+/// Into the trash folder set in Inbox setup, or outright without one. Albums
+/// that can't be deleted are listed with why; if none could, that's an error.
 pub async fn delete(
     State(state): State<Shared>,
     Json(req): Json<DeleteRequest>,
-) -> ApiResult<Json<DeleteResult>> {
-    let outcome = delete_albums(&state, req.albums, true).await?;
-    Ok(Json(DeleteResult {
-        deleted: outcome.deleted,
-        failed: outcome.failed,
-    }))
+) -> ApiResult<Json<DeleteOutcome>> {
+    delete_albums(&state, req.albums, true).await.map(Json)
 }
 
 /// Shared deletion helper. When `allow_permanent` is false and no trash folder
@@ -91,13 +77,12 @@ pub async fn delete_albums(
     albums: Vec<String>,
     allow_permanent: bool,
 ) -> ApiResult<DeleteOutcome> {
+    if albums.is_empty() {
+        return Err(
+            coversync_core::Error::Invalid("Choose at least one album to delete.".into()).into(),
+        );
+    }
     exclusively(state, move |s| {
-        // The albums' files are where the index says: none left part way
-        // by a save that stopped (as an import makes sure).
-        if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-            moves_put_back(s, "deleted")?;
-        }
         let setup = s.lib.inbox_setup()?;
         let trash = setup.trash.as_deref().map(Path::new);
         if trash.is_none() && !allow_permanent {
@@ -108,7 +93,7 @@ pub async fn delete_albums(
         let trashed = trash.is_some();
         let trash_days = trashed.then_some(setup.trash_days);
         let keep = kept_folders(s, &setup)?;
-        let now = upload::now();
+        let now = coversync_core::now();
         let mut ids = albums;
         let mut seen = std::collections::HashSet::new();
         ids.retain(|id| seen.insert(id.clone()));
@@ -164,7 +149,7 @@ pub async fn delete_albums(
 /// empty the trash folder set in Inbox setup of the albums kept as long.
 fn empty(s: &crate::AppState) -> coversync_core::Result<()> {
     let setup = s.lib.inbox_setup()?;
-    let now = upload::now();
+    let now = coversync_core::now();
     s.lib
         .forget_saves_before(now - i64::from(setup.trash_days) * 24 * 60 * 60)?;
     let Some(folder) = setup.trash else {

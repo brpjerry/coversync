@@ -17,7 +17,6 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,13 +31,6 @@ use crate::sync::{Config, Service, same_server};
 const FRESH: Duration = Duration::from_secs(300);
 /// How soon the server is asked again after it couldn't be.
 const RETRY: Duration = Duration::from_secs(30);
-/// How long a list goes on being used without looking whether sync is
-/// still on for this server and folder: it can be turned off from a
-/// terminal, where nothing tells the app.
-const STILL_ON: Duration = Duration::from_secs(10);
-/// More pages than any inventory has: a server that never ends its list is
-/// given up on.
-const MOST_PAGES: usize = 10_000;
 
 /// A file as the inventory lists it. Lines this build doesn't know are
 /// skipped.
@@ -60,9 +52,22 @@ struct Held {
     root: PathBuf,
     /// Each track's path in the folder, and its size.
     tracks: HashMap<i64, (String, u64)>,
-    /// When sync was seen to be on for them: before the server was asked,
-    /// which can take a while.
-    seen_on: Instant,
+}
+
+impl Held {
+    /// The file of `server`'s track `id`, if this is that server's list and
+    /// the folder has it.
+    fn file(&self, server: &str, id: i64) -> Option<LocalFile> {
+        if self.server != server {
+            return None;
+        }
+        let (path, size) = self.tracks.get(&id)?;
+        Some(LocalFile {
+            content_type: content_type(path)?,
+            file: open(&self.root, path, *size)?,
+            len: *size,
+        })
+    }
 }
 
 /// What's known of the copy, and whether the server is being asked.
@@ -70,77 +75,9 @@ struct Held {
 struct State {
     /// None: sync isn't on for the server, or nothing is known yet.
     held: Option<Arc<Held>>,
-    /// The server the last answer (or lack of one) was for.
-    server: Option<String>,
-    /// The device it was asked as ([`Asker::device_mark`]).
-    device: Option<u64>,
     /// When the server is to be asked again.
     again: Option<Instant>,
     asking: bool,
-    /// Goes up whenever what's known is dropped: an answer asked for
-    /// before that is about how things were, and isn't kept.
-    age: u64,
-    /// When sync was last seen to be on for the list's server and folder.
-    seen_on: Option<Instant>,
-}
-
-impl State {
-    /// Drops what's known, for `server` asked as `device` from here on
-    /// (none: for whichever asks next).
-    fn start_over(&mut self, server: Option<String>, device: Option<u64>) {
-        *self = State {
-            server,
-            device,
-            age: self.age + 1,
-            ..State::default()
-        };
-    }
-
-    /// Whether to ask `server`, as `device`, what's held now: its ticket,
-    /// to hand back with the answer. None while an answer is fresh or on
-    /// its way.
-    fn begin(&mut self, server: &str, device: u64, now: Instant) -> Option<u64> {
-        // Another server's list says nothing here, and neither does what
-        // another device was told: paired again, the computer is one the
-        // server may hold nothing for.
-        if self.server.as_deref() != Some(server) || self.device != Some(device) {
-            self.start_over(Some(server.to_owned()), Some(device));
-        }
-        let due = self.again.is_none_or(|at| at <= now);
-        (due && !self.asking).then(|| {
-            self.asking = true;
-            self.age
-        })
-    }
-
-    /// Takes the answer to the asking that `ticket` was given for, unless
-    /// what was known has been dropped since.
-    fn finish(&mut self, ticket: u64, answer: Result<Held, String>, now: Instant) {
-        if ticket != self.age {
-            return;
-        }
-        self.asking = false;
-        match answer {
-            Ok(held) => {
-                tracing::debug!(
-                    "found {} synced tracks for {}",
-                    held.tracks.len(),
-                    held.server
-                );
-                // The asking looked, when it began: not now, with the
-                // server's answer in. Sync turned off since is seen at the
-                // first use, if the answer took long.
-                self.seen_on = Some(held.seen_on);
-                self.held = Some(Arc::new(held));
-                self.again = Some(now + FRESH);
-            }
-            Err(why) => {
-                tracing::debug!("skipping local playback: {why}");
-                self.held = None;
-                self.again = Some(now + RETRY);
-            }
-        }
-    }
 }
 
 /// This computer's copy of the Library, as the proxy sees it.
@@ -163,40 +100,16 @@ impl Local {
     /// The sync settings changed (sync turned on or off, another folder):
     /// what's known is dropped, and asked for afresh.
     pub fn forget(&self) {
-        self.state
-            .lock()
-            .expect("local lock")
-            .start_over(None, None);
-    }
-
-    /// Whether sync is on now for the server and the folder `held` is of.
-    /// Blocks for as long as systemd takes to say.
-    fn still_on(&self, held: &Held) -> bool {
-        let Ok(config) = Config::load(&self.file) else {
-            return false;
-        };
-        config
-            .server
-            .as_deref()
-            .is_some_and(|kept| same_server(kept, &held.server))
-            && config
-                .root
-                .and_then(|root| std::fs::canonicalize(root).ok())
-                .is_some_and(|root| root == held.root)
-            && self.service.state().enabled
+        let mut state = self.state.lock().expect("local lock");
+        state.held = None;
+        state.again = None;
     }
 
     /// The folder and the list for `server`, if sync is on for it. Blocks
     /// while it asks the server.
     async fn ask(file: PathBuf, service: Arc<dyn Service>, asker: Asker) -> Result<Held, String> {
         let server = asker.server().url();
-        let seen_on = Instant::now();
         let settings = tokio::task::spawn_blocking(move || {
-            // An agent that goes by other settings than this app's keeps
-            // a copy this app knows nothing of.
-            if !service.reads().is(&file) {
-                return Err("sync agent uses a different settings file".to_owned());
-            }
             let config = Config::load(&file)?;
             let on = service.state().enabled;
             Ok::<_, String>((config, on))
@@ -211,24 +124,19 @@ impl Local {
         let root = std::fs::canonicalize(&root)
             .map_err(|e| format!("sync folder {} not found: {e}", root.display()))?;
         let mut tracks = HashMap::new();
-        let mut after: Option<String> = None;
-        for _ in 0..MOST_PAGES {
+        let mut after = None;
+        loop {
             let page = asker.get(&page_path(after.as_deref())).await?;
-            let next = read_page(&page, &mut tracks);
-            match next {
-                // A cursor that doesn't move on would never end.
-                Some(next) if after.as_ref() != Some(&next) => after = Some(next),
-                _ => {
-                    return Ok(Held {
-                        server,
-                        root,
-                        tracks,
-                        seen_on,
-                    });
-                }
+            after = read_page(&page, &mut tracks);
+            if after.is_none() {
+                tracing::debug!("found {} synced tracks for {server}", tracks.len());
+                return Ok(Held {
+                    server,
+                    root,
+                    tracks,
+                });
             }
         }
-        Err("server inventory pagination did not terminate".to_owned())
     }
 }
 
@@ -292,79 +200,36 @@ fn open(root: &Path, path: &str, size: u64) -> Option<File> {
         return None;
     }
     let file = File::open(&real).ok()?;
-    // The path can have changed between the look and the open (a link put
-    // where a folder was): what counts is the file that was opened, and
-    // the kernel says where that one is.
-    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
-    if opened != real {
-        return None;
-    }
     let meta = file.metadata().ok()?;
     (meta.is_file() && meta.len() == size).then_some(file)
 }
 
 impl LocalFiles for Local {
     fn track(&self, id: i64, ask: &Asker) -> Option<LocalFile> {
-        let server = ask.server().url();
-        // Only as a device: without a token (signed in by password, or
-        // the token just refused and removed) the server has no copy of
-        // this computer's to speak of, and none is played from.
-        let Some(device) = ask.device_mark() else {
-            self.forget();
-            return None;
-        };
+        // Only as a device: without a token (signed in by password, or the
+        // token just refused and removed) the server has no copy of this
+        // computer's to speak of, and none is played from.
+        ask.server().authorization()?;
         let held = {
             let mut state = self.state.lock().expect("local lock");
-            // On the proxy's runtime: this thread is one of its own.
-            if let Ok(runtime) = tokio::runtime::Handle::try_current()
-                && let Some(ticket) = state.begin(&server, device, Instant::now())
-            {
-                let (file, service) = (self.file.clone(), self.service.clone());
-                let (asker, shared) = (ask.clone(), self.state.clone());
-                runtime.spawn(async move {
-                    let answer = Local::ask(file, service, asker).await;
+            if !state.asking && state.again.is_none_or(|at| at <= Instant::now()) {
+                state.asking = true;
+                let answer = Local::ask(self.file.clone(), self.service.clone(), ask.clone());
+                let shared = self.state.clone();
+                tokio::spawn(async move {
+                    let answer = answer.await;
+                    if let Err(why) = &answer {
+                        tracing::debug!("skipping local playback: {why}");
+                    }
                     let mut state = shared.lock().expect("local lock");
-                    state.finish(ticket, answer, Instant::now());
+                    state.asking = false;
+                    state.again = Some(Instant::now() + if answer.is_ok() { FRESH } else { RETRY });
+                    state.held = answer.ok().map(Arc::new);
                 });
             }
-            let held = state.held.clone()?;
-            let looked = state
-                .seen_on
-                .is_some_and(|at| at + STILL_ON > Instant::now());
-            (held, looked, state.age)
+            state.held.clone()?
         };
-        let (held, looked, age) = held;
-        if held.server != server {
-            return None;
-        }
-        // Sync can be turned off, or moved, without the app hearing of it
-        // (systemctl, `coversync setup`): looked at again every little
-        // while, on this thread, which may wait for it.
-        if !looked {
-            let on = self.still_on(&held);
-            let mut state = self.state.lock().expect("local lock");
-            if state.age == age {
-                if on {
-                    state.seen_on = Some(Instant::now());
-                } else {
-                    tracing::debug!("sync disabled; stopping local playback");
-                    state.start_over(Some(server.clone()), Some(device));
-                    // Asked again in a while, not at every track.
-                    state.again = Some(Instant::now() + RETRY);
-                }
-            }
-            if !on {
-                return None;
-            }
-        }
-        let (path, size) = held.tracks.get(&id)?;
-        let content_type = content_type(path)?;
-        let file = open(&held.root, path, *size)?;
-        Some(LocalFile {
-            file,
-            len: *size,
-            content_type,
-        })
+        held.file(&ask.server().url(), id)
     }
 }
 
@@ -372,18 +237,11 @@ impl LocalFiles for Local {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-local-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::canonicalize(dir).unwrap()
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn only_a_file_in_the_folder_itself_with_the_right_size_is_opened() {
-        let dir = scratch("open");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
         let root = dir.join("music");
         std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
         std::fs::write(root.join("Artist/Album/01.flac"), b"twelve bytes").unwrap();
@@ -407,100 +265,19 @@ mod tests {
         assert!(open(&root, "Same/Album/01.flac", 12).is_some());
     }
 
-    fn held(server: &str, tracks: usize) -> Held {
-        Held {
-            server: server.into(),
-            root: "/music".into(),
-            tracks: (0..tracks as i64)
-                .map(|id| (id, ("a.flac".into(), 1)))
-                .collect(),
-            seen_on: Instant::now(),
-        }
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_server_is_asked_once_at_a_time_and_again_when_its_answer_is_old() {
-        let (a, start) = ("https://a/", Instant::now());
-        let mut state = State::default();
-        let ticket = state.begin(a, 1, start).expect("nothing is known: ask");
-        // While that's on its way, nobody else asks.
-        assert_eq!(state.begin(a, 1, start), None);
-        assert!(state.held.is_none());
-        state.finish(ticket, Ok(held(a, 3)), start);
-        assert_eq!(state.held.as_ref().map(|h| h.tracks.len()), Some(3));
-        // Fresh for a while, then asked again, with the old list still used.
-        assert_eq!(
-            state.begin(a, 1, start + FRESH - Duration::from_secs(1)),
-            None
-        );
-        let ticket = state.begin(a, 1, start + FRESH).expect("old: ask again");
-        assert!(state.held.is_some());
-        // The server away: nothing is held, and it's asked again sooner.
-        state.finish(ticket, Err("away".into()), start + FRESH);
-        assert!(state.held.is_none());
-        assert_eq!(
-            state.begin(a, 1, start + FRESH + Duration::from_secs(1)),
-            None
-        );
-        assert!(state.begin(a, 1, start + FRESH + RETRY).is_some());
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn an_answer_from_before_the_settings_changed_isnt_kept() {
-        let (a, now) = ("https://a/", Instant::now());
-        let mut state = State::default();
-        let before = state.begin(a, 1, now).unwrap();
-        // Sync is turned off (the settings page says so), and a track is
-        // asked for at once, while the first asking is still on its way.
-        state.start_over(None, None);
-        let after = state.begin(a, 1, now).expect("asked afresh");
-        assert_ne!(before, after);
-        // The old answer (sync was on) arrives first, then the new one.
-        state.finish(before, Ok(held(a, 3)), now);
-        assert!(state.held.is_none(), "kept what was true before");
-        assert_eq!(state.begin(a, 1, now), None, "the new asking is still on");
-        state.finish(after, Err("sync isn't on for this server".into()), now);
-        assert!(state.held.is_none());
-
-        // Another server shown: the first one's list is dropped, and an
-        // answer about it that arrives late is too.
-        let mut state = State::default();
-        let first = state.begin(a, 1, now).unwrap();
-        state.finish(first, Ok(held(a, 3)), now);
-        let again = state.begin(a, 1, now + FRESH).unwrap();
-        let other = state
-            .begin("https://b/", 1, now + FRESH)
-            .expect("another server: ask it");
-        assert!(state.held.is_none());
-        state.finish(again, Ok(held(a, 3)), now + FRESH);
-        assert!(state.held.is_none());
-        state.finish(other, Ok(held("https://b/", 1)), now + FRESH);
-        assert_eq!(
-            state.held.as_ref().map(|h| h.server.as_str()),
-            Some("https://b/")
-        );
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn what_one_device_was_told_isnt_used_for_the_next() {
-        let (a, now) = ("https://a/", Instant::now());
-        let mut state = State::default();
-        let first = state.begin(a, 1, now).unwrap();
-        state.finish(first, Ok(held(a, 3)), now);
-        assert!(state.held.is_some());
-        assert_eq!(state.begin(a, 1, now), None, "fresh, for the same device");
-        // Paired again (another token): the list goes, and the server is
-        // asked as the new device at once.
-        let second = state.begin(a, 2, now).expect("asked as the new device");
-        assert!(state.held.is_none());
-        // The old device's answer, if one was still on its way, is dropped.
-        state.finish(first, Ok(held(a, 3)), now);
-        assert!(state.held.is_none());
-        state.finish(second, Ok(held(a, 0)), now);
-        assert_eq!(state.held.as_ref().map(|h| h.tracks.len()), Some(0));
+    fn another_servers_list_isnt_used() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("01.flac"), b"twelve bytes").unwrap();
+        let held = Held {
+            server: "https://a/".into(),
+            root: dir.path().canonicalize().unwrap(),
+            tracks: HashMap::from([(7, ("01.flac".into(), 12))]),
+        };
+        assert!(held.file("https://a/", 7).is_some());
+        assert!(held.file("https://b/", 7).is_none());
+        assert!(held.file("https://a/", 8).is_none());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -532,88 +309,6 @@ not json at all
         assert_eq!(read_page(last, &mut tracks), None);
         assert_eq!(tracks.len(), 2);
         assert_eq!(read_page(b"{}\n", &mut tracks), None);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_slow_answer_doesnt_count_as_a_fresh_look_at_whether_sync_is_on() {
-        let (a, start) = ("https://a/", Instant::now());
-        let mut state = State::default();
-        let ticket = state.begin(a, 1, start).unwrap();
-        // Sync was seen on when the asking began; the server took a
-        // minute to answer.
-        let answer = Held {
-            seen_on: start,
-            ..held(a, 3)
-        };
-        state.finish(ticket, Ok(answer), start + Duration::from_secs(60));
-        // What counts is when it was looked at, so the first use looks
-        // again.
-        assert_eq!(state.seen_on, Some(start));
-        assert!(state.seen_on.unwrap() + STILL_ON <= start + Duration::from_secs(60));
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn sync_turned_off_or_moved_behind_the_apps_back_is_seen() {
-        use crate::sync::ServiceState;
-
-        struct Switch(Mutex<bool>);
-        impl Service for Switch {
-            fn state(&self) -> ServiceState {
-                ServiceState {
-                    installed: true,
-                    enabled: *self.0.lock().unwrap(),
-                    ..Default::default()
-                }
-            }
-            fn turn(&self, on: bool) -> Result<(), String> {
-                *self.0.lock().unwrap() = on;
-                Ok(())
-            }
-            fn restart(&self) -> Result<(), String> {
-                Ok(())
-            }
-        }
-
-        let dir = scratch("still-on");
-        let (root, other) = (dir.join("music"), dir.join("other"));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        let file = dir.join("sync.json");
-        let set = |server: &str, root: &Path| {
-            Config {
-                server: Some(server.into()),
-                root: Some(root.to_owned()),
-                ..Default::default()
-            }
-            .save(&file)
-            .unwrap()
-        };
-        let switch = Arc::new(Switch(Mutex::new(true)));
-        let local = Local::new(file.clone(), switch.clone());
-        let list = Held {
-            server: "https://a/".into(),
-            root: root.clone(),
-            tracks: HashMap::new(),
-            seen_on: Instant::now(),
-        };
-        set("https://a/", &root);
-        assert!(local.still_on(&list));
-        // Turned off from a terminal.
-        switch.turn(false).unwrap();
-        assert!(!local.still_on(&list));
-        switch.turn(true).unwrap();
-        // Moved to another folder, or another server, with `coversync setup`.
-        set("https://a/", &other);
-        assert!(!local.still_on(&list));
-        set("https://b/", &root);
-        assert!(!local.still_on(&list));
-        set("https://a/", &root);
-        assert!(local.still_on(&list));
-        // The settings gone altogether.
-        std::fs::remove_file(&file).unwrap();
-        assert!(!local.still_on(&list));
     }
 
     // Bugs caught: 0, False positives: 0

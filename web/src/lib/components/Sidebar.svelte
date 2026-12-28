@@ -12,6 +12,7 @@
 	import MonitorSmartphone from '@lucide/svelte/icons/monitor-smartphone';
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import MonitorCog from '@lucide/svelte/icons/monitor-cog';
+	import { ask } from '#lib/ask.svelte.ts';
 	import type { Album } from '#lib/api.ts';
 	import { isSetup, readPref, writePref, type View } from '#lib/browse.ts';
 	import {
@@ -29,7 +30,6 @@
 	import { count, fold } from '#lib/format.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { ago, devices } from '#lib/devices.svelte.ts';
-	import { drafts } from '#lib/drafts.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { desktopApp } from '#lib/desktop.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
@@ -46,10 +46,10 @@
 		filters: Filters;
 		collapsed: boolean;
 		view: View;
-		/** Sync is on: show the Sync section. */
-		sync: boolean;
 		/** Setup screens with unsaved changes. */
 		dirty: Partial<Record<View, boolean>>;
+		/** Tags have edits not saved yet. */
+		unsaved: boolean;
 		onview: (view: View) => void;
 	}
 	let {
@@ -59,8 +59,8 @@
 		filters = $bindable(),
 		collapsed,
 		view,
-		sync,
 		dirty,
+		unsaved,
 		onview
 	}: Props = $props();
 
@@ -78,7 +78,7 @@
 	/** Values listed at first, and added by each "Show more": long lists are slow to draw. */
 	const PAGE = 200;
 
-	let chosen = $state(readPref(KIND_KEY, (v): v is string => typeof v === 'string', ''));
+	let chosen = $state(readPref(KIND_KEY, ''));
 	/** The tag the dropdown shows: the one last chosen, or the first if Appearance removed it. */
 	let kind = $derived(kinds.includes(chosen) ? chosen : kinds[0]);
 	let find = $state('');
@@ -128,8 +128,16 @@
 
 	async function signOut() {
 		// Signing out starts the page afresh: ask before unsaved edits go with it.
-		const unsaved = Object.values(dirty).some(Boolean) || drafts.tags || drafts.saves;
-		if (unsaved && !confirm('Sign out? Your unsaved changes will be lost.')) return;
+		if (
+			(unsaved || Object.values(dirty).some(Boolean)) &&
+			!(await ask({
+				title: 'Sign out?',
+				text: 'Your unsaved changes will be lost.',
+				action: 'Sign out',
+				danger: true
+			}))
+		)
+			return;
 		await session.logout().catch((e: Error) => toast(e.message, 'error'));
 	}
 </script>
@@ -143,7 +151,7 @@
 	<div class={['inner', { playing: !!player.current }]}>
 		<div class={['filter', { idle }]} inert={idle}>
 			<div class="head">
-				<h2 class="section">Filter</h2>
+				<h2 class="eyebrow section">Filter</h2>
 				{#if active.length}
 					<button
 						class="clear-all"
@@ -168,11 +176,11 @@
 						<li transition:fade={{ duration: 150 }}>
 							<button
 								class="chip"
-								title={full}
+								data-tip={full}
 								aria-label="Remove {full}"
 								onclick={() => pick(p.kind, p.value)}
 							>
-								<span class="chip-text">{p.value === NONE ? name : p.value}</span>
+								<span class="truncate">{p.value === NONE ? name : p.value}</span>
 								<X size={12} strokeWidth={2.4} />
 							</button>
 						</li>
@@ -183,7 +191,7 @@
 			{#if !kind}
 				<div class="none">
 					<p>No tags to filter by.</p>
-					<button class="btn" onclick={() => onview('appearance')}>
+					<button class="btn sm" onclick={() => onview('appearance')}>
 						<Palette size={14} /> Choose in Appearance
 					</button>
 				</div>
@@ -216,7 +224,7 @@
 					/>
 					{#if find}
 						<button
-							class="clear"
+							class="icon-btn sm clear"
 							onclick={() => (find = '')}
 							aria-label="Clear search"
 							transition:fade={{ duration: 120 }}
@@ -235,7 +243,7 @@
 										<Check size={12} strokeWidth={3} />
 									</span>{/if}
 							</span>
-							<span class={['name', { blank: t.value === NONE }]} title={valueLabel(t.value)}>
+							<span class={['truncate', { blank: t.value === NONE }]} data-tip>
 								{valueLabel(t.value)}
 							</span>
 							{#if t.value === NONE}<span class="sr-only">(no value)</span>{/if}
@@ -256,49 +264,43 @@
 			{/if}
 		</div>
 
-		{#if sync}
-			<section
-				class="sync"
-				aria-labelledby="sidebar-sync-title"
-				transition:slide={{ duration: 220, easing: cubicOut }}
-			>
-				<h2 class="section" id="sidebar-sync-title">Sync</h2>
-				{#if devices.active.length}
-					<ul class="paired">
-						{#each devices.active as d (d.id)}
-							<li>
-								<button
-									class="device"
-									onclick={() => onview('sync-setup')}
-									title={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
-								>
-									<span class="icon" aria-hidden="true">
-										<MonitorSmartphone size={16} strokeWidth={1.8} />
-									</span>
-									<span class="device-name">{d.name}</span>
-									{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
-								</button>
-							</li>
-						{/each}
-					</ul>
-				{:else}
-					<div class="devices">
-						<span class="icon" aria-hidden="true">
-							<MonitorSmartphone size={17} strokeWidth={1.8} />
-						</span>
-						<p>
-							<b>No devices yet</b>
-							Pair the desktop app, your phone, or a music player in
-							<button class="link" onclick={() => onview('sync-setup')}>Sync setup</button>.
-						</p>
-					</div>
-				{/if}
-			</section>
-		{/if}
+		<section class="sync" aria-labelledby="sidebar-sync-title">
+			<h2 class="eyebrow section" id="sidebar-sync-title">Sync</h2>
+			{#if devices.list.length}
+				<ul class="paired">
+					{#each devices.list as d (d.id)}
+						<li>
+							<button
+								class="device"
+								onclick={() => onview('sync-setup')}
+								data-tip={d.last_seen_at ? `Last seen ${ago(d.last_seen_at)}` : 'Not used yet'}
+							>
+								<span class="icon" aria-hidden="true">
+									<MonitorSmartphone size={16} strokeWidth={1.8} />
+								</span>
+								<span class="truncate">{d.name}</span>
+								{#if d.scope === 'sync'}<span class="n">Sync only</span>{/if}
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{:else if devices.loaded}
+				<div class="devices">
+					<span class="icon" aria-hidden="true">
+						<MonitorSmartphone size={17} strokeWidth={1.8} />
+					</span>
+					<p>
+						<b>No devices yet</b>
+						Pair the desktop app, your phone, or a music player in
+						<button class="link" onclick={() => onview('sync-setup')}>Sync setup</button>.
+					</p>
+				</div>
+			{/if}
+		</section>
 
 		<div class="setup">
 			<nav aria-label="Setup">
-				<h2 class="section">Setup</h2>
+				<h2 class="eyebrow section">Setup</h2>
 				{#each setups as item (item.id)}
 					<button
 						class={['nav-item', { under: 'under' in item, on: view === item.id }]}
@@ -387,12 +389,8 @@
 		padding: 0 4px 0 12px;
 	}
 	.section {
-		margin: 0;
 		font-size: 11.5px;
 		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-		color: var(--text-3);
 	}
 	.clear-all {
 		padding: 2px 8px;
@@ -438,11 +436,6 @@
 	}
 	.chip:hover :global(svg) {
 		color: var(--text);
-	}
-	.chip-text {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 	.picked li {
 		max-width: 100%;
@@ -493,7 +486,6 @@
 		outline: 0;
 		background: none;
 		color: var(--text);
-		font: inherit;
 		padding: 0 34px 0 36px;
 		font-size: 13.5px;
 	}
@@ -504,13 +496,9 @@
 		display: none;
 	}
 	.clear {
+		--size: 20px;
 		position: absolute;
 		right: 8px;
-		display: grid;
-		place-items: center;
-		width: 20px;
-		height: 20px;
-		border-radius: 999px;
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}
@@ -576,11 +564,6 @@
 	.tick {
 		display: grid;
 	}
-	.name {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	/* Not a value of the tag: albums without one. */
 	.blank {
 		font-style: italic;
@@ -614,10 +597,7 @@
 		gap: 8px;
 	}
 	.none .btn {
-		height: 32px;
 		margin-left: 8px;
-		padding: 0 12px;
-		font-size: 13px;
 	}
 
 	.sync {
@@ -680,11 +660,6 @@
 	.device:hover {
 		background: var(--surface);
 		color: var(--text);
-	}
-	.device-name {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 	}
 
 	.setup {

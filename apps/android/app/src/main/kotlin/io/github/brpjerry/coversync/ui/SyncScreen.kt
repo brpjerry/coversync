@@ -1,7 +1,6 @@
 package io.github.brpjerry.coversync.ui
 
 import android.Manifest
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -20,14 +19,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +66,7 @@ import io.github.brpjerry.coversync.count
 import io.github.brpjerry.coversync.doing
 import io.github.brpjerry.coversync.engine.Status
 import io.github.brpjerry.coversync.files
+import io.github.brpjerry.coversync.fraction
 import io.github.brpjerry.coversync.longDuration
 import io.github.brpjerry.coversync.size
 import io.github.brpjerry.coversync.timeLeft
@@ -103,7 +101,7 @@ fun SyncScreen(model: MainModel, library: LibraryModel) {
 @Composable
 private fun UnderWay(running: Running, stop: () -> Unit) {
     val context = LocalContext.current
-    val fraction = running.words(context).fraction
+    val fraction = running.fraction
     val progress = running.progress?.takeIf { fraction != null }
 
     Hero(running.doing(), ring = {
@@ -125,9 +123,7 @@ private fun UnderWay(running: Running, stop: () -> Unit) {
         Fact("Started", clock(context, running.beganAt))
     }
     OutlinedButton(stop, Modifier.fillMaxWidth(), enabled = !running.stopping) {
-        Icon(painterResource(R.drawable.ic_stop), null, Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Stop")
+        IconText(R.drawable.ic_stop, "Stop")
     }
 }
 
@@ -151,6 +147,7 @@ private fun Standing(model: MainModel, library: LibraryModel) {
     val storageAllowed by model.storageAllowed.collectAsStateWithLifecycle()
     val phone by model.phone.collectAsStateWithLifecycle()
     val trouble by library.trouble.collectAsStateWithLifecycle()
+    val last by model.last.collectAsStateWithLifecycle()
     val now = check
     val quiet = MaterialTheme.colorScheme.outline
     val error = MaterialTheme.colorScheme.error
@@ -191,7 +188,9 @@ private fun Standing(model: MainModel, library: LibraryModel) {
             FolderButton(model)
         }
         phone?.online == false -> {
-            Hero("Offline", "Syncs once the phone is online.", R.drawable.ic_cloud_off, quiet)
+            // One that was stopped may wait for more than that.
+            val why = "Syncs once the phone is online.".takeIf { last?.stopped != true }
+            Hero("Offline", why, R.drawable.ic_cloud_off, quiet)
             SyncButton(model)
         }
         now is Check.Away -> {
@@ -252,9 +251,7 @@ private fun SyncButton(model: MainModel) {
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Icon(painterResource(R.drawable.ic_sync), null, Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Sync now")
+        IconText(R.drawable.ic_sync, "Sync now")
     }
 }
 
@@ -403,11 +400,5 @@ private fun moment(context: Context, at: Long, now: Long): String = if (now - at
     DateUtils.getRelativeDateTimeString(context, at, DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0).toString()
 }
 
-private fun Context.askForFiles() {
-    val here = "package:$packageName".toUri()
-    try {
-        startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, here))
-    } catch (_: ActivityNotFoundException) {
-        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-    }
-}
+private fun Context.askForFiles() =
+    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, "package:$packageName".toUri()))

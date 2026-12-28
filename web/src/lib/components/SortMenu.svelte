@@ -18,8 +18,7 @@
 	let { sorts, active, label, onsort, disabled }: Props = $props();
 
 	let button = $state<HTMLButtonElement>();
-	/** Where the menu opens, while it's open. */
-	let menu = $state<{ x: number; y: number } | null>(null);
+	let open = $state(false);
 	let items = $derived(
 		sorts.map((id): MenuEntry => ({
 			label: label(id),
@@ -29,12 +28,6 @@
 		}))
 	);
 
-	function toggle() {
-		if (menu || !button) return (menu = null);
-		// Below the button, its right edge lined up with the button's.
-		const r = button.getBoundingClientRect();
-		menu = { x: r.right, y: r.bottom + 8 };
-	}
 	let Icon = $derived(sortIcon(active));
 </script>
 
@@ -42,10 +35,10 @@
 <button
 	bind:this={button}
 	class="sort-btn"
-	onclick={toggle}
+	onclick={() => (open = !open)}
 	aria-label="Sort by {label(active)}"
 	aria-haspopup="menu"
-	aria-expanded={!!menu}
+	aria-expanded={open}
 	{disabled}
 >
 	<span class="glyph" aria-hidden="true"><ArrowDownWideNarrow size={17} /></span>
@@ -54,15 +47,8 @@
 	<span class="chev" aria-hidden="true"><ChevronDown size={14} /></span>
 </button>
 
-{#if menu}
-	<ContextMenu
-		x={menu.x}
-		y={menu.y}
-		title="Sort by"
-		{items}
-		anchor={button}
-		onclose={() => (menu = null)}
-	/>
+{#if open}
+	<ContextMenu title="Sort by" {items} anchor={button} onclose={() => (open = false)} />
 {/if}
 
 <style>

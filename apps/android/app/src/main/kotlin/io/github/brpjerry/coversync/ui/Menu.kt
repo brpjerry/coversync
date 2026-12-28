@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,7 +36,7 @@ import io.github.brpjerry.coversync.MainModel
 import io.github.brpjerry.coversync.Pairing
 import io.github.brpjerry.coversync.R
 import io.github.brpjerry.coversync.Trouble
-import io.github.brpjerry.coversync.words
+import io.github.brpjerry.coversync.fraction
 
 /** The sidebar: the server, and where to go. It slides in over the Library. */
 @Composable
@@ -51,7 +50,7 @@ fun Menu(
     val trouble by library.trouble.collectAsStateWithLifecycle()
     val check by model.check.collectAsStateWithLifecycle()
     val running by model.running.collectAsStateWithLifecycle()
-    val fraction = running?.words(LocalContext.current)?.fraction
+    val fraction = running?.fraction
 
     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp), Arrangement.spacedBy(4.dp)) {
         Server(pairing, trouble)

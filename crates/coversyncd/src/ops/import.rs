@@ -8,7 +8,7 @@ use coversync_core::import::{self, ImportPlan, ImportResult, Undone};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::api::{ApiResult, blocking, exclusively, moves_put_back};
+use crate::api::{ApiResult, blocking, exclusively};
 use crate::events::Notice;
 use crate::ops::tags::expand_unified_kinds;
 use crate::suggest::mb_cover;
@@ -76,7 +76,6 @@ fn edits_and_cover(
     Ok((edits, art))
 }
 
-/// Plan importing an Inbox album with unified `album_tags` + `track_tags`.
 pub async fn plan_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportPlan> {
     blocking(state, move |s| {
         let (edits, art) = edits_and_cover(s, &p)?;
@@ -93,14 +92,6 @@ pub async fn execute_import(
     art: Option<Art>,
 ) -> ApiResult<ImportResult> {
     let result = exclusively(state, move |s| {
-        // Tracks a save that stopped left part way go back first, so the import
-        // won't write onto a path one of them has to come back to. (Not while
-        // the tag editor reads a file there.) The jobs lock keeps a save from
-        // recording moves meanwhile.
-        if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-            moves_put_back(s, "imported")?;
-        }
         let imported = import::execute(&s.lib, &s.covers, &album_id, &edits, art)?;
         s.identify.forget(&album_id);
         s.events.publish(Notice::Imported {
@@ -114,14 +105,12 @@ pub async fn execute_import(
     result
 }
 
-/// Execute importing an Inbox album with unified `album_tags` + `track_tags`.
 pub async fn execute_import_unified(state: &Shared, p: ImportParams) -> ApiResult<ImportResult> {
     let id = p.album_id.clone();
     let (edits, art) = blocking(state, move |s| edits_and_cover(s, &p)).await?;
     execute_import(state, id, edits, art).await
 }
 
-/// Undo the import of a Library album, guarded by its `version`.
 pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResult<Undone> {
     exclusively(state, move |s| {
         match s.lib.album(&id)? {
@@ -132,12 +121,6 @@ pub async fn undo_import(state: &Shared, id: String, version: String) -> ApiResu
                 ));
             }
             Some(_) => {}
-        }
-        // The album's files are where the index says: none of them left
-        // part way by a save that stopped (as an import makes sure).
-        if !s.lib.recorded_moves()?.is_empty() {
-            let _files = s.tag_files.write().unwrap_or_else(|e| e.into_inner());
-            moves_put_back(s, "undone")?;
         }
         let undone = import::undo(&s.lib, &s.covers, &id)?;
         s.events.publish(Notice::Unimported {

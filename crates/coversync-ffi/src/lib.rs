@@ -14,18 +14,16 @@ mod android;
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
-use coversync_proxy::{AboutApp, Proxy, Token, Upstream};
-use coversync_replica::{CancellationToken, Client, Engine, FsStorage, Options, Server};
+use coversync_proxy::{AboutApp, PAIR_TIMEOUT, PairLink, Proxy, Token, Upstream};
+use coversync_replica::{
+    CancellationToken, Engine, FsStorage, Options, Outcome, Progress, Reason, Server,
+};
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
 uniffi::setup_scaffolding!();
-
-/// How long the server gets to answer a pairing.
-const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The engine's threads. UniFFI's own runtime has a single one, which
 /// downloads that overlap would share.
@@ -77,7 +75,7 @@ pub enum PairError {
 
 /// What the QR code in Add device says. It can come from anywhere, so the app
 /// names the server and asks before it pairs.
-#[derive(uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct PairLink {
     /// The server's address, as the link gives it: not checked yet.
     pub server: String,
@@ -87,25 +85,19 @@ pub struct PairLink {
 /// `None` for anything but a pairing link.
 #[uniffi::export]
 pub fn read_pair_link(link: String) -> Option<PairLink> {
-    let coversync_proxy::PairLink { server, code } = coversync_proxy::PairLink::parse(&link)?;
-    Some(PairLink { server, code })
+    PairLink::parse(&link)
 }
 
 /// Trades a code from the server's Add device for this device's own token.
 #[uniffi::export]
-pub async fn pair(
-    server: String,
-    code: String,
-    device: String,
-    app_version: String,
-) -> Result<Paired, PairError> {
+pub async fn pair(server: String, code: String, device: String) -> Result<Paired, PairError> {
     let upstream = Upstream::parse(&server).map_err(|e| PairError::Failed {
         reason: e.to_string(),
         detail: None,
     })?;
     let about = AboutApp {
         platform: "android".into(),
-        app_version,
+        app_version: env!("CARGO_PKG_VERSION").into(),
         hostname: device,
     };
     on_runtime(async move {
@@ -158,7 +150,7 @@ impl From<coversync_replica::Error> for SyncError {
 }
 
 /// What starts a sync. The server shows it in Sync setup.
-#[derive(Clone, Copy, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum Reason {
     User,
     /// The server told of a change.
@@ -167,51 +159,17 @@ pub enum Reason {
     Timer,
     /// The app was opened.
     Wake,
-}
-
-impl From<coversync_replica::Reason> for Reason {
-    fn from(reason: coversync_replica::Reason) -> Self {
-        use coversync_replica::Reason;
-        match reason {
-            Reason::User => Self::User,
-            Reason::Event => Self::Event,
-            Reason::Wake => Self::Wake,
-            Reason::Timer | Reason::Other => Self::Timer,
-        }
-    }
-}
-
-impl From<Reason> for coversync_replica::Reason {
-    fn from(reason: Reason) -> Self {
-        match reason {
-            Reason::User => Self::User,
-            Reason::Event => Self::Event,
-            Reason::Timer => Self::Timer,
-            Reason::Wake => Self::Wake,
-        }
-    }
+    Other,
 }
 
 /// How a sync ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum Outcome {
     Complete,
     /// Work is left: no room, or the network went.
     Partial,
-    Stopped,
+    Cancelled,
     Failed,
-}
-
-impl From<coversync_replica::Outcome> for Outcome {
-    fn from(outcome: coversync_replica::Outcome) -> Self {
-        use coversync_replica::Outcome;
-        match outcome {
-            Outcome::Complete => Self::Complete,
-            Outcome::Partial => Self::Partial,
-            Outcome::Cancelled => Self::Stopped,
-            Outcome::Failed => Self::Failed,
-        }
-    }
 }
 
 /// Whether there's anything to sync, and when this device may do it by
@@ -247,7 +205,7 @@ pub enum Phase {
     Ending,
 }
 
-#[derive(uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct Progress {
     pub files: u64,
     pub files_total: u64,
@@ -286,15 +244,8 @@ impl coversync_replica::Observer for Listening {
         });
     }
 
-    fn progress(&self, p: &coversync_replica::Progress) {
-        self.0.progress(Progress {
-            files: p.files,
-            files_total: p.files_total,
-            bytes: p.bytes,
-            bytes_total: p.bytes_total,
-            rate: p.rate,
-            downloading: p.downloading.clone(),
-        });
+    fn progress(&self, progress: &Progress) {
+        self.0.progress(progress.clone());
     }
 }
 
@@ -318,6 +269,8 @@ pub struct Report {
     pub bytes: u64,
     pub moved: u64,
     pub deleted: u64,
+    /// The folder was checked first: the server learned what was in it.
+    pub reconciled: bool,
     pub failed: Vec<FailedFile>,
     /// Room the phone would still need.
     pub short_bytes: u64,
@@ -330,12 +283,13 @@ pub struct Report {
 impl From<coversync_replica::Report> for Report {
     fn from(r: coversync_replica::Report) -> Self {
         Self {
-            outcome: r.outcome.map_or(Outcome::Failed, Into::into),
+            outcome: r.outcome.unwrap_or(Outcome::Failed),
             message: r.message,
             files: r.files,
             bytes: r.bytes,
             moved: r.moved,
             deleted: r.deleted,
+            reconciled: r.reconciled.is_some(),
             failed: r
                 .failed
                 .into_iter()
@@ -380,35 +334,22 @@ impl Replica {
     /// The copy in `folder`, a path on shared storage, which is made if it's
     /// missing. Reads and writes there, so not for the main thread.
     #[uniffi::constructor]
-    pub fn open(
-        server: String,
-        token: String,
-        folder: String,
-        app_version: String,
-    ) -> Result<Arc<Self>, SyncError> {
-        let failed = |reason: String| SyncError::Failed { reason };
-        let folder = Path::new(&folder);
-        std::fs::create_dir_all(folder)
-            .and_then(|()| FsStorage::open(folder))
-            .map_err(|e| failed(format!("Can't use {}: {e}.", folder.display())))
-            .and_then(|storage| {
-                let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
-                let server = Server {
-                    url: server,
-                    authorization: token.authorization(),
-                };
-                let options = Options {
-                    client: Client {
-                        platform: "android".into(),
-                        version: app_version,
-                    },
-                    ..Options::default()
-                };
-                let _threads = runtime().enter();
-                Ok(Arc::new(Self {
-                    engine: Arc::new(Engine::new(&server, Arc::new(storage), options)?),
-                }))
-            })
+    pub fn open(server: String, token: String, folder: String) -> Result<Arc<Self>, SyncError> {
+        let path = Path::new(&folder);
+        let storage = std::fs::create_dir_all(path)
+            .and_then(|()| FsStorage::open(path))
+            .map_err(|e| SyncError::Failed {
+                reason: format!("Can't use {folder}: {e}."),
+            })?;
+        let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
+        let server = Server {
+            url: server,
+            authorization: token.authorization(),
+        };
+        let engine = Engine::new(&server, Arc::new(storage), Options::default())?;
+        Ok(Arc::new(Self {
+            engine: Arc::new(engine),
+        }))
     }
 
     pub async fn status(&self) -> Result<Status, SyncError> {
@@ -438,7 +379,7 @@ impl Replica {
         let engine = self.engine.clone();
         let report = on_runtime(async move {
             engine
-                .sync(reason.into(), Arc::new(Listening(listener)), stop.0.clone())
+                .sync(reason, Arc::new(Listening(listener)), stop.0.clone())
                 .await
         })
         .await?;
@@ -473,15 +414,17 @@ impl Watch {
         on_runtime(async move {
             let mut watch = watch.lock().await;
             loop {
-                let reason = watch.next().await?;
+                let Some(reason) = watch.next().await? else {
+                    continue;
+                };
                 let auto = match watch.auto() {
                     Some(auto) => auto,
-                    None if reason == coversync_replica::Reason::User => Default::default(),
+                    None if reason == Reason::User => Default::default(),
                     // The status check that brings the settings is tried again.
                     None => continue,
                 };
                 return Ok(Due {
-                    reason: reason.into(),
+                    reason,
                     unmetered_only: auto.wifi_only,
                     charging_only: auto.charging_only,
                 });
@@ -528,16 +471,17 @@ impl WebUi {
             reason: e.to_string(),
         })?;
         let token = Token::new(token).ok_or(SyncError::Unauthorized)?;
-        let start = Proxy::builder()
-            .upstream(Some(
-                upstream.with_authorization(Some(token.authorization())),
-            ))
-            .preferred_port(port)
-            .on_rejected(move |_| listener.refused())
-            .start();
-        let proxy = on_runtime(start).await.map_err(|e| SyncError::Failed {
-            reason: format!("Can't show the server's pages: {e}."),
-        })?;
+        let options = coversync_proxy::Options {
+            upstream: Some(upstream.with_authorization(Some(token.authorization()))),
+            port,
+            on_rejected: Some(Arc::new(move |_| listener.refused())),
+            ..coversync_proxy::Options::default()
+        };
+        let proxy = on_runtime(Proxy::start(options))
+            .await
+            .map_err(|e| SyncError::Failed {
+                reason: format!("Can't show the server's pages: {e}."),
+            })?;
         Ok(Arc::new(Self(proxy)))
     }
 

@@ -1,5 +1,4 @@
-//! Awaitable wrappers for Smart suggestions identification and library rescans
-//! with streaming progress callbacks.
+//! Smart suggestions and rescans that wait for the result and report progress.
 
 use std::future::Future;
 use std::time::Duration;
@@ -30,7 +29,7 @@ where
     F: FnMut(Stage, u32, u32) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let mut rx = suggest::start_job(state, req)?;
+    let mut rx = suggest::start_job(state, req).await?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let current = rx.borrow_and_update().clone();
@@ -39,8 +38,8 @@ where
             Snapshot::Failed { error } => {
                 return Err(coversync_core::Error::Invalid(error).into());
             }
-            Snapshot::Running { stage, done, total } => {
-                on_progress(stage, done, total).await;
+            Snapshot::Running(step) => {
+                on_progress(step.stage, step.done, step.total).await;
             }
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {
@@ -108,11 +107,7 @@ where
             Ok(Ok(_)) => continue,
             // Some notices were missed, maybe the end of the scan.
             Ok(Err(_)) => {
-                let current = state
-                    .progress
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let current = state.scan_progress();
                 if !current.running {
                     return Ok(current);
                 }

@@ -9,24 +9,10 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToLong
 
-/** A sync's state for the screen and the notification. */
-data class RunningWords(val title: String, val detail: String?, val fraction: Float?)
-
-fun Running.words(context: Context): RunningWords {
-    val now = phase
-    val progress = progress
-    return when {
-        stopping -> RunningWords("Stopping", null, null)
-        now is Phase.Checking -> RunningWords("Checking the folder", null, null)
-        progress != null && progress.bytesTotal > 0u -> RunningWords(
-            title = "Syncing ${count(progress.files)} of ${files(progress.filesTotal)}",
-            detail = "${size(context, progress.bytes)} of ${size(context, progress.bytesTotal)}" +
-                if (progress.rate > 0u) ", ${size(context, progress.rate)}/s" else "",
-            fraction = (progress.bytes.toDouble() / progress.bytesTotal.toDouble()).toFloat().coerceIn(0f, 1f),
-        )
-        else -> RunningWords("Syncing", null, null)
-    }
-}
+/** How much is copied, once there's something to copy. */
+val Running.fraction: Float?
+    get() = progress?.takeIf { it.bytesTotal > 0u && !stopping && phase !is Phase.Checking }
+        ?.let { (it.bytes.toDouble() / it.bytesTotal.toDouble()).toFloat().coerceIn(0f, 1f) }
 
 /** When the phone syncs by itself, by its settings on the server. */
 fun autoSyncWords(status: Status): String = when {
@@ -35,7 +21,6 @@ fun autoSyncWords(status: Status): String = when {
         if (status.chargingOnly) ", while charging" else ""
 }
 
-/** What a sync is doing now. */
 fun Running.doing(): String = if (stopping) "Stopping" else when (val now = phase) {
     Phase.Starting -> "Starting"
     Phase.Checking -> "Checking the folder"
@@ -53,23 +38,20 @@ fun Progress.timeLeft(): String? {
 
 /** Why what's to sync isn't synced yet. Times are in milliseconds since 1970, which [clock] puts in words. */
 fun waitWords(status: Status, phone: Phone, last: LastSync?, now: Long, clock: (Long) -> String): String {
-    val changedAt = (status.changedAt ?: 0) * 1000
-    val quietAt = changedAt + status.quietSeconds.toLong() * 1000
+    val quietAt = ((status.changedAt ?: 0) + status.quietSeconds.toLong()) * 1000
     val terms = listOfNotNull(
         if (status.unmeteredOnly) "on Wi-Fi" else "online",
         "charging".takeIf { status.chargingOnly },
     )
     return when {
         !status.autoEnabled -> "Auto sync is off for this phone."
+        status.staysStopped(last) -> "The last sync was stopped. The next one starts when your library changes."
         !phone.allows(status.terms) -> "Syncs once the phone is ${terms.joinToString(" and ")}."
-        last?.stopped == true && changedAt <= last.endedAt ->
-            "The last sync was stopped. The next one starts when your library changes."
         now < quietAt -> "Syncs at ${clock(quietAt)} if nothing else changes."
         else -> "The next sync starts soon."
     }
 }
 
-/** Why a file couldn't be put in the folder. */
 fun LastSync.Failure.words(): String = when (error) {
     "no_space" -> "No space left"
     "path_too_long" -> "Its path is too long for this phone"

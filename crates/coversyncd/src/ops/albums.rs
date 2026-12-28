@@ -1,5 +1,4 @@
-//! Album discovery, server-side filtering/sorting/pagination, tag faceting,
-//! status counts, and compacted album tag views.
+//! Listing, filtering and reading albums.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -8,7 +7,7 @@ use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, imp
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiResult, blocking};
+use crate::api::{ApiResult, album_and_tags, blocking};
 use crate::{AppState, Shared};
 
 /// Sentinel value matching albums that have no value for a filtered tag kind.
@@ -18,12 +17,11 @@ pub const MAX_ALBUM_LIMIT: usize = 100;
 pub const DEFAULT_TAG_VALUE_LIMIT: usize = 100;
 pub const MAX_TAG_VALUE_LIMIT: usize = 500;
 
-/// Load raw `Album` summaries by the current Library/Inbox setup rules.
 pub fn load_albums(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<Album>> {
     let albums = load_albums_and_tracks(s, collection, sort_keys, filter_keys)?;
     Ok(albums.into_iter().map(|(album, _)| album).collect())
@@ -33,11 +31,12 @@ pub fn load_albums(
 pub fn load_albums_and_tracks(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<(Album, Vec<Track>)>> {
     let setup = s.lib.library_setup()?;
-    let mut required = import::required_kinds(&setup);
+    let template = setup.template().ok();
+    let mut required = import::required_kinds(&setup.rules, template.as_ref());
     if setup.rules.art.required {
         required.push(art::ART.to_string());
     }
@@ -46,13 +45,10 @@ pub fn load_albums_and_tracks(
     let autofill = (collection == Collection::Inbox)
         .then(|| s.lib.inbox_setup().map(|i| i.autofill))
         .transpose()?;
-    let template = setup.template().ok();
-    let sort_refs: Vec<&str> = sort_keys.iter().map(String::as_str).collect();
-    let filter_refs: Vec<&str> = filter_keys.iter().map(String::as_str).collect();
     s.lib.albums_and_tracks(
         collection,
-        &sort_refs,
-        &filter_refs,
+        sort_keys,
+        filter_keys,
         &setup.rules.splitter(),
         &required_refs,
         autofill.as_ref(),
@@ -195,7 +191,7 @@ fn list_albums_sync(
     let setup = s.lib.library_setup()?;
     let custom = &setup.rules.custom_tags;
 
-    let mut filter_keys: Vec<String> = vec![rules::COLLECTION.to_string()];
+    let mut filter_keys = vec![rules::COLLECTION];
     for raw_key in params.filters.keys() {
         let key = normalize_filter_key(raw_key);
         if key != appearance::ATTENTION && !rules::is_known(key, custom) {
@@ -203,8 +199,8 @@ fn list_albums_sync(
                 "Unknown filter tag kind '{raw_key}'."
             )));
         }
-        if !filter_keys.iter().any(|k| k == key) {
-            filter_keys.push(key.to_string());
+        if !filter_keys.contains(&key) {
+            filter_keys.push(key);
         }
     }
 
@@ -217,7 +213,7 @@ fn list_albums_sync(
         sort_key,
         "album_artist" | "album" | "date" | "genre" | "added"
     );
-    let mut sort_keys: Vec<String> = Vec::new();
+    let mut sort_keys = Vec::new();
     if !built_in_sort {
         if !rules::is_known(sort_key, custom) {
             return Err(coversync_core::Error::Invalid(format!(
@@ -225,7 +221,7 @@ fn list_albums_sync(
                 params.sort.as_deref().unwrap_or(sort_key)
             )));
         }
-        sort_keys.push(sort_key.to_string());
+        sort_keys.push(sort_key);
     }
 
     let query_hits = params
@@ -365,7 +361,7 @@ pub async fn list_tag_values(
         let limit = limit
             .unwrap_or(DEFAULT_TAG_VALUE_LIMIT)
             .clamp(1, MAX_TAG_VALUE_LIMIT);
-        let albums = load_albums(s, collection, &[], &[normalized.to_string()])?;
+        let albums = load_albums(s, collection, &[], &[normalized])?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut none_count = 0usize;
         for album in &albums {
@@ -427,7 +423,6 @@ pub struct AlbumView {
     pub tags: Option<CompactAlbumTags>,
 }
 
-/// Tag kinds that are always shown per track in `CompactAlbumTags`.
 const ALWAYS_PER_TRACK: &[&str] = &["title", "track_number", "disc_number"];
 
 pub async fn get_album_view(
@@ -436,44 +431,18 @@ pub async fn get_album_view(
     include_tags: bool,
     include_readonly_tags: bool,
 ) -> ApiResult<AlbumView> {
+    if include_tags {
+        let (detail, tags) = album_and_tags(state, album_id).await?;
+        let tags = detail.tracks.iter().map(|t| t.id).zip(tags).collect();
+        return Ok(AlbumView {
+            tags: Some(compact_tags(tags, include_readonly_tags)),
+            detail,
+        });
+    }
     blocking(state, move |s| {
-        if !include_tags {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            return Ok(AlbumView { detail, tags: None });
-        }
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let lib_setup = s.lib.library_setup()?;
-        let separator = &lib_setup.rules.separator;
-        let custom = &lib_setup.rules.custom_tags;
-        for _ in 0..3 {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            let mut raw_tracks = Vec::with_capacity(detail.tracks.len());
-            for t in &detail.tracks {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
-                let ft = tags::file_tags(&path, separator, custom)?;
-                raw_tracks.push((t.id, ft));
-            }
-            let now = s.lib.album(&album_id)?.map(|d| d.version);
-            if now.as_ref() == Some(&detail.version) {
-                let compact = compact_tags(raw_tracks, include_readonly_tags);
-                return Ok(AlbumView {
-                    detail,
-                    tags: Some(compact),
-                });
-            }
-        }
-        Err(coversync_core::Error::Invalid(
-            "The album changed while reading its tags. Try again.".into(),
-        ))
+        let detail = s.lib.album(&album_id)?;
+        let detail = detail.ok_or(coversync_core::Error::NotFound)?;
+        Ok(AlbumView { detail, tags: None })
     })
     .await
 }

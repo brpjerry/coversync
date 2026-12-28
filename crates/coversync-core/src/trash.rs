@@ -1,20 +1,12 @@
-//! Deleting albums, from the Inbox or the Library, and the originals of
-//! albums a Move import took from the Inbox.
+//! Deleting albums, and the originals of albums a Move import took.
 //!
-//! An album's tracks go, and with them every folder of the album's that
-//! holds nothing else's: no audio file of another album (nor one hidden
-//! from the Inbox), and none of coversync's own files. Such a folder goes
-//! whole, with its booklet scans, logs and cover files. A folder another
-//! album's tracks share keeps everything but this album's tracks.
+//! A folder the album has to itself (see `only_album`) goes whole, booklet scans
+//! and logs included. From any other, and of a Move import's originals, only the
+//! tracks go.
 //!
-//! With a trash folder set in Inbox setup, what goes is moved into it, one
-//! folder an album (named as the album's folder was), marked as coversync's
-//! with a [`MARKER`] file that says when it was deleted. [`empty`] deletes
-//! those kept their number of days, and nothing else in the trash folder.
-//! Without one, the files are deleted outright.
-//!
-//! A Move import's originals go there the same way ([`put`]), but only the
-//! tracks, and come back out when it's undone ([`take_back`]).
+//! With a trash folder set, they're moved into it, one folder an album, marked
+//! with a [`MARKER`] file that says when. [`empty`] deletes marked ones past
+//! their days, and nothing else there. Without one, they're deleted outright.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::inbox::{check_parent, folder_error, own};
 use crate::{Collection, Error, Library, Result, scan, tags, template};
 
 /// The file in each of the trash folder's albums that makes it
@@ -39,7 +32,6 @@ struct Marker {
     from: String,
 }
 
-/// What deleting an album did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Deleted {
     pub album_id: String,
@@ -51,14 +43,6 @@ pub struct Deleted {
     pub trashed: Option<PathBuf>,
 }
 
-/// Names that are coversync's own, in any case (see `relocate::own`): a
-/// folder holding one isn't the album's alone.
-fn own(name: &std::ffi::OsStr) -> bool {
-    name.as_encoded_bytes()
-        .to_ascii_lowercase()
-        .starts_with(b".coversync")
-}
-
 /// What deleting an album takes: folders whole, and the tracks left in
 /// folders it shares.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -67,13 +51,10 @@ struct Plan {
     files: Vec<PathBuf>,
 }
 
-/// Whether `folder` holds only the album's: it's a folder of its own (not
-/// a link) under `root`, isn't and doesn't hold any of `keep`, and every
-/// audio file in it, at any depth, is one of `tracks`, with nothing of
-/// coversync's own beside them (but a trash folder's [`MARKER`], which an
-/// album moved back from there keeps), and no link to a folder (which the
-/// scan follows, to albums of its own). One that can't be read through
-/// isn't.
+/// Whether `folder` is the album's alone: a folder of its own (not a link)
+/// under `root`, not in `keep` and holding none of it, no audio but `tracks`, no
+/// link to a folder (which the scan follows), and nothing of coversync's own but
+/// a trashed album's [`MARKER`]. One that can't be read through isn't.
 fn only_album(folder: &Path, root: &Path, tracks: &HashSet<&Path>, keep: &[PathBuf]) -> bool {
     if folder == root || !folder.starts_with(root) || keep.iter().any(|k| k.starts_with(folder)) {
         return false;
@@ -102,10 +83,9 @@ fn only_album(folder: &Path, root: &Path, tracks: &HashSet<&Path>, keep: &[PathB
     true
 }
 
-/// The folders of `album_dir`'s, under `root`, that go whole with the
-/// album's `tracks`: the album's folder itself, if it holds only the
-/// album's, or else for each track the highest folder between it and the
-/// album's folder that does. Tracks in none of them go on their own.
+/// The folders under `root` that go whole with the album's `tracks`: its own,
+/// if it holds only the album's, or else for each track the highest below it
+/// that does. Tracks in none of them go on their own.
 fn plan(album_dir: &Path, root: &Path, tracks: &[PathBuf], keep: &[PathBuf]) -> Plan {
     let set: HashSet<&Path> = tracks.iter().map(PathBuf::as_path).collect();
     let mut known: HashMap<PathBuf, bool> = HashMap::new();
@@ -146,8 +126,8 @@ fn remove(path: &Path) -> io::Result<()> {
 }
 
 /// Copy a file, link or folder (with all it holds) to `to`, which isn't
-/// there yet, not following links. Files keep their modification times
-/// and permissions (set on the open copy, so a read-only file copies too).
+/// there yet, not following links. Files keep their modification times and
+/// permissions.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     let kind = meta.file_type();
@@ -161,16 +141,15 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     } else if kind.is_file() {
-        let mut src = fs::File::open(from)?;
-        let mut dst = fs::File::create_new(to)?;
-        io::copy(&mut src, &mut dst)?;
-        if let Ok(modified) = meta.modified() {
-            dst.set_modified(modified)?;
-        }
-        dst.set_permissions(meta.permissions())?;
+        // Never over another of the album's files, whose name may differ only
+        // by case.
+        fs::File::create_new(to)?;
+        fs::copy(from, to)?;
+        let copied = fs::File::open(to)?;
+        copied.set_modified(meta.modified()?)?;
         // On disk before `move_to` deletes the original: a power cut could
         // leave this copy empty otherwise.
-        dst.sync_all()
+        copied.sync_all()
     } else {
         Err(io::Error::new(
             ErrorKind::Unsupported,
@@ -179,31 +158,14 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// Whether `path` can be removed whole: the folder holding it can be
-/// written to, and so can every folder in it, if it's one.
-fn removable(path: &Path) -> bool {
-    if !path.parent().is_some_and(crate::import::writable) {
-        return false;
-    }
-    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
-        return true;
-    }
-    walkdir::WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
-        .all(|e| e.is_ok_and(|e| !e.file_type().is_dir() || crate::import::writable(e.path())))
-}
-
 /// Move a file, link or folder to `to`, which isn't there yet: renamed, or
-/// copied and then removed when `to` is on another file system (only once
-/// it's known that it can be removed, so a read-only one isn't copied for
-/// nothing). A copy that fails is taken back, and `from` stays as it was;
-/// a file whose copy is made but which can't be removed loses the copy.
-/// One already gone counts as moved.
+/// copied and then removed on another file system (not from a folder that can't
+/// be written to). A copy that fails is taken back, and so is one of a file
+/// that can't be removed. One already gone counts as moved.
 fn move_to(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == ErrorKind::CrossesDevices => {
-            if !removable(from) {
+            if !from.parent().is_some_and(crate::import::writable) {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
                     format!("Can't remove {} from its current location", from.display()),
@@ -285,7 +247,6 @@ fn entry_name(album_dir: &Path, root: &Path, title: &str) -> String {
     }
 }
 
-/// An error changing files where the album is.
 fn album_error(e: io::Error, dir: &Path) -> Error {
     match e.kind() {
         ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
@@ -296,46 +257,11 @@ fn album_error(e: io::Error, dir: &Path) -> Error {
     }
 }
 
-/// An error putting files in the trash folder.
-fn trash_error(e: io::Error, trash: &Path) -> Error {
-    match e.kind() {
-        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => Error::ReadOnly(format!(
-            "coversyncd can't write to the trash folder {} ({e}). Choose a writable folder in Inbox setup.",
-            trash.display()
-        )),
-        ErrorKind::StorageFull => Error::NoSpace(format!(
-            "The disk containing the trash folder {} is full.",
-            trash.display()
-        )),
-        _ => e.into(),
-    }
-}
-
-/// The trash folder is made by the first delete, but not the folders above
-/// it: a missing folder or an unmounted disk isn't made up.
-pub fn check_parent(trash: &Path) -> Result<()> {
-    if trash.is_dir() || trash.parent().is_some_and(Path::is_dir) {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "Parent directory of the trash folder {} doesn't exist. Check the trash folder in Inbox setup.",
-        trash.display()
-    )))
-}
-
 /// The trash folder, made if it's missing but the folder holding it is
-/// there (see [`check_parent`]).
+/// there.
 fn open_trash(trash: &Path) -> Result<()> {
-    if trash.is_dir() {
-        return Ok(());
-    }
-    check_parent(trash)?;
-    match fs::create_dir(trash) {
-        Err(e) if !(e.kind() == ErrorKind::AlreadyExists && trash.is_dir()) => {
-            Err(trash_error(e, trash))
-        }
-        _ => Ok(()),
-    }
+    check_parent(trash, "trash")?;
+    fs::create_dir_all(trash).map_err(|e| folder_error(e, trash, "trash"))
 }
 
 /// The folder of the album `first` is a track of. Never above the folder it
@@ -350,11 +276,15 @@ fn album_folder(collection: Collection, root: &Path, first: &Path) -> PathBuf {
 }
 
 /// Move a file or folder of the album in `album_dir` to `to`, in the trash
-/// folder `trash`. A move that fails, fails at one end or the other.
+/// folder `trash`, making the folders to it. A move that fails, fails at one
+/// end or the other.
 fn trash_one(from: &Path, to: &Path, trash: &Path, album_dir: &Path) -> Result<()> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| folder_error(e, trash, "trash"))?;
+    }
     move_to(from, to).map_err(|e| {
         if e.kind() == ErrorKind::StorageFull || !crate::import::writable(trash) {
-            trash_error(e, trash)
+            folder_error(e, trash, "trash")
         } else {
             album_error(e, album_dir)
         }
@@ -362,14 +292,10 @@ fn trash_one(from: &Path, to: &Path, trash: &Path, album_dir: &Path) -> Result<(
 }
 
 /// Where `path` goes in the trash folder's album `entry`: under the album's
-/// folder as it was; failing that, by its name alone, never outside `entry`.
+/// folder as it was.
 fn place_in(entry: &Path, album_dir: &Path, path: &Path) -> PathBuf {
-    let rel = path
-        .strip_prefix(album_dir)
-        .ok()
-        .or_else(|| path.file_name().map(Path::new))
-        .unwrap_or(Path::new(""));
-    entry.join(rel)
+    let rel = path.strip_prefix(album_dir);
+    entry.join(rel.expect("an album's tracks are in its folder"))
 }
 
 /// Mark the trash folder's album `entry`, to be emptied in time.
@@ -400,13 +326,10 @@ pub fn put(
     let album_dir = album_folder(Collection::Inbox, root, first);
     open_trash(trash)?;
     let entry = free_name(trash, &entry_name(&album_dir, root, title));
-    fs::create_dir(&entry).map_err(|e| trash_error(e, trash))?;
+    fs::create_dir(&entry).map_err(|e| folder_error(e, trash, "trash"))?;
     let mut went: Vec<PathBuf> = Vec::new();
     let done = tracks.iter().try_for_each(|from| -> Result<()> {
         let to = place_in(&entry, &album_dir, from);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|e| trash_error(e, trash))?;
-        }
         trash_one(from, &to, trash, &album_dir)?;
         went.push(to);
         Ok(())
@@ -465,11 +388,9 @@ pub fn tidy(trashed: &[PathBuf]) {
     }
 }
 
-/// Delete album `album_id`, as the module says: into `trash`, if given,
-/// or outright. `keep` are folders never taken with an album, nor left
-/// out once empty: the Inbox, uploads, Library and trash folders. The
-/// index forgets each track that has left its folder, even when something
-/// stops the rest, which are then left where they are, with the error.
+/// Delete album `album_id`: into `trash`, if given, or outright. `keep` are
+/// folders never taken with an album, nor removed once empty. The index forgets
+/// each track that has left its folder, even when an error stops the rest.
 pub fn delete_album(
     lib: &Library,
     album_id: &str,
@@ -507,12 +428,9 @@ pub fn delete_album(
         if plan.folders == [album_dir.clone()] {
             trash_one(&album_dir, &dest, trash, &album_dir)?;
         } else {
-            fs::create_dir(&dest).map_err(|e| trash_error(e, trash))?;
+            fs::create_dir(&dest).map_err(|e| folder_error(e, trash, "trash"))?;
             for path in plan.folders.iter().chain(&plan.files) {
                 let to = place_in(&dest, &album_dir, path);
-                if let Some(parent) = to.parent() {
-                    fs::create_dir_all(parent).map_err(|e| trash_error(e, trash))?;
-                }
                 trash_one(path, &to, trash, &album_dir)?;
             }
         }
@@ -561,25 +479,11 @@ pub fn delete_album(
 }
 
 /// When the trash folder's album `entry` was deleted, if it's one of
-/// coversync's: its marker says, or failing that, when the marker was made.
+/// coversync's: its marker says.
 fn deleted_at(entry: &Path) -> Option<i64> {
-    let marker = entry.join(MARKER);
-    let meta = fs::symlink_metadata(&marker).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    if let Some(m) = fs::read(&marker)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Marker>(&b).ok())
-    {
-        return Some(m.deleted_at);
-    }
-    let modified = meta.modified().ok()?;
-    let secs = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    i64::try_from(secs).ok()
+    let marker = fs::read(entry.join(MARKER)).ok()?;
+    let marker: Marker = serde_json::from_slice(&marker).ok()?;
+    Some(marker.deleted_at)
 }
 
 /// Delete the albums in the trash folder `trash` deleted `days` days or
@@ -615,19 +519,6 @@ pub fn empty(trash: &Path, days: u32, now: i64) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
 
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    fn scratch(name: &str) -> Scratch {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-trash-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
-    }
     fn touch(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, b"x").unwrap();
@@ -639,8 +530,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn folders_go_whole_only_when_they_hold_nothing_else() {
-        let s = scratch("plan");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let alone = root.join("Alone");
         let a = [alone.join("CD1/01.flac"), alone.join("CD2/01.flac")];
         touch(&alone.join("scan.jpg"));
@@ -673,8 +564,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn roots_kept_folders_and_coversyncs_own_are_never_taken() {
-        let s = scratch("keep");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let loose = [root.join("01.flac")];
         touch(&loose[0]);
         assert_eq!(
@@ -700,8 +591,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_restored_albums_marker_is_its_own_but_folder_links_arent() {
-        let s = scratch("marker");
-        let root = s.0.join("Inbox");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
         let album = root.join("Back");
         let tracks = [album.join("01.flac")];
         touch(&tracks[0]);
@@ -716,8 +607,8 @@ mod tests {
         assert_eq!(plan(&album, &root, &tracks, &[]).files, tracks.to_vec());
         fs::remove_dir(album.join(MARKER)).unwrap();
 
-        fs::create_dir_all(s.0.join("Elsewhere")).unwrap();
-        std::os::unix::fs::symlink(s.0.join("Elsewhere"), album.join("More")).unwrap();
+        fs::create_dir_all(s.path().join("Elsewhere")).unwrap();
+        std::os::unix::fs::symlink(s.path().join("Elsewhere"), album.join("More")).unwrap();
         assert_eq!(plan(&album, &root, &tracks, &[]).files, tracks.to_vec());
         // A link to a file is just a file.
         fs::remove_file(album.join("More")).unwrap();
@@ -735,8 +626,8 @@ mod tests {
     #[test]
     fn a_copied_move_keeps_links_dates_and_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let s = scratch("copy");
-        let from = s.0.join("from");
+        let s = tempfile::tempdir().unwrap();
+        let from = s.path().join("from");
         let file = from.join("sub/01.flac");
         touch(&file);
         std::os::unix::fs::symlink("sub/01.flac", from.join("link")).unwrap();
@@ -748,7 +639,7 @@ mod tests {
             .set_modified(old)
             .unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
-        let to = s.0.join("to");
+        let to = s.path().join("to");
         copy(&from, &to).unwrap();
         remove(&from).unwrap();
         assert!(!from.exists());
@@ -761,8 +652,48 @@ mod tests {
         assert_eq!(copied.permissions().mode() & 0o777, 0o444);
         assert_eq!(fs::read(to.join("sub/01.flac")).unwrap(), b"x");
 
-        move_to(&from, &s.0.join("again")).unwrap();
-        assert!(!s.0.join("again").exists());
+        move_to(&from, &s.path().join("again")).unwrap();
+        assert!(!s.path().join("again").exists());
+    }
+
+    // On another file system, an album is copied to the trash folder and back,
+    // unless the folder it's in can't be written to.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_trash_folder_can_be_on_another_file_system() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let s = tempfile::tempdir().unwrap();
+        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        let shm = Path::new("/dev/shm");
+        if !crate::import::writable(shm) || device(shm) == device(s.path()) {
+            eprintln!("no second file system to move to: skipped");
+            return;
+        }
+        let trash = tempfile::tempdir_in(shm).unwrap();
+        let root = s.path().join("Inbox");
+        let tracks = [root.join("A/CD1/01.flac"), root.join("A/CD2/01.flac")];
+        for t in &tracks {
+            touch(t);
+        }
+        let went = put(&tracks, &root, "A", trash.path(), 5).unwrap();
+        assert!(went.iter().all(|t| t.exists()));
+        assert!(tracks.iter().all(|t| !t.exists()));
+        for (to, from) in went.iter().zip(&tracks) {
+            take_back(to, from).unwrap();
+        }
+        assert!(tracks.iter().all(|t| t.exists()));
+
+        let mode = |mode| fs::set_permissions(&root, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        let locked = !crate::import::writable(&root);
+        let refused = move_to(&root.join("A"), &trash.path().join("B"));
+        mode(0o755);
+        // Root writes anywhere.
+        if locked {
+            assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            assert!(tracks.iter().all(|t| t.exists()) && !trash.path().join("B").exists());
+        }
     }
 
     // A Move import's originals go to the trash folder without what's
@@ -771,16 +702,16 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn originals_go_to_the_trash_together_and_come_back() {
-        let s = scratch("put");
-        let root = s.0.join("Inbox");
-        let trash = s.0.join("Trash");
+        let s = tempfile::tempdir().unwrap();
+        let root = s.path().join("Inbox");
+        let trash = s.path().join("Trash");
         let tracks = [root.join("A/CD1/01.flac"), root.join("A/CD2/01.flac")];
         for t in &tracks {
             touch(t);
         }
         touch(&root.join("A/scan.jpg"));
 
-        // The second one's name is taken by a folder that can't be moved over.
+        // The second one doesn't exist: its folder is a file.
         let missing = [tracks[0].clone(), root.join("A/CD1/01.flac/no.flac")];
         assert!(put(&missing, &root, "A", &trash, 5).is_err());
         assert!(tracks[0].exists());
@@ -810,12 +741,13 @@ mod tests {
     }
 
     // Emptying takes coversync's albums kept their days, and leaves newer
-    // ones and anything else in the folder, however old.
+    // ones and anything else in the folder, however old, such as an album
+    // whose marker was cut off by a crash.
     // Bugs caught: 0, False positives: 0
     #[test]
     fn emptying_takes_only_coversyncs_albums_past_their_days() {
-        let s = scratch("empty");
-        let trash = s.0.join("Trash");
+        let s = tempfile::tempdir().unwrap();
+        let trash = s.path().join("Trash");
         let now = 100 * DAY;
         let mark = |name: &str, at: i64| {
             let dir = trash.join(name);
@@ -835,7 +767,14 @@ mod tests {
         assert!(trash.join("New/01.flac").exists());
         assert!(trash.join("Mine/01.flac").exists());
         assert!(trash.join("note.txt").exists());
-        assert!(empty(&s.0.join("Missing"), 30, now).unwrap().is_empty());
+        fs::write(trash.join("New").join(MARKER), br#"{"deleted_at":"#).unwrap();
+        let later = now + 1_000_000 * DAY;
+        assert!(empty(&trash, 30, later).unwrap().is_empty());
+        assert!(
+            empty(&s.path().join("Missing"), 30, now)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     // A taken name gets a number; an album loose in the root is named
@@ -843,7 +782,7 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn trash_names_are_free_and_visible() {
-        let s = scratch("names");
+        let s = tempfile::tempdir().unwrap();
         let root = Path::new("/m/Inbox");
         assert_eq!(entry_name(&root.join("A"), root, "T"), "A");
         assert_eq!(entry_name(root, root, "AC/DC"), "AC_DC");
@@ -854,9 +793,9 @@ mod tests {
         let cut = entry_name(root, root, &long);
         assert!(cut.len() <= 200 && long.starts_with(&cut), "{}", cut.len());
         assert_eq!(cut.chars().count(), 66);
-        fs::create_dir(s.0.join("A")).unwrap();
-        fs::create_dir(s.0.join("A (2)")).unwrap();
-        assert_eq!(free_name(&s.0, "A"), s.0.join("A (3)"));
-        assert_eq!(free_name(&s.0, "B"), s.0.join("B"));
+        fs::create_dir(s.path().join("A")).unwrap();
+        fs::create_dir(s.path().join("A (2)")).unwrap();
+        assert_eq!(free_name(s.path(), "A"), s.path().join("A (3)"));
+        assert_eq!(free_name(s.path(), "B"), s.path().join("B"));
     }
 }

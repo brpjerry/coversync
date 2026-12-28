@@ -1,13 +1,9 @@
 //! Change notices, pushed to clients as server-sent events from
-//! `GET /api/events`. Each client hears about scans, imports, tag edits,
-//! deleted albums, saved setups, finished lookups and devices' syncs as they
-//! happen, whoever made them, instead of polling for them.
+//! `GET /api/events`.
 //!
-//! Every event is named for what happened and carries a JSON object. A
-//! client that falls too far behind is sent `resync` (reload everything)
-//! in place of the notices it missed. A quiet stream sends `ping` every
-//! [`PING`], which keeps proxies from closing it and tells clients it's
-//! still alive.
+//! A client that falls too far behind is sent `resync` (reload everything) in
+//! place of the notices it missed. A quiet stream sends `ping` every [`PING`],
+//! which keeps proxies from closing it and tells clients it's still alive.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -24,15 +20,14 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch};
 
 use crate::Shared;
+use crate::auth::{Access, Scope};
 
 /// How many notices a client can fall behind before it's told to resync.
 const BACKLOG: usize = 256;
-/// How long a stream stays quiet before it sends a ping.
 const PING: Duration = Duration::from_secs(20);
 /// How often a running scan reports its progress.
 const SCAN_PROGRESS: Duration = Duration::from_secs(1);
 
-/// Which setup was saved.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Setup {
@@ -52,11 +47,9 @@ pub enum Notice {
     Scan(ScanProgress),
     /// A scan ended, and the Inbox and Library may have changed.
     ScanFinished(ScanProgress),
-    /// An Inbox album was imported into the Library.
     Imported {
         /// The album's id in the Library.
         album_id: String,
-        /// The Inbox album it came from.
         inbox_id: String,
     },
     /// An import was undone: the Library album is gone, and the Inbox
@@ -64,10 +57,8 @@ pub enum Notice {
     Unimported {
         /// The album's id in the Library, as it was.
         album_id: String,
-        /// The Inbox album shown again.
         inbox_id: String,
     },
-    /// An album's tags were edited.
     AlbumChanged {
         /// The album's id after the edit.
         id: String,
@@ -81,7 +72,6 @@ pub enum Notice {
     },
     /// A setup screen's settings were saved.
     SetupSaved { setup: Setup },
-    /// A Smart suggestions lookup ended.
     LookupFinished {
         album_id: String,
         /// "done" or "failed", as `/api/identify/{album_id}` reports it.
@@ -91,14 +81,11 @@ pub enum Notice {
     /// or Sync setup changed something. Its state is at
     /// `/api/devices/{device}/sync/state`.
     DeviceSync { device: i64 },
-    /// Albums were deleted (moved to the trash folder, or deleted
-    /// outright), or some of their files were, should something have
-    /// stopped the rest.
+    /// Albums were deleted, or only some of their files were.
     Deleted { album_ids: Vec<String> },
 }
 
 impl Notice {
-    /// The event's name, which clients listen for.
     fn name(&self) -> &'static str {
         match self {
             Notice::Scan(_) => "scan",
@@ -119,7 +106,6 @@ impl Notice {
     }
 }
 
-/// Where notices are published, and the clients listening for them.
 pub struct Events {
     notices: broadcast::Sender<Notice>,
     /// Set when the daemon is shutting down, which ends every stream.
@@ -147,7 +133,6 @@ impl Events {
         self.closed.send_replace(true);
     }
 
-    /// Notices from now on, as published.
     pub fn subscribe(&self) -> broadcast::Receiver<Notice> {
         self.notices.subscribe()
     }
@@ -182,16 +167,17 @@ impl Events {
 /// client stays and its login lasts.
 pub async fn stream(State(state): State<Shared>, headers: HeaderMap) -> Response {
     let events = &state.events;
-    respond(events, signed_out(state.clone(), headers))
+    let ended = signed_out(state.clone(), headers, |a| a.scope != Scope::Sync);
+    respond(events, ended)
 }
 
-/// Resolves once the login a stream was opened with has ended, as checked
-/// every [`PING`]: the stream then ends too, rather than going on telling
-/// a browser that has signed out.
-async fn signed_out(state: Shared, headers: HeaderMap) {
+/// Resolves once the login a stream was opened with no longer `suits` it, as
+/// checked every [`PING`]: the stream then ends too, rather than going on
+/// telling a browser that has signed out, or a device that was removed.
+pub(crate) async fn signed_out(state: Shared, headers: HeaderMap, suits: impl Fn(&Access) -> bool) {
     loop {
         tokio::time::sleep(PING).await;
-        if !crate::auth::still_valid(&state, &headers).await {
+        if !crate::auth::still_valid(&state, &headers, &suits).await {
             return;
         }
     }
@@ -224,11 +210,7 @@ pub async fn report_scan(state: Shared) {
     let mut last: Option<ScanProgress> = None;
     loop {
         tick.tick().await;
-        let progress = state
-            .progress
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let progress = state.scan_progress();
         // Until the scan has started, the progress is the last scan's.
         if progress.running && last.as_ref() != Some(&progress) {
             state.events.publish(Notice::Scan(progress.clone()));

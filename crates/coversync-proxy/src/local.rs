@@ -19,11 +19,10 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::header::{
     ACCEPT_ENCODING, ACCEPT_RANGES, AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
-    CONTENT_TYPE, HOST, IF_RANGE, RANGE,
+    CONTENT_TYPE, IF_RANGE, RANGE,
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use http_body_util::{BodyExt, Limited};
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
@@ -32,9 +31,6 @@ use crate::upstream::Upstream;
 
 /// On an answer the proxy gave from this computer's copy.
 pub const HEADER: HeaderName = HeaderName::from_static("coversync-local");
-
-/// More than one of the server's answers to the app ever comes to.
-const ANSWER_LIMIT: usize = 16 * 1024 * 1024;
 
 /// A file to answer with, open.
 pub struct LocalFile {
@@ -68,17 +64,6 @@ impl Asker {
         &self.upstream
     }
 
-    /// A number that stands for the token this asks with, and changes when
-    /// the token does; none without a token. For telling what one device
-    /// was told from what the next one is owed: it says nothing of the
-    /// token itself.
-    pub fn device_mark(&self) -> Option<u64> {
-        use std::hash::{Hash, Hasher};
-        let mut mark = std::collections::hash_map::DefaultHasher::new();
-        self.upstream.authorization()?.as_bytes().hash(&mut mark);
-        Some(mark.finish())
-    }
-
     /// `GET`s `path` (below the server's prefix: `/api/sync/v1/inventory`)
     /// and returns the answer's body, if the server said yes.
     pub async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
@@ -86,33 +71,18 @@ impl Asker {
         let authorization = upstream
             .authorization()
             .ok_or("device isn't paired with this server")?;
-        let uri = upstream
-            .uri(&format!("{}{path}", upstream.prefix()))
-            .ok_or("invalid server address")?;
-        let req = Request::get(uri)
-            .header(HOST, upstream.host())
+        let req = Request::get(upstream.api(path))
             .header(AUTHORIZATION, authorization)
             .header(ACCEPT_ENCODING, "identity")
             .body(Body::empty())
-            .map_err(|e| e.to_string())?;
-        let asked = async {
-            let res = self
-                .client
-                .request(req)
-                .await
-                .map_err(|e| format!("couldn't reach server: {e}"))?;
-            if !res.status().is_success() {
-                return Err(format!("server returned HTTP {}", res.status()));
-            }
-            let body = Limited::new(res.into_body(), ANSWER_LIMIT)
-                .collect()
-                .await
-                .map_err(|e| format!("couldn't read server response: {e}"))?;
-            Ok(body.to_bytes().to_vec())
-        };
-        tokio::time::timeout(self.timeout, asked)
+            .expect("a valid request");
+        let res = crate::ask(&self.client, upstream, req, self.timeout)
             .await
-            .map_err(|_| "server timed out".to_owned())?
+            .map_err(|unreachable| unreachable.to_string())?;
+        if !res.status().is_success() {
+            return Err(format!("server returned HTTP {}", res.status()));
+        }
+        Ok(res.into_body().to_vec())
     }
 }
 
@@ -123,11 +93,7 @@ pub(crate) fn track_asked(method: &Method, path: &str) -> Option<i64> {
         return None;
     }
     let id = path.strip_prefix("/api/tracks/")?.strip_suffix("/stream")?;
-    // As the server writes ids: digits, with a sign for a Library's.
-    let digits = id.strip_prefix('-').unwrap_or(id);
-    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| id.parse().ok())
-        .flatten()
+    id.parse().ok()
 }
 
 /// The bytes a `Range` header asks for, of a file `len` long: first and
@@ -248,7 +214,6 @@ mod tests {
             "/api/tracks/12",
             "/api/tracks/12/stream/",
             "/api/tracks//stream",
-            "/api/tracks/+12/stream",
             "/api/tracks/1.5/stream",
             "/api/tracks/../12/stream",
             "/api/tracks/99999999999999999999/stream",

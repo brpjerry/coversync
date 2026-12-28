@@ -1,16 +1,14 @@
 // The app's window: one web view, the app's settings page in a view of its own over it, and the little the
-// window draws itself: a page's alert, confirm and prompt and the app's own questions (PageDialog.qml), a page's
+// window draws itself: a page's alert and confirm and the app's own questions (PageDialog.qml), a page's
 // tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
 // cpp/shell.cpp loads this, with these names set:
 //   backend         what the view's signals are passed to, and the desktop's file chooser (cpp/backend.h)
 //   appStoragePath  where the view keeps local storage and the like
 //   appCachePath    where it keeps its HTTP cache
-//   relayScript     the script that passes the app's own pages' commands on (relay.js)
 //   settingsUrl     the app's settings page
 // and then gives the view its first page.
 import QtQuick
 import QtQuick.Effects
-import QtQuick.Window
 import QtWebEngine
 
 Window {
@@ -44,6 +42,7 @@ Window {
         // Not over a question that's waiting for its answer: the settings would take the keyboard from it.
         if (dialog.visible)
             return;
+        tip.hide();
         menu.close();
         settingsPane.open();
     }
@@ -58,7 +57,6 @@ Window {
             "fromApp": true,
             "type": cancel === "" ? JavaScriptDialogRequest.DialogTypeAlert : JavaScriptDialogRequest.DialogTypeConfirm,
             "message": message,
-            "defaultText": "",
             "acceptLabel": accept,
             "cancelLabel": cancel,
             "dialogAccept": function () {
@@ -176,13 +174,14 @@ Window {
             onRenderProcessTerminated: function (terminationStatus, exitCode) {
                 backend.renderTerminated(terminationStatus, exitCode);
             }
-            onJavaScriptConsoleMessage: function (level, message, lineNumber, sourceID) {
-                backend.consoleMessage(level, message, lineNumber, sourceID);
-            }
-            // A page's alert(), confirm() and prompt(): drawn here, so Enter and Escape answer them.
+            // A page's alert() and confirm(): drawn here, so Enter and Escape answer them. No page of ours calls
+            // prompt(): it gets no answer, rather than Qt's own dialog.
             onJavaScriptDialogRequested: function (request) {
                 request.accepted = true;
-                window.showDialog(request);
+                if (request.type === JavaScriptDialogRequest.DialogTypePrompt)
+                    request.dialogReject();
+                else
+                    window.showDialog(request);
             }
             // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
             onFileDialogRequested: function (request) {
@@ -226,16 +225,6 @@ Window {
                 // A page's link to another app's scheme (mailto:, or coversync://pair, the app's own pairing
                 // link) goes nowhere: Qt would hand it to the desktop, which would open that app.
                 settings.unknownUrlSchemePolicy = WebEngineSettings.DisallowUnknownUrlSchemes;
-                // In a script world of its own: a page's own scripts can't see it.
-                userScripts.collection = [
-                    {
-                        name: "coversync-relay",
-                        sourceCode: relayScript,
-                        injectionPoint: WebEngineScript.DocumentCreation,
-                        worldId: WebEngineScript.ApplicationWorld,
-                        runsOnSubFrames: false
-                    }
-                ];
             }
         }
     }
@@ -295,10 +284,8 @@ Window {
             visible = false;
             // The page goes with its view: opened again, it reads everything anew.
             settingsLoader.active = false;
-            tip.hide();
             menu.close();
-            if (view)
-                view.forceActiveFocus();
+            window.focusPage();
         }
 
         anchors.fill: parent
@@ -314,9 +301,8 @@ Window {
                 acceptedButtons: Qt.AllButtons
                 hoverEnabled: true
                 onClicked: settingsPane.close()
-                onWheel: function (wheel) {
-                    wheel.accepted = true;
-                }
+                // A handler, even an empty one, keeps the wheel from the page.
+                onWheel: {}
             }
         }
 
@@ -365,23 +351,6 @@ Window {
             // The same profile, set before anything else of the view's (see the view above).
             profile: prototype.instance()
 
-            onNewWindowRequested: function (request) {
-                backend.openInBrowser(request.requestedUrl);
-            }
-            onJavaScriptConsoleMessage: function (level, message, lineNumber, sourceID) {
-                backend.consoleMessage(level, message, lineNumber, sourceID);
-            }
-            onJavaScriptDialogRequested: function (request) {
-                request.accepted = true;
-                window.showDialog(request);
-            }
-            onTooltipRequested: function (request) {
-                request.accepted = true;
-                if (request.type === TooltipRequest.Show && !dialog.visible && !menu.visible)
-                    tip.show(request.text, request.x + parent.x + settingsLoader.parent.x, request.y + parent.y + settingsLoader.parent.y);
-                else
-                    tip.hide();
-            }
             onContextMenuRequested: function (request) {
                 window.showMenu(request, this, parent.x + settingsLoader.parent.x, parent.y + settingsLoader.parent.y);
             }
@@ -392,18 +361,7 @@ Window {
             }
 
             Component.onCompleted: {
-                settings.unknownUrlSchemePolicy = WebEngineSettings.DisallowUnknownUrlSchemes;
-                userScripts.collection = [
-                    {
-                        name: "coversync-relay",
-                        sourceCode: relayScript,
-                        injectionPoint: WebEngineScript.DocumentCreation,
-                        worldId: WebEngineScript.ApplicationWorld,
-                        runsOnSubFrames: false
-                    }
-                ];
                 url = settingsUrl;
-                forceActiveFocus();
             }
         }
     }

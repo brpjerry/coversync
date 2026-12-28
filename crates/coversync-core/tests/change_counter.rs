@@ -1,17 +1,24 @@
 //! The change counters through each path that writes tracks: scans, imports
 //! and tag edits, on real (tiny) audio files.
 
+#[path = "common/mod.rs"]
+mod samples;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use coversync_core::cover::CoverCache;
 use coversync_core::import::{self, Edits};
+use coversync_core::model::Album;
+use coversync_core::rules::{CustomTag, CustomTagScope};
 use coversync_core::scan::{self, Progress};
+use coversync_core::split::Splitter;
 use coversync_core::{
     Collection, InboxSetup, IngestMode, Library, LibrarySetup, LibraryVersion, tags,
 };
 
 struct Setup {
+    _dir: tempfile::TempDir,
     inbox: PathBuf,
     root: PathBuf,
     lib: Library,
@@ -20,13 +27,12 @@ struct Setup {
 }
 
 /// An Inbox and a Library folder in a fresh test folder.
-fn setup(name: &str) -> Setup {
-    let dir = std::env::temp_dir().join(format!("coversync-counter-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn setup() -> Setup {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
     for sub in ["Inbox", "Lib", "cache"] {
-        fs::create_dir_all(dir.join(sub)).unwrap();
+        fs::create_dir(dir.join(sub)).unwrap();
     }
-    let dir = dir.canonicalize().unwrap();
     let (inbox, root) = (dir.join("Inbox"), dir.join("Lib"));
     let lib = Library::open_in(&dir.join("state")).unwrap();
     lib.set_inbox_setup(InboxSetup {
@@ -41,6 +47,7 @@ fn setup(name: &str) -> Setup {
     })
     .unwrap();
     Setup {
+        _dir: temp,
         inbox,
         root,
         lib,
@@ -51,18 +58,7 @@ fn setup(name: &str) -> Setup {
 
 /// A tiny FLAC tagged with `title`, `album` and track number `n`.
 fn track(path: &Path, title: &str, album: &str, n: u32) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    // fLaC, then STREAMINFO (the last block): 4096-sample blocks, 44.1 kHz,
-    // stereo, 16 bits, no samples; then a frame's sync code.
-    let mut b = b"fLaC".to_vec();
-    b.extend([
-        0x80, 0x00, 0x00, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0,
-    ]);
-    let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-    b.extend(packed.to_be_bytes());
-    b.extend([0u8; 16]);
-    b.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-    fs::write(path, b).unwrap();
+    samples::flac(path, &[]);
     retag(
         path,
         &[
@@ -119,18 +115,17 @@ impl Setup {
             .collect()
     }
 
+    /// The albums of `collection`.
+    fn listed(&self, collection: Collection) -> Vec<Album> {
+        let split = Splitter::default();
+        self.lib
+            .albums(collection, &[], &[], &split, &[], None)
+            .unwrap()
+    }
+
     /// The id of the album of `collection` titled `title`.
     fn album(&self, collection: Collection, title: &str) -> String {
-        self.lib
-            .albums(
-                collection,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()
+        self.listed(collection)
             .into_iter()
             .find(|a| a.title == title)
             .unwrap_or_else(|| panic!("no album {title}"))
@@ -153,18 +148,7 @@ impl Setup {
     }
 
     fn inbox_album(&self) -> String {
-        self.lib
-            .albums(
-                Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap()[0]
-            .id
-            .clone()
+        self.listed(Collection::Inbox)[0].id.clone()
     }
 
     fn import(&self, album_id: &str) -> import::ImportResult {
@@ -174,18 +158,14 @@ impl Setup {
 
 #[test]
 fn an_import_counts_one_change() {
-    let s = setup("import");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
-    // The Library folder is indexed in memory until the first import.
-    let before = s.library();
-    assert_eq!(before.generation, 0);
+    assert_eq!(s.library().generation, 0);
 
     let result = s.import(&s.inbox_album());
-    let after = s.library();
-    assert_eq!(after.id, before.id, "the database carries the index on");
-    assert_eq!(after.generation, 1);
+    assert_eq!(s.library().generation, 1);
     assert_eq!(
         s.changed(0),
         [
@@ -204,7 +184,7 @@ fn an_import_counts_one_change() {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
-    let s = setup("dots");
+    let s = setup();
     let mut setup = s.lib.library_setup().unwrap();
     setup.structure = "{album}/{title}".into();
     s.lib.set_library_setup(setup).unwrap();
@@ -217,7 +197,7 @@ fn a_title_that_starts_with_dots_is_still_there_after_a_scan() {
 
 #[test]
 fn an_import_counts_each_batch_it_commits() {
-    let s = setup("batches");
+    let s = setup();
     // More files than one batch (256) holds.
     for i in 1..=300 {
         track(
@@ -244,7 +224,7 @@ fn an_import_counts_each_batch_it_commits() {
 
 #[test]
 fn a_move_import_takes_the_inbox_files() {
-    let s = setup("importmove");
+    let s = setup();
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
@@ -259,47 +239,41 @@ fn a_move_import_takes_the_inbox_files() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
-fn a_move_keeps_the_originals_when_the_copies_folder_cant_be_synced() {
+fn a_move_whose_flush_fails_leaves_the_originals() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("importmovekept");
+    let s = setup();
     let mut setup = s.lib.inbox_setup().unwrap();
     setup.ingest = IngestMode::Move;
     s.lib.set_inbox_setup(setup).unwrap();
-    track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
+    let originals = ["Rec/1.flac", "Rec/2.flac"].map(|f| s.inbox.join(f));
+    track(&originals[0], "One", "Record", 1);
+    track(&originals[1], "Two", "Record", 2);
     s.scan();
-    // Files can be added to the folder, but it can't be opened to sync it.
+    // Files can be added to the folder, but it can't be opened to flush it.
     let folder = s.root.join("Record");
     fs::create_dir(&folder).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
     let shut = fs::File::open(&folder).is_err();
-    let result = s.import(&s.inbox_album());
+    let result = import::execute(&s.lib, &s.covers, &s.inbox_album(), &Edits::new(), None);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     // Root opens it all the same.
     if !shut {
         return;
     }
-    let why = result.not_moved.expect("says why");
-    assert!(why.contains("Record"), "{why}");
-    assert_eq!(result.mode, IngestMode::Copy);
-    assert!(s.inbox.join("Rec/1.flac").is_file());
-    assert!(folder.join("01 - One.flac").is_file());
-    // Hidden from the Inbox, as a copied album is, and undone like one now
-    // that the folder can be opened.
-    assert_eq!(s.lib.hidden_stats().unwrap().files, 1);
-    import::undo(&s.lib, &s.covers, &result.album_id).unwrap();
-    assert!(!folder.exists());
-    assert!(s.inbox.join("Rec/1.flac").is_file());
+    assert!(matches!(
+        result.unwrap_err(),
+        coversync_core::Error::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert!(originals.iter().all(|f| f.is_file()));
     assert_eq!(s.lib.hidden_stats().unwrap().files, 0);
-    s.inbox_album();
 }
 
 #[test]
 fn an_import_that_fails_to_index_its_copies_counts_nothing() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("importfail");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
@@ -335,15 +309,14 @@ fn an_import_that_fails_to_index_its_copies_counts_nothing() {
 
 #[test]
 fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
-    let s = setup("tags");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     track(&s.inbox.join("Rec/2.flac"), "Two", "Record", 2);
     s.scan();
     let old_album = s.import(&s.inbox_album()).album_id;
     assert_eq!(s.library().generation, 1);
 
-    // What the tag editor's save does: write the files, index them again,
-    // and drop covers of albums left without tracks.
+    // What the tag editor's save does: write the files and index them again.
     let tracks = s.lib.album(&old_album).unwrap().unwrap().tracks;
     let mut stats = Vec::new();
     for t in tracks {
@@ -352,7 +325,6 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
         stats.push(scan::stat(path, &root, Collection::Library).unwrap());
     }
     scan::index_files(&s.lib, stats, &s.progress).unwrap();
-    s.lib.remove_paths(&[]).unwrap();
 
     assert_eq!(s.library().generation, 2);
     // The album's id changed with its title; its tracks, at the same
@@ -379,8 +351,7 @@ fn a_tag_edit_counts_a_change_to_its_tracks_even_when_the_album_id_changes() {
 
 #[test]
 fn a_scan_counts_new_changed_removed_and_moved_files() {
-    let s = setup("scan");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("A/2.flac"), "Two", "A", 2);
     s.scan();
@@ -417,7 +388,6 @@ fn a_scan_counts_new_changed_removed_and_moved_files() {
 
 /// Take every permission from `path` while `during` runs. False, with nothing
 /// run, for a user who reads files whatever their permissions (root).
-#[cfg(unix)]
 fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
     use std::os::unix::fs::PermissionsExt;
     let before = fs::metadata(path).unwrap().permissions();
@@ -431,10 +401,9 @@ fn while_unreadable(path: &Path, during: impl FnOnce()) -> bool {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_folder_a_scan_cant_read_keeps_its_tracks() {
-    let s = setup("unreadable");
+    let s = setup();
     track(&s.inbox.join("A/1.flac"), "One", "A", 1);
     track(&s.inbox.join("A/2.flac"), "Two", "A", 2);
     track(&s.inbox.join("B/1.flac"), "One", "B", 1);
@@ -456,7 +425,7 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
     let ran = while_unreadable(&folder, || {
         s.scan();
         assert!(known(&a) == before, "ids, dates and links are kept");
-        assert_eq!(s.progress.read().unwrap().errors, 1, "one folder unread");
+        assert_eq!(s.progress.read().errors, 1, "one folder unread");
         assert_eq!(s.library().generation, generation);
         // What was deleted from a folder that can be read still goes.
         fs::remove_file(&gone).unwrap();
@@ -471,20 +440,19 @@ fn a_folder_a_scan_cant_read_keeps_its_tracks() {
     // Readable again: nothing to report, and a file deleted meanwhile goes.
     fs::remove_file(s.root.join("A/02 - Two.flac")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     assert_eq!(s.tracks_of(&a), before.0[..1]);
     // The folder itself deleted goes with all it held.
     fs::remove_dir_all(&folder).unwrap();
     s.scan();
     assert!(s.lib.album(&a).unwrap().is_none());
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
-    let s = setup("unreadable-root");
+    let s = setup();
     track(&s.inbox.join("A/1.flac"), "One", "A", 1);
     s.scan();
     let inbox = s.album(Collection::Inbox, "A");
@@ -503,7 +471,7 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
             s.scan();
             assert_eq!(s.tracks_of(&album), tracks);
             assert!(undo());
-            assert_eq!(s.progress.read().unwrap().errors, 1);
+            assert_eq!(s.progress.read().errors, 1);
         });
     }
 
@@ -523,24 +491,22 @@ fn a_library_or_inbox_a_scan_cant_read_at_all_loses_nothing() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
-    let s = setup("unreadable-reader");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     track(&s.root.join("B/1.flac"), "One", "B", 1);
     s.scan();
-    let marker = || s.lib.tag_reader(Collection::Library).unwrap();
-    s.lib.set_tag_reader(Collection::Library, 0).unwrap();
+    let marker = || s.lib.tag_reader(Collection::Library).unwrap().unwrap();
+    s.lib.set_tag_reader(Collection::Library, "older").unwrap();
     let ran = while_unreadable(&s.root.join("A"), || {
         s.scan();
-        assert_eq!(marker(), 0, "A's files are still to be read again");
+        assert_eq!(marker(), "older", "A's files are still to be read again");
     });
     if ran {
         let generation = s.library().generation;
         s.scan();
-        assert_eq!(marker(), coversync_core::tags::READER);
+        assert_eq!(marker(), tags::reader(&[]));
         assert!(
             s.changed_paths(generation)
                 .iter()
@@ -550,12 +516,10 @@ fn a_new_tag_reader_waits_for_a_folder_a_scan_cant_read() {
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     use std::os::unix::fs::symlink;
-    let s = setup("links");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     let disk = s.root.with_file_name("Disk");
     track(&disk.join("1.flac"), "One", "A", 1);
     symlink(&disk, s.root.join("A")).unwrap();
@@ -563,7 +527,7 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     track(&s.root.join("B/1.flac"), "One", "B", 1);
     symlink(&s.root, s.root.join("B/up")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     let linked = s.tracks_of(&s.album(Collection::Library, "A"));
     assert_eq!(linked.len(), 1);
 
@@ -571,50 +535,21 @@ fn links_in_the_library_are_scanned_for_what_they_lead_to() {
     let away = disk.with_extension("away");
     fs::rename(&disk, &away).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 1);
+    assert_eq!(s.progress.read().errors, 1);
     assert_eq!(s.tracks_of(&s.album(Collection::Library, "A")), linked);
     fs::rename(&away, &disk).unwrap();
     // The link itself removed: gone.
     fs::remove_file(s.root.join("A")).unwrap();
     s.scan();
-    assert_eq!(s.progress.read().unwrap().errors, 0);
+    assert_eq!(s.progress.read().errors, 0);
     assert_eq!(s.lib.track_path(linked[0].0).unwrap(), None);
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
-#[test]
-fn a_link_a_scan_cant_open_keeps_only_what_it_leads_to() {
-    use std::os::unix::fs::symlink;
-    let s = setup("shut-link");
-    s.lib.prepare_library(&s.root).unwrap();
-    let disk = s.root.with_file_name("Disk");
-    track(&disk.join("1.flac"), "One", "A", 1);
-    symlink(&disk, s.root.join("A")).unwrap();
-    track(&s.root.join("B/1.flac"), "One", "B", 1);
-    s.scan();
-    let (a, b) = (
-        s.album(Collection::Library, "A"),
-        s.album(Collection::Library, "B"),
-    );
-    let linked = s.tracks_of(&a);
-    while_unreadable(&disk, || {
-        // Beside the link, a deleted album goes.
-        fs::remove_dir_all(s.root.join("B")).unwrap();
-        s.scan();
-        assert_eq!(s.progress.read().unwrap().errors, 1);
-        assert_eq!(s.tracks_of(&a), linked);
-        assert!(s.lib.album(&b).unwrap().is_none());
-    });
-}
-
-// Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("listed-only");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     track(&s.root.join("A/1.flac"), "One", "A", 1);
     s.scan();
     let album = s.album(Collection::Library, "A");
@@ -627,15 +562,13 @@ fn files_a_scan_can_list_but_not_look_at_keep_their_tracks() {
     s.scan();
     mode(0o755);
     assert_eq!(s.tracks_of(&album), tracks);
-    assert_eq!(s.progress.read().unwrap().errors, u64::from(locked));
+    assert_eq!(s.progress.read().errors, u64::from(locked));
 }
 
 // Bugs caught: 0, False positives: 0
-#[cfg(unix)]
 #[test]
 fn an_album_keeps_its_cover_while_the_disc_with_it_cant_be_read() {
-    let s = setup("shut-disc");
-    s.lib.prepare_library(&s.root).unwrap();
+    let s = setup();
     let (cd1, cd2) = (s.root.join("A/CD1"), s.root.join("A/CD2"));
     track(&cd1.join("1.flac"), "One", "A", 1);
     track(&cd2.join("1.flac"), "Two", "A", 1);
@@ -667,14 +600,14 @@ fn paint(path: &Path, rgb: [u8; 3]) {
 // Bugs caught: 0, False positives: 0
 #[test]
 fn a_scan_sees_a_cover_image_that_changed_on_its_own() {
-    let s = setup("cover-alone");
+    let s = setup();
     for album in ["A", "B", "C"] {
         track(&s.root.join(album).join("1.flac"), "One", album, 1);
     }
     paint(&s.root.join("A/cover.png"), [200, 40, 40]);
     paint(&s.root.join("C/cover.png"), [200, 40, 40]);
     s.scan();
-    let looked = || s.progress.read().unwrap().covers_total;
+    let looked = || s.progress.read().covers_total;
     let version = |title: &str| {
         let cover = s.lib.cover(&s.album(Collection::Library, title)).unwrap();
         cover.unwrap().1
@@ -726,185 +659,111 @@ fn regenre(path: &Path, genre: &str) {
     retag(path, &[("genre", genre.into())]);
 }
 
+// In both, as each counts its changes in a place of its own.
+// Bugs caught: 0, False positives: 0
 #[test]
-fn an_inbox_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup("version-inbox");
-    for n in 1..=3 {
-        track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
+fn an_albums_version_changes_with_its_tracks_and_only_then() {
+    for collection in [Collection::Inbox, Collection::Library] {
+        let s = setup();
+        let folder = match collection {
+            Collection::Inbox => &s.inbox,
+            Collection::Library => &s.root,
+        };
+        for n in 1..=3 {
+            track(&folder.join(format!("Rec/{n}.flac")), "T", "Record", n);
+        }
+        for n in 1..=2 {
+            track(&folder.join(format!("Other/{n}.flac")), "T", "Other", n);
+        }
+        s.scan();
+        let record = s.album(collection, "Record");
+        let other = s.album(collection, "Other");
+        let v0 = s.version(&record);
+        assert_eq!(v0.len(), 16);
+        assert_eq!(s.version(&record), v0, "the same when asked again");
+        assert_ne!(s.version(&other), v0);
+        s.scan();
+        assert_eq!(s.version(&record), v0, "{collection:?}: nothing changed");
+
+        // Another album's change leaves this one's version alone.
+        let other_before = s.version(&other);
+        regenre(&folder.join("Other/1.flac"), "Jazz");
+        s.scan();
+        assert_eq!(s.version(&record), v0, "{collection:?}");
+        assert_ne!(s.version(&other), other_before, "{collection:?}");
+
+        // Any of its tracks written.
+        regenre(&folder.join("Rec/3.flac"), "Rock");
+        s.scan();
+        let v1 = s.version(&record);
+        assert_ne!(v1, v0, "{collection:?}");
+
+        // A track removed that wasn't the latest written: the highest
+        // generation among those left stays as it was.
+        fs::remove_file(folder.join("Rec/1.flac")).unwrap();
+        s.scan();
+        let v2 = s.version(&record);
+        assert_eq!(s.lib.album(&record).unwrap().unwrap().tracks.len(), 2);
+        assert!(![&v0, &v1].contains(&&v2), "{collection:?}");
+
+        // A track added.
+        track(&folder.join("Rec/4.flac"), "T", "Record", 4);
+        s.scan();
+        let v3 = s.version(&record);
+        assert!(![&v0, &v1, &v2].contains(&&v3), "{collection:?}");
+        s.scan();
+        assert_eq!(s.version(&record), v3, "{collection:?}");
     }
-    for n in 1..=2 {
-        track(&s.inbox.join(format!("Other/{n}.flac")), "T", "Other", n);
-    }
-    s.scan();
-    let (record, other) = (
-        s.album(Collection::Inbox, "Record"),
-        s.album(Collection::Inbox, "Other"),
-    );
-    let v0 = s.version(&record);
-    assert_eq!(v0.len(), 16);
-    assert_eq!(s.version(&record), v0, "the same when asked again");
-    assert_ne!(s.version(&other), v0);
-    s.scan();
-    assert_eq!(
-        s.version(&record),
-        v0,
-        "a scan that finds nothing changes nothing"
-    );
-
-    // Another album's change leaves this one's version alone.
-    let other_before = s.version(&other);
-    regenre(&s.inbox.join("Other/1.flac"), "Jazz");
-    s.scan();
-    assert_eq!(s.version(&record), v0);
-    assert_ne!(s.version(&other), other_before);
-
-    // Any of its tracks written.
-    regenre(&s.inbox.join("Rec/3.flac"), "Rock");
-    s.scan();
-    let v1 = s.version(&record);
-    assert_ne!(v1, v0);
-
-    // A track removed that wasn't the latest written: the highest
-    // generation among those left stays as it was.
-    fs::remove_file(s.inbox.join("Rec/1.flac")).unwrap();
-    s.scan();
-    let v2 = s.version(&record);
-    assert_eq!(s.lib.album(&record).unwrap().unwrap().tracks.len(), 2);
-    assert!(![&v0, &v1].contains(&&v2));
-
-    // A track added.
-    track(&s.inbox.join("Rec/4.flac"), "T", "Record", 4);
-    s.scan();
-    let v3 = s.version(&record);
-    assert!(![&v0, &v1, &v2].contains(&&v3));
-    s.scan();
-    assert_eq!(s.version(&record), v3);
 }
 
-#[test]
-fn a_library_albums_version_changes_with_its_tracks_and_only_then() {
-    let s = setup("version-library");
-    for n in 1..=3 {
-        track(
-            &s.inbox.join(format!("Rec/{n}.flac")),
-            &format!("T{n}"),
-            "Record",
-            n,
-        );
-    }
-    s.scan();
-    let album = s.import(&s.inbox_album()).album_id;
-    track(&s.root.join("Other/01 - T1.flac"), "T1", "Other", 1);
-    s.scan();
-    let v0 = s.version(&album);
-    s.scan();
-    assert_eq!(s.version(&album), v0);
-
-    // Another album's change leaves this one's version alone.
-    let other = s.album(Collection::Library, "Other");
-    let other_before = s.version(&other);
-    regenre(&s.root.join("Other/01 - T1.flac"), "Jazz");
-    s.scan();
-    assert_eq!(s.version(&album), v0);
-    assert_ne!(s.version(&other), other_before);
-
-    // The last track written, then the first removed: the tracks left
-    // still top out at the generation of that write.
-    regenre(&s.root.join("Record/03 - T3.flac"), "Rock");
-    s.scan();
-    let v1 = s.version(&album);
-    assert_ne!(v1, v0);
-    let written = s.library().generation;
-    fs::remove_file(s.root.join("Record/01 - T1.flac")).unwrap();
-    s.scan();
-    assert_eq!(
-        s.changed_paths(written - 1),
-        [("Record/03 - T3.flac".into(), written)]
-    );
-    let v2 = s.version(&album);
-    assert!(![&v0, &v1].contains(&&v2));
-
-    track(&s.root.join("Record/04 - T4.flac"), "T4", "Record", 4);
-    s.scan();
-    assert!(![&v0, &v1, &v2].contains(&&s.version(&album)));
-}
-
+// Bugs caught: 0, False positives: 0
 #[test]
 fn an_albums_tracks_find_it_under_a_new_id() {
-    let s = setup("album-of-tracks");
+    let s = setup();
     for n in 1..=3 {
-        track(&s.inbox.join(format!("Rec/{n}.flac")), "T", "Record", n);
+        track(&s.root.join(format!("Rec/{n}.flac")), "T", "Record", n);
     }
     s.scan();
-    let record = s.album(Collection::Inbox, "Record");
-    let tracks = s.tracks_of(&record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(record.as_str())
-    );
-    // A track counts only at the path it had: its id can name another file.
-    let moved: Vec<(i64, String)> = tracks
-        .iter()
-        .map(|(id, path)| (*id, format!("{path}.old")))
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&moved).unwrap(), None);
+    let ids = |album: &str| -> Vec<i64> {
+        let tracks = s.tracks_of(&s.album(Collection::Library, album));
+        tracks.into_iter().map(|(id, _)| id).collect()
+    };
+    let tracks = ids("Record");
+    assert_eq!(tracks.len(), 3);
+    let record = s.album(Collection::Library, "Record");
+    let found = |ids: &[i64]| s.lib.album_of_tracks(ids).unwrap();
+    assert_eq!(found(&tracks), Some(record.clone()));
 
     // A new title gives the album a new id.
     for n in 1..=3 {
         retag(
-            &s.inbox.join(format!("Rec/{n}.flac")),
+            &s.root.join(format!("Rec/{n}.flac")),
             &[("album", "Renamed".into())],
         );
     }
     s.scan();
-    let renamed = s.album(Collection::Inbox, "Renamed");
+    let renamed = s.album(Collection::Library, "Renamed");
     assert_ne!(renamed, record);
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
+    assert_eq!(found(&tracks), Some(renamed.clone()));
 
     // Split across albums: the one most of them are in.
-    retag(&s.inbox.join("Rec/1.flac"), &[("album", "Single".into())]);
+    retag(&s.root.join("Rec/1.flac"), &[("album", "Single".into())]);
     s.scan();
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(renamed.as_str())
-    );
-    let single = s.album(Collection::Inbox, "Single");
-    let first = s.tracks_of(&single);
-    assert_eq!(first.len(), 1);
-    assert_eq!(
-        s.lib.album_of_tracks(&first).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-
-    // Imported in Copy mode: the Inbox files are hidden, and the Library's
-    // copies are found by their own ids.
-    let library = s.import(&renamed).album_id;
-    assert_eq!(
-        s.lib.album_of_tracks(&tracks).unwrap().as_deref(),
-        Some(single.as_str())
-    );
-    let hidden: Vec<(i64, String)> = tracks
-        .iter()
-        .filter(|t| !first.contains(t))
-        .cloned()
-        .collect();
-    assert_eq!(s.lib.album_of_tracks(&hidden).unwrap(), None);
-    let copies = s.tracks_of(&library);
-    assert!(copies.iter().all(|(id, _)| *id < 0));
-    assert_eq!(
-        s.lib.album_of_tracks(&copies).unwrap().as_deref(),
-        Some(library.as_str())
-    );
-    assert_eq!(s.lib.album_of_tracks(&[]).unwrap(), None);
+    assert_eq!(found(&tracks), Some(renamed));
+    let single = s.album(Collection::Library, "Single");
+    assert_eq!(found(&ids("Single")), Some(single.clone()));
+    // Those gone don't count.
+    fs::remove_file(s.root.join("Rec/2.flac")).unwrap();
+    fs::remove_file(s.root.join("Rec/3.flac")).unwrap();
+    s.scan();
+    assert_eq!(found(&tracks), Some(single));
+    assert_eq!(found(&[]), None);
 }
 
 #[test]
 fn imports_and_background_tag_rehashes_publish_hashes_of_the_final_bytes() {
     use coversync_core::hashes;
-    let s = setup("hash-import");
+    let s = setup();
     track(&s.inbox.join("Rec/1.flac"), "One", "Record", 1);
     s.scan();
     let album = s.import(&s.inbox_album()).album_id;
@@ -948,7 +807,7 @@ fn imports_and_background_tag_rehashes_publish_hashes_of_the_final_bytes() {
 fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     use coversync_core::hashes;
     use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-scan");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     let timestamp = |ns| {
@@ -967,7 +826,7 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
     assert_eq!(s.version(&album), version);
     let before = s.lib.library_hashes().unwrap()[Path::new("A/1.flac")].clone();
     let generation = s.library().generation;
-    assert!(!progress.read().unwrap().running);
+    assert!(!progress.read().running);
     // Replace just an audio byte: tags and file length stay unchanged.
     let mut bytes = fs::read(&path).unwrap();
     // The last: the fixture's audio frame ends the file.
@@ -995,7 +854,7 @@ fn scans_notice_same_size_changes_within_one_second_and_backfill_hashes() {
 #[test]
 fn a_background_hash_cannot_overwrite_a_newer_row_or_another_library() {
     use coversync_core::hashes;
-    let s = setup("hash-lease");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
@@ -1028,7 +887,7 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
     use coversync_core::hashes::{self, FileHash};
     for (saved_time, indexed_first) in [(false, false), (false, true), (true, false), (true, true)]
     {
-        let s = setup("hash-save");
+        let s = setup();
         let path = s.root.join("A/1.flac");
         track(&path, "One", "A", 1);
         s.scan();
@@ -1069,34 +928,17 @@ fn a_file_saved_while_it_is_hashed_never_keeps_the_old_hash() {
 }
 
 #[test]
-fn hashes_survive_persisting_the_library() {
-    use coversync_core::hashes;
-    let s = setup("hash-persist");
-    let path = s.root.join("A/1.flac");
-    track(&path, "One", "A", 1);
-    s.scan();
-    hashes::run(&s.lib, &Default::default()).unwrap();
-    let hashes = s.lib.library_hashes().unwrap();
-    assert_eq!(hashes.len(), 1);
-    s.lib.prepare_library(&s.root).unwrap();
-    assert_eq!(s.lib.library_hashes().unwrap(), hashes);
-    s.lib.refresh_library().unwrap();
-    assert_eq!(s.lib.library_hashes().unwrap(), hashes);
-}
-
-#[test]
 fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     use coversync_core::hashes;
     use std::sync::atomic::AtomicBool;
-    let s = setup("hash-compat");
+    let s = setup();
     let path = s.root.join("A/1.flac");
     track(&path, "One", "A", 1);
     s.scan();
-    s.lib.prepare_library(&s.root).unwrap();
     let progress = Default::default();
     hashes::run_cancellable(&s.lib, &progress, &AtomicBool::new(true)).unwrap();
     assert!(s.lib.library_hashes().unwrap().is_empty());
-    assert!(!progress.read().unwrap().running);
+    assert!(!progress.read().running);
     hashes::run(&s.lib, &progress).unwrap();
     assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
     let own = rusqlite::Connection::open(s.root.join(coversync_core::db::LIBRARY_DB)).unwrap();
@@ -1111,11 +953,10 @@ fn old_daemon_writes_invalidate_hashes_and_a_cancelled_pass_can_resume() {
     assert_eq!(s.lib.library_hashes().unwrap().len(), 1);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("hash-import-rollback");
+    let s = setup();
     let mut setup = s.lib.library_setup().unwrap();
     setup.structure = "{album}/CD{disc_number}/{track_number} - {title}".into();
     s.lib.set_library_setup(setup).unwrap();
@@ -1150,61 +991,10 @@ fn a_failed_parallel_import_joins_workers_before_removing_their_copies() {
 }
 
 #[test]
-fn out_of_range_nanoseconds_do_not_remove_readable_tracks() {
-    use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-future-time");
-    let paths = [s.inbox.join("Inbox/1.flac"), s.root.join("Library/1.flac")];
-    for path in &paths {
-        track(path, "Song", "Album", 1);
-    }
-    s.scan();
-    assert_eq!(s.lib.file_stats().unwrap().len(), 2);
-    let future = UNIX_EPOCH + Duration::from_secs(10_413_792_000); // 2300-01-01
-    for path in &paths {
-        fs::File::open(path).unwrap().set_modified(future).unwrap();
-        assert_eq!(path.metadata().unwrap().modified().unwrap(), future);
-    }
-    s.scan();
-    let stats = s.lib.file_stats().unwrap();
-    assert_eq!(stats.len(), 2);
-    for path in &paths {
-        assert_eq!(stats[path].0, 10_413_792_000);
-        assert_eq!(s.lib.file_mtimes_ns().unwrap()[path], -1);
-    }
-    assert!(s.lib.hash_jobs().unwrap().is_empty());
-    let generation = s.library().generation;
-    s.scan();
-    assert_eq!(s.library().generation, generation);
-}
-
-#[test]
-fn written_files_are_indexed_even_when_hashing_fails() {
-    use std::time::{Duration, UNIX_EPOCH};
-    let s = setup("hash-written");
-    let path = s.root.join("A/1.flac");
-    track(&path, "One", "A", 1);
-    s.scan();
-    regenre(&path, "Rock");
-    fs::File::open(&path)
-        .unwrap()
-        .set_modified(UNIX_EPOCH + Duration::from_secs(10_413_792_000))
-        .unwrap();
-    let stat = scan::stat(path, &s.root, Collection::Library).unwrap();
-    scan::index_written_files(&s.lib, vec![stat], &s.progress).unwrap();
-    assert!(s.lib.library_hashes().unwrap().is_empty());
-    let album = s.album(Collection::Library, "A");
-    assert_eq!(
-        s.lib.album(&album).unwrap().unwrap().album.genre.as_deref(),
-        Some("Rock")
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     use coversync_core::hashes;
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("hash-multi-import");
+    let s = setup();
     for n in 1..=5 {
         let path = s.inbox.join(format!("Rec/{n}.flac"));
         track(&path, &format!("Track {n}"), "Record", n);
@@ -1222,9 +1012,24 @@ fn a_parallel_import_publishes_every_final_digest_and_preserves_permissions() {
     }
 }
 
+/// Set the `tag_reader` marker in the database at `db` as releases up to
+/// v0.2.3 did.
+fn mark_as_v0_2_3(db: &Path) {
+    let changed = rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value = '8' WHERE key = 'tag_reader'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+// Bugs caught: 0, False positives: 0
 #[test]
-fn a_new_tag_reader_reads_files_again_and_keeps_their_digests() {
-    let s = setup("reader-digests");
+fn an_earlier_releases_index_is_read_again_once_and_keeps_its_digests() {
+    use coversync_core::db::{LIBRARY_DB, LOCAL_DB};
+    let s = setup();
     for n in 1..=2 {
         track(
             &s.inbox.join(format!("Rec/{n}.flac")),
@@ -1235,51 +1040,71 @@ fn a_new_tag_reader_reads_files_again_and_keeps_their_digests() {
     }
     s.scan();
     s.import(&s.inbox_album());
-    let before = s.lib.library_hashes().unwrap();
-    assert_eq!(before.len(), 2);
-    assert_eq!(
-        s.lib.tag_reader(Collection::Library).unwrap(),
-        coversync_core::tags::READER
-    );
-    // As if the Library's index had been filled by an older reader: the
-    // next scan reads its files again (the change counter says so), digests
-    // kept.
-    s.lib.set_tag_reader(Collection::Library, 0).unwrap();
-    let generation = s.library().generation;
+    let digests = s.lib.library_hashes().unwrap();
+    assert_eq!(digests.len(), 2);
+
+    // The change counters say what a scan read.
+    let local = s.root.with_file_name("state").join(LOCAL_DB);
+    let inbox = || -> String {
+        rusqlite::Connection::open(&local)
+            .unwrap()
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'inbox_generation'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    mark_as_v0_2_3(&s.root.join(LIBRARY_DB));
+    mark_as_v0_2_3(&local);
+    let before = (inbox(), s.library().generation);
     s.scan();
-    assert!(s.library().generation > generation);
-    assert_eq!(s.lib.library_hashes().unwrap(), before);
-    assert_eq!(
-        s.lib.tag_reader(Collection::Library).unwrap(),
-        coversync_core::tags::READER
-    );
-    // And once read, not again.
-    let generation = s.library().generation;
+    assert_ne!(inbox(), before.0);
+    assert_eq!(s.changed(before.1).len(), 2);
+    assert_eq!(s.lib.library_hashes().unwrap(), digests);
+    let read = (inbox(), s.library().generation);
     s.scan();
-    assert_eq!(s.library().generation, generation);
+    assert_eq!((inbox(), s.library().generation), read);
 
     // The Inbox's own marker: a new file that can't be read doesn't hold it
     // back (it's tried again anyway), and the Library isn't read again.
     fs::create_dir_all(s.inbox.join("Other")).unwrap();
     fs::write(s.inbox.join("Other/bad.mp3"), b"not audio").unwrap();
-    s.lib.set_tag_reader(Collection::Inbox, 0).unwrap();
-    let generation = s.library().generation;
+    s.lib.set_tag_reader(Collection::Inbox, "older").unwrap();
     s.scan();
     assert_eq!(
         s.lib.tag_reader(Collection::Inbox).unwrap(),
-        coversync_core::tags::READER
+        Some(tags::reader(&[]))
     );
-    assert_eq!(s.library().generation, generation);
+    assert_eq!(s.library().generation, read.1);
+}
 
-    // An index a newer reader filled, written to by this one: its marker
-    // comes down, so the newer one reads those rows again.
-    s.lib
-        .set_tag_reader(Collection::Inbox, coversync_core::tags::READER + 1)
-        .unwrap();
-    track(&s.inbox.join("Other/3.flac"), "Track 3", "Other", 3);
+// Bugs caught: 0, False positives: 0
+#[test]
+fn a_new_custom_tag_reads_files_again_once_and_a_new_library_only_once() {
+    let s = setup();
+    let custom_tag = |id: &str| {
+        let mut setup = s.lib.library_setup().unwrap();
+        setup.rules.custom_tags.push(CustomTag {
+            id: id.into(),
+            label: id.into(),
+            scope: CustomTagScope::Album,
+        });
+        s.lib.set_library_setup(setup).unwrap();
+    };
+    custom_tag("series");
+    track(&s.inbox.join("Rec/1.flac"), "Track 1", "Record", 1);
     s.scan();
-    assert_eq!(
-        s.lib.tag_reader(Collection::Inbox).unwrap(),
-        coversync_core::tags::READER
-    );
+    // Into a Library whose database the import makes, filled by this reader.
+    s.import(&s.inbox_album());
+    let filled = s.library().generation;
+    s.scan();
+    assert_eq!(s.library().generation, filled);
+
+    custom_tag("mood_note");
+    s.scan();
+    let read = s.library().generation;
+    assert!(read > filled);
+    s.scan();
+    assert_eq!(s.library().generation, read);
 }

@@ -30,7 +30,6 @@ data class Album(
     /** Changes with the cover. None without one. */
     @SerialName("cover_version") val coverVersion: String? = null,
     @SerialName("added_at") val addedAt: Long,
-    val format: String,
     /** Album-wide values for sorts beyond the built-in fields. */
     @SerialName("sort_values") val sortValues: Map<String, String> = emptyMap(),
     /** Every value of each filter's tag on any track, empty for none. */

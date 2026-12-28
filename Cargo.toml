@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/coversync-core", "crates/coversync-protocol", "crates/coversync-replica", "crates/coversync-desktop-core", "crates/coversync-proxy", "crates/coversync-cli", "crates/coversync-ffi", "crates/coversyncd"]
 # The desktop app builds on its own, with its own lockfile: it needs Qt.
-exclude = ["apps/desktop-linux"]
+# crates/paste only stands in for a dependency (see below).
+exclude = ["apps/desktop-linux", "crates/paste"]
 
 [workspace.package]
 version = "0.2.3"

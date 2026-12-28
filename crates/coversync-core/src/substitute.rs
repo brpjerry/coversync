@@ -1,12 +1,8 @@
-//! Library setup's substitutions: vim's `s/pattern/replacement/flags` on
-//! the tags each names, on import and in MusicBrainz's suggestions, after
-//! names are split at phrases (see [`crate::split::Splitter`]).
-//!
-//! Patterns are the `regex` crate's (Perl-style, as vim's `\v`). Any ASCII
-//! punctuation but `\` can stand for `/`. Flags: `g`, every match rather
-//! than the first; `i`, ignoring case. In the replacement, `&` and `\0`
-//! are the match, `\1`–`\9` its groups, `\u` and `\l` change the case of
-//! the next character, `\U` and `\L` of what follows up to `\E` (or `\e`).
+//! Library setup's substitutions: vim's `s/pattern/replacement/flags`, run
+//! after names are split. Patterns are the `regex` crate's; any ASCII
+//! punctuation but `\` can stand for `/`. Flags: `g`, `i`. In the replacement,
+//! `&`, `\0`–`\9`, `\u`, `\l`, `\U`, `\L` and `\E` (or `\e`) mean what they do
+//! in vim.
 
 use std::borrow::Cow;
 
@@ -14,12 +10,6 @@ use regex::{Captures, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result, rules};
-
-/// At most this many substitutions, of at most `EXPRESSION_CHARS` characters each.
-const MAX_SUBSTITUTIONS: usize = 32;
-const EXPRESSION_CHARS: usize = 500;
-/// Bytes a compiled pattern may take.
-const SIZE_LIMIT: usize = 1 << 20;
 
 /// One of Library setup's substitutions, as saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +54,6 @@ impl Substitute {
         let (pattern, replacement, flags) = parse(&s.expression).map_err(bad)?;
         let mut global = false;
         let mut builder = RegexBuilder::new(&pattern);
-        builder.size_limit(SIZE_LIMIT);
         for flag in flags.chars() {
             match flag {
                 'g' => global = true,
@@ -228,14 +217,6 @@ pub fn normalize(
     substitutions: Vec<Substitution>,
     custom: &[rules::CustomTag],
 ) -> Result<Vec<Substitution>> {
-    let typed = substitutions
-        .iter()
-        .filter(|s| !s.expression.trim().is_empty());
-    if typed.count() > MAX_SUBSTITUTIONS {
-        return Err(Error::Invalid(format!(
-            "Library setup can have up to {MAX_SUBSTITUTIONS} substitutions."
-        )));
-    }
     let catalog = rules::all_kinds(custom);
     let mut out = Vec::new();
     for s in substitutions {
@@ -243,11 +224,10 @@ pub fn normalize(
         if expression.is_empty() {
             continue;
         }
-        if expression.chars().count() > EXPRESSION_CHARS || expression.chars().any(char::is_control)
-        {
-            return Err(Error::Invalid(format!(
-                "Substitutions can be at most {EXPRESSION_CHARS} characters and can't contain control characters."
-            )));
+        if expression.chars().any(char::is_control) {
+            return Err(Error::Invalid(
+                "Substitutions can't contain control characters.".into(),
+            ));
         }
         if let Some(bad) = s
             .tags
@@ -349,7 +329,6 @@ mod tests {
         assert!(refused(r"s/a/\2/").contains("no group 2"));
         assert!(refused(r"s/a/\n/").contains(r"unknown escape \n"));
         assert!(refused(r"s/a/b\").contains("trailing"));
-        assert!(refused(r"s/\w{1000}{1000}/x/").contains("size limit"));
         // Perl-style: lookaround and backreferences need backtracking.
         assert!(refused(r"s/a(?=b)/x/").contains("look-around"));
         assert!(refused(r"s/(a)\1/x/").contains("backreferences"));
@@ -391,20 +370,5 @@ mod tests {
         assert!(with("s/a/b/", &["nope"]).is_err());
         assert!(with("s/a/b/", &["rating"]).is_err());
         assert!(with("s/(/b/", &["title"]).is_err());
-        assert!(with(&format!("s/{}/b/", "a".repeat(500)), &["title"]).is_err());
-        // Counted before any is compiled.
-        let many = vec![
-            Substitution {
-                expression: "s/(/b/".into(),
-                tags: vec!["title".into()],
-            };
-            33
-        ];
-        assert!(
-            normalize(many, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("up to 32")
-        );
     }
 }

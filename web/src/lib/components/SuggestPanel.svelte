@@ -1,6 +1,4 @@
 <script lang="ts" module>
-	export type { Row, Scope } from '#lib/suggest-rows.ts';
-
 	/** The album's own art, to set MusicBrainz's beside. */
 	export interface OriginalArt {
 		thumb: string;
@@ -21,7 +19,7 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { fade, fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
-	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+	import { SvelteSet } from 'svelte/reactivity';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -44,10 +42,12 @@
 		type ImportTrack,
 		type MbArt
 	} from '#lib/api.ts';
-	import { duration } from '#lib/format.ts';
+	import { duration, pixels } from '#lib/format.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
 	import {
 		buildSuggestionRows,
+		fillsAlbumField,
 		linkedSortRowsToSync,
 		shouldAutoTick,
 		type Row
@@ -55,25 +55,21 @@
 	import ShowAll from './ShowAll.svelte';
 	import ArtViewer, { type ViewedArt } from './ArtViewer.svelte';
 	import Listbox from './Listbox.svelte';
+	import Segmented from './Segmented.svelte';
 
 	interface Props {
 		albumId: string;
 		tracks: ImportTrack[];
 		/** Edits made before the dialog opened; they count as current values. */
 		base: ImportEdits;
-		label: (id: string) => string;
-		/** Every kind, in catalog order. */
-		order: string[];
-		albumKinds: string[];
-		coreKinds: string[];
 		/** Kinds the dialog has fields for, per track and once per album. */
 		fields: { track: string[]; album: string[] };
 		/** A field's value; `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		setField: (id: number | null, kind: string, value: string, action?: 'save' | 'restore') => void;
-		onclearrestore: () => void;
-		/** A field still holds what the dialog put in it (nothing was typed there). */
-		pristine?: (id: number | null, kind: string) => boolean;
+		/** What was typed or accepted in a field; undefined while it's untouched. */
+		getTyped: (id: number | null, kind: string) => string | undefined;
+		/** Undefined puts back what the field started with. */
+		setField: (id: number | null, kind: string, value: string | undefined) => void;
 		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
 		onaccept: (edits: ImportEdits, count: number) => void;
 		/** The album's own art; null if it has none. */
@@ -97,15 +93,10 @@
 		albumId,
 		tracks,
 		base,
-		label,
-		order,
-		albumKinds,
-		coreKinds,
 		fields,
 		getField,
+		getTyped,
 		setField,
-		onclearrestore,
-		pristine = () => true,
 		onaccept,
 		original,
 		artChosen,
@@ -121,8 +112,8 @@
 	let result = $derived(lookup?.state === 'done' ? lookup.result : null);
 	let rows = $state<Row[]>([]);
 	const chosen = new SvelteSet<string>();
-	/** Field values from before a suggestion filled them, to put back. */
-	const restore = new SvelteMap<string, string>();
+	/** What was typed in the fields before a suggestion filled them, to put back. */
+	const restore = new Map<string, string | undefined>();
 
 	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 	let seq = 0;
@@ -134,11 +125,11 @@
 	let romanize = $state<boolean>();
 
 	/** `fresh`: ask AcoustID and MusicBrainz again rather than use saved lookups. */
-	async function identify(refresh = false, fresh = false) {
+	async function identify(fresh = false) {
 		const mine = ++seq;
 		let s: IdentifyState;
 		try {
-			s = await api.identify(albumId, picked, refresh, romanize, fresh);
+			s = await api.identify(albumId, picked, romanize, fresh);
 			while (s.state === 'running') {
 				if (mine !== seq) return;
 				lookup = s;
@@ -151,7 +142,14 @@
 		if (mine !== seq) return;
 		lookup = s;
 		if (s.state === 'done') {
-			rows = buildSuggestionRows(s.result, { tracks, base, order, albumKinds, coreKinds, fields });
+			rows = buildSuggestionRows(s.result, {
+				tracks,
+				base,
+				order: setup.kinds.map((k) => k.id),
+				albumKinds: setup.albumKinds,
+				coreKinds: setup.kinds.filter((k) => k.group === 'core').map((k) => k.id),
+				fields
+			});
 			applyDefaults(s.result);
 			loadCover(s.result, mine);
 		}
@@ -174,7 +172,7 @@
 			// Like an empty tag: filled in when the release is surely the album;
 			// in a batch, as the quick choice used before says.
 			const tick = preset ? presetPick[preset]({ fill: !original }) && !artSmaller : !original;
-			if (art && complete && tick) toggleArt(true, true);
+			if (art && surely(r) && tick) toggleArt(true, true);
 		} catch (e) {
 			if (mine !== seq) return;
 			cover = {
@@ -207,7 +205,6 @@
 		}
 		return out;
 	});
-	const pixels = (w: number | null, h: number | null) => (w && h ? `${w} × ${h}` : 'size unknown');
 	/** The album art row: downloading, failed, or with an image (not when there's none). */
 	let artRow = $derived(!!cover && cover.art !== null);
 	let offered = $derived(rows.length + (cover?.art ? 1 : 0));
@@ -227,11 +224,7 @@
 				if (row.field) continue;
 				if (track.includes(row.kind)) {
 					row.field = 'track';
-				} else if (
-					album.includes(row.kind) &&
-					row.scope === 'album' &&
-					row.ids.length === tracks.length
-				) {
+				} else if (album.includes(row.kind) && fillsAlbumField(row, tracks)) {
 					row.field = 'album';
 				} else {
 					continue;
@@ -257,10 +250,11 @@
 			for (const id of ids) {
 				const key = `${id}:${row.kind}`;
 				if (on) {
-					restore.set(key, getField(id, row.kind));
-					setField(id, row.kind, id === null ? row.value : row.values[id], 'save');
+					restore.set(key, getTyped(id, row.kind));
+					setField(id, row.kind, id === null ? row.value : row.values[id]);
 				} else {
-					setField(id, row.kind, restore.get(key) ?? '', 'restore');
+					// Not filled by a suggestion: it had the same value already.
+					setField(id, row.kind, restore.has(key) ? restore.get(key) : '');
 					restore.delete(key);
 				}
 			}
@@ -303,13 +297,10 @@
 	const opened = new SvelteSet<string>();
 
 	/**
-	 * A release that's surely the album: fill empty tags, and romanize tags
-	 * in the original script. Anything else (a box set holding these
-	 * recordings, say, or another artist's cover) starts unticked.
-	 */
-	let complete = $derived(!!result && surely(result));
-	/**
-	 * Exactly the album's tracks, each paired, and not credited to another
+	 * The release is surely the album, so empty tags are filled, and tags in the
+	 * original script romanized. Anything else (a box set holding these
+	 * recordings, say, or another artist's cover) starts unticked. It has
+	 * exactly the album's tracks, each paired, and not credited to another
 	 * artist than the album's tags name (a cover single has the right track
 	 * count, but not the album's tags to give).
 	 */
@@ -328,7 +319,7 @@
 			// batch's album before may replace what the files have, though.
 			const untouched = (id: number | null) => {
 				const v = getField(id, row.kind);
-				if (preset) return pristine(id, row.kind);
+				if (preset) return getTyped(id, row.kind) === undefined;
 				return !v.trim() || (row.romanizes && v.trim() === row.current);
 			};
 			return row.field === 'album'
@@ -367,15 +358,14 @@
 		for (const row of rows) {
 			if (!row.field) continue;
 			for (const id of row.field === 'album' ? [null] : row.ids) {
-				const before = restore.get(`${id}:${row.kind}`);
+				const key = `${id}:${row.kind}`;
 				const suggested = id === null ? row.value : row.values[id];
-				if (before !== undefined && getField(id, row.kind).trim() === suggested.trim()) {
-					setField(id, row.kind, before, 'restore');
+				if (restore.has(key) && getField(id, row.kind).trim() === suggested.trim()) {
+					setField(id, row.kind, restore.get(key));
 				}
 			}
 		}
 		restore.clear();
-		onclearrestore();
 		chosen.clear();
 		if (artOn) toggleArt(false);
 	}
@@ -389,7 +379,7 @@
 		opened.clear();
 		rows = [];
 		cover = null;
-		identify(fresh, fresh);
+		identify(fresh);
 	}
 	function switchRelease(id: string) {
 		picked = id;
@@ -427,47 +417,32 @@
 	let unpaired = $derived(
 		result?.release ? tracks.filter((t) => !result.tracks.find((x) => x.id === t.id)?.via) : []
 	);
+	let unpairedTitles = $derived(unpaired.map((t) => t.title || t.file_name).join(', '));
 	/**
 	 * The release's tracks the album has none paired with, whole discs as one
 	 * row each, in release order.
 	 */
-	let missingRows = $derived.by(() => {
-		if (!result?.release) return [];
-		const order = (position: string) => position.split('-').map(Number);
-		const rows = [
-			...result.missing.map((m) => ({
-				key: m.position,
-				tracks: 1,
-				at: order(m.position),
-				position: m.position,
-				title: m.title,
-				detail: m.length_ms ? duration(m.length_ms) : ''
-			})),
-			...result.missing_discs.map((d) => ({
-				key: `disc ${d.position}`,
-				tracks: d.tracks,
-				at: [d.position, 0],
-				position: `Disc ${d.position}`,
-				title: [d.format, d.title].filter(Boolean).join(' · ') || 'Disc',
-				detail: `${d.tracks} ${d.tracks === 1 ? 'track' : 'tracks'}`
-			}))
-		];
-		// One-disc positions ("3") sort as disc 1.
-		const key = (at: number[]) => (at.length === 1 ? [1, at[0]] : at);
-		return rows.sort((a, b) => {
-			const [x, y] = [key(a.at), key(b.at)];
-			return x[0] - y[0] || x[1] - y[1];
-		});
-	});
-	let missingCount = $derived(
-		(result?.missing.length ?? 0) + (result?.missing_discs.reduce((n, d) => n + d.tracks, 0) ?? 0)
+	let missingRows = $derived(
+		(result?.missing ?? []).map((m) =>
+			'disc' in m
+				? {
+						tracks: m.tracks,
+						position: `Disc ${m.disc}`,
+						title: [m.format, m.title].filter(Boolean).join(' · ') || 'Disc',
+						detail: `${m.tracks} ${m.tracks === 1 ? 'track' : 'tracks'}`
+					}
+				: {
+						tracks: 1,
+						position: m.position,
+						title: m.title,
+						detail: m.length_ms ? duration(m.length_ms) : ''
+					}
+		)
 	);
+	/** A whole disc's row counts its tracks. */
+	const trackCount = (rows: typeof missingRows) => rows.reduce((n, row) => n + row.tracks, 0);
 	/** Missing rows shown before "Show all". */
 	const MISSING_SHOWN = 5;
-	/** Tracks behind "Show all": a whole disc's row counts its tracks. */
-	let missingHidden = $derived(
-		missingRows.slice(MISSING_SHOWN).reduce((n, row) => n + row.tracks, 0)
-	);
 
 	/** Identifiers read better in a fixed-width face. */
 	const ID_KINDS = /^(mb_|acoustid|isrc|barcode)/;
@@ -487,33 +462,6 @@
 		release: 'Fetching release from MusicBrainz',
 		romanizing: 'Looking up romanized titles and names'
 	};
-
-	/** Where the romanized values came from, in a sentence or two. */
-	let scriptNote = $derived.by(() => {
-		const r = result?.romanization;
-		if (!r) return '';
-		if (!r.applied) return 'Original script titles and names from the release.';
-		const bits: string[] = [];
-		if (r.titles) {
-			bits.push(
-				r.tracklist
-					? `${r.tracklist.translated ? 'English' : 'Romanized'} titles from “${r.tracklist.title}”`
-					: 'album title from a MusicBrainz alias'
-			);
-		}
-		if (r.names) {
-			bits.push(
-				`artist names from aliases and sort names${r.family_first ? ', family name first' : ''}`
-			);
-		}
-		const done = bits.length
-			? `${bits.join(', ').replace(/^./, (c) => c.toUpperCase())}.`
-			: 'No romanized titles or names available on MusicBrainz for this release.';
-		const left = r.left
-			? ` ${r.left} kept in the original script (no Latin equivalent on MusicBrainz).`
-			: '';
-		return done + left;
-	});
 
 	let how = $derived.by(() => {
 		if (!result) return '';
@@ -559,11 +507,16 @@
 	</li>
 {/snippet}
 
+{#snippet saved()}
+	{#if lookedUp}<span class="saved">{` · looked up ${lookedUp}`}</span>{/if}
+{/snippet}
+
 {#snippet reset(row: Row, ids: number[], name: string)}
 	{#if edited(row, ids)}
 		<button
-			class="reset"
-			title="Reset to MusicBrainz value"
+			class="icon-btn sm"
+			style:--size="22px"
+			data-tip="Reset to MusicBrainz value"
 			aria-label="Reset {name} to MusicBrainz value"
 			onclick={() => update(row, suggestedFor(row, ids), false)}
 			transition:fade={{ duration: 120 }}
@@ -582,7 +535,7 @@
 			size="1"
 			placeholder={row.suggested[ids[0]]}
 			aria-label={name}
-			title={row.original ? `${value} (${row.original})` : value}
+			data-tip={row.original ? `${value} (${row.original})` : ''}
 			spellcheck="false"
 			oninput={(e) => update(row, typed(ids, e.currentTarget.value), true)}
 			onchange={(e) => {
@@ -609,23 +562,19 @@
 		<span class="kind">Album art</span>
 		<span class="diff">
 			{#if original}
-				<button class="thumb" onclick={() => (viewing = 0)} title="View original art full size">
+				<button class="thumb" onclick={() => (viewing = 0)}>
 					<img src={original.thumb} alt="Original album art" />
 				</button>
-				<span class="was tabular">{pixels(original.width, original.height)}</span>
+				<span class="was tabular">{pixels(original)}</span>
 			{:else}
 				<span class="was empty">none</span>
 			{/if}
 			<ArrowRight size={13} />
 			{#if c.art}
-				<button
-					class="thumb"
-					onclick={() => (viewing = original ? 1 : 0)}
-					title="View MusicBrainz cover full size"
-				>
+				<button class="thumb" onclick={() => (viewing = original ? 1 : 0)}>
 					<img src={musicbrainzArtUrl(c.release)} alt="MusicBrainz cover" />
 				</button>
-				<span class="now tabular">{pixels(c.art.width, c.art.height)}</span>
+				<span class="now tabular">{pixels(c.art)}</span>
 			{:else if c.error}
 				<span class="art-error">{c.error}</span>
 			{:else}
@@ -644,38 +593,37 @@
 	{const open = $derived(opened.has(row.key))}
 	<label class={['sugg', { on: checked, change: !row.fill }]}>
 		<input type="checkbox" {checked} onchange={(e) => toggle(row, e.currentTarget.checked)} />
-		<span class="kind">{label(row.kind)}</span>
+		<span class="kind">{setup.label(row.kind)}</span>
 		<span class="diff">
 			{#if row.scope === 'bundle'}
 				<span class={['was', { empty: row.fill }]}>{row.fill ? 'empty' : 'differs'}</span>
 				<ArrowRight size={13} />
 				{#if others > 0}
-					<span class={['now', { mono: ID_KINDS.test(row.kind) }]} title={row.value}>
+					<span class={['now', { mono: ID_KINDS.test(row.kind) }]} data-tip>
 						{row.value}
 					</span>
 					<button
 						class="others tabular"
 						aria-expanded={open}
-						title={open ? 'Hide per-track values' : 'Edit per-track values'}
 						onclick={() => (open ? opened.delete(row.key) : opened.add(row.key))}
 					>
 						+{others} more <span class={['chev', { open }]}><ChevronDown size={11} /></span>
 					</button>
-					{@render reset(row, row.ids, `${label(row.kind)} for every track`)}
+					{@render reset(row, row.ids, `${setup.label(row.kind)} for every track`)}
 				{:else}
-					{@render editor(row, row.ids, label(row.kind))}
+					{@render editor(row, row.ids, setup.label(row.kind))}
 				{/if}
 			{:else}
 				{#if row.fill}
 					<span class="was empty">empty</span>
 				{:else}
-					<s class="was" title={row.current ?? ''}>{row.mixed ? 'varies' : row.current}</s>
+					<s class="was" data-tip>{row.mixed ? 'varies' : row.current}</s>
 				{/if}
 				<ArrowRight size={13} />
-				{#if row.original}<span class="roman" title="Romanized from {row.original}">
+				{#if row.original}<span class="roman" data-tip="Romanized from {row.original}">
 						<Languages size={12} />
 					</span>{/if}
-				{@render editor(row, row.ids, label(row.kind))}
+				{@render editor(row, row.ids, setup.label(row.kind))}
 			{/if}
 		</span>
 		{#if note}<span class="scope">{note}</span>{/if}
@@ -692,8 +640,8 @@
 					<span class="pos tabular">
 						{result?.tracks.find((x) => x.id === id)?.position ?? '–'}
 					</span>
-					<span class="track-title" title={name}>{name}</span>
-					<span class="diff">{@render editor(row, [id], `${label(row.kind)}, ${name}`)}</span>
+					<span class="track-title truncate" data-tip>{name}</span>
+					<span class="diff">{@render editor(row, [id], `${setup.label(row.kind)}, ${name}`)}</span>
 				</div>
 			{/each}
 		</div>
@@ -710,7 +658,7 @@
 			<Sparkles size={16} />
 		</span>
 		<div class="head-main">
-			<h3 id="suggest-title-{uid}">MusicBrainz suggestions</h3>
+			<h3 class="eyebrow" id="suggest-title-{uid}">MusicBrainz suggestions</h3>
 			{#if !lookup || lookup.state === 'running'}
 				{const s = $derived(lookup?.state === 'running' ? lookup : null)}
 				<p class="stage">
@@ -727,7 +675,7 @@
 					></span>
 				</span>
 			{:else if lookup.state === 'failed'}
-				<p class="stage error"><TriangleAlert size={14} /> {lookup.error}</p>
+				<p class="stage error icon-line"><TriangleAlert size={14} /> {lookup.error}</p>
 			{:else if result?.release}
 				{const r = $derived(result.release)}
 				<p class="match" in:fade={{ duration: 200 }}>
@@ -745,69 +693,42 @@
 						.filter(Boolean)
 						.join(' · ')}
 					<span class="how">
-						{how}{#if lookedUp}<span
-								class="saved"
-								title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-							>
-								{` · looked up ${lookedUp}`}
-							</span>{/if}
+						{how}{@render saved()}
 					</span>
 				</p>
 			{:else}
 				<p class="stage">
 					{result?.candidates.length
 						? 'No confident MusicBrainz match found.'
-						: 'No MusicBrainz match found.'}{#if lookedUp}<span
-							class="saved"
-							title="Cached results from AcoustID and MusicBrainz. Refresh to query again."
-						>
-							{` · looked up ${lookedUp}`}
-						</span>{/if}
+						: 'No MusicBrainz match found.'}{@render saved()}
 				</p>
 			{/if}
 		</div>
 		<div class="head-actions">
 			{#if lookup?.state === 'failed'}
-				<button
-					class="btn sm"
-					onclick={() => identify(true)}
-					title="Retry using cached lookup data"
-				>
+				<button class="btn sm" onclick={() => identify()}>
 					<RotateCcw size={14} /> Retry
 				</button>
-				<button
-					class="btn sm square"
-					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
-					aria-label="Look up again"
-				>
-					<RefreshCw size={14} />
-				</button>
-			{:else if result?.release}
-				<a
-					class="btn sm"
-					href="https://musicbrainz.org/release/{result.release.id}"
-					target="_blank"
-					rel="noreferrer"
-					title="Open release on MusicBrainz"
-				>
-					MusicBrainz <ExternalLink size={13} />
-				</a>
-				<button
-					class="btn sm square"
-					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
-					aria-label="Look up again"
-				>
-					<RefreshCw size={14} />
-				</button>
 			{:else if result}
+				{const release = $derived(result.release)}
+				{#if release}
+					<a
+						class="btn sm"
+						href="https://musicbrainz.org/release/{release.id}"
+						target="_blank"
+						rel="noreferrer"
+					>
+						MusicBrainz <ExternalLink size={13} />
+					</a>
+				{/if}
 				<button
-					class="btn sm"
+					class={['btn sm', { square: release }]}
 					onclick={() => relook(true)}
-					title="Query AcoustID and MusicBrainz again (bypass cache)"
+					data-tip={release && 'Look up again'}
+					aria-label="Look up again"
 				>
-					<RefreshCw size={14} /> Look up again
+					<RefreshCw size={14} />
+					{#if !release}Look up again{/if}
 				</button>
 			{/if}
 		</div>
@@ -830,30 +751,22 @@
 		{/if}
 		{#if result.romanization}
 			<div class="script" in:fade={{ duration: 200 }}>
-				<div class="segmented" role="radiogroup" aria-label="Script for titles and names">
-					<button
-						role="radio"
-						aria-checked={result.romanization.applied}
-						class={{ on: result.romanization.applied }}
-						onclick={() => setScript(true)}
-					>
-						<Languages size={13} /> Romanized
-					</button>
-					<button
-						role="radio"
-						aria-checked={!result.romanization.applied}
-						class={{ on: !result.romanization.applied }}
-						onclick={() => setScript(false)}
-					>
-						Original script
-					</button>
-				</div>
-				<span class="script-note">{scriptNote}</span>
+				<Segmented
+					label="Script for titles and names"
+					options={[
+						{ value: true, label: 'Romanized', icon: Languages },
+						{ value: false, label: 'Original script' }
+					]}
+					bind:value={() => result!.romanization!.applied, setScript}
+				/>
+				{#if result.romanization.left}
+					<span class="script-note">{result.romanization.left} kept in the original script</span>
+				{/if}
 			</div>
 		{/if}
 		<!-- Not for a release that's only by someone else: its own note says so. -->
 		{#if result.release && (result.release.track_count !== tracks.length || unpaired.length)}
-			<p class="note warn" transition:slide={{ duration: 200 }}>
+			<p class="note warn icon-line" transition:slide={{ duration: 200 }}>
 				<TriangleAlert size={14} />
 				<span>
 					{#if result.release.track_count !== tracks.length}
@@ -862,46 +775,44 @@
 						{tracks.length}. It may be a single, compilation, or box set, so nothing is selected by
 						default. Pick another release above if one matches better.
 					{:else}
-						{unpaired.length} album {unpaired.length === 1 ? 'track' : 'tracks'} couldn't be matched to
-						this release, so nothing is selected by default.
+						Couldn't match {unpaired.length < tracks.length ? unpairedTitles : 'any track'} to this release,
+						so nothing is selected by default.
 					{/if}
 				</span>
 			</p>
 		{/if}
 		{#each result.notes as note (note)}
-			<p class="note"><Info size={14} /> <span>{note}</span></p>
+			<p class="note icon-line"><Info size={14} /> <span>{note}</span></p>
 		{/each}
-		{#if unpaired.length && unpaired.length < tracks.length}
-			<p class="note">
+		{#if unpaired.length && unpaired.length < tracks.length && result.release?.track_count !== tracks.length}
+			<p class="note icon-line">
 				<Info size={14} />
 				<span>
-					Not matched on this release, so only album-wide tags are suggested for {unpaired
-						.map((t) => t.title || t.file_name)
-						.join(', ')}.
+					Not matched on this release, so only album-wide tags are suggested for {unpairedTitles}.
 				</span>
 			</p>
 		{/if}
 		{#if result.release && missingRows.length}
 			<div class="missing" transition:slide={{ duration: 200 }}>
-				<p class="note">
+				<p class="note icon-line">
 					<ListX size={14} />
 					<span>
-						{missingCount} of {result.release.track_count} release
-						{result.release.track_count === 1 ? 'track' : 'tracks'}
-						{missingCount === 1 ? "isn't" : "aren't"} in this album{unpaired.length
-							? ` (or ${missingCount === 1 ? "wasn't" : "weren't"} matched)`
-							: ''}:
+						Release tracks not found in this album: {trackCount(missingRows)} of {result.release
+							.track_count}
 					</span>
 				</p>
 				<ol class="missing-list">
-					{#each missingRows.slice(0, MISSING_SHOWN) as m (m.key)}
+					{#each missingRows.slice(0, MISSING_SHOWN) as m (m.position)}
 						{@render missingRow(m)}
 					{/each}
 				</ol>
 				{#if missingRows.length > MISSING_SHOWN}
-					<ShowAll label="Show all missing tracks" count={missingHidden}>
+					<ShowAll
+						label="Show all missing tracks"
+						count={trackCount(missingRows.slice(MISSING_SHOWN))}
+					>
 						<ol class="missing-list">
-							{#each missingRows.slice(MISSING_SHOWN) as m (m.key)}
+							{#each missingRows.slice(MISSING_SHOWN) as m (m.position)}
 								{@render missingRow(m)}
 							{/each}
 						</ol>
@@ -931,7 +842,7 @@
 
 			{#if albumRows.length || artRow}
 				<div class="group">
-					<h4>Album-wide</h4>
+					<h4 class="eyebrow">Album-wide</h4>
 					{#if artRow}{@render artSuggestion()}{/if}
 					{#each albumRows as row (row.key)}
 						{@render suggestion(row, scopeText(row))}
@@ -941,12 +852,12 @@
 
 			{#if trackGroups.length}
 				<div class="group">
-					<h4>Tracks</h4>
+					<h4 class="eyebrow">Tracks</h4>
 					{#each trackGroups as g (g.track.id)}
 						<div class="track">
 							<span class="track-head">
 								<span class="pos tabular">{g.match?.position ?? '–'}</span>
-								<span class="track-title">{g.track.title || g.track.file_name}</span>
+								<span class="track-title truncate">{g.track.title || g.track.file_name}</span>
 								{#if g.match?.via === 'position'}<span class="via">
 										matched by track number
 									</span>{:else if g.match?.via === 'title'}<span class="via">
@@ -1027,13 +938,6 @@
 		display: grid;
 		gap: 2px;
 	}
-	h3 {
-		margin: 0;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
-	}
 	.stage,
 	.match,
 	.facts {
@@ -1042,14 +946,7 @@
 		color: var(--text-2);
 	}
 	.stage.error {
-		display: flex;
-		gap: 6px;
-		align-items: flex-start;
 		color: var(--danger);
-	}
-	.stage.error :global(svg) {
-		flex: none;
-		margin-top: 3px;
 	}
 	.match {
 		display: flex;
@@ -1111,17 +1008,11 @@
 		gap: 6px;
 	}
 	.head-actions .btn {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		height: 30px;
-		padding: 0 11px;
-		font-size: 12.5px;
 		text-decoration: none;
 	}
 	.head-actions .btn.square {
 		justify-content: center;
-		width: 30px;
+		width: 32px;
 		padding: 0;
 	}
 	.pick {
@@ -1136,16 +1027,10 @@
 		--listbox-font-size: 13px;
 	}
 	.note {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-		margin: 0;
 		font-size: 12.5px;
 		color: var(--text-2);
 	}
 	.note :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--text-3);
 	}
 	.note.warn {
@@ -1217,9 +1102,6 @@
 	h4 {
 		margin: 6px 0 4px;
 		font-size: 11.5px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
 	}
 	.track {
 		display: grid;
@@ -1244,11 +1126,6 @@
 		color: var(--text-3);
 		font-weight: 500;
 	}
-	.track-title {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
 	.via {
 		flex: none;
 		font-size: 11.5px;
@@ -1268,13 +1145,6 @@
 	}
 	.sugg:hover {
 		background: color-mix(in oklab, var(--accent) 8%, transparent);
-	}
-	.sugg input {
-		width: 15px;
-		height: 15px;
-		margin: 0;
-		accent-color: var(--accent);
-		cursor: pointer;
 	}
 	.kind {
 		color: var(--text-2);
@@ -1367,27 +1237,11 @@
 		color: var(--text-3);
 		font-weight: 400;
 	}
-	.reset {
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 22px;
-		height: 22px;
-		border-radius: 6px;
-		color: var(--text-3);
-		transition:
-			color 140ms,
-			background 140ms;
-	}
-	.reset:hover {
-		color: var(--text);
-		background: var(--surface-hover);
-	}
 	.per-track {
 		display: grid;
 		gap: 2px;
 		/* Under the tag's name, past the checkbox. */
-		margin: 0 0 4px 33px;
+		margin: 0 0 4px 36px;
 		padding-left: 10px;
 		border-left: 1px solid var(--border);
 	}
@@ -1404,7 +1258,7 @@
 		font-weight: 450;
 	}
 	.mono {
-		font-family: ui-monospace, monospace;
+		font-family: var(--mono);
 		font-size: 12px;
 	}
 	.roman {
@@ -1417,34 +1271,6 @@
 		align-items: center;
 		gap: 12px;
 		flex-wrap: wrap;
-	}
-	.segmented {
-		display: inline-flex;
-		flex: none;
-		padding: 2px;
-		border-radius: 9px;
-		background: var(--surface);
-		border: 1px solid var(--border);
-	}
-	.segmented button {
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-		height: 26px;
-		padding: 0 10px;
-		border-radius: 7px;
-		font-size: 12.5px;
-		color: var(--text-3);
-		transition:
-			background 160ms,
-			color 160ms;
-	}
-	.segmented button:hover:not(.on) {
-		color: var(--text);
-	}
-	.segmented .on {
-		background: color-mix(in oklab, var(--accent) 22%, var(--surface));
-		color: var(--text);
 	}
 	.script-note {
 		flex: 1 1 240px;
@@ -1502,15 +1328,6 @@
 	.art-error {
 		font-size: 12.5px;
 		color: var(--danger);
-	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
 	}
 	.chev {
 		display: grid;

@@ -48,20 +48,10 @@ Rectangle {
         look: tip.look
         width: Math.min(implicitWidth, 360)
         wrapMode: Text.Wrap
-        // A title can be as long as the page likes (a tag's whole value): no taller than fits the window,
-        // and cut short with an ellipsis beyond that.
-        maximumLineCount: Math.max(1, Math.min(12, Math.floor((tip.parent.height - 36) / tipLine.height)))
+        // A title can be as long as the page likes (a tag's whole value).
+        maximumLineCount: 12
         elide: Text.ElideRight
         font.pixelSize: 13
-    }
-    // One line of the tooltip's text, for counting how many fit.
-    LookText {
-        id: tipLine
-
-        visible: false
-        look: tip.look
-        text: "x"
-        font.pixelSize: tipText.font.pixelSize
     }
     Timer {
         id: tipTimer

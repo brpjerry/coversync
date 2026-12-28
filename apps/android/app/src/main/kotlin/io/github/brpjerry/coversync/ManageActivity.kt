@@ -1,7 +1,6 @@
 package io.github.brpjerry.coversync
 
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -113,11 +112,7 @@ class ManageActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.url.authority == view.url?.toUri()?.authority) return false
             if (request.url.scheme != "https" && request.url.scheme != "http") return true
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, request.url))
-            } catch (_: ActivityNotFoundException) {
-                // Nothing on this phone opens it.
-            }
+            startActivity(Intent(Intent.ACTION_VIEW, request.url))
             return true
         }
 
@@ -149,12 +144,7 @@ class ManageActivity : ComponentActivity() {
         ): Boolean {
             picking?.onReceiveValue(null)
             picking = chosen
-            try {
-                pick.launch(params.createIntent())
-            } catch (_: ActivityNotFoundException) {
-                picking = null
-                return false
-            }
+            pick.launch(params.createIntent())
             return true
         }
     }

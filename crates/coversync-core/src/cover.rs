@@ -1,15 +1,13 @@
 //! Cover discovery, thumbnails and dominant colours.
 
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
 
-use crate::art::IMAGE_EXTENSIONS;
+use crate::art::{IMAGE_EXTENSIONS, encode_jpeg};
 use crate::db::{CoverJob, CoverSource};
 use crate::{Error, Library, Result, tags};
 
@@ -50,25 +48,16 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
 
 /// The art a source points at, as stored.
 pub fn read_art(source: &CoverSource) -> Result<Vec<u8>> {
-    read(source)
-}
-
-fn read(source: &CoverSource) -> Result<Vec<u8>> {
     match source {
         CoverSource::File(p) => Ok(fs::read(p)?),
         CoverSource::Embedded(p) => tags::embedded_cover(p)?.ok_or(Error::NotFound),
     }
 }
 
-/// A cover's version: a digest of the art itself, so the same art always has
-/// the same version and different art a different one, however and whenever
-/// it was found. Thumbnails are filed under it.
+/// A cover's version: a digest of the art, so the same art keeps its version.
 fn version_of(art: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(art)[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&Sha256::digest(art)[..8])
 }
 
 /// What the cover pass found for an album.
@@ -76,12 +65,6 @@ pub struct Cover {
     pub source: CoverSource,
     pub color: String,
     pub version: String,
-}
-
-fn encode_jpeg(img: &DynamicImage) -> Result<Vec<u8>> {
-    let mut out = Cursor::new(Vec::new());
-    JpegEncoder::new_with_quality(&mut out, 84).encode_image(&img.to_rgb8())?;
-    Ok(out.into_inner())
 }
 
 fn fit(img: &DynamicImage, size: u32) -> DynamicImage {
@@ -130,12 +113,6 @@ pub fn dominant_color(img: &DynamicImage) -> String {
 impl CoverCache {
     pub fn new(dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(&dir)?;
-        // Thumbnails used to lie here directly, as `<album>-<size>.jpg`.
-        for entry in fs::read_dir(&dir)?.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
         Ok(Self { dir })
     }
 
@@ -149,7 +126,7 @@ impl CoverCache {
         static TEMP: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(path.parent().unwrap_or(&self.dir))?;
         let tmp = path.with_extension(format!("{}.tmp", TEMP.fetch_add(1, Ordering::Relaxed)));
-        let bytes = encode_jpeg(img)?;
+        let bytes = encode_jpeg(img, 84)?;
         let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, path));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -174,24 +151,24 @@ impl CoverCache {
         }
     }
 
-    fn find_source(job: &CoverJob) -> Option<CoverSource> {
+    /// The album's art and where it is.
+    fn find_art(job: &CoverJob) -> Option<(CoverSource, Result<Vec<u8>>)> {
         let track_dir = job.first_track.parent();
-        folder_image(&job.album_dir)
-            .or_else(|| track_dir.and_then(folder_image))
-            .map(CoverSource::File)
-            .or_else(|| {
-                tags::embedded_cover(&job.first_track)
-                    .ok()
-                    .flatten()
-                    .map(|_| CoverSource::Embedded(job.first_track.clone()))
-            })
+        let file = folder_image(&job.album_dir).or_else(|| track_dir.and_then(folder_image));
+        if let Some(file) = file {
+            let source = CoverSource::File(file);
+            let art = read_art(&source);
+            return Some((source, art));
+        }
+        let art = tags::embedded_cover(&job.first_track).ok()??;
+        Some((CoverSource::Embedded(job.first_track.clone()), Ok(art)))
     }
 
     /// Locate the cover, pre-render the grid thumbnail and pick its colour.
     /// Thumbnails of any other art the album had are removed.
     pub fn analyze(&self, job: &CoverJob) -> Option<Cover> {
-        let found = Self::find_source(job).and_then(|source| {
-            let rendered = read(&source).and_then(|art| {
+        let found = Self::find_art(job).and_then(|(source, art)| {
+            let rendered = art.and_then(|art| {
                 let thumb = fit(&image::load_from_memory(&art)?, SIZES[1]);
                 let version = version_of(&art);
                 let path = self.path(&job.album_id, &version, SIZES[1]);
@@ -243,7 +220,7 @@ impl CoverCache {
         }
         // Filed under the art there is now, which may have been replaced
         // since the last scan.
-        let art = read(&source)?;
+        let art = read_art(&source)?;
         let version = version_of(&art);
         let path = self.path(album_id, &version, bucket);
         if !path.exists() {
@@ -258,11 +235,9 @@ mod tests {
     use super::*;
     use image::{Rgb, RgbImage};
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-cover-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("A")).unwrap();
+    fn scratch() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("A")).unwrap();
         dir
     }
 
@@ -282,18 +257,16 @@ mod tests {
 
     #[test]
     fn the_version_follows_the_art_whatever_the_signature() {
-        let dir = temp_dir("version");
-        fs::create_dir_all(dir.join("cache")).unwrap();
-        fs::write(dir.join("cache/a-512.jpg"), b"old layout").unwrap();
+        let dir = scratch();
+        let dir = dir.path();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        assert!(!dir.join("cache/a-512.jpg").exists());
-        paint(&dir, [200, 40, 40]);
-        let red = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [200, 40, 40]);
+        let red = cache.analyze(&job(dir)).unwrap();
         // Looked at again (say it left the index and came back): same art, same version.
-        assert_eq!(cache.analyze(&job(&dir)).unwrap().version, red.version);
+        assert_eq!(cache.analyze(&job(dir)).unwrap().version, red.version);
         assert!(cache.path("a", &red.version, 512).exists());
-        paint(&dir, [20, 200, 40]);
-        let green = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [20, 200, 40]);
+        let green = cache.analyze(&job(dir)).unwrap();
         assert_ne!(green.version, red.version);
         assert!(!cache.path("a", &red.version, 512).exists());
         assert!(cache.path("a", &green.version, 512).exists());
@@ -301,7 +274,8 @@ mod tests {
 
     #[test]
     fn a_failed_write_leaves_no_temporary_file() {
-        let dir = temp_dir("tmpfiles");
+        let dir = scratch();
+        let dir = dir.path();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
         // Renaming onto a directory fails after the temporary file is written.
         let target = cache.path("a", "v", 256);
@@ -318,14 +292,15 @@ mod tests {
     #[test]
     fn a_cache_that_cant_be_written_keeps_the_cover() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = temp_dir("readonly");
+        let dir = scratch();
+        let dir = dir.path();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        paint(&dir, [200, 40, 40]);
+        paint(dir, [200, 40, 40]);
         let lock = |mode| fs::set_permissions(dir.join("cache"), fs::Permissions::from_mode(mode));
         lock(0o555).unwrap();
         // Root writes regardless, and there's nothing to test.
         let writable = fs::write(dir.join("cache/probe"), b"").is_ok();
-        let cover = cache.analyze(&job(&dir));
+        let cover = cache.analyze(&job(dir));
         lock(0o755).unwrap();
         if writable {
             return;
@@ -336,18 +311,19 @@ mod tests {
 
     #[test]
     fn only_the_rendering_a_url_names_is_kept_for_good() {
-        let dir = temp_dir("thumbs");
+        let dir = scratch();
+        let dir = dir.path();
         let lib = Library::open(&dir.join("db.sqlite3")).unwrap();
         let cache = CoverCache::new(dir.join("cache")).unwrap();
-        paint(&dir, [200, 40, 40]);
-        let red = cache.analyze(&job(&dir)).unwrap();
+        paint(dir, [200, 40, 40]);
+        let red = cache.analyze(&job(dir)).unwrap();
         lib.set_cover("a", Some(&red), "5:1").unwrap();
         let (path, current) = cache.thumbnail(&lib, "a", 256, Some(&red.version)).unwrap();
         assert!(current && path.exists());
         assert!(!cache.thumbnail(&lib, "a", 256, None).unwrap().1);
         // The art is replaced before a scan sees it: the URL of the old art
         // gets the new, but not to keep.
-        paint(&dir, [20, 200, 40]);
+        paint(dir, [20, 200, 40]);
         let (path, current) = cache
             .thumbnail(&lib, "a", 1024, Some(&red.version))
             .unwrap();

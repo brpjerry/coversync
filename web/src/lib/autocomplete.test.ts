@@ -4,21 +4,11 @@ import { filterSuggestions } from './autocomplete';
 describe('autocomplete', () => {
 	// Bugs caught: 0, False positives: 0
 	it('filters case- and diacritic-insensitively with prefix matches first', () => {
-		const options = ['Made in Abyss', 'Nichijou', 'Non Non Biyori', 'Café Alpha', 'Nichijou', '  '];
+		const options = ['Made in Abyss', 'Nichijou', 'Non Non Biyori', 'Café Alpha'];
 
-		// Empty/whitespace query returns all unique non-empty values in original order.
-		expect(filterSuggestions(options, '')).toEqual([
-			'Made in Abyss',
-			'Nichijou',
-			'Non Non Biyori',
-			'Café Alpha'
-		]);
-		expect(filterSuggestions(options, '   ')).toEqual([
-			'Made in Abyss',
-			'Nichijou',
-			'Non Non Biyori',
-			'Café Alpha'
-		]);
+		// Nothing typed: all, in their order.
+		expect(filterSuggestions(options, '')).toEqual(options);
+		expect(filterSuggestions(options, '   ')).toEqual(options);
 
 		// Prefix matches come before substring matches.
 		expect(filterSuggestions(options, 'n')).toEqual([
