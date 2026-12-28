@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// Which folder a file was found in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Collection {
     /// Unmanaged files in the Inbox folder.
@@ -77,10 +78,6 @@ pub struct Incomplete {
     pub tracks: Vec<Gap>,
     /// Discs missing below the album's last one.
     pub discs: Vec<u32>,
-    /// At least this many more tracks missing than the gaps hold, by a total
-    /// for the whole album that every disc has, on no disc in particular.
-    #[serde(skip_serializing_if = "is_zero")]
-    pub unplaced: u32,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -130,11 +127,6 @@ pub struct Track {
     /// Path relative to the library root it was found under.
     pub rel_path: String,
     pub collection: Collection,
-    /// Paths (like `rel_path`) a tag save moved this Library track from,
-    /// under the same id: a client that knew it at one of them still has it.
-    /// Only an album's details list them.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub moved_from: Vec<String>,
     /// True when hidden in the Library by Library setup's hide-tracks rules.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -146,85 +138,38 @@ pub struct AlbumDetail {
     pub album: Album,
     pub dir: String,
     pub tracks: Vec<Track>,
-    /// Changes whenever any of the album's tracks is written, or a track
-    /// joins or leaves it: a digest of its tracks' ids and change counters
-    /// (excluding hash publication), and for a Library album, the Library's id. A tag save
-    /// sends it, to be told when the album has changed since.
+    /// Changes whenever any of the album's tracks is written, joins or leaves,
+    /// but not when a file's hash is published. A tag save sends it, to be told
+    /// when the album has changed since.
     pub version: String,
     /// A Library album whose import can be undone (see
     /// [`Library::import_links`](crate::Library::import_links)).
     pub undo_import: bool,
+    /// The last tag save (or move to fit the folder structure) of a Library
+    /// album, if it can be undone (see
+    /// [`Library::undoable_save`](crate::Library::undoable_save)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_save: Option<Save>,
+}
+
+/// A tag save, or a move to fit the folder structure, that can be undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Save {
+    pub id: i64,
+    /// Unix time, in seconds.
+    pub saved_at: i64,
+    /// It wrote tags; otherwise it only moved files.
+    pub wrote: bool,
 }
 
 /// Which Library an index is of, and how far its changes go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LibraryVersion {
-    /// A random UUID, made with the Library's database. Another id is
-    /// another Library, whose counter says nothing about this one's. A
-    /// Library restored from an older copy gets a new one from an
-    /// installation that saw its counter get further.
+    /// A random UUID.
     pub id: String,
-    /// The change counter, which goes up with every change to the Library's
-    /// tracks. Lower than a client saw before, under the same id, means the
-    /// Library was restored from an older copy somewhere that didn't know
-    /// the later state.
+    /// Goes up with every change to the Library's tracks. Lower than before
+    /// once the Library is restored from an older copy.
     pub generation: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct InboxVersion {
-    /// The Inbox's change counter: it goes up whenever its tracks change or
-    /// files are hidden or shown again.
-    pub generation: i64,
-}
-
-/// Where both indexes stand.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IndexVersions {
-    /// None while no Library folder is set up.
-    pub library: Option<LibraryVersion>,
-    pub inbox: InboxVersion,
-}
-
-/// A Library track written after the generation asked about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangedTrack {
-    pub id: i64,
-    /// Relative to the Library folder.
-    pub path: String,
-    pub album_id: String,
-    pub generation: i64,
-}
-
-/// A track that left the Library. A file may since have come back at the
-/// same path: that is a new track, under a new id, listed among the
-/// changed tracks (see [`LibraryChanges`] for the order to apply them in).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemovedTrack {
-    /// The id the track had.
-    pub id: i64,
-    /// Relative to the Library folder.
-    pub path: String,
-    pub album_id: String,
-    pub generation: i64,
-    /// Unix seconds.
-    pub removed_at: i64,
-}
-
-/// What changed in the Library after a generation, each list earliest
-/// change first. Apply them in generation order, and within a generation,
-/// the removals before the tracks. A track a tag save moved keeps its id and
-/// is listed at its new path, with no removal for its old one: a client
-/// moves its copy (tracks can trade paths in one generation). A track listed is one still in the
-/// Library, written after any removal of its id or path, and a removal and
-/// a track can share a generation: an older coversyncd stamps all its
-/// changes one above the counter, so its deleting a track and writing one
-/// at the same path, or under the reused highest id, land together.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LibraryChanges {
-    pub library: LibraryVersion,
-    pub tracks: Vec<ChangedTrack>,
-    pub removed: Vec<RemovedTrack>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -260,30 +205,4 @@ pub struct KindCoverage {
     pub tracks: u32,
     /// Albums where every track has a value for this kind.
     pub albums: u32,
-}
-
-/// A partial tag update. `None` leaves a field untouched; `Some("")` clears it.
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct TagEdit {
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub album: Option<String>,
-    pub album_artist: Option<String>,
-    pub track_no: Option<String>,
-    pub disc_no: Option<String>,
-    pub year: Option<String>,
-    pub genre: Option<String>,
-}
-
-impl TagEdit {
-    pub fn is_empty(&self) -> bool {
-        self.title.is_none()
-            && self.artist.is_none()
-            && self.album.is_none()
-            && self.album_artist.is_none()
-            && self.track_no.is_none()
-            && self.disc_no.is_none()
-            && self.year.is_none()
-            && self.genre.is_none()
-    }
 }

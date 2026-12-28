@@ -1,11 +1,9 @@
-import java.io.File
 import java.util.Properties
-import javax.inject.Inject
-import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 val repository: File = rootDir.parentFile.parentFile
@@ -26,7 +24,7 @@ fun signingSecret(property: String, environment: String): String? =
     (keystoreProperties.getProperty(property) ?: System.getenv(environment))?.takeIf { it.isNotBlank() }
 
 val releaseKeystore = signingSecret("storeFile", "RELEASE_STORE_FILE")
-    ?.let { path -> File(path).takeIf(File::isAbsolute) ?: rootProject.file(path) }
+    ?.let { path -> rootProject.file(path) }
 
 android {
     namespace = "io.github.brpjerry.coversync"
@@ -81,10 +79,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-}
-
-kotlin {
-    jvmToolchain(17)
 }
 
 /** crates/coversync-ffi: the libraries and their Kotlin side. */
@@ -147,12 +141,19 @@ val verifier = Regex("""name = "rustls-platform-verifier-android"\nversion = "([
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.work.runtime)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.guava)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.okhttp)
+    implementation(libs.coil.compose)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.jna) { artifact { type = "aar" } }
     implementation(libs.rustls.platform.verifier) { version { strictly(verifier) } }
     implementation(libs.zxing.embedded)

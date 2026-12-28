@@ -6,45 +6,40 @@ use serde::{Deserialize, Serialize};
 
 /// What happens to an Inbox file when it is ingested into the Library.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum IngestMode {
     /// The Library gets a copy; the original stays on disk, hidden from the Inbox.
     #[default]
     Copy,
-    /// The file itself moves into the Library directory.
+    /// The Library gets a copy; the original goes to the trash folder, or is
+    /// deleted for good without one.
     Move,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct InboxSetup {
-    #[serde(default)]
     pub ingest: IngestMode,
     /// Absolute path of the folder scanned for unmanaged music.
-    #[serde(default)]
     pub folder: Option<String>,
     /// Where uploaded albums go, if not `Uploads` in the Inbox folder: an
     /// absolute path, inside the Inbox folder or apart from it. One apart is
     /// scanned as part of the Inbox.
-    #[serde(default)]
     pub uploads: Option<String>,
     /// Empty tags filled with safe assumptions on import.
-    #[serde(default)]
     pub autofill: crate::autofill::Autofill,
-    #[serde(default)]
     pub suggestions: Suggestions,
-    /// Preserve modification date: an imported album keeps the date it has
-    /// in the Inbox (its newest file's modification time) as its date added
-    /// in the Library, instead of the import time, so Recently added lists
-    /// the Library in the Inbox's order.
-    #[serde(default)]
+    /// Preserve modification date: an imported album keeps its date in the
+    /// Inbox (its newest file's modification time) as its date added in the
+    /// Library.
     pub keep_added: bool,
-    /// Where deleted albums go, an absolute path apart from the Inbox,
-    /// uploads and Library folders; kept there `trash_days`, then deleted
-    /// for good. None: deleting an album deletes its files outright.
-    #[serde(default)]
+    /// Where deleted albums and the originals of Move imports are kept for
+    /// `trash_days`: an absolute path apart from the Inbox, uploads and Library
+    /// folders. None: they're deleted outright.
     pub trash: Option<String>,
-    /// Days a deleted album stays in the trash folder.
-    #[serde(default = "trash_days")]
+    /// Days an album stays in the trash folder, and what a tag save replaced
+    /// is kept to undo it (that, with or without a trash folder).
     pub trash_days: u32,
 }
 
@@ -68,45 +63,19 @@ pub const DEFAULT_TRASH_DAYS: u32 = 30;
 /// The most days Inbox setup keeps a deleted album: ten years.
 pub const MAX_TRASH_DAYS: u32 = 3650;
 
-fn trash_days() -> u32 {
-    DEFAULT_TRASH_DAYS
-}
-
 /// Smart suggestions: identify albums on MusicBrainz when importing and
 /// offer its tags. The AcoustID API key is stored apart from these settings
 /// (see `Library::acoustid_key`) and never sent back to the browser.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Suggestions {
-    #[serde(default)]
     pub enabled: bool,
     /// For releases whose titles and names don't sort A–Z (Japanese, Korean,
     /// Cyrillic…), suggest MusicBrainz's romanized or English ones.
-    #[serde(default)]
     pub prefer_english: bool,
     /// With `prefer_english`: people's names romanized from Chinese, Japanese
     /// or Korean put the family name first ("Nishikino Maki").
-    #[serde(default)]
     pub family_name_first: bool,
-    /// Keep AcoustID's and MusicBrainz's answers in the server's
-    /// `LookupCache`, so an album is looked up once.
-    /// Off, every lookup asks both services and nothing is read or saved.
-    #[serde(default = "yes")]
-    pub save_lookups: bool,
-}
-
-impl Default for Suggestions {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            prefer_english: false,
-            family_name_first: false,
-            save_lookups: true,
-        }
-    }
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// Check an AcoustID application API key as typed; None clears it.
@@ -134,7 +103,7 @@ impl InboxSetup {
         self.trash = crate::rules::folder_setting(self.trash, "trash folder")?;
         if !(1..=MAX_TRASH_DAYS).contains(&self.trash_days) {
             return Err(crate::Error::Invalid(format!(
-                "Deleted albums can be kept in the trash folder for 1 to {MAX_TRASH_DAYS} days."
+                "Deleted albums and tag saves can be kept for 1 to {MAX_TRASH_DAYS} days."
             )));
         }
         Ok(self)
@@ -166,91 +135,87 @@ pub fn resolved(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
-/// `inner` is `outer` or inside it, as resolved paths.
-fn within(inner: &Path, outer: &Path) -> bool {
-    inner.starts_with(outer)
-}
-
-/// The Inbox and Library folders must not contain one another, or each
-/// would show up in the other.
-pub fn check_folders(inbox: Option<&str>, library: Option<&str>) -> crate::Result<()> {
-    let (Some(a), Some(b)) = (inbox, library) else {
-        return Ok(());
-    };
-    let (a, b) = (resolved(Path::new(a)), resolved(Path::new(b)));
-    if within(&a, &b) || within(&b, &a) {
-        return Err(crate::Error::Invalid(
-            "The Inbox and Library folders can't be the same or nested inside each other.".into(),
-        ));
-    }
-    Ok(())
-}
-
-/// The uploads folder (the one set in Inbox setup, or `Uploads` in the
-/// Inbox folder) is part of the Inbox: inside the Inbox folder, or apart
-/// from it and from the Library folder. One holding the Inbox folder would
-/// scan it twice. Links are followed, as the scan follows them.
+/// The Inbox, uploads, trash and Library folders are apart from one another:
+/// one inside another would be scanned twice, or emptied with the trash. Only
+/// uploads may go into the Inbox folder, or be it. Links are followed, as the
+/// scan follows them.
 #[cfg(feature = "server")]
-pub fn check_uploads(
-    uploads: Option<&str>,
-    inbox: Option<&str>,
-    library: Option<&str>,
-) -> crate::Result<()> {
-    let uploads = uploads
-        .map(PathBuf::from)
-        .or_else(|| inbox.map(|i| Path::new(i).join(crate::upload::DEFAULT_FOLDER)));
-    let Some(u) = uploads.as_deref().map(resolved) else {
-        return Ok(());
-    };
-    if let Some(i) = inbox.map(|i| resolved(Path::new(i)))
-        && within(&i, &u)
-        && i != u
+pub fn check_folders(setup: &InboxSetup, library: Option<&str>) -> crate::Result<()> {
+    let at = |folder: Option<&str>| folder.map(|f| resolved(Path::new(f)));
+    let (inbox, library) = (at(setup.folder.as_deref()), at(library));
+    let uploads = setup.uploads_folder().as_deref().map(resolved);
+    let trash = at(setup.trash.as_deref());
+    for (a, first, b, second) in [
+        ("Inbox", &inbox, "Library", &library),
+        ("uploads", &uploads, "Library", &library),
+        ("trash", &trash, "Inbox", &inbox),
+        ("trash", &trash, "uploads", &uploads),
+        ("trash", &trash, "Library", &library),
+    ] {
+        if let (Some(first), Some(second)) = (first, second)
+            && (first.starts_with(second) || second.starts_with(first))
+        {
+            return Err(crate::Error::Invalid(format!(
+                "The {a} folder and the {b} folder can't be the same or nested inside each other."
+            )));
+        }
+    }
+    if let (Some(inbox), Some(uploads)) = (inbox, uploads)
+        && inbox != uploads
+        && inbox.starts_with(uploads)
     {
         return Err(crate::Error::Invalid(
             "The uploads folder can't contain the Inbox folder. Choose a folder inside the Inbox folder or separate from it."
                 .into(),
         ));
     }
-    if let Some(l) = library.map(|l| resolved(Path::new(l)))
-        && (within(&u, &l) || within(&l, &u))
-    {
-        return Err(crate::Error::Invalid(
-            "The uploads folder and the Library folder can't be the same or nested inside each other."
-                .into(),
-        ));
-    }
     Ok(())
 }
 
-/// The trash folder is apart from the Inbox, uploads and Library folders
-/// (`uploads` as it's used: set, or `Uploads` in the Inbox folder): one
-/// inside them would be scanned, deleted albums and all, and one holding
-/// them would be emptied around them. Links are followed, as the scan
-/// follows them.
-pub fn check_trash(
-    trash: Option<&str>,
-    inbox: Option<&str>,
-    uploads: Option<&Path>,
-    library: Option<&str>,
-) -> crate::Result<()> {
-    let Some(t) = trash.map(|t| resolved(Path::new(t))) else {
+/// The uploads and trash folders (`name` says which) are made when first
+/// used, but not the folders above them: a missing Inbox folder or an
+/// unmounted disk isn't made up.
+#[cfg(feature = "server")]
+pub fn check_parent(folder: &Path, name: &str) -> crate::Result<()> {
+    if folder.is_dir() || folder.parent().is_some_and(Path::is_dir) {
         return Ok(());
-    };
-    let others = [
-        (inbox.map(Path::new), "Inbox"),
-        (uploads, "uploads"),
-        (library.map(Path::new), "Library"),
-    ];
-    for (folder, name) in others {
-        if let Some(f) = folder.map(resolved)
-            && (within(&t, &f) || within(&f, &t))
-        {
-            return Err(crate::Error::Invalid(format!(
-                "The trash folder and the {name} folder can't be the same or nested inside each other."
-            )));
-        }
     }
-    Ok(())
+    Err(crate::Error::Invalid(format!(
+        "Parent directory of the {name} folder {} doesn't exist. Check the {name} folder in Inbox setup.",
+        folder.display()
+    )))
+}
+
+/// An error writing into the uploads or trash folder: one coversyncd can't
+/// write to is [`crate::Error::ReadOnly`], and a full disk
+/// [`crate::Error::NoSpace`].
+#[cfg(feature = "server")]
+pub(crate) fn folder_error(e: std::io::Error, folder: &Path, name: &str) -> crate::Error {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied => {
+            crate::Error::ReadOnly(format!(
+                "coversyncd can't write to the {name} folder {} ({e}). Choose a writable folder in Inbox setup.",
+                folder.display()
+            ))
+        }
+        ErrorKind::StorageFull => crate::Error::NoSpace(format!(
+            "The disk containing the {name} folder {} is full.",
+            folder.display()
+        )),
+        _ => e.into(),
+    }
+}
+
+/// Names that are coversync's own, in any case: its database's folder,
+/// uploads being staged, a device's own folder, a trashed album's marker, and
+/// files a save keeps beside the album's while it works (`.coversync-tmp-*`
+/// copies and `.coversync-move-*` files waiting to move).
+#[cfg(feature = "server")]
+pub(crate) fn own(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes()
+        .to_ascii_lowercase()
+        .starts_with(b".coversync")
 }
 
 /// Inbox files hidden because they were already copied into the Library.
@@ -265,26 +230,10 @@ pub struct HiddenStats {
 mod tests {
     use super::*;
 
-    #[test]
-    fn setups_saved_before_keep_the_import_time() {
-        let old: InboxSetup = serde_json::from_str(r#"{"ingest":"copy"}"#).unwrap();
-        assert!(!old.keep_added);
-        let on: InboxSetup = serde_json::from_str(r#"{"keep_added":true}"#).unwrap();
-        assert!(on.keep_added);
-    }
-
-    // A setup saved before the trash folder deletes outright and keeps 30
-    // days; the days are checked, and a trash folder must be apart from
-    // the Inbox, uploads and Library folders, either way round.
+    // A trash folder is an absolute path or none, and the days are checked.
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_trash_folder_is_optional_and_apart() {
-        let old: InboxSetup = serde_json::from_str(r#"{"ingest":"copy"}"#).unwrap();
-        assert_eq!(
-            (old.trash.as_deref(), old.trash_days),
-            (None, DEFAULT_TRASH_DAYS)
-        );
-        assert_eq!(InboxSetup::default().trash_days, DEFAULT_TRASH_DAYS);
+    fn the_trash_folder_is_optional() {
         let with = |trash: &str, days| InboxSetup {
             trash: Some(trash.into()),
             trash_days: days,
@@ -298,28 +247,39 @@ mod tests {
         assert!(with("t", 7).normalize().is_err());
         assert!(with("/t", 0).normalize().is_err());
         assert!(with("/t", MAX_TRASH_DAYS + 1).normalize().is_err());
+    }
 
-        let up = Path::new("/m/up");
-        let check = |t| check_trash(Some(t), Some("/m/in"), Some(up), Some("/m/lib"));
-        for bad in ["/m/in/t", "/m/lib/t", "/m/up/t", "/m", "/m/in"] {
-            assert!(check(bad).is_err(), "{bad}");
-        }
-        assert!(check("/m/trash").is_ok());
-        assert!(check_trash(None, Some("/m"), None, None).is_ok());
+    // What a setup saved by an older version lacks is read as this.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn an_empty_setup_has_the_defaults() {
+        let empty: InboxSetup = serde_json::from_str("{}").unwrap();
+        let defaults = InboxSetup {
+            ingest: IngestMode::Copy,
+            folder: None,
+            uploads: None,
+            autofill: crate::autofill::Autofill::default(),
+            suggestions: Suggestions {
+                enabled: false,
+                prefer_english: false,
+                family_name_first: false,
+            },
+            keep_added: false,
+            trash: None,
+            trash_days: 30,
+        };
+        assert_eq!(empty, defaults);
     }
 
     #[test]
-    fn defaults_to_copy_and_uses_lowercase_names() {
-        assert_eq!(InboxSetup::default().ingest, IngestMode::Copy);
+    fn import_modes_have_lowercase_names() {
         let parsed: InboxSetup = serde_json::from_str(r#"{"ingest":"move"}"#).unwrap();
         assert_eq!(parsed.ingest, IngestMode::Move);
-        let empty: InboxSetup = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty.ingest, IngestMode::Copy);
         assert!(serde_json::from_str::<InboxSetup>(r#"{"ingest":"link"}"#).is_err());
     }
 
     #[test]
-    fn folders_must_be_absolute_and_apart() {
+    fn folders_must_be_absolute() {
         let s = InboxSetup {
             folder: Some(" /data/Music/ ".into()),
             ..Default::default()
@@ -338,11 +298,44 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(blank.normalize().unwrap().folder, None);
-        assert!(check_folders(Some("/m"), Some("/m/lib")).is_err());
-        assert!(check_folders(Some("/m/in"), Some("/m")).is_err());
-        assert!(check_folders(Some("/m"), Some("/m")).is_err());
-        assert!(check_folders(Some("/m"), Some("/music")).is_ok());
-        assert!(check_folders(None, Some("/m")).is_ok());
+    }
+
+    /// Whether these Inbox, uploads, trash and Library folders go together.
+    #[cfg(feature = "server")]
+    fn apart(
+        inbox: Option<&str>,
+        uploads: Option<&str>,
+        trash: Option<&str>,
+        library: Option<&str>,
+    ) -> bool {
+        let setup = InboxSetup {
+            folder: inbox.map(Into::into),
+            uploads: uploads.map(Into::into),
+            trash: trash.map(Into::into),
+            ..Default::default()
+        };
+        check_folders(&setup, library).is_ok()
+    }
+
+    // None of the Inbox, Library and trash folders may be, hold or be in
+    // another, nor may the trash with the uploads folder.
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    #[cfg(feature = "server")]
+    fn the_inbox_library_and_trash_are_apart() {
+        let inbox = |inbox, library| apart(inbox, None, None, library);
+        assert!(!inbox(Some("/m"), Some("/m/lib")));
+        assert!(!inbox(Some("/m/in"), Some("/m")));
+        assert!(!inbox(Some("/m"), Some("/m")));
+        assert!(inbox(Some("/m"), Some("/music")));
+        assert!(inbox(None, Some("/m")));
+
+        let trash = |t| apart(Some("/m/in"), Some("/m/up"), Some(t), Some("/m/lib"));
+        for bad in ["/m/in/t", "/m/lib/t", "/m/up/t", "/m", "/m/in"] {
+            assert!(!trash(bad), "{bad}");
+        }
+        assert!(trash("/m/trash"));
+        assert!(apart(Some("/m"), None, None, None));
     }
 
     #[test]
@@ -372,31 +365,29 @@ mod tests {
             ..Default::default()
         };
         assert!(rel.normalize().is_err());
-        // Saved before uploads existed.
-        let before: InboxSetup = serde_json::from_str(r#"{"folder":"/m"}"#).unwrap();
-        assert_eq!(before.uploads, None);
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn an_uploads_folder_is_inside_the_inbox_or_apart() {
         let (inbox, lib) = (Some("/m/in"), Some("/m/lib"));
-        assert!(check_uploads(None, inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/in/Up"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/in"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/up"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m/inbox"), inbox, lib).is_ok());
-        assert!(check_uploads(Some("/m"), inbox, None).is_err());
-        assert!(check_uploads(Some("/m/lib"), inbox, lib).is_err());
-        assert!(check_uploads(Some("/m/lib/Up"), inbox, lib).is_err());
-        assert!(check_uploads(Some("/m/up"), None, Some("/m/up/lib")).is_err());
+        let uploads = |uploads, inbox, library| apart(inbox, uploads, None, library);
+        assert!(uploads(None, inbox, lib));
+        assert!(uploads(Some("/m/in/Up"), inbox, lib));
+        assert!(uploads(Some("/m/in"), inbox, lib));
+        assert!(uploads(Some("/m/up"), inbox, lib));
+        assert!(uploads(Some("/m/inbox"), inbox, lib));
+        assert!(!uploads(Some("/m"), inbox, None));
+        assert!(!uploads(Some("/m/lib"), inbox, lib));
+        assert!(!uploads(Some("/m/lib/Up"), inbox, lib));
+        assert!(!uploads(Some("/m/up"), None, Some("/m/up/lib")));
     }
 
     #[test]
     #[cfg(feature = "server")]
     fn folders_are_compared_as_the_scan_sees_them() {
-        let dir = std::env::temp_dir().join(format!("coversync-aliases-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         for sub in ["Inbox", "Library"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -414,14 +405,17 @@ mod tests {
         // A link to the Library, or a folder in it through one, is the Library.
         assert_eq!(resolved(&link.join("Up")), dir.join("Library/Up"));
         let lib = Some(library.as_str());
-        assert!(check_uploads(Some(&s(&link)), Some(&inbox), lib).is_err());
-        assert!(check_uploads(Some(&s(&link.join("Up"))), Some(&inbox), lib).is_err());
-        assert!(check_folders(Some(&s(&link)), lib).is_err());
-        assert!(check_uploads(Some(&s(&dir.join("Uploads"))), Some(&inbox), lib).is_ok());
+        let uploads = |uploads: Option<&Path>| {
+            let uploads = uploads.map(s);
+            apart(Some(&inbox), uploads.as_deref(), None, lib)
+        };
+        assert!(!uploads(Some(&link)));
+        assert!(!uploads(Some(&link.join("Up"))));
+        assert!(!apart(Some(&s(&link)), None, None, lib));
+        assert!(uploads(Some(&dir.join("Uploads"))));
         // The default, Uploads in the Inbox folder, is checked too.
         std::os::unix::fs::symlink(dir.join("Library"), dir.join("Inbox/Uploads")).unwrap();
-        assert!(check_uploads(None, Some(&inbox), lib).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!uploads(None));
     }
 
     #[test]
@@ -433,21 +427,5 @@ mod tests {
         assert_eq!(acoustid_key("  ").unwrap(), None);
         assert!(acoustid_key("abc def").is_err());
         assert!(acoustid_key("key&client=x").is_err());
-        let off: InboxSetup = serde_json::from_str("{}").unwrap();
-        assert!(!off.suggestions.enabled);
-    }
-
-    #[test]
-    fn lookups_are_saved_unless_turned_off() {
-        assert!(InboxSetup::default().suggestions.save_lookups);
-        // Saved before the switch existed.
-        let before: InboxSetup =
-            serde_json::from_str(r#"{"suggestions":{"enabled":true,"prefer_english":true}}"#)
-                .unwrap();
-        assert!(before.suggestions.save_lookups);
-        let off: InboxSetup =
-            serde_json::from_str(r#"{"suggestions":{"enabled":true,"save_lookups":false}}"#)
-                .unwrap();
-        assert!(!off.suggestions.save_lookups);
     }
 }

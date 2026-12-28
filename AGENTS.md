@@ -4,12 +4,12 @@
 - Before working, read `AGENTS.local.md` at the repository root if it exists for local deployment and development workflow rules.
 
 ## Repository layout
-- `crates/coversync-core`: Core library (scanning, tagging, MusicBrainz/AcoustID identification, import planning, art, sync logic). Built with `--no-default-features` for client/cross-compilation targets in CI (Android, Linux musl, armv7, Windows GNU).
+- `crates/coversync-core`: Core library (scanning, tagging, MusicBrainz/AcoustID identification, import planning, art, sync logic). Built with `--no-default-features` for client/cross-compilation targets in CI (Android, Linux musl, armv7).
 - `crates/coversync-protocol`: Shared sync API request/reply types.
 - `crates/coversync-replica`: Client sync engine.
 - `crates/coversync-desktop-core`, `crates/coversync-proxy`: Shared desktop client library and local webview proxy.
 - `crates/coversync-cli`: CLI client.
-- `crates/coversync-ffi`: UniFFI bindings of pairing and the sync engine for the Android app.
+- `crates/coversync-ffi`: UniFFI bindings of pairing, the sync engine and the proxy for the Android app.
 - `crates/coversyncd`: HTTP daemon that embeds `web/build`.
 - `crates/paste`: Stands in for the unmaintained `paste` crate that `lofty` needs (not a workspace member; see README, Develop).
 - `web/`: SvelteKit SPA (`pnpm`) embedded into `coversyncd`.
@@ -34,7 +34,7 @@
   - `cargo test --locked`
   - `cargo build --locked --release`
 - Android app (run in `apps/android/` when changing it, `coversync-ffi` or the crates that uses; requires a JDK, the Android SDK and NDK r28+, and Rust's Android targets):
-  - `./bootstrap-wrapper.sh` (on a fresh checkout)
   - `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`
   - `./gradlew :app:assembleRelease` (R8 can break what only native code calls)
+- On pull requests CI leaves out the release builds of the desktop and Android apps and the Arch packages, and runs them on `main` after the merge. Run the ones a change can break before merging it: the release build of the app it touches, the packages for changes to `packaging/` or to what they install.
 - Keep `Cargo.toml` workspace version, `apps/desktop-linux/Cargo.toml` version and `packaging/arch/PKGBUILD` in sync (checked by CI).

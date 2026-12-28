@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
-	import { SvelteSet } from 'svelte/reactivity';
+	import { untrack, type Component } from 'svelte';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { fade, fly } from 'svelte/transition';
-	import { cubicOut } from 'svelte/easing';
 	import X from '@lucide/svelte/icons/x';
 	import FolderInput from '@lucide/svelte/icons/folder-input';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
@@ -23,23 +22,23 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import {
 		api,
-		ApiError,
 		coverUrl,
 		fullCoverUrl,
 		musicbrainzArtUrl,
 		type Album,
-		type CustomTag,
 		type ImportEdits,
 		type ImportPlan
 	} from '#lib/api.ts';
-	import { accent, shade } from '#lib/color.ts';
 	import { readPref, writePref } from '#lib/browse.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
+	import { setup } from '#lib/setup.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
 	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
+	import { NUMERIC } from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
+	import Dialog, { focus } from './Dialog.svelte';
 	import Listbox from './Listbox.svelte';
 
 	interface Props {
@@ -47,20 +46,8 @@
 		plan: ImportPlan;
 		/** Edits made before the dialog opened (e.g. in the album's tag editor). */
 		baseEdits?: ImportEdits;
-		label: (id: string) => string;
-		/** Kinds asked for once per album rather than per track. */
-		albumKinds: string[];
-		/** Library setup's collections, which the album can go in. */
-		collections: string[];
-		/** Custom tags configured in Library setup, always shown and editable here. */
-		customTags?: CustomTag[];
 		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
-		notEditable: string[];
-		/** Core tag kinds, shown up front among suggestions. */
-		coreKinds: string[];
-		/** Every tag kind, in catalog order. */
-		kindOrder: string[];
 		onclose: () => void;
 		/**
 		 * Runs the import (with album art chosen here, base64, how many
@@ -82,14 +69,7 @@
 		album,
 		plan,
 		baseEdits = {},
-		label,
-		albumKinds,
-		collections,
-		customTags = [],
 		customTagValues = {},
-		notEditable,
-		coreKinds,
-		kindOrder,
 		onclose,
 		onimport,
 		batch,
@@ -110,17 +90,18 @@
 	// new ones a later plan finds (e.g. switching collection into a branch
 	// that needs another tag). Fields stay once shown so typing never makes
 	// an input vanish under the cursor.
-	const initial = untrack(() => $state.snapshot(plan)) as ImportPlan;
+	const initial = untrack(() => $state.snapshot(plan));
 	const tracks = initial.tracks;
 	let failing = $state([...initial.failing]);
 	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
-	let disagree = $state(initial.disagree.filter((k) => !initial.failing.includes(k)));
+	let disagree = $state([...initial.disagree]);
+	let customTags = $derived(setup.saved.custom_tags);
 	let albumCustomIds = $derived(customTags.filter((c) => c.scope === 'album').map((c) => c.id));
 	let trackCustomIds = $derived(customTags.filter((c) => c.scope === 'track').map((c) => c.id));
 	let customIdSet = $derived(new Set(customTags.map((c) => c.id)));
 	/** Required/disagreeing album tags (excluding collection, which has its own select). */
 	let requiredAlbumCols = $derived(
-		[...failing.filter((k) => albumKinds.includes(k)), ...disagree].filter(
+		[...failing.filter((k) => setup.albumKinds.includes(k)), ...disagree].filter(
 			(k) => k !== 'collection'
 		)
 	);
@@ -130,7 +111,7 @@
 		...albumCustomIds.filter((id) => !requiredAlbumCols.includes(id))
 	]);
 	let trackCols = $derived([
-		...failing.filter((k) => !albumKinds.includes(k)),
+		...failing.filter((k) => !setup.albumKinds.includes(k)),
 		...trackCustomIds.filter((id) => !failing.includes(id))
 	]);
 	/** The date added an album keeps (Preserve modification date), as a date. */
@@ -148,136 +129,95 @@
 		}
 		return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 	}
-	const startRequiredCols = untrack(() => requiredAlbumCols);
-	const startCols = untrack(() => albumCols);
-	const startTrackCols = untrack(() => trackCols);
 	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
 	const hadCollection = consensus('collection');
 	/** The collection last picked, in this browser: the next dialog's. */
 	const COLLECTION_KEY = 'coversync.collection';
 	/** An album without one starts on the one picked last, if Library setup still has it. */
-	const last = readPref(COLLECTION_KEY, (v): v is string => typeof v === 'string', '');
-	const carried = untrack(() => (!hadCollection && collections.includes(last) && last) || '');
+	const last = readPref(COLLECTION_KEY, '');
+	const carried = untrack(
+		() => (!hadCollection && setup.saved.collections.includes(last) && last) || ''
+	);
 	/** A tag that can't be read is replaced only by what's typed or ticked here. */
 	const unreadable = (k: string) => tracks.some((t) => t.unreadable.includes(k));
-	/** Only prefill opening fields when every track already matches the opening collection choice. */
-	const prefillStart = untrack(() =>
-		tracks.every((t) => (t.values.collection ?? '') === (hadCollection || carried))
-	);
-	const prefilled = new SvelteSet(
-		startRequiredCols.filter(
-			(k) =>
-				prefillStart &&
-				!unreadable(k) &&
-				!(k === 'track_total' && initial.disagree.includes(k)) &&
-				consensus(k)
-		)
-	);
-	const savedPrefills = new Set<string>();
-	let albumValues = $state<Record<string, string>>(
-		Object.fromEntries(
-			startCols.map((k) => [
-				k,
-				startRequiredCols.includes(k)
-					? prefilled.has(k)
-						? consensus(k)
-						: ''
-					: sharedTrackValue(tracks, k)
-			])
-		)
-	);
 	/** Library setup's, and any the tracks have. */
 	let collectionChoices = $derived([
-		...new Set([...collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean))
+		...new Set(
+			[...setup.saved.collections, ...tracks.map((t) => t.values.collection ?? '')].filter(Boolean)
+		)
 	]);
 	let picked = $state(hadCollection || carried);
 	/** None if Library setup drops the one picked while the dialog is open. */
 	let collection = $derived(collectionChoices.includes(picked) ? picked : '');
 	/** A collection picked here is the next dialog's as soon as it's picked. */
 	function pickCollection(value: string) {
-		if (value !== picked) {
-			for (const k of savedPrefills) startAlbum[k] = '';
-			for (const k of [...prefilled]) {
-				if ((albumValues[k] ?? '') === (startAlbum[k] ?? '')) {
-					albumValues[k] = '';
-					startAlbum[k] = '';
-					prefilled.delete(k);
-				}
-			}
-		}
 		picked = value;
 		writePref(COLLECTION_KEY, value);
 	}
-	let trackValues = $state<Record<number, Record<string, string>>>(
-		Object.fromEntries(
-			tracks.map((t) => [
-				t.id,
-				Object.fromEntries(startTrackCols.map((k) => [k, t.values[k] ?? '']))
-			])
-		)
-	);
 
-	// What the fields held when the dialog opened (a field added since, its prefill).
-	const startAlbum: Record<string, string> = untrack(() => ({ ...albumValues }));
-	const startTrack: Record<number, Record<string, string>> = untrack(() =>
-		$state.snapshot(trackValues)
-	);
-	/** A field still holds what the dialog put in it: nothing has been typed there. */
-	const pristine = (id: number | null, k: string) =>
-		id === null
-			? (albumValues[k] ?? '') === (startAlbum[k] ?? consensus(k))
-			: (trackValues[id]?.[k] ?? '') === (startTrack[id]?.[k] ?? original(id, k));
+	/** What was typed in a field, or accepted there: by track (null: the album's) and tag. */
+	const typed = new SvelteMap<string, string>();
+	const getTyped = (id: number | null, k: string) => typed.get(`${id}:${k}`);
+	/** Without a value, the field has what it started with again. */
+	function setField(id: number | null, k: string, v?: string) {
+		if (v === undefined) typed.delete(`${id}:${k}`);
+		else typed.set(`${id}:${k}`, v);
+	}
+	const getField = (id: number | null, k: string) => getTyped(id, k) ?? startValue(id, k);
+
+	/** The album fields the first plan asks for. */
+	const asked = untrack(() => requiredAlbumCols);
+	function startValue(id: number | null, k: string) {
+		if (id !== null) return original(id, k);
+		return customIdSet.has(k) && !asked.includes(k) ? sharedTrackValue(tracks, k) : prefill(k);
+	}
+	/**
+	 * They start with the value most tracks have, as long as the album stays in the
+	 * collection its tracks have: another one may not need the tag, and the import
+	 * would write that value to every track.
+	 */
+	function prefill(k: string) {
+		const stays = tracks.every((t) => (t.values.collection ?? '') === collection);
+		const differingTotal = k === 'track_total' && initial.disagree.includes(k);
+		return asked.includes(k) && stays && !unreadable(k) && !differingTotal ? consensus(k) : '';
+	}
 
 	/** Suggestions accepted for tags without a field here, and accepted values in all. */
 	let accepted = $state<ImportEdits>({});
 	let suggested = $state(0);
 
-	/** Suggestions fill in the fields above as if typed. */
-	const getField = (id: number | null, k: string) =>
-		id === null ? (albumValues[k] ?? '') : (trackValues[id]?.[k] ?? '');
-	function setField(id: number | null, k: string, v: string, action?: 'save' | 'restore') {
-		if (id === null) {
-			if (action === 'save') {
-				if (prefilled.has(k)) savedPrefills.add(k);
-				else savedPrefills.delete(k);
-			}
-			prefilled.delete(k);
-			if (action === 'restore' && savedPrefills.delete(k)) {
-				v = startAlbum[k];
-				if (v) prefilled.add(k);
-			}
-			albumValues[k] = v;
-		} else if (trackValues[id]) {
-			trackValues[id][k] = v;
-		}
-	}
-
 	// The plan's values already include the base edits; what's typed here goes on top.
-	const base = untrack(() => $state.snapshot(baseEdits)) as ImportEdits;
+	const base = untrack(() => $state.snapshot(baseEdits));
 	let edits = $derived(
 		buildImportEdits({
 			tracks,
 			base,
 			accepted,
-			failing,
-			disagree,
 			albumCols,
-			albumCustomIds,
-			trackCustomIds,
-			customIdSet,
-			albumValues,
-			trackValues,
+			trackCols,
+			custom: customIdSet,
+			required: requiredAlbumCols,
+			value: getField,
 			collection
 		})
 	);
 
-	/** The latest plan from the server (updated as edits and collection change). */
-	let live = $state<ImportPlan>(initial);
+	let planAttempt = $state(0);
+	// Planned again as values change, for the destination preview and the
+	// server's checks, and when a batch comes back to it (the setup may have
+	// changed meanwhile).
+	const planned = new LiveAnswer(() => {
+		void planAttempt;
+		// Imported, or on its way: there's nothing left to check.
+		if (done || hidden) return;
+		const e = $state.snapshot(edits);
+		return () => api.importPlan(album.id, e);
+	});
+	/** The latest plan from the server. */
+	let live = $derived(planned.value ?? initial);
 	let liveTrackById = $derived(new Map(live.tracks.map((t) => [t.id, t])));
 	/** Library setup or the active folder-structure branch requires a collection. */
-	let collectionRequired = $derived(
-		live.kinds.includes('collection') || live.failing.includes('collection')
-	);
+	let collectionRequired = $derived(live.kinds.includes('collection'));
 	const lacking = (k: string) => (unreadable(k) ? "missing or can't be read" : 'missing');
 	const missingOnTracks = (k: string) => live.tracks.filter((t) => t.missing.includes(k)).length;
 
@@ -287,7 +227,7 @@
 	 * usable value and has no outgoing edit differing from what `live` checked.
 	 */
 	function needsValue(k: string) {
-		if (live.disagree.includes(k)) return !(albumValues[k] ?? '').trim();
+		if (live.disagree.includes(k)) return !getField(null, k).trim();
 		if (live.failing.includes(k)) {
 			return live.tracks.some((t) => trackNeedsValue(t.id, k));
 		}
@@ -298,7 +238,7 @@
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
-		const pending = edits[id]?.[k]?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') ?? '';
+		const pending = edits[id]?.[k]?.trim() ?? '';
 		return !pending || pending === (t.values[k] ?? '');
 	}
 
@@ -322,6 +262,16 @@
 	let upload = $state<Upload | null>(null);
 	/** MusicBrainz's cover, ticked among the suggestions; an upload takes its place. */
 	let mbArt = $state<ChosenArt | null>(null);
+	/** The image chosen here, of either kind. */
+	let chosen = $derived(
+		upload ??
+			(mbArt && {
+				url: musicbrainzArtUrl(mbArt.release),
+				name: 'MusicBrainz cover',
+				width: mbArt.width,
+				height: mbArt.height
+			})
+	);
 	let artError = $state<string | null>(null);
 	let dragging = $state(false);
 	let picker = $state<HTMLInputElement>();
@@ -379,11 +329,11 @@
 		}
 	}
 
+	const labels = (kinds: string[]) => kinds.map((k) => setup.label(k)).join(', ');
+
 	/** What the import does with the album art, in a sentence. */
 	let artNote = $derived.by(() => {
 		const a = live.art;
-		// An image chosen here replaces the art the tracks have.
-		const chosen = !!(upload || mbArt);
 		const from = upload ? 'Selected image' : mbArt ? 'MusicBrainz cover' : a.source;
 		if (!from) return null;
 		const ext = upload
@@ -391,6 +341,7 @@
 			: mbArt?.extension;
 		const file = a.placement === 'embedded' ? null : ext ? `${a.file_name}.${ext}` : a.file;
 		const embed = a.placement === 'embedded' || a.placement === 'both';
+		// An image chosen here replaces the art the tracks have.
 		const into = embed
 			? chosen
 				? 'embedded in every track'
@@ -404,108 +355,14 @@
 		return did ? `${what} will be ${did}.` : `${what} will be kept unchanged.`;
 	});
 
-	/** Bumped each time a batch shows it again. */
-	let shown = $state(0);
-	let wasHidden = untrack(() => hidden);
-	$effect(() => {
-		if (wasHidden && !hidden) untrack(() => shown++);
-		wasHidden = hidden;
-	});
-
-	// Re-plan as values change, for the destination preview and server-side
-	// checks, again after signing back in (a plan asked for meanwhile failed),
-	// and when a batch comes back to it (the setup may have changed meanwhile).
-	let planning = $state(false);
-	let planError = $state<string | null>(null);
-	let planAttempt = $state(0);
-	let seq = 0;
-	$effect(() => {
-		void session.generation;
-		// Shown again, it checks afresh (hiding leaves a check under way be).
-		void shown;
-		void planAttempt;
-		// Imported, or on its way: there's nothing left to check.
-		if (done) return;
-		const e = $state.snapshot(edits) as ImportEdits;
-		const mine = ++seq;
-		planning = true;
-		planError = null;
-		const timer = setTimeout(async () => {
-			try {
-				const p = await api.importPlan(album.id, e);
-				if (mine === seq) {
-					live = p;
-					planError = null;
-				}
-			} catch (err) {
-				if (mine === seq) {
-					planError = (err instanceof Error && err.message.trim()) || 'Could not load import plan.';
-				}
-			} finally {
-				if (mine === seq) planning = false;
-			}
-		}, 350);
-		return () => clearTimeout(timer);
-	});
-
 	// Add fields for tags a later plan finds newly failing (e.g. switching
-	// collection into a branch that needs another tag) or newly differing,
-	// preserving values already typed.
+	// collection into a branch that needs another tag) or newly differing.
 	$effect(() => {
 		const newFailing = live.failing.filter((k) => !failing.includes(k));
-		const newDisagree = live.disagree.filter(
-			(k) => !failing.includes(k) && !newFailing.includes(k) && !disagree.includes(k)
-		);
+		const newDisagree = live.disagree.filter((k) => !failing.includes(k) && !disagree.includes(k));
 		if (!newFailing.length && !newDisagree.length) return;
-		untrack(() => {
-			for (const k of newFailing) {
-				if (k === 'collection') continue;
-				if (albumKinds.includes(k)) {
-					if (!(k in albumValues)) {
-						albumValues[k] = '';
-						startAlbum[k] = '';
-					}
-				} else {
-					for (const t of tracks) {
-						const v = t.values[k] ?? '';
-						if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
-						if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
-					}
-				}
-			}
-			for (const k of newDisagree) {
-				if (k === 'collection' || k in albumValues) continue;
-				albumValues[k] = '';
-				startAlbum[k] = '';
-			}
-			if (newFailing.length) {
-				failing = [...failing, ...newFailing];
-				disagree = disagree.filter((k) => !newFailing.includes(k));
-			}
-			if (newDisagree.length) disagree = [...disagree, ...newDisagree];
-		});
-	});
-
-	// Keep custom tag field maps initialized if setup updates while the dialog is open.
-	$effect(() => {
-		const aIds = albumCustomIds;
-		const tIds = trackCustomIds;
-		untrack(() => {
-			for (const k of aIds) {
-				if (!(k in albumValues)) {
-					const initVal = sharedTrackValue(tracks, k);
-					albumValues[k] = initVal;
-					startAlbum[k] = initVal;
-				}
-			}
-			for (const k of tIds) {
-				for (const t of tracks) {
-					const v = t.values[k] ?? '';
-					if (!(k in trackValues[t.id])) trackValues[t.id][k] = v;
-					if (!(k in startTrack[t.id])) startTrack[t.id][k] = v;
-				}
-			}
-		});
+		failing = [...failing, ...newFailing];
+		disagree = [...disagree.filter((k) => !newFailing.includes(k)), ...newDisagree];
 	});
 
 	let destDir = $derived.by(() => {
@@ -515,14 +372,14 @@
 
 	let busy = $state(false);
 	let error = $state<string | null>(null);
-	let artMissing = $derived(artNeeded && !upload && !mbArt);
+	let artMissing = $derived(artNeeded && !chosen);
 	/** Missing values plus the album art, if it's needed. */
 	let outstanding = $derived(missing + (artMissing ? 1 : 0));
 	const requestedTrackFields = new SvelteSet<string>(
 		untrack(() =>
 			initial.tracks.flatMap((t) =>
 				t.missing
-					.filter((k) => k !== 'collection' && !albumKinds.includes(k))
+					.filter((k) => k !== 'collection' && !setup.albumKinds.includes(k))
 					.map((k) => `${t.id}:${k}`)
 			)
 		)
@@ -530,7 +387,7 @@
 	$effect(() => {
 		for (const t of live.tracks) {
 			for (const k of t.missing) {
-				if (k !== 'collection' && !albumKinds.includes(k)) {
+				if (k !== 'collection' && !setup.albumKinds.includes(k)) {
 					requestedTrackFields.add(`${t.id}:${k}`);
 				}
 			}
@@ -546,8 +403,8 @@
 		)
 	);
 	let ready = $derived(
-		!planning &&
-			!planError &&
+		!planned.busy &&
+			!planned.error &&
 			outstanding === 0 &&
 			live.failing.length === 0 &&
 			live.disagree.length === 0 &&
@@ -557,8 +414,8 @@
 
 	// The batch's strip says what this album still needs, as it's edited here.
 	$effect(() => {
-		if (batch)
-			batch.item.needs = outstanding ? statusText() : (planError ?? live.problems[0] ?? null);
+		if (batch && !hidden)
+			batch.item.needs = outstanding ? statusText() : (planned.error ?? live.problems[0] ?? null);
 	});
 
 	function statusText() {
@@ -574,7 +431,7 @@
 		busy = true;
 		error = null;
 		error = await onimport(
-			$state.snapshot(edits) as ImportEdits,
+			$state.snapshot(edits),
 			upload?.data,
 			suggested,
 			upload ? undefined : mbArt?.release
@@ -583,561 +440,430 @@
 	}
 
 	function fillBlanks(k: string) {
-		const first = tracks.map((t) => trackValues[t.id][k].trim()).find(Boolean);
+		const first = tracks.map((t) => getField(t.id, k).trim()).find(Boolean);
 		if (!first) return;
-		for (const t of tracks) if (!trackValues[t.id][k].trim()) trackValues[t.id][k] = first;
+		for (const t of tracks) if (!getField(t.id, k).trim()) setField(t.id, k, first);
 	}
 	function numberTracks() {
-		tracks.forEach((t, i) => (trackValues[t.id].track_number = String(i + 1)));
+		tracks.forEach((t, i) => setField(t.id, 'track_number', String(i + 1)));
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			e.stopPropagation();
-			onclose();
-		} else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-			submit();
-		} else if (batch && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-			// Another album of the batch, without importing or skipping this one.
-			e.preventDefault();
-			e.stopPropagation();
-			const to = batch.batch.index + (e.key === 'ArrowRight' ? 1 : -1);
-			if (to >= 0 && to < batch.batch.items.length) batch.onjump(to);
-		}
+		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit();
 	}
 	/** The next album of the batch still to decide on, after an imported one. */
 	let next = $derived(batch && done ? batch.batch.nextWaiting() : null);
 
-	let dialog = $state<HTMLElement>();
-	// When it opens, and when a batch comes back to it.
-	$effect(() => {
+	/** When it opens, and when a batch comes back to it: focus the first thing to do. */
+	function start(dialog: HTMLElement) {
 		if (hidden) return;
 		// The first of these that can take the focus: shown and not disabled.
 		const usable = (sel: string) =>
-			[...(dialog?.querySelectorAll<HTMLElement>(sel) ?? [])].find(
+			[...dialog.querySelectorAll<HTMLElement>(sel)].find(
 				(el) => el.offsetParent !== null && !(el as HTMLButtonElement).disabled
 			);
-		const field =
+		focus(
 			usable('input.missing, .art-choose') ??
-			usable('.collection [role=combobox]') ??
-			usable('.foot .btn.primary') ??
-			dialog;
-		field?.focus({ preventScroll: true });
-	});
+				usable('.collection [role=combobox]') ??
+				usable('.foot .btn.primary') ??
+				dialog
+		);
+	}
 </script>
 
-<div
-	class="scrim"
-	role="presentation"
-	onclick={(e) => e.target === e.currentTarget && onclose()}
+{#snippet info(Icon: Component<{ size?: number }>, text: string)}
+	<p class="autofilled icon-line"><Icon size={14} /> <span>{text}</span></p>
+{/snippet}
+
+<Dialog
+	width={960}
+	{onclose}
+	{hidden}
+	{motion}
+	aria-labelledby="import-title-{uid}"
+	class="cover-colors"
+	style="--cover: {album.color ?? 'initial'}; --accent: var(--glow)"
 	{onkeydown}
 	{onpaste}
-	style:display={hidden ? 'none' : undefined}
-	transition:fade={{ duration: 200 * motion }}
+	{@attach start}
 >
-	<div
-		class={['dialog', { batched: !!batch, done }]}
-		role="dialog"
-		aria-modal="true"
-		aria-labelledby="import-title-{uid}"
-		tabindex="-1"
-		bind:this={dialog}
-		style:--accent={accent(album.color)}
-		style:--tint={shade(album.color, 16)}
-		transition:fly={{ y: 24, duration: 360 * motion, easing: cubicOut }}
-	>
-		{#if batch && !hidden}
-			<div class="batch-row">
-				<BatchStrip batch={batch.batch} onjump={batch.onjump} {label} />
-			</div>
-		{/if}
-		<header class="head">
-			<span class="art">
-				{#if upload}<img src={upload.url} alt="" in:fade={{ duration: 240 }} />{:else if mbArt}<img
-						src={musicbrainzArtUrl(mbArt.release)}
+	{#if batch && !hidden}
+		<div class="batch-row">
+			<BatchStrip batch={batch.batch} onjump={batch.onjump} />
+		</div>
+	{/if}
+	<header class="head">
+		<span class="art">
+			{#if chosen}{#key chosen}<img
+						src={chosen.url}
 						alt=""
 						in:fade={{ duration: 240 }}
-					/>{:else if album.has_cover}<img src={coverUrl(album, 256)} alt="" />{:else}<Disc3
-						size={28}
-						strokeWidth={1.3}
-					/>{/if}
-			</span>
-			<div class="head-text">
-				<span class="eyebrow"><FolderInput size={14} /> Import into Library</span>
-				<h2 id="import-title-{uid}">{album.title}</h2>
-				<p>{album.artist}</p>
-			</div>
-			<button class="icon-btn close" onclick={onclose} aria-label="Close"><X size={19} /></button>
-		</header>
+					/>{/key}{:else if album.has_cover}<img src={coverUrl(album, 256)} alt="" />{:else}<Disc3
+					size={28}
+					strokeWidth={1.3}
+				/>{/if}
+		</span>
+		<div class="head-text">
+			<span class="eyebrow"><FolderInput size={14} /> Import into Library</span>
+			<h2 id="import-title-{uid}">{album.title}</h2>
+			<p>{album.artist}</p>
+		</div>
+		<button class="icon-btn close" onclick={onclose} aria-label="Close"><X size={19} /></button>
+	</header>
 
-		{#if done && batch}
-			<div class="body finished" in:fade={{ duration: 200 }}>
-				{#if batch.item.status === 'importing'}
-					<span class="finished-icon spin"><LoaderCircle size={28} /></span>
-					<p><b>Importing…</b> Runs in the background while you review other albums.</p>
-				{:else}
-					<span class="finished-icon ok"><CircleCheck size={28} /></span>
-					<p><b>Imported</b> to <span class="finished-path">{batch.item.dest}</span></p>
-				{/if}
-			</div>
-		{/if}
-		<!-- While the import runs the form stays, out of sight, so a failed one comes back as
+	{#if done && batch}
+		<div class="body finished" in:fade={{ duration: 200 }}>
+			{#if batch.item.status === 'importing'}
+				<span class="finished-icon spin"><LoaderCircle size={28} /></span>
+				<p><b>Importing…</b> Runs in the background while you review other albums.</p>
+			{:else}
+				<span class="finished-icon ok"><CircleCheck size={28} /></span>
+				<p><b>Imported</b> to <span class="finished-path">{batch.item.dest}</span></p>
+			{/if}
+		</div>
+	{/if}
+	<!-- While the import runs the form stays, out of sight, so a failed one comes back as
 		     it was; once the album is in the Library it goes. -->
-		{#if batch?.item.status !== 'imported'}
-			<div
-				class={['status', { done: outstanding === 0 }]}
-				style:display={done ? 'none' : undefined}
-			>
-				<span class="status-icon">
-					{#if outstanding === 0}<CircleCheck size={18} />{:else}<CircleAlert size={18} />{/if}
-				</span>
-				<span class="status-text">
-					{#if outstanding === 0}
-						{artNeeded ? 'All required tags and album art are set.' : 'All required tags are set.'}
-					{:else}
-						{#key outstanding}<b in:fly={{ y: -6, duration: 200 }}>{statusText()}</b>{/key}
-						Required by Library rules{requiredAlbumCols.length ||
-						failing.some((k) => !albumKinds.includes(k))
-							? ' and folder structure'
-							: ''} before importing.
-					{/if}
-				</span>
-				<span class="meter">
-					<span style:transform="scaleX({total ? 1 - outstanding / total : 1})"></span>
-				</span>
-			</div>
+	{#if batch?.item.status !== 'imported'}
+		<div class={['status', { done: outstanding === 0 }]} style:display={done ? 'none' : undefined}>
+			<span class="status-icon">
+				{#if outstanding === 0}<CircleCheck size={18} />{:else}<CircleAlert size={18} />{/if}
+			</span>
+			<span class="status-text">
+				{#if outstanding === 0}
+					{artNeeded ? 'All required tags and album art are set.' : 'All required tags are set.'}
+				{:else}
+					<b>{statusText()}</b>
+					Required by Library rules{requiredAlbumCols.length ||
+					failing.some((k) => !setup.albumKinds.includes(k))
+						? ' and folder structure'
+						: ''} before importing.
+				{/if}
+			</span>
+			<span class="meter">
+				<span style:transform="scaleX({total ? 1 - outstanding / total : 1})"></span>
+			</span>
+		</div>
 
-			<div class="body" style:display={done ? 'none' : undefined}>
-				{#if initial.suggest}
-					<SuggestPanel
-						albumId={album.id}
-						{tracks}
-						{base}
-						{label}
-						order={kindOrder}
-						{albumKinds}
-						{coreKinds}
-						fields={{ track: trackCols, album: albumCols }}
-						{getField}
-						{setField}
-						onclearrestore={() => savedPrefills.clear()}
-						onaccept={(e, n) => {
-							accepted = e;
-							suggested = n;
-						}}
-						original={initial.art.source
-							? {
-									thumb: coverUrl(album, 256),
-									full: fullCoverUrl(album.id),
-									width: initial.art.width,
-									height: initial.art.height,
-									source: initial.art.source
-								}
-							: null}
-						artChosen={mbArt?.release ?? null}
-						{preset}
-						onlookup={batch
-							? (running) => (batch.item.lookup = running ? 'running' : 'done')
-							: undefined}
-						onpreset={batch
-							? (p) => {
-									preset = p;
-									batch.batch.preset = p;
-								}
-							: undefined}
-						{pristine}
-						onart={(art, auto) => {
-							// Ticked by default, it never replaces an image chosen by hand.
-							if (art && auto && upload) return;
-							mbArt = art;
-							if (art) upload = null;
-						}}
+		<div class="body" style:display={done ? 'none' : undefined}>
+			{#if initial.suggest}
+				<SuggestPanel
+					albumId={album.id}
+					{tracks}
+					{base}
+					fields={{ track: trackCols, album: albumCols }}
+					{getField}
+					{getTyped}
+					{setField}
+					onaccept={(e, n) => {
+						accepted = e;
+						suggested = n;
+					}}
+					original={initial.art.source
+						? {
+								thumb: coverUrl(album, 256),
+								full: fullCoverUrl(album.id),
+								width: initial.art.width,
+								height: initial.art.height,
+								source: initial.art.source
+							}
+						: null}
+					artChosen={mbArt?.release ?? null}
+					{preset}
+					onlookup={batch
+						? (running) => (batch.item.lookup = running ? 'running' : 'done')
+						: undefined}
+					onpreset={batch
+						? (p) => {
+								preset = p;
+								batch.batch.preset = p;
+							}
+						: undefined}
+					onart={(art, auto) => {
+						// Ticked by default, it never replaces an image chosen by hand.
+						if (art && auto && upload) return;
+						mbArt = art;
+						if (art) upload = artError = null;
+					}}
+				/>
+			{/if}
+			{#if live.autofilled.length}
+				{@render info(
+					WandSparkles,
+					`Autofilled: ${labels(live.autofilled)}. Configurable in Inbox setup.`
+				)}
+			{/if}
+			{#if live.split.length}
+				{@render info(Split, `Split names: ${labels(live.split)}. Configurable in Library setup.`)}
+			{/if}
+			{#if live.substituted.length}
+				{@render info(
+					Replace,
+					`Updated by substitutions: ${labels(live.substituted)}. Configurable in Library setup.`
+				)}
+			{/if}
+			{#if live.tracks.some((t) => t.to_flac)}
+				{const converted = $derived(live.tracks.filter((t) => t.to_flac))}
+				{const which = $derived(
+					converted.length === live.tracks.length
+						? 'all tracks'
+						: converted.map((t) => t.file_name).join(', ')
+				)}
+				{@render info(
+					AudioWaveform,
+					`Converted to FLAC: ${which} (Library stores lossless audio as FLAC).`
+				)}
+			{/if}
+			{#if artNote}
+				{@render info(ImageIcon, `${artNote} Configurable in Library setup.`)}
+			{/if}
+			{#if live.problems.length}
+				<ul class="problems" transition:fly={{ y: -6, duration: 200 }}>
+					{#each live.problems as p (p)}<li class="icon-line">
+							<TriangleAlert size={15} />
+							{p}
+						</li>{/each}
+				</ul>
+			{/if}
+
+			{#if collectionChoices.length || collectionRequired}
+				<label class="field collection">
+					<span class="field-label">Collection</span>
+					<Listbox
+						label="Collection"
+						value={collection}
+						options={[
+							{ value: '', label: 'None' },
+							...collectionChoices.map((c) => ({ value: c, label: c }))
+						]}
+						onchoose={pickCollection}
+						invalid={collectionRequired && !collection}
 					/>
-				{/if}
-				{#if live.autofilled.length}
-					<p class="autofilled">
-						<WandSparkles size={14} />
-						<span>
-							Autofilled: {live.autofilled.map((k) => label(k)).join(', ')}. Configurable in Inbox
-							setup.
-						</span>
-					</p>
-				{/if}
-				{#if live.split.length}
-					<p class="autofilled">
-						<Split size={14} />
-						<span>
-							Split names: {live.split.map((k) => label(k)).join(', ')}. Configurable in Library
-							setup.
-						</span>
-					</p>
-				{/if}
-				{#if live.substituted.length}
-					<p class="autofilled">
-						<Replace size={14} />
-						<span>
-							Updated by substitutions: {live.substituted.map((k) => label(k)).join(', ')}.
-							Configurable in Library setup.
-						</span>
-					</p>
-				{/if}
-				{#if live.tracks.some((t) => t.to_flac)}
-					{const converted = $derived(live.tracks.filter((t) => t.to_flac))}
-					<p class="autofilled">
-						<AudioWaveform size={14} />
-						<span>
-							Converted to FLAC: {converted.length === live.tracks.length
-								? 'all tracks'
-								: converted.map((t) => t.file_name).join(', ')} (Library stores lossless audio as FLAC).
-						</span>
-					</p>
-				{/if}
-				{#if artNote}
-					<p class="autofilled">
-						<ImageIcon size={14} />
-						<span>{artNote} Configurable in Library setup.</span>
-					</p>
-				{/if}
-				{#if live.problems.length}
-					<ul class="problems" transition:fly={{ y: -6, duration: 200 }}>
-						{#each live.problems as p (p)}<li><TriangleAlert size={15} /> {p}</li>{/each}
-					</ul>
-				{/if}
+					{#if collectionRequired && !collectionChoices.length}
+						<span class="note bad">Add one in Library › Custom tags to import this album.</span>
+					{/if}
+					{#if carried && collection === carried}
+						<span class="note">Same as last time</span>
+					{/if}
+				</label>
+			{/if}
 
-				{#if collectionChoices.length || collectionRequired}
-					<label class="field collection">
-						<span class="field-label">Collection</span>
-						<Listbox
-							label="Collection"
-							value={collection}
-							options={[
-								{ value: '', label: 'None' },
-								...collectionChoices.map((c) => ({ value: c, label: c }))
-							]}
-							onchoose={pickCollection}
-							invalid={collectionRequired && !collection}
-						/>
-						{#if collectionRequired && !collectionChoices.length}
-							<span class="note bad">Add one in Library › Custom tags to import this album.</span>
+			{#if artNeeded}
+				<section>
+					<h3 class="eyebrow">Album art</h3>
+					<div
+						class={['art-drop', { missing: artMissing, over: dragging }]}
+						role="group"
+						aria-label="Album art"
+						ondragover={(e) => {
+							e.preventDefault();
+							dragging = true;
+						}}
+						ondragleave={() => (dragging = false)}
+						{ondrop}
+					>
+						{#if chosen}
+							{#key chosen}
+								<img class="art-preview" src={chosen.url} alt="Chosen album art" in:fade />
+							{/key}
+						{:else}
+							<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>
 						{/if}
-						{#if carried && collection === carried}
-							<span class="note">Same as last time</span>
-						{/if}
-					</label>
-				{/if}
-
-				{#if artNeeded}
-					<section>
-						<h3>Album art</h3>
-						<div
-							class={['art-drop', { missing: artMissing, over: dragging }]}
-							role="group"
-							aria-label="Album art"
-							ondragover={(e) => {
-								e.preventDefault();
-								dragging = true;
-							}}
-							ondragleave={() => (dragging = false)}
-							{ondrop}
-						>
-							{#if upload}
-								<img class="art-preview" src={upload.url} alt="Chosen album art" in:fade />
-								<span class="art-text">
-									<b>{upload.name}</b>
-									<span class="tabular">{upload.width} × {upload.height}</span>
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose another
-									</button>
-									<button
-										class="icon-btn"
-										onclick={() => (upload = null)}
-										aria-label="Remove the chosen image"
-									>
-										<Trash2 size={16} />
-									</button>
-								</span>
-							{:else if mbArt}
-								<img
-									class="art-preview"
-									src={musicbrainzArtUrl(mbArt.release)}
-									alt="MusicBrainz cover"
-									in:fade
-								/>
-								<span class="art-text">
-									<b>MusicBrainz cover</b>
-									<span class="tabular">{mbArt.width} × {mbArt.height}</span>
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose another
-									</button>
-									<button
-										class="icon-btn"
-										onclick={() => (mbArt = null)}
-										aria-label="Remove MusicBrainz cover"
-									>
-										<Trash2 size={16} />
-									</button>
-								</span>
+						<span class="art-text">
+							{#if chosen}
+								<b>{chosen.name}</b>
+								<span class="tabular">{chosen.width} × {chosen.height}</span>
 							{:else}
-								<span class="art-empty"><ImagePlus size={24} strokeWidth={1.6} /></span>
-								<span class="art-text">
-									<b>No cover art</b>
-									<span>Required by Library rules. Drop, paste, or choose an image.</span>
-									{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
-								</span>
-								<span class="art-actions">
-									<button class="btn art-choose" onclick={() => picker?.click()}>
-										<ImagePlus size={14} /> Choose image
-									</button>
-								</span>
+								<b>No cover art</b>
+								<span>Required by Library rules. Drop, paste, or choose an image.</span>
 							{/if}
-							<input
-								bind:this={picker}
-								type="file"
-								accept={ART_TYPES.join(',')}
-								hidden
-								onchange={(e) => {
-									choose(e.currentTarget.files?.[0]);
-									e.currentTarget.value = '';
-								}}
-							/>
-						</div>
-					</section>
-				{/if}
+							{#if artError}<span class="art-error" transition:fade>{artError}</span>{/if}
+						</span>
+						<span class="art-actions">
+							<button class="btn sm art-choose" onclick={() => picker?.click()}>
+								<ImagePlus size={14} />
+								{chosen ? 'Choose another' : 'Choose image'}
+							</button>
+							{#if chosen}
+								<button
+									class="icon-btn"
+									onclick={() => (upload = mbArt = artError = null)}
+									aria-label="Remove the chosen image"
+								>
+									<Trash2 size={16} />
+								</button>
+							{/if}
+						</span>
+						<input
+							bind:this={picker}
+							type="file"
+							accept={ART_TYPES.join(',')}
+							hidden
+							onchange={(e) => {
+								choose(e.currentTarget.files?.[0]);
+								e.currentTarget.value = '';
+							}}
+						/>
+					</div>
+				</section>
+			{/if}
 
-				{#if albumCols.length}
-					<section>
-						<h3>Album</h3>
-						<div class="album-fields">
-							{#each albumCols as k (k)}
-								{const differs = $derived(live.disagree.includes(k))}
-								{const empty = $derived(needsValue(k))}
-								{const isCustom = $derived(customIdSet.has(k))}
-								{const isOptionalCustom = $derived(
-									isCustom && !failing.includes(k) && !disagree.includes(k)
-								)}
-								<label class="field">
-									<span class="field-label">
-										{label(k)}
-										<span class={['note', { bad: empty }]}>
-											{#if empty && differs}
-												{const existing = $derived(consensus(k, live.tracks))}
-												Tracks differ. Enter one value for the album.{#if existing}
-													{' '}Existing value: “{existing}”.{/if}
-											{:else if empty}
-												{const failed = $derived(
-													new Set(
-														live.tracks
-															.filter((t) => t.missing.includes(k))
-															.map((t) => t.values[k])
-															.filter(Boolean)
-													)
-												)}
-												{const existing = $derived(
-													live.tracks.find(
-														(t) => t.values[k] && !t.missing.includes(k) && !failed.has(t.values[k])
-													)?.values[k]
-												)}
-												{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
-													{' '}· one track has “{existing}”{/if}
-											{:else if differs && albumValues[k] === consensus(k)}
-												differs across tracks; most tracks have this
-											{:else if prefilled.has(k) && albumValues[k] === consensus(k)}
-												prefilled from other tracks
-											{:else if !isOptionalCustom && !live.failing.includes(k) && !(albumValues[k] ?? '').trim()}
-												not needed for this branch
-											{/if}
-										</span>
-									</span>
-									{#if isCustom}
-										<AutocompleteInput
-											class={empty ? 'missing' : ''}
-											bind:value={() => albumValues[k] ?? '', (v) => setField(null, k, v)}
-											options={customTagValues[k] ?? []}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
-												? 'Read-only'
-												: isOptionalCustom && !tracksAgreeOn(tracks, k)
-													? 'Mixed (leave blank to keep)'
-													: isOptionalCustom
-														? `Optional · applies to all ${tracks.length} tracks`
-														: `Applies to all ${tracks.length} tracks`}
-										/>
-									{:else}
-										<input
-											class={{ missing: empty }}
-											bind:value={() => albumValues[k], (v) => setField(null, k, v)}
-											disabled={notEditable.includes(k)}
-											placeholder={notEditable.includes(k)
-												? 'Read-only'
-												: `Applies to all ${tracks.length} tracks`}
-											spellcheck="false"
-										/>
-									{/if}
-								</label>
-							{/each}
-						</div>
-					</section>
-				{/if}
-
-				{#if trackCols.length}
-					<section>
-						<h3>Tracks</h3>
-						<div class="table" style:--cols={trackCols.length}>
-							<div class="thead">
-								<span class="file-col">File</span>
-								{#each trackCols as k (k)}
-									<span class="col-head">
-										{label(k)}
-										{#if k === 'track_number'}
-											<button
-												class="mini"
-												onclick={numberTracks}
-												title="Number the tracks 1 to {tracks.length}"
-											>
-												<ListOrdered size={13} /> 1–{tracks.length}
-											</button>
-										{:else}
-											<button
-												class="mini"
-												onclick={() => fillBlanks(k)}
-												title="Copy the first value into empty cells"
-											>
-												<ArrowDownToLine size={13} /> Fill blanks
-											</button>
+			{#if albumCols.length}
+				<section>
+					<h3 class="eyebrow">Album</h3>
+					<div class="album-fields">
+						{#each albumCols as k (k)}
+							{const differs = $derived(live.disagree.includes(k))}
+							{const empty = $derived(needsValue(k))}
+							{const isCustom = $derived(customIdSet.has(k))}
+							{const isOptionalCustom = $derived(
+								isCustom && !failing.includes(k) && !disagree.includes(k)
+							)}
+							<label class="field">
+								<span class="field-label">
+									{setup.label(k)}
+									<span class={['note', { bad: empty }]}>
+										{#if empty && differs}
+											{const existing = $derived(consensus(k, live.tracks))}
+											Tracks differ. Enter one value for the album.{#if existing}
+												{' '}Existing value: “{existing}”.{/if}
+										{:else if empty}
+											{const existing = $derived(
+												live.tracks.find((t) => t.values[k] && !t.missing.includes(k))?.values[k]
+											)}
+											{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
+												{' '}· one track has “{existing}”{/if}
+										{:else if differs && getField(null, k) === consensus(k)}
+											differs across tracks; most tracks have this
+										{:else if getTyped(null, k) === undefined && prefill(k)}
+											prefilled from other tracks
+										{:else if !isOptionalCustom && !live.failing.includes(k) && !getField(null, k).trim()}
+											not needed for this branch
 										{/if}
 									</span>
+								</span>
+								<AutocompleteInput
+									class={{ missing: empty }}
+									bind:value={() => getField(null, k), (v) => setField(null, k, v)}
+									options={customTagValues[k]}
+									disabled={setup.notEditable.includes(k)}
+									placeholder={setup.notEditable.includes(k)
+										? 'Read-only'
+										: isOptionalCustom && !tracksAgreeOn(tracks, k)
+											? 'Mixed (leave blank to keep)'
+											: isOptionalCustom
+												? `Optional · applies to all ${tracks.length} tracks`
+												: `Applies to all ${tracks.length} tracks`}
+								/>
+							</label>
+						{/each}
+					</div>
+				</section>
+			{/if}
+
+			{#if trackCols.length}
+				<section>
+					<h3 class="eyebrow">Tracks</h3>
+					<div class="table" style:--cols={trackCols.length}>
+						<div class="thead">
+							<span class="file-col">File</span>
+							{#each trackCols as k (k)}
+								<span class="col-head">
+									{setup.label(k)}
+									{#if k === 'track_number'}
+										<button
+											class="mini"
+											onclick={numberTracks}
+											data-tip="Number the tracks 1 to {tracks.length}"
+										>
+											<ListOrdered size={13} /> 1–{tracks.length}
+										</button>
+									{:else}
+										<button
+											class="mini"
+											onclick={() => fillBlanks(k)}
+											data-tip="Copy the first value into empty cells"
+										>
+											<ArrowDownToLine size={13} /> Fill blanks
+										</button>
+									{/if}
+								</span>
+							{/each}
+						</div>
+						{#each tracks as t, i (t.id)}
+							<div class="tr" style:--i={Math.min(i, 20)}>
+								<span class="file-col">
+									<span class="file-title">{t.title}</span>
+									<span class="file-name">{t.file_name}</span>
+								</span>
+								{#each trackCols as k (k)}
+									{const neededHere = $derived(!!liveTrackById.get(t.id)?.missing.includes(k))}
+									<AutocompleteInput
+										class={{ missing: trackNeedsValue(t.id, k) }}
+										bind:value={() => getField(t.id, k), (v) => setField(t.id, k, v)}
+										options={customTagValues[k]}
+										disabled={setup.notEditable.includes(k)}
+										placeholder={setup.notEditable.includes(k)
+											? 'Read-only'
+											: neededHere
+												? 'Required'
+												: 'Optional'}
+										aria-label="{setup.label(k)}, {t.title}"
+										inputmode={NUMERIC.has(k) ? 'numeric' : undefined}
+									/>
 								{/each}
 							</div>
-							{#each tracks as t, i (t.id)}
-								<div class="tr" style:--i={Math.min(i, 20)}>
-									<span class="file-col">
-										<span class="file-title">{t.title}</span>
-										<span class="file-name">{t.file_name}</span>
-									</span>
-									{#each trackCols as k (k)}
-										{const neededHere = $derived(!!liveTrackById.get(t.id)?.missing.includes(k))}
-										{#if customIdSet.has(k)}
-											<AutocompleteInput
-												class={trackNeedsValue(t.id, k) ? 'missing' : ''}
-												bind:value={() => trackValues[t.id]?.[k] ?? '', (v) => setField(t.id, k, v)}
-												options={customTagValues[k] ?? []}
-												disabled={notEditable.includes(k)}
-												placeholder={notEditable.includes(k)
-													? 'Read-only'
-													: neededHere
-														? 'Required'
-														: 'Optional'}
-												ariaLabel="{label(k)}, {t.title}"
-											/>
-										{:else}
-											<input
-												class={{ missing: trackNeedsValue(t.id, k) }}
-												bind:value={trackValues[t.id][k]}
-												disabled={notEditable.includes(k)}
-												placeholder={notEditable.includes(k)
-													? 'Read-only'
-													: neededHere
-														? 'Required'
-														: 'Optional'}
-												aria-label="{label(k)}, {t.title}"
-												inputmode={k.endsWith('_number') || k.endsWith('_total')
-													? 'numeric'
-													: undefined}
-												spellcheck="false"
-											/>
-										{/if}
-									{/each}
-								</div>
-							{/each}
-						</div>
-					</section>
-				{/if}
-			</div>
-		{/if}
+						{/each}
+					</div>
+				</section>
+			{/if}
+		</div>
+	{/if}
 
-		<footer class="foot">
-			{#if !done}<div class="dest">
-					<span class="mode">
-						{#if live.mode === 'copy'}<Copy size={13} /> Copy · keeps original in Inbox{:else}<Move
-								size={13}
-							/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
+	<footer class="foot">
+		{#if !done}<div class="dest">
+				<span class="mode">
+					{#if live.mode === 'copy'}<Copy size={13} /> Copy · keeps original in Inbox{:else}<Move
+							size={13}
+						/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
+				</span>
+				<span class="dest-path" data-tip>
+					{#if planned.busy}<span class="spin"><LoaderCircle size={13} /></span>{/if}
+					{destDir ?? 'Destination appears once required folder-structure tags are filled in'}
+				</span>
+				{#if error}<span class="error" transition:fade>{error}</span>{/if}
+				{#if planned.error}
+					<span class="error" transition:fade>
+						{planned.error}
+						<button type="button" class="mini" onclick={() => planAttempt++}>Retry</button>
 					</span>
-					<span class="dest-path" title={destDir ?? ''}>
-						{#if planning}<span class="spin"><LoaderCircle size={13} /></span>{/if}
-						{destDir ?? 'Destination appears once required folder-structure tags are filled in'}
-					</span>
-					{#if error}<span class="error" transition:fade>{error}</span>{/if}
-					{#if planError}
-						<span class="error" transition:fade>
-							{planError}
-							<button type="button" class="mini" onclick={() => planAttempt++}>Retry</button>
-						</span>
-					{/if}
-					{#if batch?.item.error}<span class="error">{batch.item.error}</span>{/if}
-				</div>{/if}
-			<div class="buttons">
-				{#if batch}
-					<button class="btn" onclick={batch.onstop}>Stop</button>
-					{#if !done}
-						<button class="btn" onclick={batch.onskip}>Skip</button>
-					{/if}
-				{:else}
-					<button class="btn" onclick={onclose}>Cancel</button>
 				{/if}
+				{#if batch?.item.error}<span class="error">{batch.item.error}</span>{/if}
+			</div>{/if}
+		<div class="buttons">
+			{#if batch}
+				<button class="btn" onclick={batch.onstop}>Stop</button>
 				{#if !done}
-					<button class="btn primary" onclick={submit} disabled={!ready}>
-						{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{:else}<FolderInput
-								size={15}
-							/>{/if}
-						{batch && !batch.batch.last ? 'Import & next' : 'Import'}
-					</button>
-				{:else if next !== null && batch}
-					<button class="btn primary" onclick={() => batch.onjump(next!)}>Next album</button>
+					<button class="btn" onclick={batch.onskip}>Skip</button>
 				{/if}
-			</div>
-		</footer>
-	</div>
-</div>
+			{:else}
+				<button class="btn" onclick={onclose}>Cancel</button>
+			{/if}
+			{#if !done}
+				<button class="btn primary" onclick={submit} disabled={!ready}>
+					{#if busy}<span class="spin"><LoaderCircle size={15} /></span>{:else}<FolderInput
+							size={15}
+						/>{/if}
+					{batch && !batch.batch.last ? 'Import & next' : 'Import'}
+				</button>
+			{:else if next !== null && batch}
+				<button class="btn primary" onclick={() => batch.onjump(next!)}>Next album</button>
+			{/if}
+		</div>
+	</footer>
+</Dialog>
 
 <style>
-	.scrim {
-		position: fixed;
-		inset: 0;
-		z-index: 45;
-		display: grid;
-		/* Keep long album titles from widening the dialog beyond the scrim. */
-		grid-template-columns: minmax(0, 1fr);
-		place-items: center;
-		padding: 24px;
-		background: rgb(0 0 0 / 0.5);
-		backdrop-filter: blur(10px);
-	}
-	.dialog {
-		--ac-font-size: 14px;
-		width: min(960px, 100%);
-		max-height: calc(100dvh - 48px);
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-		/* On a screen too short for it all (a phone held sideways), the
-		   editing area keeps some room and the whole dialog scrolls. */
-		grid-template-rows: auto auto minmax(6rem, 1fr) auto;
-		border-radius: 24px;
-		background: var(--bg-raised);
-		border: 1px solid var(--border-strong);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.75);
-		overflow: hidden auto;
-	}
-	/* A batch's strip above the head; an album already imported has no status or form. */
-	.dialog.batched {
-		grid-template-rows: auto auto auto minmax(6rem, 1fr) auto;
-	}
-	.dialog.batched.done {
-		grid-template-rows: auto auto minmax(6rem, 1fr) auto;
-	}
 	.batch-row {
 		padding: 14px 22px 0;
 		min-width: 0;
@@ -1165,7 +891,7 @@
 		color: var(--success);
 	}
 	.finished-path {
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		font-size: 12.5px;
 		overflow-wrap: anywhere;
 	}
@@ -1198,14 +924,11 @@
 		min-width: 0;
 		overflow-wrap: anywhere;
 	}
-	.eyebrow {
+	header .eyebrow {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: 0.06em;
-		text-transform: uppercase;
 		color: var(--accent);
 	}
 	h2 {
@@ -1271,7 +994,6 @@
 	}
 
 	.body {
-		overflow-y: auto;
 		/* One column that may shrink below its content's widest line: long
 		   release names wrap or truncate instead of widening the dialog. */
 		grid-template-columns: minmax(0, 1fr);
@@ -1281,23 +1003,13 @@
 		align-content: start;
 	}
 	h3 {
-		margin: 0 0 10px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
+		margin-bottom: 10px;
 	}
 	.autofilled {
-		display: flex;
-		align-items: flex-start;
-		gap: 8px;
-		margin: 0;
 		font-size: 13px;
 		color: var(--text-2);
 	}
 	.autofilled :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--accent);
 	}
 	.art-drop {
@@ -1362,11 +1074,6 @@
 		gap: 6px;
 		flex: none;
 	}
-	.art-choose {
-		height: 32px;
-		padding: 0 12px;
-		font-size: 13px;
-	}
 	/* Phones: the buttons go under the text instead of squeezing it. */
 	@media (max-width: 600px) {
 		.art-drop {
@@ -1392,14 +1099,7 @@
 		color: var(--warn-text);
 		font-size: 13.5px;
 	}
-	.problems li {
-		display: flex;
-		gap: 8px;
-		align-items: flex-start;
-	}
 	.problems :global(svg) {
-		flex: none;
-		margin-top: 2px;
 		color: var(--warn);
 	}
 
@@ -1435,42 +1135,10 @@
 		--listbox-height: 38px;
 		--listbox-font-size: 14px;
 	}
-	input {
-		width: 100%;
+
+	.body :global(.input) {
 		height: 38px;
-		padding: 0 12px;
-		border-radius: var(--radius-sm);
-		border: 1px solid var(--border);
-		background: var(--surface);
-		outline: none;
 		font-size: 14px;
-		transition:
-			border-color 200ms,
-			background 200ms,
-			box-shadow 200ms;
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		background: var(--bg-raised);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	/* Failures stand out, with one pulse when the dialog opens. */
-	input.missing {
-		border-color: color-mix(in oklab, var(--danger) 70%, transparent);
-		background: color-mix(in oklab, var(--danger) 7%, var(--surface));
-		animation: flag 1.2s var(--ease-out) 250ms 1;
-	}
-	input.missing::placeholder {
-		color: color-mix(in oklab, var(--danger) 70%, var(--text-3));
-	}
-	input:disabled {
-		opacity: 0.6;
-		cursor: not-allowed;
-	}
-	@keyframes flag {
-		30% {
-			box-shadow: 0 0 0 5px color-mix(in oklab, var(--danger) 25%, transparent);
-		}
 	}
 
 	.table {
@@ -1563,7 +1231,7 @@
 		align-items: center;
 		gap: 6px;
 		color: var(--text-3);
-		font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
+		font-family: var(--mono);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1576,25 +1244,8 @@
 		gap: 8px;
 		flex: none;
 	}
-	.spin {
-		display: inline-grid;
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
 
 	@media (max-width: 760px) {
-		.scrim {
-			padding: 0;
-		}
-		.dialog {
-			max-height: 100dvh;
-			height: 100dvh;
-			border-radius: 0;
-		}
 		.foot {
 			flex-direction: column;
 			align-items: stretch;

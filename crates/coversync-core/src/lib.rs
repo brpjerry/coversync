@@ -1,4 +1,5 @@
-//! Library indexing shared by the coversync daemon and a future desktop client.
+//! What coversyncd is built on: indexing the Inbox and the Library, tags, art,
+//! MusicBrainz lookups, imports, and the settings and paths devices sync with.
 
 pub mod appearance;
 pub mod art;
@@ -14,11 +15,15 @@ pub mod identify;
 pub mod import;
 pub mod inbox;
 pub mod incomplete;
+pub mod kept;
 #[cfg(feature = "server")]
 pub mod lookups;
 pub mod model;
 #[cfg(feature = "server")]
 pub mod musicbrainz;
+// Linux: ffmpeg opens the file it's handed through /dev/stdin.
+#[cfg(all(feature = "server", target_os = "linux"))]
+pub mod opus;
 // Linux: it renames with RENAME_NOREPLACE, and coversyncd runs there.
 #[cfg(all(feature = "server", target_os = "linux"))]
 pub mod relocate;
@@ -33,8 +38,7 @@ pub mod tags;
 pub mod template;
 #[cfg(feature = "server")]
 pub mod transcode;
-// It moves links as links, with Unix's calls.
-#[cfg(all(feature = "server", unix))]
+#[cfg(feature = "server")]
 pub mod trash;
 mod unread;
 #[cfg(feature = "server")]
@@ -45,8 +49,7 @@ pub use inbox::{HiddenStats, InboxSetup, IngestMode};
 #[cfg(feature = "server")]
 pub use lookups::LookupCache;
 pub use model::{
-    Album, AlbumDetail, Collection, IndexVersions, LibraryChanges, LibraryVersion, ScanProgress,
-    TagCoverage, TagEdit, Track,
+    Album, AlbumDetail, Collection, LibraryVersion, Save, ScanProgress, TagCoverage, Track,
 };
 pub use rules::LibrarySetup;
 
@@ -56,7 +59,7 @@ pub enum Error {
     Db(#[from] rusqlite::Error),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
-    #[error("tags: {0}")]
+    #[error("{0}")]
     Tags(String),
     #[cfg(feature = "server")]
     #[error("image: {0}")]
@@ -81,3 +84,26 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Seconds since the Unix epoch.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 32 random hex digits.
+#[cfg(feature = "server")]
+pub fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random number generator works");
+    hex(&bytes)
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod samples;

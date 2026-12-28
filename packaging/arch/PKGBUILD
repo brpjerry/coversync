@@ -34,53 +34,31 @@ prepare() {
   pnpm --dir web install --frozen-lockfile
 }
 
-# Keep the builder's home and build directories out of the binaries, even when
-# build paths contain spaces (and stay idempotent across build() and check()).
-_remap_build_paths() {
-  local -a flags=()
-  local IFS=$' \t\n'
-  read -r -d '' -a flags < <(printf '%s\0' "${RUSTFLAGS:-}") || true
-  IFS=$'\x1f'
-  local inherited=${CARGO_ENCODED_RUSTFLAGS-${flags[*]}}
-  local arg
-  for arg in \
-    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" \
-    "--remap-path-prefix=$srcdir=/build"; do
-    case "${IFS}${inherited}${IFS}" in
-      *"${IFS}${arg}${IFS}"*) ;;
-      *) inherited="${inherited:+$inherited$IFS}${arg}" ;;
-    esac
-  done
-  export CARGO_ENCODED_RUSTFLAGS="$inherited"
-  # The same for the C and C++ that crates compile (the desktop app's Qt side).
-  export CC_SHELL_ESCAPED_FLAGS=1
-  local map
-  for map in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$srcdir=/build"; do
-    arg="'-ffile-prefix-map=$map'"
-    [[ " ${CFLAGS:-} " == *" $arg "* ]] || export CFLAGS="${CFLAGS:-} $arg"
-    [[ " ${CXXFLAGS:-} " == *" $arg "* ]] || export CXXFLAGS="${CXXFLAGS:-} $arg"
-  done
-}
-
 build() {
   cd "$srcdir/source"
   # The daemon embeds web/build, so the UI comes first.
   pnpm --dir web build
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  _remap_build_paths
+  # Keep the builder's home and build folders out of the binaries, and out of
+  # the C and C++ that crates compile.
+  local map
+  for map in "${CARGO_HOME:-$HOME/.cargo}=/cargo" "$srcdir=/build"; do
+    export RUSTFLAGS+=" --remap-path-prefix=$map"
+    export CFLAGS+=" -ffile-prefix-map=$map"
+    export CXXFLAGS+=" -ffile-prefix-map=$map"
+  done
   cargo build --frozen --release -p coversyncd -p coversync-cli
   cargo build --frozen --release --manifest-path "$_desktop/Cargo.toml"
-  packaging/notices/generate.sh THIRD-PARTY-NOTICES
-  packaging/notices/generate.sh --agent THIRD-PARTY-NOTICES-agent
-  packaging/notices/generate.sh --desktop THIRD-PARTY-NOTICES-desktop
+  packaging/notices/generate.sh coversyncd THIRD-PARTY-NOTICES
+  packaging/notices/generate.sh coversync THIRD-PARTY-NOTICES-agent
+  packaging/notices/generate.sh coversync-desktop THIRD-PARTY-NOTICES-desktop
 }
 
 check() {
   cd "$srcdir/source"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  _remap_build_paths
   cargo test --frozen --release --workspace
   cargo test --frozen --release --manifest-path "$_desktop/Cargo.toml"
 }
@@ -89,7 +67,7 @@ package_coversync() {
   pkgdesc='Music library manager and tag editor that serves its UI to the browser'
   depends=('glibc' 'libgcc')
   optdepends=('chromaprint: audio fingerprints (fpcalc) for Smart suggestions'
-              "ffmpeg: converting WAV, AIFF, WavPack, Monkey's Audio and ALAC to FLAC on import")
+              "ffmpeg: converting WAV, AIFF, WavPack, Monkey's Audio and ALAC to FLAC on import, and FLAC to Opus for devices")
 
   cd "$srcdir/source"
   install -Dm755 target/release/coversyncd -t "$pkgdir/usr/bin/"

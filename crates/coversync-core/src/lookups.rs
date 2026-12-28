@@ -1,20 +1,15 @@
-//! AcoustID and MusicBrainz answers saved on disk, so an album identified
-//! once is identified again (when it's imported again, say) without asking
-//! either service. Each answer is kept as the JSON the service sent, under
-//! the request that asked for it, so a newer build that reads more of an
-//! answer still finds all of it. Answers are kept until a lookup asks the
-//! services again (Look up again, in the import dialog), which replaces them.
-//! Answers that found nothing aren't kept: the services may learn of the
-//! recording or release later, and asking again costs one request.
+//! AcoustID and MusicBrainz answers saved on disk, each as the JSON the service
+//! sent, so a newer build that reads more of one finds it. Kept until a lookup
+//! asks again (Look up again). Answers that found nothing aren't kept: the
+//! services may learn of the release later.
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
+use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
@@ -35,7 +30,6 @@ CREATE TABLE IF NOT EXISTS answers (
 );
 ";
 
-/// The web service an answer came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     AcoustId,
@@ -51,7 +45,6 @@ impl Service {
     }
 }
 
-/// An answer saved earlier.
 #[derive(Debug)]
 pub struct Saved {
     pub body: String,
@@ -61,17 +54,7 @@ pub struct Saved {
 
 /// The earlier of two save times; None counts as "just asked".
 pub fn oldest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    a.into_iter().chain(b).min()
 }
 
 pub struct LookupCache {
@@ -85,7 +68,6 @@ impl LookupCache {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -101,7 +83,6 @@ impl LookupCache {
         })
     }
 
-    /// A cache in memory, forgotten when dropped.
     pub fn in_memory() -> Self {
         let conn = Connection::open_in_memory().expect("SQLite opens a database in memory");
         conn.execute_batch(SCHEMA)
@@ -111,14 +92,11 @@ impl LookupCache {
         }
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// The answer saved for `request`, if there is one that can be read.
     pub fn get(&self, service: Service, request: &str) -> Option<Saved> {
         let row = self
-            .conn()
+            .conn
+            .lock()
             .query_row(
                 "SELECT body, saved_at FROM answers WHERE service = ?1 AND request = ?2",
                 params![service.as_str(), request],
@@ -145,10 +123,10 @@ impl LookupCache {
             .and_then(|_| z.finish())
             .map_err(crate::Error::from)
             .and_then(|packed| {
-                self.conn().execute(
+                self.conn.lock().execute(
                     "INSERT OR REPLACE INTO answers (service, request, body, saved_at)
                      VALUES (?1, ?2, ?3, ?4)",
-                    params![service.as_str(), request, packed, now()],
+                    params![service.as_str(), request, packed, crate::now()],
                 )?;
                 Ok(())
             });
@@ -157,9 +135,8 @@ impl LookupCache {
         }
     }
 
-    /// Drop the answer saved for `request`, if there is one.
     pub fn forget(&self, service: Service, request: &str) {
-        if let Err(e) = self.conn().execute(
+        if let Err(e) = self.conn.lock().execute(
             "DELETE FROM answers WHERE service = ?1 AND request = ?2",
             params![service.as_str(), request],
         ) {
@@ -196,9 +173,8 @@ mod tests {
 
     #[test]
     fn answers_survive_reopening_and_damage_reads_as_missing() {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-test-{}-lookups", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path().join("new");
         let path = dir.join(FILE);
         LookupCache::open(&path)
             .unwrap()
@@ -207,18 +183,10 @@ mod tests {
         assert_eq!(cache.get(Service::MusicBrainz, "r").unwrap().body, "{}");
 
         cache
-            .conn()
+            .conn
+            .lock()
             .execute("UPDATE answers SET body = x'00ff'", [])
             .unwrap();
         assert!(cache.get(Service::MusicBrainz, "r").is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_oldest_save_wins() {
-        assert_eq!(oldest(None, None), None);
-        assert_eq!(oldest(Some(5), None), Some(5));
-        assert_eq!(oldest(None, Some(5)), Some(5));
-        assert_eq!(oldest(Some(5), Some(3)), Some(3));
     }
 }

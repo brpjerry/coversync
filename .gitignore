@@ -1,4 +1,6 @@
 /target
+/crates/paste/target
+/crates/paste/Cargo.lock
 __pycache__/
 /dist
 /artifacts

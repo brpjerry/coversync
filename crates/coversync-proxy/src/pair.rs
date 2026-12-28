@@ -7,20 +7,12 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::header::{
-    ACCEPT, ACCEPT_ENCODING, AUTHORIZATION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST,
-};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
-use http_body_util::{BodyExt, Limited};
+use axum::http::header::{ACCEPT, CONTENT_TYPE};
+use axum::http::{HeaderValue, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::HttpsClient;
-use crate::unreachable::Unreachable;
 use crate::upstream::Upstream;
-
-/// More than the server's answer to a pairing ever comes to.
-const ANSWER_LIMIT: usize = 64 * 1024;
 
 /// A device's token for a server. It is a secret: it never shows in a log
 /// (its `Debug` hides it) or a URL, and goes nowhere but to the keychain
@@ -87,8 +79,7 @@ pub struct Paired {
 ///
 /// It can come from anywhere (a web page can make the desktop open one), so
 /// it only ever leads to a question: the app names the server and asks
-/// before it pairs. Its `ca=`, for apps that bring their own certificate
-/// store, is ignored: the apps trust the system's.
+/// before it pairs. Parts it doesn't know are ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairLink {
     /// The server's address, as the link gives it: not checked yet.
@@ -134,8 +125,6 @@ impl PairLink {
 pub struct PairError {
     /// The server's own words for a refusal, or what went wrong on the way.
     pub message: String,
-    /// The server's code for a refusal (`wrong_code`, `code_expired`, …).
-    pub code: Option<String>,
     /// The error underneath, when it adds something.
     pub detail: Option<String>,
 }
@@ -152,107 +141,27 @@ impl PairError {
     pub(crate) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            code: None,
             detail: None,
         }
     }
-
-    fn unreachable(unreachable: Unreachable) -> Self {
-        Self {
-            detail: unreachable.detail,
-            ..Self::new(unreachable.reason)
-        }
-    }
 }
 
-/// The length of an answer that can be read here as one of the server's
-/// refusals: JSON, not compressed, and short, which it says in
-/// `Content-Length`. `None` for any other, which is passed on unread (a
-/// reverse proxy may compress the server's answers, or send them in
-/// chunks): see [`token_refused`].
-pub(crate) fn small_json(headers: &HeaderMap) -> Option<usize> {
-    let json = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"));
-    let plain = headers
-        .get(CONTENT_ENCODING)
-        .is_none_or(|encoding| encoding == "identity");
-    let length: usize = headers.get(CONTENT_LENGTH)?.to_str().ok()?.parse().ok()?;
-    (json && plain && length <= ANSWER_LIMIT).then_some(length)
-}
+/// How long the server gets to answer a pairing.
+pub const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Asks `upstream` itself whether it still takes the token the proxy sends
-/// it: for a 401 whose body couldn't be read on its way to the page. The
-/// question is the session's (`/api/session`), asked uncompressed, and its
-/// answer is the proxy's alone, so it's read whole however it's framed.
-/// `false` when that can't be told: the token stays until the server
-/// plainly refuses it.
-pub(crate) async fn token_refused(
-    client: &HttpsClient,
-    upstream: &Upstream,
-    timeout: Duration,
-) -> bool {
-    let (Some(authorization), Some(uri)) = (
-        upstream.authorization(),
-        upstream.uri(&format!("{}/api/session", upstream.prefix())),
-    ) else {
-        return false;
-    };
-    let Ok(req) = Request::get(uri)
-        .header(HOST, upstream.host())
-        .header(AUTHORIZATION, authorization)
-        .header(ACCEPT, "application/json")
-        .header(ACCEPT_ENCODING, "identity")
-        .body(Body::empty())
-    else {
-        return false;
-    };
-    let asked = async {
-        let res = client.request(req).await.ok()?;
-        if res.status() != StatusCode::UNAUTHORIZED {
-            return Some(false);
-        }
-        let body = Limited::new(res.into_body(), ANSWER_LIMIT).collect().await;
-        Some(says_invalid_token(&body.ok()?.to_bytes()))
-    };
-    matches!(tokio::time::timeout(timeout, asked).await, Ok(Some(true)))
-}
-
-/// Whether a 401's body is the server refusing a token: its `code` is
-/// `invalid_token`. A wrong password at its login is a 401 too.
-pub(crate) fn says_invalid_token(body: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(body).is_ok_and(|refusal| refusal["code"] == "invalid_token")
-}
-
-/// Trades `code` for a token at `upstream`'s `/api/pair`. Redirects aren't
-/// followed: a code goes to the address the user named and nowhere else.
-pub(crate) async fn pair(
-    client: &HttpsClient,
+/// Trades a pairing code from `upstream`'s Add device for this app's token
+/// there, at its `/api/pair`. Nothing else changes: the token is the
+/// caller's to keep, and to give the proxy with
+/// [`Upstream::with_authorization`]. Redirects aren't followed: a code goes
+/// to the address the user named and nowhere else.
+pub async fn pair(
     upstream: &Upstream,
     code: &str,
     about: &AboutApp,
     timeout: Duration,
 ) -> Result<Paired, PairError> {
-    match tokio::time::timeout(timeout, redeem(client, upstream, code, about)).await {
-        Ok(answer) => answer,
-        Err(_) => Err(PairError::unreachable(Unreachable::too_slow(
-            upstream, timeout,
-        ))),
-    }
-}
-
-async fn redeem(
-    client: &HttpsClient,
-    upstream: &Upstream,
-    code: &str,
-    about: &AboutApp,
-) -> Result<Paired, PairError> {
-    let invalid = || PairError::new("Invalid server address.");
-    let uri = upstream
-        .uri(&format!("{}/api/pair", upstream.prefix()))
-        .ok_or_else(invalid)?;
+    let client = crate::client()
+        .map_err(|e| PairError::new(format!("Failed to initialize HTTP client: {e}.")))?;
     let mut body = json!({ "code": code });
     for (name, value) in [
         ("platform", &about.platform),
@@ -263,30 +172,23 @@ async fn redeem(
             body[name] = Value::from(value.as_str());
         }
     }
-    let req = Request::post(uri)
-        .header(HOST, upstream.host())
+    let req = Request::post(upstream.api("/api/pair"))
         .header(CONTENT_TYPE, "application/json")
         .header(ACCEPT, "application/json")
         .body(Body::from(body.to_string()))
-        .map_err(|_| invalid())?;
-    let res = client
-        .request(req)
+        .expect("a valid request");
+    let res = crate::ask(&client, upstream, req, timeout)
         .await
-        .map_err(|err| PairError::unreachable(Unreachable::from_error(upstream, &err)))?;
+        .map_err(|unreachable| PairError {
+            detail: unreachable.detail,
+            ..PairError::new(unreachable.reason)
+        })?;
     let status = res.status();
-    let answer = Limited::new(res.into_body(), ANSWER_LIMIT)
-        .collect()
-        .await
-        .map(|body| body.to_bytes())
-        .unwrap_or_default();
-    let answer: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
+    let answer: Value = serde_json::from_slice(res.body()).unwrap_or(Value::Null);
     if status != StatusCode::OK {
         // The server's refusals say what to do next.
         return Err(match answer["error"].as_str() {
-            Some(message) => PairError {
-                code: answer["code"].as_str().map(str::to_owned),
-                ..PairError::new(message)
-            },
+            Some(message) => PairError::new(message),
             None => PairError::new(format!("Server returned HTTP {status} during pairing.")),
         });
     }
@@ -326,55 +228,6 @@ mod tests {
         assert!(!format!("{paired:?}").contains("cst_"));
     }
 
-    #[test]
-    fn tells_a_refused_token_from_other_refusals() {
-        assert!(says_invalid_token(
-            br#"{"error":"This app's token isn't valid; pair it again.","code":"invalid_token"}"#
-        ));
-        for other in [
-            &br#"{"error":"That password isn't right.","code":"wrong_password"}"#[..],
-            br#"{"error":"Sign in to continue.","code":"login_required"}"#,
-            br#"{"code":["invalid_token"]}"#,
-            b"invalid_token",
-            b"",
-        ] {
-            assert!(
-                !says_invalid_token(other),
-                "{}",
-                String::from_utf8_lossy(other)
-            );
-        }
-
-        let headers = |content_type: &'static str, length: &'static str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-            headers.insert(CONTENT_LENGTH, HeaderValue::from_static(length));
-            headers
-        };
-        assert_eq!(small_json(&headers("application/json", "83")), Some(83));
-        assert_eq!(
-            small_json(&headers("application/json; charset=utf-8", "0")),
-            Some(0)
-        );
-        // A page, a stream without a length, a compressed answer, or more
-        // than a refusal comes to.
-        let mut gzipped = headers("application/json", "83");
-        gzipped.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        assert_eq!(small_json(&gzipped), None);
-        assert_eq!(small_json(&headers("text/html", "83")), None);
-        assert_eq!(small_json(&headers("application/json", "70000")), None);
-        let mut unsized_ = headers("application/json", "1");
-        unsized_.remove(CONTENT_LENGTH);
-        assert_eq!(small_json(&unsized_), None);
-    }
-
-    #[test]
-    fn a_token_has_to_fit_a_header() {
-        assert!(Token::new("").is_none());
-        assert!(Token::new("cst_abc\r\nX-Injected: 1").is_none());
-        assert!(Token::new("cst_abc").is_some());
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn reads_a_pairing_link() {
@@ -383,7 +236,7 @@ mod tests {
         let read = PairLink::parse(link).unwrap();
         assert_eq!(read.server, "https://n5pro.internal/coversync/");
         assert_eq!(read.code, "K7QM4ZTD");
-        // With the certificate's hash for other apps, which this one ignores.
+        // As older servers made it, with a part that is ignored.
         let with_ca = PairLink::parse(&format!("{link}&ca=sha256%3Aabcd")).unwrap();
         assert_eq!(with_ca, read);
         assert_eq!(
@@ -422,16 +275,5 @@ mod tests {
         ] {
             assert_eq!(PairLink::parse(not_one), None, "{not_one}");
         }
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn finds_the_link_among_a_launchs_arguments() {
-        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let link = "coversync://pair?server=https://a/&code=K7QM4ZTD";
-        assert!(PairLink::among(args(&[link])).is_some());
-        assert!(PairLink::among(args(&["--server", "https://b/", link])).is_some());
-        assert_eq!(PairLink::among(args(&["--server", "https://b/"])), None);
-        assert_eq!(PairLink::among(args(&[])), None);
     }
 }

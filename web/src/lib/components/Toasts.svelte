@@ -6,6 +6,9 @@
 	import { flip } from 'svelte/animate';
 	import { fly } from 'svelte/transition';
 	import { dismiss, toasts } from '#lib/toast.svelte.ts';
+
+	/** A click here leaves the focus, and so the keys, with the dialog that's open. */
+	const keepFocus = (e: MouseEvent) => e.preventDefault();
 </script>
 
 <div class="toasts" aria-live="polite">
@@ -21,18 +24,28 @@
 				/>{/if}
 			{#if t.kind === 'progress'}<span class="spin"><LoaderCircle size={16} /></span>{/if}
 			<span class="message">{t.message}</span>
-			{#if t.action}
+			{#each t.actions as action (action.label)}
 				<button
-					class="action"
+					class="act"
+					onmousedown={keepFocus}
 					onclick={() => {
-						t.action?.run();
-						if (!t.action?.keep) dismiss(t.id);
+						action.run();
+						t.actions = t.actions.filter((a) => a !== action);
+						if (!t.actions.length) dismiss(t.id);
 					}}
 				>
-					{t.action.label}
+					{action.label}
 				</button>
-			{/if}
-			<button class="x" onclick={() => dismiss(t.id)} aria-label="Dismiss"><X size={14} /></button>
+			{/each}
+			<button
+				class="icon-btn sm"
+				style:--size="24px"
+				onmousedown={keepFocus}
+				onclick={() => dismiss(t.id)}
+				aria-label="Dismiss"
+			>
+				<X size={14} />
+			</button>
 		</div>
 	{/each}
 </div>
@@ -82,38 +95,7 @@
 	.error > :global(svg) {
 		color: var(--danger);
 	}
-	.action {
-		padding: 4px 10px;
-		border-radius: 999px;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
-		white-space: nowrap;
-	}
-	.action:hover {
-		background: color-mix(in oklab, var(--accent) 22%, transparent);
-	}
 	.spin {
-		display: inline-grid;
 		color: var(--accent);
-		animation: spin 900ms linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
-	}
-	.x {
-		display: grid;
-		place-items: center;
-		width: 24px;
-		height: 24px;
-		border-radius: 999px;
-		color: var(--text-3);
-	}
-	.x:hover {
-		background: var(--surface-hover);
-		color: var(--text);
 	}
 </style>

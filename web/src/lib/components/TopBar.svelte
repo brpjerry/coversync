@@ -57,19 +57,11 @@
 
 	// Each setup screen sits under its collection's tab.
 	let tab = $derived(collection(view));
-	/** Filters only apply to album grids, not setup screens. */
+	/** Search and filters only apply to album grids, not setup screens. */
 	let setup = $derived(isSetup(view));
-	/** Library setup and Appearance reuse the search field to filter tags. */
-	let filtering = $derived(view === 'library-setup' || view === 'appearance');
-	/** Inbox setup, custom tags and sync setup have nothing to search. */
-	let searchable = $derived(
-		view !== 'inbox-setup' && view !== 'custom-tags-setup' && view !== 'sync-setup'
-	);
 	/** Phones: the field is too short for the long placeholder. */
 	const phone = new MediaQuery('max-width: 600px');
-	let placeholder = $derived(
-		filtering ? 'Filter tags' : phone.current ? 'Search' : 'Search albums, artists, genres'
-	);
+	let placeholder = $derived(phone.current ? 'Search' : 'Search albums, artists, genres');
 
 	let pct = $derived.by(() => {
 		if (!scan?.running) return 0;
@@ -96,7 +88,7 @@
 				: filtered && !setup
 					? `Show sidebar, ${filtered} ${filtered === 1 ? 'filter' : 'filters'} applied`
 					: 'Show sidebar'}
-			title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+			data-tip={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
 			aria-expanded={sidebarOpen}
 			aria-controls="sidebar"
 		>
@@ -113,21 +105,21 @@
 		</div>
 	</div>
 
-	<label class={['search', { disabled: !searchable }]}>
+	<label class={['search', { disabled: setup }]}>
 		<Search size={16} />
-		<span class="sr-only">{filtering ? 'Filter tags' : 'Search albums'}</span>
+		<span class="sr-only">Search albums</span>
 		<input
 			bind:this={search}
 			bind:value={query}
 			type="search"
 			{placeholder}
-			disabled={!searchable}
+			disabled={setup}
 			spellcheck="false"
 			autocomplete="off"
 		/>
 		{#if query}
 			<button
-				class="clear"
+				class="icon-btn sm clear"
 				onclick={() => (query = '')}
 				aria-label="Clear search"
 				transition:fade={{ duration: 120 }}
@@ -141,22 +133,17 @@
 
 	<div
 		class={['tabs', { none: tab === null }]}
-		role="tablist"
+		role="group"
 		aria-label="Collection"
 		style:--index={tab === 'library' ? 1 : 0}
 	>
 		<span class="thumb" aria-hidden="true"></span>
 		{#each views as v (v.id)}
-			<button
-				role="tab"
-				aria-selected={tab === v.id}
-				class={{ on: tab === v.id }}
-				onclick={() => onview(v.id)}
-			>
+			<button aria-pressed={tab === v.id} class={{ on: tab === v.id }} onclick={() => onview(v.id)}>
 				<v.icon size={15} strokeWidth={1.9} />
 				{v.label}
 				{#if counts[v.id] !== null}
-					<span class="badge tabular" in:fade={{ duration: 200 }}>{count(counts[v.id]!)}</span>
+					<span class="pill badge tabular" in:fade={{ duration: 200 }}>{count(counts[v.id]!)}</span>
 				{/if}
 			</button>
 		{/each}
@@ -164,11 +151,11 @@
 
 	<div class="right">
 		{#if scan?.running}
-			<div class="scan" transition:fly={{ y: -6, duration: 240 }} title={label}>
+			<div class="scan" transition:fly={{ y: -6, duration: 240 }}>
 				<span class="ring" style:--p={pct}></span>
-				<span class="scan-label tabular">{label}</span>
+				<span class="scan-label tabular truncate" data-tip>{label}</span>
 			</div>
-		{:else if !setup}
+		{:else if !setup && counts.inbox !== null}
 			<span class="stats tabular" in:fade>
 				{shown !== total ? `${count(shown)} of ${count(total)}` : count(total)} albums
 			</span>
@@ -178,7 +165,7 @@
 			class="icon-btn"
 			onclick={onrescan}
 			aria-label={label || 'Rescan Inbox and Library'}
-			title={label || 'Rescan Inbox and Library'}
+			data-tip={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
 			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->
@@ -283,21 +270,6 @@
 		letter-spacing: -0.02em;
 		font-size: 17px;
 	}
-	.logo {
-		width: 22px;
-		height: 22px;
-		border-radius: 7px;
-		background:
-			radial-gradient(circle at 50% 50%, var(--bg) 0 3px, transparent 3.5px),
-			conic-gradient(
-				from 200deg,
-				hsl(252 85% 74%),
-				hsl(320 80% 70%),
-				hsl(30 90% 66%),
-				hsl(252 85% 74%)
-			);
-		box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
-	}
 
 	.search {
 		display: flex;
@@ -342,11 +314,7 @@
 		color: var(--text-3);
 	}
 	.clear {
-		display: grid;
-		place-items: center;
-		width: 22px;
-		height: 22px;
-		border-radius: 999px;
+		--size: 22px;
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}
@@ -384,12 +352,6 @@
 	}
 	.badge {
 		min-width: 20px;
-		padding: 1px 7px;
-		border-radius: 999px;
-		font-size: 11.5px;
-		font-weight: 600;
-		background: var(--surface-hover);
-		color: var(--text-3);
 		transition:
 			background 240ms,
 			color 240ms;
@@ -444,11 +406,6 @@
 		min-width: 0;
 		max-width: 220px;
 	}
-	.scan-label {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
 	.ring {
 		flex: none;
 		width: 16px;
@@ -459,13 +416,7 @@
 			conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--border-strong) 0);
 	}
 	.spin {
-		display: inline-grid;
-		animation: spin 1.1s linear infinite;
-	}
-	@keyframes spin {
-		to {
-			rotate: 360deg;
-		}
+		animation-duration: 1.1s;
 	}
 
 	@media (max-width: 1040px) {

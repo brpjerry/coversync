@@ -41,8 +41,6 @@ export interface Incomplete {
 	tracks: { disc: number | null; from: number; to: number }[];
 	/** Discs missing below the album's last one. */
 	discs: number[];
-	/** More tracks missing than the gaps hold, by an album-wide total: on no disc in particular. */
-	unplaced?: number;
 }
 
 export type Collection = 'inbox' | 'library';
@@ -53,9 +51,7 @@ export interface Track {
 	title: string;
 	artist: string;
 	album: string;
-	album_artist: string | null;
 	track_no: number | null;
-	track_total: number | null;
 	disc_no: number | null;
 	disc_total: number | null;
 	year: number | null;
@@ -63,12 +59,9 @@ export interface Track {
 	duration_ms: number;
 	sample_rate: number | null;
 	bit_depth: number | null;
-	channels: number | null;
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
-	/** Paths a tag save moved this Library track from (album details only). */
-	moved_from?: string[];
 	/** Hidden in the Library by Library setup's hide-tracks rules. */
 	hidden?: boolean;
 }
@@ -78,8 +71,10 @@ export interface AlbumDetail extends Album {
 	tracks: Track[];
 	/** Changes whenever any of the album's tracks is written, or a track joins or leaves it. */
 	version: string;
-	/** A Library album copied from the Inbox by an import that can be undone. */
+	/** A Library album whose import can be undone. */
 	undo_import: boolean;
+	/** The Library album's last tag save, or move to fit the folder structure, if it can be undone. */
+	undo_save?: { id: number; saved_at: number; /** False: it only moved files. */ wrote: boolean };
 }
 
 export interface ScanProgress {
@@ -91,37 +86,21 @@ export interface ScanProgress {
 	covers_done: number;
 	covers_total: number;
 	errors: number;
-	finished_at: number | null;
 }
 
 export interface Status {
 	version: string;
 	scan: ScanProgress;
-	hashes: {
-		running: boolean;
-		files_total: number;
-		files_done: number;
-		bytes_hashed: number;
-		errors: number;
-		skipped: number;
-	};
-	/** null while no Library folder is set up. */
+	hashes: { running: boolean };
+	/** null while there's no Library. */
 	library: { id: string; generation: number } | null;
-	inbox: { generation: number };
 }
 
-export type TagField =
-	'title' | 'artist' | 'album' | 'album_artist' | 'track_no' | 'disc_no' | 'year' | 'genre';
-
-export type TagEdit = Partial<Record<TagField, string>>;
-
 export interface TagWrite {
-	album?: TagEdit;
-	tracks?: Record<number, TagEdit>;
 	/** Tag kinds (catalog ids) to set, by track id; '' removes one. */
 	kinds?: Record<number, Record<string, string>>;
 	/** The album's version the edits were made on: if it has changed since, nothing is saved (see TagConflict). */
-	version?: string;
+	version: string;
 	/**
 	 * The album's tracks then (ids and paths, from its details), to find it by if it
 	 * has a new id since (a new title gives it one).
@@ -150,6 +129,8 @@ export interface TagWriteResult {
 	files_moved: number;
 	/** Saved, but the files couldn't all be moved: why. */
 	warning?: string;
+	/** The save, to undo it. None if nothing changed, or it can't be. */
+	save_id?: number;
 	album: AlbumDetail | null;
 }
 
@@ -232,7 +213,7 @@ export interface FolderStatus {
 	exists: boolean;
 	dir: boolean;
 	writable: boolean;
-	/** A missing folder can be created (on first import or upload). */
+	/** A missing folder can be made: the one above it is there and can be written to. */
 	creatable: boolean;
 	/** Tracks in the coversync library this folder already holds, if it holds one. */
 	library: number | null;
@@ -240,10 +221,9 @@ export interface FolderStatus {
 
 export interface SetupResponse {
 	setup: LibrarySetup;
-	folder: FolderStatus | null;
 	/** Saving opened a library that has its own rules, which replaced the ones sent. */
 	adopted: boolean;
-	/** Why the library folder can't hold its database, if it can't. */
+	/** Why the library folder isn't available, if one is set and it isn't. */
 	library_problem: string | null;
 	groups: TagGroup[];
 	kinds: TagKind[];
@@ -253,7 +233,7 @@ export interface SetupResponse {
 	not_editable: string[];
 	suggestions: string[];
 	/** Folder structure variables; `group` is the tag group ('core' includes {year}). */
-	variables: { id: string; label: string; group: string }[];
+	variables: TagKind[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
 	/** Default regular expressions for hiding off-vocal/instrumental tracks. */
@@ -265,10 +245,8 @@ export interface SetupResponse {
 }
 
 export interface StructurePreview {
-	error: string | null;
-	/** 1-based line and column of `error`, if any. */
-	error_line: number | null;
-	error_column: number | null;
+	/** `line` and `column` start at 1. */
+	error: { message: string; line: number; column: number } | null;
 	warning?: string;
 	requires: string[];
 	examples: { from: string; to: string | null; missing: string[] }[];
@@ -291,9 +269,7 @@ export interface ImportTrack {
 }
 
 export interface ImportPlan {
-	album_id: string;
 	mode: IngestMode;
-	library_folder: string | null;
 	kinds: string[];
 	failing: string[];
 	/** Album-wide kinds the folder structure uses that differ between tracks. */
@@ -316,7 +292,6 @@ export interface ImportPlan {
 
 /** What happens to the album art on import. */
 export interface ArtPlan {
-	required: boolean;
 	placement: ArtPlacement;
 	/** Where the album's art comes from, e.g. "folder.jpg"; null if it has none. */
 	source: string | null;
@@ -362,18 +337,11 @@ export type IngestMode = 'copy' | 'move';
 
 /** Assumptions import may make to fill empty tags (see Inbox setup). */
 export interface Autofill {
-	album_artist_from_artist: boolean;
-	various_artists: boolean;
-	artist_from_album_artist: boolean;
+	artists_from_each_other: boolean;
 	album_tags_from_tracks: boolean;
-	single_track: boolean;
-	single_disc: boolean;
-	disc_from_folder: boolean;
-	totals: boolean;
-	track_from_file_name: boolean;
-	title_from_file_name: boolean;
-	album_from_folder: boolean;
-	year_from_folder: boolean;
+	numbers_and_totals: boolean;
+	number_and_title_from_file_name: boolean;
+	album_and_year_from_folder: boolean;
 }
 
 export interface InboxSetup {
@@ -388,14 +356,12 @@ export interface InboxSetup {
 		prefer_english: boolean;
 		/** Romanized Chinese, Japanese and Korean names of people, family name first. */
 		family_name_first: boolean;
-		/** Keep AcoustID's and MusicBrainz's answers, so an album is looked up once. */
-		save_lookups: boolean;
 	};
 	/** Preserve modification date: imported albums keep their Inbox date as their date added. */
 	keep_added: boolean;
 	/** Where deleted albums go; null deletes them outright. */
 	trash: string | null;
-	/** Days a deleted album stays in the trash folder before coversync empties it. */
+	/** Days the trash folder keeps files, and tag saves can be undone. */
 	trash_days: number;
 }
 
@@ -420,6 +386,22 @@ export interface Restructured {
 	files: number;
 	/** Albums left where they were, with why; `dir` is the album's folder. */
 	failed: { title: string; dir: string; error: string }[];
+	/** The moves, one save an album, to undo them. */
+	saves: number[];
+}
+
+/** What undoing saves did. */
+export interface UndoneSaves {
+	/** Each save undone: files restored and moved back, and why any couldn't be moved. */
+	undone: {
+		save_id: number;
+		album_id: string;
+		files_written: number;
+		files_moved: number;
+		warning?: string;
+	}[];
+	/** Saves left as they were, with why. */
+	failed: { save_id: number; error: string }[];
 }
 
 export interface HiddenStats {
@@ -484,7 +466,6 @@ export interface Identification {
 		release_group: string | null;
 	} | null;
 	candidates: Candidate[];
-	fingerprinted: number;
 	recognized: number;
 	tracks: {
 		id: number;
@@ -494,16 +475,13 @@ export interface Identification {
 		suggestions: Suggestion[];
 	}[];
 	/**
-	 * The release's tracks none of the album's were paired with; a disc with
-	 * none paired is in `missing_discs` instead. Both empty when nothing was.
+	 * The release's tracks none of the album's were paired with, a disc with
+	 * none paired as one, in release order. Empty when nothing was paired.
 	 */
-	missing: { position: string; title: string; length_ms: number | null }[];
-	missing_discs: {
-		position: number;
-		format: string | null;
-		title: string | null;
-		tracks: number;
-	}[];
+	missing: (
+		| { position: string; title: string; length_ms: number | null }
+		| { disc: number; format: string | null; title: string | null; tracks: number }
+	)[];
 	notes: string[];
 	/**
 	 * When the oldest saved lookup used was made (Unix seconds); null when
@@ -519,14 +497,6 @@ export interface Identification {
 	romanization: {
 		/** Suggestions are romanized, rather than in the original script. */
 		applied: boolean;
-		/** People's names from Chinese, Japanese or Korean put the family name first. */
-		family_first: boolean;
-		/** The release Latin track titles came from, if any. */
-		tracklist: { id: string; title: string; translated: boolean } | null;
-		/** Album, disc and track titles romanized. */
-		titles: number;
-		/** Artist and label names romanized. */
-		names: number;
 		/** Titles and names MusicBrainz has nothing Latin for. */
 		left: number;
 	} | null;
@@ -558,36 +528,12 @@ export interface AppearanceSetup {
 	cover_size: number;
 }
 
-export interface CoverSizes {
-	min: number;
-	max: number;
-	default: number;
-}
-
-export interface Sortable {
-	id: string;
-	label: string;
-	group: string;
-}
-
 export interface AppearanceResponse {
 	setup: AppearanceSetup;
-	defaults: string[];
-	filter_defaults: string[];
-	sortable: Sortable[];
+	sortable: TagKind[];
 	/** What the sidebar can filter by: Needs attention, Collection, and tags of `sortable`. */
-	filterable: Sortable[];
-	groups: { id: string; label: string }[];
-	cover_sizes: CoverSizes;
-}
-
-export interface SyncSetup {
-	/** Sync is on: the sidebar shows its Sync section. */
-	enabled: boolean;
-}
-
-export interface SyncSetupResponse {
-	setup: SyncSetup;
+	filterable: TagKind[];
+	groups: TagGroup[];
 }
 
 /** What a paired device may do: everything but managing devices, or only syncing. */
@@ -602,12 +548,10 @@ export interface Device {
 	platform: string | null;
 	hostname: string | null;
 	app_version: string | null;
-	created_at: number;
 	/** When its current token was issued. */
 	paired_at: number;
 	last_seen_at: number | null;
 	last_ip: string | null;
-	revoked_at: number | null;
 	/**
 	 * Its sync settings, when this login may read them: a password login
 	 * reads every device's, an app only its own. Changes to the device leave
@@ -620,19 +564,28 @@ export interface Device {
 export interface DeviceSettings {
 	/** Its own folder structure; null keeps each file's path in the Library. */
 	structure: string | null;
+	audio: {
+		/** `opus`: FLACs as Opus files; lossy files stay as they are. */
+		format: 'original' | 'opus';
+		/** Of Opus files, in kbit/s: one of `OPUS_BITRATES`. */
+		bitrate: number;
+	};
 	art: {
 		/** Write each album's cover as a file beside its tracks. */
 		cover_file: boolean;
 		/** Without extension ("cover" → cover.jpg). */
 		cover_name: string;
 		/**
-		 * The widest the cover file may be, in pixels; null for no limit. Art
-		 * inside the tracks isn't shrunk yet (SYN-12).
+		 * The widest the cover file and the art inside Opus files may be, in
+		 * pixels; null for no limit. Art inside original files isn't shrunk
+		 * yet.
 		 */
 		max_width: number | null;
 	};
 	auto: AutoSync;
 }
+
+export const OPUS_BITRATES = [128, 160, 192, 256];
 
 /** When a device syncs by itself. Each kind of device applies what fits it. */
 export interface AutoSync {
@@ -659,36 +612,27 @@ export type SyncResult = 'complete' | 'partial' | 'cancelled' | 'failed';
 export interface SyncFailure {
 	path: string;
 	hash: string;
-	op: string;
 	error: string;
 	detail: string | null;
-	at: number;
 }
 
 /** A device's sync as Sync setup shows it (`GET /api/devices/{id}/sync/state`). Times are Unix seconds. */
 export interface DeviceSyncState {
 	/** A sync under way. */
 	running: {
-		started_at: number;
-		reason: SyncReason;
 		/** What it has done so far; `rate` in bytes a second, lately. */
 		progress: { files: number; bytes: number; rate: number | null };
 		/** The whole sync's size, once it's planned. */
 		totals: {
 			delete: number;
 			move: number;
-			rmdir: number;
-			mkdir: number;
 			put: number;
 			put_bytes: number;
-			preparing: number;
-			short_bytes: number;
 		} | null;
 		/** Looking through the device's folder before planning. */
 		reconciling: boolean;
 	} | null;
 	last: {
-		started_at: number;
 		ended_at: number;
 		reason: SyncReason;
 		report: {
@@ -696,18 +640,23 @@ export interface DeviceSyncState {
 			message?: string | null;
 			files: number;
 			bytes: number;
-			seconds: number;
-			free_bytes: number | null;
 		};
 	} | null;
 	/** Its folder has been looked through once at least. */
 	reconciled: boolean;
-	/** What the device holds, as far as coversync knows. */
-	held: FileCount;
 	/** What it still needs: files to copy, move or delete, and the bytes to copy. */
 	pending: FileCount;
-	/** Files not ready to send yet. */
+	/** Files the server is still hashing or making, other than `opus` ones. */
 	preparing: number;
+	/** The Opus files of a device that takes those; null without any. */
+	opus: {
+		total: number;
+		ready: number;
+		/** FLACs that can't be converted and sync as they are. */
+		as_is: number;
+		/** Why no more can be made right now. */
+		problem: string | null;
+	} | null;
 	/** Files whose paths are too long for the device. */
 	too_long: number;
 	/** Room it would still need, from the free space it last reported. */
@@ -737,7 +686,7 @@ export interface DevicesResponse {
 	devices: Device[];
 	/** The device this page is signed in as, through its token. */
 	this_device: number | null;
-	/** Signed in with the password: only that may add, change or revoke devices. */
+	/** Signed in with the password: only that may add, change or remove devices. */
 	can_manage: boolean;
 }
 
@@ -747,48 +696,31 @@ export interface NewPairing {
 	/** 8 characters, shown as two groups of four. */
 	code: string;
 	expires_in: number;
-	/** The CA certificate's SHA-256 (hex), for the link's `ca=`. */
-	ca: string | null;
-	ca_problem: string | null;
 	allow_http: boolean;
 }
 
 export type PairingStatus =
 	| { state: 'waiting'; expires_in: number }
-	/** A device used it; its token is being issued. */
-	| { state: 'pairing' }
 	| { state: 'paired'; device: Device | null }
 	| { state: 'expired' }
-	| { state: 'cancelled'; why: 'failures' | 'insecure' | 'removed' }
+	/** A device sent it over unencrypted HTTP. */
+	| { state: 'cancelled' }
 	| { state: 'failed' };
 
 export interface PairingSetup {
-	/** The public certificate of the CA that signed the server's certificate, for Android apps. */
-	ca_path: string | null;
 	/** Pairing over plain http, for a network that is encrypted already. */
 	allow_http: boolean;
 }
 
-export interface CaInfo {
-	/** SHA-256 in lowercase hex, as in the pairing link. */
-	fingerprint: string;
-	/** As `openssl x509 -noout -fingerprint -sha256` prints it. */
-	sha256: string;
-}
-
 export interface PairingSetupResponse {
 	setup: PairingSetup;
-	ca: CaInfo | null;
-	/** Why the CA certificate can't be used, if it can't. */
-	ca_problem: string | null;
 }
 
 /** How this browser is signed in (`GET /api/session`). */
 export interface Access {
-	/** A password login, an app's token, or a session traded for one. */
-	via: 'password' | 'token' | 'token_session';
+	/** A password login or an app's token. */
+	via: 'password' | 'token';
 	scope: 'manage' | 'sync';
-	device: number | null;
 }
 
 /** What uploads take, and where they go (`GET /api/uploads`). */
@@ -799,7 +731,6 @@ export interface UploadsInfo {
 	chunk_size: number;
 	/** The file extensions uploads take, lowercase. */
 	extensions: string[];
-	max_files: number;
 }
 
 /** An upload under way on the server, with each file's progress. */
@@ -826,6 +757,7 @@ export interface FinishedUpload {
 
 export class ApiError extends Error {
 	constructor(
+		/** The answer's HTTP status; 0 when none came, or only part of one. */
 		public status: number,
 		message: string,
 		/** The error response's JSON, `{}` if it had none. */
@@ -838,6 +770,25 @@ export class ApiError extends Error {
 	get code(): string | undefined {
 		return typeof this.body.code === 'string' ? this.body.code : undefined;
 	}
+
+	/**
+	 * Whether coversyncd answered. If not (a proxy says so with a 502 or
+	 * 504), what was asked may have been done all the same.
+	 */
+	get answered(): boolean {
+		return ![0, 502, 504].includes(this.status);
+	}
+}
+
+/** What a request without an answer says. It may have reached coversyncd. */
+export const LOST = 'Lost connection to coversyncd.';
+const lost = () => new ApiError(0, LOST);
+
+/** An error answer in words: the API's own, or for a proxy's, what it means. */
+export function errorText(status: number, statusText: string, body: Record<string, unknown>) {
+	if (typeof body.error === 'string') return body.error;
+	if (status === 502 || status === 504) return LOST;
+	return statusText || `Server returned HTTP ${status}.`;
 }
 
 /** A tag save refused because the album had changed since the version it was made on: nothing was saved. */
@@ -857,14 +808,23 @@ export function onUnauthorized(handler: (code: string) => void) {
 	unauthorized = handler;
 }
 
+/** `fetch`, failing with an ApiError unless the answer is a good one. */
+async function ask(path: string, init?: RequestInit): Promise<Response> {
+	const res = await fetch(BASE + path, init).catch(() => {
+		throw lost();
+	});
+	if (res.ok) return res;
+	const body = await res.json().catch(() => ({}));
+	if (res.status === 401) unauthorized(body.code ?? 'login_required');
+	throw new ApiError(res.status, errorText(res.status, res.statusText, body), body);
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-	const res = await fetch(BASE + path, init);
-	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		if (res.status === 401) unauthorized(body.code ?? 'login_required');
-		throw new ApiError(res.status, body.error ?? res.statusText, body);
-	}
-	return res.status === 202 || res.status === 204 ? (undefined as T) : res.json();
+	const res = await ask(path, init);
+	if (res.status === 202 || res.status === 204) return undefined as T;
+	return res.json().catch(() => {
+		throw lost();
+	});
 }
 
 /**
@@ -883,8 +843,8 @@ export function sendChunk(
 	signal: AbortSignal
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const lost = () => reject(new ApiError(0, 'Lost connection to coversyncd.'));
-		if (signal.aborted) return lost();
+		const drop = () => reject(lost());
+		if (signal.aborted) return drop();
 		const xhr = new XMLHttpRequest();
 		xhr.open(
 			'PUT',
@@ -899,10 +859,9 @@ export function sendChunk(
 			} catch {}
 			const code = typeof answer.code === 'string' ? answer.code : 'login_required';
 			if (xhr.status === 401) unauthorized(code);
-			const message = typeof answer.error === 'string' ? answer.error : xhr.statusText;
-			reject(new ApiError(xhr.status, message, answer));
+			reject(new ApiError(xhr.status, errorText(xhr.status, xhr.statusText, answer), answer));
 		};
-		xhr.onerror = xhr.onabort = xhr.ontimeout = lost;
+		xhr.onerror = xhr.onabort = xhr.ontimeout = drop;
 		signal.addEventListener('abort', () => xhr.abort(), { once: true });
 		xhr.send(body);
 	});
@@ -916,6 +875,8 @@ const json = (method: string, body: unknown): RequestInit => ({
 
 export const api = {
 	session: () => request<Access>('/api/session'),
+	/** `path`: the UI's base path, which the session's cookie is for. */
+	logout: (path: string) => request<void>('/api/logout', json('POST', { path })),
 	status: () => request<Status>('/api/status'),
 	albums: (collection: Collection = 'inbox') =>
 		request<Album[]>(`/api/albums?collection=${collection}`),
@@ -940,20 +901,14 @@ export const api = {
 	/**
 	 * Start looking the album up on MusicBrainz (or get the lookup under way).
 	 * `romanize` overrides Inbox setup's Prefer English for this album.
-	 * `refresh` starts over; `fresh` also asks AcoustID and MusicBrainz again
-	 * instead of using their saved answers.
+	 * `fresh` starts over, and asks AcoustID and MusicBrainz again instead of
+	 * using their saved answers.
 	 */
-	identify: (
-		album_id: string,
-		release_id?: string,
-		refresh = false,
-		romanize?: boolean,
-		fresh = false
-	) =>
+	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
 		request<IdentifyState>('/api/identify', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, release_id, refresh, romanize, fresh })
+			body: JSON.stringify({ album_id, release_id, romanize, fresh })
 		}),
 	identifyStatus: (album_id: string) =>
 		request<IdentifyState>(`/api/identify/${encodeURIComponent(album_id)}`),
@@ -971,11 +926,8 @@ export const api = {
 	},
 	/** Distinct values currently used in the Library for each configured custom tag. */
 	customTagValues: () => request<Record<string, string[]>>('/api/library/custom-tag-values'),
-	/** `uploads`: check it as an uploads folder, which only the folder holding it can make. */
-	checkFolder: (path: string, uploads = false) =>
-		request<FolderStatus | null>(
-			`/api/fs/check?path=${encodeURIComponent(path)}${uploads ? '&uploads=true' : ''}`
-		),
+	checkFolder: (path: string) =>
+		request<FolderStatus | null>(`/api/fs/check?path=${encodeURIComponent(path)}`),
 	importPlan: (album_id: string, edits: ImportEdits = {}) =>
 		request<ImportPlan>('/api/import/plan', {
 			method: 'POST',
@@ -1001,6 +953,8 @@ export const api = {
 			`/api/albums/${encodeURIComponent(id)}/undo-import`,
 			json('POST', { version })
 		),
+	/** Undo tag saves, and moves to fit the folder structure: the files as they were before. */
+	undoSaves: (saves: number[]) => request<UndoneSaves>('/api/saves/undo', json('POST', { saves })),
 	/** Delete albums, into the trash folder Inbox setup names, or outright without one. */
 	deleteAlbums: (ids: string[]) =>
 		request<DeleteResult>('/api/albums/delete', json('POST', { albums: ids })),
@@ -1011,23 +965,17 @@ export const api = {
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(setup)
 		}),
-	syncSetup: () => request<SyncSetupResponse>('/api/sync/setup'),
-	saveSyncSetup: (setup: SyncSetup) =>
-		request<SyncSetupResponse>('/api/sync/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
 	devices: () => request<DevicesResponse>('/api/devices'),
 	/** Rename or re-scope a device (needs a password login). */
-	updateDevice: (id: number, change: { name?: string; scope?: Scope }) =>
+	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
-	revokeDevice: (id: number) => request<Device>(`/api/devices/${id}/revoke`, { method: 'POST' }),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
 		request<DeviceSync>(`/api/devices/${id}/sync/settings`, json('PUT', settings)),
 	/** A password login reads any device's; an app only its own. */
 	deviceSyncState: (id: number) => request<DeviceSyncState>(`/api/devices/${id}/sync/state`),
+	/** Why devices can't be given Opus files, if they can't. */
+	opusSupport: () => request<{ unavailable: string | null }>('/api/sync/opus'),
 	deviceSyncAction: (id: number, action: SyncAction) =>
 		request<void>(`/api/devices/${id}/sync/action`, json('POST', { action })),
 	/** Add device: a code for a device to pair with, replacing `replace`'s entry if given. */
@@ -1035,14 +983,11 @@ export const api = {
 		request<NewPairing>('/api/pairings', json('POST', { name, scope, replace })),
 	pairing: (id: string) => request<PairingStatus>(`/api/pairings/${encodeURIComponent(id)}`),
 	/** The dialog closed: its code stops working. */
-	closePairing: (id: string, keepalive = false) =>
-		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	closePairing: (id: string) =>
+		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }),
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
 	savePairingSetup: (setup: PairingSetup) =>
 		request<PairingSetupResponse>('/api/pairing/setup', json('PUT', setup)),
-	/** Check a CA certificate path as it's typed; null for an empty one. */
-	checkCa: (path: string) =>
-		request<CaInfo | null>(`/api/pairing/check-ca?path=${encodeURIComponent(path)}`),
 	/** Move every Library album to where the saved folder structure puts it. */
 	restructureLibrary: () => request<Restructured>('/api/library/restructure', json('POST', {})),
 	unhideAll: () =>
@@ -1056,9 +1001,8 @@ export const api = {
 	/** The Inbox albums with files where an upload went (finishing's `path`), as the last scan found them. */
 	uploadAlbums: (path: string) =>
 		request<{ albums: string[] }>(`/api/uploads/albums?path=${encodeURIComponent(path)}`),
-	/** `keepalive`: sent even as the page goes away. */
-	cancelUpload: (id: string, keepalive = false) =>
-		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive }),
+	cancelUpload: (id: string) =>
+		request<void>(`/api/uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 	albumTags: (id: string) => request<AlbumTags>(`/api/albums/${id}/tags`),
 	/** Throws TagConflict when `body.version` is no longer the album's. */
 	writeTags: (id: string, body: TagWrite) =>
@@ -1098,10 +1042,10 @@ let greeting: Promise<Hello> | undefined;
  */
 export function hello(): Promise<Hello> {
 	if (!greeting) {
-		greeting = fetch(`${BASE}/api/hello`, { cache: 'no-store' }).then((res) => {
-			if (!res.ok) throw new Error(`/api/hello: ${res.status}`);
-			return { server: res.headers.get('coversync-server'), app: res.headers.get('coversync-app') };
-		});
+		greeting = ask('/api/hello', { cache: 'no-store' }).then(({ headers }) => ({
+			server: headers.get('coversync-server'),
+			app: headers.get('coversync-app')
+		}));
 		greeting.catch(() => (greeting = undefined));
 	}
 	return greeting;

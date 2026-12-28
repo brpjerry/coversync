@@ -1,15 +1,15 @@
-//! Romanized tags for releases whose titles and names don't sort A–Z
-//! (Japanese, Chinese, Korean, Cyrillic…), from what MusicBrainz offers: a
-//! transliterated or translated tracklist (a pseudo-release linked to the
-//! release, or sharing its recordings), artist and label aliases, and the
-//! Latin sort names MusicBrainz gives artists in other scripts.
+//! Romanized tags for releases whose titles and names don't sort A–Z, from what
+//! MusicBrainz offers: a transliterated or translated tracklist, aliases, and
+//! Latin sort names.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::identify::title_key;
 use crate::musicbrainz::{Alias, Credit, Release, Track};
+use crate::split::cjk;
 
 /// A Latin letter, accented ones and fullwidth A–Z included.
-pub fn latin(c: char) -> bool {
+fn latin(c: char) -> bool {
     matches!(c as u32,
         0x41..=0x5A | 0x61..=0x7A | 0xAA | 0xBA | 0xC0..=0x24F | 0x1E00..=0x1EFF
         | 0x2C60..=0x2C7F | 0xA720..=0xA7FF | 0xAB30..=0xAB6F | 0xFF21..=0xFF3A | 0xFF41..=0xFF5A)
@@ -34,41 +34,22 @@ pub struct Options {
     pub family_first: bool,
 }
 
-/// Han, kana and Hangul: scripts that write a person's family name first.
-fn family_first_script(c: char) -> bool {
-    matches!(c as u32,
-        0x1100..=0x11FF | 0x3040..=0x30FF | 0x3130..=0x318F | 0x31F0..=0x31FF
-        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
-        | 0xFF66..=0xFF9F | 0x20000..=0x2FA1F)
-}
-
-/// Words compared loosely: letters and digits only, any case.
-fn key(words: &[&str]) -> String {
-    words
-        .iter()
-        .flat_map(|w| w.chars())
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-/// A romanized name with the family name moved to the front, best effort.
-/// The sort name ("Nishikino, Maki") says which words are the family name,
-/// so names of three words or more work when it does; a sort name without
-/// a comma means a single name (a stage name), which stays as it is. With
-/// no sort name to go by, two words swap and anything else stays.
+/// A romanized name with the family name first, best effort. The sort name
+/// ("Nishikino, Maki") says which words those are; one without a comma is a
+/// stage name, which stays as it is. Without a sort name, two words swap and
+/// anything else stays.
 fn family_first(name: &str, sort: Option<&str>) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     let swap = |at: usize| format!("{} {}", words[at..].join(" "), words[..at].join(" "));
     match sort.filter(|s| usable(s)).map(|s| s.split_once(", ")) {
         Some(Some((family, given))) if !given.contains(", ") => {
-            let family: Vec<&str> = family.split_whitespace().collect();
-            let n = family.len();
+            let n = family.split_whitespace().count();
+            let is_family = |words: &[&str]| title_key(&words.concat()) == title_key(family);
             if words.len() <= n {
                 name.to_string()
-            } else if key(&words[words.len() - n..]) == key(&family) {
+            } else if is_family(&words[words.len() - n..]) {
                 swap(words.len() - n)
-            } else if key(&words[..n]) == key(&family) {
+            } else if is_family(&words[..n]) {
                 // Already family name first.
                 name.to_string()
             } else if words.len() == 2 {
@@ -155,24 +136,21 @@ fn join(phrase: &str) -> String {
         .replace('　', " ")
 }
 
-fn romanize_credit(credit: &mut [Credit], options: Options) -> u32 {
-    let mut changed = 0;
+fn romanize_credit(credit: &mut [Credit], options: Options) {
     for c in credit {
         let sort = c.artist.sort_name.as_deref();
         if let Some(name) = latin_name(&c.name, c.artist.name.as_deref(), &c.artist.aliases, sort) {
             let reorder = options.family_first
-                && c.name.chars().any(family_first_script)
+                && c.name.chars().any(cjk)
                 && has_family_name(c.artist.kind.as_deref());
             c.name = if reorder {
                 family_first(&name, sort)
             } else {
                 name
             };
-            changed += 1;
         }
         c.joinphrase = join(&c.joinphrase);
     }
-    changed
 }
 
 pub(crate) fn recordings(release: &Release) -> HashSet<&str> {
@@ -182,6 +160,13 @@ pub(crate) fn recordings(release: &Release) -> HashSet<&str> {
         .flat_map(|m| &m.tracks)
         .filter_map(|t| t.recording.as_ref().map(|r| r.id.as_str()))
         .collect()
+}
+
+/// Whether `a` has at least half of `b`'s recordings.
+pub(crate) fn shares_recordings(a: &Release, b: &Release) -> bool {
+    let target = recordings(b);
+    let shared = recordings(a).intersection(&target).count();
+    !target.is_empty() && shared * 2 >= target.len()
 }
 
 /// Releases linked as `release`'s tracklist in Latin script, best first:
@@ -221,15 +206,7 @@ pub fn linked_originals(release: &Release) -> Vec<String> {
 pub fn is_tracklist_for(tracklist: &Release, release: &Release) -> bool {
     let latin = tracklist.text.as_ref().and_then(|t| t.script.as_deref()) == Some("Latn")
         || usable(&tracklist.title);
-    let ours = recordings(release);
-    let shared = recordings(tracklist).intersection(&ours).count();
-    latin && tracklist.id != release.id && !ours.is_empty() && shared * 2 >= ours.len()
-}
-
-/// Whether the tracklist translates rather than transliterates.
-pub fn is_translation(tracklist: &Release, release: &Release) -> bool {
-    let language = |r: &Release| r.text.as_ref().and_then(|t| t.language.clone());
-    language(tracklist) != language(release)
+    latin && tracklist.id != release.id && shares_recordings(tracklist, release)
 }
 
 /// Whether any title or name on the release doesn't sort A–Z.
@@ -244,30 +221,17 @@ pub fn needs_romanizing(release: &Release) -> bool {
             .any(|t| !sorts_az(&t.title) || credit(&t.artist_credit))
 }
 
-/// What romanizing a release changed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Counts {
-    /// Album, disc and track titles romanized.
-    pub titles: u32,
-    /// Artist and label names romanized.
-    pub names: u32,
-    /// Titles and names still not sorting A–Z: MusicBrainz has nothing Latin.
-    pub left: u32,
-}
-
 /// `release` with every title and name that doesn't sort A–Z replaced by a
-/// Latin one where MusicBrainz has it.
+/// Latin one where MusicBrainz has it, and how many still don't.
 pub fn romanize(
     release: &Release,
     tracklist: Option<&Release>,
     options: Options,
-) -> (Release, Counts) {
+) -> (Release, u32) {
     let mut out = release.clone();
-    let mut titles = 0;
-    let mut set = |target: &mut String, value: Option<&str>| {
+    let set = |target: &mut String, value: Option<&str>| {
         if let Some(v) = value.filter(|v| usable(v)).filter(|_| !sorts_az(target)) {
             *target = v.to_string();
-            titles += 1;
         }
     };
 
@@ -319,9 +283,9 @@ pub fn romanize(
         }
     }
 
-    let mut names = romanize_credit(&mut out.artist_credit, options);
+    romanize_credit(&mut out.artist_credit, options);
     for track in out.media.iter_mut().flat_map(|m| &mut m.tracks) {
-        names += romanize_credit(&mut track.artist_credit, options);
+        romanize_credit(&mut track.artist_credit, options);
     }
     for label in out.label_info.iter_mut().filter_map(|l| l.label.as_mut()) {
         if let Some(name) = latin_name(
@@ -331,7 +295,6 @@ pub fn romanize(
             label.sort_name.as_deref(),
         ) {
             label.name = name;
-            names += 1;
         }
     }
 
@@ -352,14 +315,7 @@ pub fn romanize(
         )
         .filter(|v| !sorts_az(v))
         .count() as u32;
-    (
-        out,
-        Counts {
-            titles,
-            names,
-            left,
-        },
-    )
+    (out, left)
 }
 
 #[cfg(test)]
@@ -429,8 +385,7 @@ mod tests {
                     {"id": "p2", "position": 2, "title": "Interlude (Latin already)", "recording": {"id": "r2"}}]}]}"#,
         );
         assert!(is_tracklist_for(&tracklist, &original));
-        assert!(!is_translation(&tracklist, &original));
-        let (r, counts) = romanize(&original, Some(&tracklist), Options::default());
+        let (r, left) = romanize(&original, Some(&tracklist), Options::default());
         assert_eq!(r.title, "Guuwa");
         let tracks = &r.media[0].tracks;
         assert_eq!(tracks[0].title, "Nanimono");
@@ -442,20 +397,13 @@ mod tests {
             "Annaka-san(CV:Kaori Sadohara)"
         );
         assert_eq!(r.label_info[0].label.as_ref().unwrap().name, "Lantis");
-        assert_eq!(
-            counts,
-            Counts {
-                titles: 2,
-                names: 4,
-                left: 0
-            }
-        );
+        assert_eq!(left, 0);
 
         // No tracklist: the album title comes from an alias.
-        let (r, counts) = romanize(&original, None, Options::default());
+        let (r, left) = romanize(&original, None, Options::default());
         assert_eq!(r.title, "Fable (album)");
         assert_eq!(r.media[0].tracks[0].title, "何者");
-        assert_eq!((counts.titles, counts.left), (1, 1));
+        assert_eq!(left, 1);
     }
 
     #[test]

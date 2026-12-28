@@ -1,24 +1,22 @@
-//! Smart suggestions as background jobs. Identifying an album takes a few
-//! seconds (fingerprinting, rate-limited web lookups), so the import dialog
-//! starts a job and polls it for progress and the result. The lookups'
-//! answers are saved (unless Inbox setup's Save lookups is off), so
-//! identifying the album again only fingerprints it.
-//! MusicBrainz's cover art is downloaded when the dialog asks for it, and
-//! cached.
+//! Smart suggestions as background jobs: identifying an album takes a few
+//! seconds, so the import dialog starts a job and polls it. The lookups'
+//! answers are saved, so identifying the album again only fingerprints it.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Json;
 use axum::extract::{Path, Query, Request, State};
 use axum::response::Response;
 use coversync_core::art::{self, Art};
 use coversync_core::identify::{self, Evidence, Identification, Stage, Step};
-use coversync_core::musicbrainz::CoverFrom;
+use coversync_core::musicbrainz::{CoverFrom, check_mbid};
 use coversync_core::{musicbrainz, romanize};
+use parking_lot::Mutex;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -26,74 +24,33 @@ use crate::api::{ApiResult, blocking, serve_file};
 use crate::events::Notice;
 use crate::{AppState, Shared};
 
-/// Finished identifications are reused for this long.
-const KEEP: Duration = Duration::from_secs(30 * 60);
-
-/// Identification jobs by album id.
 #[derive(Default)]
 pub struct Jobs(Mutex<HashMap<String, Job>>);
 
 impl Jobs {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Job>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Forget every result, e.g. when the AcoustID key changes. A job still
     /// running finishes for the dialog waiting on it, but isn't reused.
     pub fn clear(&self) {
-        self.lock().retain(|_, j| {
+        self.0.lock().retain(|_, j| {
             j.stale = true;
-            matches!(j.state, JobState::Running(_))
+            matches!(*j.state.borrow(), Snapshot::Running(_))
         });
     }
 
     pub fn forget(&self, album_id: &str) {
-        self.lock().remove(album_id);
+        self.0.lock().remove(album_id);
     }
 }
 
 #[cfg(test)]
 impl Jobs {
-    /// A finished identification of `album_id`, standing in for a real one.
-    pub fn finished(&self, album_id: &str) {
-        let state = JobState::Failed("stand-in".into());
-        let (tx, _) = watch::channel(Snapshot::from_state(&state));
-        let job = Job {
-            release: None,
-            romanize: None,
-            generation: 0,
-            stale: false,
-            finished: Some(Instant::now()),
-            state,
-            evidence: None,
-            watch: tx,
-        };
-        self.lock().insert(album_id.into(), job);
-    }
-
-    /// A running identification of `album_id`, standing in for an in-flight one.
-    pub fn running(&self, album_id: &str) {
-        let state = JobState::Running(Step {
-            stage: Stage::Reading,
-            done: 0,
-            total: 1,
-        });
-        let (tx, _) = watch::channel(Snapshot::from_state(&state));
-        let job = Job {
-            release: None,
-            romanize: None,
-            generation: 0,
-            stale: false,
-            finished: None,
-            state,
-            evidence: None,
-            watch: tx,
-        };
-        self.lock().insert(album_id.into(), job);
+    /// An identification of `album_id` standing in for a real one.
+    pub fn stand_in(&self, album_id: &str, state: Snapshot) {
+        self.0.lock().insert(album_id.into(), Job::stand_in(state));
     }
 
     pub fn count(&self) -> usize {
-        self.lock().len()
+        self.0.lock().len()
     }
 }
 
@@ -107,118 +64,89 @@ struct Job {
     /// Started under settings since changed: neither its result nor its
     /// evidence is reused.
     stale: bool,
-    finished: Option<Instant>,
-    state: JobState,
+    /// The album's version when it started: with other files since, neither
+    /// is reused.
+    version: Option<String>,
     /// Kept from the first identification so other releases come quickly.
     evidence: Option<Arc<Evidence>>,
-    /// Broadcasts progress and final outcome to async waiters (e.g. MCP).
-    watch: watch::Sender<Snapshot>,
+    /// How it stands, for everyone waiting on it.
+    state: watch::Sender<Snapshot>,
 }
 
-enum JobState {
-    Running(Step),
-    Done(Box<Identification>),
-    Failed(String),
+#[cfg(test)]
+impl Job {
+    fn stand_in(state: Snapshot) -> Self {
+        Job {
+            release: None,
+            romanize: None,
+            generation: 3,
+            stale: false,
+            version: None,
+            evidence: None,
+            state: watch::channel(state).0,
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum Snapshot {
-    Running { stage: Stage, done: u32, total: u32 },
+    Running(Step),
     Done { result: Box<Identification> },
     Failed { error: String },
 }
 
-impl Snapshot {
-    fn from_state(state: &JobState) -> Self {
-        match state {
-            JobState::Running(s) => Snapshot::Running {
-                stage: s.stage,
-                done: s.done,
-                total: s.total,
-            },
-            JobState::Done(r) => Snapshot::Done { result: r.clone() },
-            JobState::Failed(e) => Snapshot::Failed { error: e.clone() },
-        }
-    }
-}
-
-impl From<&Job> for Snapshot {
-    fn from(job: &Job) -> Self {
-        Self::from_state(&job.state)
-    }
-}
-
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 pub struct IdentifyRequest {
+    /// Inbox album ID to identify via AcoustID fingerprints and MusicBrainz.
     pub album_id: String,
-    /// Suggest from this release instead of the best match.
-    #[serde(default)]
+    /// Optional MusicBrainz release MBID to switch to using cached identification evidence.
     pub release_id: Option<String>,
-    /// Romanize titles and names that don't sort A–Z; None: as Inbox setup says.
-    #[serde(default)]
+    /// Override Inbox setup's Prefer English / romanization toggle for this lookup.
     pub romanize: Option<bool>,
-    /// Start over even if a recent result exists.
+    /// Re-run identification even if a result is kept in memory, however old.
     #[serde(default)]
     pub refresh: bool,
-    /// Ask AcoustID and MusicBrainz again rather than use their saved
-    /// answers, and save the new ones; implies `refresh`.
+    /// Query AcoustID and MusicBrainz fresh instead of using saved lookup cache (implies refresh).
     #[serde(default)]
     pub fresh: bool,
 }
 
-/// Start identifying an album, or reuse an in-flight / recent job.
-/// Returns the current snapshot and, if the job is still running, a watch
-/// receiver that yields every progress update through completion.
-pub fn start_job(
+/// Start identifying an album, or reuse its running or finished job. The
+/// receiver has the job's current snapshot, and yields every update through
+/// completion.
+pub async fn start_job(
     state: &Shared,
     req: IdentifyRequest,
-) -> ApiResult<(Snapshot, Option<watch::Receiver<Snapshot>>)> {
-    if let Some(r) = req
-        .release_id
-        .as_deref()
-        .filter(|r| !musicbrainz::is_mbid(r))
-    {
-        return Err(
-            coversync_core::Error::Invalid(format!("'{r}' isn't a valid MusicBrainz ID.")).into(),
-        );
+) -> ApiResult<watch::Receiver<Snapshot>> {
+    if let Some(id) = &req.release_id {
+        check_mbid(id)?;
     }
     let refresh = req.refresh || req.fresh;
-    let mut jobs = state.identify.lock();
+    let album = req.album_id.clone();
+    let version = blocking(state, move |s| Ok(s.lib.album(&album)?.map(|a| a.version))).await?;
+    let mut jobs = state.identify.0.lock();
     let previous = jobs.get(&req.album_id);
-    let reusable = previous.filter(|j| !refresh && !j.stale);
-    if let Some(job) =
-        reusable.filter(|j| j.release == req.release_id && j.romanize == req.romanize)
-    {
-        let fresh = match job.state {
-            JobState::Running(_) => true,
-            JobState::Done(_) => job.finished.is_some_and(|t| t.elapsed() < KEEP),
-            JobState::Failed(_) => false,
-        };
-        if fresh {
-            let rx = matches!(job.state, JobState::Running(_)).then(|| job.watch.subscribe());
-            return Ok((job.into(), rx));
-        }
+    let reusable = previous.filter(|j| !refresh && !j.stale && j.version == version);
+    if let Some(job) = reusable.filter(|j| {
+        j.release == req.release_id
+            && j.romanize == req.romanize
+            && !matches!(*j.state.borrow(), Snapshot::Failed { .. })
+    }) {
+        return Ok(job.state.subscribe());
     }
     let evidence = reusable.and_then(|j| j.evidence.clone());
     // Counted on from a stale job too, so it can't overwrite this one.
     let generation = previous.map_or(0, |j| j.generation + 1);
-    let initial_state = JobState::Running(Step {
-        stage: Stage::Reading,
-        done: 0,
-        total: 0,
-    });
-    let snapshot = Snapshot::from_state(&initial_state);
-    let (tx, rx) = watch::channel(snapshot.clone());
+    let (tx, rx) = watch::channel(Snapshot::Running(Step::new(Stage::Reading, 0, 0)));
     let job = Job {
         release: req.release_id.clone(),
         romanize: req.romanize,
         generation,
         stale: false,
-        finished: None,
-        state: initial_state,
+        version,
         evidence: evidence.clone(),
-        watch: tx,
+        state: tx,
     };
     jobs.insert(req.album_id.clone(), job);
     drop(jobs);
@@ -232,11 +160,10 @@ pub fn start_job(
         let started = Instant::now();
         let progress = |step: Step| {
             update(&state, &album_id, generation, |job| {
-                job.state = JobState::Running(step);
-                job.watch.send_replace(Snapshot::from_state(&job.state));
+                job.state.send_replace(Snapshot::Running(step));
             });
         };
-        let outcome = (|| -> coversync_core::Result<(Option<Evidence>, Identification)> {
+        let outcome = (|| -> coversync_core::Result<(Arc<Evidence>, Identification)> {
             let setup = state.lib.inbox_setup()?.suggestions;
             let split = state.lib.library_setup()?.rules.splitter();
             let romanize = asked
@@ -244,51 +171,33 @@ pub fn start_job(
                 .then_some(romanize::Options {
                     family_first: setup.family_name_first,
                 });
+            let lookups = &state.lookups;
             // Another release, or the same one romanized or not: the
             // evidence gathered already will do.
-            let best = evidence
-                .as_ref()
-                .and_then(|ev| ev.auto_release().map(str::to_string));
-            // Saved lookups are used and kept only while Inbox setup says so.
-            let lookups = setup.save_lookups.then_some(&state.lookups);
-            match (release.as_deref().or(best.as_deref()), evidence) {
-                (Some(r), Some(ev)) => Ok((
-                    None,
-                    identify::suggest(
-                        &ev,
-                        lookups,
-                        r,
-                        release.is_some(),
-                        romanize,
-                        &split,
-                        &progress,
-                    )?,
-                )),
-                (None, Some(ev)) => Ok((None, ev.unmatched())),
-                (_, None) => {
+            let ev = match evidence {
+                Some(ev) => ev,
+                None => {
                     let key = state.lib.acoustid_key()?;
                     let client = musicbrainz::Client {
                         cache: lookups,
                         fresh,
                     };
-                    let (ev, best) = identify::identify(
+                    Arc::new(identify::identify(
                         &state.lib,
                         client,
                         &album_id,
                         key.as_deref(),
-                        romanize,
                         &split,
                         &progress,
-                    )?;
-                    let result = match release.as_deref() {
-                        Some(r) => {
-                            identify::suggest(&ev, lookups, r, true, romanize, &split, &progress)?
-                        }
-                        None => best,
-                    };
-                    Ok((Some(ev), result))
+                    )?)
                 }
-            }
+            };
+            let chosen = release.is_some();
+            let result = match release.as_deref().or(ev.auto_release()) {
+                Some(r) => identify::suggest(&ev, lookups, r, chosen, romanize, &split, &progress)?,
+                None => ev.unmatched(),
+            };
+            Ok((ev, result))
         })();
         match &outcome {
             Ok((_, r)) => tracing::info!(
@@ -303,20 +212,23 @@ pub fn start_job(
         }
         let finished = if outcome.is_ok() { "done" } else { "failed" };
         let current = update(&state, &album_id, generation, |job| {
-            job.finished = Some(Instant::now());
-            match outcome {
+            let end = match outcome {
                 Ok((ev, result)) => {
-                    if let Some(ev) = ev {
-                        job.evidence = Some(Arc::new(ev));
+                    job.evidence = Some(ev);
+                    Snapshot::Done {
+                        result: Box::new(result),
                     }
-                    job.state = JobState::Done(Box::new(result));
                 }
-                Err(coversync_core::Error::NotFound) => {
-                    job.state = JobState::Failed("This album is no longer in the Inbox.".into())
-                }
-                Err(e) => job.state = JobState::Failed(e.to_string()),
-            }
-            job.watch.send_replace(Snapshot::from_state(&job.state));
+                Err(e) => Snapshot::Failed {
+                    error: match e {
+                        coversync_core::Error::NotFound => {
+                            "This album is no longer in the Inbox.".into()
+                        }
+                        e => e.to_string(),
+                    },
+                },
+            };
+            job.state.send_replace(end);
         });
         // A newer lookup for the album tells of its own end.
         if current {
@@ -326,15 +238,15 @@ pub fn start_job(
             });
         }
     });
-    Ok((snapshot, Some(rx)))
+    Ok(rx)
 }
 
-/// Start identifying an album, or report on the job already under way.
 pub async fn start(
     State(state): State<Shared>,
     Json(req): Json<IdentifyRequest>,
 ) -> ApiResult<Json<Snapshot>> {
-    let (snapshot, _) = start_job(&state, req)?;
+    let rx = start_job(&state, req).await?;
+    let snapshot = rx.borrow().clone();
     Ok(Json(snapshot))
 }
 
@@ -343,6 +255,7 @@ pub async fn start(
 fn update(state: &Shared, album_id: &str, generation: u64, f: impl FnOnce(&mut Job)) -> bool {
     state
         .identify
+        .0
         .lock()
         .get_mut(album_id)
         .filter(|j| j.generation == generation)
@@ -350,14 +263,14 @@ fn update(state: &Shared, album_id: &str, generation: u64, f: impl FnOnce(&mut J
         .is_some()
 }
 
-/// The album's identification job, as it stands.
 pub async fn status(
     State(state): State<Shared>,
     Path(album_id): Path<String>,
 ) -> ApiResult<Json<Snapshot>> {
-    let jobs = state.identify.lock();
+    let jobs = state.identify.0.lock();
     let job = jobs.get(&album_id).ok_or(coversync_core::Error::NotFound)?;
-    Ok(Json(job.into()))
+    let snapshot = job.state.borrow().clone();
+    Ok(Json(snapshot))
 }
 
 /// MusicBrainz's front cover for a release, as downloaded into the cache.
@@ -375,26 +288,11 @@ pub struct ArtQuery {
     /// The release's group, whose cover stands in when the release has none.
     group: Option<String>,
     /// MusicBrainz says the release has a front cover of its own.
-    #[serde(default = "yes")]
     front: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// One download at a time, so a cover asked for twice is fetched once.
 static FETCHING: Mutex<()> = Mutex::new(());
-
-fn check_mbid(id: &str) -> coversync_core::Result<()> {
-    if musicbrainz::is_mbid(id) {
-        Ok(())
-    } else {
-        Err(coversync_core::Error::Invalid(format!(
-            "'{id}' isn't a valid MusicBrainz ID."
-        )))
-    }
-}
 
 /// The cover cached for `release` and its image file. The description is
 /// written after the image, so one always has the other.
@@ -414,22 +312,23 @@ fn write_replacing(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
         })
 }
 
-/// MusicBrainz's cover for `release`, downloaded unless it's cached; None
-/// when the Cover Art Archive has none.
+/// MusicBrainz's front cover for `release`, or its `group`'s if it has none:
+/// the cached one, or downloaded now. None when the Cover Art Archive has none.
+/// Without `front`, MusicBrainz says the release has none of its own.
 fn fetch_art(
-    dir: &FsPath,
+    state: &AppState,
     release: &str,
-    q: &ArtQuery,
+    group: Option<&str>,
+    front: bool,
 ) -> coversync_core::Result<Option<(MbArt, PathBuf)>> {
-    let _one = FETCHING.lock().unwrap_or_else(|e| e.into_inner());
+    check_mbid(release)?;
+    let _one = FETCHING.lock();
+    let dir = &state.mb_art;
     if let Some(hit) = cached(dir, release) {
         return Ok(Some(hit));
     }
-    let Some((bytes, from)) = musicbrainz::front_cover(
-        q.front.then_some(release),
-        q.group.as_deref(),
-        art::MAX_BYTES,
-    )?
+    let Some((bytes, from)) =
+        musicbrainz::front_cover(front.then_some(release), group, art::MAX_BYTES)?
     else {
         return Ok(None);
     };
@@ -452,23 +351,19 @@ fn fetch_art(
     Ok(Some((meta, image)))
 }
 
-/// Download MusicBrainz's front cover for a release (once) and describe it;
-/// null when the Cover Art Archive has none.
+/// Null when the Cover Art Archive has none.
 pub async fn art(
     State(state): State<Shared>,
     Path(release): Path<String>,
     Query(q): Query<ArtQuery>,
 ) -> ApiResult<Json<Option<MbArt>>> {
-    check_mbid(&release)?;
-    if let Some(g) = &q.group {
-        check_mbid(g)?;
-    }
-    blocking(&state, move |s| fetch_art(&s.mb_art, &release, &q))
-        .await
-        .map(|found| Json(found.map(|(meta, _)| meta)))
+    blocking(&state, move |s| {
+        fetch_art(s, &release, q.group.as_deref(), q.front)
+    })
+    .await
+    .map(|found| Json(found.map(|(meta, _)| meta)))
 }
 
-/// The cover image `art` downloaded.
 pub async fn art_image(
     State(state): State<Shared>,
     Path(release): Path<String>,
@@ -479,105 +374,55 @@ pub async fn art_image(
     Ok(serve_file(path, req, "private, max-age=86400").await)
 }
 
-/// MusicBrainz's cover for `release`, as `art` downloaded it, for an import.
-pub fn chosen_art(state: &AppState, release: &str) -> coversync_core::Result<Art> {
-    check_mbid(release)?;
-    let (_, path) = cached(&state.mb_art, release).ok_or_else(|| {
-        coversync_core::Error::Invalid(
-            "MusicBrainz cover is no longer cached. Reopen the import dialog and try again.".into(),
-        )
-    })?;
-    Art::new(fs::read(path)?)
-}
-
-/// Download (if not already cached) MusicBrainz's front cover for `release`.
-pub fn fetch_or_cached_art(
+/// The cover [`fetch_art`] gets, read; an error when there is none.
+pub fn mb_cover(
     state: &AppState,
     release: &str,
     group: Option<&str>,
-    front: bool,
-) -> coversync_core::Result<Option<(MbArt, PathBuf)>> {
-    check_mbid(release)?;
-    if let Some(g) = group {
-        check_mbid(g)?;
-    }
-    let q = ArtQuery {
-        group: group.map(str::to_owned),
-        front,
-    };
-    fetch_art(&state.mb_art, release, &q)
-}
-
-/// MusicBrainz's cover for `release`, downloading from Cover Art Archive if
-/// not already cached (falling back to `group` when provided).
-pub fn chosen_or_fetched_art(
-    state: &AppState,
-    release: &str,
-    group: Option<&str>,
-) -> coversync_core::Result<Art> {
-    check_mbid(release)?;
-    if let Some((_, path)) = cached(&state.mb_art, release) {
-        return Art::new(fs::read(path)?);
-    }
-    let (_, path) = fetch_or_cached_art(state, release, group, true)?.ok_or_else(|| {
+) -> coversync_core::Result<(MbArt, Art)> {
+    let (meta, path) = fetch_art(state, release, group, true)?.ok_or_else(|| {
         coversync_core::Error::Invalid(format!(
             "Cover Art Archive has no front cover for release '{release}'."
         ))
     })?;
-    Art::new(fs::read(path)?)
+    Ok((meta, Art::new(fs::read(path)?)?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn job(state: JobState) -> Job {
-        let (tx, _) = watch::channel(Snapshot::from_state(&state));
-        Job {
-            release: None,
-            romanize: None,
-            generation: 3,
-            stale: false,
-            finished: None,
-            state,
-            evidence: None,
-            watch: tx,
-        }
+    fn failed() -> Snapshot {
+        Snapshot::Failed { error: "x".into() }
     }
 
     #[test]
     fn only_the_current_job_is_updated_and_finishes() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-jobs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = crate::test_state(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let state = crate::test_state(dir);
         state
             .identify
+            .0
             .lock()
-            .insert("album".into(), job(JobState::Failed("x".into())));
+            .insert("album".into(), Job::stand_in(failed()));
         // A job replaced by a newer one (generation 3) changes nothing, and
         // its end isn't published (`start` publishes only when this is true).
         assert!(!update(&state, "album", 2, |j| j.stale = true));
-        assert!(!state.identify.lock()["album"].stale);
+        assert!(!state.identify.0.lock()["album"].stale);
         assert!(!update(&state, "other", 3, |_| {}));
         assert!(update(&state, "album", 3, |j| j.stale = true));
-        assert!(state.identify.lock()["album"].stale);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(state.identify.0.lock()["album"].stale);
     }
 
     #[test]
     fn clearing_keeps_running_jobs_but_marks_them_stale() {
         let jobs = Jobs::default();
-        let running = JobState::Running(Step {
-            stage: Stage::Reading,
-            done: 0,
-            total: 0,
-        });
-        jobs.lock().insert("running".into(), job(running));
-        jobs.lock()
-            .insert("failed".into(), job(JobState::Failed("x".into())));
+        let step = Step::new(Stage::Reading, 0, 0);
+        jobs.stand_in("running", Snapshot::Running(step));
+        jobs.stand_in("failed", failed());
         jobs.clear();
-        let kept = jobs.lock();
+        let kept = jobs.0.lock();
         assert!(!kept.contains_key("failed"));
         // Still there for the dialog polling it, and for its generation.
         let running = &kept["running"];
@@ -587,47 +432,92 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[tokio::test]
-    async fn cached_weak_evidence_stays_unmatched_on_followup_request() {
-        let dir = std::env::temp_dir().join(format!("coversyncd-weak-ev-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let inbox = dir.join("inbox/album");
-        std::fs::create_dir_all(&inbox).unwrap();
-        // Minimal valid untagged FLAC so identify() without an AcoustID key
-        // returns Evidence { auto_release: None } without any network calls.
-        let mut flac = b"fLaC".to_vec();
-        flac.extend([0x80, 0, 0, 34, 0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0]);
-        let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36);
-        flac.extend(packed.to_be_bytes());
-        flac.extend([0u8; 16]);
-        flac.extend([0xFF, 0xF8, 0x69, 0x08, 0x00, 0x00, 0x00, 0x00]);
-        std::fs::write(inbox.join("01.flac"), &flac).unwrap();
-
-        let state = crate::test_state(&dir);
+    async fn a_finished_lookup_is_reused_until_the_albums_files_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let album = dir.join("inbox/album");
+        crate::samples::flac(&album.join("01.flac"), &[]);
+        let state = crate::test_state(dir);
         let mut setup = state.lib.inbox_setup().unwrap();
         setup.folder = Some(dir.join("inbox").display().to_string());
         state.lib.set_inbox_setup(setup).unwrap();
-        coversync_core::scan::scan(&state.lib, &state.covers, &state.roots(), &state.progress)
-            .unwrap();
-        let albums = state
+        crate::scan_now(&state);
+        let id = "00000000-0000-4000-8000-00000000c0de";
+        state.lookups.put(
+            coversync_core::lookups::Service::MusicBrainz,
+            &musicbrainz::release_request(id),
+            &format!(r#"{{"id": "{id}", "title": "Saved"}}"#),
+        );
+        let album_id = state
             .lib
-            .albums(
-                coversync_core::Collection::Inbox,
-                &[],
-                &[],
-                &coversync_core::split::Splitter::default(),
-                &[],
-                None,
-            )
-            .unwrap();
-        let album_id = albums[0].id.clone();
+            .album_ids(coversync_core::Collection::Inbox, None)
+            .unwrap()
+            .remove(0);
+        let look_up = || async {
+            let req = serde_json::json!({ "album_id": album_id, "release_id": id });
+            let req = serde_json::from_value(req).unwrap();
+            start(State(state.clone()), Json(req)).await.unwrap().0
+        };
+        let current = || status(State(state.clone()), Path(album_id.clone()));
+        // How many tracks the result has, once it's there.
+        let tracks = || async {
+            loop {
+                match current().await.unwrap().0 {
+                    Snapshot::Done { result } => return result.tracks.len(),
+                    Snapshot::Failed { error } => panic!("{error}"),
+                    Snapshot::Running(_) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await
+                    }
+                }
+            }
+        };
+
+        look_up().await;
+        assert_eq!(tracks().await, 1);
+        crate::scan_now(&state);
+        assert!(matches!(look_up().await, Snapshot::Done { .. }));
+
+        crate::samples::flac(&album.join("02.flac"), &[]);
+        crate::scan_now(&state);
+        // Still there for a dialog that is only now told of it.
+        assert!(matches!(current().await.unwrap().0, Snapshot::Done { .. }));
+        look_up().await;
+        assert_eq!(tracks().await, 2);
+
+        std::fs::remove_file(album.join("01.flac")).unwrap();
+        crate::scan_now(&state);
+        look_up().await;
+        assert_eq!(tracks().await, 1);
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[tokio::test]
+    async fn cached_weak_evidence_stays_unmatched_on_followup_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let inbox = dir.join("inbox/album");
+        // Untagged, so identify() without an AcoustID key returns
+        // Evidence { auto_release: None } without any network calls.
+        crate::samples::flac(&inbox.join("01.flac"), &[]);
+
+        let state = crate::test_state(dir);
+        let mut setup = state.lib.inbox_setup().unwrap();
+        setup.folder = Some(dir.join("inbox").display().to_string());
+        state.lib.set_inbox_setup(setup).unwrap();
+        crate::scan_now(&state);
+        let album_id = state
+            .lib
+            .album_ids(coversync_core::Collection::Inbox, None)
+            .unwrap()
+            .remove(0);
 
         let client = musicbrainz::Client {
-            cache: None,
+            cache: &state.lookups,
             fresh: false,
         };
         let split = state.lib.library_setup().unwrap().rules.splitter();
-        let (mut ev, _) =
-            identify::identify(&state.lib, client, &album_id, None, None, &split, &|_| {}).unwrap();
+        let mut ev =
+            identify::identify(&state.lib, client, &album_id, None, &split, &|_| {}).unwrap();
         assert_eq!(ev.auto_release(), None);
         ev.candidates.push(identify::Candidate {
             id: "38e566a4-00d3-401e-b9c5-f07424e1097e".into(),
@@ -639,23 +529,15 @@ mod tests {
             track_count: Some(11),
             matched: 1,
         });
-        let done_state = JobState::Done(Box::new(ev.unmatched()));
-        let (tx, _) = watch::channel(Snapshot::from_state(&done_state));
-        let cached = Job {
-            release: None,
-            romanize: None,
-            generation: 0,
-            stale: false,
-            finished: Some(Instant::now()),
-            state: done_state,
-            evidence: Some(Arc::new(ev)),
-            watch: tx,
-        };
-        state.identify.lock().insert(album_id.clone(), cached);
+        let mut cached = Job::stand_in(Snapshot::Done {
+            result: Box::new(ev.unmatched()),
+        });
+        cached.evidence = Some(Arc::new(ev));
+        cached.version = Some(state.lib.album(&album_id).unwrap().unwrap().version);
+        state.identify.0.lock().insert(album_id.clone(), cached);
 
         // Follow-up non-manual request (different romanize option, release_id: None)
-        // must reuse cached Evidence via `(None, Some(ev)) => ev.unmatched()` and
-        // NOT auto-select candidates[0].
+        // must reuse the cached Evidence and NOT auto-select candidates[0].
         let _ = start(
             State(state.clone()),
             Json(IdentifyRequest {
@@ -674,8 +556,8 @@ mod tests {
                 .await
                 .unwrap();
             match snap {
-                Snapshot::Running { .. } => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                Snapshot::Running(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 }
                 Snapshot::Done { result } => break result,
                 Snapshot::Failed { error } => panic!("unexpected failure: {error}"),
@@ -687,6 +569,5 @@ mod tests {
             done.candidates[0].id,
             "38e566a4-00d3-401e-b9c5-f07424e1097e"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

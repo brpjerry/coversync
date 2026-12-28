@@ -4,6 +4,7 @@
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import Login from '#lib/components/Login.svelte';
+	import Tooltip from '#lib/components/Tooltip.svelte';
 	import { session } from '#lib/session.svelte.ts';
 	import type { LayoutProps } from './$types';
 
@@ -26,6 +27,7 @@
 {#if session.state === 'out'}
 	<Login />
 {/if}
+<Tooltip />
 
 <style>
 	.app {

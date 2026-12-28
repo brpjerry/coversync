@@ -9,7 +9,6 @@ const NARROW = 560;
 const NARROW_SCALE = 0.8;
 
 export interface GridLayout {
-	narrow: boolean;
 	colGap: number;
 	rowGap: number;
 	/** The chosen cover size as applied at this width. */
@@ -27,5 +26,5 @@ export function gridLayout(width: number, size: number): GridLayout {
 	const minWidth = Math.round(narrow ? size * NARROW_SCALE : size);
 	const cols = Math.max(1, Math.floor((width + colGap) / (minWidth + colGap)));
 	const cellWidth = Math.max(0, (width - colGap * (cols - 1)) / cols);
-	return { narrow, colGap, rowGap, minWidth, cols, cellWidth };
+	return { colGap, rowGap, minWidth, cols, cellWidth };
 }

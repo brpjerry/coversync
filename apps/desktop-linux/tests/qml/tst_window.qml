@@ -9,7 +9,6 @@ Item {
     readonly property var backend: stub
     readonly property string appStoragePath: ""
     readonly property string appCachePath: ""
-    readonly property string relayScript: ""
     readonly property url settingsUrl: "about:blank"
 
     width: 100
@@ -27,7 +26,6 @@ Item {
             asked = { multiple, folder };
             filesChosen(files);
         }
-        function consoleMessage(level, message, line, source) {}
         function renderTerminated(status, code) {}
         function openInBrowser(url) {}
         function answered(id, yes) {}
@@ -110,6 +108,20 @@ Item {
             verify(question().visible);
             win.close();
             tryVerify(() => question().isLeave, 2500);
+        }
+
+        // Their page doesn't listen for it: only the window does.
+        // Bugs caught: 0, False positives: 0
+        function test_escape_closes_the_settings() {
+            open("");
+            win.requestActivate();
+            tryVerify(() => win.active);
+            win.openSettings();
+            verify(win.settingsPage.toString() !== "");
+            const keys = Qt.createQmlObject("import QtTest; TestEvent {}", win.contentItem);
+            keys.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
+            tryCompare(win, "settingsPage", "");
+            verify(win.view.activeFocus);
         }
 
         // Bugs caught: 0, False positives: 0

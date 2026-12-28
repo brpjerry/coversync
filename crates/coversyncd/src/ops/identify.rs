@@ -1,15 +1,14 @@
-//! Awaitable wrappers for Smart suggestions identification, MusicBrainz cover
-//! art, and library rescans with streaming progress callbacks.
+//! Smart suggestions and rescans that wait for the result and report progress.
 
 use std::future::Future;
 use std::time::Duration;
 
-use coversync_core::{ScanProgress, identify::Stage};
-use tokio::sync::broadcast::error::RecvError;
+use coversync_core::ScanProgress;
+use coversync_core::identify::{Identification, Stage};
 
-use crate::api::{ApiResult, blocking};
+use crate::api::ApiResult;
 use crate::events::Notice;
-use crate::suggest::{self, IdentifyRequest, MbArt, Snapshot};
+use crate::suggest::{self, IdentifyRequest, Snapshot};
 use crate::{Shared, spawn_scan};
 
 pub const DEFAULT_IDENTIFY_TIMEOUT_SECS: u64 = 60;
@@ -25,22 +24,22 @@ pub async fn identify_and_wait<F, Fut>(
     req: IdentifyRequest,
     timeout: Duration,
     mut on_progress: F,
-) -> ApiResult<Snapshot>
+) -> ApiResult<Identification>
 where
     F: FnMut(Stage, u32, u32) -> Fut,
     Fut: Future<Output = ()>,
 {
-    let (initial, rx) = suggest::start_job(state, req)?;
-    let Some(mut rx) = rx else {
-        return Ok(initial);
-    };
+    let mut rx = suggest::start_job(state, req).await?;
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let current = rx.borrow_and_update().clone();
         match current {
-            Snapshot::Done { .. } | Snapshot::Failed { .. } => return Ok(current),
-            Snapshot::Running { stage, done, total } => {
-                on_progress(stage, done, total).await;
+            Snapshot::Done { result } => return Ok(*result),
+            Snapshot::Failed { error } => {
+                return Err(coversync_core::Error::Invalid(error).into());
+            }
+            Snapshot::Running(step) => {
+                on_progress(step.stage, step.done, step.total).await;
             }
         }
         match tokio::time::timeout_at(deadline, rx.changed()).await {
@@ -62,35 +61,10 @@ where
     }
 }
 
-/// MusicBrainz cover art metadata + raw image bytes.
-pub struct MbCoverBytes {
-    pub meta: MbArt,
-    pub bytes: Vec<u8>,
-}
-
-pub async fn fetch_mb_cover_bytes(
-    state: &Shared,
-    release_id: String,
-    group_id: Option<String>,
-    front: bool,
-) -> ApiResult<Option<MbCoverBytes>> {
-    blocking(state, move |s| {
-        let Some((meta, path)) =
-            suggest::fetch_or_cached_art(s, &release_id, group_id.as_deref(), front)?
-        else {
-            return Ok(None);
-        };
-        let bytes = std::fs::read(&path)?;
-        Ok(Some(MbCoverBytes { meta, bytes }))
-    })
-    .await
-}
-
-/// Trigger a rescan; when `wait` is true, forward scan progress notices until
-/// `ScanFinished` (or `timeout`).
+/// Trigger a rescan and forward scan progress notices until `ScanFinished`
+/// (or `timeout`).
 pub async fn rescan_and_wait<F, Fut>(
     state: &Shared,
-    wait: bool,
     timeout: Duration,
     mut on_progress: F,
 ) -> ApiResult<ScanProgress>
@@ -98,15 +72,6 @@ where
     F: FnMut(ScanProgress) -> Fut,
     Fut: Future<Output = ()>,
 {
-    if !wait {
-        spawn_scan(state.clone());
-        let current = state
-            .progress
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        return Ok(current);
-    }
     let deadline = tokio::time::Instant::now() + timeout;
     // A scan under way tells of its end before it lets go of the jobs lock:
     // subscribed with the lock held, the next ScanFinished heard is the
@@ -140,23 +105,12 @@ where
             Ok(Ok(Notice::Scan(p))) => on_progress(p).await,
             Ok(Ok(Notice::ScanFinished(p))) => return Ok(p),
             Ok(Ok(_)) => continue,
-            Ok(Err(RecvError::Lagged(_))) => {
-                let current = state
-                    .progress
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+            // Some notices were missed, maybe the end of the scan.
+            Ok(Err(_)) => {
+                let current = state.scan_progress();
                 if !current.running {
                     return Ok(current);
                 }
-            }
-            Ok(Err(RecvError::Closed)) => {
-                let current = state
-                    .progress
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                return Ok(current);
             }
             Err(_) => {
                 return Err(coversync_core::Error::Invalid(format!(

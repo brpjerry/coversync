@@ -26,3 +26,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # The system bus: NetworkManager, UPower and logind. The version and runtime oo7 already brings.
 zbus = { version = "6.2.1", default-features = false, features = ["proxy", "tokio"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

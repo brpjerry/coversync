@@ -24,21 +24,16 @@
 </script>
 
 <div
-	class="selection"
+	class="float-bar selection"
 	role="toolbar"
 	aria-label="Selected albums"
 	transition:fly={{ y: 24, duration: 320, easing: cubicOut }}
 >
-	<button
-		class="icon-btn"
-		onclick={onclose}
-		aria-label="Stop selecting"
-		title="Stop selecting (Esc)"
-	>
+	<button class="icon-btn" onclick={onclose} aria-label="Stop selecting">
 		<X size={18} />
 	</button>
 	<span class="summary tabular" aria-live="polite">
-		{#key selected}<b in:fly={{ y: 6, duration: 200 }}>{count(selected)}</b>{/key} selected
+		<b>{count(selected)}</b> selected
 		{#if hidden}<span class="hidden"> · {count(hidden)} hidden by search or filters</span>{/if}
 	</span>
 	<div class="buttons">
@@ -55,25 +50,20 @@
 <style>
 	.selection {
 		position: fixed;
-		left: 50%;
-		/* Just above the player while it's showing (--dock). */
-		bottom: calc(var(--dock, 0px) + 20px);
 		/* Over the grid and the player (40), under the album sheet and dialogs. */
 		z-index: 41;
-		translate: -50% 0;
-		width: max-content;
-		max-width: calc(100vw - 32px);
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 8px 8px 8px 8px;
-		border-radius: 999px;
-		background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
-		backdrop-filter: blur(18px);
-		border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
-		box-shadow:
-			var(--shadow),
-			0 0 0 4px color-mix(in oklab, var(--accent) 10%, transparent);
+	}
+	@media (width > 600px) {
+		.selection {
+			left: 50%;
+			/* Just above the player while it's showing (--dock). */
+			bottom: calc(var(--dock, 0px) + 20px);
+			translate: -50% 0;
+			width: max-content;
+			max-width: calc(100vw - 32px);
+			gap: 12px;
+			padding: 8px;
+		}
 	}
 	.summary {
 		font-size: 13.5px;
@@ -105,18 +95,10 @@
 	/* Phones: along the bottom edge, above the player. */
 	@media (max-width: 600px) {
 		.selection {
-			left: 0;
-			right: 0;
 			bottom: var(--dock, 0px);
-			translate: none;
-			width: auto;
-			max-width: none;
 			flex-wrap: wrap;
 			gap: 4px 10px;
 			padding: 8px 12px;
-			border-radius: 0;
-			border-width: 1px 0 0;
-			box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
 		}
 		.summary {
 			flex: 1;

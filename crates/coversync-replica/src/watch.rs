@@ -5,109 +5,33 @@
 //! dropped without a word. Whether conditions allow a sync (unmetered
 //! network, charging) is the client's to judge, from [`Watch::auto`].
 
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use coversync_protocol::{
-    AutoSync, HEARTBEAT_RANGE, HEARTBEAT_SECONDS, PREFIX, Reason, Status, TargetEvent,
-};
+use coversync_protocol::{AutoSync, HEARTBEAT_SECONDS, PREFIX, Reason, Status, TargetEvent};
+use hyper::Method;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
-use hyper::{Method, StatusCode};
 use tokio::time::Instant;
 
-use crate::Error;
-use crate::http::{Api, IDLE_TIMEOUT, next_chunk, parse, read_all, refusal};
+use crate::http::{Api, next_chunk, parse, read_all, refusal};
+use crate::{Error, Server};
 
-/// The answer to a status check.
-#[derive(Debug, Clone)]
-pub enum StatusCheck {
-    /// Still what the ETag named.
-    Unchanged,
-    Changed {
-        status: Status,
-        etag: Option<String>,
-    },
-}
+/// Check the status this often too.
+const STATUS_EVERY: Duration = Duration::from_secs(3600);
+/// The longest the event stream goes without a word: its heartbeat, missed
+/// twice.
+const EVENTS_IDLE: Duration = Duration::from_secs(HEARTBEAT_SECONDS as u64 * 2 + 10);
 
-pub(crate) async fn status(api: &Api, etag: Option<&str>) -> Result<StatusCheck, Error> {
-    let mut headers = Vec::new();
-    if let Some(v) = etag.and_then(|e| HeaderValue::from_str(e).ok()) {
-        headers.push((header::IF_NONE_MATCH, v));
-    }
-    let res = api
-        .send(Method::GET, &format!("{PREFIX}/status"), &headers, None)
-        .await?;
-    if res.status() == StatusCode::NOT_MODIFIED {
-        return Ok(StatusCheck::Unchanged);
-    }
-    let status = res.status();
-    let etag = res
-        .headers()
-        .get(header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let body = read_all(res.into_body(), IDLE_TIMEOUT).await?;
-    if !status.is_success() {
-        return Err(refusal(status, &body));
-    }
-    Ok(StatusCheck::Changed {
-        status: parse(&body)?,
-        etag,
-    })
-}
-
-#[derive(Debug, Clone)]
-pub struct WatchOptions {
-    /// Keep the event stream open. Without it, only status checks: a
-    /// portable device in the background.
-    pub listen: bool,
-    /// The stream's heartbeat, in seconds (15 to 600): how soon a dead
-    /// connection is noticed, against how often the radio wakes.
-    pub heartbeat: u32,
-    /// Check the status this often too.
-    pub status_every: Duration,
-}
-
-impl Default for WatchOptions {
-    fn default() -> Self {
-        Self {
-            listen: true,
-            heartbeat: HEARTBEAT_SECONDS,
-            status_every: Duration::from_secs(3600),
-        }
-    }
-}
-
-/// Time to sync.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Trigger {
-    pub reason: Reason,
-}
-
-/// A request under way. [`Watch`] keeps it, so a caller that drops
-/// [`Watch::next`] to look at something else doesn't start it over: an
-/// answer slower than the caller's looks would never come. The lock is never
-/// waited for: it only lets a `Watch` be shared between threads, which a
-/// request can't be.
-type Asking<T> = Mutex<Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>>;
-
-/// The answer to what's being asked, or to `ask` if nothing is.
-async fn answer<T>(
-    asking: &mut Option<Asking<T>>,
-    ask: impl FnOnce() -> Asking<T>,
-) -> Result<T, Error> {
-    let request = asking.get_or_insert_with(ask).get_mut();
-    let answer = request.unwrap_or_else(|broken| broken.into_inner()).await;
-    *asking = None;
-    answer
+pub(crate) async fn status(api: &Api) -> Result<Status, Error> {
+    parse(&api.get(&format!("{PREFIX}/status")).await?)
 }
 
 pub struct Watch {
     api: Arc<Api>,
-    options: WatchOptions,
     auto: Option<AutoSync>,
+    /// The settings [`Watch::next`] last returned for.
+    told: Option<AutoSync>,
     /// The target last synced to, or found to need nothing.
     synced: Option<String>,
     /// When the quiet period after the last change ends.
@@ -120,7 +44,6 @@ pub struct Watch {
     reconnect_at: Instant,
     failures: u32,
     next_status: Instant,
-    etag: Option<String>,
     /// The first status check is the device waking.
     woke: bool,
     /// The next status check is the one the event stream's opening asked
@@ -128,22 +51,21 @@ pub struct Watch {
     /// pending work to the stream's first event, which tells of the current
     /// target (and is dropped if a sync under way reaches it).
     refresh: bool,
-    /// The status check under way.
-    checking: Option<Asking<StatusCheck>>,
-    /// The event stream being opened.
-    connecting: Option<Asking<Events>>,
 }
 
 impl Watch {
-    pub(crate) fn new(api: Arc<Api>, mut options: WatchOptions) -> Self {
-        options.heartbeat = options
-            .heartbeat
-            .clamp(*HEARTBEAT_RANGE.start(), *HEARTBEAT_RANGE.end());
+    /// Listens to `server`, without a folder yet.
+    pub fn new(server: &Server) -> Result<Self, Error> {
+        let api = Api::new(server, env!("CARGO_PKG_VERSION"), 1)?;
+        Ok(Self::with(Arc::new(api)))
+    }
+
+    pub(crate) fn with(api: Arc<Api>) -> Self {
         let now = Instant::now();
         Self {
             api,
-            options,
             auto: None,
+            told: None,
             synced: None,
             due: None,
             due_for: None,
@@ -152,11 +74,8 @@ impl Watch {
             reconnect_at: now,
             failures: 0,
             next_status: now,
-            etag: None,
             woke: true,
             refresh: false,
-            checking: None,
-            connecting: None,
         }
     }
 
@@ -169,8 +88,6 @@ impl Watch {
     /// is nothing new.
     pub fn synced(&mut self, target: Option<&str>) {
         if let Some(t) = target {
-            // A check from before may still count what the sync did.
-            self.checking = None;
             // A sync reached it, its session having checked the folder.
             self.woke = false;
             // A change heard while that sync ran, which it reached: nothing
@@ -185,12 +102,7 @@ impl Watch {
 
     /// Ask for a status check soon, say when the device joined a network.
     pub fn check_soon(&mut self) {
-        // Pending work is looked at afresh, not answered "unchanged".
-        self.etag = None;
         self.refresh = false;
-        // Nor by a request sent over the network the device has left.
-        self.checking = None;
-        self.connecting = None;
         self.next_status = Instant::now();
     }
 
@@ -202,23 +114,24 @@ impl Watch {
         Duration::from_secs(self.auto.unwrap_or_default().quiet_seconds.into())
     }
 
-    /// Wait until it's time to sync. Fails only when the token is refused;
-    /// a network that's away is waited out.
-    pub async fn next(&mut self) -> Result<Trigger, Error> {
+    /// Wait until it's time to sync, or, returning None, until the device's
+    /// settings ([`Watch::auto`]) are first heard or change. Fails only when
+    /// the token is refused; a network that's away is waited out.
+    pub async fn next(&mut self) -> Result<Option<Reason>, Error> {
         loop {
+            if self.told != self.auto {
+                self.told = self.auto;
+                return Ok(None);
+            }
             let now = Instant::now();
             if std::mem::take(&mut self.requested) {
                 self.due = None;
-                return Ok(Trigger {
-                    reason: Reason::User,
-                });
+                return Ok(Some(Reason::User));
             }
             if self.due.is_some_and(|due| due <= now) {
                 self.due = None;
                 if self.enabled() {
-                    return Ok(Trigger {
-                        reason: Reason::Event,
-                    });
+                    return Ok(Some(Reason::Event));
                 }
             }
             if self.next_status <= now {
@@ -228,19 +141,13 @@ impl Watch {
                 } else {
                     Reason::Timer
                 };
-                if let Some(trigger) = self.check(reason).await? {
-                    return Ok(trigger);
+                if let Some(reason) = self.check(reason).await? {
+                    return Ok(Some(reason));
                 }
                 continue;
             }
-            if self.options.listen && self.stream.is_none() && self.reconnect_at <= now {
-                let (api, heartbeat) = (self.api.clone(), self.options.heartbeat);
-                let connect = || -> Asking<Events> {
-                    Mutex::new(Box::pin(
-                        async move { Events::connect(&api, heartbeat).await },
-                    ))
-                };
-                match answer(&mut self.connecting, connect).await {
+            if self.stream.is_none() && self.reconnect_at <= now {
+                match Events::connect(&self.api).await {
                     Ok(events) => {
                         tracing::debug!("listening for the server's events");
                         self.stream = Some(events);
@@ -262,13 +169,12 @@ impl Watch {
             if let Some(due) = self.due {
                 wake = wake.min(due);
             }
-            if self.options.listen && self.stream.is_none() {
+            if self.stream.is_none() {
                 wake = wake.min(self.reconnect_at);
             }
-            let idle = Duration::from_secs(u64::from(self.options.heartbeat) * 2 + 10);
             let event = match self.stream.as_mut() {
                 Some(stream) => tokio::select! {
-                    e = stream.next(idle) => Some(e),
+                    e = stream.next() => Some(e),
                     _ = tokio::time::sleep_until(wake) => None,
                 },
                 None => {
@@ -336,38 +242,21 @@ impl Watch {
         }
     }
 
-    async fn check(&mut self, reason: Reason) -> Result<Option<Trigger>, Error> {
+    async fn check(&mut self, reason: Reason) -> Result<Option<Reason>, Error> {
         let refresh = self.refresh;
-        let (api, etag) = (self.api.clone(), self.etag.clone());
-        let ask = || -> Asking<StatusCheck> {
-            Mutex::new(Box::pin(async move { status(&api, etag.as_deref()).await }))
-        };
-        match answer(&mut self.checking, ask).await {
-            Ok(StatusCheck::Unchanged) => {
-                self.woke = false;
-                self.refresh = false;
-                self.next_status = Instant::now() + self.options.status_every;
-                Ok(None)
-            }
-            Ok(StatusCheck::Changed { status, etag }) => {
+        match status(&self.api).await {
+            Ok(status) => {
                 // With auto sync off, the wake's sync is still owed: only a
                 // session checks the folder's marker, so it comes when auto
                 // sync is turned on (or a sync is reported reached).
                 let owed = reason == Reason::Wake && !status.auto.enabled;
                 self.woke = owed;
                 self.refresh = false;
-                self.next_status = Instant::now() + self.options.status_every;
-                // Only a status that asked for nothing may come back as
-                // "unchanged": one with work pending must be looked at
-                // again, say once the client's conditions allow a sync.
-                let idle = status.pending.files == 0 && !status.requested && reason != Reason::Wake;
-                self.etag = if idle { etag } else { None };
+                self.next_status = Instant::now() + STATUS_EVERY;
                 self.auto = Some(status.auto);
                 if status.requested {
                     self.due = None;
-                    return Ok(Some(Trigger {
-                        reason: Reason::User,
-                    }));
+                    return Ok(Some(Reason::User));
                 }
                 // On waking, a session is worth starting even with nothing
                 // pending: only it checks the folder's marker (a new or
@@ -377,10 +266,10 @@ impl Watch {
                     // A quiet period under way runs out first: a run of
                     // edits still becomes one sync.
                     if self.due.is_none() {
-                        return Ok(Some(Trigger { reason }));
+                        return Ok(Some(reason));
                     }
-                    // The wake's sync is still owed until a trigger can be
-                    // returned (the quiet period's comes first).
+                    // The wake's sync is still owed until it can be asked
+                    // for (the quiet period's comes first).
                     if reason == Reason::Wake {
                         self.woke = true;
                     }
@@ -412,11 +301,11 @@ struct Events {
 }
 
 impl Events {
-    async fn connect(api: &Api, heartbeat: u32) -> Result<Self, Error> {
+    async fn connect(api: &Api) -> Result<Self, Error> {
         let res = api
             .send(
                 Method::GET,
-                &format!("{PREFIX}/events?heartbeat={heartbeat}"),
+                &format!("{PREFIX}/events?heartbeat={HEARTBEAT_SECONDS}"),
                 &[(
                     header::ACCEPT,
                     HeaderValue::from_static("text/event-stream"),
@@ -426,7 +315,7 @@ impl Events {
             .await?;
         let status = res.status();
         if !status.is_success() {
-            let body = read_all(res.into_body(), IDLE_TIMEOUT).await?;
+            let body = read_all(res.into_body()).await?;
             return Err(refusal(status, &body));
         }
         Ok(Self {
@@ -439,9 +328,9 @@ impl Events {
     }
 
     /// The next event's name and data; None when the stream ends. Each
-    /// wait for bytes is cut off after `idle` (the heartbeat keeps a live
-    /// stream talking).
-    async fn next(&mut self, idle: Duration) -> Result<Option<(String, String)>, Error> {
+    /// wait for bytes is cut off after [`EVENTS_IDLE`] (the heartbeat keeps
+    /// a live stream talking).
+    async fn next(&mut self) -> Result<Option<(String, String)>, Error> {
         loop {
             while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.buf.drain(..=i).collect();
@@ -481,7 +370,7 @@ impl Events {
             if self.buf.len() > 1 << 20 {
                 return Err(Error::Protocol("event exceeded maximum size".into()));
             }
-            let left = (self.heard_at + idle).saturating_duration_since(Instant::now());
+            let left = (self.heard_at + EVENTS_IDLE).saturating_duration_since(Instant::now());
             match next_chunk(&mut self.body, left).await? {
                 Some(chunk) => {
                     self.heard_at = Instant::now();
@@ -496,18 +385,13 @@ impl Events {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Server, Tls, Token};
 
-    fn watch() -> Watch {
+    fn watch(url: &str) -> Watch {
         let server = Server {
-            url: "http://127.0.0.1:9".into(),
-            token: Token::new("cst_test").unwrap(),
-            tls: Tls::System,
+            url: url.into(),
+            authorization: HeaderValue::from_static("Bearer cst_test"),
         };
-        Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
-            WatchOptions::default(),
-        )
+        Watch::new(&server).unwrap()
     }
 
     fn target(w: &mut Watch, t: &str) {
@@ -520,7 +404,7 @@ mod tests {
     #[test]
     fn a_sync_clears_the_wait_for_what_it_reached_and_no_other() {
         // Reaching an older target leaves the wait for a newer one.
-        let mut w = watch();
+        let mut w = watch("http://127.0.0.1:9");
         target(&mut w, "t_a");
         target(&mut w, "t_b");
         w.synced(Some("t_a"));
@@ -530,7 +414,7 @@ mod tests {
 
         // Events queued during a sync, read after it reached the newest:
         // the older one's wait goes when the newest is read.
-        let mut w = watch();
+        let mut w = watch("http://127.0.0.1:9");
         w.synced(Some("t_2"));
         target(&mut w, "t_1");
         assert!(w.due.is_some());
@@ -542,15 +426,7 @@ mod tests {
     async fn a_check_cut_short_is_still_the_wake() {
         // A server that takes the request and never answers.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let server = Server {
-            url: format!("http://{}", listener.local_addr().unwrap()),
-            token: Token::new("cst_test").unwrap(),
-            tls: Tls::System,
-        };
-        let mut w = Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
-            WatchOptions::default(),
-        );
+        let mut w = watch(&format!("http://{}", listener.local_addr().unwrap()));
         let cut = tokio::time::timeout(Duration::from_millis(200), w.next()).await;
         assert!(cut.is_err());
         // The caller dropped it mid-request: the next check still wakes.
@@ -558,64 +434,9 @@ mod tests {
         drop(listener);
     }
 
-    // Bugs caught: 0, False positives: 0
-    #[tokio::test]
-    async fn an_answer_slower_than_the_callers_looks_still_comes() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let requests = asked.clone();
-        tokio::spawn(async move {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let requests = requests.clone();
-                tokio::spawn(async move {
-                    let mut request = [0; 4096];
-                    let read = socket.read(&mut request).await.unwrap();
-                    let events = String::from_utf8_lossy(&request[..read]).contains("/events");
-                    requests.lock().unwrap().push(events);
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    // Auto sync is off, so only the stream's Sync now asks for one.
-                    let body = if events {
-                        "event: sync\ndata: {}\n\n"
-                    } else {
-                        r#"{"target":"t_a","changed_at":null,"pending":{"files":0,"bytes":0},"preparing":0,"requested":false,"auto":{"enabled":false,"quiet_seconds":60,"wifi_only":true,"charging_only":false},"last":null}"#
-                    };
-                    let reply = format!("HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n{body}");
-                    socket.write_all(reply.as_bytes()).await.unwrap();
-                    // The stream stays open.
-                    tokio::time::sleep(Duration::from_secs(if events { 60 } else { 0 })).await;
-                });
-            }
-        });
-        let server = Server {
-            url,
-            token: Token::new("cst_test").unwrap(),
-            tls: Tls::System,
-        };
-        let mut w = Watch::new(
-            Arc::new(Api::new(&server, 1).unwrap()),
-            WatchOptions::default(),
-        );
-        let mut looks = 0;
-        let trigger = loop {
-            match tokio::time::timeout(Duration::from_millis(50), w.next()).await {
-                Ok(trigger) => break trigger.unwrap(),
-                Err(_) => looks += 1,
-            }
-            assert!(looks < 100, "the answer never came");
-        };
-        assert_eq!(trigger.reason, Reason::User);
-        assert!(looks > 1, "the answers came before any look");
-        // The status, the stream, and the status again as the stream opened.
-        assert_eq!(*asked.lock().unwrap(), [false, true, false]);
-    }
-
     #[test]
     fn auto_sync_turned_back_on_checks_at_once() {
-        let mut w = watch();
+        let mut w = watch("http://127.0.0.1:9");
         let later = Instant::now() + Duration::from_secs(600);
         w.next_status = later;
         w.heard(

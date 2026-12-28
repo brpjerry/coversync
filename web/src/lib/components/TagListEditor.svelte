@@ -8,79 +8,82 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Check from '@lucide/svelte/icons/check';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-	import type { Sortable } from '#lib/api.ts';
-	import { appearance, type TagList } from '#lib/appearance.svelte.ts';
-	import { fold } from '#lib/format.ts';
+	import type { TagKind } from '#lib/api.ts';
+	import { appearance } from '#lib/appearance.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
-		/** The list being edited. */
-		list: TagList;
+		/** The list being edited, in order. */
+		items: string[];
+		defaults: string[];
+		/** How many the list must keep. */
+		min?: number;
 		/** Tags that can go on it. */
-		choices: Sortable[];
-		/** Filter text from the top bar's search field. */
-		query: string;
+		choices: TagKind[];
 		/** Where the list shows, e.g. "the top bar". */
 		place: string;
 		/** Shown while the list is empty. */
 		empty?: string;
 	}
-	let { list, choices, query, place, empty }: Props = $props();
+	let { items = $bindable(), defaults, min = 0, choices, place, empty }: Props = $props();
+
+	/** Whether `id` can come off the list. */
+	const removable = (id: string) => !items.includes(id) || items.length > min;
+	const remove = (id: string) => (items = items.filter((t) => t !== id));
+	function move(i: number, by: number) {
+		const next = [...items];
+		[next[i], next[i + by]] = [next[i + by], next[i]];
+		items = next;
+	}
 
 	/** Groups always on show; everything else sits behind "Show all tags". */
 	const SHOWN = ['library', 'core', 'custom'];
 
-	let terms = $derived(fold(query).split(/\s+/).filter(Boolean));
 	let groups = $derived(
 		appearance.groups
-			.map((g) => ({
-				...g,
-				items: choices.filter(
-					(s) => s.group === g.id && terms.every((t) => fold(`${s.label} ${s.id}`).includes(t))
-				)
-			}))
+			.map((g) => ({ ...g, items: choices.filter((s) => s.group === g.id) }))
 			.filter((g) => g.items.length)
 	);
 	let otherGroups = $derived(groups.filter((g) => !SHOWN.includes(g.id)));
 	/** Chosen tags from the hidden groups, flagged on the closed disclosure. */
 	let hiddenChosen = $derived(
-		list.items.filter((t) => !SHOWN.includes(choices.find((s) => s.id === t)?.group ?? '')).length
+		items.filter((t) => !SHOWN.includes(choices.find((s) => s.id === t)?.group ?? '')).length
 	);
 </script>
 
 <div class="layout">
 	<div class="chosen">
-		<h3>In {place}</h3>
-		{#if list.items.length}
+		<h3 class="eyebrow">In {place}</h3>
+		{#if items.length}
 			<ol>
-				{#each list.items as id, i (id)}
+				{#each items as id, i (id)}
 					{const Icon = $derived(sortIcon(id))}
 					<li animate:flip={{ duration: 300, easing: cubicOut }} in:fly={{ x: -10, duration: 240 }}>
 						<span class="tab-icon"><Icon size={17} strokeWidth={1.8} /></span>
 						<span class="tab-label">{appearance.label(id)}</span>
 						<span class="tab-actions">
 							<button
-								class="mini"
-								onclick={() => list.move(id, -1)}
+								class="icon-btn sm"
+								onclick={() => move(i, -1)}
 								disabled={i === 0}
 								aria-label="Move {appearance.label(id)} up"
 							>
 								<ChevronUp size={16} />
 							</button>
 							<button
-								class="mini"
-								onclick={() => list.move(id, 1)}
-								disabled={i === list.items.length - 1}
+								class="icon-btn sm"
+								onclick={() => move(i, 1)}
+								disabled={i === items.length - 1}
 								aria-label="Move {appearance.label(id)} down"
 							>
 								<ChevronDown size={16} />
 							</button>
 							<button
-								class="mini remove"
-								onclick={() => list.remove(id)}
-								disabled={!list.removable(id)}
-								title={list.removable(id) ? undefined : 'Keep at least one'}
+								class="icon-btn sm remove"
+								onclick={() => remove(id)}
+								disabled={!removable(id)}
+								data-tip={removable(id) ? undefined : 'Keep at least one'}
 								aria-label="Remove {appearance.label(id)}"
 							>
 								<X size={16} />
@@ -92,24 +95,28 @@
 		{:else if empty}
 			<p class="empty" in:fade={{ duration: 200 }}>{empty}</p>
 		{/if}
-		<button class="btn sm reset" onclick={() => list.reset()} disabled={list.isDefault}>
+		<button
+			class="btn sm reset"
+			onclick={() => (items = [...defaults])}
+			disabled={items.join() === defaults.join()}
+		>
 			<RotateCcw size={14} /> Reset to defaults
 		</button>
 	</div>
 
 	<div class="available">
-		<h3>Available</h3>
+		<h3 class="eyebrow">Available</h3>
 		{#snippet chipGroup(g: (typeof groups)[number])}
 			<div class="group" transition:fade={{ duration: 150 }}>
 				<span class="group-label">{g.label}</span>
 				<div class="chips">
 					{#each g.items as s (s.id)}
-						{const on = $derived(list.items.includes(s.id))}
+						{const on = $derived(items.includes(s.id))}
 						<button
 							class={['chip', { on }]}
 							aria-pressed={on}
-							onclick={() => list.toggle(s.id)}
-							disabled={!list.removable(s.id)}
+							onclick={() => (on ? remove(s.id) : (items = [...items, s.id]))}
+							disabled={!removable(s.id)}
 						>
 							{#if on}<Check size={13} />{:else}<Plus size={13} />{/if}
 							{s.label}
@@ -127,15 +134,11 @@
 				label="Show all tags"
 				count={otherGroups.reduce((n, g) => n + g.items.length, 0)}
 				badge={hiddenChosen ? `${hiddenChosen} in ${place}` : undefined}
-				forceOpen={terms.length > 0}
 			>
 				{#each otherGroups as g (g.id)}
 					{@render chipGroup(g)}
 				{/each}
 			</ShowAll>
-		{/if}
-		{#if !groups.length}
-			<p class="none">No tags match “{query}”.</p>
 		{/if}
 	</div>
 </div>
@@ -148,11 +151,7 @@
 		align-items: start;
 	}
 	h3 {
-		margin: 0 0 10px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
+		margin-bottom: 10px;
 	}
 
 	.chosen {
@@ -193,25 +192,12 @@
 		display: flex;
 		gap: 2px;
 	}
-	.mini {
-		display: grid;
-		place-items: center;
-		width: 28px;
-		height: 28px;
-		border-radius: 8px;
-		color: var(--text-3);
-		transition:
-			background 140ms,
-			color 140ms;
-	}
-	.mini:hover:not(:disabled) {
-		background: var(--surface-hover);
-		color: var(--text);
-	}
-	.mini.remove:hover:not(:disabled) {
+	.remove:hover {
 		color: var(--danger);
 	}
-	.mini:disabled {
+	.icon-btn:disabled {
+		background: none;
+		color: var(--text-3);
 		opacity: 0.3;
 		cursor: default;
 	}
@@ -279,10 +265,6 @@
 	}
 	.chip:disabled {
 		cursor: default;
-	}
-	.none {
-		margin: 0;
-		color: var(--text-3);
 	}
 
 	@media (max-width: 900px) {

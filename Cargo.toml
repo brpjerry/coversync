@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/coversync-core", "crates/coversync-protocol", "crates/coversync-replica", "crates/coversync-desktop-core", "crates/coversync-proxy", "crates/coversync-cli", "crates/coversync-ffi", "crates/coversyncd"]
 # The desktop app builds on its own, with its own lockfile: it needs Qt.
-exclude = ["apps/desktop-linux"]
+# crates/paste only stands in for a dependency (see below).
+exclude = ["apps/desktop-linux", "crates/paste"]
 
 [workspace.package]
 version = "0.2.3"
@@ -12,6 +13,12 @@ license = "AGPL-3.0-or-later"
 # lofty needs the unmaintained `paste`: crates/paste stands in for it.
 [patch.crates-io]
 paste = { path = "crates/paste" }
+
+# Checking a password is slow by design, and many times slower unoptimized:
+# that was half the time all tests took.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3
 
 [profile.release]
 lto = "thin"

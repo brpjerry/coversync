@@ -48,31 +48,3 @@ export function typed(options: readonly Option<unknown>[], text: string, at: num
 	if (whole >= 0 || letters.some((l) => l !== letters[0])) return whole;
 	return find(letters[0], at + 1);
 }
-
-/** Room kept between the list and the window's edges, and the button. */
-const EDGE = 8;
-const GAP = 6;
-/** The list scrolls past this height, however much room there is. */
-const TALLEST = 380;
-
-/**
- * Where the list goes: under its button, or over it when only there it has
- * more room, inside the window and as tall as fits.
- */
-export function place(
-	button: { left: number; top: number; bottom: number },
-	list: { width: number; height: number },
-	view: { width: number; height: number }
-): { left: number; top: number; height: number; above: boolean } {
-	const below = view.height - EDGE - GAP - button.bottom;
-	const over = button.top - GAP - EDGE;
-	const wanted = Math.min(list.height, TALLEST);
-	const above = wanted > below && over > below;
-	const height = Math.max(0, Math.min(wanted, above ? over : below));
-	return {
-		left: Math.max(EDGE, Math.min(button.left, view.width - EDGE - list.width)),
-		top: above ? button.top - GAP - height : button.bottom + GAP,
-		height,
-		above
-	};
-}

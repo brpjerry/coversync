@@ -1,5 +1,6 @@
 [package]
 name = "coversyncd"
+description = "Music library manager and tag editor with a web UI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,12 +13,12 @@ axum = "0.8.9"
 base64 = "0.23.1"
 blake3 = "1.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
-coversync-core = { path = "../coversync-core" }
+coversync-core = { path = "../coversync-core", features = ["schemars"] }
 coversync-protocol = { path = "../coversync-protocol" }
 futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 libc = "0.2.191"
-mime_guess = "2.0.5"
+parking_lot = "0.12.5"
 rayon = "1.12.0"
 rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "base64", "transport-streamable-http-server"] }
 rpassword = "7.5.4"
@@ -38,3 +39,5 @@ coversync-cli = { path = "../coversync-cli" }
 coversync-desktop-core = { path = "../coversync-desktop-core" }
 coversync-proxy = { path = "../coversync-proxy" }
 coversync-replica = { path = "../coversync-replica" }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util"] }

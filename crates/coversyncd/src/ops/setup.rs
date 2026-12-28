@@ -5,7 +5,9 @@ use coversync_core::inbox::IngestMode;
 use coversync_core::rules::CustomTag;
 use coversync_core::substitute::Substitution;
 use coversync_core::template::Template;
-use coversync_core::{InboxSetup, LibrarySetup, inbox, upload};
+use coversync_core::{InboxSetup, LibrarySetup, inbox};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use crate::api::{
     ApiResult, InboxSetupResponse, SetupResponse, inbox_response, must_be_folder, save_exclusively,
@@ -15,7 +17,7 @@ use crate::events::{Notice, Setup};
 use crate::{AppState, Shared};
 
 /// Core Library setup validation and persistence (must run inside `save_exclusively`).
-fn apply_library_setup(
+pub(crate) fn apply_library_setup(
     s: &AppState,
     setup: LibrarySetup,
 ) -> coversync_core::Result<(SetupResponse, bool)> {
@@ -25,14 +27,15 @@ fn apply_library_setup(
     // with `before`'s custom tags.
     for dev in s
         .auth
+        .store
         .devices()?
         .into_iter()
         .filter(|d| d.revoked_at.is_none())
     {
-        if let Some(sync) = s.auth.device_sync(dev.id)?
+        if let Some(sync) = s.auth.store.device_sync(dev.id)?
             && let Some(structure) = sync.settings.structure.as_deref()
-            && Template::parse_stored_with_custom(structure, &before.rules.custom_tags).is_ok()
-            && let Err(e) = Template::parse_stored_with_custom(structure, &setup.rules.custom_tags)
+            && Template::parse(structure, &before.rules.custom_tags).is_ok()
+            && let Err(e) = Template::parse(structure, &setup.rules.custom_tags)
         {
             return Err(coversync_core::Error::Invalid(format!(
                 "Device '{}' has a folder structure incompatible with these custom tags ({e}).",
@@ -42,18 +45,7 @@ fn apply_library_setup(
     }
     must_be_folder(setup.folder.as_deref(), "library folder")?;
     let inbox_setup = s.lib.inbox_setup()?;
-    inbox::check_folders(inbox_setup.folder.as_deref(), setup.folder.as_deref())?;
-    inbox::check_uploads(
-        inbox_setup.uploads.as_deref(),
-        inbox_setup.folder.as_deref(),
-        setup.folder.as_deref(),
-    )?;
-    inbox::check_trash(
-        inbox_setup.trash.as_deref(),
-        inbox_setup.folder.as_deref(),
-        inbox_setup.uploads_folder().as_deref(),
-        setup.folder.as_deref(),
-    )?;
+    inbox::check_folders(&inbox_setup, setup.folder.as_deref())?;
     let saved = s.lib.set_library_setup(setup.clone())?;
     // Suggestions joined, split or substituted the old way shouldn't linger.
     if before.rules.separator != saved.rules.separator
@@ -73,56 +65,77 @@ fn apply_library_setup(
     }
     let adopted = saved != setup;
     Ok((
-        setup_response(saved, adopted, s.lib.library_problem()?),
+        setup_response(saved, adopted, s.lib.library_problem()),
         rescan,
     ))
 }
 
-/// Save a complete Library setup (used by REST `PUT /api/library/setup`).
-pub async fn save_library_setup(state: &Shared, setup: LibrarySetup) -> ApiResult<SetupResponse> {
-    save_exclusively(state, Setup::Library, move |s| {
-        apply_library_setup(s, setup)
-    })
-    .await
+/// Sets each of `$to`'s fields listed that `$patch` has a value for.
+macro_rules! apply {
+    ($patch:expr => $to:expr, $($field:ident),+ $(,)?) => {
+        $(if let Some(value) = $patch.$field {
+            $to.$field = value;
+        })+
+    };
 }
 
-/// Partial patch for album art rules; omitted fields remain unchanged.
-#[derive(Debug, Default)]
+/// Changes to the album art rules; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct ArtRulesPatch {
+    /// Whether cover art is required before an album can be imported.
     pub required: Option<bool>,
+    /// Where imported albums store cover art: "file", "embedded", or "both".
     pub placement: Option<Placement>,
+    /// Cover filename without extension (e.g. "cover", "folder", "front").
     pub file_name: Option<String>,
 }
 
-/// Partial patch for Library hide-tracks rules; omitted fields remain unchanged.
-#[derive(Debug, Default)]
+/// Changes to the hide-tracks rules; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct HideTracksPatch {
+    /// Enable or disable hiding matching tracks in the Library (and excluding them from sync).
     pub enabled: Option<bool>,
+    /// Full replacement list of case-insensitive regular expressions matched against track titles.
     pub patterns: Option<Vec<String>>,
 }
 
-/// Partial patch for Library setup. Omitted fields remain unchanged.
-/// For `folder`, `Some("")` clears the folder setting.
-#[derive(Debug, Default)]
+/// Changes to Library setup; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct LibrarySetupPatch {
+    /// Absolute path to the managed Library folder ("" clears it).
     pub folder: Option<String>,
+    /// Folder structure template (test with `preview_folder_structure` first).
     pub structure: Option<String>,
+    /// Full list of required tag kind IDs.
     pub required_tags: Option<Vec<String>>,
+    /// Partial patch to album art rules (omitted fields stay unchanged).
     pub art: Option<ArtRulesPatch>,
+    /// Multi-value tag separator (default ";").
     pub separator: Option<String>,
+    /// Phrases that split person names on import and in suggestions (e.g. ["feat.", "ft."]).
     pub split_at: Option<Vec<String>>,
+    /// Full list of regex substitution rules.
     pub substitutions: Option<Vec<Substitution>>,
+    /// Full replacement list of collection names (cannot be combined with add/remove_collections).
     pub collections: Option<Vec<String>>,
+    /// Incrementally add collection names without overwriting existing ones.
     pub add_collections: Option<Vec<String>>,
+    /// Incrementally remove collection names (case-insensitive).
     pub remove_collections: Option<Vec<String>>,
+    /// Full replacement list of custom tags (cannot be combined with add/remove_custom_tag_ids).
     pub custom_tags: Option<Vec<CustomTag>>,
+    /// Incrementally add custom tags without overwriting existing ones.
     pub add_custom_tags: Option<Vec<CustomTag>>,
+    /// Incrementally remove custom tags by ID.
     pub remove_custom_tag_ids: Option<Vec<String>>,
+    /// Partial patch to hide-tracks rules (enabled toggle and/or regex patterns).
     pub hide_tracks: Option<HideTracksPatch>,
 }
 
-/// Atomically read, patch, validate, and save Library setup under the jobs lock.
-/// Returns `(SetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_library_setup(
     state: &Shared,
     patch: LibrarySetupPatch,
@@ -145,34 +158,14 @@ pub async fn patch_library_setup(
     }
     save_exclusively(state, Setup::Library, move |s| {
         let mut setup = s.lib.library_setup()?;
-        if let Some(folder) = patch.folder {
-            setup.folder = Some(folder);
-        }
-        if let Some(structure) = patch.structure {
-            setup.structure = structure;
-        }
-        if let Some(required_tags) = patch.required_tags {
-            setup.rules.required_tags = required_tags;
-        }
+        setup.folder = patch.folder.or(setup.folder);
+        apply!(patch => setup, structure);
+        apply!(patch => setup.rules, required_tags, separator, split_at, substitutions);
         if let Some(art) = patch.art {
-            if let Some(required) = art.required {
-                setup.rules.art.required = required;
-            }
-            if let Some(placement) = art.placement {
-                setup.rules.art.placement = placement;
-            }
-            if let Some(file_name) = art.file_name {
-                setup.rules.art.file_name = file_name;
-            }
+            apply!(art => setup.rules.art, required, placement, file_name);
         }
-        if let Some(separator) = patch.separator {
-            setup.rules.separator = separator;
-        }
-        if let Some(split_at) = patch.split_at {
-            setup.rules.split_at = split_at;
-        }
-        if let Some(substitutions) = patch.substitutions {
-            setup.rules.substitutions = substitutions;
+        if let Some(hide) = patch.hide_tracks {
+            apply!(hide => setup.rules.hide_tracks, enabled, patterns);
         }
         if let Some(collections) = patch.collections {
             setup.rules.collections = collections;
@@ -211,14 +204,6 @@ pub async fn patch_library_setup(
                 setup.rules.custom_tags.extend(add);
             }
         }
-        if let Some(hide) = patch.hide_tracks {
-            if let Some(enabled) = hide.enabled {
-                setup.rules.hide_tracks.enabled = enabled;
-            }
-            if let Some(patterns) = hide.patterns {
-                setup.rules.hide_tracks.patterns = patterns;
-            }
-        }
         let (resp, rescan) = apply_library_setup(s, setup)?;
         Ok(((resp, rescan), rescan))
     })
@@ -226,7 +211,7 @@ pub async fn patch_library_setup(
 }
 
 /// Core Inbox setup validation and persistence (must run inside `save_exclusively`).
-fn apply_inbox_setup(
+pub(crate) fn apply_inbox_setup(
     s: &AppState,
     setup: InboxSetup,
     key: Option<Option<String>>,
@@ -242,25 +227,13 @@ fn apply_inbox_setup(
     }
     must_be_folder(setup.uploads.as_deref(), "uploads folder")?;
     if let Some(u) = &setup.uploads {
-        upload::check_parent(std::path::Path::new(u))?;
+        inbox::check_parent(std::path::Path::new(u), "uploads")?;
     }
-    let library = s.lib.library_setup()?.folder;
-    inbox::check_folders(setup.folder.as_deref(), library.as_deref())?;
-    inbox::check_uploads(
-        setup.uploads.as_deref(),
-        setup.folder.as_deref(),
-        library.as_deref(),
-    )?;
     must_be_folder(setup.trash.as_deref(), "trash folder")?;
     if let Some(t) = &setup.trash {
-        coversync_core::trash::check_parent(std::path::Path::new(t))?;
+        inbox::check_parent(std::path::Path::new(t), "trash")?;
     }
-    inbox::check_trash(
-        setup.trash.as_deref(),
-        setup.folder.as_deref(),
-        setup.uploads_folder().as_deref(),
-        library.as_deref(),
-    )?;
+    inbox::check_folders(&setup, s.lib.library_setup()?.folder.as_deref())?;
     if let Some(key) = key {
         s.lib.set_acoustid_key(key.as_deref())?;
     }
@@ -272,139 +245,81 @@ fn apply_inbox_setup(
     Ok((inbox_response(s, saved)?, moved))
 }
 
-/// Save a complete Inbox setup (used by REST `PUT /api/inbox/setup`).
-pub async fn save_inbox_setup(
-    state: &Shared,
-    setup: InboxSetup,
-    acoustid_key: Option<String>,
-) -> ApiResult<InboxSetupResponse> {
-    let key = acoustid_key
-        .as_deref()
-        .map(inbox::acoustid_key)
-        .transpose()?;
-    save_exclusively(state, Setup::Inbox, move |s| {
-        apply_inbox_setup(s, setup, key)
-    })
-    .await
-}
-
-/// Partial patch for Inbox autofill rules; omitted fields remain unchanged.
-#[derive(Debug, Default)]
+/// Changes to the Inbox autofill rules; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct AutofillPatch {
-    pub album_artist_from_artist: Option<bool>,
-    pub various_artists: Option<bool>,
-    pub artist_from_album_artist: Option<bool>,
+    /// Artist and album artist from each other ("Various Artists" when the tracks' artists differ).
+    pub artists_from_each_other: Option<bool>,
+    /// Album-wide tags some tracks have, copied to the rest when they agree.
     pub album_tags_from_tracks: Option<bool>,
-    pub single_track: Option<bool>,
-    pub single_disc: Option<bool>,
-    pub disc_from_folder: Option<bool>,
-    pub totals: Option<bool>,
-    pub track_from_file_name: Option<bool>,
-    pub title_from_file_name: Option<bool>,
-    pub album_from_folder: Option<bool>,
-    pub year_from_folder: Option<bool>,
+    /// Track 1 of 1, disc 1 of 1, disc numbers from CD1 / Disc 2 folders, and totals.
+    pub numbers_and_totals: Option<bool>,
+    /// Track and disc number and title from the file name.
+    pub number_and_title_from_file_name: Option<bool>,
+    /// Album and year from the album folder's name.
+    pub album_and_year_from_folder: Option<bool>,
 }
 
-/// Partial patch for Smart suggestion toggles; omitted fields remain unchanged.
-#[derive(Debug, Default)]
+/// Changes to the Smart suggestions toggles; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct SuggestionsPatch {
+    /// Enable Smart suggestions during import.
     pub enabled: Option<bool>,
+    /// Suggest romanized or English titles/names for non-Latin scripts.
     pub prefer_english: Option<bool>,
+    /// Format CJK person names family-name first when romanizing.
     pub family_name_first: Option<bool>,
-    pub save_lookups: Option<bool>,
 }
 
-/// Partial patch for Inbox setup (never exposes or modifies the AcoustID key).
-/// For folder paths (`folder`, `uploads`, `trash`), `Some("")` clears the setting.
-#[derive(Debug, Default)]
+/// Changes to Inbox setup; omitted fields stay unchanged.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct InboxSetupPatch {
+    /// Ingest mode: "copy" or "move".
     pub ingest: Option<IngestMode>,
+    /// Absolute path to the Inbox folder ("" clears it).
     pub folder: Option<String>,
+    /// Absolute path to the uploads folder ("" resets to Inbox/Uploads).
     pub uploads: Option<String>,
+    /// Partial patch to Inbox autofill rules (omitted fields stay unchanged).
     pub autofill: Option<AutofillPatch>,
+    /// Partial patch to Smart suggestions toggles (omitted fields stay unchanged;
+    /// the AcoustID API key is never exposed or modified via MCP).
     pub suggestions: Option<SuggestionsPatch>,
+    /// Preserve Inbox file modification time as Library date added.
     pub keep_added: Option<bool>,
+    /// Absolute path to the trash folder for deleted albums and the originals
+    /// of Move imports ("" disables trash).
     pub trash: Option<String>,
+    /// Days the trash folder keeps files, and tag saves can be undone (1–3650).
     pub trash_days: Option<u32>,
 }
 
-/// Atomically read, patch, validate, and save Inbox setup under the jobs lock.
-/// Returns `(InboxSetupResponse, rescan_triggered)`.
+/// Also returns whether a rescan was requested.
 pub async fn patch_inbox_setup(
     state: &Shared,
     patch: InboxSetupPatch,
 ) -> ApiResult<(InboxSetupResponse, bool)> {
     save_exclusively(state, Setup::Inbox, move |s| {
         let mut setup = s.lib.inbox_setup()?;
-        if let Some(ingest) = patch.ingest {
-            setup.ingest = ingest;
+        setup.folder = patch.folder.or(setup.folder);
+        setup.uploads = patch.uploads.or(setup.uploads);
+        setup.trash = patch.trash.or(setup.trash);
+        apply!(patch => setup, ingest, keep_added, trash_days);
+        if let Some(autofill) = patch.autofill {
+            apply!(
+                autofill => setup.autofill,
+                artists_from_each_other,
+                album_tags_from_tracks,
+                numbers_and_totals,
+                number_and_title_from_file_name,
+                album_and_year_from_folder,
+            );
         }
-        if let Some(folder) = patch.folder {
-            setup.folder = Some(folder);
-        }
-        if let Some(uploads) = patch.uploads {
-            setup.uploads = Some(uploads);
-        }
-        if let Some(a) = patch.autofill {
-            if let Some(v) = a.album_artist_from_artist {
-                setup.autofill.album_artist_from_artist = v;
-            }
-            if let Some(v) = a.various_artists {
-                setup.autofill.various_artists = v;
-            }
-            if let Some(v) = a.artist_from_album_artist {
-                setup.autofill.artist_from_album_artist = v;
-            }
-            if let Some(v) = a.album_tags_from_tracks {
-                setup.autofill.album_tags_from_tracks = v;
-            }
-            if let Some(v) = a.single_track {
-                setup.autofill.single_track = v;
-            }
-            if let Some(v) = a.single_disc {
-                setup.autofill.single_disc = v;
-            }
-            if let Some(v) = a.disc_from_folder {
-                setup.autofill.disc_from_folder = v;
-            }
-            if let Some(v) = a.totals {
-                setup.autofill.totals = v;
-            }
-            if let Some(v) = a.track_from_file_name {
-                setup.autofill.track_from_file_name = v;
-            }
-            if let Some(v) = a.title_from_file_name {
-                setup.autofill.title_from_file_name = v;
-            }
-            if let Some(v) = a.album_from_folder {
-                setup.autofill.album_from_folder = v;
-            }
-            if let Some(v) = a.year_from_folder {
-                setup.autofill.year_from_folder = v;
-            }
-        }
-        if let Some(sg) = patch.suggestions {
-            if let Some(v) = sg.enabled {
-                setup.suggestions.enabled = v;
-            }
-            if let Some(v) = sg.prefer_english {
-                setup.suggestions.prefer_english = v;
-            }
-            if let Some(v) = sg.family_name_first {
-                setup.suggestions.family_name_first = v;
-            }
-            if let Some(v) = sg.save_lookups {
-                setup.suggestions.save_lookups = v;
-            }
-        }
-        if let Some(keep_added) = patch.keep_added {
-            setup.keep_added = keep_added;
-        }
-        if let Some(trash) = patch.trash {
-            setup.trash = Some(trash);
-        }
-        if let Some(trash_days) = patch.trash_days {
-            setup.trash_days = trash_days;
+        if let Some(suggestions) = patch.suggestions {
+            apply!(suggestions => setup.suggestions, enabled, prefer_english, family_name_first);
         }
         let (resp, moved) = apply_inbox_setup(s, setup, None)?;
         Ok(((resp, moved), moved))

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { FinishedUpload, ServerUpload } from './api';
-import { Uploader, type Transport, type Upload } from './upload-engine';
+import { Uploader, type Transport, type Upload } from './upload-engine.svelte.ts';
 import type { Picked } from './upload-files';
 
-const KiB = 1024;
-const MiB = 1024 * KiB;
+/** The uploader's chunk size in these tests. */
+const CHUNK = 16 * 1024;
 
 /** Bytes that don't repeat, so a chunk written in the wrong place shows. */
 function bytes(n: number, seed: number) {
@@ -38,19 +38,20 @@ class HttpError extends Error {
 }
 
 interface Held {
-	id: string;
 	folder: string;
 	files: { path: string; size: number; data: Uint8Array; ranges: [number, number][] }[];
 }
 
 /**
- * The upload API in memory, as SRV-05 behaves: chunks at any offset, the
+ * The upload API in memory, as the server behaves: chunks at any offset, the
  * bytes of a cut chunk kept, finishing refused while bytes are missing.
  */
 class FakeServer implements Transport {
 	uploads = new Map<string, Held>();
 	finished: { folder: string; files: Map<string, Uint8Array> }[] = [];
 	cancelled: string[] = [];
+	/** Uploads started, over all restarts. */
+	started = 0;
 	puts: { index: number; offset: number; length: number }[] = [];
 	inflight = 0;
 	maxInflight = 0;
@@ -66,13 +67,16 @@ class FakeServer implements Transport {
 	holdStarts: Promise<void> | null = null;
 	/** While set, chunks wait for it. */
 	holdChunks: Promise<void> | null = null;
-	#next = 0;
+
+	/** Restart: it knows no uploads from before. */
+	restart() {
+		this.uploads.clear();
+	}
 
 	async start(folder: string, files: { path: string; size: number }[]): Promise<ServerUpload> {
 		await this.holdStarts;
-		const id = `u${this.#next++}`;
+		const id = `u${this.started++}`;
 		this.uploads.set(id, {
-			id,
 			folder,
 			files: files.map((f) => ({ ...f, data: new Uint8Array(f.size), ranges: [] }))
 		});
@@ -180,19 +184,15 @@ function merge(ranges: [number, number][], [start, end]: [number, number]) {
 /** An uploader on `server`, recording the progress it reports. */
 function uploader(server: FakeServer, parallel = 4, budget?: number, delay = 1) {
 	const progress: number[] = [];
-	const engine = new Uploader(server, {
-		parallel,
-		budget,
-		chunk: MiB,
-		delays: [delay],
-		changed: (u) => progress.push(u.received)
-	});
+	const engine = new Uploader(server, { parallel, budget, delays: [delay] });
+	engine.changed = (u) => progress.push(u.received);
+	const add = (picked: Picked) => engine.add(picked, CHUNK);
 	const until = (u: Upload, phase: Upload['phase']) =>
 		new Promise<void>((resolve) => {
 			const check = () => (u.phase === phase ? resolve() : setTimeout(check, 1));
 			check();
 		});
-	return { engine, progress, until };
+	return { engine, add, progress, until };
 }
 
 async function sameBytes(server: FakeServer, picked: Picked) {
@@ -203,64 +203,111 @@ async function sameBytes(server: FakeServer, picked: Picked) {
 
 describe('Uploader', () => {
 	// Bugs caught: 0, False positives: 2
-	// (Timed out twice at the default 5 seconds on a CI runner, on changes that touched nothing it
-	// uses: it takes 3 to 4.5 seconds there, 13 MB through the engine. It has 30 seconds now.)
 	it('sends large files in chunks, several at once, with progress that only goes up', async () => {
 		const server = new FakeServer();
 		// Up to 16 requests, but no more than 4 chunks' worth of bytes.
-		const { engine, progress, until } = uploader(server, 16, 4 * MiB);
+		const { add, progress, until } = uploader(server, 16, 4 * CHUNK);
 		const picked = album(
-			['CD1/01.flac', 10 * MiB + 123],
-			['CD1/02.flac', 300 * KiB],
-			['CD2/01.flac', 3 * MiB]
+			['CD1/01.flac', 10 * CHUNK + 123],
+			['CD1/02.flac', CHUNK / 4],
+			['CD2/01.flac', 3 * CHUNK]
 		);
-		const upload = engine.add(picked);
+		const upload = add(picked);
 		await until(upload, 'done');
 
 		await sameBytes(server, picked);
 		expect(upload.result).toEqual({ folder: 'Album', path: '/uploads/Album' });
 		expect(server.maxInflight).toBeGreaterThanOrEqual(4);
-		expect(server.maxBytesInflight).toBeLessThanOrEqual(4 * MiB);
-		expect(Math.max(...server.puts.map((p) => p.length))).toBe(MiB);
+		expect(server.maxBytesInflight).toBeLessThanOrEqual(4 * CHUNK);
+		expect(Math.max(...server.puts.map((p) => p.length))).toBe(CHUNK);
 		expect(progress.at(-1)).toBe(upload.size);
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
 
 		// Small files: as many requests at once as allowed.
 		const small = new FakeServer();
-		const many = uploader(small, 16, 4 * MiB);
-		const files = Array.from({ length: 40 }, (_, i): [string, number] => [`${i}.flac`, 64 * KiB]);
-		const second = many.engine.add(album(...files));
+		const many = uploader(small, 16, 4 * CHUNK);
+		const files = Array.from({ length: 40 }, (_, i): [string, number] => [`${i}.flac`, 1024]);
+		const second = many.add(album(...files));
 		await many.until(second, 'done');
 		expect(small.maxInflight).toBe(16);
-	}, 30_000);
+	});
 
 	it('carries on from what the server kept after the connection drops mid-chunk', async () => {
 		const server = new FakeServer();
-		server.cut = { index: 0, offset: 2 * MiB, after: 300 * KiB };
-		const { engine, progress, until } = uploader(server);
-		const picked = album(['01.flac', 5 * MiB], ['02.flac', 2 * MiB]);
-		const upload = engine.add(picked);
+		server.cut = { index: 0, offset: 2 * CHUNK, after: CHUNK / 4 };
+		const { add, progress, until } = uploader(server);
+		const picked = album(['01.flac', 5 * CHUNK], ['02.flac', 2 * CHUNK]);
+		const upload = add(picked);
 		await until(upload, 'done');
 
 		await sameBytes(server, picked);
 		// The rest of the cut chunk went from where the server's copy ended.
 		expect(server.puts).toContainEqual({
 			index: 0,
-			offset: 2 * MiB + 300 * KiB,
-			length: MiB - 300 * KiB
+			offset: 2 * CHUNK + CHUNK / 4,
+			length: CHUNK - CHUNK / 4
 		});
 		// Shown progress held while it reconnected.
 		expect(progress).toEqual([...progress].sort((a, b) => a - b));
 	});
 
+	// Bugs caught: 0, False positives: 0
+	it('starts over by itself when coversyncd restarted while it was away', async () => {
+		const server = new FakeServer();
+		const { add, until } = uploader(server, 4, undefined, 30);
+		const picked = album(['01.flac', 5 * CHUNK], ['02.flac', 2 * CHUNK]);
+		server.cut = { index: 0, offset: 2 * CHUNK, after: CHUNK / 4 };
+		const upload = add(picked);
+		await until(upload, 'retrying');
+		server.restart();
+		await until(upload, 'done');
+		await sameBytes(server, picked);
+		expect(server.started).toBe(2);
+		expect(server.finished).toHaveLength(1);
+	});
+
+	// Sent again, an album that arrived would be in the Inbox twice, and one
+	// canceled in another tab would come back.
+	// Bugs caught: 0, False positives: 0
+	it("doesn't start over an upload that may have arrived or was canceled elsewhere", async () => {
+		const server = new FakeServer();
+		const { add, until } = uploader(server);
+		// The album arrived, but coversyncd restarted before its answer did.
+		const finish = server.finish.bind(server);
+		server.finish = async (id) => {
+			server.finish = finish;
+			await finish(id);
+			throw new HttpError(0);
+		};
+		const arrived = add(album(['01.flac', 2 * CHUNK]));
+		await until(arrived, 'failed');
+		expect(arrived.error).toContain('Check the Inbox');
+
+		// The connection was lost once before this one started, not since.
+		const start = server.start.bind(server);
+		server.start = async () => {
+			server.start = start;
+			throw new HttpError(0);
+		};
+		let send = () => {};
+		server.holdChunks = new Promise((r) => (send = r));
+		const canceled = add(album(['01.flac', 2 * CHUNK]));
+		await until(canceled, 'sending');
+		await server.cancel(canceled.id!);
+		send();
+		await until(canceled, 'failed');
+		expect(server.started).toBe(2);
+		expect(server.finished).toHaveLength(1);
+	});
+
 	it('uploads queued behind one that retries go on once it is done', async () => {
 		const server = new FakeServer();
 		server.failFinish = 1;
-		const { engine, until } = uploader(server, 4, undefined, 30);
-		const first = engine.add(album(['01.flac', 2 * MiB]));
+		const { add, until } = uploader(server, 4, undefined, 30);
+		const first = add(album(['01.flac', 2 * CHUNK]));
 		await until(first, 'retrying');
 		// Not started while the server can't be reached.
-		const second = engine.add({ ...album(['01.flac', MiB]), folder: 'Second' });
+		const second = add({ ...album(['01.flac', CHUNK]), folder: 'Second' });
 		expect(second.phase).toBe('queued');
 		await until(second, 'done');
 		expect(server.finished.map((f) => f.folder)).toEqual(['Album', 'Second']);
@@ -270,8 +317,8 @@ describe('Uploader', () => {
 		const server = new FakeServer();
 		// Chunks that never get through, until they're stopped.
 		server.holdChunks = new Promise(() => {});
-		const { engine, until } = uploader(server);
-		const sending = engine.add(album(['01.flac', 8 * MiB]));
+		const { engine, add, until } = uploader(server);
+		const sending = add(album(['01.flac', 8 * CHUNK]));
 		await until(sending, 'sending');
 		expect(server.inflight).toBe(4);
 		engine.cancel(sending);
@@ -283,7 +330,7 @@ describe('Uploader', () => {
 		// Cancelled while the server was starting it: removed once it answers.
 		let open = () => {};
 		server.holdStarts = new Promise((r) => (open = r));
-		const starting = engine.add(album(['01.flac', MiB]));
+		const starting = add(album(['01.flac', CHUNK]));
 		await until(starting, 'starting');
 		engine.cancel(starting);
 		open();
@@ -293,12 +340,56 @@ describe('Uploader', () => {
 		expect(server.finished).toHaveLength(0);
 	});
 
+	// Bugs caught: 0, False positives: 0
+	it('gives up a cancel that fails, and goes on with the next upload', async () => {
+		const server = new FakeServer();
+		let asked = 0;
+		server.cancel = async () => {
+			asked++;
+			throw new HttpError(0);
+		};
+		let send = () => {};
+		server.holdChunks = new Promise((r) => (send = r));
+		const { engine, add, until } = uploader(server);
+		const first = add(album(['01.flac', 8 * CHUNK]));
+		await until(first, 'sending');
+		const second = add({ ...album(['01.flac', CHUNK]), folder: 'Second' });
+		engine.cancel(first);
+		send();
+		await until(second, 'done');
+		await new Promise((r) => setTimeout(r, 20));
+		expect(first.phase).toBe('cancelled');
+		expect(asked).toBe(1);
+		expect(server.finished.map((f) => f.folder)).toEqual(['Second']);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('says why the server refused to finish, and trying again starts over', async () => {
+		const server = new FakeServer();
+		const finish = server.finish.bind(server);
+		server.finish = async () => {
+			server.finish = finish;
+			throw new HttpError(409, 'not in full');
+		};
+		const { engine, add, until } = uploader(server);
+		const picked = album(['01.flac', 3 * CHUNK]);
+		const upload = add(picked);
+		await until(upload, 'failed');
+		expect(upload.error).toBe('not in full');
+		expect(server.uploads.size).toBe(0);
+
+		engine.retry(upload);
+		await until(upload, 'done');
+		await sameBytes(server, picked);
+		expect(server.started).toBe(2);
+	});
+
 	it('a failed upload leaves nothing on the server, and trying again starts over', async () => {
 		const server = new FakeServer();
 		server.refuse = { index: 1, status: 422 };
-		const { engine, until } = uploader(server);
-		const picked = album(['01.flac', 3 * MiB], ['02.flac', MiB]);
-		const upload = engine.add(picked);
+		const { engine, add, until } = uploader(server);
+		const picked = album(['01.flac', 3 * CHUNK], ['02.flac', CHUNK]);
+		const upload = add(picked);
 		await until(upload, 'failed');
 		expect(upload.error).toBe('refused');
 		await new Promise((r) => setTimeout(r, 5));
@@ -312,10 +403,10 @@ describe('Uploader', () => {
 		// A file the browser can't read any more fails it too, rather than retrying for ever.
 		const gone: Picked = {
 			folder: 'Gone',
-			files: [{ path: '01.flac', file: unreadable(2 * MiB) }],
+			files: [{ path: '01.flac', file: unreadable(2 * CHUNK) }],
 			skipped: []
 		};
-		const failing = engine.add(gone);
+		const failing = add(gone);
 		await until(failing, 'failed');
 		expect(failing.error).toContain('01.flac');
 		await new Promise((r) => setTimeout(r, 5));

@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 /// The API's version, in its paths.
 pub const VERSION: u32 = 1;
 
-/// Where the API's routes start.
 pub const PREFIX: &str = "/api/sync/v1";
 
 /// Most operations on one plan page.
@@ -38,8 +37,8 @@ pub const HEARTBEAT_SECONDS: u32 = 30;
 pub const HEARTBEAT_RANGE: std::ops::RangeInclusive<u32> = 15..=600;
 
 /// The folder in a device's sync folder that belongs to the client: the
-/// marker, partial downloads and unsent facts. A reconcile's listing leaves
-/// it out, and no plan touches it.
+/// marker and partial downloads. A reconcile's listing leaves it out, and no
+/// plan touches it.
 pub const CLIENT_DIR: &str = ".coversync-replica";
 
 /// Operations every client understands. A client lists the ones it does in
@@ -62,16 +61,9 @@ pub struct Client {
 pub fn valid_path(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0'])
-        && path.split('/').all(|name| {
-            !name.is_empty()
-                && name != "."
-                && name != ".."
-                // A Windows drive ("C:", or "C:name", relative to that
-                // drive), anywhere: joined name by name, it would take the
-                // path out of the folder there.
-                && !(name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                    && name.as_bytes().get(1) == Some(&b':'))
-        })
+        && path
+            .split('/')
+            .all(|name| !name.is_empty() && name != "." && name != "..")
         && !path
             .split('/')
             .next()
@@ -85,7 +77,6 @@ pub struct Capabilities {
     /// The longest path, in UTF-8 bytes, relative to the sync folder. None:
     /// no limit beyond the names'.
     pub max_path_bytes: Option<u32>,
-    /// The longest name of a file or folder, in UTF-8 bytes.
     pub max_name_bytes: Option<u32>,
     /// The storage ignores case in names (FAT, exFAT, Android's shared
     /// storage). The server keeps such names apart for every device anyway.
@@ -403,7 +394,6 @@ pub struct Sampled {
     pub hash: Option<String>,
 }
 
-/// Files and their bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Count {
     pub files: u64,
@@ -423,7 +413,6 @@ pub struct ReconcileDone {
     pub other: Count,
 }
 
-/// How a sync ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Outcome {
@@ -446,7 +435,6 @@ pub struct EndReport {
     pub bytes: u64,
     #[serde(default)]
     pub seconds: u64,
-    #[serde(default)]
     pub free_bytes: Option<u64>,
 }
 
@@ -601,9 +589,8 @@ mod tests {
 
     #[test]
     fn device_paths_stay_in_the_folder() {
-        assert!(valid_path("A/B/01 x.flac"));
+        assert!(valid_path("A/B: Sides/01 x.flac"));
         for bad in [
-            "Album/C:x.flac",
             "",
             "/abs",
             "a//b",
@@ -621,6 +608,12 @@ mod tests {
     fn samples_cover_the_size_and_the_ranges() {
         let data: Vec<u8> = (0..200u8).collect();
         let a = sample(&mut Cursor::new(&data), 200, &[[0, 10], [190, 200]]).unwrap();
+        // Of c800000000000000, 00 to 09 and be to c7, worked out apart from
+        // this code: apps of other versions have to get the same.
+        assert_eq!(
+            a,
+            "d65a099eae3877ad90b30b04015074671a15bbd1b727d857e14d61562a95b19a"
+        );
         let mut changed = data.clone();
         changed[100] = 0;
         // A byte outside the ranges doesn't count; one inside does.

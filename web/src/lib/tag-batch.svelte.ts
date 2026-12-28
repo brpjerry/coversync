@@ -6,9 +6,8 @@ import { api, ApiError, TagConflict, type Album, type AlbumTags } from './api';
 
 /** The built-in tags the batch sets: Collection, Album artist and Genre. */
 export const BATCH_KINDS = ['collection', 'album_artist', 'genre'] as const;
-export type BatchKind = (typeof BATCH_KINDS)[number];
 /** The value to give each kind set; a kind left out keeps each album's own. '' clears (None). */
-export type BatchSet = Partial<Record<string, string>>;
+export type BatchSet = Record<string, string>;
 
 /** The value every track of the album has for `kind` ('' for none), or null when they differ. */
 export function albumValue(tags: AlbumTags, kind: string): string | null {
@@ -52,7 +51,7 @@ export function batchEdits(tags: AlbumTags, set: BatchSet): Record<number, Recor
 	const out: Record<number, Record<string, string>> = {};
 	for (const t of tags.tracks)
 		for (const [kind, value] of Object.entries(set))
-			if (value !== undefined && (t.values[kind] ?? '') !== value) (out[t.id] ??= {})[kind] = value;
+			if ((t.values[kind] ?? '') !== value) (out[t.id] ??= {})[kind] = value;
 	return out;
 }
 
@@ -75,6 +74,8 @@ export interface SaveItem {
 	problem: string | null;
 	/** Files the save moved to fit the folder structure. */
 	moved: number;
+	/** The save, to undo it. */
+	save: number | null;
 }
 
 /**
@@ -116,7 +117,8 @@ export class TagSaves {
 				tags: tags ?? null,
 				status: 'waiting',
 				problem: null,
-				moved: 0
+				moved: 0,
+				save: null
 			});
 		this.hooks.progress?.(this);
 		return (this.#run ??= this.#saveAll().finally(() => (this.#run = null)));
@@ -155,13 +157,20 @@ async function save(item: SaveItem) {
 			item.status = 'unchanged';
 			return;
 		}
-		const result = await api.writeTags(item.album.id, {
-			kinds,
-			version: tags.version,
-			base_tracks: tags.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
-		});
+		const result = await api
+			.writeTags(item.album.id, {
+				kinds,
+				version: tags.version,
+				base_tracks: tags.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
+			})
+			.catch((e: ApiError) => {
+				if (e.answered) throw e;
+				// A save the daemon had begun goes on all the same.
+				throw new Error("Couldn't confirm save. Check the album before trying again.");
+			});
 		item.status = 'saved';
 		item.moved = result.files_moved;
+		item.save = result.save_id ?? null;
 		item.problem = result.warning ?? null;
 	} catch (e) {
 		item.status = 'failed';
@@ -169,9 +178,6 @@ async function save(item: SaveItem) {
 			// The album as it is now, under its new id if it has one, to select again.
 			if (e.album) item.album = e.album;
 			item.problem = e.album ? 'Album changed elsewhere after tags were read; not saved.' : GONE;
-		} else if (e instanceof ApiError)
-			item.problem = e.status === 404 ? GONE : e.message || `Server returned HTTP ${e.status}.`;
-		// No answer: a save the daemon had begun goes on all the same.
-		else item.problem = "Couldn't confirm save. Check the album before trying again.";
+		} else item.problem = e instanceof ApiError && e.status === 404 ? GONE : (e as Error).message;
 	}
 }

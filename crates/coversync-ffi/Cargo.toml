@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The sync engine and pairing for the Android app, through UniFFI"
+description = "Pairing, the sync engine and the proxy for the Android app, through UniFFI"
 
 [lib]
 crate-type = ["cdylib"]
@@ -22,7 +22,7 @@ bindgen = ["uniffi/cli"]
 coversync-proxy = { path = "../coversync-proxy" }
 coversync-replica = { path = "../coversync-replica" }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time"] }
 uniffi = "0.33.0"
 
 [target.'cfg(target_os = "android")'.dependencies]

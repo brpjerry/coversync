@@ -7,7 +7,8 @@
 	import Upload from '@lucide/svelte/icons/upload';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
-	import { uploads, isActive, type UploadItem } from '#lib/uploads.svelte.ts';
+	import type { Upload as Item } from '#lib/upload-engine.svelte.ts';
+	import { uploads } from '#lib/uploads.svelte.ts';
 	import { bytes, count, timeLeft } from '#lib/format.ts';
 
 	interface Props {
@@ -26,32 +27,32 @@
 		return () => clearInterval(timer);
 	});
 
-	let active = $derived(uploads.items.filter((i) => isActive(i.phase)));
+	let active = $derived(uploads.items.filter((i) => i.active));
 	let rate = $derived(active.reduce((n, i) => n + i.rate, 0));
 	let summary = $derived.by(() => {
 		if (!active.length) {
 			const failed = uploads.items.filter((i) => i.phase === 'failed').length;
 			return failed ? `${count(failed)} failed` : 'Done';
 		}
-		const left = active.reduce((n, i) => n + i.size - i.received, 0);
+		const left = active.reduce((n, i) => n + i.size - i.sent, 0);
 		const speed = rate >= 1000 ? ` · ${bytes(rate)}/s` : '';
 		return `${bytes(left)} remaining${speed}`;
 	});
 
-	const name = (item: UploadItem) => item.folder || 'Upload';
-	const files = (item: UploadItem) =>
-		`${count(item.files)} ${item.files === 1 ? 'file' : 'files'}, ${bytes(item.size)}`;
+	const name = (item: Item) => item.folder || 'Upload';
+	const files = (item: Item) =>
+		`${count(item.picked.files.length)} ${item.picked.files.length === 1 ? 'file' : 'files'}, ${bytes(item.size)}`;
 
-	function line(item: UploadItem): string {
+	function line(item: Item): string {
 		switch (item.phase) {
 			case 'queued':
 				return `Waiting · ${files(item)}`;
 			case 'starting':
 				return `Starting · ${files(item)}`;
 			case 'sending': {
-				const sent = `${bytes(item.received)} of ${bytes(item.size)}`;
+				const sent = `${bytes(item.sent)} of ${bytes(item.size)}`;
 				if (item.rate < 1000) return sent;
-				const left = timeLeft((item.size - item.received) / item.rate);
+				const left = timeLeft((item.size - item.sent) / item.rate);
 				return `${sent} · ${bytes(item.rate)}/s · ${left} left`;
 			}
 			case 'retrying':
@@ -63,7 +64,7 @@
 			case 'done':
 				if (item.albums.length > 1) return `${count(item.albums.length)} albums in Inbox`;
 				if (item.albums.length) return 'In Inbox';
-				return item.scanned ? 'Uploaded (no albums found)' : 'Uploaded · scanning into Inbox…';
+				return item.scanned ? 'Uploaded' : 'Uploaded · scanning into Inbox…';
 			case 'failed':
 				return item.error ?? 'Upload failed.';
 			case 'cancelled':
@@ -83,28 +84,22 @@
 			<h2>Uploads</h2>
 			<span class="summary tabular" aria-live="polite">{summary}</span>
 			<button
-				class={['icon-btn small', { turned: collapsed }]}
+				class={['icon-btn sm', { turned: collapsed }]}
 				onclick={() => (collapsed = !collapsed)}
 				aria-expanded={!collapsed}
 				aria-label={collapsed ? 'Show uploads' : 'Hide uploads'}
-				title={collapsed ? 'Show uploads' : 'Hide uploads'}
 			>
 				<ChevronDown size={16} />
 			</button>
 			{#if !uploads.busy}
-				<button
-					class="icon-btn small"
-					onclick={() => uploads.clear()}
-					aria-label="Close uploads"
-					title="Close"
-				>
+				<button class="icon-btn sm" onclick={() => uploads.clear()} aria-label="Close uploads">
 					<X size={15} />
 				</button>
 			{/if}
 		</header>
 		{#if !collapsed}
 			<ul transition:slide={{ duration: 220 }}>
-				{#each uploads.items as item (item.key)}
+				{#each uploads.items as item (item)}
 					<li class={item.phase} animate:flip={{ duration: 260 }} out:slide={{ duration: 200 }}>
 						<div class="top">
 							{#if item.phase === 'done'}
@@ -112,31 +107,29 @@
 							{:else if item.phase === 'failed'}
 								<span class="mark bad"><TriangleAlert size={15} strokeWidth={2.2} /></span>
 							{/if}
-							<span class="name" title={name(item)}>{name(item)}</span>
-							{#if isActive(item.phase) && item.phase !== 'finishing' && item.cancellable}
+							<span class="name" data-tip>{name(item)}</span>
+							{#if item.cancellable}
 								<button
-									class="icon-btn small"
-									onclick={() => uploads.cancel(item.key)}
+									class="icon-btn sm"
+									onclick={() => uploads.cancel(item)}
 									aria-label="Cancel uploading {name(item)}"
-									title="Cancel"
 								>
 									<X size={15} />
 								</button>
-							{:else if !isActive(item.phase)}
+							{:else if !item.active}
 								<button
-									class="icon-btn small"
-									onclick={() => uploads.dismiss(item.key)}
+									class="icon-btn sm"
+									onclick={() => uploads.dismiss(item)}
 									aria-label="Dismiss {name(item)}"
-									title="Dismiss"
 								>
 									<X size={15} />
 								</button>
 							{/if}
 						</div>
-						{#if isActive(item.phase)}
+						{#if item.active}
 							<div
 								class={[
-									'bar',
+									'progress-bar',
 									{
 										pulse: item.phase === 'finishing' || item.phase === 'starting',
 										paused: item.phase === 'retrying'
@@ -146,38 +139,38 @@
 								aria-label="Uploading {name(item)}"
 								aria-valuemin={0}
 								aria-valuemax={item.size}
-								aria-valuenow={item.received}
+								aria-valuenow={item.sent}
 							>
-								<span style:--p={item.size ? item.received / item.size : 1}></span>
+								<span style:--p={item.size ? item.sent / item.size : 1}></span>
 							</div>
 						{/if}
 						<div class="line">
 							<span
 								class="text tabular"
-								title={item.phase === 'retrying'
+								data-tip={item.phase === 'retrying'
 									? (item.error ?? undefined)
 									: item.phase === 'done'
-										? (item.path ?? undefined)
+										? item.result?.path
 										: undefined}
 							>
 								{line(item)}
 							</span>
 							{#if item.phase === 'retrying'}
-								<button class="act" onclick={() => uploads.retry(item.key)}>Retry now</button>
+								<button class="act" onclick={() => uploads.retry(item)}>Retry now</button>
 							{:else if item.phase === 'failed'}
-								<button class="act" onclick={() => uploads.retry(item.key)}>Try again</button>
+								<button class="act" onclick={() => uploads.retry(item)}>Try again</button>
 							{:else if item.phase === 'done' && item.albums.length && onshow}
 								<button class="act" onclick={() => onshow(item.albums[0])}>Show</button>
 							{/if}
 						</div>
-						{#if item.skipped.length}
+						{#if item.picked.skipped.length}
 							<div
 								class="skipped"
-								title="Hidden files and unsupported file types are skipped:
-{item.skipped.slice(0, 30).join('\n')}{item.skipped.length > 30 ? '\n…' : ''}"
+								data-tip="Hidden files and unsupported file types are skipped:
+{item.picked.skipped.slice(0, 15).join('\n')}{item.picked.skipped.length > 15 ? '\n…' : ''}"
 							>
-								{count(item.skipped.length)}
-								{item.skipped.length === 1 ? 'file' : 'files'} skipped
+								{count(item.picked.skipped.length)}
+								{item.picked.skipped.length === 1 ? 'file' : 'files'} skipped
 							</div>
 						{/if}
 					</li>
@@ -196,7 +189,6 @@
 		/* Over the player (40), under dialogs (45). */
 		z-index: 44;
 		width: 380px;
-		max-width: calc(100vw - 32px);
 		display: grid;
 		grid-template-rows: auto minmax(0, 1fr);
 		max-height: min(460px, calc(100dvh - var(--topbar-h) - var(--dock, 0px) - 48px));
@@ -232,16 +224,7 @@
 		color: var(--text-3);
 		font-size: 12.5px;
 	}
-	.icon-btn.small {
-		flex: none;
-		width: 28px;
-		height: 28px;
-		color: var(--text-3);
-	}
-	.icon-btn.small:hover {
-		color: var(--text);
-	}
-	.icon-btn.small :global(svg) {
+	.icon-btn :global(svg) {
 		transition: rotate 220ms var(--ease-out);
 	}
 	.turned :global(svg) {
@@ -286,26 +269,10 @@
 		white-space: nowrap;
 		font-weight: 560;
 	}
-	.bar {
-		height: 6px;
-		border-radius: 999px;
-		background: var(--surface-hover);
-		overflow: hidden;
-	}
-	.bar span {
-		display: block;
-		height: 100%;
-		width: 100%;
-		border-radius: inherit;
-		background: var(--accent);
-		transform-origin: left;
-		transform: scaleX(var(--p));
-		transition: transform 260ms linear;
-	}
-	.bar.paused span {
+	.progress-bar.paused span {
 		background: var(--text-3);
 	}
-	.bar.pulse span {
+	.progress-bar.pulse span {
 		animation: pulse 1.2s ease-in-out infinite alternate;
 	}
 	@keyframes pulse {
@@ -331,19 +298,6 @@
 	.failed .text {
 		color: var(--danger);
 	}
-	.act {
-		flex: none;
-		padding: 3px 10px;
-		border-radius: 999px;
-		font-size: 12.5px;
-		font-weight: 600;
-		color: var(--accent);
-		background: color-mix(in oklab, var(--accent) 14%, transparent);
-		white-space: nowrap;
-	}
-	.act:hover {
-		background: color-mix(in oklab, var(--accent) 22%, transparent);
-	}
 	.skipped {
 		width: fit-content;
 		color: var(--warn-text);
@@ -355,16 +309,7 @@
 			right: 12px;
 			left: 12px;
 			width: auto;
-			max-width: none;
 			bottom: calc(var(--dock, 0px) + 12px);
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.bar span {
-			transition: none;
-		}
-		.bar.pulse span {
-			animation: none;
 		}
 	}
 </style>

@@ -1,7 +1,4 @@
 //! Filling empty tags with values that can safely be assumed, at import time.
-//!
-//! Only empty tags are filled; nothing a file already has is changed. Each
-//! rule can be turned off in Inbox setup.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -20,47 +17,30 @@ pub const VARIOUS_ARTISTS: &str = "Various Artists";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Autofill {
-    /// Album artist from the artist, when every track has the same one.
-    pub album_artist_from_artist: bool,
-    /// ...or "Various Artists" when the tracks' artists differ.
-    pub various_artists: bool,
-    /// A track's artist from its album artist.
-    pub artist_from_album_artist: bool,
+    /// Artist and album artist from each other: the album artist is
+    /// "Various Artists" when the tracks' artists differ.
+    pub artists_from_each_other: bool,
     /// Album-wide tags some tracks have, copied to the rest when they agree.
     pub album_tags_from_tracks: bool,
-    /// Track 1 of 1 when an album has a single, unnumbered track.
-    pub single_track: bool,
-    /// Disc 1 of 1 when nothing suggests more than one disc.
-    pub single_disc: bool,
-    /// Disc number from `CD1` / `Disc 2` folders.
-    pub disc_from_folder: bool,
-    /// Track total per disc when numbered 1..N; disc total from the highest disc.
-    pub totals: bool,
-    /// Track (and disc) number from a leading number in the file name.
-    pub track_from_file_name: bool,
-    /// Title from the file name, minus any leading number.
-    pub title_from_file_name: bool,
-    /// Album from the album folder's name.
-    pub album_from_folder: bool,
-    /// Year from a "(2003)" or "[2003]" in the album folder's name.
-    pub year_from_folder: bool,
+    /// Track 1 of 1 and disc 1 of 1, disc numbers from `CD1` / `Disc 2`
+    /// folders, and the totals.
+    pub numbers_and_totals: bool,
+    /// Track (and disc) number from a leading number in the file name, and
+    /// the title from the rest.
+    pub number_and_title_from_file_name: bool,
+    /// Album from the album folder's name, and the year from a "(2003)" or
+    /// "[2003]" in it.
+    pub album_and_year_from_folder: bool,
 }
 
 impl Default for Autofill {
     fn default() -> Self {
         Self {
-            album_artist_from_artist: true,
-            various_artists: true,
-            artist_from_album_artist: true,
+            artists_from_each_other: true,
             album_tags_from_tracks: true,
-            single_track: true,
-            single_disc: true,
-            disc_from_folder: true,
-            totals: true,
-            track_from_file_name: true,
-            title_from_file_name: true,
-            album_from_folder: false,
-            year_from_folder: false,
+            numbers_and_totals: true,
+            number_and_title_from_file_name: true,
+            album_and_year_from_folder: false,
         }
     }
 }
@@ -143,6 +123,13 @@ impl Filler<'_> {
         self.filled[i].push(kind);
     }
 
+    /// Set `kind` on every track where it's empty.
+    fn set_all(&mut self, kind: &'static str, value: &str) {
+        for i in 0..self.tracks.len() {
+            self.set(i, kind, value);
+        }
+    }
+
     fn all(&self, kind: &str) -> bool {
         (0..self.tracks.len()).all(|i| self.has(i, kind))
     }
@@ -173,91 +160,57 @@ pub fn fill(
         filled: vec![Vec::new(); n],
     };
 
-    // From file names.
-    for i in 0..n {
-        let stem = f.tracks[i].stem.clone();
-        let (disc, track, title) = parse_stem(&stem);
-        if opts.track_from_file_name {
+    if opts.number_and_title_from_file_name {
+        for i in 0..n {
+            let stem = f.tracks[i].stem.clone();
+            let (disc, track, title) = parse_stem(&stem);
             if let Some(t) = track {
                 f.set(i, "track_number", t.to_string());
             }
             if let Some(d) = disc {
                 f.set(i, "disc_number", d.to_string());
             }
-        }
-        if opts.title_from_file_name {
-            f.set(i, "title", title.to_string());
+            f.set(i, "title", title);
         }
     }
 
-    // A single, unnumbered track is track 1 of 1.
-    if opts.single_track && n == 1 && !f.has(0, "track_number") {
-        f.set(0, "track_number", "1");
-        f.set(0, "track_total", "1");
-    }
-
-    // From CD1 / Disc 2 folders.
-    let folder_discs: Vec<Option<u32>> = f
-        .tracks
-        .iter()
-        .map(|t| disc_folder_number(&t.folder))
-        .collect();
-    if opts.disc_from_folder {
-        for (i, d) in folder_discs.iter().enumerate() {
-            if let Some(d) = d {
+    if opts.numbers_and_totals {
+        // The only track is track 1.
+        if n == 1 {
+            f.set(0, "track_number", "1");
+        }
+        for i in 0..n {
+            if let Some(d) = disc_folder_number(&f.tracks[i].folder) {
                 f.set(i, "disc_number", d.to_string());
-            }
-        }
-        if folder_discs.iter().all(Option::is_some)
-            && let Some(max) = folder_discs.iter().flatten().max()
-        {
-            for i in 0..n {
-                f.set(i, "disc_total", max.to_string());
             }
         }
     }
 
     // Album-wide tags some tracks already agree on.
     if opts.album_tags_from_tracks {
-        for kind in rules::ALBUM_KINDS.iter().filter(|k| **k != "track_total") {
-            let Some(kind) = rules::kind(kind).map(|k| k.id) else {
-                continue;
-            };
+        for &kind in rules::ALBUM_KINDS.iter().filter(|k| **k != "track_total") {
             if let Some(v) = f.agreed(kind) {
-                for i in 0..n {
-                    f.set(i, kind, v.clone());
-                }
+                f.set_all(kind, &v);
             }
         }
     }
 
-    // From the album folder's name.
-    if opts.album_from_folder && f.none("album") {
-        for i in 0..n {
-            f.set(i, "album", album_folder);
+    if opts.album_and_year_from_folder {
+        if f.none("album") {
+            f.set_all("album", album_folder);
         }
-    }
-    if opts.year_from_folder
-        && f.none("date")
-        && let Some(year) = folder_year(album_folder)
-    {
-        for i in 0..n {
-            f.set(i, "date", year.clone());
+        if f.none("date")
+            && let Some(year) = folder_year(album_folder)
+        {
+            f.set_all("date", &year);
         }
     }
 
-    // Album artist and artist from each other.
-    if opts.album_artist_from_artist && f.none("album_artist") && f.all("artist") {
-        let artist = f
-            .agreed("artist")
-            .or_else(|| opts.various_artists.then(|| VARIOUS_ARTISTS.to_string()));
-        if let Some(a) = artist {
-            for i in 0..n {
-                f.set(i, "album_artist", a.clone());
-            }
+    if opts.artists_from_each_other {
+        if f.none("album_artist") && f.all("artist") {
+            let artist = f.agreed("artist");
+            f.set_all("album_artist", artist.as_deref().unwrap_or(VARIOUS_ARTISTS));
         }
-    }
-    if opts.artist_from_album_artist {
         for i in 0..n {
             if let Some(a) = f.get(i, "album_artist").map(str::to_string) {
                 f.set(i, "artist", a);
@@ -265,22 +218,18 @@ pub fn fill(
         }
     }
 
-    // One disc: no disc numbers or disc folders, and track numbers that don't repeat.
-    if opts.single_disc && f.none("disc_number") && folder_discs.iter().all(Option::is_none) {
-        let numbers: Vec<Option<u32>> = (0..n)
-            .map(|i| f.get(i, "track_number").and_then(number))
-            .collect();
-        let unique: HashSet<u32> = numbers.iter().flatten().copied().collect();
-        if numbers.iter().all(Option::is_some) && unique.len() == n {
-            for i in 0..n {
-                f.set(i, "disc_number", "1");
-                f.set(i, "disc_total", "1");
+    if opts.numbers_and_totals {
+        // One disc: no disc numbers, and track numbers that don't repeat.
+        if f.none("disc_number") {
+            let numbers: HashSet<u32> = (0..n)
+                .filter_map(|i| f.get(i, "track_number").and_then(number))
+                .collect();
+            if numbers.len() == n {
+                f.set_all("disc_number", "1");
             }
         }
-    }
 
-    // Totals: a disc numbered exactly 1..N has N tracks; the highest disc is the disc total.
-    if opts.totals {
+        // A disc numbered exactly 1..N has N tracks; the highest disc is the disc total.
         let disc_of = |f: &Filler, i: usize| f.get(i, "disc_number").and_then(number).unwrap_or(1);
         let discs: HashSet<u32> = (0..n).map(|i| disc_of(&f, i)).collect();
         for d in discs {
@@ -303,9 +252,7 @@ pub fn fill(
                 .filter_map(|i| f.get(i, "disc_number").and_then(number))
                 .max()
         {
-            for i in 0..n {
-                f.set(i, "disc_total", max.to_string());
-            }
+            f.set_all("disc_total", &max.to_string());
         }
     }
 
@@ -412,7 +359,7 @@ mod tests {
     #[test]
     fn a_tag_that_cant_be_read_isnt_empty() {
         let opts = Autofill {
-            year_from_folder: true,
+            album_and_year_from_folder: true,
             ..Default::default()
         };
         let mut t = vec![
@@ -451,6 +398,13 @@ mod tests {
         assert_eq!(val(&t[0], "disc_total"), Some("2"));
         assert_eq!(val(&t[0], "track_total"), Some("1"));
         assert_eq!(val(&t[2], "track_total"), Some("2"));
+        // A disc total the album already has wins over the number of folders.
+        let mut t = vec![
+            track("01 A", "CD1", &[("disc_total", "3")]),
+            track("01 B", "CD2", &[]),
+        ];
+        fill(&opts, "Album", &mut t);
+        assert_eq!(val(&t[1], "disc_total"), Some("3"));
     }
 
     #[test]
@@ -478,8 +432,7 @@ mod tests {
         assert_eq!(val(&t[0], "album"), None);
         assert_eq!(val(&t[0], "date"), None);
         let opts = Autofill {
-            album_from_folder: true,
-            year_from_folder: true,
+            album_and_year_from_folder: true,
             ..Autofill::default()
         };
         fill(&opts, "Thaw (2015)", &mut t);
@@ -490,12 +443,23 @@ mod tests {
     #[test]
     fn everything_off_fills_nothing() {
         let off: Autofill = serde_json::from_str(
-            r#"{"album_artist_from_artist":false,"various_artists":false,"artist_from_album_artist":false,
-                "album_tags_from_tracks":false,"single_track":false,"single_disc":false,"disc_from_folder":false,"totals":false,
-                "track_from_file_name":false,"title_from_file_name":false}"#,
+            r#"{"artists_from_each_other":false,"album_tags_from_tracks":false,"numbers_and_totals":false,
+                "number_and_title_from_file_name":false}"#,
         )
         .unwrap();
         let mut t = vec![track("01 A", "CD1", &[("artist", "X")])];
         assert!(fill(&off, "x", &mut t).iter().all(Vec::is_empty));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn settings_saved_with_the_twelve_older_switches_load() {
+        let old = r#"{"album_artist_from_artist":false,"various_artists":true,"artist_from_album_artist":true,
+            "album_tags_from_tracks":true,"single_track":true,"single_disc":false,"disc_from_folder":true,"totals":true,
+            "track_from_file_name":true,"title_from_file_name":false,"album_from_folder":true,"year_from_folder":true}"#;
+        assert_eq!(
+            serde_json::from_str::<Autofill>(old).unwrap(),
+            Autofill::default()
+        );
     }
 }

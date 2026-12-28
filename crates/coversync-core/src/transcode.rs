@@ -47,20 +47,11 @@ pub fn converts(path: &Path) -> Result<bool> {
     })
 }
 
-/// Convert `src` to a FLAC beside `dest`, with `src`'s tags and
-/// permissions, and return its path: the caller puts it in place and
-/// removes it. Kept only if its audio is `src`'s sample for sample, which
-/// float or 32-bit audio FLAC can't hold isn't, and refused for a file with
-/// more than one audio stream (and cover pictures), which a FLAC would lose.
-pub fn to_flac(src: &Path, dest: &Path) -> Result<PathBuf> {
-    to_flac_with_custom(src, dest, &[])
-}
-
-pub fn to_flac_with_custom(
-    src: &Path,
-    dest: &Path,
-    custom: &[crate::rules::CustomTag],
-) -> Result<PathBuf> {
+/// Convert `src` to a FLAC beside `dest`, with its tags and permissions, and
+/// return its path: the caller puts it in place and removes it. Refused when
+/// the FLAC would lose something: samples it can't hold exactly (float,
+/// 32-bit), or a stream besides the audio and cover pictures.
+pub fn to_flac(src: &Path, dest: &Path, custom: &[crate::rules::CustomTag]) -> Result<PathBuf> {
     let streams = ffprobe(src)?;
     let extra = streams
         .lines()
@@ -95,7 +86,7 @@ pub fn to_flac_with_custom(
                 src.display()
             )));
         }
-        tags::carry_tags_with_custom(src, &flac, custom)?;
+        tags::carry_tags(src, &flac, custom)?;
         std::fs::set_permissions(&flac, std::fs::metadata(src)?.permissions())?;
         Ok(())
     })();
@@ -188,9 +179,8 @@ mod tests {
             eprintln!("ffmpeg isn't installed: skipped");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("coversync-transcode-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let path = |name: &str| dir.join(name);
         for (name, codec, converted) in [
             ("a.wav", "pcm_s24le", true),
@@ -202,7 +192,7 @@ mod tests {
             assert_eq!(converts(&path(name)).unwrap(), converted, "{name}");
         }
         // 24 bits stay 24.
-        let flac = to_flac(&path("a.wav"), &path("out/a.flac")).unwrap();
+        let flac = to_flac(&path("a.wav"), &path("out/a.flac"), &[]).unwrap();
         let read = lofty::read_from_path(&flac).unwrap();
         assert_eq!(
             lofty::file::AudioFile::properties(&read).bit_depth(),
@@ -210,28 +200,11 @@ mod tests {
         );
         // A second audio stream (another mix, say) would be lost.
         let two = path("two.m4a");
-        let status = Command::new("ffmpeg")
-            .args([
-                "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-f", "lavfi",
-            ])
-            .args([
-                "-i",
-                "sine=d=1:f=880",
-                "-map",
-                "0",
-                "-map",
-                "1",
-                "-c:a",
-                "alac",
-            ])
-            .arg(&two)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let refused = to_flac(&two, &path("out/two.flac"))
+        let args = "-f lavfi -i sine=d=1:f=880 -map 0 -map 1 -c:a alac";
+        make(&two, &args.split(' ').collect::<Vec<_>>());
+        let refused = to_flac(&two, &path("out/two.flac"), &[])
             .unwrap_err()
             .to_string();
         assert!(refused.contains("unsupported extra streams"), "{refused}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,7 +4,7 @@
 import type { Incomplete } from './api.ts';
 
 /** "7", or "7–9" for a run. */
-const span = (from: number, to: number) => (from === to ? `${from}` : `${from}–${to}`);
+export const span = (from: number, to: number) => (from === to ? `${from}` : `${from}–${to}`);
 
 /** "a", "a and b", "a, b and c". */
 function listed(items: string[]) {
@@ -20,12 +20,7 @@ function listed(items: string[]) {
 export function describeIncomplete(inc: Incomplete): string {
 	// Gaps on no particular disc come first: an album with one, or numbered straight through.
 	const parts: { disc: number; text: string }[] = [];
-	const byDisc = new Map<number | null, { from: number; to: number }[]>();
-	for (const g of inc.tracks) {
-		if (!byDisc.has(g.disc)) byDisc.set(g.disc, []);
-		byDisc.get(g.disc)!.push(g);
-	}
-	for (const [disc, gaps] of byDisc) {
+	for (const [disc, gaps] of Map.groupBy(inc.tracks, (g) => g.disc)) {
 		const count = gaps.reduce((n, g) => n + g.to - g.from + 1, 0);
 		const numbers = `${count === 1 ? 'track' : 'tracks'} ${listed(gaps.map((g) => span(g.from, g.to)))}`;
 		parts.push({ disc: disc ?? 0, text: disc === null ? numbers : `disc ${disc} ${numbers}` });
@@ -33,17 +28,7 @@ export function describeIncomplete(inc: Incomplete): string {
 	for (const d of inc.discs) parts.push({ disc: d, text: `disc ${d}` });
 	// In disc order (gaps on no disc first, as 0).
 	parts.sort((a, b) => a.disc - b.disc);
-	const texts = parts.map((p) => p.text);
-	if (inc.unplaced) texts.push(unplacedText(inc.unplaced, texts.length > 0));
-	return `Missing ${listed(texts)}`;
-}
-
-/**
- * Tracks an album-wide total asks for beyond the gaps, a minimum (the total
- * might be each disc's): "at least 2 more tracks whose disc the tags don't say".
- */
-export function unplacedText(n: number, more: boolean) {
-	return `at least ${n}${more ? ' more' : ''} ${n === 1 ? 'track' : 'tracks'} (disc not specified)`;
+	return `Missing ${listed(parts.map((p) => p.text))}`;
 }
 
 /** A row of an album's tracklist: one of its tracks, or a run of missing ones. */

@@ -2,7 +2,7 @@
 // here, and the layout shows the login view. A session that ends while the
 // app is open keeps the app, and its unsaved edits, under the login view.
 
-import { api, ApiError, BASE, onUnauthorized, type Access } from './api';
+import { api, ApiError, BASE, errorText, LOST, onUnauthorized, type Access } from './api';
 
 /** Why the login view is up: the API's `code` for its 401. */
 export type SignedOut = 'no_password' | 'login_required' | 'session_expired';
@@ -69,7 +69,7 @@ class Session {
 				body: JSON.stringify({ password, path: cookiePath() })
 			});
 		} catch {
-			return 'Could not reach coversyncd.';
+			return LOST;
 		}
 		if (res.ok) {
 			this.#signedIn();
@@ -82,23 +82,13 @@ class Session {
 		}
 		if (res.status === 429)
 			return `Too many failed attempts. Try again ${inAbout(body.retry_after)}.`;
-		return body.error ?? `Sign-in failed (${res.status}).`;
+		return errorText(res.status, res.statusText, body);
 	}
 
 	/** End this browser's session, then start afresh: nothing of the library stays on screen. */
-	async logout(): Promise<boolean> {
-		try {
-			const res = await fetch(`${BASE}/api/logout`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ path: cookiePath() })
-			});
-			if (!res.ok) return false;
-		} catch {
-			return false;
-		}
+	async logout() {
+		await api.logout(cookiePath());
 		location.reload();
-		return true;
 	}
 }
 

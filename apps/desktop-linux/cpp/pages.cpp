@@ -29,7 +29,7 @@ void AppPages::registerScheme(const QByteArray &name)
     QWebEngineUrlScheme scheme(name);
     scheme.setSyntax(QWebEngineUrlScheme::Syntax::Host);
     // Local: a server's pages can't load or link to it. Secure and CORS-enabled: module scripts need both.
-    // The fetch API: the fallback page's commands are POSTs.
+    // The fetch API: the pages' commands are POSTs.
     scheme.setFlags(QWebEngineUrlScheme::SecureScheme | QWebEngineUrlScheme::LocalScheme
                     | QWebEngineUrlScheme::CorsEnabled | QWebEngineUrlScheme::FetchApiAllowed);
     QWebEngineUrlScheme::registerScheme(scheme);
@@ -38,16 +38,11 @@ void AppPages::registerScheme(const QByteArray &name)
 void AppPages::requestStarted(QWebEngineUrlRequestJob *job)
 {
     const QUrl url = job->requestUrl();
-    if (url.scheme() != m_bridge.scheme() || url.host() != m_bridge.host()) {
+    if (url.host() != m_bridge.host()) {
         job->fail(QWebEngineUrlRequestJob::UrlNotFound);
         return;
     }
-    const QByteArray method = job->requestMethod();
     if (url.path() == m_bridge.path()) {
-        if (method != "POST") {
-            job->fail(QWebEngineUrlRequestJob::RequestDenied);
-            return;
-        }
         QByteArray body;
         if (QIODevice *sent = job->requestBody()) {
             if (sent->isOpen() || sent->open(QIODevice::ReadOnly))
@@ -61,10 +56,6 @@ void AppPages::requestStarted(QWebEngineUrlRequestJob *job)
         bridge_request(id, str(initiator), str(page),
                        rust::Slice<const std::uint8_t>(reinterpret_cast<const std::uint8_t *>(body.constData()),
                                                        static_cast<std::size_t>(body.size())));
-        return;
-    }
-    if (method != "GET") {
-        job->fail(QWebEngineUrlRequestJob::RequestDenied);
         return;
     }
     const QByteArray path = url.path().toUtf8();

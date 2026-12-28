@@ -1,16 +1,16 @@
 <script lang="ts">
-	import { fly, slide } from 'svelte/transition';
+	import { slide } from 'svelte/transition';
 	import Folders from '@lucide/svelte/icons/folders';
 	import Plus from '@lucide/svelte/icons/plus';
 	import Tags from '@lucide/svelte/icons/tags';
-	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import X from '@lucide/svelte/icons/x';
 	import type { CustomTag } from '#lib/api.ts';
 	import { setup } from '#lib/setup.svelte.ts';
+	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
-	import SaveBar from './SaveBar.svelte';
+	import Segmented from './Segmented.svelte';
 
-	let { back }: { back?: Back } = $props();
+	let { back }: { back: Back } = $props();
 
 	setup.load();
 
@@ -61,11 +61,11 @@
 		if (!/^[a-z][a-z0-9_]*$/.test(id)) return 'Variable name must start with a letter.';
 		if (RESERVED.has(id) || builtInIds.has(id)) return `Conflicts with built-in tag "${id}".`;
 		if (builtInLabels.has(label.toLowerCase())) return `Conflicts with built-in tag "${label}".`;
-		const dupId = setup.customTags.some(
+		const dupId = setup.draft.custom_tags.some(
 			(other, i) => i !== index && effectiveId(other) === id && (other.label.trim() || other.id)
 		);
 		if (dupId) return `Duplicate variable {${id}}.`;
-		const dupLabel = setup.customTags.some(
+		const dupLabel = setup.draft.custom_tags.some(
 			(other, i) => i !== index && other.label.trim().toLowerCase() === label.toLowerCase()
 		);
 		if (dupLabel) return `Duplicate name "${label}".`;
@@ -75,147 +75,115 @@
 
 <SetupPane
 	{back}
+	store={setup}
 	title="Custom tags"
 	description="Collections and custom file tags for imports, filters, and folder structures."
+	name="Library setup"
 >
-	{#if setup.failed}
-		<div class="notice" role="alert">
-			<TriangleAlert size={18} /> Couldn't load Library setup from coversyncd.
-			<button class="btn sm" onclick={() => setup.load()}>Retry</button>
-		</div>
-	{:else if !setup.loaded}
-		<div class="card skeleton" aria-busy="true"><span></span><span></span><span></span></div>
-	{:else}
-		<section class="card" aria-labelledby="collections-title" in:fly={{ y: 12, duration: 420 }}>
-			<header class="card-head">
-				<span class="card-icon"><Folders size={20} /></span>
-				<div>
-					<h2 id="collections-title">Collections</h2>
-					<p>Named album groups offered during import and stored in the Collection tag.</p>
+	<SetupCard
+		id="collections-title"
+		icon={Folders}
+		title="Collections"
+		description="Named album groups offered during import and stored in the Collection tag."
+	>
+		<div class="card-body list">
+			{#each setup.draft.collections as _, i}
+				<div class="row" in:slide={{ duration: 160 }}>
+					<input
+						class="input"
+						bind:value={setup.draft.collections[i]}
+						placeholder="Name"
+						spellcheck="false"
+						autocomplete="off"
+						aria-label={`Collection ${i + 1}`}
+					/>
+					<button
+						class="icon-btn sm"
+						style:--size="30px"
+						aria-label={`Remove collection ${i + 1}`}
+						onclick={() => setup.draft.collections.splice(i, 1)}
+					>
+						<X size={15} />
+					</button>
 				</div>
-			</header>
-			<div class="card-body list">
-				{#each setup.collections as _, i}
-					<div class="row" transition:slide={{ duration: 160 }}>
+			{/each}
+			<div>
+				<button class="btn sm" onclick={() => setup.draft.collections.push('')}>
+					<Plus size={14} /> Add collection
+				</button>
+			</div>
+			<p class="hint">
+				In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
+				collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
+				Renaming or removing a collection here doesn't update existing albums; edit those in the tag
+				editor.
+			</p>
+		</div>
+	</SetupCard>
+
+	<SetupCard id="custom-tags-title" icon={Tags} title="Custom tags" delay={60}>
+		{#snippet description()}
+			Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library setup
+			rules, the tag editor, filters, substitutions, and folder structures.
+		{/snippet}
+		<div class="card-body list">
+			{#each setup.draft.custom_tags as tag, i (tag.id || i)}
+				{const id = $derived(effectiveId(tag))}
+				{const err = $derived(tagError(tag, i))}
+				<div class="custom-row" in:slide={{ duration: 160 }}>
+					<div class="custom-main">
 						<input
-							bind:value={setup.collections[i]}
-							placeholder="Name"
+							class={['input', { invalid: err }]}
+							bind:value={tag.label}
+							placeholder="Tag name (e.g. Series)"
 							spellcheck="false"
 							autocomplete="off"
-							aria-label={`Collection ${i + 1}`}
+							aria-label={`Custom tag ${i + 1} name`}
 						/>
+						<div class="scope">
+							<Segmented
+								label={`Custom tag ${i + 1} scope`}
+								options={[
+									{ value: 'album', label: 'Album' },
+									{ value: 'track', label: 'Track' }
+								]}
+								bind:value={tag.scope}
+							/>
+						</div>
 						<button
-							class="remove"
-							aria-label={`Remove collection ${i + 1}`}
-							onclick={() => setup.collections.splice(i, 1)}
+							class="icon-btn sm"
+							style:--size="30px"
+							aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
+							onclick={() => setup.removeCustomTag(i)}
 						>
 							<X size={15} />
 						</button>
 					</div>
-				{/each}
-				<div>
-					<button class="btn sm" onclick={() => setup.collections.push('')}>
-						<Plus size={14} /> Add collection
-					</button>
+					{#if err}
+						<p class="row-err" role="alert">{err}</p>
+					{:else if id}
+						<p class="row-meta">
+							Variable <code>{`{${id}}`}</code> · File tag <code>{id.toUpperCase()}</code> ·
+							{tag.scope === 'album' ? 'one value per album' : 'value per track'}
+						</p>
+					{/if}
 				</div>
-				<p class="hint">
-					In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
-					collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
-					Renaming or removing a collection here doesn't update existing albums; edit those in the
-					tag editor.
-				</p>
+			{/each}
+			<div>
+				<button
+					class="btn sm"
+					onclick={() => setup.draft.custom_tags.push({ id: '', label: '', scope: 'album' })}
+				>
+					<Plus size={14} /> Add custom tag
+				</button>
 			</div>
-		</section>
-
-		<section
-			class="card"
-			aria-labelledby="custom-tags-title"
-			in:fly={{ y: 12, duration: 420, delay: 60 }}
-		>
-			<header class="card-head">
-				<span class="card-icon"><Tags size={20} /></span>
-				<div>
-					<h2 id="custom-tags-title">Custom tags</h2>
-					<p>
-						Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library
-						setup rules, the tag editor, filters, substitutions, and folder structures.
-					</p>
-				</div>
-			</header>
-			<div class="card-body list">
-				{#each setup.customTags as tag, i (tag.id || i)}
-					{const id = $derived(effectiveId(tag))}
-					{const err = $derived(tagError(tag, i))}
-					<div class="custom-row" transition:slide={{ duration: 160 }}>
-						<div class="custom-main">
-							<input
-								class={{ bad: !!err }}
-								bind:value={tag.label}
-								placeholder="Tag name (e.g. Series)"
-								spellcheck="false"
-								autocomplete="off"
-								aria-label={`Custom tag ${i + 1} name`}
-							/>
-							<div class="scope" role="group" aria-label={`Custom tag ${i + 1} scope`}>
-								<button
-									type="button"
-									class="scope-btn"
-									aria-pressed={tag.scope === 'album'}
-									onclick={() => (tag.scope = 'album')}
-								>
-									Album
-								</button>
-								<button
-									type="button"
-									class="scope-btn"
-									aria-pressed={tag.scope === 'track'}
-									onclick={() => (tag.scope = 'track')}
-								>
-									Track
-								</button>
-							</div>
-							<button
-								class="remove"
-								aria-label={`Remove custom tag ${tag.label.trim() || i + 1}`}
-								onclick={() => setup.removeCustomTag(i)}
-							>
-								<X size={15} />
-							</button>
-						</div>
-						{#if err}
-							<p class="row-err" role="alert">{err}</p>
-						{:else if id}
-							<p class="row-meta">
-								Variable <code>{`{${id}}`}</code> · File tag <code>{id.toUpperCase()}</code> ·
-								{tag.scope === 'album' ? 'one value per album' : 'value per track'}
-							</p>
-						{/if}
-					</div>
-				{/each}
-				<div>
-					<button
-						class="btn sm"
-						onclick={() => setup.customTags.push({ id: '', label: '', scope: 'album' })}
-					>
-						<Plus size={14} /> Add custom tag
-					</button>
-				</div>
-				<p class="hint">
-					Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,
-					and freeform iTunes atoms in MP4/M4A. Adding or removing a custom tag rescans your files so
-					existing values show up right away.
-				</p>
-			</div>
-		</section>
-
-		<SaveBar
-			changes={setup.changes}
-			saving={setup.saving}
-			saveLabel="Save"
-			onrevert={() => setup.revert()}
-			onsave={() => setup.save()}
-		/>
-	{/if}
+			<p class="hint">
+				Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,
+				and freeform iTunes atoms in MP4/M4A. Adding or removing a custom tag rescans your files so existing
+				values show up right away.
+			</p>
+		</div>
+	</SetupCard>
 </SetupPane>
 
 <style>
@@ -239,53 +207,6 @@
 		gap: 8px;
 		align-items: center;
 	}
-	input {
-		height: 40px;
-		padding: 0 12px;
-		border-radius: 10px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		font: inherit;
-		outline: 0;
-		transition:
-			border-color 160ms,
-			box-shadow 200ms;
-	}
-	input:focus {
-		border-color: color-mix(in oklab, var(--accent) 70%, transparent);
-		box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
-	}
-	input.bad {
-		border-color: color-mix(in oklab, var(--danger, #e05252) 70%, transparent);
-	}
-	.scope {
-		display: inline-grid;
-		grid-auto-flow: column;
-		padding: 3px;
-		border-radius: 10px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		gap: 2px;
-	}
-	.scope-btn {
-		height: 32px;
-		padding: 0 11px;
-		border-radius: 7px;
-		font-size: 13px;
-		font-weight: 520;
-		color: var(--text-2);
-		transition:
-			background 140ms,
-			color 140ms;
-	}
-	.scope-btn:hover:not([aria-pressed='true']) {
-		color: var(--text);
-	}
-	.scope-btn[aria-pressed='true'] {
-		background: var(--accent);
-		color: var(--accent-ink);
-	}
 	.row-meta,
 	.row-err {
 		margin: 0;
@@ -298,19 +219,7 @@
 		color: var(--text-2);
 	}
 	.row-err {
-		color: var(--danger, #e05252);
-	}
-	.remove {
-		display: grid;
-		place-items: center;
-		width: 30px;
-		height: 30px;
-		border-radius: 8px;
-		color: var(--text-3);
-	}
-	.remove:hover {
-		color: var(--text);
-		background: color-mix(in oklab, var(--text) 8%, transparent);
+		color: var(--danger);
 	}
 	.hint {
 		margin: 0;
@@ -327,7 +236,6 @@
 		}
 		.scope {
 			grid-column: 1 / -1;
-			justify-self: start;
 		}
 	}
 </style>

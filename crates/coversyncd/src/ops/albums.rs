@@ -1,13 +1,13 @@
-//! Album discovery, server-side filtering/sorting/pagination, tag faceting,
-//! status counts, and compacted album tag views.
+//! Listing, filtering and reading albums.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use coversync_core::model::{Attention, Incomplete};
 use coversync_core::{Album, AlbumDetail, Collection, Track, appearance, art, import, rules, tags};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiResult, blocking};
+use crate::api::{ApiResult, album_and_tags, blocking};
 use crate::{AppState, Shared};
 
 /// Sentinel value matching albums that have no value for a filtered tag kind.
@@ -17,12 +17,11 @@ pub const MAX_ALBUM_LIMIT: usize = 100;
 pub const DEFAULT_TAG_VALUE_LIMIT: usize = 100;
 pub const MAX_TAG_VALUE_LIMIT: usize = 500;
 
-/// Load raw `Album` summaries by the current Library/Inbox setup rules.
 pub fn load_albums(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<Album>> {
     let albums = load_albums_and_tracks(s, collection, sort_keys, filter_keys)?;
     Ok(albums.into_iter().map(|(album, _)| album).collect())
@@ -32,11 +31,12 @@ pub fn load_albums(
 pub fn load_albums_and_tracks(
     s: &AppState,
     collection: Collection,
-    sort_keys: &[String],
-    filter_keys: &[String],
+    sort_keys: &[&str],
+    filter_keys: &[&str],
 ) -> coversync_core::Result<Vec<(Album, Vec<Track>)>> {
     let setup = s.lib.library_setup()?;
-    let mut required = import::required_kinds(&setup);
+    let template = setup.template().ok();
+    let mut required = import::required_kinds(&setup.rules, template.as_ref());
     if setup.rules.art.required {
         required.push(art::ART.to_string());
     }
@@ -45,13 +45,10 @@ pub fn load_albums_and_tracks(
     let autofill = (collection == Collection::Inbox)
         .then(|| s.lib.inbox_setup().map(|i| i.autofill))
         .transpose()?;
-    let template = setup.template().ok();
-    let sort_refs: Vec<&str> = sort_keys.iter().map(String::as_str).collect();
-    let filter_refs: Vec<&str> = filter_keys.iter().map(String::as_str).collect();
     s.lib.albums_and_tracks(
         collection,
-        &sort_refs,
-        &filter_refs,
+        sort_keys,
+        filter_keys,
         &setup.rules.splitter(),
         &required_refs,
         autofill.as_ref(),
@@ -69,9 +66,8 @@ pub struct StatusCounts {
 
 pub async fn status_counts(state: &Shared) -> ApiResult<StatusCounts> {
     blocking(state, |s| {
-        let attention_key = vec![appearance::ATTENTION.to_string()];
-        let inbox = load_albums(s, Collection::Inbox, &[], &attention_key)?;
-        let library = load_albums(s, Collection::Library, &[], &attention_key)?;
+        let inbox = load_albums(s, Collection::Inbox, &[], &[])?;
+        let library = load_albums(s, Collection::Library, &[], &[])?;
         let needs = |a: &Album| a.attention.is_some() || a.incomplete.is_some();
         Ok(StatusCounts {
             inbox_albums: inbox.len(),
@@ -83,30 +79,42 @@ pub async fn status_counts(state: &Shared) -> ApiResult<StatusCounts> {
     .await
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ListAlbumsParams {
+    /// Which collection to query: "inbox" or "library".
     pub collection: Collection,
+    /// Optional case-insensitive text search across album title, artist, album artist,
+    /// track titles, genre, relative paths, and indexed tag values. Each word has to
+    /// match somewhere on the album.
     pub query: Option<String>,
-    /// Map of tag kind (or `"attention"` / `"needs_attention"`) -> accepted values.
-    /// Values within a kind are ORed; multiple kinds are ANDed.
-    /// Use `NONE_VALUE` (`"__none__"`) to match albums without a value for that kind.
+    /// Optional tag filters: map of tag kind id (e.g. "genre", "album_artist",
+    /// "collection", custom tag id, or "needs_attention") to accepted values.
+    /// For "needs_attention" these are the labels of missing tags, "Album art",
+    /// and "Incomplete" (gaps in the track or disc numbering).
+    /// Values within one tag are ORed; multiple tags are ANDed. Use "__none__"
+    /// to match albums with no value for that tag.
+    #[serde(default)]
     pub filters: HashMap<String, Vec<String>>,
-    /// `Some(true)` = any album needing attention or incomplete;
-    /// `Some(false)` = albums with nothing missing and not incomplete.
+    /// Filter by whether an album needs attention (missing required tags, art, or
+    /// incomplete numbering). True = needs attention, false = clean.
     pub needs_attention: Option<bool>,
-    /// Match albums needing any of these specific attention labels/kinds
-    /// (e.g. `"genre"`, `"Genre"`, `"Album art"`, `"Incomplete"`).
-    pub attention_kinds: Vec<String>,
-    pub incomplete_only: bool,
+    /// If true, return only albums with no cover art.
+    #[serde(default)]
     pub missing_cover: bool,
+    /// Sort field: "recent" (newest first by default), "title", "artist", "year",
+    /// "genre", or any catalog/custom tag kind id.
     pub sort: Option<String>,
-    /// When left out: newest first for `recent`/`added`, ascending otherwise.
+    /// Sort direction: "asc" or "desc". Defaults to "desc" for "recent", "asc" otherwise.
     pub order: Option<SortOrder>,
+    /// Page size (1–100, default 25).
     pub limit: Option<usize>,
+    /// Zero-based pagination offset (default 0).
+    #[serde(default)]
     pub offset: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SortOrder {
     #[default]
@@ -183,10 +191,7 @@ fn list_albums_sync(
     let setup = s.lib.library_setup()?;
     let custom = &setup.rules.custom_tags;
 
-    let mut filter_keys: Vec<String> = vec![
-        rules::COLLECTION.to_string(),
-        appearance::ATTENTION.to_string(),
-    ];
+    let mut filter_keys = vec![rules::COLLECTION];
     for raw_key in params.filters.keys() {
         let key = normalize_filter_key(raw_key);
         if key != appearance::ATTENTION && !rules::is_known(key, custom) {
@@ -194,8 +199,8 @@ fn list_albums_sync(
                 "Unknown filter tag kind '{raw_key}'."
             )));
         }
-        if !filter_keys.iter().any(|k| k == key) {
-            filter_keys.push(key.to_string());
+        if !filter_keys.contains(&key) {
+            filter_keys.push(key);
         }
     }
 
@@ -208,7 +213,7 @@ fn list_albums_sync(
         sort_key,
         "album_artist" | "album" | "date" | "genre" | "added"
     );
-    let mut sort_keys: Vec<String> = Vec::new();
+    let mut sort_keys = Vec::new();
     if !built_in_sort {
         if !rules::is_known(sort_key, custom) {
             return Err(coversync_core::Error::Invalid(format!(
@@ -216,13 +221,14 @@ fn list_albums_sync(
                 params.sort.as_deref().unwrap_or(sort_key)
             )));
         }
-        sort_keys.push(sort_key.to_string());
+        sort_keys.push(sort_key);
     }
 
-    let query_hits: Option<HashSet<String>> = match params.query.as_deref().map(str::trim) {
-        Some(q) if !q.is_empty() => Some(s.lib.search_album_ids(params.collection, q)?),
-        _ => None,
-    };
+    let query_hits = params
+        .query
+        .as_deref()
+        .map(|q| s.lib.search_album_ids(params.collection, q))
+        .transpose()?;
 
     let mut albums = load_albums(s, params.collection, &sort_keys, &filter_keys)?;
 
@@ -230,9 +236,6 @@ fn list_albums_sync(
         if let Some(hits) = &query_hits
             && !hits.contains(&album.id)
         {
-            return false;
-        }
-        if params.incomplete_only && album.incomplete.is_none() {
             return false;
         }
         if params.missing_cover && album.has_cover {
@@ -244,40 +247,11 @@ fn list_albums_sync(
         {
             return false;
         }
-        if !params.attention_kinds.is_empty() {
-            let labels = album
-                .filter_values
-                .get(appearance::ATTENTION)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let missing_ids = album
-                .attention
-                .as_ref()
-                .map(|a| a.missing.as_slice())
-                .unwrap_or(&[]);
-            let matched = params.attention_kinds.iter().any(|wanted| {
-                if wanted == NONE_VALUE {
-                    return labels.is_empty();
-                }
-                let w = wanted.trim().to_lowercase();
-                labels.iter().any(|l| l.to_lowercase() == w)
-                    || missing_ids.iter().any(|id| id.to_lowercase() == w)
-                    || (w == "incomplete" && album.incomplete.is_some())
-            });
-            if !matched {
-                return false;
-            }
-        }
         for (raw_key, wanted_values) in &params.filters {
             if wanted_values.is_empty() {
                 continue;
             }
-            let key = normalize_filter_key(raw_key);
-            let present = album
-                .filter_values
-                .get(key)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let present = &album.filter_values[normalize_filter_key(raw_key)];
             let matched = wanted_values.iter().any(|wanted| {
                 if wanted == NONE_VALUE {
                     present.is_empty()
@@ -298,48 +272,25 @@ fn list_albums_sync(
     } else {
         SortOrder::Asc
     });
-    albums.sort_by(|a, b| {
-        let ord = match sort_key {
-            "added" => a
-                .added_at
-                .cmp(&b.added_at)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "album" => a
-                .title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase())),
-            "date" => a
-                .year
-                .cmp(&b.year)
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "genre" => a
-                .genre
-                .as_deref()
-                .unwrap_or("")
-                .to_lowercase()
-                .cmp(&b.genre.as_deref().unwrap_or("").to_lowercase())
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            "album_artist" => a
-                .artist
-                .to_lowercase()
-                .cmp(&b.artist.to_lowercase())
-                .then_with(|| a.year.cmp(&b.year))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-            extra => a
-                .sort_values
-                .get(extra)
-                .map(|v| v.to_lowercase())
-                .cmp(&b.sort_values.get(extra).map(|v| v.to_lowercase()))
-                .then_with(|| a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
-        };
-        match order {
-            SortOrder::Asc => ord,
-            SortOrder::Desc => ord.reverse(),
+    let value = |a: &Album| {
+        let text = |s: &str| (0, s.to_lowercase());
+        let number = |n: i64| (n, String::new());
+        match sort_key {
+            "added" => Some(number(a.added_at)),
+            "album" => Some(text(&a.title)),
+            "date" => a.year.map(|y| number(y.into())),
+            "genre" => a.genre.as_deref().map(text),
+            "album_artist" => Some(text(&a.artist)),
+            extra => a.sort_values.get(extra).map(|v| text(v)),
         }
+    };
+    let mut albums: Vec<_> = albums.into_iter().map(|a| (value(&a), a)).collect();
+    // Albums without a value come last in either order. Equal ones stay as
+    // they were loaded, by artist, year and title.
+    albums.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Some(a), Some(b)) if order == SortOrder::Desc => b.cmp(a),
+        (Some(a), Some(b)) => a.cmp(b),
+        _ => a.is_none().cmp(&b.is_none()),
     });
 
     let total = albums.len();
@@ -347,12 +298,8 @@ fn list_albums_sync(
         .into_iter()
         .skip(params.offset)
         .take(limit)
-        .map(|a| {
-            let collection_tag = a
-                .filter_values
-                .get(rules::COLLECTION)
-                .and_then(|v| v.first())
-                .cloned();
+        .map(|(_, a)| {
+            let collection_tag = a.filter_values[rules::COLLECTION].first().cloned();
             CompactAlbum {
                 id: a.id,
                 title: a.title,
@@ -414,15 +361,11 @@ pub async fn list_tag_values(
         let limit = limit
             .unwrap_or(DEFAULT_TAG_VALUE_LIMIT)
             .clamp(1, MAX_TAG_VALUE_LIMIT);
-        let albums = load_albums(s, collection, &[], &[normalized.to_string()])?;
+        let albums = load_albums(s, collection, &[], &[normalized])?;
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut none_count = 0usize;
         for album in &albums {
-            let vals = album
-                .filter_values
-                .get(normalized)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+            let vals = &album.filter_values[normalized];
             if vals.is_empty() {
                 none_count += 1;
             } else {
@@ -431,13 +374,10 @@ pub async fn list_tag_values(
                 }
             }
         }
-        let needle = query.as_deref().map(|q| q.trim().to_lowercase());
+        let needle = query.unwrap_or_default().trim().to_lowercase();
         let mut values: Vec<TagValueCount> = counts
             .into_iter()
-            .filter(|(v, _)| match needle.as_deref() {
-                Some(q) if !q.is_empty() => v.to_lowercase().contains(q),
-                _ => true,
-            })
+            .filter(|(v, _)| v.to_lowercase().contains(&needle))
             .map(|(value, album_count)| TagValueCount { value, album_count })
             .collect();
         values.sort_by(|a, b| {
@@ -470,7 +410,6 @@ pub struct CompactAlbumTags {
 #[derive(Debug, Clone, Serialize)]
 pub struct CompactTrackTags {
     pub id: i64,
-    pub rel_path: String,
     pub tags: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readonly_tags: Option<Vec<(String, String)>>,
@@ -484,7 +423,6 @@ pub struct AlbumView {
     pub tags: Option<CompactAlbumTags>,
 }
 
-/// Tag kinds that are always shown per track in `CompactAlbumTags`.
 const ALWAYS_PER_TRACK: &[&str] = &["title", "track_number", "disc_number"];
 
 pub async fn get_album_view(
@@ -493,54 +431,25 @@ pub async fn get_album_view(
     include_tags: bool,
     include_readonly_tags: bool,
 ) -> ApiResult<AlbumView> {
+    if include_tags {
+        let (detail, tags) = album_and_tags(state, album_id).await?;
+        let tags = detail.tracks.iter().map(|t| t.id).zip(tags).collect();
+        return Ok(AlbumView {
+            tags: Some(compact_tags(tags, include_readonly_tags)),
+            detail,
+        });
+    }
     blocking(state, move |s| {
-        if !include_tags {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            return Ok(AlbumView { detail, tags: None });
-        }
-        let _files = s.tag_files.read().unwrap_or_else(|e| e.into_inner());
-        let lib_setup = s.lib.library_setup()?;
-        let separator = &lib_setup.rules.separator;
-        let custom = &lib_setup.rules.custom_tags;
-        for _ in 0..3 {
-            let detail = s
-                .lib
-                .album(&album_id)?
-                .ok_or(coversync_core::Error::NotFound)?;
-            let mut raw_tracks = Vec::with_capacity(detail.tracks.len());
-            for t in &detail.tracks {
-                let (path, _) = s
-                    .lib
-                    .track_root(t.id)?
-                    .ok_or(coversync_core::Error::NotFound)?;
-                let ft = tags::file_tags_with_custom(&path, separator, custom)?;
-                raw_tracks.push((t.id, t.rel_path.clone(), ft));
-            }
-            let now = s.lib.album(&album_id)?.map(|d| d.version);
-            if now.as_ref() == Some(&detail.version) {
-                let compact = compact_tags(raw_tracks, include_readonly_tags);
-                return Ok(AlbumView {
-                    detail,
-                    tags: Some(compact),
-                });
-            }
-        }
-        Err(coversync_core::Error::Invalid(
-            "The album changed while reading its tags. Try again.".into(),
-        ))
+        let detail = s.lib.album(&album_id)?;
+        let detail = detail.ok_or(coversync_core::Error::NotFound)?;
+        Ok(AlbumView { detail, tags: None })
     })
     .await
 }
 
-fn compact_tags(
-    raw: Vec<(i64, String, tags::FileTags)>,
-    include_readonly: bool,
-) -> CompactAlbumTags {
+fn compact_tags(raw: Vec<(i64, tags::FileTags)>, include_readonly: bool) -> CompactAlbumTags {
     let mut all_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (_, _, ft) in &raw {
+    for (_, ft) in &raw {
         for k in ft.values.keys() {
             all_keys.insert(k.clone());
         }
@@ -551,19 +460,17 @@ fn compact_tags(
         if ALWAYS_PER_TRACK.contains(&key.as_str()) {
             continue;
         }
-        let first = raw.first().and_then(|(_, _, ft)| ft.values.get(key));
-        let identical = first.is_some() && raw.iter().all(|(_, _, ft)| ft.values.get(key) == first);
-        if identical {
-            if let Some(val) = first {
-                shared_tags.insert(key.clone(), val.clone());
+        let mut values = raw.iter().map(|(_, ft)| ft.values.get(key));
+        match values.next().flatten() {
+            Some(first) if values.all(|v| v == Some(first)) => {
+                shared_tags.insert(key.clone(), first.clone());
             }
-        } else {
-            mixed_tags.push(key.clone());
+            _ => mixed_tags.push(key.clone()),
         }
     }
     let tracks = raw
         .into_iter()
-        .map(|(id, rel_path, ft)| {
+        .map(|(id, ft)| {
             let mut per_track = BTreeMap::new();
             for (k, v) in ft.values {
                 if !shared_tags.contains_key(&k) {
@@ -572,7 +479,6 @@ fn compact_tags(
             }
             CompactTrackTags {
                 id,
-                rel_path,
                 tags: per_track,
                 readonly_tags: include_readonly.then_some(ft.other),
             }

@@ -229,129 +229,10 @@ pub trait Service: Send + Sync {
     /// Starts a running agent again, to take up new settings. One that
     /// isn't running stays off.
     fn restart(&self) -> Result<(), String>;
-    /// Which settings file the agent reads: the service has an environment
-    /// of its own, which needn't be the app's (an app started with a
-    /// settings folder of its own, say).
-    fn reads(&self) -> Reads {
-        Reads::Apps
-    }
 }
-
-/// Which settings file a service's agent reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reads {
-    /// Whichever the app writes: the service has no environment apart from
-    /// the app's.
-    Apps,
-    /// This one.
-    File(PathBuf),
-    /// It couldn't be found out. Nothing is taken for granted then: sync
-    /// isn't changed, and the copy isn't played from.
-    Unknown,
-}
-
-impl Reads {
-    /// Whether the agent reads `file`, as far as can be told. An unknown
-    /// file isn't taken for it.
-    pub fn is(&self, file: &Path) -> bool {
-        match self {
-            Reads::Apps => true,
-            Reads::File(theirs) => same_file(theirs, file),
-            Reads::Unknown => false,
-        }
-    }
-}
-
-/// How long what was found out about the agent's settings file is gone by
-/// before it's asked for again: the unit can be installed, or changed,
-/// while the app runs, and an answer that couldn't be had is no answer.
-const READS_FOR: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The agent's systemd user unit, through `systemctl --user`.
-#[derive(Default)]
-pub struct Systemd {
-    /// The settings file the unit's agent reads, and when that was asked.
-    reads: std::sync::Mutex<Option<(std::time::Instant, PathBuf)>>,
-}
-
-/// The words of one of systemd's `Environment=` lines (`systemctl show -p
-/// Environment`): separated by spaces, and one that has a space or a quote
-/// in it is in double quotes, with a backslash before a quote or a
-/// backslash.
-fn environment(line: &str) -> Vec<String> {
-    let line = line.trim_end_matches('\n');
-    let line = line.strip_prefix("Environment=").unwrap_or(line);
-    let (mut words, mut word, mut quoted, mut any) = (Vec::new(), String::new(), false, false);
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            '\\' => {
-                // What follows stands for itself, but for the usual two.
-                match chars.next() {
-                    Some('n') => word.push('\n'),
-                    Some('t') => word.push('\t'),
-                    Some(other) => word.push(other),
-                    None => {}
-                }
-                any = true;
-            }
-            // The spaces systemd puts between words, and no others: a
-            // value can hold a no-break space unquoted.
-            ' ' | '\t' | '\n' if !quoted => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            c => {
-                word.push(c);
-                any = true;
-            }
-        }
-    }
-    if any {
-        words.push(word);
-    }
-    words
-}
-
-/// The settings file an agent reads that is started with these
-/// environments, each as `systemctl show -p Environment` prints it: the
-/// unit's own, over the service manager's. None when neither says where
-/// the home folder is.
-fn agents_file(unit: &str, manager: &str) -> Option<PathBuf> {
-    let pairs: Vec<String> = environment(unit)
-        .into_iter()
-        .chain(environment(manager))
-        .collect();
-    let get = |name: &str| {
-        let prefix = format!("{name}=");
-        pairs
-            .iter()
-            .find_map(|pair| pair.strip_prefix(&prefix).map(str::to_owned))
-            .filter(|value| !value.is_empty())
-    };
-    get("HOME")?;
-    Some(file_from(&get))
-}
-
-/// Whether two paths name the same settings file: the same name in the
-/// same folder, however the folder is reached (a link to it, say). The
-/// file needn't be there yet, and a save puts a new one in its place, so
-/// it's the folder that's looked at.
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    let place = |path: &Path| {
-        let name = path.file_name()?.to_owned();
-        let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty())?;
-        let folder = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
-        Some(folder.join(name))
-    };
-    a == b || matches!((place(a), place(b)), (Some(a), Some(b)) if a == b)
-}
+pub struct Systemd;
 
 fn systemctl(args: &[&str]) -> Result<String, String> {
     let output = Command::new("systemctl")
@@ -426,27 +307,6 @@ impl Service for Systemd {
     fn restart(&self) -> Result<(), String> {
         systemctl(&["try-restart", UNIT]).map(|_| ())
     }
-
-    fn reads(&self) -> Reads {
-        let mut reads = self.reads.lock().expect("reads lock");
-        if let Some((asked, file)) = &*reads
-            && asked.elapsed() < READS_FOR
-        {
-            return Reads::File(file.clone());
-        }
-        // Not kept when it couldn't be had: asked again the next time.
-        let found = systemctl(&["show", UNIT, "-p", "Environment"])
-            .and_then(|unit| Ok((unit, systemctl(&["show", "-p", "Environment"])?)))
-            .ok()
-            .and_then(|(unit, manager)| agents_file(&unit, &manager));
-        match found {
-            Some(file) => {
-                *reads = Some((std::time::Instant::now(), file.clone()));
-                Reads::File(file)
-            }
-            None => Reads::Unknown,
-        }
-    }
 }
 
 /// What the app's settings page shows of sync.
@@ -472,10 +332,6 @@ pub struct Overview {
     /// The agent ended because the server no longer takes this computer's
     /// token.
     pub unpaired: bool,
-    /// The settings file the agent reads, when it isn't this window's: the
-    /// app was started with a settings folder of its own, and the agent
-    /// on this computer goes by another. Sync isn't this window's to set.
-    pub agent_reads: Option<String>,
 }
 
 /// Sync as the app's settings page works it: the settings file and the
@@ -492,43 +348,10 @@ impl Panel {
 
     /// What to show, for a window showing `server` (as [`server_url`]
     /// writes it) that this computer is, or isn't, `paired` with.
-    /// The settings file the agent reads, if it's known and isn't the one
-    /// this panel writes.
-    fn others(&self) -> Option<PathBuf> {
-        match self.service.reads() {
-            Reads::File(theirs) if !same_file(&theirs, &self.file) => Some(theirs),
-            _ => None,
-        }
-    }
-
-    /// Refuses a change to sync from a window whose settings the agent
-    /// doesn't read, or can't be told to read: it would show as done here
-    /// and happen to another server and folder, or not at all.
-    fn own(&self) -> Result<(), Problem> {
-        match self.service.reads() {
-            reads if reads.is(&self.file) => Ok(()),
-            Reads::File(theirs) => Err(Problem::new(
-                "Sync settings managed elsewhere",
-                format!(
-                    "The sync agent uses {}, while this window uses {}. Configure sync from \
-                     the default app profile instead.",
-                    theirs.display(),
-                    self.file.display()
-                ),
-            )),
-            _ => Err(Problem::new(
-                "Sync settings unavailable",
-                "Couldn't determine which settings file the sync agent uses (no error details \
-                 from systemd). Try again in a moment.",
-            )),
-        }
-    }
-
     pub fn overview(&self, server: Option<&str>, paired: bool) -> Result<Overview, Problem> {
         let config = self.config()?;
         let state = self.service.state();
         Ok(Overview {
-            agent_reads: self.others().map(|theirs| theirs.display().to_string()),
             installed: state.installed,
             server: server.map(str::to_owned),
             // A token file is this computer's token for the server it was
@@ -551,7 +374,6 @@ impl Panel {
     /// Turns sync on, with the server the window shows, or off.
     pub fn turn(&self, on: bool, server: Option<&str>, paired: bool) -> Result<(), Problem> {
         let cant = |why: &str| Problem::new("Can't enable sync", why);
-        self.own()?;
         if !on {
             return self
                 .service
@@ -604,7 +426,6 @@ impl Panel {
     /// Sets the folder the copy is kept in. It has to exist. A running
     /// agent starts again to take it up; what's in the old folder stays.
     pub fn set_folder(&self, chosen: &Path) -> Result<(), Problem> {
-        self.own()?;
         let root = folder(chosen).map_err(|why| Problem::new("Invalid sync folder", why))?;
         let mut config = self.config()?;
         if config.root.as_deref() != Some(root.as_path()) {
@@ -646,8 +467,6 @@ mod tests {
         state: Mutex<ServiceState>,
         calls: Mutex<Vec<&'static str>>,
         fails: Mutex<Option<String>>,
-        /// The settings file its agent reads, when it says.
-        reads: Mutex<Option<Reads>>,
     }
 
     impl Fake {
@@ -688,16 +507,13 @@ mod tests {
                 None => Ok(()),
             }
         }
-
-        fn reads(&self) -> Reads {
-            self.reads.lock().unwrap().clone().unwrap_or(Reads::Apps)
-        }
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sync_turns_on_only_once_theres_a_server_a_pairing_and_a_folder() {
-        let dir = scratch("panel-on");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let service = Fake::installed();
         let panel = Panel::new(file.clone(), service.clone());
@@ -736,7 +552,6 @@ mod tests {
                 running: true,
                 status: String::new(),
                 unpaired: false,
-                agent_reads: None,
             }
         );
         // The file holds the server and the folder, and nothing else.
@@ -770,7 +585,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_folder_is_kept_whatever_the_agent_and_a_running_agent_is_told_until_it_hears() {
-        let dir = scratch("panel-folder");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let (one, two) = (dir.join("one"), dir.join("two"));
         fs::create_dir_all(&one).unwrap();
@@ -809,13 +625,14 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_token_file_is_one_servers_and_isnt_taken_to_another() {
-        let dir = scratch("panel-token-file");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let (a, b) = ("https://a.example/", "https://b.example/");
         let set_up = || {
             Config {
                 server: Some(a.into()),
-                root: Some(dir.clone()),
+                root: Some(dir.to_path_buf()),
                 token_file: Some(dir.join("a-token")),
                 ..Default::default()
             }
@@ -829,7 +646,7 @@ mod tests {
         // settings spell that server.
         Config {
             server: Some("a.example".into()),
-            root: Some(dir.clone()),
+            root: Some(dir.to_path_buf()),
             token_file: Some(dir.join("a-token")),
             ..Default::default()
         }
@@ -859,142 +676,9 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_window_with_settings_the_agent_doesnt_read_cant_set_sync() {
-        let dir = scratch("panel-other-profile");
-        fs::create_dir_all(dir.join("music")).unwrap();
-        let (mine, theirs) = (dir.join("mine/sync.json"), dir.join("theirs/sync.json"));
-        let service = Fake::installed();
-        let panel = Panel::new(mine.clone(), service.clone());
-
-        // The agent reads this window's file, or doesn't say: all as usual.
-        *service.reads.lock().unwrap() = Some(Reads::File(mine.clone()));
-        assert_eq!(panel.overview(None, false).unwrap().agent_reads, None);
-        panel.set_folder(&dir.join("music")).unwrap();
-        // The same file reached through a link to its folder is the same.
-        std::os::unix::fs::symlink(dir.join("mine"), dir.join("alias")).unwrap();
-        *service.reads.lock().unwrap() = Some(Reads::File(dir.join("alias/sync.json")));
-        assert_eq!(panel.overview(None, false).unwrap().agent_reads, None);
-
-        // It reads another: the page is told which, and nothing is
-        // changed or started from here.
-        *service.reads.lock().unwrap() = Some(Reads::File(theirs.clone()));
-        let overview = panel.overview(Some("https://a/"), true).unwrap();
-        assert_eq!(overview.agent_reads, Some(theirs.display().to_string()));
-        let before = fs::read(&mine).unwrap();
-        for refused in [
-            panel.turn(true, Some("https://a/"), true),
-            panel.turn(false, None, false),
-            panel.set_folder(&dir),
-        ] {
-            let why = refused.unwrap_err();
-            assert!(
-                why.message.contains(&theirs.display().to_string()),
-                "{why:?}"
-            );
-        }
-        assert_eq!(fs::read(&mine).unwrap(), before);
-        assert!(service.calls().is_empty());
-
-        // It can't be found out which: nothing is taken for granted, and
-        // nothing changed, until it can.
-        *service.reads.lock().unwrap() = Some(Reads::Unknown);
-        assert_eq!(panel.overview(None, false).unwrap().agent_reads, None);
-        for refused in [
-            panel.turn(true, Some("https://a/"), true),
-            panel.turn(false, None, false),
-            panel.set_folder(&dir),
-        ] {
-            let why = refused.unwrap_err();
-            assert!(why.message.contains("Couldn't determine"), "{why:?}");
-        }
-        assert_eq!(fs::read(&mine).unwrap(), before);
-        assert!(service.calls().is_empty());
-        assert!(!Reads::Unknown.is(&mine));
-        assert!(Reads::Apps.is(&mine));
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn the_agents_settings_file_follows_its_own_environment() {
-        let manager = "Environment=HOME=/home/a LANG=C XDG_CONFIG_HOME=/home/a/.config\n";
-        let default = Path::new("/home/a/.config/io.github.brpjerry.coversync/sync.json");
-        assert_eq!(
-            agents_file("Environment=", manager).as_deref(),
-            Some(default)
-        );
-        assert_eq!(
-            agents_file("", "Environment=HOME=/home/a\n").as_deref(),
-            Some(default)
-        );
-        // The unit's own environment comes first.
-        let unit =
-            "Environment=XDG_CONFIG_HOME=/rig/config \"DBUS_SESSION_BUS_ADDRESS=unix:path=/x\"\n";
-        assert_eq!(
-            agents_file(unit, manager).as_deref(),
-            Some(Path::new(
-                "/rig/config/io.github.brpjerry.coversync/sync.json"
-            ))
-        );
-        // Nothing to go by: not told, rather than guessed.
-        assert_eq!(agents_file("", ""), None);
-
-        // A folder with a space, a quote, a backslash and another script
-        // in its name, as systemd prints one (taken from `systemctl show`).
-        let odd = r#"Environment="XDG_CONFIG_HOME=/tmp/a b/ü\"q'\\x" PLAIN=/x/y"#;
-        assert_eq!(
-            environment(odd),
-            [r#"XDG_CONFIG_HOME=/tmp/a b/ü"q'\x"#, "PLAIN=/x/y"]
-        );
-        assert_eq!(
-            agents_file(odd, manager).as_deref(),
-            Some(Path::new(
-                r#"/tmp/a b/ü"q'\x/io.github.brpjerry.coversync/sync.json"#
-            ))
-        );
-        assert_eq!(environment("Environment=\n"), Vec::<String>::new());
-        // A no-break space is part of a value, which systemd leaves bare.
-        assert_eq!(environment("A=/x/a\u{a0}b B=2"), ["A=/x/a\u{a0}b", "B=2"]);
-        assert_eq!(environment(r#"A=1  "B=" C="x y""#), ["A=1", "B=", "C=x y"]);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_settings_file_reached_another_way_is_the_same_file() {
-        let dir = scratch("same-file");
-        let real = dir.join("real");
-        fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
-        // Through a link to its folder, before the file is even there.
-        assert!(same_file(
-            &real.join("sync.json"),
-            &dir.join("link/sync.json")
-        ));
-        assert!(same_file(&real.join("sync.json"), &real.join("sync.json")));
-        // Another name, or another folder.
-        assert!(!same_file(
-            &real.join("sync.json"),
-            &real.join("other.json")
-        ));
-        fs::create_dir_all(dir.join("elsewhere")).unwrap();
-        assert!(!same_file(
-            &real.join("sync.json"),
-            &dir.join("elsewhere/sync.json")
-        ));
-        // Folders that aren't there are compared as written.
-        assert!(same_file(
-            Path::new("/nowhere/a/sync.json"),
-            Path::new("/nowhere/a/sync.json")
-        ));
-        assert!(!same_file(
-            Path::new("/nowhere/a/sync.json"),
-            Path::new("/nowhere/b/sync.json")
-        ));
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
     fn the_server_sync_is_with_is_shown_as_the_windows_is_written() {
-        let dir = scratch("panel-spelling");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("sync.json");
         let panel = Panel::new(file.clone(), Fake::installed());
         let kept = |server: &str| {
@@ -1025,7 +709,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn sync_without_the_agent_says_so() {
-        let dir = scratch("panel-missing");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let service = Arc::new(Fake::default());
         let panel = Panel::new(dir.join("sync.json"), service.clone());
         let overview = panel.overview(Some("https://a/"), true).unwrap();
@@ -1046,7 +731,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn an_agent_that_gave_up_on_its_token_is_told_apart() {
-        let dir = scratch("panel-unpaired");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let service = Fake::installed();
         {
             let mut state = service.state.lock().unwrap();
@@ -1100,18 +786,11 @@ mod tests {
         assert_eq!(read_state(""), ServiceState::default());
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("coversync-sync-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     // Bugs caught: 0, False positives: 0
     #[test]
     fn settings_come_back_as_saved_with_what_this_build_doesnt_know() {
-        let dir = scratch("config");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let file = dir.join("deeper/sync.json");
         assert_eq!(Config::load(&file).unwrap(), Config::default());
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1138,7 +817,8 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_file_is_put_in_place_whole_whatever_its_name_and_whatever_was_left() {
-        let dir = scratch("whole");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         // A name as long as a folder can hold: the temporary beside it
         // must not need a longer one.
         let long = dir.join("t".repeat(255));
@@ -1152,13 +832,13 @@ mod tests {
         assert_eq!(fs::read(&long).unwrap(), b"two");
         assert_eq!(fs::read(&orphan).unwrap(), b"left behind");
         // Nothing of this save's own stays beside the file.
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
         // A file that can't be put in place leaves no temporary either.
         let blocked = dir.join("folder");
         fs::create_dir(&blocked).unwrap();
         fs::write(blocked.join("in-it"), b"").unwrap();
         assert!(write_whole(&blocked, b"x", 0o600).is_err());
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
     }
 
     // Bugs caught: 0, False positives: 0
@@ -1178,8 +858,9 @@ mod tests {
     // Bugs caught: 0, False positives: 0
     #[test]
     fn a_folder_has_to_be_there() {
-        let dir = scratch("folder");
-        assert_eq!(folder(&dir).unwrap(), dir);
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        assert_eq!(folder(dir).unwrap(), dir);
         assert!(
             folder(&dir.join("missing"))
                 .unwrap_err()
@@ -1197,7 +878,8 @@ mod tests {
     #[test]
     fn a_path_that_json_cant_hold_is_turned_away_not_crashed_on() {
         use std::os::unix::ffi::OsStrExt;
-        let dir = scratch("not-utf8");
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
         let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
         fs::create_dir(&odd).unwrap();
         assert!(path(&odd).unwrap_err().contains("UTF-8"));
@@ -1207,7 +889,7 @@ mod tests {
         // and leaves the file as it was.
         let file = dir.join("sync.json");
         let good = Config {
-            root: Some(dir.clone()),
+            root: Some(dir.to_path_buf()),
             ..Default::default()
         };
         good.save(&file).unwrap();
@@ -1216,7 +898,7 @@ mod tests {
             ..Default::default()
         };
         assert!(bad.save(&file).is_err());
-        assert_eq!(Config::load(&file).unwrap().root, Some(dir.clone()));
+        assert_eq!(Config::load(&file).unwrap().root, Some(dir.to_path_buf()));
     }
 
     // Bugs caught: 0, False positives: 0

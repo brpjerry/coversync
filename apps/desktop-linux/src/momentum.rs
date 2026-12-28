@@ -6,8 +6,16 @@
 //! Speeds are in angle units per second (two angle units are one pixel),
 //! times in seconds.
 
-use crate::ffi::qt::{CoastStart, CoastState, CoastStep, Sample, Tuning};
+use crate::ffi::qt::{CoastState, CoastStep, Sample};
 
+/// The coast's speed falls to 1/e in this time.
+const FALL_OFF: f64 = 0.325;
+/// How far back the speed on screen is weighted.
+const RECENT: f64 = 0.030;
+/// The movement a lift's last report is taken to hold.
+const LIFT_LAG: f64 = 0.045;
+/// How fast the coast moves from the speed on screen to the fingers'.
+const BLEND: f64 = 0.040;
 /// Slower than this, nothing coasts: 120 px/s.
 const SLOWEST: f64 = 240.0;
 /// A coast ends below this.
@@ -40,27 +48,13 @@ pub fn looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> 
     dx.hypot(dy) > FLUSH_FACTOR * usual.max(1.0)
 }
 
-/// How a coast starts as the fingers lift at `now`, if the page was moving
+/// The coast as it is when the fingers lift at `now`, if the page was moving
 /// or the fingers were. `held` is the report held back as a smoother's last
 /// one, if there is one.
-pub fn coast_start(
-    samples: &[Sample],
-    held: Option<(f64, f64)>,
-    now: f64,
-    tuning: &Tuning,
-) -> CoastStart {
-    let none = CoastStart {
-        starts: false,
-        shown_x: 0.0,
-        shown_y: 0.0,
-        fingers_x: 0.0,
-        fingers_y: 0.0,
-    };
-    let Some(last) = samples.last() else {
-        return none;
-    };
+pub fn coast_start(samples: &[Sample], held: Option<(f64, f64)>, now: f64) -> Option<CoastState> {
+    let last = samples.last()?;
     if now - last.arrived > STOPPED {
-        return none;
+        return None;
     }
     // The speed that was on screen: movement over time, with the latest
     // movement counting most. A plain average over the gesture's end is too
@@ -73,34 +67,35 @@ pub fn coast_start(
         if age > LOOK_BACK || step <= 0.0 || step > LONGEST_STEP {
             continue;
         }
-        let weight = (-age / tuning.recent).exp();
+        let weight = (-age / RECENT).exp();
         distance_x += weight * sample.x;
         distance_y += weight * sample.y;
         time += weight * step;
     }
     if time <= 0.0 {
-        return none;
+        return None;
     }
     let shown = (distance_x / time, distance_y / time);
     // The fingers' own speed at the end, from what the smoother still held:
     // never against the page's direction, and at most twice its speed.
     let fingers = match held {
-        Some(held) if tuning.lift_lag > 0.0 => (
-            toward(held.0 / tuning.lift_lag, shown.0),
-            toward(held.1 / tuning.lift_lag, shown.1),
+        Some(held) => (
+            toward(held.0 / LIFT_LAG, shown.0),
+            toward(held.1 / LIFT_LAG, shown.1),
         ),
-        _ => shown,
+        None => shown,
     };
     if shown.0.hypot(shown.1) <= SLOWEST && fingers.0.hypot(fingers.1) <= SLOWEST {
-        return none;
+        return None;
     }
-    CoastStart {
-        starts: true,
-        shown_x: shown.0,
-        shown_y: shown.1,
-        fingers_x: fingers.0,
-        fingers_y: fingers.1,
-    }
+    Some(CoastState {
+        velocity_x: fingers.0,
+        velocity_y: fingers.1,
+        excess_x: shown.0 - fingers.0,
+        excess_y: shown.1 - fingers.1,
+        carry_x: 0.0,
+        carry_y: 0.0,
+    })
 }
 
 /// `speed`, kept to `shown`'s direction and to twice its size.
@@ -113,31 +108,18 @@ fn toward(speed: f64, shown: f64) -> f64 {
     }
 }
 
-/// The coast as it is right after [`coast_start`].
-pub fn coast_state(start: &CoastStart) -> CoastState {
-    CoastState {
-        velocity_x: start.fingers_x,
-        velocity_y: start.fingers_y,
-        excess_x: start.shown_x - start.fingers_x,
-        excess_y: start.shown_y - start.fingers_y,
-        carry_x: 0.0,
-        carry_y: 0.0,
-    }
-}
-
 /// Moves the coast on by `dt`: the whole angle units to scroll by now, and
 /// whether that was its last step. The fingers' speed falls off over
-/// `tuning.tau`; what the speed on screen had over or under it, over
-/// `tuning.blend`.
-pub fn coast_step(state: &mut CoastState, dt: f64, tuning: &Tuning) -> CoastStep {
+/// [`FALL_OFF`]; what the speed on screen had over or under it, over
+/// [`BLEND`].
+pub fn coast_step(state: &mut CoastState, dt: f64) -> CoastStep {
     let dt = dt.clamp(0.0, LONGEST_TICK);
-    let keep = (-dt / tuning.tau).exp();
-    let keep_excess = (-dt / tuning.blend).exp();
+    let keep = (-dt / FALL_OFF).exp();
+    let keep_excess = (-dt / BLEND).exp();
     let axis = |velocity: &mut f64, excess: &mut f64, carry: &mut f64| {
         // The distance covered in dt at a decaying speed, plus the fading
         // difference from the speed on screen.
-        *carry +=
-            *velocity * tuning.tau * (1.0 - keep) + *excess * tuning.blend * (1.0 - keep_excess);
+        *carry += *velocity * FALL_OFF * (1.0 - keep) + *excess * BLEND * (1.0 - keep_excess);
         *velocity *= keep;
         *excess *= keep_excess;
         let whole = carry.trunc();
@@ -163,12 +145,10 @@ pub fn coast_step(state: &mut CoastState, dt: f64, tuning: &Tuning) -> CoastStep
 mod tests {
     use super::*;
 
-    const TUNING: Tuning = Tuning {
-        tau: 0.325,
-        recent: 0.030,
-        lift_lag: 0.045,
-        blend: 0.040,
-    };
+    /// The speed on screen that a coast starts from.
+    fn shown_y(start: &CoastState) -> f64 {
+        start.velocity_y + start.excess_y
+    }
 
     /// Reports every 4 ms, the last at `end`, each `size(i)` angle units down
     /// the page, `i` counting back from the last (0).
@@ -210,44 +190,47 @@ mod tests {
     fn a_coast_starts_at_the_speed_on_screen() {
         // 30 units every 4 ms: 7500 a second.
         let steady = reports(40, 1.0, |_| 30.0);
-        let start = coast_start(&steady, None, 1.004, &TUNING);
-        assert!(start.starts);
-        assert!((start.shown_y - 7500.0).abs() < 1.0, "{}", start.shown_y);
-        assert_eq!(start.fingers_y, start.shown_y);
-        assert_eq!((start.shown_x, start.fingers_x), (0.0, 0.0));
+        let start = coast_start(&steady, None, 1.004).unwrap();
+        assert!(
+            (start.velocity_y - 7500.0).abs() < 1.0,
+            "{}",
+            start.velocity_y
+        );
+        assert_eq!(start.excess_y, 0.0);
+        assert_eq!((start.velocity_x, start.excess_x), (0.0, 0.0));
     }
 
     #[test]
     fn the_speed_on_screen_is_the_latest_not_the_average() {
         // Slowing from 60 units a report to 20 over the last 40 reports.
         let slowing = reports(40, 1.0, |back| 20.0 + back as f64);
-        let start = coast_start(&slowing, None, 1.004, &TUNING);
+        let shown = shown_y(&coast_start(&slowing, None, 1.004).unwrap());
         let latest = 20.0 / 0.004;
         let average = 39.5 / 0.004;
-        assert!(
-            start.shown_y > latest && start.shown_y < latest * 1.4,
-            "{}",
-            start.shown_y
-        );
-        assert!(start.shown_y < average * 0.75);
+        assert!(shown > latest && shown < latest * 1.4, "{shown}");
+        assert!(shown < average * 0.75);
     }
 
     #[test]
     fn nothing_coasts_once_the_fingers_have_stopped_or_from_a_crawl() {
         let steady = reports(40, 1.0, |_| 30.0);
         // Lifted 80 ms after the last movement.
-        assert!(!coast_start(&steady, None, 1.08, &TUNING).starts);
+        assert!(coast_start(&steady, None, 1.08).is_none());
         // 0.5 units every 4 ms: 125 a second, about 60 px/s.
         let crawl = reports(40, 1.0, |_| 0.5);
-        assert!(!coast_start(&crawl, None, 1.004, &TUNING).starts);
-        assert!(!coast_start(&[], None, 1.0, &TUNING).starts);
-        assert!(!coast_start(&steady[..1], None, 1.0, &TUNING).starts);
+        assert!(coast_start(&crawl, None, 1.004).is_none());
+        assert!(coast_start(&[], None, 1.0).is_none());
+        assert!(coast_start(&steady[..1], None, 1.0).is_none());
     }
 
     #[test]
     fn a_held_report_tells_the_fingers_speed_within_limits() {
         let steady = reports(40, 1.0, |_| 30.0);
-        let fingers = |held: f64| coast_start(&steady, Some((0.0, held)), 1.002, &TUNING).fingers_y;
+        let fingers = |held: f64| {
+            let start = coast_start(&steady, Some((0.0, held)), 1.002).unwrap();
+            assert!((shown_y(&start) - 7500.0).abs() < 1.0);
+            start.velocity_y
+        };
         // 45 ms of movement at the speed on screen: the same speed.
         assert!((fingers(7500.0 * 0.045) - 7500.0).abs() < 1.0);
         // The fingers were slowing.
@@ -255,26 +238,17 @@ mod tests {
         // At most twice the speed on screen, and never against it.
         assert!((fingers(5000.0) - 15000.0).abs() < 2.0);
         assert_eq!(fingers(-200.0), 0.0);
-        // Its size ignored.
-        let ignored = Tuning {
-            lift_lag: 0.0,
-            ..TUNING
-        };
-        let start = coast_start(&steady, Some((0.0, 5000.0)), 1.002, &ignored);
-        assert_eq!(start.fingers_y, start.shown_y);
     }
 
     #[test]
     fn the_fingers_having_all_but_stopped_still_ends_the_page_smoothly() {
         let steady = reports(40, 1.0, |_| 30.0);
         // Hardly anything held: the fingers braked at the very end.
-        let start = coast_start(&steady, Some((0.0, 2.0)), 1.002, &TUNING);
-        assert!(start.starts, "the page was moving");
-        let mut state = coast_state(&start);
+        let mut state = coast_start(&steady, Some((0.0, 2.0)), 1.002).expect("the page was moving");
         let mut travelled = 0;
         let mut steps = 0;
         loop {
-            let step = coast_step(&mut state, 1.0 / 120.0, &TUNING);
+            let step = coast_step(&mut state, 1.0 / 120.0);
             travelled += step.dy;
             steps += 1;
             if step.done {
@@ -291,11 +265,10 @@ mod tests {
     #[test]
     fn a_coast_covers_its_speed_times_the_fall_off_time_in_whole_steps() {
         let steady = reports(40, 1.0, |_| 30.0);
-        let start = coast_start(&steady, None, 1.004, &TUNING);
-        let mut state = coast_state(&start);
+        let mut state = coast_start(&steady, None, 1.004).unwrap();
         let (mut travelled, mut steps, mut first, mut previous) = (0, 0, 0, i32::MAX);
         loop {
-            let step = coast_step(&mut state, 1.0 / 120.0, &TUNING);
+            let step = coast_step(&mut state, 1.0 / 120.0);
             assert_eq!(step.dx, 0);
             // Slowing all the way, give or take the fraction carried over.
             assert!(
@@ -331,19 +304,19 @@ mod tests {
 
     #[test]
     fn a_late_step_covers_no_more_than_a_twentieth_of_a_second() {
-        let start = CoastStart {
-            starts: true,
-            shown_x: 0.0,
-            shown_y: 7500.0,
-            fingers_x: 0.0,
-            fingers_y: 7500.0,
+        let mut late = CoastState {
+            velocity_x: 0.0,
+            velocity_y: 7500.0,
+            excess_x: 0.0,
+            excess_y: 0.0,
+            carry_x: 0.0,
+            carry_y: 0.0,
         };
-        let mut late = coast_state(&start);
-        let mut capped = coast_state(&start);
+        let mut capped = late;
         assert_eq!(
-            coast_step(&mut late, 30.0, &TUNING).dy,
-            coast_step(&mut capped, 0.05, &TUNING).dy
+            coast_step(&mut late, 30.0).dy,
+            coast_step(&mut capped, 0.05).dy
         );
-        assert!(!coast_step(&mut late, 0.0, &TUNING).done);
+        assert!(!coast_step(&mut late, 0.0).done);
     }
 }

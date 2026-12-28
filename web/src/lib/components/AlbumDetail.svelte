@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
 	import Pause from '@lucide/svelte/icons/pause';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -8,9 +9,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
-	import Eye from '@lucide/svelte/icons/eye';
-	import EyeOff from '@lucide/svelte/icons/eye-off';
-	import { tick, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { expoOut } from 'svelte/easing';
 	import { fade, slide } from 'svelte/transition';
 	import {
@@ -18,15 +17,16 @@
 		type Album,
 		type AlbumDetail,
 		type ImportEdits,
-		type TagWriteResult
+		type TagWriteResult,
+		type Track
 	} from '#lib/api.ts';
-	import { accent, shade } from '#lib/color.ts';
+	import { discardTagEdits } from '#lib/ask.svelte.ts';
 	import { duration, longDuration, quality } from '#lib/format.ts';
-	import { describeIncomplete, unplacedText, withGaps } from '#lib/incomplete.ts';
+	import { describeIncomplete, span, withGaps } from '#lib/incomplete.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
-	import { lostTracks } from '#lib/tag-form.ts';
-	import TagEditor, { type Draft, type TagDraft, type TagView } from './TagEditor.svelte';
+	import HiddenToggle from './HiddenToggle.svelte';
+	import TagEditor from './TagEditor.svelte';
 
 	interface Props {
 		album: Album;
@@ -41,27 +41,18 @@
 		onimport?: (edits?: ImportEdits) => void;
 		/** Present for a Library album whose import can be undone: undo it. */
 		onundoimport?: () => void;
-		/** The album changed elsewhere (while its tags were being edited here, say); the sheet shows it as it was. */
-		changed?: boolean;
-		/**
-		 * Show the album as it is now: dropping the edits (Reload), or with
-		 * the kept ones (`keepDraft`: the editor's Try again, after the album
-		 * changed while its tags were read; `from` is the album it showed).
-		 */
-		onreload?: (keepDraft?: boolean, from?: AlbumDetail) => void;
-		/** Hears what edits the tag editor has. */
-		ondraft?: (draft: Draft) => void;
-		/**
-		 * Edits from a save refused because the album had changed elsewhere, on top
-		 * of `detail`, the album as it is now (see TagEditor). The notice says so.
-		 */
-		kept?: TagDraft | null;
+		/** Present for a Library album whose last save can be undone: undo it. */
+		onundosave?: () => void;
+		/** The album changed elsewhere while its tags had unsaved edits here; the sheet shows it as it was. */
+		changed: boolean;
+		/** Read the album again, and show it unless there are unsaved edits. */
+		onreload: () => void;
+		/** Hears whether the tag editor has edits that weren't sent, and whether it's saving. */
+		ondraft: (unsaved: boolean, saving: boolean) => void;
 		/** A tag save was refused (see TagEditor). */
-		onrefused?: (current: AlbumDetail | null, draft: () => TagDraft | null, id: string) => void;
-		/** The tag editor's edits were dropped (Revert, Done, or the Tracks view): `kept` with them. */
-		ondiscard?: () => void;
+		onrefused: (now: AlbumDetail | null, id: string) => void;
 		/** Distinct values currently used in the Library for each custom tag. */
-		customTagValues?: Record<string, string[]>;
+		customTagValues: Record<string, string[]>;
 	}
 	let {
 		album,
@@ -70,70 +61,13 @@
 		onsaved,
 		onimport,
 		onundoimport,
-		changed = false,
+		onundosave,
+		changed,
 		onreload,
 		ondraft,
-		kept = null,
 		onrefused,
-		ondiscard,
-		customTagValues = {}
+		customTagValues
 	}: Props = $props();
-
-	/**
-	 * What the tag editor has open, kept while it's shown: a new one (made
-	 * when the album changes elsewhere, or a save is refused; one that saved
-	 * reads the album in place) opens the same way.
-	 */
-	let editorView = $state<TagView | null>(null);
-	/**
-	 * While a new editor reads the tags it's short: its box keeps the height
-	 * the editor had, so the page doesn't jump (and the scroll stays put).
-	 * The height is held all along, following the editor's own except while
-	 * one loads, so it's already there the moment an editor is replaced.
-	 */
-	let editorLoading = $state(false);
-	let editorHeight = $state(0);
-	let heldHeight = $state(0);
-	$effect(() => {
-		if (!editorLoading && editorHeight > 0) heldHeight = editorHeight;
-	});
-
-	/**
-	 * The album the tag editor shows. A new version makes it anew (its kept
-	 * edits put on the album as it is, say); the one its own save answers is
-	 * handed to it to read in place, so nothing flashes.
-	 */
-	let editorDetail = $state(untrack(() => detail));
-	let editorKey = $state(0);
-	let ownSave = false;
-	$effect(() => {
-		const next = detail;
-		untrack(() => {
-			if (next === editorDetail) return;
-			// One album's version for another's: a new editor. Across no album
-			// at all, the sheet makes the editor anew itself.
-			if (next && editorDetail && !ownSave) editorKey++;
-			// Another album comes (from the player bar, say): its editor opens
-			// afresh, not as this one's was.
-			if (!next) editorView = null;
-			ownSave = false;
-			editorDetail = next;
-		});
-	});
-	async function saved(result: TagWriteResult, id: string) {
-		ownSave = true;
-		onsaved(result, id);
-		// Answered with the album as saved by now, or not at all.
-		await tick();
-		ownSave = false;
-	}
-
-	/** Leave the tag editor: its edits go, kept ones included. */
-	function showTracks() {
-		if (mode === 'edit') ondiscard?.();
-		editorView = null;
-		mode = 'tracks';
-	}
 
 	let mode = $state<'tracks' | 'edit'>('tracks');
 	/** Reveal tracks hidden by Library setup's hide-tracks rules for this album only. */
@@ -152,61 +86,43 @@
 			showHidden = false;
 		});
 	});
-	/** The tag editor's edits, for the notice. */
-	let editing = $state<Draft>('none');
-	/** Kept edits for tracks no longer in the album, which couldn't be put back. */
-	let dropped = $derived(kept && detail ? lostTracks(kept, detail.tracks) : 0);
+	/** The tag editor has edits that weren't sent. */
+	let unsaved = false;
+	async function showTracks() {
+		if (!unsaved || (await discardTagEdits())) mode = 'tracks';
+	}
+	let editor = $state<ReturnType<typeof TagEditor>>();
+	function reload() {
+		editor?.revert();
+		onreload();
+	}
 	let closeButton: HTMLButtonElement;
 	let heroLoaded = $state(false);
 
 	let allTracks = $derived(detail?.tracks ?? []);
 	let visibleTracks = $derived(allTracks.filter((t) => !t.hidden));
-	let hiddenCount = $derived(
-		detail ? allTracks.length - visibleTracks.length : (album.hidden_tracks ?? 0)
-	);
 	let displayedTracks = $derived(showHidden ? allTracks : visibleTracks);
 
-	let discs = $derived.by(() => {
-		const groups = new Map<number, AlbumDetail['tracks']>();
-		for (const t of displayedTracks) {
-			// Disc 0 is no disc, as the server sorts it.
-			const d = t.disc_no || 1;
-			if (!groups.has(d)) groups.set(d, []);
-			groups.get(d)!.push(t);
-		}
-		return [...groups.entries()];
-	});
-	/** What the album's numbering says it lacks, as it is now. */
-	let incomplete = $derived(detail ? detail.incomplete : album.incomplete);
-	let trackCount = $derived(detail ? detail.track_count : album.track_count);
-	let totalDuration = $derived(detail ? detail.duration_ms : album.duration_ms);
+	// Disc 0 is no disc, as the server sorts it.
+	let discs = $derived([...Map.groupBy(displayedTracks, (t) => t.disc_no || 1)]);
+	let { incomplete, track_count, duration_ms } = $derived(detail ?? album);
 	/** The discs' tracks with rows for the numbers missing between them, and missing discs. */
 	let rows = $derived(withGaps(discs, incomplete));
 	let isThisAlbum = $derived(player.album?.id === album.id);
 	let first = $derived(visibleTracks[0] ?? allTracks[0]);
 
 	function playHero() {
-		if (!detail) return;
 		if (isThisAlbum) player.toggle();
-		else {
-			const queue = visibleTracks.length ? visibleTracks : detail.tracks;
-			player.playAlbum(album, queue, 0);
-		}
+		else player.playAlbum(album, visibleTracks.length ? visibleTracks : allTracks);
 	}
 
-	function playTrack(t: AlbumDetail['tracks'][number]) {
-		if (!detail) return;
+	function playTrack(t: Track) {
 		if (player.isCurrent(t)) {
 			player.toggle();
 			return;
 		}
-		if (t.hidden) {
-			const idx = detail.tracks.indexOf(t);
-			player.playAlbum(album, detail.tracks, idx >= 0 ? idx : 0);
-		} else {
-			const idx = visibleTracks.indexOf(t);
-			player.playAlbum(album, visibleTracks, idx >= 0 ? idx : 0);
-		}
+		const queue = t.hidden ? allTracks : visibleTracks;
+		player.playAlbum(album, queue, queue.indexOf(t));
 	}
 
 	$effect(() => closeButton?.focus({ preventScroll: true }));
@@ -216,21 +132,30 @@
 		try {
 			return document.documentElement.matches(':active-view-transition');
 		} catch {
-			return false; // Without the selector the whole window crossfades instead (see app.css).
+			return false; // Not known before Chromium 125.
 		}
 	}
 </script>
+
+<!-- What the album's numbering says it lacks: a run of numbers, or a disc. -->
+{#snippet missing(no: string, text: string, i: number)}
+	<li class="missing" style:--i={Math.min(i, 24)}>
+		<span class="row">
+			<span class="no tabular">{no}</span>
+			<span class="title"><span class="name">{text}</span></span>
+		</span>
+	</li>
+{/snippet}
 
 <!-- Fades in and out only while its cover moves (see app.css). Fading out to
      the grid, it hides its own cover (.closing, set by the page's close()),
      which the moving snapshot stands for; a fade that turns back (Forward, say)
      shows it again. -->
 <div
-	class="sheet-wrap"
+	class="sheet-wrap cover-colors"
 	transition:fade|global={{ duration: morphing() ? 280 : 0, easing: expoOut }}
 	onintrostart={(e) => e.currentTarget.classList.remove('closing')}
-	style:--tint={shade(album.color, 14)}
-	style:--accent={accent(album.color)}
+	style:--cover={album.color}
 	onclick={(e) => e.target === e.currentTarget && onclose()}
 	role="presentation"
 >
@@ -265,16 +190,16 @@
 				{/if}
 			</div>
 			<div class="hero-text">
-				<span class="kicker">{first ? quality(first) : album.format}</span>
+				<span class="eyebrow kicker">{first ? quality(first) : album.format}</span>
 				<h2 id="album-title">{album.title}</h2>
 				<p class="artist">{album.artist}</p>
 				<p class="facts tabular">
 					{#if album.year}<span>{album.year}</span>{/if}
 					{#if album.genre}<span>{album.genre}</span>{/if}
-					<span>{trackCount} {trackCount === 1 ? 'track' : 'tracks'}</span>
-					<span>{longDuration(totalDuration)}</span>
+					<span>{track_count} {track_count === 1 ? 'track' : 'tracks'}</span>
+					<span>{longDuration(duration_ms)}</span>
 					{#if incomplete}
-						<span class="incomplete" title={describeIncomplete(incomplete)}>
+						<span class="incomplete" data-tip={describeIncomplete(incomplete)}>
 							<CircleAlert size={13} strokeWidth={2.2} /> Incomplete
 						</span>
 					{/if}
@@ -294,19 +219,17 @@
 							<FolderInput size={16} /> Import
 						</button>
 					{/if}
-					{#if !onimport}<div class="mode" role="tablist" aria-label="View">
+					{#if !onimport}<div class="mode" role="group" aria-label="View">
 							<span class={['thumb', { right: mode === 'edit' }]}></span>
 							<button
-								role="tab"
-								aria-selected={mode === 'tracks'}
+								aria-pressed={mode === 'tracks'}
 								class={{ on: mode === 'tracks' }}
 								onclick={showTracks}
 							>
 								<ListMusic size={15} /> Tracks
 							</button>
 							<button
-								role="tab"
-								aria-selected={mode === 'edit'}
+								aria-pressed={mode === 'edit'}
 								class={{ on: mode === 'edit' }}
 								onclick={() => (mode = 'edit')}
 								disabled={!detail}
@@ -314,6 +237,12 @@
 								<Pencil size={15} /> Edit tags
 							</button>
 						</div>{/if}
+					{#if onundosave && mode !== 'edit'}
+						<button class="btn undo" onclick={onundosave}>
+							<Undo2 size={16} />
+							{detail?.undo_save?.wrote === false ? 'Undo last move' : 'Undo last save'}
+						</button>
+					{/if}
 					{#if onundoimport && mode !== 'edit'}
 						<button class="btn undo" onclick={onundoimport}>
 							<Undo2 size={16} /> Undo import
@@ -328,19 +257,9 @@
 				<p class="elsewhere" role="status" transition:slide={{ duration: 200 }}>
 					<CircleAlert size={15} strokeWidth={2.2} />
 					<span>
-						This album was modified elsewhere.{kept && editing !== 'none'
-							? ' External changes are highlighted below with your edits preserved. Save to apply.'
-							: ''}{kept && dropped
-							? ` Edits to ${dropped} removed ${dropped === 1 ? 'track' : 'tracks'} were discarded.`
-							: ''}
+						This album was modified elsewhere, so your edits can't be saved. Reload discards them.
 					</span>
-					<button
-						class="link"
-						title="Discard your unsaved edits and reload"
-						onclick={() => onreload?.()}
-					>
-						Reload
-					</button>
+					<button class="link" onclick={reload}>Reload</button>
 				</p>
 			{/if}
 			{#if !detail}
@@ -352,15 +271,10 @@
 			{:else if mode === 'tracks'}
 				<div in:fade={{ duration: 200 }}>
 					{#each rows as { key, label, rows: items } (key)}
-						{#if rows.length > 1}<h3 class="disc">{label}</h3>{/if}
+						{#if rows.length > 1}<h3 class="eyebrow disc">{label}</h3>{/if}
 						<ol class="tracks">
 							{#if !items}
-								<li class="missing" style:--i={0}>
-									<span class="row">
-										<span class="no tabular">–</span>
-										<span class="title"><span class="name">Missing disc</span></span>
-									</span>
-								</li>
+								{@render missing('–', 'Missing disc', 0)}
 							{:else}
 								{#each items as item, j ('track' in item ? item.track.id : `gap ${item.from}`)}
 									{#if 'track' in item}
@@ -374,7 +288,9 @@
 											>
 												<span class="no tabular">
 													{#if current && player.playing}
-														<span class="eq" aria-label="Playing"><i></i><i></i><i></i></span>
+														<span class="eq" aria-label="Playing">
+															<AudioLines size={16} />
+														</span>
 													{:else}
 														<span class="num">{t.track_no ?? index + 1}</span>
 														<span class="hover-play">
@@ -385,7 +301,7 @@
 												<span class="title">
 													<span class="name-line">
 														<span class="name">{t.title}</span>
-														{#if t.hidden}<span class="hidden-pill">Hidden</span>{/if}
+														{#if t.hidden}<span class="pill">Hidden</span>{/if}
 													</span>
 													{#if t.artist !== album.artist}<span class="sub">{t.artist}</span>{/if}
 												</span>
@@ -393,94 +309,41 @@
 											</button>
 										</li>
 									{:else}
-										<!-- A run of numbers the album's numbering says it lacks. -->
-										<li class="missing" style:--i={Math.min(j, 24)}>
-											<span class="row">
-												<span class="no tabular">
-													{item.from === item.to ? item.from : `${item.from}–${item.to}`}
-												</span>
-												<span class="title">
-													<span class="name">
-														{item.from === item.to
-															? 'Missing'
-															: `${item.to - item.from + 1} tracks missing`}
-													</span>
-												</span>
-											</span>
-										</li>
+										{@render missing(
+											span(item.from, item.to),
+											item.from === item.to
+												? 'Missing'
+												: `${item.to - item.from + 1} tracks missing`,
+											j
+										)}
 									{/if}
 								{/each}
 							{/if}
 						</ol>
 					{/each}
-					{#if incomplete?.unplaced}
-						<!-- More missing than the gaps hold, by an album-wide total: on no disc in particular. -->
-						<ol class="tracks">
-							<li class="missing" style:--i={0}>
-								<span class="row">
-									<span class="no tabular">–</span>
-									<span class="title">
-										<span class="name">
-											Missing {unplacedText(
-												incomplete.unplaced,
-												incomplete.tracks.length > 0 || incomplete.discs.length > 0
-											)}
-										</span>
-									</span>
-								</span>
-							</li>
-						</ol>
-					{/if}
-					{#if hiddenCount > 0}
-						<div class="hidden-bar">
-							<button
-								class="hidden-toggle"
-								aria-pressed={showHidden}
-								onclick={() => (showHidden = !showHidden)}
-							>
-								{#if showHidden}
-									<EyeOff size={14} /> Hide {hiddenCount} hidden {hiddenCount === 1
-										? 'track'
-										: 'tracks'}
-								{:else}
-									<Eye size={14} /> Show {hiddenCount} hidden {hiddenCount === 1
-										? 'track'
-										: 'tracks'}
-								{/if}
-							</button>
-						</div>
-					{/if}
-					<p class="path" title={detail.dir}>{`\u200e${detail.dir}\u200e`}</p>
+					<div class="hidden-bar">
+						<HiddenToggle tracks={allTracks} bind:shown={showHidden} />
+					</div>
+					<p class="path" data-tip>{`\u200e${detail.dir}\u200e`}</p>
 				</div>
 			{:else}
-				<div
-					in:fade={{ duration: 200 }}
-					style:min-height={heldHeight && editorView ? `${heldHeight}px` : null}
-				>
-					{#key editorKey}
-						<div bind:offsetHeight={editorHeight}>
-							<TagEditor
-								detail={editorDetail ?? detail}
-								onsaved={saved}
-								restore={editorView}
-								onview={(v) => (editorView = v)}
-								onloading={(l) => (editorLoading = l)}
-								{onimport}
-								{customTagValues}
-								ondraft={(d) => {
-									editing = d;
-									ondraft?.(d);
-								}}
-								{kept}
-								{onrefused}
-								onrevert={() => ondiscard?.()}
-								onretry={onreload && (() => onreload?.(true, detail ?? undefined))}
-								oncancel={showTracks}
-								{showHidden}
-								ontogglehidden={() => (showHidden = !showHidden)}
-							/>
-						</div>
-					{/key}
+				<div in:fade={{ duration: 200 }}>
+					<TagEditor
+						bind:this={editor}
+						{detail}
+						{onsaved}
+						{onimport}
+						{customTagValues}
+						ondraft={(edited, saving) => {
+							unsaved = edited;
+							ondraft(edited, saving);
+						}}
+						outdated={changed}
+						{onrefused}
+						{onreload}
+						oncancel={showTracks}
+						bind:showHidden
+					/>
 				</div>
 			{/if}
 		</div>
@@ -489,6 +352,7 @@
 
 <style>
 	.sheet-wrap {
+		--accent: var(--glow);
 		position: fixed;
 		inset: 0;
 		z-index: 30;
@@ -597,10 +461,7 @@
 		}
 	}
 	.kicker {
-		font-size: 12px;
 		font-weight: 600;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
 		color: var(--accent);
 	}
 	h2 {
@@ -707,7 +568,11 @@
 		padding: 8px 32px 36px;
 		min-height: 200px;
 	}
+	/* Stays in sight: it says why Save is off. */
 	.elsewhere {
+		position: sticky;
+		top: 12px;
+		z-index: 1;
 		display: flex;
 		align-items: center;
 		gap: 10px;
@@ -716,7 +581,7 @@
 		border-radius: 12px;
 		font-size: 13.5px;
 		color: var(--text-2);
-		background: var(--warn-surface);
+		background: linear-gradient(var(--warn-surface) 0 0) var(--bg-raised);
 		border: 1px solid var(--warn-border);
 	}
 	.elsewhere :global(svg) {
@@ -738,10 +603,6 @@
 	}
 	.disc {
 		margin: 18px 16px 6px;
-		font-size: 12px;
-		text-transform: uppercase;
-		letter-spacing: 0.08em;
-		color: var(--text-3);
 	}
 	.tracks {
 		list-style: none;
@@ -823,39 +684,8 @@
 	.row.hidden-track.current {
 		opacity: 1;
 	}
-	.hidden-pill {
-		flex: none;
-		padding: 1px 7px;
-		border-radius: 999px;
-		font-size: 11px;
-		font-weight: 560;
-		color: var(--text-3);
-		background: var(--surface);
-		border: 1px solid var(--border);
-	}
 	.hidden-bar {
 		margin: 14px 16px 0;
-	}
-	.hidden-toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 5px 11px;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		font-size: 12.5px;
-		font-weight: 540;
-		color: var(--text-2);
-		transition:
-			background 140ms,
-			border-color 140ms,
-			color 140ms;
-	}
-	.hidden-toggle:hover {
-		background: var(--surface-hover);
-		border-color: var(--border-strong);
-		color: var(--text);
 	}
 	.sub {
 		font-size: 13px;
@@ -891,22 +721,7 @@
 	}
 	.eq {
 		display: flex;
-		align-items: flex-end;
-		gap: 2px;
-		height: 14px;
-	}
-	.eq i {
-		width: 3px;
-		height: 100%;
-		border-radius: 2px;
-		background: var(--accent);
-	}
-	/* Still, as on the album's card (AlbumCard.svelte). */
-	.eq i:nth-child(1) {
-		height: 60%;
-	}
-	.eq i:nth-child(3) {
-		height: 40%;
+		color: var(--accent);
 	}
 	.path {
 		margin: 24px 16px 0;
@@ -927,20 +742,7 @@
 	.skeleton span {
 		height: 36px;
 		border-radius: 10px;
-		background: linear-gradient(
-				90deg,
-				var(--surface) 0%,
-				var(--surface-hover) 50%,
-				var(--surface) 100%
-			)
-			0 0 / 200% 100%;
-		animation: shimmer 1.4s linear infinite;
 		animation-delay: calc(var(--i) * 60ms);
-	}
-	@keyframes shimmer {
-		to {
-			background-position: -200% 0;
-		}
 	}
 
 	@media (max-width: 760px) {

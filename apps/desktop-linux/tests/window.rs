@@ -8,17 +8,11 @@ use std::process::Command;
 fn what_the_window_draws_works() {
     let here = env!("CARGO_MANIFEST_DIR");
     // The one build.rs finds Qt through.
-    let qmakes = std::env::var("QMAKE").map_or_else(
-        |_| vec!["qmake6".to_owned(), "qmake".to_owned()],
-        |set| vec![set],
-    );
-    let found = qmakes
-        .iter()
-        .find_map(|qmake| {
-            let mut query = Command::new(qmake);
-            query.args(["-query", "QT_HOST_BINS"]).output().ok()
-        })
-        .unwrap_or_else(|| panic!("couldn't run {}", qmakes.join(" or ")));
+    let qmake = std::env::var("QMAKE").unwrap_or_else(|_| "qmake6".to_owned());
+    let found = Command::new(&qmake)
+        .args(["-query", "QT_HOST_BINS"])
+        .output()
+        .unwrap_or_else(|err| panic!("couldn't run {qmake}: {err}"));
     assert!(
         found.status.success(),
         "qmake failed: {}",

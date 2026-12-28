@@ -1,13 +1,11 @@
-//! Clients for the AcoustID and MusicBrainz web services, each kept to the
-//! request rate the service asks for (AcoustID 3 a second, MusicBrainz 1),
-//! and for MusicBrainz's cover images on the Cover Art Archive (paced at 1 a
-//! second on its own throttle so covers don't queue behind lookups). Answers
-//! from AcoustID and MusicBrainz are saved in a [`LookupCache`] and used
-//! instead of asking again (see [`Client`]).
+//! Clients for AcoustID, MusicBrainz and the Cover Art Archive, each kept to
+//! its own request rate, so covers don't queue behind lookups. Answers from the
+//! first two are saved in a [`LookupCache`] (see [`Client`]).
 
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -48,9 +46,8 @@ impl Throttle {
         }
     }
 
-    /// Wait for the next request slot.
     fn wait(&self) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self.next.lock();
         if let Some(at) = *next {
             let now = Instant::now();
             if at > now {
@@ -62,7 +59,7 @@ impl Throttle {
 
     /// Push the next request slot out by at least `delay` (for Retry-After).
     fn backoff(&self, delay: Duration) {
-        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self.next.lock();
         let until = Instant::now() + delay;
         if next.is_none_or(|at| until > at) {
             *next = Some(until);
@@ -90,12 +87,31 @@ fn unreachable(service: &'static str) -> impl Fn(ureq::Error) -> Error {
     move |e| Error::Remote(format!("Couldn't reach {service}: {e}"))
 }
 
+/// Send a request to `service` in its turn. Over the rate limit (429) or on a
+/// server error it's sent again, up to twice, after the wait asked for.
+fn send(
+    service: &'static str,
+    throttle: &Throttle,
+    request: impl Fn() -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    let mut retries = 0;
+    loop {
+        throttle.wait();
+        let res = request().map_err(unreachable(service))?;
+        if retries == 2 || !matches!(res.status().as_u16(), 429 | 500..=599) {
+            return Ok(res);
+        }
+        retries += 1;
+        throttle.backoff(retry_delay(&res, Duration::from_secs(1 + retries)));
+    }
+}
+
 /// Looks things up on AcoustID and MusicBrainz, answering from `cache` what
 /// was asked before.
 #[derive(Clone, Copy)]
 pub struct Client<'a> {
-    /// Where answers are saved; None to neither use nor save any.
-    pub cache: Option<&'a LookupCache>,
+    /// Where answers are saved.
+    pub cache: &'a LookupCache,
     /// Ask the services even when an answer is saved, and save the new one.
     pub fresh: bool,
 }
@@ -132,7 +148,6 @@ struct LookupResponse {
 struct BatchEntry {
     index: usize,
     /// As sent, to be saved.
-    #[serde(default)]
     results: Option<serde_json::Value>,
 }
 
@@ -181,7 +196,6 @@ pub struct AcoustRelease {
     pub country: Option<String>,
     pub date: Option<PartialDate>,
     pub track_count: Option<u32>,
-    pub medium_count: Option<u32>,
     #[serde(default)]
     pub mediums: Vec<AcoustMedium>,
 }
@@ -226,25 +240,19 @@ const META: &str = "recordings releases tracks compress";
 /// What a fingerprint's matches are saved under. AcoustID's answer depends
 /// on nothing else sent but the API key, which doesn't change it.
 fn print_request(duration: u32, fingerprint: &str) -> String {
-    let digest = Sha256::digest(format!("{META}\n{duration}\n{fingerprint}"));
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    crate::hex(&Sha256::digest(format!(
+        "{META}\n{duration}\n{fingerprint}"
+    )))
 }
 
 fn unreadable(service: &str, e: impl std::fmt::Display) -> Error {
     Error::Remote(format!("{service} returned an invalid response: {e}"))
 }
 
-impl<'a> Client<'a> {
-    /// The cache to answer from: none when not saving, or asking afresh.
-    fn answering(&self) -> Option<&'a LookupCache> {
-        self.cache.filter(|_| !self.fresh)
-    }
-
-    /// Look up Chromaprint fingerprints, each with its audio's length in
-    /// seconds; the matches come back in the same order. `key` is the
-    /// AcoustID API key. Only fingerprints without saved matches are sent;
-    /// one AcoustID had no match for isn't saved, so it's asked about again
-    /// next time, in case AcoustID has learned the recording since.
+impl Client<'_> {
+    /// Look up Chromaprint fingerprints with their audio's lengths in seconds;
+    /// matches come back in the same order. Only ones without a saved match are
+    /// sent: one AcoustID didn't know is asked about again next time.
     pub fn lookup(
         &self,
         key: &str,
@@ -263,21 +271,13 @@ impl<'a> Client<'a> {
         let requests: Vec<String> = prints.iter().map(|(d, f)| print_request(*d, f)).collect();
         let mut found: Vec<Option<Vec<AcoustResult>>> = vec![None; prints.len()];
         let mut saved = None;
-        if let Some(cache) = self.answering() {
+        if !self.fresh {
             for (slot, request) in found.iter_mut().zip(&requests) {
-                let Some(s) = cache.get(Service::AcoustId, request) else {
-                    continue;
-                };
-                match serde_json::from_str::<Vec<AcoustResult>>(&s.body) {
-                    // Found nothing: saved by an earlier build, and asked again.
-                    Ok(results) if results.is_empty() => {}
-                    Ok(results) => {
-                        *slot = Some(results);
-                        saved = lookups::oldest(saved, Some(s.at));
-                    }
-                    Err(e) => {
-                        tracing::warn!("a saved AcoustID answer is unreadable, asking again: {e}")
-                    }
+                if let Some(s) = self.cache.get(Service::AcoustId, request)
+                    && let Ok(results) = serde_json::from_str(&s.body)
+                {
+                    *slot = Some(results);
+                    saved = lookups::oldest(saved, Some(s.at));
                 }
             }
         }
@@ -288,12 +288,10 @@ impl<'a> Client<'a> {
                 let body = raw.to_string();
                 let results: Vec<AcoustResult> =
                     serde_json::from_str(&body).map_err(|e| unreadable("AcoustID", e))?;
-                if let Some(cache) = self.cache {
-                    if results.is_empty() {
-                        cache.forget(Service::AcoustId, &requests[i]);
-                    } else {
-                        cache.put(Service::AcoustId, &requests[i], &body);
-                    }
+                if results.is_empty() {
+                    self.cache.forget(Service::AcoustId, &requests[i]);
+                } else {
+                    self.cache.put(Service::AcoustId, &requests[i], &body);
                 }
                 found[i] = Some(results);
             }
@@ -305,8 +303,7 @@ impl<'a> Client<'a> {
     }
 
     /// The answer to a MusicBrainz request: saved, or asked for and saved,
-    /// if it's `worth_saving`. One that isn't is never used from the cache,
-    /// and a fresh one drops what was saved.
+    /// if it's `worth_saving`. One that isn't drops what was saved.
     fn get<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -325,44 +322,26 @@ impl<'a> Client<'a> {
         ask: impl FnOnce() -> Result<String>,
     ) -> Result<Answer<T>> {
         let request = mb_request(url, query);
-        if let Some(s) = self
-            .answering()
-            .and_then(|cache| cache.get(Service::MusicBrainz, &request))
+        if !self.fresh
+            && let Some(s) = self.cache.get(Service::MusicBrainz, &request)
+            && let Ok(value) = serde_json::from_str(&s.body)
         {
-            match serde_json::from_str(&s.body) {
-                Ok(value) if worth_saving(&value) => {
-                    return Ok(Answer {
-                        value,
-                        saved: Some(s.at),
-                    });
-                }
-                // Not worth saving: saved by an earlier build, and asked again.
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    request,
-                    "a saved MusicBrainz answer is unreadable, asking again: {e}"
-                ),
-            }
+            let saved = Some(s.at);
+            return Ok(Answer { value, saved });
         }
         let body = ask()?;
         let value = serde_json::from_str(&body).map_err(|e| unreadable("MusicBrainz", e))?;
-        if let Some(cache) = self.cache {
-            if worth_saving(&value) {
-                cache.put(Service::MusicBrainz, &request, &body);
-            } else {
-                cache.forget(Service::MusicBrainz, &request);
-            }
+        if worth_saving(&value) {
+            self.cache.put(Service::MusicBrainz, &request, &body);
+        } else {
+            self.cache.forget(Service::MusicBrainz, &request);
         }
         Ok(Answer { value, saved: None })
     }
 
     /// A release with its tracks, credits, labels and genres.
     pub fn release(&self, id: &str) -> Result<Answer<Release>> {
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         self.get(
             &format!("{MUSICBRAINZ_URL}/release/{id}"),
             RELEASE_QUERY,
@@ -388,18 +367,17 @@ impl<'a> Client<'a> {
     }
 
     /// Releases titled `album` credited to any of the artists `ids`.
-    pub fn search_releases_by(&self, album: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
+    pub fn search_releases_by(&self, album: &str, ids: &[String]) -> Result<Answer<Vec<Release>>> {
         self.release_search_by(&phrase(album), ids)
     }
 
-    /// Releases matching words of `album` credited to any of the artists `ids`.
-    /// Used when an exact phrase search finds nothing (e.g. a local tag adding
-    /// "Single" or using different punctuation). Returns empty when `album` has
-    /// fewer than two terms, since a single-word title matches the phrase search.
+    /// Releases matching words of `album` by any of the artists `ids`, for when
+    /// the exact phrase finds nothing (other punctuation, an added "Single").
+    /// Empty for a one-word title, which the phrase search covers.
     pub fn search_releases_by_terms(
         &self,
         album: &str,
-        ids: &[&str],
+        ids: &[String],
     ) -> Result<Answer<Vec<Release>>> {
         let terms: Vec<String> = album
             .split(|c: char| !c.is_alphanumeric())
@@ -418,19 +396,9 @@ impl<'a> Client<'a> {
 
     /// Releases whose title matches `title` (already formatted for Lucene),
     /// credited to any of the artists `ids`.
-    fn release_search_by(&self, title: &str, ids: &[&str]) -> Result<Answer<Vec<Release>>> {
-        let ids: Vec<String> = ids
-            .iter()
-            .filter(|id| is_mbid(id))
-            .map(|id| format!("\"{id}\""))
-            .collect();
-        if ids.is_empty() {
-            return Ok(Answer {
-                value: Vec::new(),
-                saved: None,
-            });
-        }
-        self.release_search(&format!("release:{title} AND arid:({})", ids.join(" OR ")))
+    fn release_search_by(&self, title: &str, ids: &[String]) -> Result<Answer<Vec<Release>>> {
+        let ids = ids.join("\" OR \"");
+        self.release_search(&format!("release:{title} AND arid:(\"{ids}\")"))
     }
 
     /// Releases with this barcode. A 12-digit UPC is also asked for as the
@@ -512,6 +480,11 @@ fn mb_request(url: &str, query: &[(&str, &str)]) -> String {
     )
 }
 
+/// What a release's answer is saved under.
+pub fn release_request(id: &str) -> String {
+    mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY)
+}
+
 /// Each fingerprint's matches, as AcoustID sent them.
 fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Value>> {
     if cfg!(test) {
@@ -530,49 +503,40 @@ fn lookup_batch(key: &str, prints: &[(u32, &str)]) -> Result<Vec<serde_json::Val
         form.push((format!("duration.{i}"), duration.to_string()));
         form.push((format!("fingerprint.{i}"), fingerprint.to_string()));
     }
-    for attempt in 0.. {
-        ACOUSTID.wait();
-        let mut res = AGENT
+    let mut res = send("AcoustID", &ACOUSTID, || {
+        AGENT
             .post(ACOUSTID_URL)
             .send_form(form.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .map_err(unreachable("AcoustID"))?;
-        let status = res.status().as_u16();
-        if (status == 429 || status == 503) && attempt < 2 {
-            std::thread::sleep(Duration::from_secs(1 + attempt));
-            continue;
-        }
-        let body: LookupResponse = res
-            .body_mut()
-            .with_config()
-            .limit(64 << 20)
-            .read_json()
-            .map_err(|e| {
-                Error::Remote(format!(
-                    "AcoustID returned an invalid response (HTTP {status}): {e}"
-                ))
-            })?;
-        if body.status == "ok" {
-            let mut out = vec![serde_json::Value::Array(Vec::new()); prints.len()];
-            for entry in body.fingerprints {
-                if let (Some(slot), Some(results)) = (out.get_mut(entry.index), entry.results) {
-                    *slot = results;
-                }
+    })?;
+    let status = res.status().as_u16();
+    let body: LookupResponse = res
+        .body_mut()
+        .with_config()
+        .limit(64 << 20)
+        .read_json()
+        .map_err(|e| {
+            Error::Remote(format!(
+                "AcoustID returned an invalid response (HTTP {status}): {e}"
+            ))
+        })?;
+    if body.status == "ok" {
+        let mut out = vec![serde_json::Value::Array(Vec::new()); prints.len()];
+        for entry in body.fingerprints {
+            if let (Some(slot), Some(results)) = (out.get_mut(entry.index), entry.results) {
+                *slot = results;
             }
-            return Ok(out);
         }
-        let err = body.error.unwrap_or(ServiceError {
-            code: 0,
-            message: format!("HTTP {status}"),
-        });
-        return Err(match err.code {
-            // 4: invalid API key; 5: invalid/disabled application.
-            4 | 5 => {
-                Error::Invalid("AcoustID rejected the API key. Check it in Inbox setup.".into())
-            }
-            _ => Error::Remote(format!("AcoustID: {}", err.message)),
-        });
+        return Ok(out);
     }
-    unreachable!()
+    let err = body.error.unwrap_or(ServiceError {
+        code: 0,
+        message: format!("HTTP {status}"),
+    });
+    Err(match err.code {
+        // 4: invalid API key; 5: invalid/disabled application.
+        4 | 5 => Error::Invalid("AcoustID rejected the API key. Check it in Inbox setup.".into()),
+        _ => Error::Remote(format!("AcoustID: {}", err.message)),
+    })
 }
 
 // ---- MusicBrainz ----
@@ -642,7 +606,6 @@ pub struct Alias {
     pub name: String,
     pub locale: Option<String>,
     /// The name to use for its locale.
-    #[serde(default)]
     pub primary: Option<bool>,
     /// "Artist name", "Legal name", "Search hint"…
     #[serde(rename = "type")]
@@ -684,7 +647,6 @@ pub struct ReleaseGroup {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoverArtArchive {
-    /// There is a front cover image.
     #[serde(default)]
     pub front: bool,
 }
@@ -769,7 +731,6 @@ struct SearchResponse {
 /// no tracklists).
 #[derive(Debug, Clone, Deserialize)]
 pub struct FoundRecording {
-    pub id: String,
     #[serde(default)]
     pub isrcs: Vec<String>,
     #[serde(default)]
@@ -825,6 +786,17 @@ pub fn is_mbid(id: &str) -> bool {
         })
 }
 
+/// An error unless `id` is a MusicBrainz id.
+pub fn check_mbid(id: &str) -> Result<()> {
+    if is_mbid(id) {
+        Ok(())
+    } else {
+        Err(Error::Invalid(format!(
+            "'{id}' isn't a valid MusicBrainz ID."
+        )))
+    }
+}
+
 /// The body of MusicBrainz's answer to a request.
 fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
     if cfg!(test) {
@@ -834,31 +806,21 @@ fn fetch(url: &str, query: &[(&str, &str)]) -> Result<String> {
             "tests don't ask MusicBrainz: {request}"
         )));
     }
-    for attempt in 0.. {
-        MUSICBRAINZ.wait();
-        let mut req = AGENT.get(url).header("Accept", "application/json");
-        for (k, v) in query {
-            req = req.query(*k, *v);
-        }
-        let mut res = req.call().map_err(unreachable("MusicBrainz"))?;
-        match res.status().as_u16() {
-            200 => {
-                return res
-                    .body_mut()
-                    .read_to_string()
-                    .map_err(|e| unreadable("MusicBrainz", e));
-            }
-            404 => return Err(Error::NotFound),
-            // Over the rate limit, or briefly unavailable.
-            429 | 503 if attempt < 2 => {
-                MUSICBRAINZ.backoff(retry_delay(&res, Duration::from_secs(2 + attempt)));
-            }
-            status => {
-                return Err(Error::Remote(format!("MusicBrainz returned HTTP {status}")));
-            }
-        }
+    let mut res = send("MusicBrainz", &MUSICBRAINZ, || {
+        AGENT
+            .get(url)
+            .header("Accept", "application/json")
+            .query_pairs(query.iter().copied())
+            .call()
+    })?;
+    match res.status().as_u16() {
+        200 => res
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| unreadable("MusicBrainz", e)),
+        404 => Err(Error::NotFound),
+        status => Err(Error::Remote(format!("MusicBrainz returned HTTP {status}"))),
     }
-    unreachable!()
 }
 
 /// Quote a value for a MusicBrainz (Lucene) search query.
@@ -877,17 +839,6 @@ fn phrase(value: &str) -> String {
 
 const COVER_ART_URL: &str = "https://coverartarchive.org";
 
-/// Images come from the Internet Archive, which can take a while over a big one.
-static ART_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
-        .timeout_global(Some(Duration::from_secs(120)))
-        .http_status_as_error(false)
-        .build()
-        .into()
-});
-
-/// Where a front cover came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CoverFrom {
@@ -903,34 +854,26 @@ enum Fetched {
 }
 
 fn fetch_image(url: &str, limit: usize, throttle: &Throttle) -> Result<Fetched> {
-    let mut res = 'call: {
-        for attempt in 0.. {
-            throttle.wait();
-            let res = ART_AGENT
-                .get(url)
-                .call()
-                .map_err(unreachable("Cover Art Archive"))?;
-            match res.status().as_u16() {
-                200 => break 'call res,
-                // 403 and 410: an image the Internet Archive no longer
-                // serves, though the Cover Art Archive still lists it.
-                403 | 404 | 410 => return Ok(Fetched::Missing),
-                // Cover Art Archive sits behind MetaBrainz's rate-limiting
-                // gateway (429 with Retry-After), and the Internet Archive
-                // behind it has bad moments (5xx).
-                status @ (429 | 500..=599) if attempt < 2 => {
-                    let fallback = Duration::from_secs(attempt + if status == 429 { 2 } else { 1 });
-                    throttle.backoff(retry_delay(&res, fallback));
-                }
-                status => {
-                    return Err(Error::Remote(format!(
-                        "Cover Art Archive returned HTTP {status}"
-                    )));
-                }
-            }
+    let mut res = send("Cover Art Archive", throttle, || {
+        // From the Internet Archive, which can take a while over a big one.
+        AGENT
+            .get(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .call()
+    })?;
+    match res.status().as_u16() {
+        200 => {}
+        // 403 and 410: an image the Internet Archive no longer serves,
+        // though the Cover Art Archive still lists it.
+        403 | 404 | 410 => return Ok(Fetched::Missing),
+        status => {
+            return Err(Error::Remote(format!(
+                "Cover Art Archive returned HTTP {status}"
+            )));
         }
-        unreachable!()
-    };
+    }
     let length = res
         .headers()
         .get("content-length")
@@ -950,10 +893,9 @@ fn fetch_image(url: &str, limit: usize, throttle: &Throttle) -> Result<Fetched> 
     }
 }
 
-/// The release's front cover from the Cover Art Archive, or failing that its
-/// release group's: the original, or the 1200 px version when the original
-/// is over `limit` bytes. None when neither has one. `release` is None when
-/// MusicBrainz already says it has no front cover.
+/// The release's front cover, or failing that its release group's; the 1200 px
+/// version when the original is over `limit` bytes. `release` is None when
+/// MusicBrainz already says it has none.
 pub fn front_cover(
     release: Option<&str>,
     group: Option<&str>,
@@ -965,11 +907,7 @@ pub fn front_cover(
     ];
     for (path, id, from) in places {
         let Some(id) = id else { continue };
-        if !is_mbid(id) {
-            return Err(Error::Invalid(format!(
-                "'{id}' isn't a valid MusicBrainz ID."
-            )));
-        }
+        check_mbid(id)?;
         for size in ["front", "front-1200"] {
             match fetch_image(
                 &format!("{COVER_ART_URL}/{path}/{id}/{size}"),
@@ -996,45 +934,6 @@ mod tests {
         assert!(!is_mbid("../../etc/passwd-aaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert!(!is_mbid("8bd5c2c7xaf25-43d0-933c-1faf685204a6"));
         assert_eq!(phrase("AC/DC: Live!"), r#""AC\/DC\: Live\!""#);
-    }
-
-    #[test]
-    fn saved_answers_are_used_without_asking() {
-        let cache = LookupCache::in_memory();
-        let client = Client {
-            cache: Some(&cache),
-            fresh: false,
-        };
-        // No such release: asking MusicBrainz would fail.
-        let id = "00000000-0000-4000-8000-00000000c0de";
-        cache.put(
-            Service::MusicBrainz,
-            &mb_request(&format!("{MUSICBRAINZ_URL}/release/{id}"), RELEASE_QUERY),
-            &format!(r#"{{"id": "{id}", "title": "Saved", "new-field": 1}}"#),
-        );
-        let found = client.release(id).unwrap();
-        assert_eq!(found.value.title, "Saved");
-        assert!(found.saved.is_some());
-
-        // Nor would asking AcoustID, without a key.
-        cache.put(
-            Service::AcoustId,
-            &print_request(215, "AQAAprint"),
-            r#"[{"id": "a", "score": 0.9, "recordings": [{"id": "r"}]}]"#,
-        );
-        let found = client.lookup("", &[(215, "AQAAprint")]).unwrap();
-        assert_eq!(found.value.len(), 1);
-        assert_eq!(found.value[0][0].recordings[0].id, "r");
-        assert!(found.saved.is_some());
-        // Another fingerprint or length is another request.
-        assert_ne!(
-            print_request(215, "AQAAprint"),
-            print_request(216, "AQAAprint")
-        );
-        assert_ne!(
-            print_request(215, "AQAAprint"),
-            print_request(215, "AQAAprinu")
-        );
     }
 
     /// Answers AcoustID as if it knew every fingerprint but "fp7", noting
@@ -1066,10 +965,10 @@ mod tests {
         }
         // Saved, but unreadable: asked about again.
         cache.put(Service::AcoustId, &print_request(200, "fp6"), "[{");
-        // Saved as finding nothing (as an earlier build did): asked about again.
-        cache.put(Service::AcoustId, &print_request(200, "fp9"), "[]");
+        // Saved for audio of another length: another request.
+        cache.put(Service::AcoustId, &print_request(201, "fp1"), "[]");
         let client = Client {
-            cache: Some(&cache),
+            cache: &cache,
             fresh: false,
         };
 
@@ -1077,15 +976,14 @@ mod tests {
         let found = client
             .lookup_with(&prints, acoustid(&mut sent, "asked"))
             .unwrap();
-        // The 30 never saved, the unreadable one and the empty one, in batches of 20.
-        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [20, 12]);
+        // The 30 never saved and the unreadable one, in batches of 20.
+        assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [20, 11]);
         assert!(sent.concat().contains(&"fp6".to_string()));
-        assert!(sent.concat().contains(&"fp9".to_string()));
         assert!(!sent.concat().contains(&"fp3".to_string()));
         for (i, results) in found.value.iter().enumerate() {
             let expected = match i {
                 7 => None,
-                i if i % 3 == 0 && i != 6 && i != 9 => Some(format!("saved-fp{i}")),
+                i if i % 3 == 0 && i != 6 => Some(format!("saved-fp{i}")),
                 i => Some(format!("asked-fp{i}")),
             };
             assert_eq!(results.first().map(|r| &r.id), expected.as_ref(), "fp{i}");
@@ -1101,7 +999,7 @@ mod tests {
 
         // Fresh: everything is asked about, and the answers replace the saved ones.
         let fresh = Client {
-            cache: Some(&cache),
+            cache: &cache,
             fresh: true,
         };
         let mut sent = Vec::new();
@@ -1120,11 +1018,11 @@ mod tests {
     fn musicbrainz_answers_are_saved_unless_they_found_nothing() {
         let cache = LookupCache::in_memory();
         let client = Client {
-            cache: Some(&cache),
+            cache: &cache,
             fresh: false,
         };
         let fresh = Client {
-            cache: Some(&cache),
+            cache: &cache,
             fresh: true,
         };
         let url = format!("{MUSICBRAINZ_URL}/release");
@@ -1158,72 +1056,6 @@ mod tests {
         // An unreadable saved answer is asked for again.
         cache.put(Service::MusicBrainz, &mb_request(&url, &query), "{");
         assert_eq!(search(&client, Some(r2)), (Some("r2".into()), false));
-        // So is one that found nothing, as an earlier build saved.
-        cache.put(Service::MusicBrainz, &mb_request(&url, &query), nothing);
-        assert_eq!(search(&client, Some(r1)), (Some("r1".into()), false));
-        assert_eq!(search(&client, None), (Some("r1".into()), true));
-    }
-
-    #[test]
-    fn without_a_cache_everything_is_asked_and_nothing_saved() {
-        let cache = LookupCache::in_memory();
-        let saving = Client {
-            cache: Some(&cache),
-            fresh: false,
-        };
-        let off = Client {
-            cache: None,
-            fresh: false,
-        };
-        let prints = [(200, "fp1"), (200, "fp2")];
-        let mut sent = Vec::new();
-        saving
-            .lookup_with(&prints[..1], acoustid(&mut sent, "saved"))
-            .unwrap();
-
-        // fp1 is saved, but off asks about both, twice over.
-        for _ in 0..2 {
-            let mut sent = Vec::new();
-            let found = off
-                .lookup_with(&prints, acoustid(&mut sent, "off"))
-                .unwrap();
-            assert_eq!(sent, [["fp1", "fp2"]]);
-            assert_eq!(found.value[0][0].id, "off-fp1");
-            assert!(found.saved.is_none());
-        }
-        // And replaced nothing: fp1's saved answer is the one from before.
-        let found = saving
-            .lookup_with(&prints[..1], |_| panic!("fp1 is saved"))
-            .unwrap();
-        assert_eq!(found.value[0][0].id, "saved-fp1");
-        assert!(
-            cache
-                .get(Service::AcoustId, &print_request(200, "fp2"))
-                .is_none()
-        );
-
-        let url = format!("{MUSICBRAINZ_URL}/release/x");
-        let mut asked = 0;
-        for _ in 0..2 {
-            let r: Answer<Release> = off
-                .get_with(
-                    &url,
-                    RELEASE_QUERY,
-                    |_| true,
-                    || {
-                        asked += 1;
-                        Ok(r#"{"id": "x", "title": "Asked"}"#.into())
-                    },
-                )
-                .unwrap();
-            assert!(r.saved.is_none());
-        }
-        assert_eq!(asked, 2);
-        assert!(
-            cache
-                .get(Service::MusicBrainz, &mb_request(&url, RELEASE_QUERY))
-                .is_none()
-        );
     }
 
     #[test]
@@ -1294,50 +1126,48 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn cover_art_retries_http_429_and_honors_retry_after() {
-        let too_many = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nimg";
-        let throttle = Throttle::new(Duration::ZERO);
-        let (url, asked) = answering_seq(vec![too_many.into(), ok.into()]);
-        match fetch_image(&url, 1 << 20, &throttle).unwrap() {
-            Fetched::Image(bytes) => assert_eq!(bytes, b"img"),
-            _ => panic!("expected image after 429 retry"),
+    fn requests_are_sent_again_after_the_wait_asked_for() {
+        let answer = |status: &str, wait: u64| {
+            format!(
+                "HTTP/1.1 {status}\r\nRetry-After: {wait}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+        };
+        let ok = answer("200 OK", 0);
+        for (answers, status, sent, waited) in [
+            (
+                vec![answer("429 Too Many Requests", 1), ok.clone()],
+                200,
+                2,
+                1,
+            ),
+            (vec![answer("502 Bad Gateway", 0), ok], 200, 2, 0),
+            // Twice, then the answer stands.
+            (vec![answer("429 Too Many Requests", 0)], 429, 3, 0),
+            // Asking again wouldn't change this one.
+            (vec![answer("400 Bad Request", 0)], 400, 1, 0),
+        ] {
+            let start = Instant::now();
+            let (url, asked) = answering_seq(answers);
+            let throttle = Throttle::new(Duration::ZERO);
+            let res = send("the test", &throttle, || AGENT.get(&url).call()).unwrap();
+            assert_eq!(res.status().as_u16(), status);
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), sent);
+            // Without a wait asked for, it would be 2 seconds or more.
+            assert!((waited..2).contains(&start.elapsed().as_secs()));
         }
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
-
-        // Persistent 429 stops after two retries (3 attempts total).
-        let (url, asked) = answering_seq(vec![too_many.into()]);
-        let err = fetch_image(&url, 1 << 20, &throttle).err().unwrap();
-        assert!(err.to_string().contains("429"), "{err}");
-        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
 
         // Retry-After is clamped to MAX_RETRY_AFTER and falls back when absent or invalid.
-        let capped = ureq::http::Response::builder()
-            .status(429)
-            .header("retry-after", "3600")
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&capped, Duration::from_secs(2)),
-            MAX_RETRY_AFTER
-        );
-        let missing = ureq::http::Response::builder()
-            .status(429)
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&missing, Duration::from_secs(2)),
-            Duration::from_secs(2)
-        );
-        let invalid = ureq::http::Response::builder()
-            .status(429)
-            .header("retry-after", "not-a-number")
-            .body(ureq::Body::builder().data(b"" as &[u8]))
-            .unwrap();
-        assert_eq!(
-            retry_delay(&invalid, Duration::from_secs(2)),
-            Duration::from_secs(2)
-        );
+        let delay = |retry_after: Option<&str>| {
+            let mut answer = ureq::http::Response::builder().status(429);
+            if let Some(wait) = retry_after {
+                answer = answer.header("retry-after", wait);
+            }
+            let body = ureq::Body::builder().data(b"" as &[u8]);
+            retry_delay(&answer.body(body).unwrap(), Duration::from_secs(2))
+        };
+        assert_eq!(delay(Some("3600")), MAX_RETRY_AFTER);
+        assert_eq!(delay(None), Duration::from_secs(2));
+        assert_eq!(delay(Some("not-a-number")), Duration::from_secs(2));
 
         // Throttle::backoff delays the next wait, and a shorter backoff never
         // pulls an existing later slot earlier.

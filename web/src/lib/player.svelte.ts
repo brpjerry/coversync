@@ -4,8 +4,6 @@ import { coverUrl, streamUrl, type Album, type Track } from './api';
 import { readPref, writePref } from './browse';
 
 const VOLUME_KEY = 'coversync.volume';
-const isVolume = (v: unknown): v is string =>
-	typeof v === 'string' && v.trim() !== '' && +v >= 0 && +v <= 1;
 
 class Player {
 	queue = $state<Track[]>([]);
@@ -16,7 +14,7 @@ class Player {
 	time = $state(0);
 	duration = $state(0);
 	/** Remembered in the browser, unlike muting. */
-	volume = $state(+readPref(VOLUME_KEY, isVolume, '1'));
+	volume = $state(+readPref(VOLUME_KEY, '1'));
 	muted = $state(false);
 
 	current = $derived(this.queue[this.index] ?? null);

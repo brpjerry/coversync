@@ -1,5 +1,5 @@
 //! What drives the app's window: the first launch sets it up, later
-//! launches bring it up (and may switch servers), and the fallback page's
+//! launches bring it up (and may switch servers), and the app's own pages'
 //! commands, the proxies' reports and a page whose process ended all end up
 //! changing what it shows.
 //!
@@ -12,18 +12,15 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use coversync_desktop_core::bridge::{Commands, Feature, Features, Host};
 use coversync_desktop_core::local::Local;
-use coversync_desktop_core::sync::{self, Panel, Systemd};
+use coversync_desktop_core::sync::{self, Overview, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
-use coversync_desktop_core::{
-    ConfigLock, EarlyLaunches, PairLink, Problem, Save, Shell, Store, config, server_arg,
-    with_env_server,
-};
-use coversync_proxy::{AboutApp, Cookies, Upstream};
+use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Store, server_arg};
+use coversync_proxy::{AboutApp, AppCommands, Cookies, Upstream};
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::runtime::Handle;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use url::Url;
 
 use crate::bridge::{self, Reply, Request};
@@ -41,39 +38,29 @@ const TERMINATED_KILLED: i32 = 3;
 
 static APP: OnceLock<App> = OnceLock::new();
 
-/// The app, as the commands for the servers' pages see it
-/// ([`coversync_desktop_core::bridge`]).
-struct Desktop {
-    /// Whether the desktop has anything to show notifications with, once
-    /// the window knows.
-    notifications: watch::Receiver<Option<bool>>,
-}
+/// The app's commands for the servers' pages, which come through their
+/// proxies (see [`AppCommands`] for who may ask).
+///
+/// The interface only grows: a command or a feature is added, never changed,
+/// so an older app works with a newer UI and the other way round. The UI asks
+/// `capabilities` once and uses only what's listed.
+struct Desktop;
 
-impl Host for Desktop {
-    /// Waits for the window to find out whether the desktop shows
-    /// notifications, however long that takes: the page asks once and keeps
-    /// the answer, so an early "no" would stand until it's reloaded. The
-    /// window always finds out; a desktop that doesn't answer is a "no"
-    /// once the call to it times out.
-    fn features(&self) -> Features {
-        let mut notifications = self.notifications.clone();
-        Box::pin(async move {
-            let known = notifications
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|known| *known);
-            let mut features = Vec::new();
-            if known == Some(true) {
-                features.push(Feature::Notify);
+impl AppCommands for Desktop {
+    fn call(&self, _server: &Upstream, command: &str, _args: Value) -> Option<Value> {
+        match command {
+            // `notify`: the page's notifications (the web's `Notification`)
+            // are shown as the desktop's, without asking the user first.
+            // `settings`: the app has a settings page of its own.
+            "capabilities" => Some(json!({ "version": 1, "features": ["notify", "settings"] })),
+            // Over the server's page, which learns nothing from it and can't
+            // reach into it.
+            "open-settings" => {
+                qt::open_settings();
+                Some(json!({}))
             }
-            features.push(Feature::Settings);
-            features
-        })
-    }
-
-    fn open_settings(&self) {
-        qt::open_settings();
+            _ => None,
+        }
     }
 }
 
@@ -97,18 +84,12 @@ struct Status {
     remembered: Vec<String>,
 }
 
-/// What the window opens with.
-pub struct Start {
-    /// The first page.
-    pub first_url: String,
-    /// Clear the web view's HTTP cache before it loads.
-    pub clear_cache: bool,
-}
-
 pub struct App {
     runtime: Handle,
     shell: Arc<Shell>,
-    early: Mutex<EarlyLaunches<Launch>>,
+    /// The launches that came in before the first page was on its way, until
+    /// it is.
+    early: Mutex<Option<Vec<Launch>>>,
     /// The pairing link the app was started with, until the window is there
     /// to ask about it.
     first_link: Mutex<Option<PairLink>>,
@@ -123,32 +104,28 @@ pub struct App {
     sync: Panel,
     /// This computer's copy, as the proxies play from it.
     local: Arc<Local>,
-    /// Whether the desktop shows notifications: `None` until the window has
-    /// found out.
-    notifications: watch::Sender<Option<bool>>,
     /// Held for the whole run: see [`ConfigLock`].
     _lock: ConfigLock,
 }
 
 impl App {
     /// The app, once [`App::start`] has set it up.
-    pub fn get() -> Option<&'static App> {
-        APP.get()
+    pub fn get() -> &'static App {
+        APP.get().expect("the app is set up before Qt starts")
     }
 
-    /// The first launch: takes the settings' lock and works out the first
-    /// page. `env_server` is the launch's `COVERSYNC_SERVER`.
+    /// The first launch: takes the settings' lock and returns the first
+    /// page's URL. `env_server` is the launch's `COVERSYNC_SERVER`.
     pub fn start(
         runtime: Handle,
         args: Vec<String>,
         env_server: Option<String>,
-    ) -> Result<Start, String> {
+    ) -> Result<String, String> {
         let config_dir = paths::config_dir();
         // Before anything reads the settings or the cookies.
         let lock = ConfigLock::take(&config_dir)?;
         let config = Store::open(config_dir.clone());
         let saved = config.get();
-        let clear_cache = saved.needs_cache_clear();
         let first_link = PairLink::among(args.iter().skip(1).cloned());
         let server = server_arg(args.into_iter().skip(1))
             .or(env_server)
@@ -156,70 +133,49 @@ impl App {
 
         // Tracks this computer holds a copy of are played from the copy,
         // while sync is on.
-        let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd::default())));
-        let (notifications, found) = watch::channel(None);
-        let desktop = Desktop {
-            notifications: found,
-        };
-        let shell = Arc::new(
-            Shell::new(
-                config,
-                Cookies::open(Some(config_dir.join("cookies.json"))),
-                Url::parse(FALLBACK).expect("the fallback page's URL is valid"),
-                // The proxy logs it.
-                Arc::new(|unreachable| {
-                    if let Some(app) = App::get() {
-                        app.show_fallback(Problem::unreachable(unreachable));
-                    }
-                }),
-            )
-            .with_commands(Arc::new(Commands::new(Arc::new(desktop))))
-            .with_local_files(local.clone())
-            .with_pairing(
-                Arc::new(Keychain::new(APP_ID)),
-                AboutApp {
+        let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd)));
+        let shell = Arc::new(Shell::new(
+            config,
+            Cookies::open(config_dir.join("cookies.json")),
+            // The proxy logs it.
+            Arc::new(|unreachable| App::get().show_fallback(Problem::unreachable(unreachable))),
+            Arc::new(Desktop),
+            local.clone(),
+            Pairing {
+                tokens: Arc::new(Keychain::new(APP_ID)),
+                about: AboutApp {
                     platform: "linux".to_owned(),
                     app_version: env!("CARGO_PKG_VERSION").to_owned(),
                     hostname: hostname(),
                 },
-                Arc::new(|refused| {
-                    if let Some(app) = App::get() {
-                        app.token_refused(refused);
-                    }
-                }),
-            ),
-        );
+                on_rejected: Arc::new(|refused| App::get().token_refused(refused)),
+            },
+        ));
         // Straight to the server's UI when there's a server; the fallback
         // page takes over if it can't be reached.
         let first_url = match server.map(|server| runtime.block_on(shell.open(&server))) {
             Some(Ok(proxy)) => proxy.entry_url(),
             Some(Err(problem)) => {
+                problem.log();
                 shell.set_problem(Some(problem));
                 FALLBACK.to_owned()
             }
             None => FALLBACK.to_owned(),
         };
 
-        let app = App {
+        APP.get_or_init(|| App {
             runtime,
             shell,
-            early: Mutex::new(EarlyLaunches::default()),
+            early: Mutex::new(Some(Vec::new())),
             first_link: Mutex::new(first_link),
             questions: Mutex::new(HashMap::new()),
             folders: Mutex::new(HashMap::new()),
             next_question: AtomicU64::new(1),
-            sync: Panel::new(sync::file(), Arc::new(Systemd::default())),
+            sync: Panel::new(sync::file(), Arc::new(Systemd)),
             local,
-            notifications,
             _lock: lock,
-        };
-        if APP.set(app).is_err() {
-            return Err("App was initialized more than once.".to_owned());
-        }
-        Ok(Start {
-            first_url,
-            clear_cache,
-        })
+        });
+        Ok(first_url)
     }
 
     /// Shows the fallback page, saying what went wrong. Any thread.
@@ -228,34 +184,13 @@ impl App {
         qt::load(FALLBACK);
     }
 
-    /// The first builds served every server from one port, so a web view's
-    /// HTTP cache may hold several servers' answers under that origin.
-    /// Settings from before [`config::VERSION`] 1 get it cleared before the
-    /// first page loads. Only a clear that succeeds is recorded: one that
-    /// fails is tried again at the next start.
-    pub fn cache_cleared(&self, cleared: bool) {
-        if !cleared {
-            tracing::warn!("couldn't clear the HTTP cache");
-            return;
-        }
-        tracing::info!("cleared the HTTP cache the servers shared");
-        if let Err(err) = self
-            .shell
-            .config
-            .update(|settings| settings.version = config::VERSION)
-        {
-            tracing::warn!("couldn't record the cleared cache: {err}");
-        }
-    }
-
-    /// The app has started (see [`EarlyLaunches`]): handles the launches that
-    /// waited for it.
+    /// The first page is on its way: handles the launches that waited for it.
     pub fn started(&'static self) {
-        let waiting = self.early.lock().unwrap().release();
+        let waiting = self.early.lock().unwrap().take();
         if let Some(link) = self.first_link.lock().unwrap().take() {
             self.pair_from_link(link);
         }
-        for launch in waiting {
+        for launch in waiting.into_iter().flatten() {
             self.launched_again(launch);
         }
     }
@@ -328,12 +263,9 @@ impl App {
     }
 
     /// What the settings page shows, as the answer to one of its commands.
-    fn settings(&self, reply: Reply) {
+    fn settings(&self) -> Result<Overview, Problem> {
         let (server, paired) = self.shown_server();
-        match self.sync.overview(server.as_deref(), paired) {
-            Ok(overview) => reply.ok(overview),
-            Err(problem) => reply.err(problem),
-        }
+        self.sync.overview(server.as_deref(), paired)
     }
 
     /// A pairing link was opened (`coversync://pair?server=…&code=…`, from
@@ -367,6 +299,7 @@ impl App {
             match self.shell.pair(&server, &link.code).await {
                 Ok(proxy) => qt::load(&proxy.entry_url()),
                 Err(problem) => {
+                    problem.log();
                     let message = format!("{}\n\n{}", problem.title, problem.message);
                     self.ask(&message, "OK", "").await;
                 }
@@ -382,16 +315,15 @@ impl App {
     pub fn launched_again(&'static self, launch: Launch) {
         // Whole, token and all: a launch that waits can still bring the
         // window to the front once it is handled.
-        let Some(launch) = self.early.lock().unwrap().hold(launch) else {
-            return;
-        };
+        if let Some(waiting) = self.early.lock().unwrap().as_mut() {
+            return waiting.push(launch);
+        }
         qt::raise(launch.activation_token.as_deref().unwrap_or_default());
         // A pairing link is the whole of what its launch asks.
         if let Some(link) = PairLink::among(launch.args.iter().skip(1).cloned()) {
             return self.pair_from_link(link);
         }
-        let args = with_env_server(launch.args, launch.env_server);
-        let Some(server) = server_arg(args.into_iter().skip(1)) else {
+        let Some(server) = server_arg(launch.args.into_iter().skip(1)).or(launch.env_server) else {
             return;
         };
         self.runtime.spawn(async move {
@@ -403,7 +335,10 @@ impl App {
             }
             match self.shell.open(&server).await {
                 Ok(proxy) => qt::load(&proxy.entry_url()),
-                Err(problem) => self.show_fallback(problem),
+                Err(problem) => {
+                    problem.log();
+                    self.show_fallback(problem);
+                }
             }
         });
     }
@@ -426,11 +361,7 @@ impl App {
         };
         match request {
             Request::Status {} => reply.ok(Status {
-                server: self
-                    .shell
-                    .current()
-                    .and_then(|proxy| proxy.upstream())
-                    .map(|upstream| upstream.url()),
+                server: self.shown_server().0,
                 problem: self.shell.problem(),
                 remembered: self.shell.remembered(),
             }),
@@ -440,55 +371,34 @@ impl App {
             } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    let switched = match (server, without_token) {
-                        (Some(server), true) => {
-                            self.shell.switch_without_token(server, Save::Yes).await
-                        }
-                        (server, _) => self.shell.switch(server, Save::Yes).await,
-                    };
-                    match switched {
-                        Ok(proxy) => {
-                            // Under the lock, so a later switch can't open first.
-                            qt::load(&proxy.entry_url());
-                            reply.ok(());
-                        }
-                        Err(problem) => reply.err(problem),
-                    }
+                    let opened = self.shell.switch(server, !without_token).await;
+                    // Under the lock, so a later switch can't open first.
+                    reply.result(opened.map(|proxy| qt::load(&proxy.entry_url())));
                 });
             }
             Request::Check { server } => {
                 self.runtime.spawn(async move {
-                    match self.shell.probe(&server).await {
-                        Ok(probe) => reply.ok(probe),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(self.shell.probe(&server).await);
                 });
             }
             Request::Pair { server, code } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    match self.shell.pair(&server, &code).await {
-                        Ok(proxy) => {
-                            qt::load(&proxy.entry_url());
-                            reply.ok(());
-                        }
-                        Err(problem) => reply.err(problem),
-                    }
+                    let opened = self.shell.pair(&server, &code).await;
+                    reply.result(opened.map(|proxy| qt::load(&proxy.entry_url())));
                 });
             }
             Request::Forget { server } => {
                 self.runtime.spawn(async move {
                     let _navigation = self.shell.navigation.lock().await;
-                    match self.shell.forget_server(&server).await {
-                        Ok(()) => reply.ok(()),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(self.shell.forget_server(&server).await);
                 });
             }
             // systemctl is waited for off the main thread, which is where
             // commands arrive.
             Request::Settings {} => {
-                self.runtime.spawn_blocking(move || self.settings(reply));
+                self.runtime
+                    .spawn_blocking(move || reply.result(self.settings()));
             }
             Request::SyncTurn { on } => {
                 self.runtime.spawn_blocking(move || {
@@ -496,10 +406,7 @@ impl App {
                     let turned = self.sync.turn(on, server.as_deref(), paired);
                     // Whether tracks play from the copy follows.
                     self.local.forget();
-                    match turned {
-                        Ok(()) => self.settings(reply),
-                        Err(problem) => reply.err(problem),
-                    }
+                    reply.result(turned.and_then(|()| self.settings()));
                 });
             }
             Request::SyncChooseFolder {} => {
@@ -507,7 +414,8 @@ impl App {
                     let folder = match self.choose_folder().await {
                         Chosen::Folder(folder) => folder,
                         Chosen::Nothing => {
-                            self.runtime.spawn_blocking(move || self.settings(reply));
+                            self.runtime
+                                .spawn_blocking(move || reply.result(self.settings()));
                             return;
                         }
                         Chosen::Unavailable => {
@@ -522,10 +430,7 @@ impl App {
                     self.runtime.spawn_blocking(move || {
                         let set = self.sync.set_folder(folder.as_ref());
                         self.local.forget();
-                        match set {
-                            Ok(()) => self.settings(reply),
-                            Err(problem) => reply.err(problem),
-                        }
+                        reply.result(set.and_then(|()| self.settings()));
                     });
                 });
             }
@@ -541,30 +446,6 @@ impl App {
     /// show (a link followed out of the UI) may not.
     pub fn may_notify(&self, origin: &str) -> bool {
         Url::parse(origin).is_ok_and(|origin| self.shell.is_proxied(&origin))
-    }
-
-    /// Whether a notification from the page at `origin` is shown now: only
-    /// while the window is in the background. In front, the page's own
-    /// messages are in view.
-    pub fn shows_notification(&self, origin: &str, window_active: bool) -> bool {
-        let shown = !window_active && self.may_notify(origin);
-        if !shown {
-            let why = if window_active {
-                "the window has the focus"
-            } else {
-                "it isn't a server's page"
-            };
-            tracing::debug!("not showing a notification from {origin}: {why}");
-        }
-        shown
-    }
-
-    /// The window has found out whether the desktop shows notifications.
-    pub fn notifications_found(&self, available: bool) {
-        if !available {
-            tracing::info!("no notifications: the desktop has nothing that shows them");
-        }
-        self.notifications.send_replace(Some(available));
     }
 
     /// The process that draws the page ended (`status` is Qt's
@@ -595,44 +476,17 @@ fn hostname() -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
-    // Bugs caught: 0, False positives: 1
-    // (It listed the features exactly, and failed when the app gained one.)
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_features_wait_for_the_window_to_find_out() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let features = |found: Option<bool>| async move {
-                let (notifications, heard) = watch::channel(None);
-                let desktop = Desktop {
-                    notifications: heard,
-                };
-                let asked = desktop.features();
-                tokio::pin!(asked);
-                // However long the page has waited, there's no answer until
-                // the window has one: the page keeps what it's told.
-                let early = tokio::time::timeout(Duration::from_millis(50), &mut asked).await;
-                assert!(early.is_err(), "answered before the window knew");
-                match found {
-                    Some(found) => drop(notifications.send(Some(found))),
-                    // The window is gone without ever finding out.
-                    None => drop(notifications),
-                }
-                asked.await
-            };
-            // The settings page is the app's own, whatever the desktop has.
-            assert_eq!(
-                features(Some(true)).await,
-                [Feature::Notify, Feature::Settings]
-            );
-            assert_eq!(features(Some(false)).await, [Feature::Settings]);
-            assert_eq!(features(None).await, [Feature::Settings]);
-        });
+    fn a_servers_ui_hears_what_the_app_can_do() {
+        let server = Upstream::parse("https://music.example/coversync/").unwrap();
+        let ask = |command| Desktop.call(&server, command, json!({}));
+        assert_eq!(
+            ask("capabilities"),
+            Some(json!({ "version": 1, "features": ["notify", "settings"] }))
+        );
+        assert_eq!(ask("connect"), None, "the fallback page's, not a server's");
     }
 }

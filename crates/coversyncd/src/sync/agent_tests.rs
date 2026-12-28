@@ -1,5 +1,5 @@
 //! The sync agent (`coversync run`, in `coversync-cli`) against the whole
-//! app, served over TCP as it is in use: what DSK-11 promises. The desktop
+//! app, served over TCP as it is in use. The desktop
 //! (a metered network, the battery) is told by hand.
 
 use std::net::SocketAddr;
@@ -8,28 +8,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use coversync_cli::agent::{self, Settings, Shows, Stop};
-use coversync_cli::system::{Conditions, Feed, Nudge, System};
+use coversync_cli::system::{Conditions, Feed, System};
 use coversync_cli::tokens::Source;
-use coversync_core::sync::DeviceSettings;
-use coversync_protocol::AutoSync;
-use coversync_replica::{CancellationToken, Options, WatchOptions};
-use tokio::net::TcpListener;
+use coversync_replica::CancellationToken;
 use tokio::task::JoinHandle;
 
-use super::tests::{Daemon, covers_made, tags, tree, write_track};
+use super::engine_tests::ready;
+use super::tests::{Daemon, edit, tree, write_tracks};
 use crate::auth::store::Scope;
 
-/// The app on a port of its own: its address.
-async fn serve(d: &Daemon) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = d
-        .router
-        .clone()
-        .into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    addr
-}
+const METERED: Conditions = Conditions {
+    metered: true,
+    ..Conditions::FINE
+};
+const ON_BATTERY: Conditions = Conditions {
+    on_battery: true,
+    ..Conditions::FINE
+};
 
 /// What the agent said it was doing.
 #[derive(Default)]
@@ -95,11 +90,6 @@ fn start_with(
         root: root.clone(),
         tokens: Source::File(token_file.clone()),
         state_file: Some(d.dir.join(format!("{name}.state.json"))),
-        watch: WatchOptions {
-            heartbeat: 15,
-            ..Default::default()
-        },
-        options: Options::default(),
         look_again: Duration::from_millis(100),
     };
     let (system, feed) = System::manual(conditions);
@@ -185,42 +175,16 @@ async fn until(said: &Lines, what: &str, mut ok: impl FnMut() -> bool) {
 /// A device that syncs a second after the last change.
 fn quick(d: &Daemon, scope: Scope) -> (i64, String) {
     let (id, token) = d.device(scope);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    d.auto_sync(id, |_| ());
     (id, token)
-}
-
-/// Changes a track in the Library, as an edit or an import does, and has
-/// the server notice, as its watcher does within two seconds when it runs
-/// (`spawn_watcher`, which these daemons don't start). Each `n` makes
-/// another file.
-fn edit(d: &Daemon, n: u32) {
-    let mut edited = tags("Two", "A", "Album One", 2);
-    edited.push(format!("GENRE=Edit {n}"));
-    write_track(
-        &d.library.join("Artist A/Album One/02 - Two.flac"),
-        &edited,
-        60_000 + 16 * n as usize,
-    );
-    d.rescan();
-    d.state.sync.changed();
 }
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
-    let d = Daemon::new("agent-follows");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
 
@@ -234,10 +198,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     a.caught_up(&d, before, "the change arriving").await;
 
     // On a metered network, a device set to unmetered networks waits.
-    a.feed
-        .conditions
-        .send(Conditions::known(true, false))
-        .unwrap();
+    a.feed.conditions.send(METERED).unwrap();
     edit(&d, 2);
     until(&a.lines, "waiting for the network", || {
         a.lines.said("unmetered network") > 0
@@ -265,24 +226,11 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
         .await;
 
     // The battery counts only for a device set to sync while charging.
-    a.feed
-        .conditions
-        .send(Conditions::known(false, true))
-        .unwrap();
+    a.feed.conditions.send(ON_BATTERY).unwrap();
     let before = a.syncs();
     edit(&d, 4);
     a.caught_up(&d, before, "syncing on battery").await;
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                charging_only: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
+    d.auto_sync(id, |auto| auto.charging_only = true);
     edit(&d, 5);
     until(&a.lines, "waiting for power", || {
         a.lines.said("plugged in") > 0
@@ -296,7 +244,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
     // Waking from sleep: the server is asked at once, with nothing new
     // heard from it.
     let before = a.syncs();
-    a.feed.nudges.send(Nudge::Woke).unwrap();
+    a.feed.wakes.send(()).unwrap();
     a.caught_up(&d, before, "checking on waking").await;
 
     assert_eq!(a.stop().await, Ok(()));
@@ -305,10 +253,9 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
-    let d = Daemon::new("agent-interrupted");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     // No folder yet, so nothing starts before the hook is set.
     let a = start(&d, addr, &token, "laptop");
     until(&a.lines, "waiting for the folder", || {
@@ -318,7 +265,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     // The network turns metered just as the first sync starts.
     let conditions = a.feed.conditions.clone();
     a.lines.as_a_sync_starts(move || {
-        conditions.send(Conditions::known(true, false)).unwrap();
+        conditions.send(METERED).unwrap();
     });
     std::fs::create_dir_all(&a.root).unwrap();
     until(&a.lines, "stopping for the metered network", || {
@@ -338,7 +285,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     a.caught_up(&d, 1, "the change arriving").await;
     let conditions = a.feed.conditions.clone();
     a.lines.as_a_sync_starts(move || {
-        conditions.send(Conditions::known(true, false)).unwrap();
+        conditions.send(METERED).unwrap();
     });
     let said = a.lines.said("unmetered network");
     edit(&d, 2);
@@ -348,15 +295,79 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     assert_eq!(a.stop().await, Ok(()));
 }
 
-// Bugs caught: 1, False positives: 0
+// A sync that ends before the server has hashed what was edited meanwhile
+// isn't called up to date, and the edited files follow by themselves.
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn files_edited_during_a_sync_follow_once_the_server_has_hashed_them() {
+    let d = Daemon::new();
+    let (id, token) = quick(&d, Scope::Sync);
+    let addr = ready(&d, &token).await;
+    super::spawn_watcher(d.state.clone());
+    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
+    let a = start(&d, addr, &token, "laptop");
+    a.caught_up(&d, 0, "the first sync").await;
+    a.at_rest().await;
+    let before = a.syncs();
+
+    // A sync has its plan before every track is edited, and gets no file
+    // until after.
+    let hashing = d.state.hash_jobs.lock().await;
+    let moving = d.state.moving.write().await;
+    edit(&d, 1);
+    until(&a.lines, "the sync's plan", || {
+        let sync = d.state.sync.sessions.running(id);
+        sync.is_some_and(|sync| sync.totals.is_some())
+    })
+    .await;
+    write_tracks(&d.library, &["GENRE=Edited"]);
+    d.scan();
+    crate::spawn_hashes(d.state.clone());
+    drop(moving);
+    until(&a.lines, "the sync ending without the edited files", || {
+        a.lines.said("still preparing files (3 left)") > 0
+    })
+    .await;
+    assert_eq!(a.syncs(), before);
+
+    drop(hashing);
+    a.caught_up(&d, before, "the edited files").await;
+    assert_eq!(a.stop().await, Ok(()));
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn sync_now_during_a_sync_brings_another_right_after_it() {
+    let d = Daemon::new();
+    let (id, token) = quick(&d, Scope::Sync);
+    let addr = ready(&d, &token).await;
+    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
+    let a = start(&d, addr, &token, "laptop");
+    a.caught_up(&d, 0, "the first sync").await;
+    a.at_rest().await;
+    let before = a.syncs();
+    let requests = d.state.sync.requests.clone();
+    a.lines.as_a_sync_starts(move || {
+        requests.send(id).unwrap();
+    });
+    edit(&d, 1);
+    until(
+        &a.lines,
+        "the sync for the change and the one asked for",
+        || a.syncs() == before + 2,
+    )
+    .await;
+    assert_eq!(a.stop().await, Ok(()));
+}
+
+// Bugs caught: 1, False positives: 1
 // (A network change heard while a sync ran was forgotten, so the server
 // wasn't asked again once the sync was over.)
 #[tokio::test]
 async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
-    let d = Daemon::new("agent-refused");
+    let d = Daemon::new();
     let (first, token) = quick(&d, Scope::Manage);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     until(&a.lines, "the first sync", || a.in_step(&d)).await;
@@ -365,17 +376,18 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     // refused, the new one is found, and the agent carries on.
     let (second, newer) = quick(&d, Scope::Manage);
     std::fs::write(&a.token_file, &newer).unwrap();
-    let store = d.state.auth.store();
-    assert!(store.revoke_device(first, crate::sync::now()).unwrap());
+    let store = &d.state.auth.store;
+    assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
+    // The server tells a removed device nothing more, and closes its stream
+    // within half a minute; the agent asks sooner when the computer wakes.
+    a.feed.wakes.send(()).unwrap();
     until(&a.lines, "carrying on as the new device", || a.in_step(&d)).await;
     assert!(!a.task.is_finished());
 
-    // Revoked with nothing newer to find: it ends, saying why. The server
-    // tells a revoked device nothing more, and closes its stream within
-    // half a minute; the agent asks sooner when the network changes.
-    assert!(store.revoke_device(second, crate::sync::now()).unwrap());
-    a.feed.nudges.send(Nudge::NetworkBack).unwrap();
+    // Removed with nothing newer to find: it ends, saying why.
+    assert!(store.remove_device(second).unwrap());
+    a.feed.wakes.send(()).unwrap();
     until(&a.lines, "the agent ending", || a.task.is_finished()).await;
     assert_eq!(a.task.await.unwrap(), Err(Stop::Refused));
 }
@@ -386,10 +398,9 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
 // first the first sync's end, then the empty sync that can follow it.)
 #[tokio::test]
 async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
-    let d = Daemon::new("agent-missing");
+    let d = Daemon::new();
     let (_, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     let a = start(&d, addr, &token, "disk");
     until(&a.lines, "waiting for the folder", || {
         a.lines.said("Waiting for the folder") > 0
@@ -429,10 +440,9 @@ async fn a_folder_that_isnt_there_is_waited_for_and_never_made() {
 // the folder, and filled it when it was found empty.)
 #[tokio::test]
 async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
-    let d = Daemon::new("agent-emptied");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     // Stopped as soon as the files are there, which may be before the
@@ -462,19 +472,10 @@ async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
-    let d = Daemon::new("agent-off");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    let auto = |enabled| DeviceSettings {
-        auto: AutoSync {
-            enabled,
-            quiet_seconds: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    d.settings(id, auto(false));
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    d.auto_sync(id, |auto| auto.enabled = false);
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
 
@@ -498,40 +499,36 @@ async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
 
     // Turned on in Sync setup: what was left meanwhile arrives, without
     // waiting for the hourly check.
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     a.caught_up(&d, 1, "auto sync turned on").await;
+
+    // Turned off with nothing to sync, it says so, too.
+    let said = a.lines.said("Auto sync is off");
+    d.auto_sync(id, |auto| auto.enabled = false);
+    until(&a.lines, "saying auto sync is off again", || {
+        a.lines.said("Auto sync is off") > said
+    })
+    .await;
     assert_eq!(a.stop().await, Ok(()));
 }
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_sync_that_waits_for_power_still_waits_after_waking() {
-    let d = Daemon::new("agent-wake-held");
+    let d = Daemon::new();
     let (id, token) = d.device(Scope::Sync);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                quiet_seconds: 1,
-                wifi_only: false,
-                charging_only: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    d.auto_sync(id, |auto| {
+        auto.wifi_only = false;
+        auto.charging_only = true;
+    });
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     a.caught_up(&d, 0, "the first sync").await;
     a.at_rest().await;
 
     // On battery, a change waits.
-    a.feed
-        .conditions
-        .send(Conditions::known(false, true))
-        .unwrap();
+    a.feed.conditions.send(ON_BATTERY).unwrap();
     edit(&d, 1);
     until(&a.lines, "waiting for power", || {
         a.lines.said("plugged in") > 0
@@ -541,7 +538,7 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
     // The laptop sleeps and wakes, still on battery: the watch is new and
     // has the device's settings to hear again. What waited still waits.
     for _ in 0..3 {
-        a.feed.nudges.send(Nudge::Woke).unwrap();
+        a.feed.wakes.send(()).unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!a.in_step(&d), "synced on battery after waking");
     }
@@ -554,83 +551,10 @@ async fn a_sync_that_waits_for_power_still_waits_after_waking() {
 
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
-async fn nothing_starts_by_itself_until_the_desktop_has_said_how_things_are() {
-    let d = Daemon::new("agent-unknown");
-    let (_, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
-    // The device syncs on unmetered networks only (the default), and the
-    // desktop hasn't answered yet.
-    let a = start_with(&d, addr, &token, "laptop", Conditions::UNKNOWN);
-    until(&a.lines, "saying it's checking network/power", || {
-        a.lines.said("Checking network") > 0
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        tree(&a.root).is_empty(),
-        "synced before the network was known"
-    );
-    // Metered, it turns out: still nothing.
-    a.feed
-        .conditions
-        .send(Conditions {
-            metered: Some(true),
-            on_battery: None,
-        })
-        .unwrap();
-    until(&a.lines, "waiting for the network", || {
-        a.lines.said("unmetered network") > 0
-    })
-    .await;
-    assert!(tree(&a.root).is_empty());
-    a.feed
-        .conditions
-        .send(Conditions {
-            metered: Some(false),
-            on_battery: None,
-        })
-        .unwrap();
-    a.caught_up(&d, 0, "the network being unmetered").await;
-    assert_eq!(a.stop().await, Ok(()));
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
-async fn auto_sync_turned_off_while_idle_shows_in_the_status() {
-    let d = Daemon::new("agent-off-idle");
-    let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
-    std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
-    let a = start(&d, addr, &token, "laptop");
-    a.caught_up(&d, 0, "the first sync").await;
-    assert_eq!(a.lines.said("Auto sync is off"), 0);
-    d.settings(
-        id,
-        DeviceSettings {
-            auto: AutoSync {
-                enabled: false,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    );
-    until(&a.lines, "saying auto sync is off", || {
-        a.lines.said("Auto sync is off") > 0
-    })
-    .await;
-    assert_eq!(a.stop().await, Ok(()));
-}
-
-// Bugs caught: 0, False positives: 0
-#[tokio::test]
 async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
-    let d = Daemon::new("agent-emptied-running");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     std::fs::create_dir_all(d.dir.join("laptop")).unwrap();
     let a = start(&d, addr, &token, "laptop");
     a.caught_up(&d, 0, "the first sync").await;
@@ -666,10 +590,9 @@ async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
 // Bugs caught: 0, False positives: 0
 #[tokio::test]
 async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() {
-    let d = Daemon::new("agent-wake-off-on");
+    let d = Daemon::new();
     let (id, token) = quick(&d, Scope::Sync);
-    covers_made(&d, &token).await;
-    let addr = serve(&d).await;
+    let addr = ready(&d, &token).await;
     // The device is current as far as the server knows: a first folder
     // holds everything.
     std::fs::create_dir_all(d.dir.join("first")).unwrap();
@@ -680,27 +603,19 @@ async fn a_wake_that_waited_is_still_owed_after_auto_sync_was_off_for_a_while() 
     // Another, empty folder is chosen, on a metered network: the look at
     // it that starting owes has to wait.
     std::fs::create_dir_all(d.dir.join("second")).unwrap();
-    let a = start_with(&d, addr, &token, "second", Conditions::known(true, false));
+    let a = start_with(&d, addr, &token, "second", METERED);
     until(&a.lines, "waiting for the network", || {
         a.lines.said("unmetered network") > 0
     })
     .await;
     // Auto sync is turned off, then on again. The server has nothing
     // pending for the device, so nothing it says would start a sync.
-    let auto = |enabled| DeviceSettings {
-        auto: AutoSync {
-            enabled,
-            quiet_seconds: 1,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    d.settings(id, auto(false));
+    d.auto_sync(id, |auto| auto.enabled = false);
     until(&a.lines, "saying auto sync is off", || {
         a.lines.said("Auto sync is off") > 0
     })
     .await;
-    d.settings(id, auto(true));
+    d.auto_sync(id, |_| ());
     until(&a.lines, "saying auto sync is on again", || {
         a.lines.said("on again") > 0
     })
