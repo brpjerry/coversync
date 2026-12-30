@@ -78,7 +78,7 @@
 		transition: background 200ms;
 	}
 	.switch.on {
-		background: var(--accent);
+		background: var(--switch-on);
 	}
 	.knob {
 		position: absolute;
@@ -87,11 +87,14 @@
 		width: 16px;
 		height: 16px;
 		border-radius: var(--max-radius);
-		background: #fff;
+		background: var(--knob);
 		box-shadow: 0 1px 3px rgb(0 0 0 / calc(0.35 * var(--depth)));
-		transition: transform 260ms var(--ease-spring);
+		transition:
+			transform 260ms var(--ease-spring),
+			background 200ms;
 	}
 	.on .knob {
+		background: var(--knob-on);
 		transform: translateX(16px);
 	}
 </style>

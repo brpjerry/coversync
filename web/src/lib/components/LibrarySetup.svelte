@@ -994,7 +994,7 @@
 		border-radius: inherit;
 		background: linear-gradient(
 			90deg,
-			color-mix(in oklab, var(--accent) 70%, transparent),
+			color-mix(in oklab, var(--accent) calc(100% - 30% * var(--depth)), transparent),
 			var(--accent)
 		);
 		transform-origin: left;

@@ -900,7 +900,11 @@
 		align-items: center;
 		gap: 16px;
 		padding: 20px 22px 16px;
-		background: linear-gradient(to bottom, var(--tint), transparent);
+		background: linear-gradient(
+			to bottom,
+			color-mix(in oklab, var(--tint) calc(100% * var(--depth)), transparent),
+			transparent
+		);
 	}
 	.art {
 		flex: none;
