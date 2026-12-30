@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import type { Album } from '#lib/api.ts';
 	import { GRID_MAX_WIDTH, gridLayout } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
@@ -51,7 +51,11 @@
 			.map((album, i) => ({ album, index: first * cols + i }))
 	);
 
-	/** Staggered entrance on first render; afterwards new cards just fade in. */
+	/**
+	 * Staggered entrance on first render; afterwards new cards just fade in, or
+	 * are there at once while the page scrolls: a card still see-through leaves
+	 * a hole where its placeholder should be.
+	 */
 	let intro = true;
 	/**
 	 * Choose a card's entrance once, when it mounts. Switching it later would
@@ -60,6 +64,7 @@
 	 */
 	function entrance(cell: HTMLElement) {
 		if (intro) cell.classList.add('rise');
+		else if (untrack(() => scrolling)) cell.classList.add('still');
 	}
 	/** No gliding while the width changes (window resize, sidebar collapse). */
 	let settling = $state(true);
@@ -178,6 +183,9 @@
 	.cell:global(.rise) {
 		animation: rise 560ms var(--ease-out) both;
 		animation-delay: calc(var(--i) * 16ms);
+	}
+	.cell:global(.still) {
+		animation: none;
 	}
 	@keyframes appear {
 		from {

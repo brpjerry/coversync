@@ -7,6 +7,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade, scale } from 'svelte/transition';
 	import { coverUrl, type Album } from '#lib/api.ts';
+	import { keepCover } from '#lib/kept-covers.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 
@@ -103,13 +104,16 @@
 					loading="lazy"
 					decoding="async"
 					onload={(e) => {
+						const img = e.currentTarget as HTMLImageElement;
+						// Seen before: no fade.
+						if (keepCover(img.currentSrc)) cached = true;
 						const show = () => (loaded = true);
 						// Shown only once decoded. Chromium otherwise draws the card without the
 						// cover first and adds it when the decoding is done, and that second drawing
 						// could go missing when a fast scroll stopped abruptly (at the top of the
 						// list, or under a new touch): a cover shown without a fade stayed blank
 						// until its card was hovered.
-						(e.currentTarget as HTMLImageElement).decode().then(show, show);
+						img.decode().then(show, show);
 					}}
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
