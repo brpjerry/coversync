@@ -91,7 +91,7 @@
 		overflow: hidden;
 		padding: 6px 10px;
 		border: 1px solid var(--border-strong);
-		border-radius: 9px;
+		border-radius: min(9px, var(--max-radius));
 		background: var(--bg-raised);
 		box-shadow: var(--shadow);
 		color: var(--text);

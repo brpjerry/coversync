@@ -15,7 +15,7 @@
 	class="thumb"
 	style:width="{size}px"
 	style:height="{size}px"
-	style:border-radius="{Math.ceil(size / 5)}px"
+	style:border-radius="min({Math.ceil(size / 5)}px, var(--max-radius))"
 >
 	{#if album.has_cover}
 		<!-- Gone with a moved album: the tile stays, empty. -->

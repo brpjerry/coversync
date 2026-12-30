@@ -368,7 +368,7 @@
 		--gutter-bg: color-mix(in oklab, var(--bg-raised) 95%, var(--text) 5%);
 		display: grid;
 		min-width: 0;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--editor-bg);
 		overflow: hidden;
@@ -534,7 +534,7 @@
 		display: grid;
 		gap: 8px;
 		padding: 14px 16px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13px;
@@ -562,7 +562,7 @@
 		max-width: 100%;
 		overflow-wrap: anywhere;
 		padding: 3px 9px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--bg-raised);
 		font-size: 12px;
@@ -650,7 +650,7 @@
 	}
 	.error-loc {
 		padding: 1px 7px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
 		background: color-mix(in oklab, var(--danger) 12%, transparent);
 		font-family: var(--mono);
@@ -676,7 +676,7 @@
 	.var-chip,
 	.cond-chip {
 		padding: 4px 9px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		border: 1px dashed var(--border-strong);
 		font-family: var(--mono);
 		font-size: 12px;
@@ -719,7 +719,7 @@
 		align-items: baseline;
 		gap: 8px;
 		padding: 6px 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		text-align: left;
 		min-width: 0;
 	}

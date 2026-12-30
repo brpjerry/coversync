@@ -178,7 +178,7 @@
 		border-radius: var(--radius);
 		overflow: hidden;
 		background: var(--tint);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+		box-shadow: 0 1px 2px rgb(0 0 0 / calc(0.3 * var(--depth)));
 		transition:
 			box-shadow 380ms var(--ease-out),
 			scale 220ms var(--ease-out);
@@ -194,8 +194,8 @@
 	.card:hover .cover,
 	.card:focus-within .cover {
 		box-shadow:
-			0 18px 40px -14px color-mix(in oklab, var(--glow) 55%, transparent),
-			0 6px 16px -6px rgb(0 0 0 / 0.5);
+			0 18px 40px -14px color-mix(in oklab, var(--glow) calc(55% * var(--depth)), transparent),
+			0 6px 16px -6px rgb(0 0 0 / calc(0.5 * var(--depth)));
 	}
 	img {
 		width: 100%;
@@ -243,11 +243,11 @@
 		display: grid;
 		place-items: center;
 		padding-left: 2px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		/* Dark ink on the dark theme's pale glow, white on the light theme's deep glow. */
 		color: var(--accent-ink);
 		background: var(--glow);
-		box-shadow: 0 8px 20px -6px rgb(0 0 0 / 0.6);
+		box-shadow: 0 8px 20px -6px rgb(0 0 0 / calc(0.6 * var(--depth)));
 		opacity: 0;
 		transform: translateY(8px) scale(0.6);
 		transition:
@@ -275,11 +275,11 @@
 		place-items: center;
 		width: 24px;
 		height: 24px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 2px solid rgb(255 255 255 / 0.92);
 		background: rgb(0 0 0 / 0.3);
 		color: var(--accent-ink);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
+		box-shadow: 0 2px 8px rgb(0 0 0 / calc(0.4 * var(--depth)));
 		transition:
 			background 160ms,
 			border-color 160ms;
@@ -322,12 +322,12 @@
 		align-items: center;
 		gap: 5px;
 		padding: 3px 8px 3px 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 11.5px;
 		font-weight: 600;
 		color: hsl(40 95% 72%);
 		background: rgb(20 16 6 / 0.72);
-		backdrop-filter: blur(8px);
+		backdrop-filter: blur(calc(8px * var(--depth)));
 		box-shadow: inset 0 0 0 1px hsl(40 90% 60% / 0.35);
 		white-space: nowrap;
 		overflow: hidden;
@@ -339,12 +339,12 @@
 		bottom: 10px;
 		display: flex;
 		padding: 5px 6px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		/* It is dark in both themes, so it takes the dark one's accent. */
 		color-scheme: dark;
 		color: var(--glow);
 		background: rgb(0 0 0 / 0.75);
-		backdrop-filter: blur(8px);
+		backdrop-filter: blur(calc(8px * var(--depth)));
 	}
 
 	.meta {

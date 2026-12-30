@@ -135,9 +135,9 @@
 		align-items: center;
 		gap: 20px;
 		padding: 0 18px 0 12px;
-		border-radius: 20px;
-		background: color-mix(in oklab, var(--bg-raised) 82%, transparent);
-		backdrop-filter: saturate(1.8) blur(28px);
+		border-radius: min(20px, var(--max-radius));
+		background: color-mix(in oklab, var(--bg-raised) calc(100% - 18% * var(--depth)), transparent);
+		backdrop-filter: saturate(1.8) blur(calc(28px * var(--depth)));
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow);
 	}
@@ -167,8 +167,8 @@
 	:global(::view-transition-new(player)) {
 		animation: none;
 		mix-blend-mode: normal;
-		border-radius: 20px;
-		backdrop-filter: saturate(1.8) blur(28px);
+		border-radius: min(20px, var(--max-radius));
+		backdrop-filter: saturate(1.8) blur(calc(28px * var(--depth)));
 	}
 	.np {
 		display: flex;
@@ -176,7 +176,7 @@
 		gap: 12px;
 		min-width: 0;
 		text-align: left;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		padding: 6px;
 		transition: background 160ms;
 	}
@@ -190,10 +190,10 @@
 		flex: none;
 		width: 56px;
 		height: 56px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		overflow: hidden;
 		background: var(--surface-hover);
-		box-shadow: 0 6px 16px -6px rgb(0 0 0 / 0.6);
+		box-shadow: 0 6px 16px -6px rgb(0 0 0 / calc(0.6 * var(--depth)));
 	}
 	.art img {
 		width: 100%;
@@ -234,7 +234,7 @@
 		place-items: center;
 		width: 40px;
 		height: 40px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--text);
 		color: var(--bg);
 		transition: transform 220ms var(--ease-spring);

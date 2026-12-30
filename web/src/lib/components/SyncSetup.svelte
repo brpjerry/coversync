@@ -503,7 +503,7 @@
 		place-items: center;
 		width: 36px;
 		height: 36px;
-		border-radius: 11px;
+		border-radius: min(11px, var(--max-radius));
 		background: var(--surface-hover);
 		color: var(--text-2);
 	}

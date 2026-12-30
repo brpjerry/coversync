@@ -2,7 +2,7 @@
 	color-scheme: dark;
 	--bg: #0a0b0e;
 	--bg-raised: #121419;
-	--bg-overlay: rgb(10 11 14 / 0.72);
+	--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 28% * var(--depth)), transparent);
 	--surface: rgb(255 255 255 / 0.045);
 	--surface-hover: rgb(255 255 255 / 0.08);
 	--border: rgb(255 255 255 / 0.08);
@@ -19,9 +19,16 @@
 	--warn-text: color-mix(in oklab, hsl(40 90% 70%) 85%, var(--text));
 	--warn-surface: hsl(40 90% 60% / 0.1);
 	--warn-border: hsl(40 90% 60% / 0.3);
-	--radius: 14px;
-	--radius-sm: 9px;
-	--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -8px rgb(0 0 0 / 0.55);
+	/* The largest corner a theme allows: `min(14px, var(--max-radius))`, or `var(--max-radius)`
+	   alone for a pill. What must stay a circle has 50%. */
+	--max-radius: 999px;
+	/* 1 for shadows, frosted glass and glows, 0 for flat, solid surfaces. */
+	--depth: 1;
+	--radius: min(14px, var(--max-radius));
+	--radius-sm: min(9px, var(--max-radius));
+	--shadow:
+		0 1px 2px rgb(0 0 0 / calc(0.4 * var(--depth))),
+		0 12px 32px -8px rgb(0 0 0 / calc(0.55 * var(--depth)));
 	--scroll-thumb: rgb(255 255 255 / 0.16);
 	--scroll-thumb-hover: rgb(255 255 255 / 0.3);
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -46,7 +53,7 @@
 		color-scheme: light;
 		--bg: #f5f5f7;
 		--bg-raised: #ffffff;
-		--bg-overlay: rgb(245 245 247 / 0.75);
+		--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 25% * var(--depth)), transparent);
 		--surface: rgb(0 0 0 / 0.04);
 		--surface-hover: rgb(0 0 0 / 0.07);
 		--border: rgb(0 0 0 / 0.08);
@@ -61,7 +68,9 @@
 		--warn-text: hsl(30 60% 24%);
 		--warn-surface: hsl(42 95% 55% / 0.16);
 		--warn-border: hsl(38 85% 45% / 0.4);
-		--shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 12px 32px -10px rgb(0 0 0 / 0.22);
+		--shadow:
+			0 1px 2px rgb(0 0 0 / calc(0.08 * var(--depth))),
+			0 12px 32px -10px rgb(0 0 0 / calc(0.22 * var(--depth)));
 		--scroll-thumb: rgb(0 0 0 / 0.2);
 		--scroll-thumb-hover: rgb(0 0 0 / 0.36);
 	}
@@ -105,7 +114,7 @@ button {
 :focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
-	border-radius: 6px;
+	border-radius: min(6px, var(--max-radius));
 }
 
 ::selection {
@@ -137,7 +146,7 @@ button {
 		   takes the pointer. */
 		background-clip: content-box;
 		border: 3px solid transparent;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 	}
 	html::-webkit-scrollbar-thumb {
 		border-width: 4px;
@@ -203,7 +212,7 @@ button {
 			hsl(30 90% 66%),
 			hsl(252 85% 74%)
 		);
-	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
+	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / calc(0.6 * var(--depth)));
 }
 /* The tinted square with an icon at the head of a card or dialog. */
 .card-icon {
@@ -212,7 +221,7 @@ button {
 	flex: none;
 	width: 40px;
 	height: 40px;
-	border-radius: 12px;
+	border-radius: min(12px, var(--max-radius));
 	color: var(--accent);
 	background: color-mix(in oklab, var(--accent) 14%, transparent);
 }
@@ -231,7 +240,7 @@ button {
 .pill {
 	flex: none;
 	padding: 1px 8px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-size: 11.5px;
 	font-weight: 600;
 	color: var(--text-3);
@@ -240,7 +249,7 @@ button {
 /* A progress bar: its span is filled up to --p, from 0 to 1. */
 .progress-bar {
 	height: 6px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	background: var(--surface-hover);
 	overflow: hidden;
 }
@@ -261,7 +270,7 @@ button {
 	gap: 0.5em;
 	height: 38px;
 	padding: 0 16px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-weight: 560;
 	font-size: 14px;
 	background: var(--surface);
@@ -304,7 +313,7 @@ button {
 .act {
 	flex: none;
 	padding: 4px 10px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--accent);
@@ -321,7 +330,7 @@ button {
 	align-content: start;
 	gap: 4px;
 	padding: 14px 40px 16px 16px;
-	border-radius: 14px;
+	border-radius: min(14px, var(--max-radius));
 	border: 1px solid var(--border);
 	background: var(--surface);
 	cursor: pointer;
@@ -348,7 +357,7 @@ button {
 	margin: 0;
 	width: 18px;
 	height: 18px;
-	border-radius: 999px;
+	border-radius: 50%;
 	border: 1.5px solid var(--border-strong);
 	background: var(--bg);
 	cursor: pointer;
@@ -377,7 +386,7 @@ input[type='checkbox'] {
 	margin: 0;
 	width: 18px;
 	height: 18px;
-	border-radius: 6px;
+	border-radius: min(6px, var(--max-radius));
 	border: 1.5px solid var(--border-strong);
 	background: var(--bg);
 	display: grid;
@@ -510,7 +519,7 @@ input[type='number'] {
 	display: flex;
 	gap: 10px;
 	padding: 12px 14px;
-	border-radius: 14px;
+	border-radius: min(14px, var(--max-radius));
 	background: var(--warn-surface);
 	border: 1px solid var(--warn-border);
 	color: var(--warn-text);
@@ -530,7 +539,7 @@ input[type='number'] {
 	place-items: center;
 	width: 36px;
 	height: 36px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	color: var(--text-2);
 	transition:
 		background 160ms,
@@ -600,9 +609,9 @@ input[type='number'] {
 .float-bar {
 	display: flex;
 	align-items: center;
-	border-radius: 999px;
-	background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
-	backdrop-filter: blur(18px);
+	border-radius: var(--max-radius);
+	background: color-mix(in oklab, var(--bg-raised) calc(100% - 12% * var(--depth)), transparent);
+	backdrop-filter: blur(calc(18px * var(--depth)));
 	border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
 	box-shadow:
 		var(--shadow),
@@ -614,7 +623,7 @@ input[type='number'] {
 		right: 0;
 		border-radius: 0;
 		border-width: 1px 0 0;
-		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
+		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / calc(0.5 * var(--depth)));
 	}
 }
 

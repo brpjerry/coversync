@@ -193,8 +193,8 @@
 		grid-template-rows: auto minmax(0, 1fr);
 		max-height: min(460px, calc(100dvh - var(--topbar-h) - var(--dock, 0px) - 48px));
 		border-radius: var(--radius);
-		background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
-		backdrop-filter: blur(16px);
+		background: color-mix(in oklab, var(--bg-raised) calc(100% - 8% * var(--depth)), transparent);
+		backdrop-filter: blur(calc(16px * var(--depth)));
 		border: 1px solid var(--border-strong);
 		box-shadow: var(--shadow);
 		font-size: 13.5px;

@@ -30,7 +30,7 @@
 		justify-self: start;
 		display: inline-flex;
 		padding: 3px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -39,7 +39,7 @@
 		align-items: center;
 		gap: 5px;
 		padding: 5px 12px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13px;
 		font-weight: 560;
 		color: var(--text-2);

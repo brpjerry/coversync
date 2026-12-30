@@ -58,7 +58,7 @@
 		gap: 7px;
 		height: 36px;
 		padding: 0 9px 0 11px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13.5px;

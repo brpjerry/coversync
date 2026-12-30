@@ -129,7 +129,7 @@
 		background:
 			radial-gradient(
 				60rem 36rem at 50% -10%,
-				color-mix(in oklab, var(--accent) 16%, transparent),
+				color-mix(in oklab, var(--accent) calc(16% * var(--depth)), transparent),
 				transparent 70%
 			),
 			var(--bg);
@@ -137,12 +137,12 @@
 	/* Over the app: its page shows through, frosted. */
 	.login.over {
 		background: var(--bg-overlay);
-		backdrop-filter: blur(22px) saturate(1.2);
+		backdrop-filter: blur(calc(22px * var(--depth))) saturate(1.2);
 	}
 	.card {
 		width: min(100%, 380px);
 		padding: 30px 28px 24px;
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow);
@@ -182,7 +182,7 @@
 	pre {
 		margin: 0 0 4px;
 		padding: 12px 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		overflow-x: auto;
@@ -197,7 +197,7 @@
 		display: flex;
 		align-items: center;
 		height: 44px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		color: var(--text-3);

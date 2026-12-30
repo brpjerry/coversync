@@ -34,7 +34,7 @@
 		display: block;
 		width: 100%;
 		height: auto;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 	}
 	rect {
 		fill: #fff;

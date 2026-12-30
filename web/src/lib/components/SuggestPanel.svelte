@@ -904,7 +904,7 @@
 		min-width: 0;
 		gap: 10px;
 		padding: 14px 16px 16px;
-		border-radius: 16px;
+		border-radius: min(16px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--accent) 28%, var(--border));
 		background: color-mix(in oklab, var(--accent) 6%, var(--surface));
 	}
@@ -919,7 +919,7 @@
 		place-items: center;
 		width: 34px;
 		height: 34px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		color: var(--accent);
 		background: color-mix(in oklab, var(--accent) 16%, transparent);
 	}
@@ -976,7 +976,7 @@
 		display: block;
 		height: 3px;
 		margin-top: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		overflow: hidden;
 		background: color-mix(in oklab, var(--accent) 15%, transparent);
 	}
@@ -1138,7 +1138,7 @@
 		align-items: center;
 		gap: 10px;
 		padding: 5px 8px;
-		border-radius: 9px;
+		border-radius: min(9px, var(--max-radius));
 		font-size: 13px;
 		cursor: pointer;
 		transition: background 140ms;
@@ -1217,7 +1217,7 @@
 		width: 100%;
 		height: 100%;
 		margin: 0;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		background: none;
 		outline: none;
 		text-overflow: ellipsis;
@@ -1283,7 +1283,7 @@
 		align-items: center;
 		gap: 3px;
 		padding: 1px 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 11px;
 		color: var(--text-3);
 		background: var(--surface-hover);
@@ -1301,7 +1301,7 @@
 		display: grid;
 		width: 48px;
 		height: 48px;
-		border-radius: 7px;
+		border-radius: min(7px, var(--max-radius));
 		overflow: hidden;
 		background: var(--surface);
 		box-shadow: 0 0 0 1px var(--border);

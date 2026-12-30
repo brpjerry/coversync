@@ -36,10 +36,10 @@
 
 <style>
 	.card {
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+		box-shadow: 0 1px 2px rgb(0 0 0 / calc(0.2 * var(--depth)));
 		overflow: clip;
 	}
 	.card-head {

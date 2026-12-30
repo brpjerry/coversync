@@ -606,7 +606,7 @@
 	.dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--accent);
 	}
 	.editor :global(.input)::placeholder {
@@ -698,7 +698,7 @@
 		gap: 3px;
 		margin-left: auto;
 		padding: 1px 6px 1px 2px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		font-size: 11.5px;
 		font-weight: 550;
 		color: var(--text-3);

@@ -158,7 +158,7 @@
 		gap: 10px;
 		height: 44px;
 		padding: 0 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text-3);
