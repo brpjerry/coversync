@@ -142,6 +142,7 @@ fn main() -> ExitCode {
         origin: pages::ORIGIN.to_owned(),
         bridge_url: pages::BRIDGE.to_owned(),
         settings_url: pages::SETTINGS.to_owned(),
+        theme: App::get().theme(),
     };
     let status = qt::run(&options);
     drop(listening);

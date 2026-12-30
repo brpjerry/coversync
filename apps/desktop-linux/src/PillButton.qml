@@ -11,7 +11,7 @@ Rectangle {
 
     width: label.implicitWidth + 32
     height: 38
-    radius: height / 2
+    radius: Math.min(height / 2, look.maxRadius)
     color: {
         if (primary)
             return area.containsMouse ? Qt.tint(look.accent, "#1fffffff") : look.accent;
@@ -32,7 +32,7 @@ Rectangle {
     Rectangle {
         anchors.fill: parent
         anchors.margins: -4
-        radius: height / 2
+        radius: Math.min(height / 2, button.look.maxRadius)
         visible: button.activeFocus
         color: "transparent"
         border.width: 2

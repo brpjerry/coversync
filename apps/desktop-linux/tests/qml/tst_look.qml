@@ -28,6 +28,20 @@ Item {
         }
 
         // Bugs caught: 0, False positives: 0
+        function test_theme_is_the_one_picked() {
+            uiLook.dark = false;
+            compare(uiLook.page, "#f5f5f7");
+            verify(uiLook.shadows && uiLook.maxRadius > 100);
+            // Dark on a light desktop, too.
+            uiLook.theme = "oled";
+            compare(uiLook.page, "#000000");
+            verify(!uiLook.shadows);
+            compare(tip.radius, 4);
+            uiLook.theme = "default";
+            compare(uiLook.page, "#f5f5f7");
+        }
+
+        // Bugs caught: 0, False positives: 0
         function test_tooltip_stays_in_the_window() {
             tip.show("Short", 100, 100);
             verify(tip.visible);

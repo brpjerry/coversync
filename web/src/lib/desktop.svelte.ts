@@ -14,7 +14,7 @@
 import { hello } from './api';
 
 /** The features this UI knows how to use. */
-export type AppFeature = 'notify' | 'settings';
+export type AppFeature = 'notify' | 'settings' | 'theme';
 
 /** The version of the app's interface this UI speaks. */
 const VERSION = '1';
@@ -35,6 +35,8 @@ async function command<T>(name: string, args: Record<string, unknown> = {}): Pro
 class DesktopApp {
 	#features = $state<ReadonlySet<string>>(new Set());
 	#asking: Promise<void> | undefined;
+	/** The theme the app keeps, once one has been picked. */
+	theme: string | null = null;
 
 	/** Whether the page is in an app that offers `feature`. False in a browser, and until the app has answered. */
 	has(feature: AppFeature) {
@@ -62,12 +64,19 @@ class DesktopApp {
 		await command('open-settings');
 	}
 
+	/** Give the app the theme to keep, and to draw its own menus and pages in. Only in an app that lists `theme`. */
+	async setTheme(theme: string): Promise<void> {
+		this.theme = theme;
+		await command('set-theme', { theme });
+	}
+
 	async #ask() {
 		const { app } = await hello();
 		const speaks = app?.split(',').some((version) => version.trim() === VERSION);
 		if (!speaks) return;
-		const answer = await command<{ features?: unknown }>('capabilities');
+		const answer = await command<{ features?: unknown; theme?: string | null }>('capabilities');
 		const features = Array.isArray(answer.features) ? answer.features : [];
+		this.theme = answer.theme ?? null;
 		this.#features = new Set(features.filter((feature) => typeof feature === 'string'));
 	}
 }

@@ -87,14 +87,14 @@
 		width: 16px;
 		height: 16px;
 		border-radius: var(--max-radius);
-		background: var(--knob);
+		background: var(--switch-knob);
 		box-shadow: 0 1px 3px rgb(0 0 0 / calc(0.35 * var(--depth)));
 		transition:
 			transform 260ms var(--ease-spring),
 			background 200ms;
 	}
 	.on .knob {
-		background: var(--knob-on);
+		background: var(--switch-knob-on);
 		transform: translateX(16px);
 	}
 </style>

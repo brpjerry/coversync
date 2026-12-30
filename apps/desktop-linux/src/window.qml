@@ -6,6 +6,7 @@
 //   appStoragePath  where the view keeps local storage and the like
 //   appCachePath    where it keeps its HTTP cache
 //   settingsUrl     the app's settings page
+//   appTheme        the theme to start in (Look.qml)
 // and then gives the view its first page.
 import QtQuick
 import QtQuick.Effects
@@ -14,10 +15,8 @@ import QtWebEngine
 Window {
     id: window
 
-    // The fallback page's colours (ui/fallback.css), for what shows before a page has drawn, and the settings
-    // page's (ui/settings.css), for the card it's on.
-    readonly property color pageColor: uiLook.dark ? "#0a0b0e" : "#f5f5f7"
-    readonly property color cardColor: uiLook.dark ? "#17181c" : "#ffffff"
+    // Changed when another is picked in the server's UI (cpp/shell.cpp).
+    property string theme: appTheme
 
     width: 1280
     height: 860
@@ -25,10 +24,12 @@ Window {
     minimumHeight: 480
     visible: true
     title: "coversync"
-    color: pageColor
+    color: uiLook.page
 
     Look {
         id: uiLook
+
+        theme: window.theme
     }
 
     // The web view, once there is one (see viewLoader).
@@ -161,7 +162,7 @@ Window {
 
             objectName: "view"
             focus: true
-            backgroundColor: window.pageColor
+            backgroundColor: uiLook.page
             // Nothing else of the view's may be set before this takes effect (so no plain values for its settings
             // here: they'd be applied first, to a view on the default profile, and changing the profile then crashes).
             profile: prototype.instance()
@@ -307,6 +308,7 @@ Window {
         }
 
         RectangularShadow {
+            visible: uiLook.shadows
             anchors.fill: settingsCard
             radius: settingsCard.radius
             offset.y: 40
@@ -320,8 +322,8 @@ Window {
             anchors.centerIn: parent
             width: Math.min(600, parent.width - 48)
             height: Math.min(640, parent.height - 48)
-            radius: 24
-            color: window.cardColor
+            radius: Math.min(24, uiLook.maxRadius)
+            color: uiLook.card
             border.color: uiLook.borderStrong
 
             // Keeps clicks on the card's edge from closing it.
@@ -347,7 +349,7 @@ Window {
 
         WebEngineView {
             focus: true
-            backgroundColor: window.cardColor
+            backgroundColor: uiLook.card
             // The same profile, set before anything else of the view's (see the view above).
             profile: prototype.instance()
 

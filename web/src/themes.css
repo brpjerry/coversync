@@ -37,8 +37,8 @@
 	--scroll-thumb-hover: rgb(255 255 255 / 0.3);
 	/* A switch's track when it's on, and its knob. */
 	--switch-on: var(--accent);
-	--knob: #ffffff;
-	--knob-on: #ffffff;
+	--switch-knob: #ffffff;
+	--switch-knob-on: #ffffff;
 	/* An album's color without a cover. */
 	--no-cover: #7c8aa5;
 	/* The folder structure's syntax. */
@@ -102,8 +102,8 @@
 	--max-radius: 4px;
 	--depth: 0;
 	--switch-on: #734948;
-	--knob: var(--text-2);
-	--knob-on: var(--accent);
+	--switch-knob: var(--text-2);
+	--switch-knob-on: var(--accent);
 	--no-cover: #a0a0a0;
 	--hl-kw: #c792ea;
 	--hl-str: #7bd88f;

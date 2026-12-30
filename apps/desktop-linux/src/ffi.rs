@@ -28,6 +28,8 @@ pub mod qt {
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
+        /// The theme the window draws in.
+        theme: String,
     }
 
     /// A two-finger movement, as the window saw it: when (the device's time
@@ -95,6 +97,9 @@ pub mod qt {
         /// Takes the settings page away again.
         fn close_settings();
 
+        /// Draws the window in `theme`.
+        fn set_theme(theme: &str);
+
         /// Opens the desktop's folder chooser. `folder_chosen(id, …)`
         /// follows.
         fn choose_folder(id: u64);
@@ -109,7 +114,7 @@ pub mod qt {
         fn app_page_type(path: &str) -> &'static str;
 
         /// That page's bytes.
-        fn app_page_body(path: &str) -> &'static [u8];
+        fn app_page_body(path: &str) -> Vec<u8>;
 
         /// A command from a page (`body`, JSON), to answer with
         /// `bridge_reply(id, …)`. `initiator` is the origin that sent it and
@@ -160,8 +165,8 @@ fn app_page_type(path: &str) -> &'static str {
     pages::find(path).map_or("", |page| page.content_type)
 }
 
-fn app_page_body(path: &str) -> &'static [u8] {
-    pages::find(path).map_or(&[], |page| page.body)
+fn app_page_body(path: &str) -> Vec<u8> {
+    pages::find(path).map_or_else(Vec::new, |page| page.body(&App::get().theme()))
 }
 
 fn bridge_request(id: u64, initiator: &str, page: &str, body: &[u8]) {
