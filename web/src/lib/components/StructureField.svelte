@@ -359,10 +359,6 @@
 	}
 
 	.editor {
-		--hl-kw: hsl(330 78% 74%);
-		--hl-str: hsl(150 58% 60%);
-		--hl-op: hsl(38 90% 68%);
-		--hl-flag: hsl(198 82% 72%);
 		--editor-bg: var(--surface);
 		/* Solid opaque background so horizontally scrolled lines never bleed through the sticky gutter. */
 		--gutter-bg: color-mix(in oklab, var(--bg-raised) 95%, var(--text) 5%);
@@ -376,14 +372,6 @@
 			border-color 160ms,
 			background 160ms,
 			box-shadow 200ms;
-	}
-	@media (prefers-color-scheme: light) {
-		.editor {
-			--hl-kw: hsl(330 68% 42%);
-			--hl-str: hsl(152 60% 30%);
-			--hl-op: hsl(32 82% 36%);
-			--hl-flag: hsl(198 78% 34%);
-		}
 	}
 	.editor:focus-within {
 		--editor-bg: var(--bg-raised);

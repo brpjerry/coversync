@@ -385,6 +385,8 @@ This is an early-stage project designed for a single user with a password (see
 - **Appearance**: configures which sorts appear in the sort menu, which tags the
   sidebar filters by (plus its Library group: Needs attention and Collection),
   and cover size.
+  It also has the theme, which each browser keeps for itself: Default follows
+  the system's light or dark, and OLED is flat, on true black.
 - **Sync** (with the [Linux app](#desktop-app), the [sync agent](#sync-agent)
   for desktops and laptops, and the [Android app](#android-app)): devices pair
   with the server from Sync setup, each with its own

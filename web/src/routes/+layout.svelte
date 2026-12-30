@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import '@fontsource-variable/inter';
+	import '../themes.css';
 	import '../app.css';
 	import favicon from '#lib/assets/favicon.svg';
 	import Login from '#lib/components/Login.svelte';

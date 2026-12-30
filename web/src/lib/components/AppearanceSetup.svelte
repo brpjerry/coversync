@@ -3,6 +3,7 @@
 	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+	import Palette from '@lucide/svelte/icons/palette';
 	import Image from '@lucide/svelte/icons/image';
 	import type { Album } from '#lib/api.ts';
 	import {
@@ -17,6 +18,7 @@
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import Slider from './Slider.svelte';
 	import TagListEditor from './TagListEditor.svelte';
+	import ThemePicker from './ThemePicker.svelte';
 
 	interface Props {
 		back: Back;
@@ -39,10 +41,22 @@
 
 <SetupPane title="Appearance" {back} store={appearance} name="appearance settings">
 	<SetupCard
+		id="theme-title"
+		icon={Palette}
+		title="Theme"
+		description="For this device only. Applies right away."
+	>
+		<div class="card-body">
+			<ThemePicker />
+		</div>
+	</SetupCard>
+
+	<SetupCard
 		id="size-title"
 		icon={LayoutGrid}
 		title="Cover art size"
 		description="Covers in each row scale slightly to fill the available width."
+		delay={60}
 	>
 		<div class="card-body sizing">
 			<div class="size-row">
@@ -89,7 +103,7 @@
 		icon={ArrowDownUp}
 		title="Sort menu"
 		description="Tags shown in the top bar sort menu, in order."
-		delay={60}
+		delay={120}
 	>
 		<div class="card-body">
 			<TagListEditor
@@ -107,7 +121,7 @@
 		icon={ListFilter}
 		title="Tag filters"
 		description="Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using the separator and name-splitting phrases configured in Library setup."
-		delay={120}
+		delay={180}
 	>
 		<div class="card-body">
 			<TagListEditor

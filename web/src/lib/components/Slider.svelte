@@ -137,7 +137,7 @@
 		width: var(--knob);
 		height: var(--knob);
 		margin-left: calc(var(--knob) / -2);
-		border-radius: var(--max-radius);
+		border-radius: 50%;
 		background: var(--text);
 		box-shadow: 0 2px 6px rgb(0 0 0 / calc(0.5 * var(--depth)));
 		transform: scale(0);
