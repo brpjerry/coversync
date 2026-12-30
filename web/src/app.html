@@ -1,9 +1,13 @@
 <!doctype html>
-<html lang="en" style="scrollbar-gutter: stable">
+<html lang="en" data-theme="default" style="scrollbar-gutter: stable">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<script>
+			// The theme picked in this browser (lib/theme.svelte.ts), before anything is drawn.
+			document.documentElement.dataset.theme = localStorage.getItem('coversync.theme') ?? 'default';
+		</script>
 		%sveltekit.head%
 	</head>
 	<body>
