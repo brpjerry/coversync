@@ -114,7 +114,7 @@
 	.track {
 		width: 100%;
 		height: 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border-strong);
 		overflow: hidden;
 		transition: height 180ms var(--ease-out);
@@ -137,9 +137,9 @@
 		width: var(--knob);
 		height: var(--knob);
 		margin-left: calc(var(--knob) / -2);
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--text);
-		box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+		box-shadow: 0 2px 6px rgb(0 0 0 / calc(0.5 * var(--depth)));
 		transform: scale(0);
 		transition: transform 200ms var(--ease-spring);
 	}

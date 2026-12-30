@@ -367,10 +367,10 @@
 		position: relative;
 		max-width: 1080px;
 		margin: 0 auto;
-		border-radius: 28px;
+		border-radius: min(28px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.7);
+		box-shadow: 0 40px 120px -30px rgb(0 0 0 / calc(0.7 * var(--depth)));
 		overflow: clip;
 		isolation: isolate;
 	}
@@ -381,6 +381,7 @@
 		z-index: -1;
 		background: var(--tint);
 		overflow: hidden;
+		opacity: var(--depth);
 	}
 	/* Blurred at an eighth of its size, then scaled up: the picture of a full-size image
 	   scaled by 1.3 about its centre with a 60px blur, but a blurred cover has no detail to
@@ -390,7 +391,7 @@
 		width: 12.5%;
 		height: 12.5%;
 		object-fit: cover;
-		filter: blur(7.5px) saturate(1.4);
+		filter: blur(calc(7.5px * var(--depth))) saturate(1.4);
 		opacity: 0.55;
 		transform-origin: 0 0;
 		transform: translate(-120%, -120%) scale(10.4);
@@ -408,7 +409,7 @@
 		z-index: 2;
 		background: rgb(0 0 0 / 0.25);
 		color: #fff;
-		backdrop-filter: blur(10px);
+		backdrop-filter: blur(calc(10px * var(--depth)));
 	}
 
 	.hero {
@@ -429,7 +430,7 @@
 		border-radius: var(--radius);
 		overflow: hidden;
 		background: var(--tint) center / cover;
-		box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.75);
+		box-shadow: 0 30px 60px -20px rgb(0 0 0 / calc(0.75 * var(--depth)));
 	}
 	.hero-cover img {
 		position: absolute;
@@ -523,7 +524,7 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 3px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -536,7 +537,7 @@
 		gap: 6px;
 		height: 36px;
 		padding: 0 16px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13.5px;
 		font-weight: 560;
 		color: var(--text-2);
@@ -555,7 +556,7 @@
 		bottom: 3px;
 		left: 3px;
 		width: calc(50% - 3px);
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface-hover);
 		box-shadow: inset 0 0 0 1px var(--border-strong);
 		transition: transform 380ms var(--ease-out);
@@ -578,7 +579,7 @@
 		gap: 10px;
 		margin: 8px 0 14px;
 		padding: 8px 8px 8px 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		font-size: 13.5px;
 		color: var(--text-2);
 		background: linear-gradient(var(--warn-surface) 0 0) var(--bg-raised);
@@ -591,7 +592,7 @@
 	.elsewhere .link {
 		margin-left: auto;
 		padding: 4px 10px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13px;
 		font-weight: 600;
 		color: var(--accent);
@@ -626,7 +627,7 @@
 		align-items: center;
 		gap: 12px;
 		padding: 9px 16px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		text-align: left;
 		transition: background 140ms;
 	}
@@ -741,7 +742,7 @@
 	}
 	.skeleton span {
 		height: 36px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		animation-delay: calc(var(--i) * 60ms);
 	}
 

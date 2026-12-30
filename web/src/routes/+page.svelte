@@ -1941,7 +1941,7 @@
 	   whole time the cover moves, and WebKitGTK draws again on every frame,
 	   while the sheet scrolls. */
 	.page.behind {
-		filter: blur(18px) saturate(1.2);
+		filter: blur(calc(18px * var(--depth))) saturate(1.2);
 	}
 	/* While the cover moves the blur comes and goes with the sheet (see app.css). */
 	:global(:root:active-view-transition) .page {
@@ -1969,7 +1969,7 @@
 		inset: 0;
 		z-index: 25;
 		background: rgb(0 0 0 / 0.45);
-		backdrop-filter: blur(2px);
+		backdrop-filter: blur(calc(2px * var(--depth)));
 	}
 	/* Select in the top bar, while albums are being selected. */
 	.select-btn.on {
@@ -1987,7 +1987,7 @@
 		display: grid;
 		padding: 20px;
 		background: color-mix(in oklab, var(--bg) 80%, transparent);
-		backdrop-filter: blur(10px);
+		backdrop-filter: blur(calc(10px * var(--depth)));
 		pointer-events: none;
 	}
 	.drop-box {
@@ -1996,7 +1996,7 @@
 		justify-items: center;
 		gap: 6px;
 		padding: 24px;
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		border: 2px dashed color-mix(in oklab, var(--accent) 70%, transparent);
 		background: color-mix(in oklab, var(--accent) 8%, transparent);
 		text-align: center;
@@ -2007,7 +2007,7 @@
 		width: 72px;
 		height: 72px;
 		margin-bottom: 10px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		color: var(--accent);
 		background: color-mix(in oklab, var(--accent) 16%, transparent);
 	}
@@ -2044,7 +2044,7 @@
 	.ghost b {
 		height: 12px;
 		width: 80%;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 	}
 	.ghost b:last-child {
 		width: 55%;

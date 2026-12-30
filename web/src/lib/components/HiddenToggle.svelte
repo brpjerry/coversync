@@ -26,7 +26,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 5px 11px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-size: 12.5px;

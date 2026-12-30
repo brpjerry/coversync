@@ -141,7 +141,7 @@
 	}
 	.ac-option {
 		padding: 7px 10px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		cursor: pointer;
 		transition: background 100ms;
 	}

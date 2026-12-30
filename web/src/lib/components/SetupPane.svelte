@@ -71,7 +71,7 @@
 		place-items: center;
 		width: 40px;
 		height: 40px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text-2);
@@ -110,7 +110,7 @@
 	.setup :global(.suggestion) {
 		max-width: 100%;
 		padding: 5px 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-family: var(--mono);
@@ -138,7 +138,7 @@
 		align-items: center;
 		gap: 10px;
 		padding: 14px 16px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
 		color: var(--text-2);
 	}
@@ -146,14 +146,14 @@
 		display: grid;
 		gap: 14px;
 		padding: 24px;
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--bg-raised);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+		box-shadow: 0 1px 2px rgb(0 0 0 / calc(0.2 * var(--depth)));
 	}
 	.skeleton span {
 		height: 22px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 	}
 	.skeleton span:first-child {
 		width: 40%;

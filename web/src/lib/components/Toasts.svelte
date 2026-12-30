@@ -69,9 +69,9 @@
 		gap: 10px;
 		max-width: 420px;
 		padding: 10px 10px 10px 14px;
-		border-radius: 14px;
-		background: color-mix(in oklab, var(--bg-raised) 90%, transparent);
-		backdrop-filter: blur(16px);
+		border-radius: min(14px, var(--max-radius));
+		background: color-mix(in oklab, var(--bg-raised) calc(100% - 10% * var(--depth)), transparent);
+		backdrop-filter: blur(calc(16px * var(--depth)));
 		border: 1px solid var(--border-strong);
 		box-shadow: var(--shadow);
 		font-size: 13.5px;

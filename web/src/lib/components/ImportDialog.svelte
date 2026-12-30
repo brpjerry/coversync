@@ -908,11 +908,11 @@
 		place-items: center;
 		width: 72px;
 		height: 72px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		overflow: hidden;
 		background: var(--surface-hover);
 		color: var(--text-3);
-		box-shadow: 0 10px 24px -10px rgb(0 0 0 / 0.7);
+		box-shadow: 0 10px 24px -10px rgb(0 0 0 / calc(0.7 * var(--depth)));
 	}
 	.art img {
 		width: 100%;
@@ -954,7 +954,7 @@
 		align-items: center;
 		margin: 0 22px;
 		padding: 12px 14px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: color-mix(in oklab, var(--danger) 8%, var(--surface));
 		border: 1px solid color-mix(in oklab, var(--danger) 30%, transparent);
 		font-size: 13.5px;
@@ -981,7 +981,7 @@
 	.meter {
 		grid-column: 1 / -1;
 		height: 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border);
 		overflow: hidden;
 	}
@@ -1017,7 +1017,7 @@
 		align-items: center;
 		gap: 14px;
 		padding: 12px 14px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		border: 1px dashed var(--border-strong);
 		background: var(--surface);
 		transition:
@@ -1038,7 +1038,7 @@
 		flex: none;
 		width: 56px;
 		height: 56px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: var(--surface-hover);
 		color: var(--text-3);
 	}
@@ -1046,9 +1046,9 @@
 		flex: none;
 		width: 56px;
 		height: 56px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		object-fit: cover;
-		box-shadow: 0 8px 18px -10px rgb(0 0 0 / 0.7);
+		box-shadow: 0 8px 18px -10px rgb(0 0 0 / calc(0.7 * var(--depth)));
 	}
 	.art-text {
 		flex: 1;
@@ -1093,7 +1093,7 @@
 		padding: 10px 14px;
 		display: grid;
 		gap: 6px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--warn-surface);
 		border: 1px solid var(--warn-border);
 		color: var(--warn-text);
@@ -1168,7 +1168,7 @@
 		align-items: center;
 		gap: 4px;
 		padding: 2px 8px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 11.5px;
 		font-weight: 600;
 		color: var(--text-2);

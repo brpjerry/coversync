@@ -192,7 +192,7 @@
 		height: var(--topbar-h);
 		padding: 0 28px 0 16px;
 		background: var(--bg-overlay);
-		backdrop-filter: saturate(1.6) blur(20px);
+		backdrop-filter: saturate(1.6) blur(calc(20px * var(--depth)));
 		border-bottom: 1px solid var(--border);
 	}
 	/* Firefox leaves backdrop-filter out of view-transition snapshots, so there,
@@ -213,7 +213,7 @@
 	}
 	:global(::view-transition-old(top-bar)),
 	:global(::view-transition-new(top-bar)) {
-		backdrop-filter: saturate(1.6) blur(20px);
+		backdrop-filter: saturate(1.6) blur(calc(20px * var(--depth)));
 		animation-duration: 280ms;
 		animation-timing-function: var(--ease-out);
 		animation-fill-mode: both;
@@ -254,7 +254,7 @@
 		min-width: 16px;
 		height: 16px;
 		padding: 0 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 10.5px;
 		font-weight: 700;
 		line-height: 16px;
@@ -277,7 +277,7 @@
 		gap: 10px;
 		height: 40px;
 		padding: 0 12px 0 14px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		color: var(--text-3);
@@ -309,7 +309,7 @@
 		font: inherit;
 		font-size: 12px;
 		padding: 1px 7px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		border: 1px solid var(--border-strong);
 		color: var(--text-3);
 	}
@@ -324,7 +324,7 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 3px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -337,7 +337,7 @@
 		gap: 7px;
 		height: 32px;
 		padding: 0 14px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13.5px;
 		font-weight: 560;
 		color: var(--text-2);
@@ -369,7 +369,7 @@
 		bottom: 3px;
 		left: 3px;
 		width: calc(50% - 3px);
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface-hover);
 		box-shadow: inset 0 0 0 1px var(--border-strong);
 		transform: translateX(calc(var(--index) * 100%));
@@ -398,7 +398,7 @@
 		gap: 10px;
 		height: 32px;
 		padding: 0 12px 0 8px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 12.5px;
@@ -410,7 +410,7 @@
 		flex: none;
 		width: 16px;
 		height: 16px;
-		border-radius: 999px;
+		border-radius: 50%;
 		background:
 			radial-gradient(closest-side, var(--bg-raised) 64%, transparent 66%),
 			conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--border-strong) 0);

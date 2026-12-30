@@ -149,12 +149,12 @@
 		min-width: 210px;
 		max-width: 300px;
 		padding: 6px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border-strong);
 		box-shadow:
-			0 18px 50px -12px rgb(0 0 0 / 0.6),
-			0 2px 6px rgb(0 0 0 / 0.3);
+			0 18px 50px -12px rgb(0 0 0 / calc(0.6 * var(--depth))),
+			0 2px 6px rgb(0 0 0 / calc(0.3 * var(--depth)));
 		outline: none;
 	}
 	/* Touches the pointer. `.anchored` counts on 12 px of margin in all. */
@@ -181,7 +181,7 @@
 		width: 100%;
 		height: 36px;
 		padding: 0 10px;
-		border-radius: 9px;
+		border-radius: min(9px, var(--max-radius));
 		font-size: 14px;
 		color: var(--text);
 		text-align: left;

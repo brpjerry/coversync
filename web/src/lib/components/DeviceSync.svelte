@@ -323,7 +323,7 @@
 		display: grid;
 		gap: 6px;
 		padding: 10px 12px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		font-size: 13px;
 		color: var(--text-2);

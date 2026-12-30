@@ -111,8 +111,8 @@
 		/* Never larger than it is, so the two can be compared fairly. */
 		max-width: min(100%, calc(100vw - 48px));
 		max-height: calc(100dvh - 140px);
-		border-radius: 8px;
-		box-shadow: 0 30px 90px -20px rgb(0 0 0 / 0.8);
+		border-radius: min(8px, var(--max-radius));
+		box-shadow: 0 30px 90px -20px rgb(0 0 0 / calc(0.8 * var(--depth)));
 		background: var(--surface);
 	}
 	figcaption {
@@ -130,7 +130,7 @@
 	.segmented {
 		display: inline-flex;
 		padding: 2px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: rgb(255 255 255 / 0.08);
 		border: 1px solid rgb(255 255 255 / 0.12);
 	}
@@ -140,7 +140,7 @@
 		gap: 6px;
 		height: 28px;
 		padding: 0 12px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		font-size: 13px;
 		color: rgb(255 255 255 / 0.65);
 		transition:

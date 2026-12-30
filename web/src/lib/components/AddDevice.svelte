@@ -365,7 +365,7 @@
 	.field .input {
 		height: 44px;
 		padding: 0 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		font-size: 14.5px;
 	}
 	.scopes {
@@ -433,9 +433,9 @@
 	}
 	.qr-box {
 		padding: 6px;
-		border-radius: 18px;
+		border-radius: min(18px, var(--max-radius));
 		background: #fff;
-		box-shadow: 0 10px 30px -14px rgb(0 0 0 / 0.6);
+		box-shadow: 0 10px 30px -14px rgb(0 0 0 / calc(0.6 * var(--depth)));
 	}
 	.code {
 		margin: 0;
@@ -476,7 +476,7 @@
 	.server code {
 		display: block;
 		padding: 8px 10px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13px;

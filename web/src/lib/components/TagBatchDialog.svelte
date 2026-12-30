@@ -343,7 +343,7 @@
 	.dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--accent);
 	}
 	.fields :global(.input)::placeholder {

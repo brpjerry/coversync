@@ -64,7 +64,7 @@
 		padding: 24px;
 		border: 0;
 		background: rgb(0 0 0 / 0.5);
-		backdrop-filter: blur(10px);
+		backdrop-filter: blur(calc(10px * var(--depth)));
 		color: inherit;
 	}
 	.ask::backdrop {
@@ -73,10 +73,10 @@
 	.box {
 		width: min(420px, 100%);
 		padding: 24px;
-		border-radius: 24px;
+		border-radius: min(24px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border-strong);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.75);
+		box-shadow: 0 40px 120px -30px rgb(0 0 0 / calc(0.75 * var(--depth)));
 		overflow-wrap: anywhere;
 	}
 	h2 {

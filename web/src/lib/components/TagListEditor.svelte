@@ -171,7 +171,7 @@
 		gap: 10px;
 		height: 44px;
 		padding: 0 6px 0 12px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -204,7 +204,7 @@
 	.empty {
 		margin: 0 0 12px;
 		padding: 12px 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		border: 1px dashed var(--border-strong);
 		font-size: 13.5px;
 		color: var(--text-3);
@@ -237,7 +237,7 @@
 		gap: 5px;
 		height: 30px;
 		padding: 0 11px 0 9px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-size: 13px;

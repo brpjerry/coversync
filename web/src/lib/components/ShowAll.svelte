@@ -43,7 +43,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 4px 8px 4px 2px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		font-size: 13px;
 		font-weight: 550;
 		color: var(--text-2);

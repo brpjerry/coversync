@@ -316,12 +316,12 @@
 		max-width: min(560px, 100vw - 32px);
 		overscroll-behavior: contain;
 		padding: 6px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border-strong);
 		box-shadow:
-			0 18px 50px -12px rgb(0 0 0 / 0.6),
-			0 2px 6px rgb(0 0 0 / 0.3);
+			0 18px 50px -12px rgb(0 0 0 / calc(0.6 * var(--depth))),
+			0 2px 6px rgb(0 0 0 / calc(0.3 * var(--depth)));
 		font-family: var(--font);
 		font-size: 14px;
 		font-weight: 400;
@@ -333,7 +333,7 @@
 		gap: 10px;
 		min-height: 36px;
 		padding: 7px 10px;
-		border-radius: 9px;
+		border-radius: min(9px, var(--max-radius));
 		line-height: 1.4;
 		overflow-wrap: anywhere;
 		cursor: pointer;

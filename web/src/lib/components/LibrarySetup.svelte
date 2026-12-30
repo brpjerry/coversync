@@ -747,7 +747,7 @@
 		place-items: center;
 		width: 32px;
 		height: 32px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: var(--surface-hover);
 		color: var(--text-2);
 		flex: none;
@@ -800,7 +800,7 @@
 		place-items: center;
 		width: 16px;
 		height: 16px;
-		border-radius: 5px;
+		border-radius: min(5px, var(--max-radius));
 		background: var(--accent);
 		color: var(--bg-raised);
 		transform: scale(0.9);
@@ -829,7 +829,7 @@
 		align-items: center;
 		height: 40px;
 		padding: 0 12px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-family: var(--mono);
@@ -896,7 +896,7 @@
 		gap: 2px;
 		height: 30px;
 		padding: 0 3px 0 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
 		font-family: var(--mono);
@@ -907,7 +907,7 @@
 		height: 30px;
 		width: calc(9ch + 22px);
 		padding: 0 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		font-size: 12.5px;
 	}
 	.subs {
@@ -955,7 +955,7 @@
 		gap: 8px 12px;
 		align-items: baseline;
 		padding: 14px 16px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -983,7 +983,7 @@
 	.meter {
 		grid-column: 1 / -1;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border);
 		overflow: hidden;
 	}
@@ -1008,7 +1008,7 @@
 	}
 
 	.group {
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		border: 1px solid var(--border);
 		transition:
 			border-color 200ms,
@@ -1086,7 +1086,7 @@
 		gap: 12px;
 		height: 40px;
 		padding: 0 10px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		cursor: pointer;
 		transition: background 140ms;
 	}
@@ -1118,7 +1118,7 @@
 	.share-bar {
 		width: 44px;
 		height: 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border);
 		overflow: hidden;
 	}

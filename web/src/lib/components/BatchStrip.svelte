@@ -122,7 +122,7 @@
 		gap: 4px;
 		height: 28px;
 		padding: 0 8px 0 10px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 12.5px;
 		font-weight: 650;
 		color: var(--text-2);
@@ -148,7 +148,7 @@
 	.cover {
 		position: relative;
 		display: block;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		transition:
 			opacity 160ms,
 			box-shadow 160ms;
@@ -170,7 +170,7 @@
 		place-items: center;
 		width: 15px;
 		height: 15px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		color: #fff;
 		background: var(--text-3);
 		box-shadow: 0 0 0 2px var(--bg-raised);
