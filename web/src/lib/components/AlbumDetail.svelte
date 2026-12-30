@@ -364,6 +364,8 @@
 		background: color-mix(in oklab, var(--bg) 55%, transparent);
 	}
 	.sheet {
+		/* For what lies on it, too, such as the bar with Save. */
+		--bg-raised: var(--bg-panel);
 		position: relative;
 		max-width: 1080px;
 		margin: 0 auto;
