@@ -6,6 +6,8 @@
 	color-scheme: dark;
 	--bg: #0a0b0e;
 	--bg-raised: #121419;
+	/* The player and an open album. */
+	--bg-panel: var(--bg-raised);
 	--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 28% * var(--depth)), transparent);
 	--surface: rgb(255 255 255 / 0.045);
 	--surface-hover: rgb(255 255 255 / 0.08);
@@ -84,6 +86,7 @@
 [data-theme='oled'] {
 	--bg: #000000;
 	--bg-raised: #141414;
+	--bg-panel: #000000;
 	--surface: rgb(255 255 255 / 0.078);
 	--surface-hover: rgb(255 255 255 / 0.118);
 	--border: #2e2e2e;
