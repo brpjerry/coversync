@@ -25,13 +25,14 @@ Rectangle {
     visible: false
     width: Math.min(tipText.implicitWidth, 360) + 20
     height: tipText.height + 12
-    radius: 9
+    radius: Math.min(9, look.maxRadius)
     color: look.raised
     border.color: look.borderStrong
     Accessible.role: Accessible.ToolTip
     Accessible.name: tipText.text
 
     RectangularShadow {
+        visible: tip.look.shadows
         anchors.fill: parent
         z: -1
         radius: tip.radius

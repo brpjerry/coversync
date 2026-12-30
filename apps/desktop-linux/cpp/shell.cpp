@@ -210,6 +210,7 @@ int run(const Options &options)
     context->setContextProperty(QStringLiteral("appStoragePath"), qstring(options.storage_dir));
     context->setContextProperty(QStringLiteral("appCachePath"), qstring(options.cache_dir));
     context->setContextProperty(QStringLiteral("settingsUrl"), QUrl(qstring(options.settings_url)));
+    context->setContextProperty(QStringLiteral("appTheme"), qstring(options.theme));
     // Built in, with what it's made of and the font (build.rs).
     engine.load(QUrl(QStringLiteral("qrc:/app/src/window.qml")));
     if (engine.rootObjects().isEmpty()) {
@@ -326,6 +327,11 @@ void open_settings()
 void close_settings()
 {
     onMainThread([] { QMetaObject::invokeMethod(g_window, "closeSettings"); });
+}
+
+void set_theme(rust::Str theme)
+{
+    onMainThread([theme = qstring(theme)] { g_window->setProperty("theme", theme); });
 }
 
 void choose_folder(std::uint64_t id)

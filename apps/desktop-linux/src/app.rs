@@ -26,7 +26,7 @@ use url::Url;
 use crate::bridge::{self, Reply, Request};
 use crate::ffi::qt;
 use crate::instance::Launch;
-use crate::pages::FALLBACK;
+use crate::pages::{self, FALLBACK};
 use crate::paths;
 
 pub const APP_ID: &str = coversync_desktop_core::APP_ID;
@@ -47,16 +47,25 @@ static APP: OnceLock<App> = OnceLock::new();
 struct Desktop;
 
 impl AppCommands for Desktop {
-    fn call(&self, _server: &Upstream, command: &str, _args: Value) -> Option<Value> {
+    fn call(&self, _server: &Upstream, command: &str, args: Value) -> Option<Value> {
         match command {
             // `notify`: the page's notifications (the web's `Notification`)
             // are shown as the desktop's, without asking the user first.
             // `settings`: the app has a settings page of its own.
-            "capabilities" => Some(json!({ "version": 1, "features": ["notify", "settings"] })),
+            // `theme`: the app keeps the theme, and draws what's its own in it.
+            "capabilities" => Some(json!({
+                "version": 1,
+                "features": ["notify", "settings", "theme"],
+                "theme": APP.get().and_then(App::kept_theme),
+            })),
             // Over the server's page, which learns nothing from it and can't
             // reach into it.
             "open-settings" => {
                 qt::open_settings();
+                Some(json!({}))
+            }
+            "set-theme" => {
+                App::get().keep_theme(args["theme"].as_str().unwrap_or_default());
                 Some(json!({}))
             }
             _ => None,
@@ -176,6 +185,35 @@ impl App {
             _lock: lock,
         });
         Ok(first_url)
+    }
+
+    /// The theme last picked in a server's UI.
+    fn kept_theme(&self) -> Option<String> {
+        self.shell.config.get().theme
+    }
+
+    /// The theme for the app's window and pages: the one picked, if this version of the app has it.
+    pub fn theme(&self) -> String {
+        self.kept_theme()
+            .filter(|name| pages::has_theme(name))
+            .unwrap_or_else(|| "default".to_owned())
+    }
+
+    /// Keeps the theme picked in a server's UI, also one only a newer app has: the UI asks for it
+    /// back. A name is all a page can give, so it can't make the app's own questions unreadable.
+    fn keep_theme(&self, name: &str) {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || name.len() > 32 || !name.chars().all(plain) {
+            return;
+        }
+        if let Err(err) = self
+            .shell
+            .config
+            .update(|config| config.theme = Some(name.to_owned()))
+        {
+            tracing::warn!("couldn't save the theme: {err}");
+        }
+        qt::set_theme(&self.theme());
     }
 
     /// Shows the fallback page, saying what went wrong. Any thread.
@@ -485,7 +523,9 @@ mod tests {
         let ask = |command| Desktop.call(&server, command, json!({}));
         assert_eq!(
             ask("capabilities"),
-            Some(json!({ "version": 1, "features": ["notify", "settings"] }))
+            Some(
+                json!({ "version": 1, "features": ["notify", "settings", "theme"], "theme": null })
+            )
         );
         assert_eq!(ask("connect"), None, "the fallback page's, not a server's");
     }

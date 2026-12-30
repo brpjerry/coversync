@@ -21,6 +21,8 @@ pub struct Config {
     /// The servers this computer is paired with, by URL: what each calls
     /// it. The tokens themselves are in the keychain, never here.
     pub paired: BTreeMap<String, Device>,
+    /// The theme last picked in a server's UI, by its name there.
+    pub theme: Option<String>,
 }
 
 /// This computer, as a server it's paired with lists it among its devices.

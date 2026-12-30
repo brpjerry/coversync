@@ -10,6 +10,7 @@ Item {
     readonly property string appStoragePath: ""
     readonly property string appCachePath: ""
     readonly property url settingsUrl: "about:blank"
+    readonly property string appTheme: "default"
 
     width: 100
     height: 100

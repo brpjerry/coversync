@@ -64,10 +64,9 @@ void AppPages::requestStarted(QWebEngineUrlRequestJob *job)
         job->fail(QWebEngineUrlRequestJob::UrlNotFound);
         return;
     }
-    const rust::Slice<const std::uint8_t> body = app_page_body(str(path));
-    // The pages are part of the binary: no copy.
+    const rust::Vec<std::uint8_t> body = app_page_body(str(path));
     respond(job, QByteArray(type.data(), static_cast<qsizetype>(type.size())),
-            QByteArray::fromRawData(reinterpret_cast<const char *>(body.data()), static_cast<qsizetype>(body.size())));
+            QByteArray(reinterpret_cast<const char *>(body.data()), static_cast<qsizetype>(body.size())));
 }
 
 void AppPages::reply(quint64 id, const QByteArray &body)

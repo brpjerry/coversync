@@ -1,7 +1,8 @@
 // The theme: how the UI looks. Each browser keeps its own, and app.html sets
-// it before the first paint.
+// it before the first paint. The desktop app keeps one for all its servers.
 
 import { readPref, writePref } from './browse';
+import { desktopApp } from './desktop.svelte';
 
 /** Each has a block in themes.css. */
 export const THEMES = [
@@ -26,6 +27,16 @@ class Theme {
 	set id(id) {
 		writePref(KEY, id);
 		this.#show(id);
+		if (desktopApp.has('theme')) void desktopApp.setTheme(id);
+	}
+
+	/** Once the desktop app is found: show the theme it keeps, or give it this one. */
+	meetApp() {
+		if (!desktopApp.has('theme')) return;
+		if (desktopApp.theme) {
+			this.#show(desktopApp.theme);
+			writePref(KEY, this.#id);
+		} else void desktopApp.setTheme(this.#id);
 	}
 
 	/** One that's no longer there is the default. */

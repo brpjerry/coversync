@@ -31,7 +31,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 pub struct Page {
     pub path: &'static str,
     pub content_type: &'static str,
-    pub body: &'static [u8],
+    body: &'static [u8],
 }
 
 macro_rules! ui {
@@ -44,7 +44,15 @@ macro_rules! ui {
     };
 }
 
+/// The web UI's themes, which the app's pages have too.
+const THEMES: &str = include_str!("../../../web/src/themes.css");
+
 const PAGES: &[Page] = &[
+    Page {
+        path: "/themes.css",
+        content_type: "text/css; charset=utf-8",
+        body: THEMES.as_bytes(),
+    },
     ui!("index.html", "text/html; charset=utf-8"),
     ui!("fallback.css", "text/css; charset=utf-8"),
     ui!("fallback.js", "text/javascript; charset=utf-8"),
@@ -59,6 +67,26 @@ const PAGES: &[Page] = &[
 /// The page at `path` (a URL's path: `/index.html`).
 pub fn find(path: &str) -> Option<&'static Page> {
     PAGES.iter().find(|page| page.path == path)
+}
+
+impl Page {
+    /// Its bytes, with `theme` set if it's a page.
+    pub fn body(&self, theme: &str) -> Vec<u8> {
+        if !self.content_type.starts_with("text/html") {
+            return self.body.to_vec();
+        }
+        String::from_utf8_lossy(self.body)
+            .replace(DEFAULT_THEME, &format!("data-theme=\"{theme}\""))
+            .into_bytes()
+    }
+}
+
+/// On the pages' `<html>`.
+const DEFAULT_THEME: &str = "data-theme=\"default\"";
+
+/// Whether this version of the app has the theme `name`: a server's UI can be newer.
+pub fn has_theme(name: &str) -> bool {
+    THEMES.contains(&format!("[data-theme='{name}']"))
 }
 
 /// Whether `uri` is one of the app's own pages.
@@ -122,6 +150,17 @@ mod tests {
         let script = std::str::from_utf8(find("/settings.js").unwrap().body).unwrap();
         assert!(script.contains("./bridge.js"));
         assert!(SETTINGS.ends_with("/settings.html") && is_app_page(SETTINGS));
+    }
+
+    // Bugs caught: 0, False positives: 0
+    #[test]
+    fn the_app_has_the_web_uis_themes() {
+        assert!(has_theme("default") && has_theme("oled") && !has_theme("gone"));
+        for path in ["/index.html", "/settings.html"] {
+            let page = String::from_utf8(find(path).unwrap().body("oled")).unwrap();
+            assert!(page.contains("<html lang=\"en\" data-theme=\"oled\">"));
+            assert!(page.contains("themes.css") && find("/themes.css").is_some());
+        }
     }
 
     #[test]
