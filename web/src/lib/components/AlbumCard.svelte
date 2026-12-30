@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** The covers shown so far, by URL. */
+	const shown = new Set<string>();
+</script>
+
 <script lang="ts">
 	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
@@ -103,13 +108,18 @@
 					loading="lazy"
 					decoding="async"
 					onload={(e) => {
+						const img = e.currentTarget as HTMLImageElement;
+						// Its card was scrolled out of view and is back. Fading rows of covers in
+						// again held up the building of the next ones.
+						if (shown.has(img.currentSrc)) cached = true;
+						shown.add(img.currentSrc);
 						const show = () => (loaded = true);
 						// Shown only once decoded. Chromium otherwise draws the card without the
 						// cover first and adds it when the decoding is done, and that second drawing
 						// could go missing when a fast scroll stopped abruptly (at the top of the
 						// list, or under a new touch): a cover shown without a fade stayed blank
 						// until its card was hovered.
-						(e.currentTarget as HTMLImageElement).decode().then(show, show);
+						img.decode().then(show, show);
 					}}
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
