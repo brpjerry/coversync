@@ -244,7 +244,7 @@
 		min-width: 0;
 		height: var(--listbox-height, 40px);
 		padding: var(--listbox-padding, 0 10px 0 12px);
-		border-radius: var(--listbox-radius, var(--radius-sm));
+		border-radius: min(var(--listbox-radius, 9px), var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text);

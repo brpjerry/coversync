@@ -2,7 +2,7 @@
 	color-scheme: dark;
 	--bg: #0a0b0e;
 	--bg-raised: #121419;
-	--bg-overlay: rgb(10 11 14 / 0.72);
+	--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 28% * var(--depth)), transparent);
 	--surface: rgb(255 255 255 / 0.045);
 	--surface-hover: rgb(255 255 255 / 0.08);
 	--border: rgb(255 255 255 / 0.08);
@@ -53,7 +53,7 @@
 		color-scheme: light;
 		--bg: #f5f5f7;
 		--bg-raised: #ffffff;
-		--bg-overlay: rgb(245 245 247 / 0.75);
+		--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 25% * var(--depth)), transparent);
 		--surface: rgb(0 0 0 / 0.04);
 		--surface-hover: rgb(0 0 0 / 0.07);
 		--border: rgb(0 0 0 / 0.08);

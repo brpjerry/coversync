@@ -1941,7 +1941,7 @@
 	   whole time the cover moves, and WebKitGTK draws again on every frame,
 	   while the sheet scrolls. */
 	.page.behind {
-		filter: blur(calc(18px * var(--depth))) saturate(1.2);
+		filter: blur(calc(18px * var(--depth))) saturate(calc(1 + 0.2 * var(--depth)));
 	}
 	/* While the cover moves the blur comes and goes with the sheet (see app.css). */
 	:global(:root:active-view-transition) .page {
