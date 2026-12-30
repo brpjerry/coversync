@@ -1,3 +1,8 @@
+<script module lang="ts">
+	/** The covers shown so far, by URL. */
+	const shown = new Set<string>();
+</script>
+
 <script lang="ts">
 	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
@@ -7,7 +12,6 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade, scale } from 'svelte/transition';
 	import { coverUrl, type Album } from '#lib/api.ts';
-	import { keepCover } from '#lib/kept-covers.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
 
@@ -105,8 +109,10 @@
 					decoding="async"
 					onload={(e) => {
 						const img = e.currentTarget as HTMLImageElement;
-						// Seen before: no fade.
-						if (keepCover(img.currentSrc)) cached = true;
+						// Its card was scrolled out of view and is back. Fading rows of covers in
+						// again held up the building of the next ones.
+						if (shown.has(img.currentSrc)) cached = true;
+						shown.add(img.currentSrc);
 						const show = () => (loaded = true);
 						// Shown only once decoded. Chromium otherwise draws the card without the
 						// cover first and adds it when the decoding is done, and that second drawing

@@ -63,8 +63,8 @@
 	 * on screen.
 	 */
 	function entrance(cell: HTMLElement) {
-		if (intro) cell.classList.add('rise');
-		else if (untrack(() => scrolling)) cell.classList.add('still');
+		if (untrack(() => scrolling)) cell.classList.add('still');
+		else if (intro) cell.classList.add('rise');
 	}
 	/** No gliding while the width changes (window resize, sidebar collapse). */
 	let settling = $state(true);
