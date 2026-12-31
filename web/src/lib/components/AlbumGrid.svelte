@@ -1,7 +1,14 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import type { Album } from '#lib/api.ts';
-	import { GRID_MAX_WIDTH, gridLayout, nextRows, withSeen, type Rows } from '#lib/grid.ts';
+	import {
+		GRID_MAX_WIDTH,
+		gridLayout,
+		nextRows,
+		sameRows,
+		withSeen,
+		type Rows
+	} from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
 
 	interface Props {
@@ -27,10 +34,21 @@
 	// Only the rows near the viewport are in the DOM, each card placed by
 	// transform. Reordering then touches a few dozen elements instead of every
 	// album, and the cards that stay on screen glide to their new spots.
-	/** How far beyond the screen cards are built, in screen heights. */
-	const AHEAD = 1.5;
-	/** How far the placeholders reach beyond the cards, in screen heights. */
+	/** How far beyond the screen whole cards are built, in screen heights. */
+	const CARDS = 1.5;
+	/**
+	 * The same for cards with only their cover. The browser scrolls without
+	 * waiting for the page, so a fast scroll gets past the whole cards before
+	 * the next ones are built.
+	 */
+	const COVERS = 8;
+	/** How far the placeholders reach beyond those, in screen heights. */
 	const TILES = 8;
+	/**
+	 * More rows of them wait while this many covers are still loading, so those
+	 * on screen come first on a slow connection.
+	 */
+	const LOADING = 24;
 
 	let grid = $state<HTMLElement>();
 	let width = $state(0);
@@ -48,20 +66,21 @@
 	/** The rows on screen. */
 	let seen = $derived<Rows>({ first: row(scrollY), last: row(scrollY + viewport) });
 	/** The rows built so far: more come frame by frame (see `extend`), those on screen at once. */
-	let built = $state.raw<Rows>({ first: 0, last: -1 });
-	let { first, last } = $derived(withSeen(built, seen));
+	let builtCards = $state.raw<Rows>({ first: 0, last: -1 });
+	let builtCovers = $state.raw<Rows>({ first: 0, last: -1 });
+	let whole = $derived(withSeen(builtCards, seen));
+	let { first, last } = $derived(withSeen(builtCovers, seen));
 	let tileRows = $derived(Math.ceil((TILES * viewport) / rowHeight));
 	const uid = $props.id();
-	let shown = $derived(
-		albums
-			.slice(first * cols, (last + 1) * cols)
-			.map((album, i) => ({ album, index: first * cols + i }))
+	/** The same objects as rows come and go: the cards already there have nothing to update. */
+	let cells = $derived(
+		albums.map((album, index) => ({ album, index, row: Math.floor(index / cols) }))
 	);
+	let shown = $derived(cells.slice(first * cols, (last + 1) * cols));
 
 	/**
 	 * Staggered entrance on first render; afterwards new cards just fade in, or
-	 * are there at once while the page scrolls: a card still see-through leaves
-	 * a hole where its placeholder should be.
+	 * are there at once while the page scrolls and off screen.
 	 */
 	let intro = true;
 	/**
@@ -69,8 +88,8 @@
 	 * restart the animation, or make one still playing jump, on cards already
 	 * on screen.
 	 */
-	function entrance(cell: HTMLElement) {
-		if (untrack(() => scrolling)) cell.classList.add('still');
+	function entrance(cell: HTMLElement, row: number) {
+		if (scrolling || row < seen.first || row > seen.last) cell.classList.add('still');
 		else if (intro) cell.classList.add('rise');
 	}
 	/** No gliding while the width changes (window resize, sidebar collapse). */
@@ -81,15 +100,34 @@
 	 */
 	let scrolling = $state(false);
 
+	let frame = 0;
+	function extend() {
+		const spare = (screens: number) => Math.ceil((screens * viewport) / rowHeight);
+		const [cards, covers] = [builtCards, builtCovers];
+		builtCards = nextRows(cards, seen, spare(CARDS), rows);
+		// Each of them that comes asks for the next frame (`more`).
+		const loading = grid!.querySelectorAll('.cover:not(.loaded) img').length;
+		builtCovers = nextRows(covers, seen, spare(COVERS), rows, loading < LOADING);
+		const same = sameRows(cards, builtCards) && sameRows(covers, builtCovers);
+		frame = same ? 0 : requestAnimationFrame(extend);
+	}
+	/** Build more rows from the next frame on, once the first cards have made their entrance. */
+	function more() {
+		if (!intro) frame ||= requestAnimationFrame(extend);
+	}
+
+	let order = $derived(albums.map((a) => a.id).join());
+	// After another sort, search or number of columns, the covers far away come row by row again. All
+	// at once, they would hold up the page.
+	$effect.pre(() => {
+		void order;
+		void cols;
+		builtCovers = untrack(() => builtCards);
+		more();
+	});
+
 	onMount(() => {
 		const el = grid!;
-		let frame = 0;
-		const extend = () => {
-			const next = nextRows(built, seen, Math.ceil((AHEAD * viewport) / rowHeight), rows);
-			const more = next.first !== built.first || next.last !== built.last;
-			if (more) built = next;
-			frame = more ? requestAnimationFrame(extend) : 0;
-		};
 		let settle: ReturnType<typeof setTimeout>;
 		let still: ReturnType<typeof setTimeout>;
 		const measure = () => {
@@ -118,15 +156,20 @@
 		ro.observe(el);
 		addEventListener('scroll', onscroll, { passive: true });
 		addEventListener('resize', measure);
+		// Neither bubbles.
+		el.addEventListener('load', more, true);
+		el.addEventListener('error', more, true);
 		const introTimer = setTimeout(() => {
 			intro = false;
-			frame ||= requestAnimationFrame(extend);
+			more();
 		}, 1400);
 		requestAnimationFrame(measure);
 		return () => {
 			ro.disconnect();
 			removeEventListener('scroll', onscroll);
 			removeEventListener('resize', measure);
+			el.removeEventListener('load', more, true);
+			el.removeEventListener('error', more, true);
 			cancelAnimationFrame(frame);
 			clearTimeout(settle);
 			clearTimeout(still);
@@ -143,19 +186,18 @@
 	role="list"
 	aria-label="{albums.length} albums"
 >
-	{#each shown as { album, index } (album.id)}
+	{#each shown as { album, index, row } (album.id)}
 		<div
 			class="cell"
-			{@attach entrance}
+			{@attach (cell) => untrack(() => entrance(cell, row))}
 			role="listitem"
 			style:width="{cellWidth}px"
-			style:transform="translate({(index % cols) * (cellWidth + colGap)}px, {Math.floor(
-				index / cols
-			) * rowHeight}px)"
+			style:transform="translate({(index % cols) * (cellWidth + colGap)}px, {row * rowHeight}px)"
 			style:--i={Math.min(index, 36)}
 		>
 			<AlbumCard
 				{album}
+				bare={row < whole.first || row > whole.last}
 				width={cellWidth}
 				{onopen}
 				{onplay}
@@ -206,13 +248,14 @@
 	   start and end its hover effects: a lift, the play button, and a big blurred shadow that
 	   WebKit (the Linux desktop app then) repaints every frame of its transition. In it, drags
 	   over the grid went from 81-95 frames a second on a 120 Hz display to 104-113 without
-	   them; Firefox held 120 either way. */
-	.scrolling {
-		pointer-events: none;
-	}
-	/* Fading in rows of covers holds up the building of the next ones. */
-	.scrolling :global(img) {
-		transition: none;
+	   them; Firefox held 120 either way.
+	   It takes one element over the cards: `pointer-events: none`, or any rule for what is in
+	   them, has the browser work out every card's style again whenever a scroll starts or stops.
+	   That held a slow laptop up for 150 ms, long enough to take the scroll for over, and again. */
+	.scrolling::after {
+		content: '';
+		position: absolute;
+		inset: 0;
 	}
 	.tiles {
 		position: absolute;

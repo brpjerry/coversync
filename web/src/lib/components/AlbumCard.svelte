@@ -1,8 +1,3 @@
-<script module lang="ts">
-	/** The covers shown so far, by URL. */
-	const shown = new Set<string>();
-</script>
-
 <script lang="ts">
 	import AudioLines from '@lucide/svelte/icons/audio-lines';
 	import Play from '@lucide/svelte/icons/play';
@@ -17,6 +12,8 @@
 
 	interface Props {
 		album: Album;
+		/** Only its cover, for a card far off screen: quick to build. */
+		bare?: boolean;
 		/** The card's width in px, so the browser fetches a sharp enough cover. */
 		width: number;
 		onopen: (album: Album, cover: HTMLElement) => void;
@@ -39,6 +36,7 @@
 	}
 	let {
 		album,
+		bare = false,
 		width,
 		onopen,
 		onplay,
@@ -69,9 +67,9 @@
 
 	let loaded = $state(false);
 	let cached = $state(false);
-	/** The cover shown, and the sign-in it was asked for under. */
-	let version = $derived(`${session.generation} ${album.cover_version}`);
-	/** The one that failed to load: new art, or signing back in, is worth another try. */
+	/** The cover shown, the sign-in it was asked for under, and whether that was from far off screen. */
+	let version = $derived(`${session.generation} ${album.cover_version} ${bare}`);
+	/** The one that failed to load: new art, signing back in, or coming near is worth another try. */
 	let failed = $state<string | null>(null);
 	let cover: HTMLElement;
 	let playing = $derived(player.album?.id === album.id && player.playing);
@@ -97,6 +95,10 @@
 			aria-haspopup="menu"
 		>
 			{#if album.has_cover && failed !== version}
+				<!-- Decoded along with the drawing of the card, off the page's thread. With "async", Chromium
+				     draws the card without its cover first and adds it in a second drawing, which could go
+				     missing when a fast scroll stopped abruptly: the cover stayed blank until its card was
+				     hovered. -->
 				<img
 					src={coverUrl(album, 256)}
 					srcset="{coverUrl(album, 256)} 256w, {coverUrl(album, 512)} 512w, {coverUrl(
@@ -105,24 +107,11 @@
 					)} 1024w"
 					sizes="{Math.ceil(width)}px"
 					alt=""
-					loading="lazy"
-					decoding="async"
-					onload={(e) => {
-						const img = e.currentTarget as HTMLImageElement;
-						// Its card was scrolled out of view and is back. Fading rows of covers in
-						// again held up the building of the next ones.
-						if (shown.has(img.currentSrc)) cached = true;
-						shown.add(img.currentSrc);
-						const show = () => (loaded = true);
-						// Shown only once decoded. Chromium otherwise draws the card without the
-						// cover first and adds it when the decoding is done, and that second drawing
-						// could go missing when a fast scroll stopped abruptly (at the top of the
-						// list, or under a new touch): a cover shown without a fade stayed blank
-						// until its card was hovered.
-						img.decode().then(show, show);
-					}}
+					decoding="sync"
+					onload={() => (loaded = true)}
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
+						failed = null;
 						// Cards are rebuilt as the grid scrolls; covers already in the
 						// browser's cache show at once instead of fading in again.
 						if (img.complete && img.naturalWidth) cached = loaded = true;
@@ -131,40 +120,46 @@
 			{:else}
 				<span class="placeholder" aria-hidden="true"><Disc3 size={40} strokeWidth={1.25} /></span>
 			{/if}
-			{#if flag}
-				<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
-					<CircleAlert size={13} strokeWidth={2.2} />
-					{flag.text}
-				</span>
-			{/if}
-			{#if playing}
-				<span class="now cover-colors" aria-hidden="true"><AudioLines size={18} /></span>
-			{/if}
-			{#if busy === 'saving'}
-				<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
-					<LoaderCircle size={22} />
-				</span>
-			{/if}
-			{#if selecting}
-				<span class="check" aria-hidden="true" transition:scale={{ start: 0.5, duration: 180 }}>
-					{#if checked}<Check size={14} strokeWidth={3} />{/if}
-				</span>
+			{#if !bare}
+				{#if flag}
+					<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
+						<CircleAlert size={13} strokeWidth={2.2} />
+						{flag.text}
+					</span>
+				{/if}
+				{#if playing}
+					<span class="now cover-colors" aria-hidden="true"><AudioLines size={18} /></span>
+				{/if}
+				{#if busy === 'saving'}
+					<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
+						<LoaderCircle size={22} />
+					</span>
+				{/if}
+				{#if selecting}
+					<span class="check" aria-hidden="true" transition:scale={{ start: 0.5, duration: 180 }}>
+						{#if checked}<Check size={14} strokeWidth={3} />{/if}
+					</span>
+				{/if}
 			{/if}
 		</button>
-		<button
-			class={['play', { visible: playing }]}
-			onclick={() => onplay(album)}
-			aria-label="Play {album.title}"
-		>
-			<Play size={18} fill="currentColor" strokeWidth={0} />
-		</button>
+		{#if !bare}
+			<button
+				class={['play', { visible: playing }]}
+				onclick={() => onplay(album)}
+				aria-label="Play {album.title}"
+			>
+				<Play size={18} fill="currentColor" strokeWidth={0} />
+			</button>
+		{/if}
 	</div>
-	<div class="meta">
-		<button class="title" onclick={click} tabindex="-1">{album.title}</button>
-		<div class="artist">
-			{album.artist}{#if album.year}<span class="year">{` · ${album.year}`}</span>{/if}
+	{#if !bare}
+		<div class="meta">
+			<button class="title" onclick={click} tabindex="-1">{album.title}</button>
+			<div class="artist">
+				{album.artist}{#if album.year}<span class="year">{` · ${album.year}`}</span>{/if}
+			</div>
 		</div>
-	</div>
+	{/if}
 </article>
 
 <style>
@@ -220,14 +215,15 @@
 		   thread and are painted with the rest of the page. A border radius
 		   would do the same there, but antialiases the corners twice. */
 		background: var(--tint);
-		/* Covers fade in by opacity alone, and not while the grid scrolls (see
-		   AlbumGrid). They used to sharpen from a blur and settle from a slight zoom
-		   as well, and the zoom cost frames when a fast scroll brought in rows of
-		   them: in the desktop app, four fast two-finger scrolls had 27-32 late frames in
-		   about 800-1040 with the zoom (blurred or not), 4-9 with the blur alone,
-		   some of them several refreshes long, and 3-6 with opacity alone, as many
-		   as with no fade at all. */
 		opacity: 0;
+	}
+	/* Covers fade in with the cards of the grid's first render only (see AlbumGrid), and by
+	   opacity alone. They used to sharpen from a blur and settle from a slight zoom as well, and
+	   the zoom cost frames when a fast scroll brought in rows of them: in the desktop app, four
+	   fast two-finger scrolls had 27-32 late frames in about 800-1040 with the zoom (blurred or
+	   not), 4-9 with the blur alone, some of them several refreshes long, and 3-6 with opacity
+	   alone, as many as with no fade at all. */
+	:global(.rise) img {
 		transition: opacity 520ms var(--ease-out);
 	}
 	.loaded img {

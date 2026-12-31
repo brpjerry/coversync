@@ -8,7 +8,7 @@ function settled(built: Rows, seen: Rows, spare: number, count: number, frames =
 }
 
 // Bugs caught: 0, False positives: 0
-it('builds the rows around the screen one a frame', () => {
+it('builds the rows around the screen one per side and frame', () => {
 	const seen = { first: 10, last: 13 };
 	expect(nextRows(seen, seen, 5, 100)).toEqual({ first: 9, last: 14 });
 	expect(settled(seen, seen, 5, 100)).toEqual({ first: 5, last: 18 });
@@ -20,6 +20,16 @@ it('builds only what is on screen in a frame that has to catch up', () => {
 		first: 13,
 		last: 21
 	});
+});
+
+// Bugs caught: 0, False positives: 0
+it('keeps dropping the rows far behind while no more may come', () => {
+	expect(nextRows({ first: 5, last: 18 }, { first: 18, last: 21 }, 5, 100, false)).toEqual({
+		first: 13,
+		last: 21
+	});
+	const seen = { first: 10, last: 13 };
+	expect(nextRows(seen, seen, 5, 100, false)).toEqual(seen);
 });
 
 // Bugs caught: 0, False positives: 0
