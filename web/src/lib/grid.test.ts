@@ -8,7 +8,7 @@ function settled(built: Rows, seen: Rows, spare: number, count: number, frames =
 }
 
 // Bugs caught: 0, False positives: 0
-it('builds the rows around the screen one a frame', () => {
+it('builds the rows around the screen one per side and frame', () => {
 	const seen = { first: 10, last: 13 };
 	expect(nextRows(seen, seen, 5, 100)).toEqual({ first: 9, last: 14 });
 	expect(settled(seen, seen, 5, 100)).toEqual({ first: 5, last: 18 });
