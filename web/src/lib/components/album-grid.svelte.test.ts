@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { Album } from '#lib/api.ts';
 import AlbumGrid from './AlbumGrid.svelte';
 
 const covers = () => [...document.querySelectorAll('.cover img')];
 
+let grid: ReturnType<typeof mount>;
+afterEach(() => unmount(grid));
+
 /** Shows a grid of 500 albums; what it returns can be changed. */
-function grid() {
-	document.body.replaceChildren();
+function show() {
 	vi.useFakeTimers();
 	// What jsdom leaves out.
 	vi.stubGlobal(
@@ -31,12 +33,13 @@ function grid() {
 		selected: new Set<string>(),
 		onselect: vi.fn()
 	});
-	return { props, grid: mount(AlbumGrid, { target: document.body, props }) };
+	grid = mount(AlbumGrid, { target: document.body, props });
+	return props;
 }
 
 // Bugs caught: 0, False positives: 0
 it('waits for the covers it has asked for before asking for many more', async () => {
-	grid();
+	show();
 	await vi.advanceTimersByTimeAsync(5000);
 	const asked = covers();
 	expect(asked.length).toBeGreaterThan(20);
@@ -51,7 +54,7 @@ it('waits for the covers it has asked for before asking for many more', async ()
 
 // Bugs caught: 0, False positives: 0
 it('starts over with the covers near the screen when the order changes', async () => {
-	const { props } = grid();
+	const props = show();
 	for (let i = 0; i < 10; i++) {
 		await vi.advanceTimersByTimeAsync(2000);
 		covers().forEach((img) => img.dispatchEvent(new Event('load')));
@@ -72,12 +75,13 @@ it('starts over with the covers near the screen when the order changes', async (
 
 // Bugs caught: 0, False positives: 0
 it('leaves a cover alone that comes after the grid is gone', async () => {
-	const shown = grid();
+	show();
 	await vi.advanceTimersByTimeAsync(5000);
 	const late = covers()[0];
 	const root = late.closest('.vgrid')!;
-	void unmount(shown.grid);
+	await unmount(grid);
+	const frames = vi.spyOn(globalThis, 'requestAnimationFrame');
 	root.append(late);
 	late.dispatchEvent(new Event('load'));
-	expect(vi.getTimerCount()).toBe(0);
+	expect(frames).not.toHaveBeenCalled();
 });
