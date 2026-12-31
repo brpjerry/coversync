@@ -111,6 +111,7 @@
 					onload={() => (loaded = true)}
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
+						failed = null;
 						// Cards are rebuilt as the grid scrolls; covers already in the
 						// browser's cache show at once instead of fading in again.
 						if (img.complete && img.naturalWidth) cached = loaded = true;

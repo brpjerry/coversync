@@ -118,9 +118,11 @@
 	}
 
 	let order = $derived(albums.map((a) => a.id).join());
-	// Another sort or search: its covers come row by row again. All at once, they would hold up the page.
+	// After another sort, search or number of columns, the covers far away come row by row again. All
+	// at once, they would hold up the page.
 	$effect.pre(() => {
 		void order;
+		void cols;
 		builtCovers = untrack(() => builtCards);
 		more();
 	});
@@ -167,6 +169,8 @@
 			ro.disconnect();
 			removeEventListener('scroll', onscroll);
 			removeEventListener('resize', measure);
+			el.removeEventListener('load', more, true);
+			el.removeEventListener('error', more, true);
 			cancelAnimationFrame(frame);
 			clearTimeout(settle);
 			clearTimeout(still);

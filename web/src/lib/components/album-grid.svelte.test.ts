@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-import { mount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import type { Album } from '#lib/api.ts';
 import AlbumGrid from './AlbumGrid.svelte';
 
 const covers = () => [...document.querySelectorAll('.cover img')];
 
-// Bugs caught: 0, False positives: 0
-it('waits for the covers it has asked for before asking for many more', async () => {
+/** Shows a grid of 500 albums; what it returns can be changed. */
+function grid() {
+	document.body.replaceChildren();
 	vi.useFakeTimers();
 	// What jsdom leaves out.
 	vi.stubGlobal(
@@ -17,23 +18,25 @@ it('waits for the covers it has asked for before asking for many more', async ()
 			disconnect() {}
 		}
 	);
-	const albums = Array.from(
-		{ length: 500 },
-		(_, i) => ({ id: `${i}`, title: `${i}`, has_cover: true, cover_version: 'v' }) as Album
-	);
-	mount(AlbumGrid, {
-		target: document.body,
-		props: {
-			albums,
-			size: 168,
-			onopen: vi.fn(),
-			onplay: vi.fn(),
-			onmenu: vi.fn(),
-			selecting: false,
-			selected: new Set<string>(),
-			onselect: vi.fn()
-		}
+	const props = $state({
+		albums: Array.from(
+			{ length: 500 },
+			(_, i) => ({ id: `${i}`, title: `${i}`, has_cover: true, cover_version: 'v' }) as Album
+		),
+		size: 168,
+		onopen: vi.fn(),
+		onplay: vi.fn(),
+		onmenu: vi.fn(),
+		selecting: false,
+		selected: new Set<string>(),
+		onselect: vi.fn()
 	});
+	return { props, grid: mount(AlbumGrid, { target: document.body, props }) };
+}
+
+// Bugs caught: 0, False positives: 0
+it('waits for the covers it has asked for before asking for many more', async () => {
+	grid();
 	await vi.advanceTimersByTimeAsync(5000);
 	const asked = covers();
 	expect(asked.length).toBeGreaterThan(20);
@@ -44,4 +47,37 @@ it('waits for the covers it has asked for before asking for many more', async ()
 	const more = covers().filter((img) => !asked.includes(img));
 	expect(more.length).toBeGreaterThan(20);
 	expect(more.length).toBeLessThan(40);
+});
+
+// Bugs caught: 0, False positives: 0
+it('starts over with the covers near the screen when the order changes', async () => {
+	const { props } = grid();
+	for (let i = 0; i < 10; i++) {
+		await vi.advanceTimersByTimeAsync(2000);
+		covers().forEach((img) => img.dispatchEvent(new Event('load')));
+	}
+	const all = covers().length;
+	const near = document.querySelectorAll('.title').length;
+	expect(all).toBeGreaterThan(2 * near);
+	const built = new MutationObserver(() => {});
+	built.observe(document.querySelector('.vgrid')!, { childList: true });
+	props.albums = props.albums.toReversed();
+	flushSync();
+	const cards = built.takeRecords().flatMap((r) => [...r.addedNodes]);
+	expect(cards.filter((card) => card instanceof Element)).toHaveLength(near);
+	covers().forEach((img) => img.dispatchEvent(new Event('load')));
+	await vi.advanceTimersByTimeAsync(2000);
+	expect(covers().length).toBeGreaterThan(near);
+});
+
+// Bugs caught: 0, False positives: 0
+it('leaves a cover alone that comes after the grid is gone', async () => {
+	const shown = grid();
+	await vi.advanceTimersByTimeAsync(5000);
+	const late = covers()[0];
+	const root = late.closest('.vgrid')!;
+	void unmount(shown.grid);
+	root.append(late);
+	late.dispatchEvent(new Event('load'));
+	expect(vi.getTimerCount()).toBe(0);
 });

@@ -47,3 +47,19 @@ it('asks again for a cover that failed far off screen once it is near', () => {
 	flushSync();
 	expect(image()).toBeNull();
 });
+
+// Bugs caught: 0, False positives: 0
+it('keeps a cover that came at the second try', () => {
+	document.body.replaceChildren();
+	const props = card(false);
+	const image = () => document.querySelector('.cover img');
+	image()!.dispatchEvent(new Event('error'));
+	props.bare = true;
+	flushSync();
+	const second = image();
+	second!.dispatchEvent(new Event('load'));
+	props.bare = false;
+	flushSync();
+	expect(second).not.toBeNull();
+	expect(image()).toBe(second);
+});
