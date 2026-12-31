@@ -28,3 +28,35 @@ export function gridLayout(width: number, size: number): GridLayout {
 	const cellWidth = Math.max(0, (width - colGap * (cols - 1)) / cols);
 	return { colGap, rowGap, minWidth, cols, cellWidth };
 }
+
+/** Rows of the grid, `first` to `last`; none if `last` is the smaller. */
+export interface Rows {
+	first: number;
+	last: number;
+}
+
+/**
+ * The rows `built` so far and those `seen` on screen; only the latter if there's a gap between the
+ * two, as after a jump down the list.
+ */
+export function withSeen(built: Rows, seen: Rows): Rows {
+	if (built.last < seen.first || built.first > seen.last) return seen;
+	return {
+		first: Math.min(built.first, seen.first),
+		last: Math.max(built.last, seen.last)
+	};
+}
+
+/**
+ * The rows to have after `built`, on the way to `spare` more than are `seen` on each side, of
+ * `count`. They come one a frame, and only in a frame that had none to build for the screen, so a
+ * slow computer can keep up with a fast scroll.
+ */
+export function nextRows(built: Rows, seen: Rows, spare: number, count: number): Rows {
+	const { first, last } = withSeen(built, seen);
+	const more = first === built.first && last === built.last ? 1 : 0;
+	return {
+		first: Math.max(0, seen.first - spare, first - more),
+		last: Math.min(count - 1, seen.last + spare, last + more)
+	};
+}
