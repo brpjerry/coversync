@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import type { Album } from '#lib/api.ts';
-	import { GRID_MAX_WIDTH, gridLayout } from '#lib/grid.ts';
+	import { GRID_MAX_WIDTH, gridLayout, nextRows, withSeen, type Rows } from '#lib/grid.ts';
 	import AlbumCard from './AlbumCard.svelte';
 
 	interface Props {
@@ -27,7 +27,10 @@
 	// Only the rows near the viewport are in the DOM, each card placed by
 	// transform. Reordering then touches a few dozen elements instead of every
 	// album, and the cards that stay on screen glide to their new spots.
-	const OVERSCAN = 2;
+	/** How far beyond the screen cards are built, in screen heights. */
+	const AHEAD = 1.5;
+	/** How far the placeholders reach beyond the cards, in screen heights. */
+	const TILES = 8;
 
 	let grid = $state<HTMLElement>();
 	let width = $state(0);
@@ -41,10 +44,14 @@
 	let rowHeight = $derived(cellWidth + meta + rowGap);
 	let rows = $derived(Math.ceil(albums.length / cols));
 
-	let first = $derived(Math.max(0, Math.floor((scrollY - top) / rowHeight) - OVERSCAN));
-	let last = $derived(
-		Math.min(rows - 1, Math.ceil((scrollY + viewport - top) / rowHeight) + OVERSCAN)
-	);
+	const row = (y: number) => Math.max(0, Math.min(rows - 1, Math.floor((y - top) / rowHeight)));
+	/** The rows on screen. */
+	let seen = $derived<Rows>({ first: row(scrollY), last: row(scrollY + viewport) });
+	/** The rows built so far: more come frame by frame (see `extend`), those on screen at once. */
+	let built = $state.raw<Rows>({ first: 0, last: -1 });
+	let { first, last } = $derived(withSeen(built, seen));
+	let tileRows = $derived(Math.ceil((TILES * viewport) / rowHeight));
+	const uid = $props.id();
 	let shown = $derived(
 		albums
 			.slice(first * cols, (last + 1) * cols)
@@ -77,6 +84,12 @@
 	onMount(() => {
 		const el = grid!;
 		let frame = 0;
+		const extend = () => {
+			const next = nextRows(built, seen, Math.ceil((AHEAD * viewport) / rowHeight), rows);
+			const more = next.first !== built.first || next.last !== built.last;
+			if (more) built = next;
+			frame = more ? requestAnimationFrame(extend) : 0;
+		};
 		let settle: ReturnType<typeof setTimeout>;
 		let still: ReturnType<typeof setTimeout>;
 		const measure = () => {
@@ -87,14 +100,12 @@
 			if (m) meta = m.offsetHeight;
 		};
 		const onscroll = () => {
+			scrollY = window.scrollY;
+			top = el.getBoundingClientRect().top + scrollY;
 			scrolling = true;
 			clearTimeout(still);
 			still = setTimeout(() => (scrolling = false), 150);
-			frame ||= requestAnimationFrame(() => {
-				frame = 0;
-				scrollY = window.scrollY;
-				top = el.getBoundingClientRect().top + scrollY;
-			});
+			frame ||= requestAnimationFrame(extend);
 		};
 		const ro = new ResizeObserver(() => {
 			settling = true;
@@ -107,7 +118,10 @@
 		ro.observe(el);
 		addEventListener('scroll', onscroll, { passive: true });
 		addEventListener('resize', measure);
-		const introTimer = setTimeout(() => (intro = false), 1400);
+		const introTimer = setTimeout(() => {
+			intro = false;
+			frame ||= requestAnimationFrame(extend);
+		}, 1400);
 		requestAnimationFrame(measure);
 		return () => {
 			ro.disconnect();
@@ -154,6 +168,23 @@
 			/>
 		</div>
 	{/each}
+	<!-- Placeholders above and below the cards. The browser scrolls without waiting for the page, so
+	     a fast scroll gets past the cards before the next ones are built. -->
+	<div class="tiles cover-colors" aria-hidden="true">
+		{#each [first - tileRows, last + 1] as at, i (i)}
+			<svg height={tileRows * rowHeight} style:transform="translateY({at * rowHeight}px)">
+				<pattern
+					id="{uid}-{i}"
+					width={cellWidth + colGap}
+					height={rowHeight}
+					patternUnits="userSpaceOnUse"
+				>
+					<rect class="tile" width={cellWidth} height={cellWidth} />
+				</pattern>
+				<rect width="100%" height="100%" fill="url(#{uid}-{i})" />
+			</svg>
+		{/each}
+	</div>
 </div>
 
 <style>
@@ -178,6 +209,28 @@
 	   them; Firefox held 120 either way. */
 	.scrolling {
 		pointer-events: none;
+	}
+	/* Fading in rows of covers holds up the building of the next ones. */
+	.scrolling :global(img) {
+		transition: none;
+	}
+	.tiles {
+		position: absolute;
+		inset: 0;
+		overflow: clip;
+		pointer-events: none;
+	}
+	/* Layers of their own, which move along with the cards without being drawn again. */
+	.tiles svg {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 100%;
+		will-change: transform;
+	}
+	.tile {
+		rx: var(--radius);
+		fill: var(--tint);
 	}
 	/* Cards that mount during the intro (see `entrance`). */
 	.cell:global(.rise) {
