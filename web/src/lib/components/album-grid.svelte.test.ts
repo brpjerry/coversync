@@ -6,8 +6,12 @@ import AlbumGrid from './AlbumGrid.svelte';
 
 const covers = () => [...document.querySelectorAll('.cover img')];
 
-let grid: ReturnType<typeof mount>;
-afterEach(() => unmount(grid));
+let grid: ReturnType<typeof mount> | undefined;
+function close() {
+	if (grid) void unmount(grid);
+	grid = undefined;
+}
+afterEach(close);
 
 /** Shows a grid of 500 albums; what it returns can be changed. */
 function show() {
@@ -79,7 +83,7 @@ it('leaves a cover alone that comes after the grid is gone', async () => {
 	await vi.advanceTimersByTimeAsync(5000);
 	const late = covers()[0];
 	const root = late.closest('.vgrid')!;
-	await unmount(grid);
+	close();
 	const frames = vi.spyOn(globalThis, 'requestAnimationFrame');
 	root.append(late);
 	late.dispatchEvent(new Event('load'));

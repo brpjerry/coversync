@@ -52,11 +52,11 @@ export function withSeen(built: Rows, seen: Rows): Rows {
 /**
  * The rows to have after `built`, on the way to `spare` more than are `seen` on each side, of
  * `count`. They come one per side and frame, and only in a frame that had none to build for the
- * screen, so a slow computer can keep up with a fast scroll.
+ * screen, so a slow computer can keep up with a fast scroll. Without `grow`, none come but the seen.
  */
-export function nextRows(built: Rows, seen: Rows, spare: number, count: number): Rows {
+export function nextRows(built: Rows, seen: Rows, spare: number, count: number, grow = true): Rows {
 	const { first, last } = withSeen(built, seen);
-	const more = sameRows({ first, last }, built) ? 1 : 0;
+	const more = grow && sameRows({ first, last }, built) ? 1 : 0;
 	return {
 		first: Math.max(0, seen.first - spare, first - more),
 		last: Math.min(count - 1, seen.last + spare, last + more)

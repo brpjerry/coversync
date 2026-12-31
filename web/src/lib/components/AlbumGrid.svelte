@@ -102,13 +102,12 @@
 
 	let frame = 0;
 	function extend() {
-		const next = (built: Rows, screens: number) =>
-			nextRows(built, seen, Math.ceil((screens * viewport) / rowHeight), rows);
+		const spare = (screens: number) => Math.ceil((screens * viewport) / rowHeight);
 		const [cards, covers] = [builtCards, builtCovers];
-		builtCards = next(cards, CARDS);
+		builtCards = nextRows(cards, seen, spare(CARDS), rows);
 		// Each of them that comes asks for the next frame (`more`).
 		const loading = grid!.querySelectorAll('.cover:not(.loaded) img').length;
-		builtCovers = loading < LOADING ? next(covers, COVERS) : withSeen(covers, seen);
+		builtCovers = nextRows(covers, seen, spare(COVERS), rows, loading < LOADING);
 		const same = sameRows(cards, builtCards) && sameRows(covers, builtCovers);
 		frame = same ? 0 : requestAnimationFrame(extend);
 	}

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { flushSync, mount } from 'svelte';
-import { expect, it, vi } from 'vitest';
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { Album } from '#lib/api.ts';
 import AlbumCard from './AlbumCard.svelte';
+
+let shown: ReturnType<typeof mount>;
+afterEach(() => unmount(shown));
 
 /** Shows a card; what it returns can be changed. */
 function card(bare: boolean) {
@@ -15,7 +18,7 @@ function card(bare: boolean) {
 		onplay: vi.fn(),
 		onmenu: vi.fn()
 	});
-	mount(AlbumCard, { target: document.body, props });
+	shown = mount(AlbumCard, { target: document.body, props });
 	return props;
 }
 
@@ -34,7 +37,6 @@ it('has only its cover while bare, and keeps it as the rest comes', () => {
 
 // Bugs caught: 0, False positives: 0
 it('asks again for a cover that failed far off screen once it is near', () => {
-	document.body.replaceChildren();
 	const props = card(true);
 	const image = () => document.querySelector('.cover img');
 	image()!.dispatchEvent(new Event('error'));
@@ -50,7 +52,6 @@ it('asks again for a cover that failed far off screen once it is near', () => {
 
 // Bugs caught: 0, False positives: 0
 it('keeps a cover that came at the second try', () => {
-	document.body.replaceChildren();
 	const props = card(false);
 	const image = () => document.querySelector('.cover img');
 	image()!.dispatchEvent(new Event('error'));

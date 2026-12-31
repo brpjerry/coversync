@@ -23,6 +23,16 @@ it('builds only what is on screen in a frame that has to catch up', () => {
 });
 
 // Bugs caught: 0, False positives: 0
+it('keeps dropping the rows far behind while no more may come', () => {
+	expect(nextRows({ first: 5, last: 18 }, { first: 18, last: 21 }, 5, 100, false)).toEqual({
+		first: 13,
+		last: 21
+	});
+	const seen = { first: 10, last: 13 };
+	expect(nextRows(seen, seen, 5, 100, false)).toEqual(seen);
+});
+
+// Bugs caught: 0, False positives: 0
 it('leaves out the rows a jump went past', () => {
 	const seen = { first: 90, last: 93 };
 	expect(withSeen({ first: 5, last: 18 }, seen)).toEqual(seen);
