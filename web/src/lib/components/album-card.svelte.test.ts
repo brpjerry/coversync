@@ -54,6 +54,8 @@ it('keeps a cover that came at the second try', () => {
 	const props = card(false);
 	const image = () => document.querySelector('.cover img');
 	image()!.dispatchEvent(new Event('error'));
+	flushSync();
+	expect(image()).toBeNull();
 	props.bare = true;
 	flushSync();
 	const second = image();

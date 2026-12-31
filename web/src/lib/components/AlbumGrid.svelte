@@ -107,8 +107,8 @@
 		const [cards, covers] = [builtCards, builtCovers];
 		builtCards = next(cards, CARDS);
 		// Each of them that comes asks for the next frame (`more`).
-		if (grid!.querySelectorAll('.cover:not(.loaded) img').length < LOADING)
-			builtCovers = next(covers, COVERS);
+		const loading = grid!.querySelectorAll('.cover:not(.loaded) img').length;
+		builtCovers = loading < LOADING ? next(covers, COVERS) : withSeen(covers, seen);
 		const same = sameRows(cards, builtCards) && sameRows(covers, builtCovers);
 		frame = same ? 0 : requestAnimationFrame(extend);
 	}
