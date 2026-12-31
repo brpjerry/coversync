@@ -67,9 +67,9 @@
 
 	let loaded = $state(false);
 	let cached = $state(false);
-	/** The cover shown, and the sign-in it was asked for under. */
-	let version = $derived(`${session.generation} ${album.cover_version}`);
-	/** The one that failed to load: new art, or signing back in, is worth another try. */
+	/** The cover shown, the sign-in it was asked for under, and whether that was from far off screen. */
+	let version = $derived(`${session.generation} ${album.cover_version} ${bare}`);
+	/** The one that failed to load: new art, signing back in, or coming near is worth another try. */
 	let failed = $state<string | null>(null);
 	let cover: HTMLElement;
 	let playing = $derived(player.album?.id === album.id && player.playing);

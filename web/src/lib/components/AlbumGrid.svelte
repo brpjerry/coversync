@@ -100,20 +100,33 @@
 	 */
 	let scrolling = $state(false);
 
+	let frame = 0;
+	function extend() {
+		const next = (built: Rows, screens: number) =>
+			nextRows(built, seen, Math.ceil((screens * viewport) / rowHeight), rows);
+		const [cards, covers] = [builtCards, builtCovers];
+		builtCards = next(cards, CARDS);
+		// Each of them that comes asks for the next frame (`more`).
+		if (grid!.querySelectorAll('.cover:not(.loaded) img').length < LOADING)
+			builtCovers = next(covers, COVERS);
+		const same = sameRows(cards, builtCards) && sameRows(covers, builtCovers);
+		frame = same ? 0 : requestAnimationFrame(extend);
+	}
+	/** Build more rows from the next frame on, once the first cards have made their entrance. */
+	function more() {
+		if (!intro) frame ||= requestAnimationFrame(extend);
+	}
+
+	let order = $derived(albums.map((a) => a.id).join());
+	// Another sort or search: its covers come row by row again. All at once, they would hold up the page.
+	$effect.pre(() => {
+		void order;
+		builtCovers = untrack(() => builtCards);
+		more();
+	});
+
 	onMount(() => {
 		const el = grid!;
-		let frame = 0;
-		const extend = () => {
-			const next = (built: Rows, screens: number) =>
-				nextRows(built, seen, Math.ceil((screens * viewport) / rowHeight), rows);
-			const [cards, covers] = [builtCards, builtCovers];
-			builtCards = next(cards, CARDS);
-			// Each of them that comes asks for the next frame (`onload`).
-			if (el.querySelectorAll('.cover:not(.loaded) img').length < LOADING)
-				builtCovers = next(covers, COVERS);
-			const more = !sameRows(cards, builtCards) || !sameRows(covers, builtCovers);
-			frame = more ? requestAnimationFrame(extend) : 0;
-		};
 		let settle: ReturnType<typeof setTimeout>;
 		let still: ReturnType<typeof setTimeout>;
 		const measure = () => {
@@ -142,15 +155,12 @@
 		ro.observe(el);
 		addEventListener('scroll', onscroll, { passive: true });
 		addEventListener('resize', measure);
-		const onload = () => {
-			if (!intro) frame ||= requestAnimationFrame(extend);
-		};
 		// Neither bubbles.
-		el.addEventListener('load', onload, true);
-		el.addEventListener('error', onload, true);
+		el.addEventListener('load', more, true);
+		el.addEventListener('error', more, true);
 		const introTimer = setTimeout(() => {
 			intro = false;
-			onload();
+			more();
 		}, 1400);
 		requestAnimationFrame(measure);
 		return () => {

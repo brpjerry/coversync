@@ -190,9 +190,8 @@ class Driver:
         self.wait("return innerWidth === arguments[0]", 15, width)
 
     def settle(self):
-        """Wait for the covers in view, and for every animation that ends.
-        Appearance's preview cuts off some of its covers, which then never load."""
-        self.wait("return [...document.querySelectorAll('img:not(.cover-preview img)')].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
+        """Wait for the covers in view, and for every animation that ends."""
+        self.wait("return [...document.querySelectorAll('img')].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
                   " && document.getAnimations().every(a =>"
                   " a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity)")
 
