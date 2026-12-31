@@ -220,10 +220,10 @@
 		   thread and are painted with the rest of the page. A border radius
 		   would do the same there, but antialiases the corners twice. */
 		background: var(--tint);
-		/* Covers fade in by opacity alone, so that they can while the grid scrolls
-		   too. They used to sharpen from a blur and settle from a slight zoom as
-		   well, and the zoom cost frames when a fast scroll brought in rows of them:
-		   in the desktop app, four fast two-finger scrolls had 27-32 late frames in
+		/* Covers fade in by opacity alone, and not while the grid scrolls (see
+		   AlbumGrid). They used to sharpen from a blur and settle from a slight zoom
+		   as well, and the zoom cost frames when a fast scroll brought in rows of
+		   them: in the desktop app, four fast two-finger scrolls had 27-32 late frames in
 		   about 800-1040 with the zoom (blurred or not), 4-9 with the blur alone,
 		   some of them several refreshes long, and 3-6 with opacity alone, as many
 		   as with no fade at all. */
