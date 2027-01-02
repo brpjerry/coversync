@@ -1664,7 +1664,7 @@
 								</div>
 							{:else}
 								<h2>Your library is empty</h2>
-								<p>Import albums from the Inbox to organize and manage them here.</p>
+								<p>Albums you import from the Inbox show up here.</p>
 								<div class="empty-actions">
 									<button class="btn primary" onclick={() => setView('library-setup')}>
 										<Settings2 size={16} /> Set up rules
@@ -1680,10 +1680,9 @@
 							<span class="empty-icon"><Disc3 size={44} strokeWidth={1.2} /></span>
 							{#if scan?.running}
 								<h2>Scanning for music…</h2>
-								<p>Albums appear in the Inbox as their tags are read.</p>
 							{:else if inboxSetup.loaded && !inboxSetup.saved.folder}
 								<h2>No Inbox folder set</h2>
-								<p>Choose a folder for coversync to scan for new music.</p>
+								<p>coversync looks for new music in the Inbox folder.</p>
 								<div class="empty-actions">
 									<button class="btn primary" onclick={() => setView('inbox-setup')}>
 										<FolderCog size={16} /> Choose a folder
@@ -1705,10 +1704,7 @@
 								</div>
 							{:else}
 								<h2>Inbox is empty</h2>
-								<p>
-									No audio files were found in the Inbox folder. Drop album folders here to upload
-									them.
-								</p>
+								<p>Drop album folders here to upload them.</p>
 								<div class="empty-actions">
 									<button class="btn primary" onclick={() => setView('inbox-setup')}>
 										<FolderCog size={16} /> Inbox setup
@@ -1721,12 +1717,11 @@
 						</div>
 					{:else if visible.length === 0 && filtered}
 						<div class="empty">
-							<h2>No albums match these filters</h2>
-							<p>
+							<h2>
 								{query.trim()
-									? `No albums with these filters match “${query}”.`
-									: 'Try removing some filters.'}
-							</p>
+									? `Nothing matches “${query}” with these filters`
+									: 'No albums match these filters'}
+							</h2>
 							<div class="empty-actions">
 								<button class="btn" onclick={clearFilters}>
 									<FilterX size={16} /> Clear filters

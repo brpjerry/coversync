@@ -15,7 +15,6 @@
 
 	interface Props {
 		title: string;
-		description?: string;
 		back: Back;
 		/** What the page edits. */
 		store: SetupStore<unknown, object>;
@@ -24,7 +23,7 @@
 		/** The cards, once the setup has loaded. */
 		children: Snippet;
 	}
-	let { title, description, back, store, name = title, children }: Props = $props();
+	let { title, back, store, name = title, children }: Props = $props();
 </script>
 
 <div class="setup">
@@ -33,7 +32,6 @@
 			<ArrowLeft size={20} />
 		</button>
 		<h1>{title}</h1>
-		{#if description}<p>{description}</p>{/if}
 	</header>
 	{#if store.failed}
 		<div class="notice" role="alert">
@@ -61,12 +59,7 @@
 		column-gap: 14px;
 		align-items: center;
 	}
-	.head h1,
-	.head p {
-		grid-column: 2;
-	}
 	.back {
-		grid-row: 1;
 		display: grid;
 		place-items: center;
 		width: 40px;
@@ -100,10 +93,6 @@
 		font-size: 30px;
 		letter-spacing: -0.03em;
 		font-weight: 740;
-	}
-	.head p {
-		margin: 6px 0 0;
-		color: var(--text-2);
 	}
 
 	/* Shared by the setup screens. */

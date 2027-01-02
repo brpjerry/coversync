@@ -563,13 +563,13 @@ def tour(d, out, tag, save):
 
 
 def revert(d, save):
-    """Flip Preserve modification date and take it back; with --save, save it both ways, too."""
+    """Flip Use the files' date as date added and take it back; with --save, save it both ways, too."""
     selector = "main .keep-added [role=switch]"
     switch = f"return document.querySelector('{selector}').getAttribute('aria-checked')"
     d.open_setup("Inbox")
     before = d.js(switch)
     d.click(selector)
-    check(d.js(switch) != before, "Preserve modification date flips")
+    check(d.js(switch) != before, "Use the files' date as date added flips")
     d.click_text("main", "Revert")
     check(d.js(switch) == before, "Revert brings the old value back")
     for _ in range(2 if save else 0):

@@ -146,7 +146,7 @@
 		id="devices-title"
 		icon={MonitorSmartphone}
 		title="Devices"
-		description="Paired apps and players. Each device has its own token."
+		description="Paired apps and players."
 	>
 		{#snippet action()}
 			{#if devices.canManage}
@@ -158,8 +158,7 @@
 		<div class="card-body devices">
 			{#if devices.loaded && !devices.canManage}
 				<p class="locked icon-line" role="note">
-					<Lock size={15} /> Adding, editing, and removing devices requires a password login in a browser.
-					Device tokens can't manage devices.
+					<Lock size={15} /> To add, edit, or remove devices, sign in with the password in a browser.
 				</p>
 			{/if}
 			{#if devices.failed}
@@ -170,7 +169,7 @@
 			{:else if devices.loaded && !devices.list.length}
 				<div class="empty">
 					<p><b>No devices yet</b></p>
-					<p>Add the desktop app, a phone, or a music player using a QR code or pairing code.</p>
+					<p>Add the desktop app, a phone, or a music player.</p>
 				</div>
 			{:else}
 				<ul class="list">
@@ -295,12 +294,8 @@
 												label={(id) => setup.label(id)}
 												device
 											/>
-										{:else}
-											<p class="help">
-												Uses the Library folder structure{setup.saved.structure
-													? `: ${setup.saved.structure}`
-													: ''}.
-											</p>
+										{:else if setup.saved.structure}
+											<p class="help"><code>{setup.saved.structure}</code></p>
 										{/if}
 									</fieldset>
 									<fieldset>
@@ -333,18 +328,14 @@
 										</div>
 										{#if noOpus}
 											<p class="help">{noOpus}</p>
-										{:else}
-											<p class="help">
-												{draft.audio.format === 'opus'
-													? 'FLACs are converted to Opus on the server ahead of syncs. Lossy files, such as MP3s, are sent as they are.'
-													: 'Every file is sent as it is in the Library.'}
-											</p>
+										{:else if draft.audio.format === 'opus'}
+											<p class="help">Only FLACs are converted, not MP3s and other lossy files.</p>
 										{/if}
 									</fieldset>
 									<Toggle
 										bind:checked={draft.art.cover_file}
 										label="Cover file"
-										description="Save album cover art as an image file alongside tracks."
+										description="Saves each album's cover as an image next to its tracks."
 									/>
 									{#if draft.art.cover_file}
 										<label class="inline-field" transition:slide={{ duration: 180 }}>
@@ -357,7 +348,7 @@
 												spellcheck="false"
 												autocomplete="off"
 											/>
-											<span class="muted">.jpg or .png (matches source format)</span>
+											<span class="muted">.jpg or .png is added</span>
 										</label>
 									{/if}
 									<div class="width">
@@ -376,16 +367,12 @@
 											<span class="muted">pixels</span>
 										</label>
 										<p class="range" role="alert">Enter a whole number from 16 to 16384.</p>
-										<p class="help">
-											Scales down larger cover art while preserving aspect ratio; smaller art is
-											unchanged. Applies to cover files and to art embedded in Opus files (art
-											embedded in original files isn't resized yet).
-										</p>
+										<p class="help">Covers inside original files keep their size.</p>
 									</div>
 									<Toggle
 										bind:checked={draft.auto.enabled}
 										label="Automatic sync"
-										description="Sync automatically when the Library changes and on a schedule. When off, sync only runs manually."
+										description="When the Library changes, and on a schedule."
 									/>
 									{#if draft.auto.enabled}
 										<div class="auto" transition:slide={{ duration: 180 }}>
@@ -401,7 +388,7 @@
 													placeholder="0"
 													bind:value={draft.auto.quiet_seconds}
 												/>
-												<span class="muted">seconds, to batch multiple edits into one sync</span>
+												<span class="muted">seconds, to sync several edits at once</span>
 											</label>
 											<p class="range" role="alert">Enter a whole number from 0 to 3600.</p>
 											<Toggle bind:checked={draft.auto.wifi_only} label="Only on Wi-Fi" nested />
@@ -433,22 +420,13 @@
 	</SetupCard>
 
 	<SetupCard id="pairing-title" icon={KeyRound} title="Pairing" delay={60}>
-		<div class="card-body pairing">
+		<div class="card-body">
 			<Toggle
 				bind:checked={syncSetup.draft.allow_http}
 				label="Allow pairing over plain HTTP"
-				description="Only for already-encrypted networks such as Tailscale or WireGuard. Not needed for HTTPS or local pairing."
+				description="Sends pairing codes and tokens unencrypted. Only for networks that are already encrypted, such as Tailscale or WireGuard."
 				disabled={!devices.canManage}
 			/>
-			{#if syncSetup.draft.allow_http}
-				<div class="warn-box" role="note" transition:slide={{ duration: 220, easing: cubicOut }}>
-					<TriangleAlert size={17} />
-					<p>
-						Over plain HTTP, pairing codes and tokens are sent unencrypted and can be intercepted on
-						the network.
-					</p>
-				</div>
-			{/if}
 		</div>
 	</SetupCard>
 </SetupPane>
@@ -606,10 +584,6 @@
 		padding: 4px 14px 4px 38px;
 	}
 
-	.pairing {
-		display: grid;
-		gap: 16px;
-	}
 	.field-label {
 		display: flex;
 		align-items: center;

@@ -368,7 +368,7 @@ export class Uploader {
 			if (u.lost) return this.#startOver(u);
 			return this.#fail(
 				u,
-				'Upload no longer exists on coversyncd (canceled elsewhere, uploads folder changed, expired, or coversyncd restarted).'
+				'The server no longer has this upload, for example because it was canceled elsewhere.'
 			);
 		}
 		if (!transient(status)) return this.#fail(u, (e as Error).message);

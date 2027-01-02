@@ -114,7 +114,7 @@
 		...failing.filter((k) => !setup.albumKinds.includes(k)),
 		...trackCustomIds.filter((id) => !failing.includes(id))
 	]);
-	/** The date added an album keeps (Preserve modification date), as a date. */
+	/** The date added an album keeps (Use the files' date as date added), as a date. */
 	const addedDate = (seconds: number) =>
 		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
 	const originalById = new Map(tracks.map((t) => [t.id, t]));

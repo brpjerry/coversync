@@ -499,10 +499,7 @@
 				{#if others.length}
 					<div class="group other">
 						<h4>Other file tags</h4>
-						<p class="note">
-							Preserved on save, but read-only here (unrecognized tags, binary/described tags, and
-							secondary tag blocks). Legacy TRACKNUM tags are removed when saving a track number.
-						</p>
+						<p class="note">Read-only here. Kept when you save.</p>
 						<dl>
 							{#each others as o (o.key)}
 								<dt>{o.key}</dt>

@@ -71,13 +71,7 @@
 				Check again
 			</button>
 		{:else}
-			<p>
-				{over
-					? 'Sign in again to continue. Your unsaved changes are preserved.'
-					: session.why === 'session_expired'
-						? 'Sign in again to continue.'
-						: 'Enter the server password.'}
-			</p>
+			{#if over}<p>Your unsaved changes are still here.</p>{/if}
 			<form onsubmit={submit}>
 				<!-- For password managers: there's one user. -->
 				<input type="text" name="username" autocomplete="username" value="coversync" hidden />
@@ -191,6 +185,7 @@
 	form {
 		display: grid;
 		gap: 12px;
+		margin-top: 18px;
 	}
 	.field {
 		position: relative;
