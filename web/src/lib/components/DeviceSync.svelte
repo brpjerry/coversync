@@ -188,8 +188,7 @@
 				})}
 				{@render act('check', 'Check files', FolderSearch, {
 					disabled: sync.check_requested,
-					'data-tip':
-						'Scan the entire device folder on the next sync to detect modified or deleted files.'
+					'data-tip': 'Look for changed or deleted files on the device in the next sync'
 				})}
 			</div>
 		{/if}
@@ -208,7 +207,7 @@
 	{/if}
 	{#if sync.check_requested}
 		<p class="line icon-line muted" in:fade={{ duration: 150 }}>
-			<Clock size={14} /> Full folder check queued for next sync.
+			<Clock size={14} /> The next sync checks all files.
 		</p>
 	{/if}
 

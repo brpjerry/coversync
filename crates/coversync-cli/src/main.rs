@@ -41,11 +41,10 @@ enum Command {
     Run,
     /// Show or update local sync settings.
     ///
-    /// Without options, prints the current server and folder. The local folder
-    /// path is never sent to the server. Pair this computer in the coversync
-    /// desktop app.
+    /// Without options, prints the current server and folder. Pair this computer
+    /// in the coversync desktop app.
     Setup {
-        /// Server URL to sync with (for example, https://n5pro.internal/coversync).
+        /// Server URL to sync with (for example, https://music.example.com/coversync).
         #[arg(long, value_name = "URL")]
         server: Option<String>,
         /// Local folder to sync the Library into (must already exist).
