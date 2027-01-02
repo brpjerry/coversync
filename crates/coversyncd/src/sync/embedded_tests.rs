@@ -409,7 +409,7 @@ async fn fast_reconcile_adopts_and_moves_and_disambiguates_same_size_collisions(
 
     // Listing:
     // 0: exact path+size match (adopted with 0 reads)
-    // 1: renamed unique-size file (matched for local move with 0 reads)
+    // 1: renamed unique-size file with no previous inventory entry (hashed)
     // 2: renamed colliding-size file (disambiguated via NeedHashes)
     let exact_path = "Artist A/Album One/01 - One.flac";
     let moved_unique_src = "Artist A/Album One/02 - Two.flac";
@@ -438,10 +438,18 @@ async fn fast_reconcile_adopts_and_moves_and_disambiguates_same_size_collisions(
     .await;
     assert_eq!(code, StatusCode::OK);
     let reply = read_reconcile_reply(&mut Cursor::new(&raw)).unwrap();
-    // Only index 2 (the non-target-path size collision) should be requested!
-    assert_eq!(reply, ReconcileReply::NeedHashes(vec![2]));
+    assert_eq!(reply, ReconcileReply::NeedHashes(vec![1, 2]));
 
     let mut hash_chunk = Vec::new();
+    write_reconcile_hash(
+        &mut hash_chunk,
+        &ReconcileHashEntry {
+            index: 1,
+            full_hash: true,
+            digest: *blake3::hash(&files[moved_unique_src]).as_bytes(),
+        },
+    )
+    .unwrap();
     write_reconcile_hash(
         &mut hash_chunk,
         &ReconcileHashEntry {
@@ -826,4 +834,152 @@ async fn sample_reconcile_mode_matches_by_listing_index() {
     };
     assert_eq!(done.adopted, 1);
     assert_eq!(done.moves, 1);
+    let (_, ops) = fetch_full_plan(&d, &started.session, &token).await;
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        Op::Move { from, path, .. } if from == "Old/BetaCopy.flac" && path == path_b
+    )));
+}
+
+// Bugs caught: 0, False positives: 0
+#[test]
+fn move_heavy_plan_pagination_stays_within_byte_budget() {
+    use coversync_protocol::embedded::{PLAN_PAGE_BYTES, PLAN_PAGE_OPS, write_plan_page};
+    use coversync_protocol::{PlanHeader, Totals};
+
+    let mut ops = Vec::new();
+    for i in 0..3_000usize {
+        ops.push(Op::Move {
+            from: format!("Old Very Long Artist Folder Name/Old Album Title {i:04}/01 - Long Track Name Number {i:04}.flac"),
+            path: format!("New Very Long Artist Folder Name/New Album Title {i:04}/01 - Long Track Name Number {i:04}.flac"),
+            size: 12_345_678,
+            hash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+        });
+    }
+    let header = PlanHeader {
+        target: "v1".into(),
+        totals: Totals {
+            moves: ops.len() as u64,
+            ..Default::default()
+        },
+    };
+    let mut cursor = 0usize;
+    let mut pages = 0usize;
+    let mut delivered = Vec::new();
+    while cursor < ops.len() {
+        let (end, _) =
+            super::embedded::plan_page_bounds(&ops, cursor, PLAN_PAGE_OPS, PLAN_PAGE_BYTES);
+        assert!(end > cursor);
+        let next = (end < ops.len()).then_some(end as u64);
+        let mut buf = Vec::new();
+        write_plan_page(&mut buf, &header, &ops[cursor..end], next).unwrap();
+        assert!(
+            buf.len() <= PLAN_PAGE_BYTES,
+            "page {pages} encoded to {} bytes (> {PLAN_PAGE_BYTES})",
+            buf.len()
+        );
+        let decoded = read_plan_page(&mut Cursor::new(&buf)).unwrap();
+        delivered.extend(decoded.ops);
+        pages += 1;
+        cursor = end;
+    }
+    assert!(pages >= 2, "expected multiple pages, got {pages}");
+    assert_eq!(delivered.len(), ops.len());
+    assert_eq!(delivered[0].path(), ops[0].path());
+    assert_eq!(delivered.last().unwrap().path(), ops.last().unwrap().path());
+}
+
+// Bugs caught: 0, False positives: 0
+#[tokio::test]
+async fn server_check_requested_upgrades_fast_reconcile_to_full_hash() {
+    let d = Daemon::new();
+    let (device_id, token) = d.device(Scope::Sync);
+    super::tests::covers_made(&d, &token).await;
+    let files = d.files();
+    let track = "Artist A/Album One/01 - One.flac";
+    let size = files[track].len() as u64;
+
+    // Complete initial reconcile + sync of `track`.
+    let started: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    client: Client::default(),
+                    capabilities: Capabilities::default(),
+                    marker: None,
+                    check: false,
+                    reconcile_mode: ReconcileMode::Fast,
+                    free_bytes: None,
+                    reason: Reason::User,
+                })
+                .unwrap(),
+            ),
+            &[(header::CONTENT_TYPE, "application/json")],
+        )
+        .await,
+    )
+    .await;
+    let mut listing = Vec::new();
+    write_listed(&mut listing, track, size).unwrap();
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started.session),
+        &token,
+        listing.clone(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let ReconcileReply::Done(done) = read_reconcile_reply(&mut Cursor::new(&raw)).unwrap() else {
+        panic!("expected Done on initial exact path+size match");
+    };
+
+    // Owner clicks "Check files" in Sync setup.
+    d.state
+        .sync
+        .store
+        .set_flag(device_id, super::store::Flag::Check, true)
+        .unwrap();
+
+    // Next embedded session uses default ReconcileMode::Fast, but server upgrades it to FullHash!
+    let started2: SessionStarted = json(
+        d.call(
+            "POST",
+            &format!("{PREFIX}/sessions"),
+            &token,
+            Some(
+                serde_json::to_vec(&EmbeddedSessionStart {
+                    client: Client::default(),
+                    capabilities: Capabilities::default(),
+                    marker: Some(Marker {
+                        device: device_id,
+                        epoch: done.epoch,
+                    }),
+                    check: false,
+                    reconcile_mode: ReconcileMode::Fast,
+                    free_bytes: None,
+                    reason: Reason::User,
+                })
+                .unwrap(),
+            ),
+            &[(header::CONTENT_TYPE, "application/json")],
+        )
+        .await,
+    )
+    .await;
+    assert!(started2.reconcile);
+    let (code, raw) = post_bin(
+        &d,
+        &format!("{PREFIX}/sessions/{}/reconcile?last=1", started2.session),
+        &token,
+        listing,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        read_reconcile_reply(&mut Cursor::new(&raw)).unwrap(),
+        ReconcileReply::NeedHashes(vec![0])
+    );
 }

@@ -139,6 +139,11 @@ async fn start(
             .as_ref()
             .is_some_and(|m| m.device == device && Some(&m.epoch) == st.epoch.as_ref());
         let reconcile = !marked || req.check || st.check_requested;
+        let mode = if st.check_requested && mode == ReconcileMode::Fast {
+            ReconcileMode::FullHash
+        } else {
+            mode
+        };
         let check = reconcile.then(|| EmbeddedReconcile {
             known: marked,
             mode,
@@ -153,6 +158,7 @@ async fn start(
     })
     .await?;
     let (check, reason, free_bytes) = check;
+    let mode = check.as_ref().map_or(mode, |r| r.mode);
     let reconcile = check.is_some();
     let id = format!("s_{}", random_id());
     state
@@ -305,7 +311,7 @@ fn compute_reconcile(
         ReconcileMode::Fast => {
             let key = |p: &str| {
                 if fold_case {
-                    p.to_uppercase()
+                    coversync_core::sync::case_key(p)
                 } else {
                     p.to_string()
                 }
@@ -326,13 +332,12 @@ fn compute_reconcile(
                 let idx_u32 = idx as u32;
                 if let Some(previous) = previous
                     && let Some(candidates) = by_size.get(&l.size)
-                    && (previous.other.contains_key(&l.path)
-                        || previous.inventory.get(&l.path).is_some_and(|held| {
-                            !candidates.contains(held.hash.as_str())
-                                || by_path.get(&key(&l.path)).is_some_and(|&(hash, size)| {
-                                    size == l.size && hash != held.hash
-                                })
-                        }))
+                    && previous.inventory.get(&l.path).is_none_or(|held| {
+                        !candidates.contains(held.hash.as_str())
+                            || by_path
+                                .get(&key(&l.path))
+                                .is_some_and(|&(hash, size)| size == l.size && hash != held.hash)
+                    })
                 {
                     need_hashes.push(idx_u32);
                     hash_wanted.insert(idx_u32);
@@ -345,7 +350,10 @@ fn compute_reconcile(
                     continue;
                 }
                 if let Some(candidates) = by_size.get(&l.size) {
-                    if candidates.len() == 1 && listed_counts[&l.size] == 1 {
+                    if candidates.len() == 1
+                        && listed_counts[&l.size] == 1
+                        && previous.is_some_and(|p| p.inventory.contains_key(&l.path))
+                    {
                         if let Some(&only) = candidates.iter().next() {
                             matched.insert(l.path.clone(), only.to_string());
                         }
@@ -564,26 +572,36 @@ async fn plan_page(
     };
 
     let start = start.min(snapshot.ops.len());
-    let mut end = start;
-    let mut est_bytes = 128usize;
-    while end < snapshot.ops.len() && end - start < PLAN_PAGE_OPS {
-        let op = &snapshot.ops[end];
-        let from_len = match op {
-            coversync_protocol::Op::Move { from, .. } => from.len(),
-            _ => 0,
-        };
-        let bytes = 48 + op.path().len() + from_len;
-        if end > start && est_bytes + bytes > PLAN_PAGE_BYTES {
-            break;
-        }
-        est_bytes += bytes;
-        end += 1;
-    }
+    let (end, est_bytes) = plan_page_bounds(&snapshot.ops, start, PLAN_PAGE_OPS, PLAN_PAGE_BYTES);
     let next = (end < snapshot.ops.len()).then_some(end as u64);
     let mut out = Vec::with_capacity(est_bytes);
     write_plan_page(&mut out, &snapshot.header, &snapshot.ops[start..end], next)
         .map_err(Refusal::failed)?;
     Ok(octet_stream(out))
+}
+
+pub(super) fn plan_page_bounds(
+    ops: &[coversync_protocol::Op],
+    start: usize,
+    max_ops: usize,
+    max_bytes: usize,
+) -> (usize, usize) {
+    let mut end = start;
+    let mut est_bytes = 128usize;
+    while end < ops.len() && end - start < max_ops {
+        let op = &ops[end];
+        let from_len = match op {
+            coversync_protocol::Op::Move { from, .. } => from.len(),
+            _ => 0,
+        };
+        let bytes = 48 + op.path().len() + from_len;
+        if end > start && est_bytes + bytes > max_bytes {
+            break;
+        }
+        est_bytes += bytes;
+        end += 1;
+    }
+    (end, est_bytes)
 }
 
 /// Open a target file for streaming inside `/pull`, holding `state.moving`

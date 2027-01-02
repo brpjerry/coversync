@@ -7,8 +7,11 @@
 //! and sequential microSD/exFAT writes while sharing the server's inventory,
 //! target builder, planner, and Sync setup UI.
 //!
-//! All integers are little-endian. All strings are UTF-8 preceded by a `u16`
-//! byte length. All content hashes are raw 32-byte BLAKE3 digests.
+//! For binary frames (`reconcile`, `reconcile/hashes`, `plan`, `pull`, and
+//! `verify`), all integers are little-endian, all strings are UTF-8 preceded
+//! by a `u16` byte length, and all content hashes are raw 32-byte BLAKE3
+//! digests. Control endpoints (`sessions`, `facts`, `invalidate`, and `end`)
+//! use JSON, including hexadecimal hashes in facts.
 
 use std::io::{self, Read, Write};
 
@@ -69,8 +72,8 @@ pub type Hash32 = [u8; 32];
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReconcileMode {
-    /// Adopt exact `(path, size)` matches and unique-size moves with zero disk
-    /// reads; only ambiguous same-size collisions require client hashes.
+    /// Adopt exact `(path, size)` matches and known unique-size moves without
+    /// reading file contents. Request hashes for unfamiliar or conflicting matches.
     #[default]
     Fast,
     /// Match files using byte-range tag/edge samples (same semantics as v1).
