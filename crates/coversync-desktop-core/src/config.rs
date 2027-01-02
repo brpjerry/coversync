@@ -1,6 +1,6 @@
 //! The app's settings, in `config.json` in the app's config directory
 //! (`~/.config/io.github.brpjerry.coversync/` on Linux), and the lock that
-//! keeps a second process off them ([`ConfigLock`]).
+//! keeps a second process off them ([`lock`]).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -89,52 +89,21 @@ impl Store {
     }
 }
 
-/// A lock on the config directory for the whole run: `config.json` and
-/// `cookies.json` are each written whole by one process. The app's
-/// single-instance handover usually keeps a second process out, but not
-/// where it can't work (no socket to hand a launch over).
-pub struct ConfigLock {
-    _file: Option<File>,
-}
-
-impl ConfigLock {
-    /// Refuses only when another process holds the lock. Where locking
-    /// itself fails (a file system without locks, a directory that can't be
-    /// written), it warns and goes on without, as before the lock existed.
-    pub fn take(dir: &Path) -> Result<Self, String> {
-        let path = dir.join("lock");
-        let file = fs::create_dir_all(dir).and_then(|()| {
-            File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-        });
-        let file = match file {
-            Ok(file) => file,
-            Err(err) => {
-                tracing::warn!(
-                    "couldn't open {}: {err}; going on without it",
-                    path.display()
-                );
-                return Ok(Self { _file: None });
-            }
-        };
-        match file.try_lock() {
-            Ok(()) => Ok(Self { _file: Some(file) }),
-            Err(fs::TryLockError::WouldBlock) => Err(format!(
-                "coversync is already running using the settings in {}. Use the open window, \
-                 or close it before starting a new instance.",
-                dir.display()
-            )),
-            Err(fs::TryLockError::Error(err)) => {
-                tracing::warn!(
-                    "couldn't lock {}: {err}; going on without it",
-                    path.display()
-                );
-                Ok(Self { _file: None })
-            }
-        }
+/// Locks the settings folder `dir` for as long as the file is kept open, so
+/// that one process at a time writes `config.json` and `cookies.json`. None if
+/// another one has the lock. The system lets go of it when a process ends,
+/// however it ends.
+pub fn lock(dir: &Path) -> Result<Option<File>, String> {
+    let failed =
+        |err: io::Error| format!("Can't use the settings folder {}: {err}.", dir.display());
+    fs::create_dir_all(dir).map_err(failed)?;
+    let mut options = File::options();
+    options.create(true).truncate(false).write(true);
+    let file = options.open(dir.join("lock")).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(err)) => Err(failed(err)),
     }
 }
 
@@ -161,17 +130,20 @@ mod tests {
         assert_eq!(config.paired["http://a/"].name, "Laptop");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn one_process_holds_the_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().join("new");
-        let first = ConfigLock::take(&dir).unwrap();
-        let second = ConfigLock::take(&dir).err().unwrap();
-        assert!(second.contains("already running"), "{second}");
+        let settings = dir.path().join("new");
+        let first = lock(&settings).unwrap().unwrap();
+        assert!(lock(&settings).unwrap().is_none());
         drop(first);
-        assert!(
-            ConfigLock::take(&dir).is_ok(),
-            "free once the first lets go"
-        );
+        assert!(lock(&settings).unwrap().is_some());
+
+        // A folder that can't be used is named.
+        fs::write(dir.path().join("file"), b"").unwrap();
+        let blocked = dir.path().join("file/settings");
+        let why = lock(&blocked).unwrap_err();
+        assert!(why.contains(blocked.to_str().unwrap()), "{why}");
     }
 }

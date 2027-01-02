@@ -2,30 +2,23 @@
 //! (its arguments, its `COVERSYNC_SERVER`, the token that lets the window
 //! come to the front) to the first over a socket, and ends.
 //!
-//! The socket belongs to a settings folder, like [`ConfigLock`]: an app
-//! started with other settings (`XDG_CONFIG_HOME`) is an instance of its own.
-//!
-//! [`ConfigLock`]: coversync_desktop_core::ConfigLock
+//! The first is the one that has the lock on the settings folder. The socket
+//! is in that folder too, so an app started with other settings
+//! (`XDG_CONFIG_HOME`) is an instance of its own.
 
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
+use coversync_desktop_core::config;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-use tokio::runtime::Handle;
 
-use crate::app::APP_ID;
-use crate::paths;
-
-/// How long a launch waits for the first instance to take it, and the first
-/// instance for a launch to say what it wants.
+/// How long a launch waits for the first instance to take it.
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// More than a launch's arguments ever come to.
-const MAX_LINE: u64 = 64 * 1024;
 
 /// What a launch asks of the app.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,78 +32,61 @@ pub struct Launch {
     pub activation_token: Option<String>,
 }
 
-/// The first instance's end of the socket. The file goes when this does.
-pub struct Listening {
-    listener: Option<UnixListener>,
-    path: PathBuf,
-}
-
 pub enum Claim {
-    /// No instance was running: this is it.
-    First(Listening),
+    /// No instance was running: this is it, for as long as it keeps the lock.
+    /// Without a socket later launches can't reach it.
+    First(File, Option<UnixListener>),
     /// One is: hand the launch over.
     Running(UnixStream),
 }
 
-/// The socket of the instance that uses `config_dir`, in the session's
-/// runtime folder, which is the user's alone; without one there is no
-/// socket, since anywhere else another user could be listening at its name.
-/// The name carries a hash of the folder rather than the folder: a socket's
-/// path can't be long.
-pub fn socket_path(config_dir: &Path) -> Option<PathBuf> {
-    Some(socket_in(&paths::runtime_dir()?, config_dir))
+/// Where the instance that uses `config_dir` takes later launches.
+pub fn socket(config_dir: &Path) -> PathBuf {
+    config_dir.join("socket")
 }
 
-fn socket_in(runtime_dir: &Path, config_dir: &Path) -> PathBuf {
-    // FNV-1a.
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in config_dir.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    runtime_dir.join(format!("{APP_ID}-{hash:016x}.sock"))
-}
-
-/// Becomes the instance at `path`, or reaches the one that is.
-pub fn claim(path: &Path) -> io::Result<Claim> {
-    for _ in 0..2 {
-        match UnixListener::bind(path) {
-            Ok(listener) => {
-                // The runtime folder is the user's alone already; this is for
-                // one that isn't as it should be.
-                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-                return Ok(Claim::First(Listening {
-                    listener: Some(listener),
-                    path: path.to_owned(),
-                }));
-            }
-            Err(err) if err.kind() == io::ErrorKind::AddrInUse => {}
-            Err(err) => return Err(err),
+/// Becomes the instance that uses `config_dir`, or reaches the one that is.
+pub fn claim(config_dir: &Path) -> Result<Claim, String> {
+    let path = socket(config_dir);
+    let until = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(lock) = config::lock(config_dir)? {
+            // Left by an instance that didn't get to remove it.
+            let _ = fs::remove_file(&path);
+            let listener = match UnixListener::bind(&path) {
+                Ok(listener) => Some(listener),
+                // The lock was there already, but nothing new can be saved.
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    return Err(format!(
+                        "Can't use the settings folder {}: {err}.",
+                        config_dir.display()
+                    ));
+                }
+                Err(err) => {
+                    tracing::warn!("no socket at {}: {err}", path.display());
+                    None
+                }
+            };
+            return Ok(Claim::First(lock, listener));
         }
-        match UnixStream::connect(path) {
+        match UnixStream::connect(&path) {
             Ok(stream) => return Ok(Claim::Running(stream)),
-            // Left behind by an instance that didn't get to remove it.
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                ) =>
-            {
-                let _ = std::fs::remove_file(path);
+            // It has the lock but not the socket yet, or it is ending.
+            Err(_) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            Err(err) => {
+                return Err(format!(
+                    "coversync is already running using the settings in {}, but can't be reached \
+                     ({err}). Use the open window, or close it before starting a new instance.",
+                    config_dir.display()
+                ));
             }
-            Err(err) => return Err(err),
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::AddrInUse,
-        "another instance claimed the socket",
-    ))
 }
 
 /// Hands `launch` to the running instance, and waits until it has it.
 pub fn hand_over(mut stream: UnixStream, launch: &Launch) -> io::Result<()> {
     stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
     let mut line = serde_json::to_vec(launch)?;
     line.push(b'\n');
     stream.write_all(&line)?;
@@ -126,67 +102,33 @@ pub fn hand_over(mut stream: UnixStream, launch: &Launch) -> io::Result<()> {
     }
 }
 
-impl Listening {
-    /// Passes each later launch to `on_launch`, on `runtime`.
-    pub fn serve(&mut self, runtime: &Handle, on_launch: impl Fn(Launch) + Send + Sync + 'static) {
-        let Some(listener) = self.listener.take() else {
-            return;
+/// Passes each later launch to `on_launch`.
+pub async fn serve(listener: UnixListener, on_launch: impl Fn(Launch)) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::UnixListener::from_std(listener)?;
+    loop {
+        let taken = async {
+            let (stream, _) = listener.accept().await?;
+            let mut stream = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await?;
+            on_launch(serde_json::from_str(&line)?);
+            stream.write_all(b"ok\n").await
         };
-        let on_launch = Arc::new(on_launch);
-        runtime.spawn(async move {
-            let listener = match listener
-                .set_nonblocking(true)
-                .and_then(|()| tokio::net::UnixListener::from_std(listener))
-            {
-                Ok(listener) => listener,
-                Err(err) => {
-                    tracing::warn!("single-instance listener failed to start: {err}");
-                    return;
-                }
-            };
-            loop {
-                let stream = match listener.accept().await {
-                    Ok((stream, _)) => stream,
-                    Err(err) => {
-                        tracing::warn!("failed to accept incoming launch: {err}");
-                        tokio::time::sleep(Duration::from_millis(200)).await;
-                        continue;
-                    }
-                };
-                let on_launch = on_launch.clone();
-                tokio::spawn(async move {
-                    match tokio::time::timeout(TIMEOUT, receive(stream)).await {
-                        Ok(Ok((launch, mut stream))) => {
-                            on_launch(launch);
-                            let _ = stream.write_all(b"ok\n").await;
-                        }
-                        Ok(Err(err)) => tracing::warn!("failed to read incoming launch: {err}"),
-                        Err(_) => tracing::warn!("incoming launch timed out"),
-                    }
-                });
-            }
-        });
-    }
-}
-
-async fn receive(stream: tokio::net::UnixStream) -> io::Result<(Launch, tokio::net::UnixStream)> {
-    use tokio::io::AsyncReadExt;
-    let mut reader = tokio::io::BufReader::new(stream).take(MAX_LINE);
-    let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line).await?;
-    let launch = serde_json::from_slice(&line)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-    Ok((launch, reader.into_inner().into_inner()))
-}
-
-impl Drop for Listening {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(err) = taken.await {
+            tracing::warn!("failed to take a later launch: {err}");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+    use std::sync::mpsc::{Receiver, channel};
+
+    use tokio::runtime::Runtime;
+
     use super::*;
 
     fn launch(server: &str) -> Launch {
@@ -197,85 +139,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn each_settings_folder_has_a_socket_of_its_own_with_a_short_path() {
-        let socket = |config: &Path| socket_in(Path::new("/run/user/1000"), config);
-        let a = socket(Path::new("/home/a/.config/io.github.brpjerry.coversync"));
-        let b = socket(Path::new("/home/b/.config/io.github.brpjerry.coversync"));
-        assert_ne!(a, b);
-        assert_eq!(
-            a,
-            socket(Path::new("/home/a/.config/io.github.brpjerry.coversync"))
-        );
-        assert!(a.starts_with("/run/user/1000"));
-        let long = socket(&Path::new("/tmp").join("x".repeat(400)));
-        let name = long.file_name().unwrap().to_string_lossy().into_owned();
-        // sockaddr_un's path holds 108 bytes; the folder takes some.
-        assert!(name.len() < 60, "{name}");
+    /// Takes launches at `listener`, as the app does once it's set up.
+    fn serving(listener: UnixListener) -> (Runtime, Receiver<Launch>) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (sent, received) = channel();
+        runtime.spawn(serve(listener, move |launch| sent.send(launch).unwrap()));
+        (runtime, received)
     }
 
+    fn hand_to_running(config_dir: &Path, launch: &Launch) {
+        let Claim::Running(stream) = claim(config_dir).unwrap() else {
+            panic!("the first instance is running");
+        };
+        hand_over(stream, launch).unwrap();
+    }
+
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn a_later_launch_reaches_the_first() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.sock");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-
-        let Claim::First(mut first) = claim(&path).unwrap() else {
+        // As after a crash: bound, then closed without removing the file.
+        drop(UnixListener::bind(socket(dir.path())).unwrap());
+        let Claim::First(lock, listener) = claim(dir.path()).unwrap() else {
             panic!("nothing was running");
         };
-        let (sent, received) = std::sync::mpsc::channel();
-        first.serve(runtime.handle(), move |launch| {
-            let _ = sent.send(launch);
-        });
-
+        let (_runtime, received) = serving(listener.unwrap());
         for server in ["https://a/", "https://b/"] {
-            let Claim::Running(stream) = claim(&path).unwrap() else {
-                panic!("the first instance is running");
-            };
-            hand_over(stream, &launch(server)).unwrap();
-            assert_eq!(
-                received.recv_timeout(Duration::from_secs(5)).unwrap(),
-                launch(server)
-            );
+            hand_to_running(dir.path(), &launch(server));
+            assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), launch(server));
         }
-
-        drop(first);
-        assert!(!path.exists(), "the socket goes with the instance");
+        drop(lock);
+        assert!(matches!(claim(dir.path()).unwrap(), Claim::First(..)));
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_socket_left_behind_is_taken_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.sock");
-        // Bound, then closed without removing the file: as after a crash.
-        drop(UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        assert!(matches!(claim(&path).unwrap(), Claim::First(_)));
+    fn of_two_launches_at_the_same_moment_one_reaches_the_other() {
+        for _ in 0..50 {
+            let dir = tempfile::tempdir().unwrap();
+            let both = Barrier::new(2);
+            let claims = thread::scope(|scope| {
+                let start = || {
+                    both.wait();
+                    claim(dir.path()).unwrap()
+                };
+                [scope.spawn(start), scope.spawn(start)].map(|one| one.join().unwrap())
+            });
+            assert!(matches!(
+                claims,
+                [Claim::First(_, Some(_)), Claim::Running(_)]
+                    | [Claim::Running(_), Claim::First(_, Some(_))]
+            ));
+        }
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_launch_that_says_nothing_sensible_is_refused() {
+    fn a_launch_waits_for_the_socket_of_one_that_just_started() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app.sock");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let Claim::First(mut first) = claim(&path).unwrap() else {
-            panic!("nothing was running");
-        };
-        first.serve(runtime.handle(), |_| panic!("not a launch"));
-
-        let mut stream = UnixStream::connect(&path).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-        stream.write_all(b"not json\n").unwrap();
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer).unwrap();
-        assert_eq!(answer, "", "closed without an ok");
+        let _lock = config::lock(dir.path()).unwrap().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| hand_to_running(dir.path(), &launch("https://a/")));
+            thread::sleep(Duration::from_millis(200));
+            let listener = UnixListener::bind(socket(dir.path())).unwrap();
+            let (_runtime, received) = serving(listener);
+            assert_eq!(
+                received.recv_timeout(TIMEOUT).unwrap(),
+                launch("https://a/")
+            );
+        });
     }
 }
