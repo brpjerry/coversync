@@ -623,6 +623,7 @@ async fn what_a_login_is_served_stays_in_the_browser() {
     }
 }
 
+// Bugs caught: 0, False positives: 1
 #[tokio::test]
 async fn hello_needs_no_login() {
     let app = App::with_password();
@@ -632,7 +633,7 @@ async fn hello_needs_no_login() {
     assert_eq!(b["app"], "coversync");
     assert_eq!(b["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(b["api"], json!(["1"]));
-    assert_eq!(b["sync"], json!(["1"]));
+    assert_eq!(b["sync"], json!(["1", "embedded_v1"]));
 }
 
 #[test]

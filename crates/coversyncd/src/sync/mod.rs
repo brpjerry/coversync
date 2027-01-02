@@ -9,6 +9,9 @@
 mod agent_tests;
 mod api;
 mod catalog;
+mod embedded;
+#[cfg(test)]
+mod embedded_tests;
 #[cfg(test)]
 mod engine_tests;
 #[cfg(test)]
@@ -48,6 +51,11 @@ use target::{CoverWanted, Target};
 
 /// Where the device routes start; a `sync` token may use all of them.
 pub const DEVICE_ROUTES: &str = "/api/sync/v1/";
+pub const EMBEDDED_DEVICE_ROUTES: &str = "/api/sync/embedded_v1/";
+
+pub fn is_device_route(path: &str) -> bool {
+    path.starts_with(DEVICE_ROUTES) || path.starts_with(EMBEDDED_DEVICE_ROUTES)
+}
 
 /// How often the server looks for changes that move devices' targets.
 const WATCH: Duration = Duration::from_secs(2);
@@ -56,6 +64,7 @@ const COVER_RETRY: Duration = Duration::from_secs(60 * 60);
 
 pub fn router() -> Router<Shared> {
     api::router()
+        .merge(embedded::router())
         .merge(catalog::router())
         .merge(setup::router())
 }

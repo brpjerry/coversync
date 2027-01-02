@@ -289,6 +289,57 @@ impl Store {
         })
     }
 
+    /// Total files and bytes in the device's inventory.
+    pub fn inventory_totals(&self, id: i64) -> rusqlite::Result<coversync_protocol::Count> {
+        let conn = self.conn.lock();
+        let (files, bytes): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM sync_inventory WHERE device_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(coversync_protocol::Count {
+            files: files.max(0) as u64,
+            bytes: bytes.max(0) as u64,
+        })
+    }
+
+    /// Remove damaged or missing paths from the device's inventory (and any
+    /// held-back failures for them) so the next plan re-downloads only those
+    /// files. When a corrupt file still occupies the destination (`Some(size)`),
+    /// record it in `sync_other` so the planner sets `replace: true` and
+    /// accounts for the space freed on replacement.
+    pub fn invalidate_paths(
+        &self,
+        id: i64,
+        paths: &[(String, Option<u64>)],
+    ) -> rusqlite::Result<usize> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        self.transaction(|tx| {
+            let mut del_inv =
+                tx.prepare_cached("DELETE FROM sync_inventory WHERE device_id = ?1 AND path = ?2")?;
+            let mut del_fail =
+                tx.prepare_cached("DELETE FROM sync_failures WHERE device_id = ?1 AND path = ?2")?;
+            let mut insert_other = tx.prepare_cached(
+                "INSERT OR REPLACE INTO sync_other (device_id, path, size) VALUES (?1, ?2, ?3)",
+            )?;
+            let mut removed = 0usize;
+            for (path, observed_size) in paths {
+                let deleted = del_inv.execute(params![id, path])?;
+                if deleted > 0
+                    && let Some(size) = observed_size
+                    && let Ok(size_i64) = i64::try_from(*size)
+                {
+                    insert_other.execute(params![id, path, size_i64])?;
+                }
+                removed += deleted;
+                del_fail.execute(params![id, path])?;
+            }
+            Ok(removed)
+        })
+    }
+
     /// Up to `limit` files of the device's inventory in path order, after
     /// `after` (paths are never empty), read through the primary key. Paths
     /// compare as bytes, as Rust's strings do.
