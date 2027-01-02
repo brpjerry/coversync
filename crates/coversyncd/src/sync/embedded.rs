@@ -140,7 +140,7 @@ async fn start(
             .is_some_and(|m| m.device == device && Some(&m.epoch) == st.epoch.as_ref());
         let reconcile = !marked || req.check || st.check_requested;
         let mode = if mode == ReconcileMode::Fast
-            && (st.check_requested || (!marked && st.epoch.is_some()))
+            && (st.check_requested || (!marked && (st.epoch.is_some() || req.marker.is_some())))
         {
             ReconcileMode::FullHash
         } else {

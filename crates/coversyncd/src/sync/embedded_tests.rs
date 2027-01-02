@@ -490,6 +490,11 @@ async fn fast_reconcile_adopts_and_moves_and_disambiguates_same_size_collisions(
     assert_eq!(done.adopted, 1);
     assert_eq!(done.moves, 2);
     assert_eq!(done.other.files, 0);
+    let (_, ops) = fetch_full_plan(&d, &started.session, &token).await;
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        Op::Move { from, path, .. } if from == "Old/Colliding.flac" && path == colliding_src
+    )));
 }
 
 // Bugs caught: 0, False positives: 0
