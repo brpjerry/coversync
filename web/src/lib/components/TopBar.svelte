@@ -22,7 +22,7 @@
 		shown: number;
 		total: number;
 		sidebarOpen: boolean;
-		/** How many tag values filter the grid, flagged on the sidebar toggle while it's closed. */
+		/** How many tag values filter the grid, shown on the sidebar toggle while it's closed. */
 		filtered: number;
 		onview: (view: View) => void;
 		ontogglesidebar: () => void;
@@ -30,7 +30,7 @@
 		search?: HTMLInputElement;
 		/** The sort menu, at the bar's right end. */
 		sorts: Snippet;
-		/** Buttons before Rescan, such as Upload in the Inbox. */
+		/** Buttons before Rescan. */
 		actions?: Snippet;
 	}
 	let {
@@ -57,9 +57,8 @@
 
 	// Each setup screen sits under its collection's tab.
 	let tab = $derived(collection(view));
-	/** Search and filters only apply to album grids, not setup screens. */
 	let setup = $derived(isSetup(view));
-	/** Phones: the field is too short for the long placeholder. */
+	/** The search field is too short for its long placeholder. */
 	const phone = new MediaQuery('max-width: 600px');
 	let placeholder = $derived(phone.current ? 'Search' : 'Search albums, artists, genres');
 
@@ -168,7 +167,7 @@
 			data-tip={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
-			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->
+			<!-- Phones have no room for the scan's own ring, so Rescan shows its progress. -->
 			{#if phone.current && scan?.running && scan.phase !== 'walking'}
 				<span class="ring" style:--p={pct}></span>
 			{:else}
@@ -195,12 +194,12 @@
 		backdrop-filter: saturate(1.6) blur(calc(20px * var(--depth)));
 		border-bottom: 1px solid var(--border);
 	}
-	/* Firefox leaves backdrop-filter out of view-transition snapshots, so there,
-	   while an album opens or closes, the bar is captured on its own, and its
+	/* Firefox leaves backdrop-filter out of view-transition snapshots. So while an
+	   album opens or closes, the bar is captured on its own there, and its
 	   snapshot, below, frosts what's under it as it fades. Not while the page is
-	   blurred behind an album (.page.behind), which would lose the bar that blur.
-	   Elsewhere the bar isn't captured: it stays live under the moving cover,
-	   the only thing captured (see app.css). */
+	   blurred behind an album (.page.behind): that would lose the bar the blur.
+	   Elsewhere only the moving cover is captured, and the bar stays live under it
+	   (see app.css). */
 	/* Gecko only: no other engine knows -moz-appearance. */
 	@supports (-moz-appearance: none) {
 		.bar {
@@ -246,7 +245,6 @@
 		position: relative;
 		flex: none;
 	}
-	/* How many filters apply while the sidebar is closed. */
 	.filtered {
 		position: absolute;
 		top: 1px;
@@ -441,8 +439,8 @@
 			display: none;
 		}
 	}
-	/* Phones have no keyboard shortcut to show, and the search field needs the room:
-	   tighter gaps leave it enough for its placeholder on a 360 px screen. */
+	/* No keyboard shortcut to show, and the search field needs the room: tighter
+	   gaps leave it enough for its placeholder on a 360 px screen. */
 	@media (max-width: 600px) {
 		kbd {
 			display: none;
@@ -457,13 +455,12 @@
 		.right {
 			gap: 4px;
 		}
-		/* Rescan shows the scan's progress instead. */
 		.scan {
 			display: none;
 		}
 	}
-	/* Small phones: the logo too, so the search field keeps its placeholder
-	   while uploads and a scan add their buttons. */
+	/* The logo goes too, so the search field keeps its placeholder while uploads
+	   and a scan add their buttons. */
 	@media (max-width: 420px) {
 		.brand {
 			display: none;

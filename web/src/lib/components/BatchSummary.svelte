@@ -12,7 +12,6 @@
 		batch: ImportBatch;
 		/** Back to a failed album's dialog, in this batch. */
 		onretry: (item: BatchItem) => void;
-		/** Open an imported album in the Library. */
 		onshow: (item: BatchItem) => void;
 		onlibrary: () => void;
 		ondone: () => void;

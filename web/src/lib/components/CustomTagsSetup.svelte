@@ -34,7 +34,7 @@
 	]);
 
 	function deriveId(label: string): string {
-		// Filter to ASCII before lowercasing so non-ASCII letters (like İ) match Rust's derive_custom_id.
+		// ASCII only before lowercasing, so letters like İ come out as in Rust's derive_custom_id.
 		return label
 			.replace(/[^A-Za-z0-9]+/g, '_')
 			.toLowerCase()

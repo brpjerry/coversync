@@ -3,7 +3,7 @@
 export interface Question {
 	title: string;
 	text: string;
-	/** What the button that says yes reads. */
+	/** The label of the button that says yes. */
 	action: string;
 	/** Yes loses something: its button is red. */
 	danger?: boolean;
@@ -18,8 +18,8 @@ class Asking {
 export const asking = new Asking();
 
 /**
- * Ask, and wait for the answer. It's no while another question is up. An Escape that
- * asks needs preventDefault(), or the browser closes the new dialog with it.
+ * No while another question is up. An Escape that asks needs preventDefault(),
+ * or the browser closes the new dialog with it.
  */
 export function ask(question: Question): Promise<boolean> {
 	if (asking.question) return Promise.resolve(false);

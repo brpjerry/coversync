@@ -1,6 +1,5 @@
-// Importing several Inbox albums in a row: each still gets its own import
-// dialog, one after another, and each import runs in the background while
-// the next album is reviewed.
+// Importing several Inbox albums in a row: each gets its own import dialog,
+// and its import runs in the background while the next album is reviewed.
 
 import { api, type Album, type ImportEdits, type ImportPlan, type ImportResult } from './api';
 
@@ -23,7 +22,7 @@ export const presetPick: Record<
 export interface BatchControls {
 	batch: ImportBatch;
 	item: BatchItem;
-	/** Go to the album at this place in the batch. */
+	/** `index`: the album's place in the batch. */
 	onjump: (index: number) => void;
 	onskip: () => void;
 	onstop: () => void;
@@ -31,7 +30,7 @@ export interface BatchControls {
 
 export class BatchItem {
 	readonly album: Album;
-	/** Its plan as it was before its dialog opened (the dialog re-plans as it's edited); null until it's made. */
+	/** Its plan before any edits (the dialog makes its own as it's edited); null until it's made. */
 	plan = $state<ImportPlan | null>(null);
 	status = $state<BatchStatus>('waiting');
 	/** Why its plan or its import failed. */
@@ -44,11 +43,11 @@ export class BatchItem {
 	/** Shown once: its dialog is kept, hidden, while the batch lasts, with what was done in it. */
 	opened = $state(false);
 	/**
-	 * What its dialog, once shown, says it still needs, as it's edited
-	 * there; null when it's ready. Until then the strip goes by its plan.
+	 * What its dialog, once shown, says it still needs; null when it's ready. Until then
+	 * the strip goes by its plan.
 	 */
 	needs = $state<string | null | undefined>(undefined);
-	/** Its first plan, while it's on its way: asked for once. */
+	/** Its first plan, on its way. */
 	pending: Promise<ImportPlan | null> | null = null;
 
 	constructor(album: Album) {
@@ -88,12 +87,11 @@ export class ImportBatch {
 		return this.items.filter((i) => i.status === status).length;
 	}
 
-	/** Albums still to decide on. */
 	get waiting() {
 		return this.count('waiting');
 	}
 
-	/** The next album still waiting after the current one, then from the start; null when none is. */
+	/** The next album waiting after the current one, then from the start; null when there's none. */
 	nextWaiting(): number | null {
 		const n = this.items.length;
 		for (let k = 1; k <= n; k++) {
@@ -108,10 +106,7 @@ export class ImportBatch {
 		return this.items.every((i) => i === this.current || i.status !== 'waiting');
 	}
 
-	/**
-	 * Its plan before any edits: the one it has, or the one on its way (asked
-	 * for once, whoever asks first).
-	 */
+	/** Its plan before any edits. It's asked for once, whoever needs it first. */
 	firstPlan(item: BatchItem): Promise<ImportPlan | null> {
 		if (item.plan) return Promise.resolve(item.plan);
 		// Asked again: its earlier failure no longer says how it stands. One
@@ -130,10 +125,7 @@ export class ImportBatch {
 		return item.pending.finally(() => (item.pending = null));
 	}
 
-	/**
-	 * Plans for every album, a few at a time, so the strip can say what each
-	 * needs.
-	 */
+	/** Plans for every album, a few at a time, for the strip to say what each needs. */
 	async loadPlans() {
 		let next = 0;
 		const work = async () => {
@@ -147,10 +139,10 @@ export class ImportBatch {
 	}
 
 	/**
-	 * Fetch the albums' lookups ahead, one at a time: the current album's
-	 * first, then the next ones in order. AcoustID and MusicBrainz are rate
-	 * limited for every lookup at once, so more at a time would only slow
-	 * the album being reviewed. The daemon keeps each result for its dialog.
+	 * Fetch the albums' lookups ahead, one at a time and the current album's
+	 * first. AcoustID and MusicBrainz limit how fast lookups go, all together, so
+	 * more at a time would only slow the album being reviewed. The daemon keeps
+	 * each result for its dialog.
 	 */
 	async prefetch(sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))) {
 		if (this.#fetching) return;
@@ -172,10 +164,9 @@ export class ImportBatch {
 	}
 
 	/**
-	 * The next album to look up: the current one first, then the next in
-	 * order. One whose plan isn't back yet is waited for (its plan wakes the
-	 * worker) rather than passed over; one whose plan says it doesn't use
-	 * suggestions, or failed, is.
+	 * The next album to look up. One whose plan isn't back yet is waited for (its
+	 * plan wakes the worker) rather than passed over; one whose plan failed, or
+	 * says it doesn't use suggestions, is passed over.
 	 */
 	#nextLookup(): BatchItem | undefined {
 		if (this.ended) return;
@@ -190,7 +181,7 @@ export class ImportBatch {
 		}
 	}
 
-	/** Import `item`; resolves once the daemon has done it, or failed to (null). */
+	/** Resolves once the daemon has imported it, or failed to (null). */
 	async import(
 		item: BatchItem,
 		edits: ImportEdits,
@@ -212,7 +203,7 @@ export class ImportBatch {
 		}
 	}
 
-	/** Mark the current album skipped; it stays in the Inbox. */
+	/** The current album stays in the Inbox. */
 	skip() {
 		if (this.current.status === 'waiting' || this.current.status === 'failed') {
 			this.current.status = 'skipped';

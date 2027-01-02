@@ -6,7 +6,7 @@
 
 	interface Props extends HTMLInputAttributes {
 		value: string;
-		/** Values to suggest. Without any it's a plain text field. */
+		/** Without any it's a plain text field. */
 		options?: readonly string[];
 		class?: ClassValue;
 	}

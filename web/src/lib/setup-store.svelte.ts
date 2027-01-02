@@ -11,7 +11,7 @@ const isGroup = (v: unknown): v is Settings =>
 	typeof v === 'object' && v !== null && !Array.isArray(v);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** How many settings differ: those in a group one by one, a list as one. */
+/** How many settings differ: those in a group count one by one, a list as one. */
 function differing(a: Settings, b: Settings): number {
 	return Object.keys(a).reduce((n, key) => {
 		const [x, y] = [a[key], b[key]];
@@ -32,7 +32,6 @@ function follow(draft: Settings, edited: Settings, were: Settings, next: Setting
 export abstract class SetupStore<R, S extends object> {
 	/** As last saved on the daemon. */
 	saved = $state() as S;
-	/** Being edited. */
 	draft = $state() as S;
 	/** How many settings are edited. */
 	changes = $derived(
@@ -49,7 +48,6 @@ export abstract class SetupStore<R, S extends object> {
 		this.revert();
 	}
 
-	/** Ask the daemon for the setup. */
 	protected abstract fetch(): Promise<R>;
 	/** Save these settings, and say so. */
 	protected abstract send(settings: S): Promise<R>;
@@ -64,17 +62,15 @@ export abstract class SetupStore<R, S extends object> {
 	/** Counts reads, to tell whether a newer one has started. */
 	#reads = 0;
 
-	/** Go back to what was last saved. */
 	revert() {
 		this.draft = $state.snapshot(this.saved) as S;
 	}
 
-	/** Read the setup, unless it has loaded. */
 	async load() {
 		if (!this.loaded) await this.refresh();
 	}
 
-	/** Read the setup as saved, keeping unsaved edits. */
+	/** Read the setup again, keeping unsaved edits. */
 	async refresh() {
 		const read = ++this.#reads;
 		try {
@@ -89,7 +85,7 @@ export abstract class SetupStore<R, S extends object> {
 		}
 	}
 
-	/** Save the edits, then read once, for what was saved elsewhere meanwhile. */
+	/** Save the edits, then read once for what was saved elsewhere meanwhile. */
 	async save() {
 		const sent = this.clean($state.snapshot(this.draft) as S);
 		this.saving = true;

@@ -1,10 +1,9 @@
-// Change notices the daemon pushes from /api/events as server-sent events,
-// so a page hears about scans, imports, tag edits and saved setups made
-// anywhere, by any client, as they happen.
+// Notices the daemon pushes from /api/events as server-sent events, so a page
+// hears about scans, imports, tag edits and saved setups as they happen,
+// whichever client made them.
 
 import { api, BASE, type Collection, type ScanProgress } from './api';
 
-/** Each notice, by event name, with the fields it carries. */
 export interface Notices {
 	/** A scan's progress, about once a second while it runs. */
 	scan: ScanProgress;
@@ -15,9 +14,8 @@ export interface Notices {
 	/** An import was undone: Library album `album_id` is gone, and Inbox album `inbox_id` shows again. */
 	unimported: { album_id: string; inbox_id: string };
 	/**
-	 * An album's tags were edited. `previous_id` is its id before, if the edit changed
-	 * it; `version` its version after, as its details give it (null if none of its
-	 * tracks is shown any more).
+	 * An album's tags were edited. `previous_id` is its id before, if that changed;
+	 * `version` its version after, null if none of its tracks is shown any more.
 	 */
 	album_changed: {
 		id: string;
@@ -25,7 +23,10 @@ export interface Notices {
 		collection: Collection;
 		version: string | null;
 	};
-	/** A setup screen was saved. `inbox` also means its hidden files were shown again. */
+	/**
+	 * A setup screen was saved. `inbox` is also sent when hidden files are shown
+	 * again, and `sync` when a device's sync settings are saved.
+	 */
 	setup_saved: { setup: 'library' | 'inbox' | 'appearance' | 'sync' };
 	/** A Smart suggestions lookup ended. */
 	lookup_finished: { album_id: string; state: 'done' | 'failed' };
@@ -34,7 +35,7 @@ export interface Notices {
 	 * second) or ended, or Sync setup asked for something.
 	 */
 	device_sync: { device: number };
-	/** Albums were deleted (or some of their files were, should the rest have failed). */
+	/** Albums were deleted, or some of their files, if the rest failed. */
 	deleted: { album_ids: string[] };
 	/** Notices were missed, so everything should be reloaded. */
 	resync: Record<string, never>;
@@ -47,12 +48,12 @@ export interface Listening {
 	stop(): void;
 	/** Close it until `resume` (while signed out, say). */
 	pause(): void;
-	/** Open it again, catching up on what was missed. */
+	/** Open it again, and catch up on what was missed. */
 	resume(): void;
 	/**
-	 * Listen while the page is hidden too, from now on: the desktop app tells
-	 * the user what finished while its window was out of sight, and has no
-	 * other tabs to leave connections for.
+	 * Listen while the page is hidden too, from now on: the desktop app tells the
+	 * user what finished while its window was out of sight, and has no other tabs
+	 * to leave connections for.
 	 */
 	stayOpen(): void;
 }
@@ -143,7 +144,6 @@ export function listen(handlers: NoticeHandlers): Listening {
 		delay = Math.min(delay * 2, RETRY_MAX_MS);
 	}
 
-	/** Close or open the stream as the page is hidden or paused. */
 	function settle() {
 		if (hidden || held) {
 			if (paused) return;

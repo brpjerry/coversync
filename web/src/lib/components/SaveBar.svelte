@@ -29,14 +29,13 @@
 			</button>
 		</div>
 	</div>
-	<!-- Phones: the bar docks to the window's bottom edge; this keeps the form's end clear of it. -->
+	<!-- On phones the bar sits on the window's bottom edge. This keeps the form's end clear of it. -->
 	<div class="dock-space" aria-hidden="true"></div>
 {/if}
 
 <style>
 	.savebar {
 		position: sticky;
-		/* Just above the player while it's showing (--dock), else near the bottom. */
 		bottom: calc(var(--dock, 0px) + 24px);
 		justify-content: space-between;
 		gap: 16px;

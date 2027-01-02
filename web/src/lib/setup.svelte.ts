@@ -1,5 +1,5 @@
 // Library setup: where managed files live, how they are laid out, and the
-// rules they follow. Kept at module level so unsaved edits survive switching views.
+// rules they follow. At module level, so unsaved edits survive switching views.
 
 import {
 	api,
@@ -30,12 +30,10 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 	artFileNames = $state<string[]>([]);
 	hideTrackDefaults = $state<string[]>([]);
 	coverage = $state<TagCoverage | null>(null);
-	/** Catalog kinds the saved structure uses, and those it needs on every file. */
 	structureUses = $state<string[]>([]);
 	structureRequires = $state<string[]>([]);
-	/** Why the saved folder's Library isn't available, if it isn't. */
 	libraryProblem = $state<string | null>(null);
-	/** Moving every album to fit the folder structure (see `moveAll`). */
+	/** `moveAll` is running. */
 	moving = $state(false);
 	/** The albums the last move couldn't place, with why. */
 	unmoved = $state<Restructured['failed']>([]);
@@ -100,7 +98,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 		try {
 			this.coverage = await api.coverage();
 		} catch {
-			// Coverage is informational; the rules still work without it.
+			// Only for information: the rules work without it.
 		}
 	}
 
@@ -130,7 +128,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 		});
 	}
 
-	/** Move every album the saved folder structure puts elsewhere, and say what moved. */
+	/** Move every album to where the saved folder structure puts it, and say what moved. */
 	async moveAll() {
 		if (this.moving) return;
 		this.moving = true;

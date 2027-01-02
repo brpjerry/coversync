@@ -9,7 +9,6 @@
 		items: T[];
 		/** What an album is colored as. */
 		status: (item: T) => BatchStatus;
-		/** The line under its title. */
 		line: Snippet<[T]>;
 		action?: Snippet<[T]>;
 	}

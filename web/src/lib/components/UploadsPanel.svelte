@@ -12,13 +12,13 @@
 	import { bytes, count, plural, timeLeft } from '#lib/format.ts';
 
 	interface Props {
-		/** Open an Inbox album an upload became; absent while that can't be done (a batch import is up). */
+		/** Open an Inbox album an upload became. Absent while a batch import is up. */
 		onshow?: (id: string) => void;
 	}
 	let { onshow }: Props = $props();
 
 	let collapsed = $state(false);
-	/** The clock for retry countdowns, ticking while something waits to retry. */
+	/** For retry countdowns: ticks while something waits to retry. */
 	let now = $state(Date.now());
 	$effect(() => {
 		if (!uploads.items.some((i) => i.phase === 'retrying' && i.retryAt)) return;
@@ -182,7 +182,6 @@
 	.panel {
 		position: fixed;
 		right: 20px;
-		/* Above the player, when it's showing. */
 		bottom: calc(var(--dock, 0px) + 20px);
 		/* Over the player (40), under dialogs (45). */
 		z-index: 44;

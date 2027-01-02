@@ -1,7 +1,7 @@
-// The album grid's layout, shared with the Appearance screen's cover size
-// preview so it shows the cards exactly as the grid will.
+// The album grid's layout. Appearance's cover size preview uses it too, so it
+// shows the cards exactly as the grid will.
 
-/** The grid stops widening here and centres instead. */
+/** The grid stops widening here and is centered instead. */
 export const GRID_MAX_WIDTH = 1800;
 /** Below this grid width cards and gaps shrink to suit a phone. */
 const NARROW = 560;

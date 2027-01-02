@@ -10,7 +10,7 @@
 	--mono: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
 }
 
-/* The player's two rows on narrow screens (PlayerBar's breakpoint). */
+/* The player has two rows on narrow screens (PlayerBar's breakpoint). */
 @media (max-width: 800px) {
 	:root {
 		--player-h: 156px;
@@ -62,12 +62,11 @@ button {
 	background: color-mix(in oklab, var(--accent) 40%, transparent);
 }
 
-/* Scrollbars in the theme's colours: a rounded thumb on no track, wider for the
-   page than for the lists and dialogs inside it. Chromium (the desktop app) and
-   WebKit draw them from these parts; setting scrollbar-color or scrollbar-width
-   on an element there would switch it back to the system's shape, with its
-   arrow buttons. Only with a mouse or touchpad: a touch screen's own scrollbars
-   float over the page and take no room. */
+/* Scrollbars in the theme's colors: a rounded thumb on no track, wider for the
+   page than for lists and dialogs. Chromium (the desktop app) and WebKit draw
+   them from these parts; scrollbar-color or scrollbar-width on an element
+   would switch it back to the system's shape. Not on a touch screen, whose own
+   scrollbars float over the page and take no room. */
 @media (hover: hover) and (pointer: fine) {
 	::-webkit-scrollbar {
 		width: 10px;
@@ -83,8 +82,7 @@ button {
 	}
 	::-webkit-scrollbar-thumb {
 		background: var(--scroll-thumb);
-		/* The thumb is drawn inside a transparent border: room around it that still
-		   takes the pointer. */
+		/* Drawn inside a transparent border: room around it that still takes the pointer. */
 		background-clip: content-box;
 		border: 3px solid transparent;
 		border-radius: var(--max-radius);
@@ -103,7 +101,7 @@ button {
 		background-color: var(--scroll-thumb-hover);
 	}
 }
-/* Firefox has no such parts: the same colours on its own shapes. */
+/* Firefox has no such parts: the same colors on its own shapes. */
 @supports not selector(::-webkit-scrollbar) {
 	:root {
 		scrollbar-color: var(--scroll-thumb) transparent;
@@ -166,7 +164,6 @@ button {
 	color: var(--accent);
 	background: color-mix(in oklab, var(--accent) 14%, transparent);
 }
-/* A line of text with an icon in front. */
 .icon-line {
 	display: flex;
 	align-items: flex-start;
@@ -177,7 +174,7 @@ button {
 	flex: none;
 	margin-top: 2px;
 }
-/* A small round label: a state or a count. */
+/* A round label for a state or a count. */
 .pill {
 	flex: none;
 	padding: 1px 8px;
@@ -187,7 +184,7 @@ button {
 	color: var(--text-3);
 	background: var(--surface-hover);
 }
-/* A progress bar: its span is filled up to --p, from 0 to 1. */
+/* Filled up to --p, from 0 to 1. */
 .progress-bar {
 	height: 6px;
 	border-radius: var(--max-radius);
@@ -204,7 +201,6 @@ button {
 	transition: transform 260ms linear;
 }
 
-/* Shared buttons */
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -264,7 +260,7 @@ button {
 .act:hover {
 	background: color-mix(in oklab, var(--accent) 22%, transparent);
 }
-/* An option on a card of its own, with its radio button in the corner. */
+/* An option as a card, its radio button in the corner. */
 .choice {
 	position: relative;
 	display: grid;
@@ -320,7 +316,7 @@ button {
 	color: var(--text-2);
 }
 
-/* Checkboxes: real inputs, with a check that draws in. */
+/* A real checkbox, with a check that draws in. */
 input[type='checkbox'] {
 	flex: none;
 	appearance: none;
@@ -373,7 +369,6 @@ input[type='checkbox']:disabled {
 	cursor: default;
 }
 
-/* A text field. */
 .input {
 	width: 100%;
 	min-width: 0;
@@ -420,7 +415,7 @@ textarea.input {
 	background: var(--bg-raised);
 	box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 }
-/* Needs a value, with one pulse when it comes up. */
+/* Pulses once when it comes up. */
 .input.missing {
 	border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 	background: color-mix(in oklab, var(--danger) 7%, var(--surface));
@@ -490,7 +485,7 @@ input[type='number'] {
 		color 160ms,
 		transform 160ms var(--ease-out);
 }
-/* A small one, --size wide: the x that clears or removes something. */
+/* --size wide: the x that clears or removes something. */
 .icon-btn.sm {
 	flex: none;
 	width: var(--size, 28px);
@@ -508,8 +503,8 @@ input[type='number'] {
 /* What `--cover`, a cover's main color, gives an album: an accent for its
    buttons and marks, and a tint to lie behind it. At one lightness every hue
    reads about the same: white on the light theme's accent has a contrast of
-   4.7 or more on all of them, the dark theme's ink on its accent 6 or more.
-   The chroma is scaled, so gray covers stay gray. */
+   4.7 or more, the dark theme's ink on its accent 6 or more. The chroma is
+   scaled, so gray covers stay gray. */
 .cover-colors {
 	--glow: light-dark(
 		oklch(from var(--cover, var(--no-cover)) 0.51 min(c * 1.5, 0.17) h),
@@ -523,7 +518,7 @@ input[type='number'] {
 
 /* A list or menu by its anchor: under it from its left edge, over it or from
    its right edge where only that has room, in the middle of the window where
-   it is too wide for both. Too tall for both sides, it takes the roomier one
+   it's too wide for both. Too tall for both sides, it takes the roomier one
    and scrolls: min-height rules the other out. --tallest: see anchored.ts.
    Chromium tries no more than five fallbacks. */
 .anchored {
@@ -548,8 +543,8 @@ input[type='number'] {
 	margin: 6px 8px;
 }
 
-/* A pill floating over the page for what is unsaved, selected or being imported.
-   On phones, a sheet along the window's edge. */
+/* A pill over the page for what is unsaved, selected or being imported. On
+   phones, a sheet along the window's edge. */
 .float-bar {
 	display: flex;
 	align-items: center;
@@ -571,7 +566,7 @@ input[type='number'] {
 	}
 }
 
-/* A fold-out: an arrow of ours, not the browser's triangle. */
+/* An arrow of ours, not the browser's triangle. */
 summary {
 	display: flex;
 	align-items: center;
@@ -586,7 +581,7 @@ details[open] > summary > svg {
 	rotate: 90deg;
 }
 
-/* Shared loading motion: .spin around a spinner's icon, .skeleton around placeholders. */
+/* For loading: .spin around a spinner's icon, .skeleton around placeholders. */
 .spin {
 	display: inline-grid;
 	animation: spin 900ms linear infinite;
@@ -612,15 +607,15 @@ details[open] > summary > svg {
 	}
 }
 
-/* Album cover morph between grid and detail. The two snapshots cross-fade as
-   they move, which also carries the card's shadow into the sheet's and back. */
+/* The cover moves between grid and sheet. Its two snapshots cross-fade as it
+   moves, which carries the card's shadow into the sheet's and back. */
 ::view-transition-group(album-cover) {
 	animation-duration: 460ms;
 	animation-timing-function: var(--ease-out);
 	z-index: 10;
 }
 /* Only the cover is captured. The page stays live under it, and the sheet and
-   the page's blur fade in and out on their own (.sheet-wrap, .page.behind). */
+   the page's blur fade on their own (.sheet-wrap, .page.behind). */
 :root {
 	view-transition-name: none;
 }

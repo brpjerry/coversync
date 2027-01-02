@@ -15,16 +15,15 @@
 	import Listbox from './Listbox.svelte';
 
 	interface Props {
-		/** The albums to edit, in the grid's order. */
 		albums: Album[];
-		/** Values to suggest for the text fields, by tag: those already in the Library. */
+		/** Values to suggest in the text fields, by tag. */
 		suggestions: Record<string, string[]>;
 		onsave: (jobs: SaveJob[]) => void;
 		onclose: () => void;
 	}
 	let { albums, suggestions, onsave, onclose }: Props = $props();
 
-	/** The tags with a field: the built-in ones, then the custom ones an album has as a whole. */
+	/** The built-in tags, then the custom ones an album has as a whole. */
 	const kinds = [
 		...BATCH_KINDS,
 		...setup.saved.custom_tags.filter((c) => c.scope === 'album').map((c) => c.id)
@@ -38,17 +37,16 @@
 	let unread = $state(0);
 	let reading = $state(true);
 
-	// Set once the albums are read, by tag.
-	/** What each field started with: the value every album shares, or nothing when they differ. */
+	/** What each field started with, by tag: the value every album shares, or nothing when they differ. */
 	let start = $state<Record<string, string | null>>({});
-	/** What each field holds. Collection null: Keep each album's. */
+	/** What each field holds; for Collection, null keeps each album's. */
 	let values = $state<Record<string, string | null>>({});
-	/** Not every album has the same value (or one couldn't be read). */
+	/** The albums differ (or one couldn't be read). */
 	let mixed = $state<Record<string, boolean>>({});
 
 	let counts = $derived(Object.fromEntries(kinds.map((k) => [k, tally([...read.values()], k)])));
 
-	/** Closed: no more albums are read. */
+	/** No more albums are read. */
 	let closed = false;
 	onDestroy(() => (closed = true));
 
@@ -77,9 +75,9 @@
 	}
 	readAll();
 
-	/** A field's value as saving writes it. */
+	/** As saving writes it. */
 	const typed = (kind: string) => values[kind]?.trim();
-	/** Whether the field was changed: a mixed text field left empty keeps each album's own. */
+	/** A text field left empty where the albums differ keeps each one's own. */
 	const changed = (kind: string) =>
 		typed(kind) !== start[kind]?.trim() && !(mixed[kind] && kind !== 'collection' && !typed(kind));
 	/** Emptied (or None), though Library setup needs it. */
@@ -128,7 +126,6 @@
 
 	async function cancel() {
 		if (edited.length && !(await discardTagEdits())) return;
-		// No more reads, though it takes a moment to close.
 		closed = true;
 		onclose();
 	}

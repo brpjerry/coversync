@@ -1,15 +1,13 @@
 <script lang="ts" module>
-	/** The album's own art, to set MusicBrainz's beside. */
+	/** The album's own art, shown beside MusicBrainz's. */
 	export interface OriginalArt {
 		thumb: string;
 		full: string;
 		width: number | null;
 		height: number | null;
-		/** e.g. "cover.jpg". */
 		source: string;
 	}
 
-	/** MusicBrainz's cover, ticked for the import. */
 	export interface ChosenArt extends MbArt {
 		release: string;
 	}
@@ -60,33 +58,31 @@
 	interface Props {
 		albumId: string;
 		tracks: ImportTrack[];
-		/** Edits made before the dialog opened; they count as current values. */
+		/** Edits made before the dialog opened. They count as current values. */
 		base: ImportEdits;
 		/** Kinds the dialog has fields for, per track and once per album. */
 		fields: { track: string[]; album: string[] };
-		/** A field's value; `id` null for an album field. */
+		/** `id` null for an album field. */
 		getField: (id: number | null, kind: string) => string;
-		/** What was typed or accepted in a field; undefined while it's untouched. */
+		/** Undefined while the field is untouched. */
 		getTyped: (id: number | null, kind: string) => string | undefined;
 		/** Undefined puts back what the field started with. */
 		setField: (id: number | null, kind: string, value: string | undefined) => void;
-		/** Accepted suggestions for tags without fields, and how many values are accepted in all. */
+		/** Hears of accepted suggestions for tags without fields, and how many values are accepted in all. */
 		onaccept: (edits: ImportEdits, count: number) => void;
-		/** The album's own art; null if it has none. */
 		original: OriginalArt | null;
 		/** The release whose MusicBrainz cover the import uses, if any. */
 		artChosen: string | null;
 		/** `auto`: ticked by default rather than by hand. */
 		onart: (art: ChosenArt | null, auto: boolean) => void;
 		/**
-		 * In a batch: the quick choice used on the album before, applied once
-		 * the lookup is back (only to a release that's surely the album, as the
-		 * default ticks are).
+		 * In a batch: the quick choice used on the album before, applied once the lookup
+		 * is back, if the release is surely the album.
 		 */
 		preset?: TickPreset;
-		/** A quick choice was used: the batch's next album starts with it. */
+		/** The batch's next album starts with it. */
 		onpreset?: (preset: TickPreset) => void;
-		/** Its lookup started or ended, for the batch's strip. */
+		/** For the batch's strip. */
 		onlookup?: (running: boolean) => void;
 	}
 	let {
@@ -119,9 +115,9 @@
 	let seq = 0;
 	onDestroy(() => seq++);
 
-	/** A release picked from the list; undefined for the best match. */
+	/** Picked from the list; undefined for the best match. */
 	let picked = $state<string>();
-	/** Romanized or original script, picked here; undefined for Inbox setup's choice. */
+	/** Picked here; undefined for Inbox setup's choice. */
 	let romanize = $state<boolean>();
 
 	/** `fresh`: ask AcoustID and MusicBrainz again rather than use saved lookups. */
@@ -156,7 +152,7 @@
 	}
 	identify();
 
-	/** MusicBrainz's cover for the release shown: `art` undefined while it downloads, null if none. */
+	/** The shown release's: `art` undefined while it downloads, null if there's none. */
 	let cover = $state<{ release: string; art?: MbArt | null; error?: string } | null>(null);
 	let artOn = $derived(!!cover?.art && artChosen === cover.release);
 
@@ -169,8 +165,8 @@
 			const art = await api.musicbrainzArt(release.id, release.release_group, release.front_art);
 			if (mine !== seq) return;
 			cover = { release: release.id, art };
-			// Like an empty tag: filled in when the release is surely the album;
-			// in a batch, as the quick choice used before says.
+			// Ticked only when the release is surely the album: like an empty tag, or
+			// in a batch as the quick choice used before says.
 			const tick = preset ? presetPick[preset]({ fill: !original }) && !artSmaller : !original;
 			if (art && surely(r) && tick) toggleArt(true, true);
 		} catch (e) {
@@ -186,7 +182,7 @@
 		onart(on && cover?.art ? { release: cover.release, ...cover.art } : null, auto);
 	}
 
-	/** The image the viewer shows first, while it's open. */
+	/** The image the viewer opens on, while it's open. */
 	let viewing = $state<number | null>(null);
 	let artImages = $derived.by(() => {
 		const out: ViewedArt[] = [];
@@ -205,10 +201,9 @@
 		}
 		return out;
 	});
-	/** The album art row: downloading, failed, or with an image (not when there's none). */
+	/** Shown while the art downloads, when that failed, and with an image. */
 	let artRow = $derived(!!cover && cover.art !== null);
 	let offered = $derived(rows.length + (cover?.art ? 1 : 0));
-	/** MusicBrainz's cover has fewer pixels than the album's own. */
 	let artSmaller = $derived(
 		!!cover?.art &&
 			!!original?.width &&
@@ -216,7 +211,7 @@
 			cover.art.width * cover.art.height < original.width * original.height
 	);
 
-	// Connect suggestions to fields added after lookup, preserving ticked choices.
+	// Fields added after the lookup take the suggestions already ticked.
 	$effect(() => {
 		const { album, track } = fields;
 		untrack(() => {
@@ -253,7 +248,7 @@
 					restore.set(key, getTyped(id, row.kind));
 					setField(id, row.kind, id === null ? row.value : row.values[id]);
 				} else {
-					// Not filled by a suggestion: it had the same value already.
+					// Without an entry no suggestion filled it: it had the same value already.
 					setField(id, row.kind, restore.has(key) ? restore.get(key) : '');
 					restore.delete(key);
 				}
@@ -271,8 +266,8 @@
 	}
 
 	/**
-	 * Put new values in a row. Typing one ticks the row and clearing one
-	 * unticks it; putting MusicBrainz's back (`tick` false) leaves it as it was.
+	 * Typing a value ticks the row and clearing one unticks it. Putting
+	 * MusicBrainz's back (`tick` false) leaves it as it was.
 	 */
 	function update(row: Row, values: Record<number, string>, tick: boolean) {
 		const was = isOn(row);
@@ -293,16 +288,14 @@
 	const edited = (row: Row, ids: number[]) =>
 		ids.some((id) => row.values[id] !== row.suggested[id]);
 
-	/** Bundles with a different value per track, opened to edit each one. */
+	/** Bundles opened to edit each track's value. */
 	const opened = new SvelteSet<string>();
 
 	/**
-	 * The release is surely the album, so empty tags are filled, and tags in the
-	 * original script romanized. Anything else (a box set holding these
-	 * recordings, say, or another artist's cover) starts unticked. It has
-	 * exactly the album's tracks, each paired, and not credited to another
-	 * artist than the album's tags name (a cover single has the right track
-	 * count, but not the album's tags to give).
+	 * Whether the release is surely the album, so that empty tags are filled and
+	 * tags in the original script romanized: it has exactly the album's tracks,
+	 * each paired, and no `other_artist`. A box set holding these recordings, or
+	 * another artist's cover single, starts unticked.
 	 */
 	function surely(r: Identification) {
 		return (
@@ -315,8 +308,8 @@
 	function applyDefaults(r: Identification) {
 		if (!surely(r)) return;
 		const freeFor = (row: Row) => {
-			// Never over what was typed in a field. A quick choice carried from the
-			// batch's album before may replace what the files have, though.
+			// Never over what was typed in a field. A quick choice from the album
+			// before may replace what the files have, though.
 			const untouched = (id: number | null) => {
 				const v = getField(id, row.kind);
 				if (preset) return getTyped(id, row.kind) === undefined;
@@ -336,10 +329,7 @@
 		}
 	}
 
-	/**
-	 * Tick or untick every row, the album art's included; a cover smaller
-	 * than the album's own is left as it is rather than ticked.
-	 */
+	/** The album art's row too, though a cover smaller than the album's own is never ticked here. */
 	function setAll(pick: (row: { fill: boolean; followsArtist?: boolean }) => boolean) {
 		for (const row of rows) {
 			const want = pick(row);
@@ -350,9 +340,9 @@
 	}
 
 	/**
-	 * Put back the fields this lookup's suggestions filled in, where they
-	 * still hold the suggestion, and untick the rest. A field typed in since,
-	 * or one that matched a suggestion without being filled by it, stays.
+	 * Put back the fields this lookup's suggestions filled in, and untick the
+	 * rest. A field typed in since, or one that had the suggested value already,
+	 * stays.
 	 */
 	function takeBack() {
 		for (const row of rows) {
@@ -370,10 +360,7 @@
 		if (artOn) toggleArt(false);
 	}
 
-	/**
-	 * Look again, after taking back what this lookup's suggestions filled in;
-	 * `fresh` asks AcoustID and MusicBrainz rather than use saved lookups.
-	 */
+	/** Look again, after `takeBack`. */
 	function relook(fresh = false) {
 		takeBack();
 		opened.clear();
@@ -418,10 +405,7 @@
 		result?.release ? tracks.filter((t) => !result.tracks.find((x) => x.id === t.id)?.via) : []
 	);
 	let unpairedTitles = $derived(unpaired.map((t) => t.title || t.file_name).join(', '));
-	/**
-	 * The release's tracks the album has none paired with, whole discs as one
-	 * row each, in release order.
-	 */
+	/** The release's tracks the album has none paired with, in release order, whole discs as one row each. */
 	let missingRows = $derived(
 		(result?.missing ?? []).map((m) =>
 			'disc' in m
@@ -439,15 +423,14 @@
 					}
 		)
 	);
-	/** A whole disc's row counts its tracks. */
 	const trackCount = (rows: typeof missingRows) => rows.reduce((n, row) => n + row.tracks, 0);
-	/** Missing rows shown before "Show all". */
+	/** Rows shown before "Show all". */
 	const MISSING_SHOWN = 5;
 
 	/** Identifiers read better in a fixed-width face. */
 	const ID_KINDS = /^(mb_|acoustid|isrc|barcode)/;
 
-	/** Which of the album's tracks a row covers, for the right-hand column. */
+	/** For the right-hand column: which tracks a row covers. */
 	function scopeText(row: Row) {
 		if (row.scope === 'track') return undefined;
 		const n = tracks.length;
@@ -472,7 +455,7 @@
 		return `Matched by audio: AcoustID recognized ${result.recognized} of ${plural(tracks.length, 'track')}`;
 	});
 
-	/** When the saved lookups shown were made, if they weren't made just now. */
+	/** When the saved lookups used were made; nothing when asked just now. */
 	let lookedUp = $derived.by(() => {
 		if (!result?.saved) return '';
 		const at = new Date(result.saved * 1000);
@@ -526,7 +509,7 @@
 	{/if}
 {/snippet}
 
-<!-- The value `ids` get, to edit in place; one input sets it for all of them. -->
+<!-- The value `ids` get, in one input for all of them. -->
 {#snippet editor(row: Row, ids: number[], name: string)}
 	{const value = $derived(row.values[ids[0]])}
 	<span class={['now grow', { mono: ID_KINDS.test(row.kind) }]} data-value={value}>
@@ -541,7 +524,7 @@
 			onchange={(e) => {
 				if (e.currentTarget.value.trim()) return;
 				update(row, suggestedFor(row, ids), false);
-				// Without an input event first the state never saw it empty, so set the box too.
+				// Without an input event the state never saw it empty, so set the box too.
 				e.currentTarget.value = row.values[ids[0]];
 			}}
 		/>
@@ -549,7 +532,7 @@
 	{@render reset(row, ids, name)}
 {/snippet}
 
-<!-- The album's own art beside MusicBrainz's; either opens full size. -->
+<!-- Either image opens full size. -->
 {#snippet artSuggestion()}
 	{const c = $derived(cover!)}
 	<label class={['sugg', { on: artOn, change: !!original }]}>
@@ -759,7 +742,7 @@
 				{/if}
 			</div>
 		{/if}
-		<!-- Not for a release that's only by someone else: its own note says so. -->
+		<!-- Not about another artist: `notes` has that. -->
 		{#if result.release && (result.release.track_count !== tracks.length || unpaired.length)}
 			<p class="note warn icon-line" transition:slide={{ duration: 200 }}>
 				<TriangleAlert size={14} />
@@ -1029,7 +1012,6 @@
 	.note.warn {
 		color: var(--warn-text);
 	}
-	/* The release's tracks the album lacks. */
 	.missing {
 		display: grid;
 		gap: 6px;
@@ -1233,7 +1215,7 @@
 	.per-track {
 		display: grid;
 		gap: 2px;
-		/* Under the tag's name, past the checkbox. */
+		/* Under the tag's name, clear of the checkbox. */
 		margin: 0 0 4px 36px;
 		padding-left: 10px;
 		border-left: 1px solid var(--border);

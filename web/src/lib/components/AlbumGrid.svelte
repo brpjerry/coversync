@@ -14,27 +14,24 @@
 
 	interface Props {
 		albums: Album[];
-		/** The narrowest a cover may be, in px (Appearance's cover size). */
+		/** The narrowest a cover may be, in px. */
 		size: number;
 		onopen: (album: Album, cover: HTMLElement) => void;
 		onplay: (album: Album) => void;
 		onmenu: (album: Album, x: number, y: number) => void;
-		/** A warning badge for a card, if any: short text plus a tooltip. */
+		/** A card's warning badge, with a tooltip. */
 		flag?: (album: Album) => { text: string; title: string } | null;
-		/** Albums are being selected (see AlbumCard). */
 		selecting: boolean;
-		/** The ids of those selected. */
 		selected: ReadonlySet<string>;
 		onselect: (album: Album, e: MouseEvent) => void;
-		/** Whether an album's tags are being saved, or it's waiting its turn. */
 		busy?: (album: Album) => 'waiting' | 'saving' | null;
 	}
 	let { albums, size, onopen, onplay, onmenu, flag, selecting, selected, onselect, busy }: Props =
 		$props();
 
 	// Only the rows near the viewport are in the DOM, each card placed by
-	// transform. Reordering then touches a few dozen elements instead of every
-	// album, and the cards that stay on screen glide to their new spots.
+	// transform. Reordering then touches a few dozen elements, not every album,
+	// and the cards that stay on screen glide to their new spots.
 	/** How far beyond the screen whole cards are built, in screen heights. */
 	const CARDS = 1.5;
 	/**
@@ -80,14 +77,13 @@
 	let shown = $derived(cells.slice(first * cols, (last + 1) * cols));
 
 	/**
-	 * Staggered entrance on first render; afterwards new cards just fade in, or
-	 * are there at once while the page scrolls and off screen.
+	 * Cards come in one after another at first. Later ones just fade in, or are there at once while
+	 * the page scrolls and off screen.
 	 */
 	let intro = true;
 	/**
-	 * Choose a card's entrance once, when it mounts. Switching it later would
-	 * restart the animation, or make one still playing jump, on cards already
-	 * on screen.
+	 * Choose a card's entrance once, when it mounts. Changing it later would
+	 * restart the animation, or make one still playing jump.
 	 */
 	function entrance(cell: HTMLElement, row: number) {
 		if (scrolling || row < seen.first || row > seen.last) cell.classList.add('still');

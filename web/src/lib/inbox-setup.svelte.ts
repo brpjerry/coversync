@@ -1,5 +1,5 @@
 // Inbox setup: which folder is scanned, where uploads go, how files are
-// ingested (autofill, smart suggestions), and which are hidden.
+// imported, and which are hidden.
 
 import {
 	api,
@@ -16,7 +16,7 @@ type Settings = Omit<InboxSetup, 'folder' | 'uploads' | 'trash' | 'trash_days'> 
 	folder: string;
 	/** '' means Uploads in the Inbox folder. */
 	uploads: string;
-	/** Where deleted albums go; '' deletes them outright. */
+	/** '' deletes outright. */
 	trash: string;
 	/** null while the field is empty. */
 	trash_days: number | null;
@@ -28,11 +28,8 @@ type Settings = Omit<InboxSetup, 'folder' | 'uploads' | 'trash' | 'trash_days'> 
 
 class InboxSetupStore extends SetupStore<InboxSetupResponse, Settings> {
 	unhiding = $state(false);
-	/** The saved AcoustID key's last characters; null if none is saved. */
 	keyHint = $state<string | null>(null);
-	/** The installed fpcalc's version, null if it's missing. */
 	fpcalc = $state<string | null>(null);
-	/** The saved folder as the daemon sees it. */
 	folderStatus = $state<FolderStatus | null>(null);
 	hidden = $state<HiddenStats>({ files: 0, albums: 0 });
 
@@ -98,7 +95,7 @@ class InboxSetupStore extends SetupStore<InboxSetupResponse, Settings> {
 		};
 	}
 
-	/** Returns how many files came back, or null if it failed. */
+	/** How many files came back, or null if it failed. */
 	async unhideAll(): Promise<number | null> {
 		this.unhiding = true;
 		try {

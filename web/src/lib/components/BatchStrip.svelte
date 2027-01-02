@@ -11,7 +11,6 @@
 
 	interface Props {
 		batch: ImportBatch;
-		/** Go to the album at this place in the batch. */
 		onjump: (index: number) => void;
 	}
 	let { batch, onjump }: Props = $props();
@@ -32,7 +31,7 @@
 		}
 		if (item.error) return { mark: 'failed', text: item.error };
 		if (item.lookup === 'running') return { mark: 'looking', text: 'Looking up…' };
-		// Once its dialog has been shown, it says, as the album is edited there.
+		// Once shown, its dialog says it, as the album is edited there.
 		if (item.needs !== undefined) {
 			return item.needs ? { mark: 'needs', text: item.needs } : { mark: null, text: 'Ready' };
 		}
@@ -162,7 +161,6 @@
 	.cover.skipped {
 		opacity: 0.4;
 	}
-	/* What became of the album, or what it needs, in a corner of its cover. */
 	.mark {
 		position: absolute;
 		right: -4px;

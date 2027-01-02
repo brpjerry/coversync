@@ -1,18 +1,16 @@
-// Editing several Library albums' tags at once (Edit tags… and Collection ▾
-// in the Library's selection bar): a few album-wide tags set on every track
-// of each album, saved one album after another as the album editor saves.
+// Editing several Library albums' tags at once: a few album-wide tags set on
+// every track of each album, saved one album after another.
 
 import { api, ApiError, TagConflict, type Album, type AlbumTags } from './api';
 import { albumValue } from './tag-form';
 
-/** The built-in tags the batch sets: Collection, Album artist and Genre. */
 export const BATCH_KINDS = ['collection', 'album_artist', 'genre'] as const;
 /** The value to give each kind set; a kind left out keeps each album's own. '' clears (None). */
 export type BatchSet = Record<string, string>;
 
 /**
- * How many albums have each value of `kind`, most first. `value` null counts
- * albums whose tracks differ, listed last.
+ * How many albums have each value of `kind`, most first. Null stands for albums whose
+ * tracks differ, and goes last.
  */
 export function tally(all: AlbumTags[], kind: string): { value: string | null; albums: number }[] {
 	const counts = new Map<string | null, number>();
@@ -25,7 +23,7 @@ export function tally(all: AlbumTags[], kind: string): { value: string | null; a
 		.sort((a, b) => +(a.value === null) - +(b.value === null) || b.albums - a.albums);
 }
 
-/** What saving `set` writes to the album: by track id, each kind the track doesn't have that value of yet. */
+/** What saving `set` writes to the album: only values its tracks don't have yet. */
 export function batchEdits(tags: AlbumTags, set: BatchSet): Record<number, Record<string, string>> {
 	const out: Record<number, Record<string, string>> = {};
 	for (const t of tags.tracks)
@@ -36,11 +34,13 @@ export function batchEdits(tags: AlbumTags, set: BatchSet): Record<number, Recor
 
 export type SaveStatus = 'waiting' | 'saving' | 'saved' | 'unchanged' | 'failed';
 
-/** An album to save. */
 export interface SaveJob {
 	album: Album;
 	set: BatchSet;
-	/** Its tags as shown when the values were picked: a save refuses an album changed since. Read just before its save if none. */
+	/**
+	 * Its tags as shown when the values were picked: the save is refused if the
+	 * album has changed since. Without them, they're read just before the save.
+	 */
 	tags?: AlbumTags | null;
 }
 
@@ -75,12 +75,11 @@ export class TagSaves {
 		} = {}
 	) {}
 
-	/** Albums are waiting or saving. */
 	get running(): boolean {
 		return this.done < this.items.length;
 	}
 
-	/** Whether the album with this id is waiting its turn or being saved. */
+	/** Null for an album that isn't in the run, or is done. */
 	status(id: string): 'waiting' | 'saving' | null {
 		for (let i = this.done; i < this.items.length; i++)
 			if (this.items[i].album.id === id) return i === this.done ? 'saving' : 'waiting';

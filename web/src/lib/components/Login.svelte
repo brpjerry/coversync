@@ -12,7 +12,7 @@
 	let busy = $state(false);
 	let problem = $state<string | null>(null);
 	let input = $state<HTMLInputElement>();
-	/** Over the app after its session ended: the app stays, blurred, underneath. */
+	/** Over the app after its session ended, which stays underneath, blurred. */
 	let over = $derived(session.shown);
 
 	let title = $derived(
@@ -128,7 +128,6 @@
 			),
 			var(--bg);
 	}
-	/* Over the app: its page shows through, frosted. */
 	.login.over {
 		background: var(--bg-overlay);
 		backdrop-filter: blur(calc(22px * var(--depth))) saturate(1.2);

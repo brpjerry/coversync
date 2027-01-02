@@ -1,15 +1,9 @@
-// The desktop app around the page, when there is one.
+// The desktop app around the page, when there is one. How the page finds it
+// and asks it for things is told in crates/coversync-proxy/src/app.rs.
 //
-// The app's window loads the UI through a proxy of its own, which says so in
-// a `Coversync-App` header on /api/hello and answers the app's commands
-// itself, under /__coversync-app/v1/ (crates/coversync-proxy/src/app.rs). In
-// a browser there is no such header, and the path is never asked for: there
-// it would reach the server.
-//
-// What the app offers is a list of features, asked for once
-// (apps/desktop-linux/src/app.rs). Whatever depends on one is used only when
-// it's listed: an older app lists fewer, and a newer one may list some this
-// UI doesn't know.
+// The app lists the features it offers (apps/desktop-linux/src/app.rs). The UI
+// uses one only when it's listed: an older app lists fewer, and a newer one
+// may list some this UI doesn't know.
 
 import { hello } from './api';
 
@@ -20,7 +14,7 @@ export type AppFeature = 'notify' | 'settings' | 'theme';
 const VERSION = '1';
 const COMMANDS = `/__coversync-app/v${VERSION}/`;
 
-/** Run one of the app's commands. Only once `hello` has said the app is there. */
+/** Only once `hello` has said the app is there: in a browser the path would reach the server. */
 async function command<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
 	const res = await fetch(COMMANDS + name, {
 		method: 'POST',
@@ -38,15 +32,14 @@ class DesktopApp {
 	/** The theme the app keeps, once one has been picked. */
 	theme: string | null = null;
 
-	/** Whether the page is in an app that offers `feature`. False in a browser, and until the app has answered. */
+	/** False in a browser, and until the app has answered. */
 	has(feature: AppFeature) {
 		return this.#features.has(feature);
 	}
 
 	/**
-	 * Find the app and ask what it offers. It's asked once: later calls wait
-	 * for the same answer, or ask again if that one couldn't be had (the
-	 * server was down).
+	 * Find the app and ask what it offers, once: later calls get the same answer,
+	 * or ask again if there was none (the server was down).
 	 */
 	detect(): Promise<void> {
 		this.#asking ??= this.#ask().catch(() => {
@@ -56,9 +49,8 @@ class DesktopApp {
 	}
 
 	/**
-	 * Show the app's own settings page (where this computer's copy of the
-	 * Library is kept, say) over this one. Only in an app that lists
-	 * `settings`. The page is the app's: nothing of it comes back here.
+	 * Show the app's own settings over this page (where this computer's copy of
+	 * the Library is kept, say). Only in an app that lists `settings`.
 	 */
 	async openSettings(): Promise<void> {
 		await command('open-settings');

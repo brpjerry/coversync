@@ -1,4 +1,4 @@
-// Pure editing and tokenizing helpers for folder structure templates.
+// Editing and highlighting folder structures.
 
 export type TokenKind =
 	'plain' | 'slash' | 'var' | 'limit' | 'delim' | 'keyword' | 'op' | 'flag' | 'string' | 'legacy';
@@ -42,7 +42,7 @@ const IN_TEXT =
 	/(?<delim>%\})|(?<slash>\/)|(?<legacy>[<>]+)|(?<var>\{\s*\w*\s*\}?|\})|(?<limit>:\s*\d*\s*(?=\}))|(?:[^{}:%/<>]|%(?!\}))+|[^]/g;
 
 /**
- * Each line's tokens, to highlight. Their texts joined are exactly that line,
+ * Each line's tokens, to highlight. Joined, their texts are exactly the line,
  * so the transparent `<textarea>` stays aligned with what's drawn under it.
  */
 export function tokenizeStructure(source: string): HighlightToken[][] {
@@ -61,20 +61,19 @@ export function tokenizeStructure(source: string): HighlightToken[][] {
 	return lines;
 }
 
-/** Convert a 1-based `(line, charColumn)` position from the server into a UTF-16 string offset. */
+/** The string offset of a line and column from the server, which count characters from 1. */
 export function offsetAtLineCol(source: string, line: number, column: number): number {
 	const lines = source.split('\n').slice(0, line);
 	const before = [...lines.pop()!].slice(0, column - 1).join('');
 	return [...lines, before].join('\n').length;
 }
 
-/** Starting offset of the line containing `pos` in `value`. */
+/** Where the line containing `pos` starts. */
 const lineStartOf = (value: string, pos: number) => value.slice(0, pos).lastIndexOf('\n') + 1;
 /** The spaces and tabs the line containing `pos` starts with, up to `pos`. */
 const indentAt = (value: string, pos: number) =>
 	/^[ \t]*/.exec(value.slice(lineStartOf(value, pos), pos))![0];
 
-/** Handle `Tab` / `Shift+Tab` indentation inside the template editor. */
 export function editTab(value: string, start: number, end: number, shift: boolean): Edit {
 	if (!shift && start === end) return insertSnippet(value, start, end, INDENT);
 	const from = lineStartOf(value, start);
@@ -95,7 +94,7 @@ export function editTab(value: string, start: number, end: number, shift: boolea
 	};
 }
 
-/** Handle `Enter`: indented as the current line is, and further after a tag that opens a block. */
+/** `Enter`: indented as the current line is, and further after a tag that opens a block. */
 export function editEnter(value: string, start: number, end: number): Edit {
 	const [tag, after] = value
 		.slice(0, start)
@@ -107,8 +106,8 @@ export function editEnter(value: string, start: number, end: number): Edit {
 }
 
 /**
- * Insert `before`, `selected` and `after` in place of `[start, end]`, with
- * every new line indented as the current one is, and select `selected`.
+ * Put `before`, `selected` and `after` in place of `[start, end]`, new lines
+ * indented as the current one is, and select `selected`.
  */
 export function insertSnippet(
 	value: string,

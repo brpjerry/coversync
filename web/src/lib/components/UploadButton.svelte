@@ -5,7 +5,7 @@
 	import ContextMenu from './ContextMenu.svelte';
 
 	interface Props {
-		/** Files picked: from a folder (with `webkitRelativePath`), or loose. */
+		/** From a folder (with `webkitRelativePath`), or loose. */
 		onpick: (files: File[]) => void;
 	}
 	let { onpick }: Props = $props();
@@ -38,7 +38,7 @@
 	<Upload size={17} />
 </button>
 
-<!-- A folder picker uploads the folder, with what's inside it; only browsers offer it as webkitdirectory. -->
+<!-- Only browsers let a page pick a folder, with what's inside it. -->
 <input bind:this={folders} type="file" webkitdirectory hidden onchange={() => picked(folders!)} />
 <input bind:this={files} type="file" multiple hidden onchange={() => picked(files!)} />
 

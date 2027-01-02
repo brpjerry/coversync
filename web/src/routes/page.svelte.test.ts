@@ -8,7 +8,7 @@ import { session } from '#lib/session.svelte.ts';
 import { stubAnimations } from '#lib/test-helpers.ts';
 import Page from './+page.svelte';
 
-/** What the daemon answers, by the `api` function that asks, or what works it out; the rest fails. */
+/** The daemon's answers, by the `api` function that asks, or what works one out. The rest fail. */
 const answers = vi.hoisted((): Record<string, unknown> => ({}));
 /** What the page asked for, by function and argument. */
 const asked = vi.hoisted((): string[] => []);

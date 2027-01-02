@@ -6,18 +6,17 @@
 	import { count } from '#lib/format.ts';
 
 	interface Props {
-		/** Albums selected, those the search and filters hide included. */
+		/** Those the search and filters hide included. */
 		selected: number;
 		/** Selected albums the search and filters hide. */
 		hidden: number;
-		/** Albums shown; Select all selects these. */
+		/** Albums shown, which Select all selects. */
 		shown: number;
-		/** Every album shown is selected. */
 		allShown: boolean;
 		onclose: () => void;
 		onall: () => void;
 		onclear: () => void;
-		/** What can be done with the albums selected: Import in the Inbox, Collection and Edit tags in the Library. */
+		/** The buttons for the albums selected. */
 		children: Snippet;
 	}
 	let { selected, hidden, shown, allShown, onclose, onall, onclear, children }: Props = $props();
@@ -56,7 +55,6 @@
 	@media (width > 600px) {
 		.selection {
 			left: 50%;
-			/* Just above the player while it's showing (--dock). */
 			bottom: calc(var(--dock, 0px) + 20px);
 			translate: -50% 0;
 			width: max-content;

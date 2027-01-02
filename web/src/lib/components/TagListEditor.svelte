@@ -14,21 +14,18 @@
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
-		/** The list being edited, in order. */
 		items: string[];
 		defaults: string[];
 		/** How many the list must keep. */
 		min?: number;
-		/** Tags that can go on it. */
+		/** Tags that can be added. */
 		choices: TagKind[];
-		/** Where the list shows, e.g. "the top bar". */
+		/** E.g. "the top bar". */
 		place: string;
-		/** Shown while the list is empty. */
 		empty?: string;
 	}
 	let { items = $bindable(), defaults, min = 0, choices, place, empty }: Props = $props();
 
-	/** Whether `id` can come off the list. */
 	const removable = (id: string) => !items.includes(id) || items.length > min;
 	const remove = (id: string) => (items = items.filter((t) => t !== id));
 	function move(i: number, by: number) {
@@ -37,12 +34,12 @@
 		items = next;
 	}
 
-	/** Groups always on show; everything else sits behind "Show all tags". */
+	/** Always on show; the other groups sit behind "Show all tags". */
 	const SHOWN = ['library', 'core', 'custom'];
 
 	let groups = $derived(groupKinds(appearance.groups, choices));
 	let otherGroups = $derived(groups.filter((g) => !SHOWN.includes(g.id)));
-	/** Chosen tags from the hidden groups, flagged on the closed disclosure. */
+	/** For the badge on the closed "Show all tags". */
 	let hiddenChosen = $derived(
 		items.filter((t) => !SHOWN.includes(choices.find((s) => s.id === t)?.group ?? '')).length
 	);

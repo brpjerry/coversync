@@ -26,7 +26,7 @@
 	interface Props {
 		id: number;
 		sync: DeviceSyncState;
-		/** A password login, which may ask things of the device's sync. */
+		/** A password login, which may ask things of the sync. */
 		manage: boolean;
 	}
 	let { id, sync, manage }: Props = $props();
@@ -62,7 +62,7 @@
 		return f.detail ? `${known}: ${f.detail}` : known;
 	}
 
-	/** A sync under way: how far it has got, in words and as a share of the whole. */
+	/** In words, and as a share of the whole. */
 	let progress = $derived.by(() => {
 		const r = sync.running;
 		if (!r) return null;
@@ -98,7 +98,7 @@
 	);
 
 	let busy = $derived(devices.syncBusy[id]);
-	/** Failed files listed at once; the rest behind Show all. */
+	/** Failed files shown before "Show all". */
 	const FIRST = 3;
 
 	async function removeOther() {
@@ -174,7 +174,7 @@
 				{#if done}<span class="muted tabular">· {sized({ files: done, bytes: copied })}</span>{/if}
 			{:else}
 				<span class="icon"><Clock size={14} /></span>
-				<!-- Its folder has been looked through in a sync that never reported its end. -->
+				<!-- It looked through its folder in a sync that never reported its end. -->
 				<b>{sync.reconciled ? 'No completed sync yet' : 'Never synced'}</b>
 			{/if}
 			{#if upToDate}<span class="pill ok">Up to date</span>{/if}

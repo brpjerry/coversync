@@ -39,15 +39,14 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let pairing = $state<NewPairing | null>(null);
-	/** `removed` is this dialog's own: the device it paired was removed here. */
+	/** `removed` is this dialog's own: the device it paired was removed again. */
 	let status = $state<PairingStatus | { state: 'removed' } | null>(null);
 
-	/** The address devices reach coversync at. */
 	let server = $state('');
 	let serverUrl = $derived(new URL(server));
 	/** Only apps on this computer can reach coversync at this address. */
 	let loopback = $derived(['localhost', '127.0.0.1', '[::1]'].includes(serverUrl.hostname));
-	/** Devices given this address would pair over plain http, which the server refuses. */
+	/** The server would refuse to pair a device at this address, as it's plain http. */
 	let insecure = $derived(serverUrl.protocol === 'http:' && !loopback && !pairing?.allow_http);
 	let link = $derived(
 		pairing ? `coversync://pair?server=${encodeURIComponent(server)}&code=${pairing.code}` : ''
@@ -87,7 +86,6 @@
 		}
 	}
 
-	/** Has a device used the code? */
 	async function poll(id: string) {
 		// Signed out meanwhile: wait for the login view.
 		if (session.state !== 'out') {
@@ -102,7 +100,7 @@
 		else if (status?.state === 'paired') devices.load();
 	}
 
-	/** The code stops working, if unused, and nothing more is asked about it. */
+	/** The code stops working, if unused. */
 	function drop() {
 		closed = true;
 		clearTimeout(timer);
@@ -120,7 +118,7 @@
 
 	async function removePaired() {
 		if (!paired || !(await devices.remove(paired.id))) return;
-		// Another code is for a new device: this one can't be replaced any more.
+		// Its entry is gone, so another code is for a new device.
 		replacing = false;
 		replace = null;
 		status = { state: 'removed' };

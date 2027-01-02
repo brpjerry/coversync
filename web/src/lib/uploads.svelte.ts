@@ -1,6 +1,5 @@
-// The page's uploads: what's dropped or picked goes to the uploads folder
-// (upload-engine.svelte.ts), and the panel shows how far it is and the Inbox
-// albums it became.
+// The page's uploads, for the panel: how far each is, and the Inbox albums it
+// became. upload-engine.svelte.ts sends them.
 
 import { api, sendChunk, type Album, type UploadsInfo } from './api';
 import { notify } from './notify';
@@ -58,23 +57,21 @@ class Uploads extends Uploader {
 	}
 
 	/**
-	 * Upload what was dropped: the drop's entries, from
-	 * `DataTransferItem.webkitGetAsEntry()` while the drop was handled. Folders
-	 * keep their structure. Returns the folders that had nothing to upload.
-	 * Throws `UploadsUnavailable` when uploads can't go anywhere.
+	 * Upload what was dropped (see `fromEntries`). Returns the folders that had
+	 * nothing to upload. Throws `UploadsUnavailable` when uploads can't go anywhere.
 	 */
 	async drop(entries: FileSystemEntry[]): Promise<Picked[]> {
 		const info = await this.#ready();
 		return this.#send(await fromEntries(entries, new Set(info.extensions)), info);
 	}
 
-	/** Upload files from a file picker (one with `webkitdirectory` gives a folder); as `drop`. */
+	/** The same for files from a file picker (see `fromFiles`). */
 	async pick(files: Iterable<File>): Promise<Picked[]> {
 		const info = await this.#ready();
 		return this.#send(fromFiles(files, new Set(info.extensions)), info);
 	}
 
-	/** The Inbox's albums were loaded: find those that finished uploads became among them. */
+	/** The Inbox's albums were loaded: find those that uploads became. */
 	async albumsLoaded(inbox: Album[]) {
 		const shown = new Set(inbox.map((a) => a.id));
 		await Promise.all(
@@ -95,7 +92,6 @@ class Uploads extends Uploader {
 		for (const u of this.items) if (u.phase === 'done') u.scanned = true;
 	}
 
-	/** Bring progress and rates up to date every tick while something is under way. */
 	#tick() {
 		if (this.#ticker) return;
 		let last = performance.now();
@@ -108,7 +104,7 @@ class Uploads extends Uploader {
 				const instant = (Math.max(0, received - u.sent) * 1000) / dt;
 				u.sent = received;
 				if (u.phase !== 'sending' && u.phase !== 'retrying') u.rate = 0;
-				// An average that forgets over about RATE_MS, from the first measure.
+				// An average that forgets over about RATE_MS, starting from the first rate.
 				else if (u.rate) u.rate += (instant - u.rate) * (1 - Math.exp(-dt / RATE_MS));
 				else u.rate = instant;
 			}
@@ -132,7 +128,7 @@ class Uploads extends Uploader {
 		return info;
 	}
 
-	/** Start uploading each of `picked` that has files; returns those that have none. */
+	/** Starts an upload for each of `picked` that has files, and returns those that have none. */
 	#send(picked: Picked[], info: UploadsInfo): Picked[] {
 		for (const p of picked) if (p.files.length) this.add(p, info.chunk_size);
 		return picked.filter((p) => !p.files.length);

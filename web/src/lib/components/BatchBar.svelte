@@ -4,7 +4,7 @@
 	import type { ImportBatch } from '#lib/batch.svelte.ts';
 	import BatchStrip from './BatchStrip.svelte';
 
-	// The batch's strip, Skip and Stop while the album's dialog waits for its plan.
+	// The batch's strip, Skip and Stop, up while the album's dialog waits for its plan.
 
 	interface Props {
 		batch: ImportBatch;

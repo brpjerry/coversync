@@ -8,11 +8,10 @@
 	interface Props {
 		/** e.g. "Show all tags". */
 		label: string;
-		/** How many items are tucked away. */
 		count?: number;
-		/** Hidden items that are selected, e.g. "2 required"; shown while closed. */
+		/** Selected items among the hidden, e.g. "2 required"; shown while closed. */
 		badge?: string;
-		/** Whether it's open, for a parent that keeps it (bind:open). */
+		/** For a parent that keeps it (bind:open). */
 		open?: boolean;
 		children: Snippet;
 	}

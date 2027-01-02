@@ -47,19 +47,19 @@
 		}
 	];
 
-	/** Whether there will be an AcoustID key once this is saved. */
+	/** Whether there will be a key once this is saved. */
 	let hasKey = $derived(
 		!!inboxSetup.draft.key.trim() || (!!inboxSetup.keyHint && !inboxSetup.draft.remove_key)
 	);
 
-	/** Where uploads go when no uploads folder is set. */
+	/** Used while no uploads folder is set. */
 	let uploadsDefault = $derived(
 		inboxSetup.draft.folder.trim()
 			? `${inboxSetup.draft.folder.trim().replace(/\/+$/, '')}/Uploads`
 			: ''
 	);
 
-	/** Move deletes originals; a read-only Inbox folder can't allow that. */
+	/** Move takes the originals away, which a read-only Inbox folder doesn't allow. */
 	let moveBlocked = $derived(!!inboxSetup.folderStatus && !inboxSetup.folderStatus.writable);
 
 	async function unhide() {

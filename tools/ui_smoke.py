@@ -119,7 +119,7 @@ class Driver:
 
     def _click(self, el):
         # WebDriver scrolls the element just into view, which can leave it under
-        # the sticky save bar at the bottom edge; centre it first.
+        # the sticky save bar at the bottom edge; center it first.
         self.js("arguments[0].scrollIntoView({block: 'center'})", el)
         self.settle()
         self.s("POST", f"/element/{el[ELEMENT]}/click", {})

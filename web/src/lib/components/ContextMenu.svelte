@@ -7,7 +7,7 @@
 		run: () => void;
 		/** Emphasized action, e.g. Import. */
 		primary?: boolean;
-		/** Set on every item of a menu that picks one of them, e.g. a sort; true on the one picked. */
+		/** Set on every item of a menu that picks one of them; true on the one picked. */
 		checked?: boolean;
 	}
 	export type MenuEntry = MenuItem | 'separator';
@@ -21,12 +21,15 @@
 	import Check from '@lucide/svelte/icons/check';
 
 	interface Props {
-		/** Where to open, without an `anchor`. */
+		/** Where it opens without an `anchor`. */
 		x?: number;
 		y?: number;
 		title: string;
 		items: MenuEntry[];
-		/** The button that opened the menu, which it opens beside: clicking it again isn't clicking away, and picking an item or dismissing with the keyboard returns to it. */
+		/**
+		 * The button that opened it, which it opens beside. A click there isn't one away,
+		 * and picking an item or closing it by keyboard gives the focus back to it.
+		 */
 		anchor?: HTMLElement;
 		onclose: () => void;
 	}

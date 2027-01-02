@@ -1,20 +1,16 @@
-// Undoing tag saves and moves to fit the folder structure, from the toast
-// that says what they did or an album's page.
+// Undoing tag saves and moves to fit the folder structure.
 
 import { api, type ApiError } from './api';
 import { count, plural } from './format';
 import { dismiss, toast, type ToastAction } from './toast.svelte';
 
-/** A toast's Undo, for these saves; none when there's nothing to undo. */
+/** A toast's Undo for these saves; none when there's nothing to undo. */
 export function undoAction(saves: (number | null | undefined)[]): ToastAction | undefined {
 	const ids = saves.filter((id) => id != null);
 	if (ids.length) return { label: 'Undo', run: () => void undoSaves(ids) };
 }
 
-/**
- * Undo these saves, and say how it went. The albums' pages follow by the
- * daemon's notices, as for changes made elsewhere.
- */
+/** The albums' pages follow by the daemon's notices, as for changes made elsewhere. */
 export async function undoSaves(saves: number[]): Promise<void> {
 	const working = toast('Undoing…', 'progress', 0);
 	try {
@@ -36,8 +32,7 @@ export async function undoSaves(saves: number[]): Promise<void> {
 				12000
 			);
 	} catch (e) {
-		// Once begun, the undo goes on without its request, which a proxy on the
-		// way may give up on, too.
+		// Once begun, the undo goes on without its request, which a proxy may give up on.
 		const { answered, message } = e as ApiError;
 		toast(answered ? message : 'Lost the connection. The undo may still finish.', 'error', 8000);
 	} finally {

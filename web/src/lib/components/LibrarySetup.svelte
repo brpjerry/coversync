@@ -33,7 +33,7 @@
 
 	interface Props {
 		scanning: boolean;
-		/** Bumped when the Inbox's tags or the rules for them may have changed, to refresh coverage. */
+		/** Bumped when the Inbox's tags or the rules for them may have changed: coverage is read again. */
 		generation: number;
 		back: Back;
 		oncustomtags: () => void;
@@ -76,11 +76,10 @@
 
 	let groups = $derived(groupKinds(setup.groups, setup.kinds));
 
-	/** Custom tags sit in their own panel right below Core, above "Show all tags". */
+	/** In a panel of its own below Core. */
 	let customGroup = $derived(groups.find((g) => g.id === 'custom'));
-	/** Everything other than Core and Custom sits behind "Show all tags". */
 	let otherGroups = $derived(groups.filter((g) => g.id !== 'core' && g.id !== 'custom'));
-	/** Required tags outside Core and Custom, flagged on the closed "Show all tags". */
+	/** For the badge on the closed "Show all tags". */
 	let hiddenRequired = $derived(
 		setup.kinds.filter(
 			(k) => k.group !== 'core' && k.group !== 'custom' && setup.draft.required_tags.includes(k.id)
@@ -89,24 +88,24 @@
 
 	/** The groups opened or closed by hand. */
 	let toggled = $state<Record<string, boolean>>({});
-	/** Until then, Core, Custom and any group with a required tag, as saved, are open. */
+	/** Until toggled, Core, Custom and any group with a required tag (as saved) are open. */
 	const isOpen = (g: (typeof groups)[number]) =>
 		toggled[g.id] ??
 		(g.id === 'core' ||
 			g.id === 'custom' ||
 			g.kinds.some((k) => setup.saved.required_tags.includes(k.id)));
 
-	/** The cover file name as it will be saved (the daemon trims the same way). */
+	/** As the daemon will save it, trimmed the same way. */
 	let artName = $derived(
 		setup.draft.art.file_name
 			.trim()
 			.replace(/(?:\.(?:jpe?g|png|webp)\s*)+$/i, '')
 			.trimEnd() || 'cover'
 	);
-	/** Offered beside the separator field. */
+	/** Offered beside the field. */
 	const SEPARATORS = [';', '; ', '/', ' / '];
 	const joinedExample = (separator: string) => `Rock${separator}Pop`;
-	/** Offered beside the phrases names are split at. */
+	/** Offered beside the field. */
 	const PHRASES = ['feat.', 'ft.', 'featuring', '(CV', 'vs.', 'with', 'x', '×', '&', ','];
 	/** Shown for the phrases they need, with | for the separator. */
 	const PHRASE_EXAMPLES = [
@@ -149,7 +148,7 @@
 			: ''
 	);
 
-	/** Why albums can't be moved now, if they can't: only to the saved folder, structure and separator. */
+	/** Why albums can't be moved now, if they can't: they go by the saved folder, structure and separator. */
 	let moveBlocked = $derived.by(() => {
 		if (setup.saving) return 'Wait for Library setup to be saved';
 		if (!setup.saved.folder) return 'Choose a Library folder first';

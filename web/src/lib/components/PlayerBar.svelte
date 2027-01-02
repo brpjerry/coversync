@@ -13,7 +13,7 @@
 	import Slider from './Slider.svelte';
 
 	interface Props {
-		/** Absent while the album can't be opened (a batch import is up): the button is off. */
+		/** Absent, with the button off, while a batch import is up. */
 		onopen?: (albumId: string) => void;
 	}
 	let { onopen }: Props = $props();
@@ -141,16 +141,13 @@
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow);
 	}
-	/* Firefox leaves backdrop-filter out of view-transition snapshots, so there,
-	   while an album opens or closes, the bar is captured on its own, and its
-	   snapshot, below, frosts the page changing underneath. Elsewhere the bar
-	   isn't captured: it stays live, as the page does (see app.css). */
-	/* Gecko only: no other engine knows -moz-appearance. */
+	/* In Firefox the bar is captured on its own while an album opens or closes, and
+	   its snapshot frosts the page changing underneath (TopBar tells why). */
 	@supports (-moz-appearance: none) {
 		.player {
 			view-transition-name: player;
 		}
-		/* Firefox would paint this frost too, at full strength, even as the bar comes or goes. */
+		/* Firefox would paint this frost too, at full strength. */
 		:global(:root:active-view-transition) .player {
 			backdrop-filter: none;
 		}
