@@ -1094,7 +1094,8 @@ device**.
   once the Library has been idle for the device's quiet period, immediately on
   **Sync now**, on startup, and on system wake. It also polls the server hourly
   in case the event stream dropped silently. After the network returns or
-  changes, it reconnects within about two minutes.
+  changes, it reconnects within about two minutes. Then, and when the device's
+  auto sync settings change, it syncs at once if something is waiting.
 - **Sync conditions** configured in Sync setup apply to automatic syncs:
   unmetered networks only (detected via NetworkManager) and charging only
   (detected via UPower, i.e., not on battery). An active automatic sync stops
