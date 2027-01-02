@@ -11,7 +11,10 @@ function close() {
 	if (grid) void unmount(grid);
 	grid = undefined;
 }
-afterEach(close);
+afterEach(() => {
+	close();
+	vi.unstubAllGlobals();
+});
 
 /** Shows a grid of 500 albums; what it returns can be changed. */
 function show() {
@@ -75,6 +78,27 @@ it('starts over with the covers near the screen when the order changes', async (
 	covers().forEach((img) => img.dispatchEvent(new Event('load')));
 	await vi.advanceTimersByTimeAsync(2000);
 	expect(covers().length).toBeGreaterThan(near);
+});
+
+// Bugs caught: 0, False positives: 0
+it('shows the albums a jump leads to at once, and keeps them as the scroll goes on', async () => {
+	show();
+	await vi.advanceTimersByTimeAsync(5000);
+	const root = document.querySelector<HTMLElement>('.vgrid')!;
+	// jsdom has no layout: the grid starts at the top of the page.
+	root.getBoundingClientRect = () => ({ top: -window.scrollY }) as DOMRect;
+	const scrollTo = (y: number) => {
+		vi.stubGlobal('scrollY', y);
+		window.dispatchEvent(new Event('scroll'));
+		flushSync();
+		return [...document.querySelectorAll('.title')].map((title) => title.textContent);
+	};
+	const middle = parseFloat(root.style.height) / 2;
+	expect(document.body.textContent).not.toContain('250');
+	const there = scrollTo(middle);
+	expect(there).toContain('250');
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(scrollTo(middle + innerHeight / 2)).toEqual(expect.arrayContaining(there));
 });
 
 // Bugs caught: 0, False positives: 0
