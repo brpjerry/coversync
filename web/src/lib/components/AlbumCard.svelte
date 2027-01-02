@@ -293,7 +293,7 @@
 		background: rgb(0 0 0 / 0.45);
 	}
 	.saving :global(svg) {
-		animation: spin 900ms linear infinite;
+		animation: spin 900ms steps(12) infinite;
 	}
 	.selecting .flag {
 		left: 40px;

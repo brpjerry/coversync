@@ -581,10 +581,12 @@ details[open] > summary > svg {
 	rotate: 90deg;
 }
 
-/* For loading: .spin around a spinner's icon, .skeleton around placeholders. */
+/* For loading: .spin around a spinner's icon, .skeleton around placeholders.
+   Spinners turn in steps because each move redraws the blur they are over (in a
+   dialog, the whole window's), and a smooth turn moves on every screen refresh. */
 .spin {
 	display: inline-grid;
-	animation: spin 900ms linear infinite;
+	animation: spin 900ms steps(12) infinite;
 }
 @keyframes spin {
 	to {
