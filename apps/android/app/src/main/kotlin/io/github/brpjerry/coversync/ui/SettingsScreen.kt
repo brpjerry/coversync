@@ -103,8 +103,8 @@ fun FolderButton(model: MainModel, enabled: Boolean = true) {
     asking?.let {
         Confirm(
             "Use a folder with files in it?",
-            "Syncing replaces a file in ${folderName(it, internal)} that has the same path and " +
-                "name as one in the Library. Other files stay as they are.",
+            "Syncing replaces files in ${folderName(it, internal)} where its own go, and moves or " +
+                "deletes copies of tracks and covers. Other files stay.",
             "Use folder",
             { asking = null },
         ) { model.setFolder(it) }
