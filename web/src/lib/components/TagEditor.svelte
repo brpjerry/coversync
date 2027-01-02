@@ -146,7 +146,7 @@
 			if (read !== reads) return;
 			// The tag list always has kinds once it's loaded.
 			if (!setup.kinds.length) {
-				failed = 'Could not load tag catalog.';
+				failed = "Couldn't load tag catalog.";
 				return;
 			}
 			// Tracks and values from another version than the one shown (and
@@ -237,7 +237,7 @@
 	);
 	/**
 	 * Every track goes in the collection; None ('') takes them out of theirs;
-	 * null ("Differs per track") keeps each one's.
+	 * null ("Tracks differ") keeps each one's.
 	 */
 	function setCollection(value: string | null) {
 		for (const id of ids) form[id][COLLECTION] = value ?? valueOf(base, id, COLLECTION);
@@ -256,7 +256,8 @@
 	/** What an album-wide field says when it shows no single value. */
 	function placeholder(kind: string): string {
 		const now = shared(form, ids, kind);
-		if (now === null) return anyChanged(kind) ? 'Differs per track' : 'Mixed (leave blank to keep)';
+		if (now === null)
+			return anyChanged(kind) ? 'Tracks differ' : 'Tracks differ (leave blank to keep)';
 		return now === '' && anyChanged(kind) ? 'Cleared on all tracks' : '';
 	}
 
@@ -399,7 +400,7 @@
 							{value}
 							options={[
 								...(value === null || shared(base, ids, COLLECTION) === null
-									? [{ value: null, label: 'Differs per track' }]
+									? [{ value: null, label: 'Tracks differ' }]
 									: []),
 								{ value: '', label: 'None' },
 								...collections.map((c) => ({ value: c, label: c }))
@@ -508,7 +509,7 @@
 										{#each o.values as v, n (n)}<span class="value">{v}</span>{/each}
 									{:else}
 										<details>
-											<summary><ChevronRight size={13} /> Differs per track</summary>
+											<summary><ChevronRight size={13} /> Tracks differ</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
 													{const track = $derived(tracks.find((x) => x.id === t.id)!)}

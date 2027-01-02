@@ -52,8 +52,8 @@ This is an early-stage project designed for a single user with a password (see
   Collections). **Show all tags** expands every other tag on the album, grouped
   as in Library setup, and **Add a tag** adds tags not yet present. Album-wide
   fields show the shared value across all tracks; when tracks differ, the field
-  indicates mixed values, typing updates every track, and **Per track** switches
-  to per-track editing. Date displays the raw tag text (`2010.08.25` remains
+  says so, typing updates every track, and **Per track** switches to per-track
+  editing. Date displays the raw tag text (`2010.08.25` remains
   unchanged unless edited). Multi-value tags are shown joined by Library setup's
   separator. Read-only tags preserved unchanged on save include unrecognized
   tags (`TITLE_JP`, `CDTOC`, etc.), binary or description-keyed tags (such as
@@ -77,7 +77,7 @@ This is an early-stage project designed for a single user with a password (see
   lists any albums that couldn't be moved along with the reason (one whose new
   folder another album was still in moves when you run it again). When all tracks
   in a folder move to the same destination folder, cover images move with them
-  unless the filename already exists there or other audio files remain behind.
+  unless the file name already exists there or other audio files remain behind.
   Disc folders that merge into one folder leave one copy of identical covers.
   Empty folders are deleted. A Library album folder should contain only what
   import placed there (its tracks and cover art); a save that would leave other
@@ -107,7 +107,7 @@ This is an early-stage project designed for a single user with a password (see
   state on a mismatch. The `album_changed` event includes the album's new
   `version`.
 - **Library setup**: configures required tags, album art rules (external cover
-  file, embedded art, or both; required or optional; and the cover filename),
+  file, embedded art, or both; required or optional; and the cover file name),
   and the folder structure template, such as
   `{album_artist}/{year} - {album}/{track_number} - {title}`. `{track_number}`
   is zero-padded and the file extension is appended automatically. Multi-value
@@ -348,7 +348,7 @@ This is an early-stage project designed for a single user with a password (see
   added keeps the Inbox's order (the import dialog displays the date it will
   use); autofill for
   empty tags that can be inferred safely (album artist from artist, track
-  numbers from filenames, etc.); the uploads folder (see
+  numbers from file names, etc.); the uploads folder (see
   [Uploading albums](#uploading-albums)); and the trash folder for deleted
   albums and the originals of Move imports, along with retention days (see
   Delete).
@@ -396,7 +396,7 @@ This is an early-stage project designed for a single user with a password (see
   sidebar's Sync section. Each device syncs the full Library using its own
   settings in Sync setup: either the Library's folder structure or a custom one,
   its audio files (the originals, or Opus at 128 to 256 kbit/s), its art
-  settings (external cover file and maximum cover width), and automatic sync
+  settings (external cover file and maximum cover width), and auto sync
   conditions. If a custom structure uses a custom tag the Library no longer has,
   the device's syncs stop with an error naming it. For a device that takes Opus, the server converts the Library's
   FLACs with `ffmpeg` ahead of its syncs, on every core at low priority, and
@@ -1018,7 +1018,7 @@ Currently it configures sync:
 - **Folder** sets where the local copy of the Library is stored, chosen with the
   desktop folder chooser. It is saved to the agent's local config on this
   computer and never sent to the server.
-- What the computer syncs and its automatic sync schedule are configured under
+- What the computer syncs and its auto sync settings are configured under
   the device's settings in the server's Sync setup.
 
 While sync is enabled, tracks that exist locally are played directly from the
@@ -1092,14 +1092,14 @@ systemctl --user status coversync-agent    # what it's doing, in a line
   options live in the device's settings in the server's Sync setup. To try other
   settings, stop the agent and run `coversync --config other.json run`.
 - **When it syncs.** The agent holds the server's event stream open and syncs
-  once the Library has been idle for the device's quiet period, immediately on
-  **Sync now**, on startup, and on system wake. It also polls the server hourly
-  in case the event stream dropped silently. After the network returns or
-  changes, it reconnects within about two minutes. Then, and when the device's
-  auto sync settings change, it syncs at once if something is waiting.
-- **Sync conditions** configured in Sync setup apply to automatic syncs:
+  once the Library has been idle for the device's **Wait after changes** time,
+  immediately on **Sync now**, on startup, and on system wake. It also polls the
+  server hourly in case the event stream dropped silently. After the network
+  returns or changes, it reconnects within about two minutes. Then, and when the
+  device's auto sync settings change, it syncs at once if something is waiting.
+- **Sync conditions** configured in Sync setup apply to auto sync:
   unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). An active automatic sync stops
+  (detected via UPower, i.e., not on battery). An active auto sync stops
   when the network becomes metered or the charger is unplugged, and resumes once
   the conditions are met again. A condition switched on in Sync setup during a
   sync applies from the next one. **Sync now** always runs immediately
@@ -1169,9 +1169,9 @@ server's web UI.
   the last 20 seconds) and the files it's copying, or else what's waiting and
   why. It also shows what the last sync copied, what it couldn't, and how much
   room is left.
-- **Auto sync** follows the phone's settings in Sync setup: on or off, the quiet
-  period, and whether it needs an unmetered network or charging. With the app
-  open, a change arrives once the quiet period is over, and **Sync now** in
+- **Auto sync** follows the phone's settings in Sync setup: on or off, **Wait
+  after changes**, and whether it needs an unmetered network or charging. With
+  the app open, a change arrives once that wait is over, and **Sync now** in
   Sync setup works at once. With the app closed, it checks every 15 minutes, the
   shortest interval Android allows, for up to 10 minutes at a time. Android
   delays the checks of apps that are rarely opened, unless you choose **Allow in

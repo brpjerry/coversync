@@ -617,7 +617,7 @@
 				{#if row.fill}
 					<span class="was empty">empty</span>
 				{:else}
-					<s class="was" data-tip>{row.mixed ? 'varies' : row.current}</s>
+					<s class="was" data-tip>{row.mixed ? 'tracks differ' : row.current}</s>
 				{/if}
 				<ArrowRight size={13} />
 				{#if row.original}<span class="roman" data-tip="Romanized from {row.original}">

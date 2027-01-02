@@ -213,14 +213,14 @@ int run(const Options &options)
     // Built in, with what it's made of and the font (build.rs).
     engine.load(QUrl(QStringLiteral("qrc:/app/src/window.qml")));
     if (engine.rootObjects().isEmpty()) {
-        std::fprintf(stderr, "coversync: failed to initialize window (check that the Qt WebEngine QML module is installed)\n");
+        std::fprintf(stderr, "coversync: couldn't initialize window (check that the Qt WebEngine QML module is installed)\n");
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     QObject *view = window ? window->findChild<QObject *>(QStringLiteral("view")) : nullptr;
     auto *profile = view ? qobject_cast<QQuickWebEngineProfile *>(view->property("profile").value<QObject *>()) : nullptr;
     if (!profile) {
-        std::fprintf(stderr, "coversync: failed to create web view\n");
+        std::fprintf(stderr, "coversync: couldn't create web view\n");
         return 1;
     }
     // Said rather than left to be noticed: the view once ran on Qt's default profile unseen, and

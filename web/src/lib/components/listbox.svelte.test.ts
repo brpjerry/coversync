@@ -49,7 +49,7 @@ afterEach(async () => {
 });
 
 const collections: Option<Value>[] = [
-	{ value: null, label: 'Differs per track' },
+	{ value: null, label: 'Tracks differ' },
 	{ value: '', label: 'None' },
 	{ value: 'Albums', label: 'Albums' },
 	{ value: 'Live recordings', label: 'Live recordings' },

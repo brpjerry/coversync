@@ -20,7 +20,7 @@ export function quality(t: {
 	const parts = [t.format];
 	if (t.bit_depth && t.sample_rate)
 		parts.push(`${t.bit_depth}/${+(t.sample_rate / 1000).toFixed(1)}`);
-	else if (t.bitrate) parts.push(`${t.bitrate} kbps`);
+	else if (t.bitrate) parts.push(`${t.bitrate} kbit/s`);
 	return parts.join(' · ');
 }
 

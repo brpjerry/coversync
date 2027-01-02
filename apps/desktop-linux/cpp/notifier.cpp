@@ -92,7 +92,7 @@ void Notifier::present(QWebEngineNotification *notification)
         if (it == m_shown.end())
             return;
         if (reply.isError()) {
-            std::fprintf(stderr, "coversync: failed to show notification: %s\n", qUtf8Printable(reply.error().message()));
+            std::fprintf(stderr, "coversync: couldn't show notification: %s\n", qUtf8Printable(reply.error().message()));
             dismiss(notification);
             return;
         }

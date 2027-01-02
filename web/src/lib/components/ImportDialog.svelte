@@ -734,7 +734,7 @@
 											{lacking(k)} on {missingOnTracks(k)} of {tracks.length}{#if existing}
 												{' '}· one track has “{existing}”{/if}
 										{:else if differs && getField(null, k) === consensus(k)}
-											differs across tracks; most tracks have this
+											tracks differ; most have this
 										{:else if getTyped(null, k) === undefined && prefill(k)}
 											prefilled from other tracks
 										{:else if !isOptionalCustom && !live.failing.includes(k) && !getField(null, k).trim()}
@@ -750,7 +750,7 @@
 									placeholder={setup.notEditable.includes(k)
 										? 'Read-only'
 										: isOptionalCustom && !tracksAgreeOn(tracks, k)
-											? 'Mixed (leave blank to keep)'
+											? 'Tracks differ (leave blank to keep)'
 											: isOptionalCustom
 												? `Optional · applies to all ${tracks.length} tracks`
 												: `Applies to all ${tracks.length} tracks`}

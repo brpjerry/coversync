@@ -178,7 +178,7 @@
 			/>
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.number_and_title_from_file_name}
-				label="Track number and title from filename"
+				label="Track number and title from file name"
 				description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
 			/>
 			<Toggle

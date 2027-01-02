@@ -143,7 +143,7 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
         .arg("--user")
         .args(args)
         .output()
-        .map_err(|e| format!("Failed to run systemctl: {e}."))?;
+        .map_err(|e| format!("Couldn't run systemctl: {e}."))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

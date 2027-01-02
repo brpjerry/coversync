@@ -107,11 +107,11 @@ fun longDuration(ms: Long): String {
     return if (minutes >= 60) "${minutes / 60} h ${minutes % 60} min" else "$minutes min"
 }
 
-/** "FLAC · 16/44.1", or "MP3 · 320 kbps". */
+/** "FLAC · 16/44.1", or "MP3 · 320 kbit/s". */
 fun Track.quality(): String {
     val detail = when {
         bitDepth != null && sampleRate != null -> "$bitDepth/${"%.1f".format(Locale.ROOT, sampleRate / 1000.0).removeSuffix(".0")}"
-        bitrate != null -> "$bitrate kbps"
+        bitrate != null -> "$bitrate kbit/s"
         else -> return format
     }
     return "$format · $detail"

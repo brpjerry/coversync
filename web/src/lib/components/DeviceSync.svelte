@@ -52,7 +52,7 @@
 	const WHY: Record<string, string> = {
 		no_space: 'No space left',
 		path_too_long: 'Path too long for device',
-		protected: 'Reserved device filename',
+		protected: 'Reserved device file name',
 		changed: 'Modified on device',
 		gone: 'Modified in Library during sync',
 		io: 'Write failed'
@@ -266,7 +266,7 @@
 				<p class="line icon-line bad">
 					<CircleX size={14} />
 					<span>
-						<b>{files(sync.failed.count)} failed to sync.</b>
+						<b>{files(sync.failed.count)} couldn't be synced.</b>
 						<span class="muted">Skipped until modified or retried.</span>
 					</span>
 				</p>

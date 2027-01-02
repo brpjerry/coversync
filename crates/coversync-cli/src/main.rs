@@ -34,9 +34,9 @@ enum Command {
     /// Run the background sync agent until stopped.
     ///
     /// Syncs the local folder whenever the server's Library changes, after the
-    /// device's quiet period in Sync setup, or immediately on Sync now. Uses
-    /// the server and folder from the settings file, and the coversync desktop
-    /// app's pairing with that server. This is the command run by the
+    /// time set as "Wait after changes" in Sync setup, or immediately on Sync
+    /// now. Uses the server and folder from the settings file, and the coversync
+    /// desktop app's pairing with that server. This is the command run by the
     /// coversync-agent user service.
     Run,
     /// Show or update local sync settings.
