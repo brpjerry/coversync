@@ -35,7 +35,6 @@ bool g_quitAsked = false;
 QQuickWindow *g_window = nullptr;
 QObject *g_view = nullptr;
 AppPages *g_pages = nullptr;
-Backend *g_backend = nullptr;
 
 QString qstring(rust::Str text)
 {
@@ -210,17 +209,18 @@ int run(const Options &options)
     context->setContextProperty(QStringLiteral("appStoragePath"), qstring(options.storage_dir));
     context->setContextProperty(QStringLiteral("appCachePath"), qstring(options.cache_dir));
     context->setContextProperty(QStringLiteral("settingsUrl"), QUrl(qstring(options.settings_url)));
+    context->setContextProperty(QStringLiteral("appTheme"), qstring(options.theme));
     // Built in, with what it's made of and the font (build.rs).
     engine.load(QUrl(QStringLiteral("qrc:/app/src/window.qml")));
     if (engine.rootObjects().isEmpty()) {
-        std::fprintf(stderr, "coversync: failed to initialize window (check that the Qt WebEngine QML module is installed)\n");
+        std::fprintf(stderr, "coversync: couldn't initialize window (check that the Qt WebEngine QML module is installed)\n");
         return 1;
     }
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     QObject *view = window ? window->findChild<QObject *>(QStringLiteral("view")) : nullptr;
     auto *profile = view ? qobject_cast<QQuickWebEngineProfile *>(view->property("profile").value<QObject *>()) : nullptr;
     if (!profile) {
-        std::fprintf(stderr, "coversync: failed to create web view\n");
+        std::fprintf(stderr, "coversync: couldn't create web view\n");
         return 1;
     }
     // Said rather than left to be noticed: the view once ran on Qt's default profile unseen, and
@@ -259,7 +259,6 @@ int run(const Options &options)
     g_window = window;
     g_view = view;
     g_pages = pages;
-    g_backend = &backend;
     {
         const std::lock_guard<std::mutex> lock(g_lock);
         g_app = &app;
@@ -312,7 +311,6 @@ void bridge_reply(std::uint64_t id, rust::Slice<const std::uint8_t> body)
 void ask(std::uint64_t id, rust::Str message, rust::Str accept, rust::Str cancel)
 {
     onMainThread([id, message = qstring(message), accept = qstring(accept), cancel = qstring(cancel)] {
-        // The window's QML draws it, and tells the backend the answer.
         QMetaObject::invokeMethod(g_window, "askForApp", Q_ARG(QVariant, QString::number(id)), Q_ARG(QVariant, message),
                                   Q_ARG(QVariant, accept), Q_ARG(QVariant, cancel));
     });
@@ -328,9 +326,14 @@ void close_settings()
     onMainThread([] { QMetaObject::invokeMethod(g_window, "closeSettings"); });
 }
 
-void choose_folder(std::uint64_t id)
+void set_theme(rust::Str theme)
 {
-    onMainThread([id] { g_backend->chooseFolder(id); });
+    onMainThread([theme = qstring(theme)] { g_window->setProperty("theme", theme); });
+}
+
+void choose_folder()
+{
+    onMainThread([] { QMetaObject::invokeMethod(g_window, "chooseFolder"); });
 }
 
 void quit()

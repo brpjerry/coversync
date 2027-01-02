@@ -3,15 +3,14 @@
 	import { toSvgPath } from 'lean-qr/extras/svg';
 
 	interface Props {
-		/** What the code holds. */
 		text: string;
-		/** What it's for, for screen readers. */
+		/** For screen readers: what it's for. */
 		label: string;
 	}
 	let { text, label }: Props = $props();
 
-	// Medium error correction: phone screens and cameras at an angle read it
-	// fine, and the code stays small enough to scan from across a desk.
+	// Medium error correction: phones read it fine, even at an angle, and the code
+	// stays small enough to scan from across a desk.
 	let code = $derived(generate(text, { minCorrectionLevel: correction.M }));
 	/** The quiet zone scanners need around it, in modules. */
 	const PAD = 4;
@@ -34,7 +33,7 @@
 		display: block;
 		width: 100%;
 		height: auto;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 	}
 	rect {
 		fill: #fff;

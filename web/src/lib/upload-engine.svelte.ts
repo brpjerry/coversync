@@ -1,9 +1,8 @@
-// Sends uploads: files go to the server in chunks, through the upload API
-// (see README.md, Uploading albums). All uploads share one pool of chunks in
-// flight, and the next upload starts while the last chunks of the one before
-// are on their way, so the link stays full. The pool is bounded twice, by
-// requests and by bytes: many small files go fastest with many requests at
-// once, large chunks with a few.
+// Sends uploads in chunks (the server's side is crates/coversyncd/src/uploads.rs).
+// All uploads share one pool of chunks in flight, and the next upload starts
+// while the last chunks of the one before are on their way, so the link stays
+// full. The pool is bounded by requests and by bytes: many small files go
+// fastest with many requests at once, large chunks with a few.
 
 import type { FinishedUpload, ServerUpload } from './api';
 import type { Picked } from './upload-files';
@@ -42,7 +41,7 @@ export interface Options {
 	parallel: number;
 	/** Bytes in flight at once, beyond the first chunk. */
 	budget?: number;
-	/** Waits before each try after a failure in a row, in ms; the last one repeats. */
+	/** Waits before each try after failures in a row, in ms; the last one repeats. */
 	delays?: number[];
 }
 
@@ -66,9 +65,8 @@ const statusOf = (e: unknown) =>
 	typeof (e as { status?: unknown })?.status === 'number' ? (e as { status: number }).status : 0;
 
 /**
- * Whether trying again may help: no answer at all, a proxy that couldn't
- * reach coversyncd, the session ended (it waits for signing back in), or an
- * error on the server.
+ * Whether trying again may help: no answer from coversyncd, the session ended
+ * (it waits for signing back in), or an error on the server.
  */
 function transient(status: number) {
 	return status === 0 || status === 401 || status === 408 || status === 429 || status >= 500;
@@ -78,7 +76,7 @@ const unlimited = (status: number) => status === 401 || lost(status);
 /** No answer from coversyncd: the connection dropped, or it's restarting. */
 const lost = (status: number) => status === 0 || status === 502 || status === 503 || status === 504;
 
-/** One upload, as the panel shows it and the uploader sends it. */
+/** An upload, as the panel shows it and the uploader sends it. */
 export class Upload {
 	phase = $state<Phase>('queued');
 	/** Why it failed, or the last failure while it retries. */
@@ -103,11 +101,11 @@ export class Upload {
 	inflight = new Map<Chunk, Flight>();
 	/** Failures in a row, for the waits between tries. */
 	failures = 0;
-	/** What failed, to try again: starting, sending (after asking how far it got) or finishing. */
+	/** What failed, to do again: starting, sending (after asking how far it got) or finishing. */
 	step = $state<'start' | 'resume' | 'finish'>('start');
 	/**
-	 * The most it has been shown to have sent, so the progress shown doesn't
-	 * go back when bytes on their way are lost to a dropped connection.
+	 * The most it has been shown to have sent, so the progress shown doesn't go
+	 * back when a dropped connection loses bytes on their way.
 	 */
 	held = 0;
 	/** Asking the server how far it got, to carry on. */
@@ -168,9 +166,8 @@ export class Uploader {
 	busy = $derived(this.items.some((u) => u.active));
 	/** Called when an upload moved to another phase, or got further. */
 	changed: (upload: Upload) => void = () => {};
-	/** Chunks in flight. */
 	#busy = 0;
-	/** Their bytes. */
+	/** Bytes in flight. */
 	#load = 0;
 
 	constructor(
@@ -178,7 +175,7 @@ export class Uploader {
 		private options: Options
 	) {}
 
-	/** Queue an upload of `picked`, sent in chunks of `chunk` bytes. */
+	/** `chunk`: bytes per chunk. */
 	add(picked: Picked, chunk: number): Upload {
 		const upload = new Upload(picked, chunk);
 		this.items.push(upload);
@@ -187,7 +184,7 @@ export class Uploader {
 		return upload;
 	}
 
-	/** Stop an upload, and remove what the server has of it. Finishing can't be stopped. */
+	/** Stop an upload, and remove what the server has of it. */
 	cancel(u: Upload) {
 		if (!u.cancellable) return;
 		const id = u.id;
@@ -198,7 +195,7 @@ export class Uploader {
 		this.#pump();
 	}
 
-	/** Try a failed or cancelled upload again, from the start; or one waiting to retry, now. */
+	/** Try a failed or canceled upload again, from the start; or one waiting to retry, now. */
 	retry(u: Upload) {
 		if (u.phase === 'retrying') return void this.#again(u);
 		if (u.phase === 'failed' || u.phase === 'cancelled') this.#startOver(u);
@@ -209,17 +206,14 @@ export class Uploader {
 		for (const u of this.items) if (u.phase === 'retrying') this.#again(u);
 	}
 
-	/** Take an upload that's over off the list. */
 	dismiss(u: Upload) {
 		this.items = this.items.filter((x) => x !== u);
 	}
 
-	/** Take every upload that's over off the list. */
 	clear() {
 		this.items = this.items.filter((u) => u.active);
 	}
 
-	/** Queue it again, from the start. */
 	#startOver(u: Upload) {
 		this.#halt(u, 'queued');
 		u.id = null;
@@ -231,10 +225,7 @@ export class Uploader {
 		this.#pump();
 	}
 
-	/**
-	 * Hand out chunks while there's room, and start the next upload once
-	 * none are left to hand out.
-	 */
+	/** Hand out chunks while there's room. Once none are left to hand out, start the next upload. */
 	#pump() {
 		while (this.#busy < this.options.parallel) {
 			const u = this.items.find((x) => x.phase === 'sending' && x.pending.length);
@@ -259,7 +250,7 @@ export class Uploader {
 		try {
 			const started = await this.transport.start(u.picked.folder, files);
 			if (u.phase !== 'starting') {
-				// Cancelled meanwhile.
+				// Canceled meanwhile.
 				this.#drop(started.id);
 				return;
 			}
@@ -321,7 +312,7 @@ export class Uploader {
 				this.changed(u);
 			}
 		} catch (e) {
-			// Stopped on purpose (cancelled, or another chunk's failure): nothing to say.
+			// Stopped on purpose (canceled, or another chunk's failure): nothing to say.
 			if (u.inflight.get(chunk) === flight) {
 				u.held = u.received;
 				u.inflight.delete(chunk);
@@ -368,7 +359,7 @@ export class Uploader {
 			if (u.lost) return this.#startOver(u);
 			return this.#fail(
 				u,
-				'Upload no longer exists on coversyncd (canceled elsewhere, uploads folder changed, expired, or coversyncd restarted).'
+				'The server no longer has this upload, for example because it was canceled elsewhere.'
 			);
 		}
 		if (!transient(status)) return this.#fail(u, (e as Error).message);
@@ -387,7 +378,6 @@ export class Uploader {
 		this.changed(u);
 	}
 
-	/** Try again what failed. */
 	async #again(u: Upload) {
 		if (u.phase !== 'retrying' || u.asking) return;
 		clearTimeout(u.timer);

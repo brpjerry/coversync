@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Option, OptionGroup } from '#lib/listbox.ts';
+import { stubAnimations } from '#lib/test-helpers.ts';
 import Listbox from './Listbox.svelte';
 
 type Value = string | null;
@@ -18,13 +19,8 @@ let see: (inView: boolean) => void;
 let component: Record<string, unknown> | undefined;
 
 beforeEach(() => {
-	// Not in jsdom: transitions are over at once.
-	Element.prototype.animate = function () {
-		const animation = { cancel() {}, onfinish: null as (() => void) | null };
-		queueMicrotask(() => animation.onfinish?.());
-		return animation as unknown as Animation;
-	};
-	// Nor layout: the button is in the window until the test says otherwise.
+	stubAnimations();
+	// jsdom has no layout either: the button is in the window until the test says otherwise.
 	vi.stubGlobal(
 		'IntersectionObserver',
 		class {
@@ -49,7 +45,7 @@ afterEach(async () => {
 });
 
 const collections: Option<Value>[] = [
-	{ value: null, label: 'Differs per track' },
+	{ value: null, label: 'Tracks differ' },
 	{ value: '', label: 'None' },
 	{ value: 'Albums', label: 'Albums' },
 	{ value: 'Live recordings', label: 'Live recordings' },

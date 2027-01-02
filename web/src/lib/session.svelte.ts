@@ -1,13 +1,13 @@
-// Signing in. The API is the boundary: any call it answers with 401 lands
-// here, and the layout shows the login view. A session that ends while the
-// app is open keeps the app, and its unsaved edits, under the login view.
+// Signing in. Any call the API answers with 401 lands here, and the layout
+// shows the login view. A session that ends while the app is open keeps the
+// app, and its unsaved edits, under the login view.
 
 import { api, ApiError, BASE, errorText, LOST, onUnauthorized, type Access } from './api';
 
 /** Why the login view is up: the API's `code` for its 401. */
 export type SignedOut = 'no_password' | 'login_required' | 'session_expired';
 
-/** The session cookie is limited to the UI's own path, never the whole host. */
+/** Limited to the UI's own path, never the whole host. */
 const cookiePath = () => `${BASE}/`;
 
 /** "in 40 seconds", "in 3 minutes". */
@@ -21,13 +21,13 @@ class Session {
 	/** `checking` until the API first answers. */
 	state = $state<'checking' | 'in' | 'out'>('checking');
 	why = $state<SignedOut>('login_required');
-	/** The app has been shown since the page loaded; it stays under the login view. */
+	/** The app has been shown since the page loaded. It stays under the login view. */
 	shown = $state(false);
 	/** Bumped by each sign-in once the app has been shown, so it can reload what failed meanwhile. */
 	generation = $state(0);
 	/**
-	 * How the API was last seen to take this page's requests. `token` in a desktop app paired
-	 * with the server: its window is signed in as that device, with nothing to sign out of here.
+	 * How the API was last seen to take this page's requests. `token` in a desktop app
+	 * paired with the server: it's signed in as that device, with nothing to sign out of.
 	 */
 	via = $state<Access['via'] | null>(null);
 
@@ -35,7 +35,6 @@ class Session {
 		onUnauthorized((code) => this.lost(code));
 	}
 
-	/** Ask the API whether this browser is signed in. */
 	async check() {
 		try {
 			this.via = (await api.session()).via;
@@ -59,7 +58,7 @@ class Session {
 		this.shown = true;
 	}
 
-	/** Sign in; returns what to tell the user if that didn't work. */
+	/** Returns what to tell the user if it didn't work. */
 	async login(password: string): Promise<string | null> {
 		let res: Response;
 		try {
@@ -85,7 +84,7 @@ class Session {
 		return errorText(res.status, res.statusText, body);
 	}
 
-	/** End this browser's session, then start afresh: nothing of the library stays on screen. */
+	/** Starts the page afresh: nothing of the Library stays on screen. */
 	async logout() {
 		await api.logout(cookiePath());
 		location.reload();

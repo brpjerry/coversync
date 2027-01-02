@@ -9,16 +9,16 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import type { Upload as Item } from '#lib/upload-engine.svelte.ts';
 	import { uploads } from '#lib/uploads.svelte.ts';
-	import { bytes, count, timeLeft } from '#lib/format.ts';
+	import { bytes, count, plural, timeLeft } from '#lib/format.ts';
 
 	interface Props {
-		/** Open an Inbox album an upload became; absent while that can't be done (a batch import is up). */
+		/** Open an Inbox album an upload became. Absent while a batch import is up. */
 		onshow?: (id: string) => void;
 	}
 	let { onshow }: Props = $props();
 
 	let collapsed = $state(false);
-	/** The clock for retry countdowns, ticking while something waits to retry. */
+	/** For retry countdowns: ticks while something waits to retry. */
 	let now = $state(Date.now());
 	$effect(() => {
 		if (!uploads.items.some((i) => i.phase === 'retrying' && i.retryAt)) return;
@@ -40,8 +40,7 @@
 	});
 
 	const name = (item: Item) => item.folder || 'Upload';
-	const files = (item: Item) =>
-		`${count(item.picked.files.length)} ${item.picked.files.length === 1 ? 'file' : 'files'}, ${bytes(item.size)}`;
+	const files = (item: Item) => `${plural(item.picked.files.length, 'file')}, ${bytes(item.size)}`;
 
 	function line(item: Item): string {
 		switch (item.phase) {
@@ -169,8 +168,7 @@
 								data-tip="Hidden files and unsupported file types are skipped:
 {item.picked.skipped.slice(0, 15).join('\n')}{item.picked.skipped.length > 15 ? '\n…' : ''}"
 							>
-								{count(item.picked.skipped.length)}
-								{item.picked.skipped.length === 1 ? 'file' : 'files'} skipped
+								{plural(item.picked.skipped.length, 'file')} skipped
 							</div>
 						{/if}
 					</li>
@@ -184,7 +182,6 @@
 	.panel {
 		position: fixed;
 		right: 20px;
-		/* Above the player, when it's showing. */
 		bottom: calc(var(--dock, 0px) + 20px);
 		/* Over the player (40), under dialogs (45). */
 		z-index: 44;
@@ -193,8 +190,8 @@
 		grid-template-rows: auto minmax(0, 1fr);
 		max-height: min(460px, calc(100dvh - var(--topbar-h) - var(--dock, 0px) - 48px));
 		border-radius: var(--radius);
-		background: color-mix(in oklab, var(--bg-raised) 92%, transparent);
-		backdrop-filter: blur(16px);
+		background: color-mix(in oklab, var(--bg-raised) calc(100% - 8% * var(--depth)), transparent);
+		backdrop-filter: blur(calc(16px * var(--depth)));
 		border: 1px solid var(--border-strong);
 		box-shadow: var(--shadow);
 		font-size: 13.5px;

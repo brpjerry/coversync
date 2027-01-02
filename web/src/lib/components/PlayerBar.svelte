@@ -13,7 +13,7 @@
 	import Slider from './Slider.svelte';
 
 	interface Props {
-		/** Absent while the album can't be opened (a batch import is up): the button is off. */
+		/** Absent, with the button off, while a batch import is up. */
 		onopen?: (albumId: string) => void;
 	}
 	let { onopen }: Props = $props();
@@ -135,22 +135,19 @@
 		align-items: center;
 		gap: 20px;
 		padding: 0 18px 0 12px;
-		border-radius: 20px;
-		background: color-mix(in oklab, var(--bg-raised) 82%, transparent);
-		backdrop-filter: saturate(1.8) blur(28px);
+		border-radius: min(20px, var(--max-radius));
+		background: color-mix(in oklab, var(--bg-panel) calc(100% - 18% * var(--depth)), transparent);
+		backdrop-filter: saturate(1.8) blur(calc(28px * var(--depth)));
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow);
 	}
-	/* Firefox leaves backdrop-filter out of view-transition snapshots, so there,
-	   while an album opens or closes, the bar is captured on its own, and its
-	   snapshot, below, frosts the page changing underneath. Elsewhere the bar
-	   isn't captured: it stays live, as the page does (see app.css). */
-	/* Gecko only: no other engine knows -moz-appearance. */
+	/* In Firefox the bar is captured on its own while an album opens or closes, and
+	   its snapshot frosts the page changing underneath (TopBar tells why). */
 	@supports (-moz-appearance: none) {
 		.player {
 			view-transition-name: player;
 		}
-		/* Firefox would paint this frost too, at full strength, even as the bar comes or goes. */
+		/* Firefox would paint this frost too, at full strength. */
 		:global(:root:active-view-transition) .player {
 			backdrop-filter: none;
 		}
@@ -167,8 +164,8 @@
 	:global(::view-transition-new(player)) {
 		animation: none;
 		mix-blend-mode: normal;
-		border-radius: 20px;
-		backdrop-filter: saturate(1.8) blur(28px);
+		border-radius: min(20px, var(--max-radius));
+		backdrop-filter: saturate(1.8) blur(calc(28px * var(--depth)));
 	}
 	.np {
 		display: flex;
@@ -176,7 +173,7 @@
 		gap: 12px;
 		min-width: 0;
 		text-align: left;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		padding: 6px;
 		transition: background 160ms;
 	}
@@ -190,10 +187,10 @@
 		flex: none;
 		width: 56px;
 		height: 56px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		overflow: hidden;
 		background: var(--surface-hover);
-		box-shadow: 0 6px 16px -6px rgb(0 0 0 / 0.6);
+		box-shadow: 0 6px 16px -6px rgb(0 0 0 / calc(0.6 * var(--depth)));
 	}
 	.art img {
 		width: 100%;
@@ -234,7 +231,7 @@
 		place-items: center;
 		width: 40px;
 		height: 40px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--text);
 		color: var(--bg);
 		transition: transform 220ms var(--ease-spring);

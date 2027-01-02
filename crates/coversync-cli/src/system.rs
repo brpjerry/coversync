@@ -20,7 +20,6 @@ pub struct Conditions {
 }
 
 impl Conditions {
-    /// An unmetered network and mains power: nothing in the way.
     pub const FINE: Self = Self {
         metered: false,
         on_battery: false,
@@ -46,8 +45,7 @@ pub struct Feed {
 }
 
 impl System {
-    /// A system told by hand: by tests, and by [`System::desktop`]'s
-    /// listeners. It starts out as `conditions`.
+    /// Told by hand: by tests, and by [`System::desktop`]'s listeners.
     pub fn manual(conditions: Conditions) -> (System, Feed) {
         let (conditions_tx, conditions) = watch::channel(conditions);
         let (wakes_tx, wakes) = mpsc::unbounded_channel();

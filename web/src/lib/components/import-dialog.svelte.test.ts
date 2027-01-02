@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Album, Identification, ImportEdits, ImportPlan } from '#lib/api.ts';
 import { setup } from '#lib/setup.svelte.ts';
+import { importTrack, stubAnimations } from '#lib/test-helpers.ts';
 import ImportDialog from './ImportDialog.svelte';
 
 /** The edits each check of the plan was asked with; the last is what an import would write. */
@@ -22,8 +23,8 @@ vi.mock('#lib/api.ts', async (original) => ({
 let component: Record<string, unknown> | undefined;
 beforeEach(() => {
 	vi.useFakeTimers();
+	stubAnimations();
 	// Not in jsdom.
-	Element.prototype.animate = () => ({ cancel() {} }) as unknown as Animation;
 	Element.prototype.scrollIntoView = () => {};
 	vi.stubGlobal(
 		'IntersectionObserver',
@@ -70,17 +71,7 @@ async function open(tags: Record<string, string>[], plan: Partial<ImportPlan> = 
 		art: { source: null, missing: false },
 		suggest: false,
 		added: null,
-		tracks: tags.map((values, i) => ({
-			id: i + 1,
-			title: `Track ${i + 1}`,
-			file_name: `${i + 1}.flac`,
-			missing: [],
-			values: { collection: 'Main', ...values },
-			dest: null,
-			autofilled: {},
-			unreadable: [],
-			to_flac: false
-		})),
+		tracks: tags.map((values, i) => importTrack(i + 1, { collection: 'Main', ...values })),
 		...plan
 	};
 	component = mount(ImportDialog, {

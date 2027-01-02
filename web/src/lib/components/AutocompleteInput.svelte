@@ -6,7 +6,7 @@
 
 	interface Props extends HTMLInputAttributes {
 		value: string;
-		/** Values to suggest. Without any it's a plain text field. */
+		/** Without any it's a plain text field. */
 		options?: readonly string[];
 		class?: ClassValue;
 	}
@@ -141,7 +141,7 @@
 	}
 	.ac-option {
 		padding: 7px 10px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		cursor: pointer;
 		transition: background 100ms;
 	}

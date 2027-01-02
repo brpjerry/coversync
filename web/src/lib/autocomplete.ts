@@ -1,6 +1,6 @@
 import { fold } from './format.ts';
 
-/** The options with `query` in them, whatever its case and accents, those that start with it first. */
+/** The options with `query` in them, whatever its case and accents. Those that start with it come first. */
 export function filterSuggestions(options: readonly string[], query: string): readonly string[] {
 	const needle = fold(query.trim());
 	if (!needle) return options;

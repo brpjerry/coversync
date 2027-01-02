@@ -8,9 +8,7 @@ use url::Url;
 /// A coversync server: its origin and the path prefix it serves the UI under.
 ///
 /// `https://n5pro.internal/coversync/` has the origin `https://n5pro.internal`
-/// and the prefix `/coversync`. The proxy serves the same paths locally, so a
-/// UI built with `BASE_PATH=/coversync` finds itself at
-/// `http://127.0.0.1:<port>/coversync/`.
+/// and the prefix `/coversync`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
     origin: String,
@@ -80,10 +78,9 @@ impl Upstream {
         Ok(server)
     }
 
-    /// The `Authorization` header the proxy adds to every request it forwards,
-    /// replacing the webview's own. `None` (the default) passes the webview's
-    /// through. The app's token goes here once it has paired with the server
-    /// ([`Token::authorization`](crate::Token::authorization)).
+    /// The `Authorization` header of every request the proxy forwards, in
+    /// place of the webview's own: the app's token, once it has paired with
+    /// the server. `None` (the default) passes the webview's through.
     pub fn with_authorization(mut self, authorization: Option<HeaderValue>) -> Self {
         self.authorization = authorization;
         self

@@ -17,7 +17,7 @@ export interface Toast {
 let next = 0;
 export const toasts = $state<Toast[]>([]);
 
-/** Show a toast; `ms = 0` keeps it until dismissed. Returns its id. */
+/** `ms = 0` keeps it until dismissed. Returns its id. */
 export function toast(
 	message: string,
 	kind: ToastKind = 'info',
@@ -37,7 +37,7 @@ export function dismiss(id: number) {
 	if (i >= 0) toasts.splice(i, 1);
 }
 
-/** Change what a toast still showing says. */
+/** Change what a toast says, if it still shows. */
 export function update(id: number, message: string) {
 	const t = toasts.find((t) => t.id === id);
 	if (t) t.message = message;

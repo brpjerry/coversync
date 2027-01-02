@@ -17,10 +17,8 @@ use crate::upstream::Upstream;
 /// one for an address that isn't a coversync server it can use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreachable {
-    /// The server's URL.
     pub server: String,
-    /// What went wrong, for people: `The connection was refused: nothing is
-    /// listening at that address.`
+    /// What went wrong, for people: `Connection timed out.`
     pub reason: String,
     /// The error underneath, when it says more than `reason` does: a name
     /// lookup's or a TLS library's own words.
@@ -52,8 +50,7 @@ impl Unreachable {
         }
     }
 
-    /// A page load's answer that means the server is down: what a reverse
-    /// proxy says when the server behind it is (502, 503 or 504).
+    /// What a reverse proxy answers when the server behind it is down.
     pub(crate) fn from_status(upstream: &Upstream, status: StatusCode) -> Option<Self> {
         matches!(
             status,
@@ -76,7 +73,6 @@ impl Unreachable {
             .unwrap_or_else(|| Self::new(upstream, format!("Server returned HTTP {status}.")))
     }
 
-    /// What `/api/hello` answered, when it isn't coversync's hello.
     pub(crate) fn hello_answered(upstream: &Upstream, status: StatusCode) -> Self {
         match status {
             StatusCode::NOT_FOUND => Self::new(
@@ -96,7 +92,6 @@ impl Unreachable {
         }
     }
 
-    /// `/api/hello` answered, but not as coversync.
     pub(crate) fn not_coversync(upstream: &Upstream) -> Self {
         Self::new(
             upstream,
@@ -113,7 +108,6 @@ impl Unreachable {
         )
     }
 
-    /// No answer had started after `timeout`.
     pub(crate) fn too_slow(upstream: &Upstream, timeout: Duration) -> Self {
         let seconds = timeout.as_secs_f64();
         Self::new(
@@ -169,7 +163,7 @@ fn describe(err: &(dyn StdError + 'static)) -> (String, Option<String>) {
     }
     // hyper-util's name for a failed name lookup.
     if causes.iter().any(|e| e.to_string() == "dns error") {
-        return with_raw("Could not resolve hostname.");
+        return with_raw("Couldn't resolve hostname.");
     }
     let kind = causes
         .iter()
@@ -218,7 +212,7 @@ mod tests {
         let lookup =
             io::Error::other("failed to lookup address information: Name or service not known");
         let (reason, detail) = describe(&Lookup(lookup));
-        assert_eq!(reason, "Could not resolve hostname.");
+        assert_eq!(reason, "Couldn't resolve hostname.");
         assert_eq!(
             detail.as_deref(),
             Some("failed to lookup address information: Name or service not known")

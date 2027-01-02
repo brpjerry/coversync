@@ -62,7 +62,7 @@ vi.mock('./api', async (original) => {
 	};
 });
 
-const { albumValue, batchEdits, slim, tally, TagSaves } = await import('./tag-batch.svelte');
+const { batchEdits, tally, TagSaves } = await import('./tag-batch.svelte');
 
 const album = (id: string) => ({ id, title: `Title ${id}` }) as Album;
 /** Tags of an album whose tracks (ids from 1) have these values. */
@@ -83,16 +83,6 @@ beforeEach(() => {
 
 describe('album values', () => {
 	// Bugs caught: 0, False positives: 0
-	it('is the value every track shares, empty for none, null when tracks differ', () => {
-		const same = tagsOf('v', { genre: 'Anime' }, { genre: 'Anime' });
-		const none = tagsOf('v', {}, { genre: '' });
-		const mixed = tagsOf('v', { genre: 'Anime' }, {});
-		expect(albumValue(same, 'genre')).toBe('Anime');
-		expect(albumValue(none, 'genre')).toBe('');
-		expect(albumValue(mixed, 'genre')).toBe(null);
-	});
-
-	// Bugs caught: 0, False positives: 0
 	it('tallies albums per value, most first, albums differing within themselves last', () => {
 		const albums = [
 			tagsOf('v', { collection: 'Anime' }),
@@ -107,25 +97,6 @@ describe('album values', () => {
 			{ value: 'Games', albums: 1 },
 			{ value: null, albums: 1 }
 		]);
-	});
-});
-
-describe('slim', () => {
-	// Bugs caught: 0, False positives: 0
-	it("keeps only what a batch needs of an album's tags: the version, track ids and paths, its three tags", () => {
-		const tags = tagsOf('v', { genre: 'Pop', lyrics: 'la '.repeat(1000), album_artist: 'A' });
-		tags.tracks[0].other = [['TITLE_JP', 'x']];
-		expect(slim(tags)).toEqual({
-			version: 'v',
-			tracks: [
-				{
-					id: 1,
-					rel_path: '1.flac',
-					values: { collection: '', album_artist: 'A', genre: 'Pop' },
-					other: []
-				}
-			]
-		});
 	});
 });
 
@@ -150,38 +121,6 @@ describe('batch edits', () => {
 		expect(batchEdits(tags, { collection: '' })).toEqual({ 1: { collection: '' } });
 		expect(batchEdits(tagsOf('v', { genre: 'Pop' }), { genre: 'Pop' })).toEqual({});
 		expect(batchEdits(tags, {})).toEqual({});
-	});
-
-	// Bugs caught: 0, False positives: 1
-	it('keeps and edits album-scoped custom tags alongside built-in batch kinds', () => {
-		const tags = tagsOf(
-			'v',
-			{ series: 'Macross', genre: 'Pop', lyrics: 'ignore' },
-			{ genre: 'Pop' }
-		);
-		expect(slim(tags, ['collection', 'album_artist', 'genre', 'series'])).toEqual({
-			version: 'v',
-			tracks: [
-				{
-					id: 1,
-					rel_path: '1.flac',
-					values: { collection: '', album_artist: '', genre: 'Pop', series: 'Macross' },
-					other: []
-				},
-				{
-					id: 2,
-					rel_path: '2.flac',
-					values: { collection: '', album_artist: '', genre: 'Pop', series: '' },
-					other: []
-				}
-			]
-		});
-		expect(batchEdits(tags, { series: 'Macross' })).toEqual({
-			2: { series: 'Macross' }
-		});
-		expect(batchEdits(tags, { series: '' })).toEqual({
-			1: { series: '' }
-		});
 	});
 });
 

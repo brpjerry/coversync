@@ -16,8 +16,8 @@ use crate::upstream::Upstream;
 
 /// A device's token for a server. It is a secret: it never shows in a log
 /// (its `Debug` hides it) or a URL, and goes nowhere but to the keychain
-/// (or, on a computer without one, to a file only its user can read) and,
-/// as a header, to its server.
+/// (on Android, to the app's settings, encrypted) and, as a header, to its
+/// server.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);
 
@@ -34,7 +34,6 @@ impl Token {
         &self.0
     }
 
-    /// The `Authorization` header that carries it.
     pub fn authorization(&self) -> HeaderValue {
         let mut value = HeaderValue::from_str(&format!("Bearer {}", self.0))
             .expect("checked when the token was made");
@@ -56,14 +55,11 @@ pub struct AboutApp {
     /// What it runs on: `linux`.
     pub platform: String,
     pub app_version: String,
-    /// This computer's name.
     pub hostname: String,
 }
 
-/// A pairing that worked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paired {
-    /// The server's number for this device.
     pub device_id: i64,
     /// The name it was given in Add device.
     pub name: String,
@@ -146,12 +142,10 @@ impl PairError {
     }
 }
 
-/// How long the server gets to answer a pairing.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Trades a pairing code from `upstream`'s Add device for this app's token
-/// there, at its `/api/pair`. Nothing else changes: the token is the
-/// caller's to keep, and to give the proxy with
+/// there. The token is the caller's to keep, and to give the proxy with
 /// [`Upstream::with_authorization`]. Redirects aren't followed: a code goes
 /// to the address the user named and nowhere else.
 pub async fn pair(
@@ -161,7 +155,7 @@ pub async fn pair(
     timeout: Duration,
 ) -> Result<Paired, PairError> {
     let client = crate::client()
-        .map_err(|e| PairError::new(format!("Failed to initialize HTTP client: {e}.")))?;
+        .map_err(|e| PairError::new(format!("Couldn't initialize HTTP client: {e}.")))?;
     let mut body = json!({ "code": code });
     for (name, value) in [
         ("platform", &about.platform),

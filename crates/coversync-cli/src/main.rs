@@ -10,17 +10,12 @@ use coversync_cli::agent::{self, Settings, Shows, Stop};
 use coversync_cli::config::{self, Config};
 use coversync_cli::notify::Notifier;
 use coversync_cli::system::System;
-use coversync_cli::tokens::Source;
-use coversync_desktop_core::config::Device;
-use coversync_desktop_core::{ConfigLock, Store};
-use coversync_proxy::{AboutApp, PAIR_TIMEOUT, Upstream};
+use coversync_desktop_core::tokens::Keychain;
 use coversync_replica::CancellationToken;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// The settings can't be used as they are: nothing a restart mends.
 const EXIT_SETUP: u8 = 2;
-/// This computer isn't paired with the server, or not any more.
-const EXIT_UNPAIRED: u8 = 3;
 
 /// Sync a coversync server's Library to a local folder.
 #[derive(Parser, Debug)]
@@ -39,51 +34,22 @@ enum Command {
     /// Run the background sync agent until stopped.
     ///
     /// Syncs the local folder whenever the server's Library changes, after the
-    /// device's quiet period in Sync setup, or immediately on Sync now. Uses
-    /// the server, folder, and token from the settings file unless overridden
-    /// here. This is the command run by the coversync-agent user service.
-    Run {
-        /// Server URL (for example, https://n5pro.internal/coversync).
-        #[arg(long, value_name = "URL")]
-        server: Option<String>,
-        /// Local folder to sync the Library into.
-        #[arg(long, value_name = "DIR")]
-        root: Option<PathBuf>,
-        /// Path to a file containing the device token instead of using the keychain.
-        #[arg(long, value_name = "FILE")]
-        token_file: Option<PathBuf>,
-    },
+    /// time set as "Wait after changes" in Sync setup, or immediately on Sync
+    /// now. Uses the server and folder from the settings file, and the coversync
+    /// desktop app's pairing with that server. This is the command run by the
+    /// coversync-agent user service.
+    Run,
     /// Show or update local sync settings.
     ///
-    /// Without options, prints the current server, folder, and token source.
-    /// The local folder path is never sent to the server.
+    /// Without options, prints the current server and folder. Pair this computer
+    /// in the coversync desktop app.
     Setup {
-        /// Server URL to sync with.
+        /// Server URL to sync with (for example, https://music.example.com/coversync).
         #[arg(long, value_name = "URL")]
         server: Option<String>,
         /// Local folder to sync the Library into (must already exist).
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
-        /// Read the device token from this file instead of the keychain.
-        #[arg(long, value_name = "FILE", conflicts_with = "keychain")]
-        token_file: Option<PathBuf>,
-        /// Switch back to reading the device token from the keychain.
-        #[arg(long)]
-        keychain: bool,
-    },
-    /// Pair this device with a server from the command line.
-    ///
-    /// Uses a pairing code from Add device in the server's Sync setup. If this
-    /// device is already paired in the coversync desktop app, you don't need to
-    /// pair again—the sync agent shares the app's keychain token.
-    Pair {
-        /// Server URL.
-        server: String,
-        /// Pairing code from Add device.
-        code: String,
-        /// Save the device token to this file instead of the keychain.
-        #[arg(long, value_name = "FILE")]
-        token_file: Option<PathBuf>,
     },
 }
 
@@ -118,22 +84,8 @@ fn main() -> ExitCode {
     };
     let done = runtime.block_on(async {
         match args.command {
-            Command::Run {
-                server,
-                root,
-                token_file,
-            } => run(&file, server, root, token_file).await,
-            Command::Setup {
-                server,
-                root,
-                token_file,
-                keychain,
-            } => setup(&file, server, root, token_file, keychain),
-            Command::Pair {
-                server,
-                code,
-                token_file,
-            } => pair(&file, &server, &code, token_file).await,
+            Command::Run => run(&file).await,
+            Command::Setup { server, root } => setup(&file, server, root),
         }
     });
     match done {
@@ -153,18 +105,9 @@ fn setup_error(why: String) -> (u8, String) {
     (EXIT_SETUP, why)
 }
 
-async fn run(
-    file: &Path,
-    server: Option<String>,
-    root: Option<PathBuf>,
-    token_file: Option<PathBuf>,
-) -> Done {
+async fn run(file: &Path) -> Done {
     let config = Config::load(file).map_err(setup_error)?;
-    let Resolved {
-        server,
-        root,
-        tokens,
-    } = resolve(config, server, root, token_file).map_err(setup_error)?;
+    let (server, root) = resolve(config).map_err(setup_error)?;
     tracing::info!(server, root = %root.display(), "starting sync agent");
 
     let status = Arc::new(Status(Notifier::from_env()));
@@ -175,7 +118,7 @@ async fn run(
     let settings = Settings {
         server,
         root,
-        tokens,
+        tokens: Arc::new(Keychain),
         state_file: Some(config::state_file()),
         look_again: agent::LOOK_AGAIN,
     };
@@ -201,7 +144,7 @@ async fn run(
         Err(stop) => {
             status.status(&stop.to_string());
             let code = match stop {
-                Stop::NotPaired | Stop::Refused => EXIT_UNPAIRED,
+                Stop::NotPaired | Stop::Refused => config::EXIT_UNPAIRED,
                 Stop::Setup(_) => EXIT_SETUP,
             };
             Err((code, stop.to_string()))
@@ -209,254 +152,50 @@ async fn run(
     }
 }
 
-/// Keeps the app out while a pairing replaces the keychain's token, which
-/// is the app's too. An app that's open still holds the token being
-/// replaced, and would take the server's refusal of that one as reason to
-/// remove the new one. So the app's own lock on its settings folder is
-/// held for the pairing, and an app that's open means no pairing here. A
-/// token file is nobody else's: no lock.
-///
-/// Where locks don't work at all (the app goes on without one there too),
-/// whether the app is open can't be told: the pairing goes ahead, and says
-/// what to do if it was.
-fn apps_lock(tokens: &Source, settings: Option<&Path>) -> Result<Option<ConfigLock>, String> {
-    let (Source::Keychain, Some(settings)) = (tokens, settings) else {
-        return Ok(None);
-    };
-    let lock = ConfigLock::take(settings).map_err(|_| {
-        "The coversync app is open. Pair in the app window instead, or close it first so it \
-         doesn't overwrite the new pairing."
-            .to_owned()
-    })?;
-    if !lock.held() {
-        eprintln!(
-            "coversync: couldn't check whether the coversync app is open (unable to lock {}). \
-             If it's running, close it and pair again, or pair in the app window.",
-            settings.display()
-        );
-    }
-    Ok(Some(lock))
-}
-
-/// The settings' token file, for a pairing with `url` that names none of
-/// its own: only if the settings say it's that server's. A token file is
-/// one server's. Another server's token isn't written over it (an agent
-/// still running for the first would read it there, and send it to the
-/// wrong one), and with no server in the settings to say whose it is
-/// (`run --server` goes without one), it isn't taken for this one's.
-fn kept_token_file(config: &Config, url: &str) -> Result<Option<PathBuf>, String> {
-    let Some(file) = &config.token_file else {
-        return Ok(None);
-    };
-    let whose = match &config.server {
-        Some(kept) if config::same_server(kept, url) => return Ok(Some(file.clone())),
-        Some(kept) => format!("belongs to {kept}"),
-        None => "has no associated server".to_owned(),
-    };
-    Err(format!(
-        "The configured token file ({}) {whose}. Pass --token-file to specify a separate file \
-         for {url}.",
-        file.display()
-    ))
-}
-
-/// Tells the app, in its settings, of a pairing that put a token in the
-/// keychain for `url`. A token that manages is one the app signs in with:
-/// the server is listed as paired, as if the app had paired itself. A
-/// sync-only token isn't (the app would be refused everything it asks):
-/// the server is taken off the list, and the app signs in by password.
-fn note_for_app(
-    settings: &Path,
-    url: &str,
-    paired: &coversync_proxy::Paired,
-) -> std::io::Result<()> {
-    let store = Store::open(settings.to_owned());
-    store.update(|app| {
-        if paired.manages {
-            let device = Device {
-                id: paired.device_id,
-                name: paired.name.clone(),
-            };
-            app.paired.insert(url.to_owned(), device);
-        } else {
-            app.paired.remove(url);
-        }
-    })
-}
-
-/// What the agent runs with, once the command's options and the settings
-/// file are put together.
-#[derive(Debug, PartialEq)]
-struct Resolved {
-    server: String,
-    root: PathBuf,
-    tokens: Source,
-}
-
-/// Puts `run`'s options over the settings file's: an option given wins.
-fn resolve(
-    config: Config,
-    server: Option<String>,
-    root: Option<PathBuf>,
-    token_file: Option<PathBuf>,
-) -> Result<Resolved, String> {
-    let given = server.as_deref().map(config::server_url).transpose()?;
-    // The settings' token file is the token of the settings' server: sent
-    // to another one, it would hand that server this computer's sign-in
-    // to the first. Another server needs its own named.
-    if let (Some(given), Some(kept), Some(file), None) =
-        (&given, &config.server, &config.token_file, &token_file)
-        && !config::same_server(kept, given)
-    {
+fn resolve(config: Config) -> Result<(String, PathBuf), String> {
+    if let Some(file) = config.token_file {
         return Err(format!(
-            "The configured token file ({}) is for {kept}, not for {given}. Specify a token file \
-             with --token-file, or run `coversync pair` for {given}.",
-            file.display()
+            "The settings name a token file ({file}), which is no longer supported. Pair this \
+             computer in the coversync app and turn sync off and on again there, or remove \
+             \"token_file\" from the settings file."
         ));
     }
-    let server = given.or(config.server).ok_or(
+    let server = config.server.ok_or(
         "No server is set. Enable sync in the coversync app settings, or run `coversync \
          setup --server <url> --root <folder>`.",
     )?;
-    let server = config::server_url(&server)?;
-    let root = root.or(config.root).ok_or(
+    let root = config.root.ok_or(
         "No folder is set. Choose a folder in the coversync app settings, or run `coversync setup \
          --root <folder>`.",
     )?;
     // Not checked for being there: a folder on a disk that isn't mounted
     // yet is waited for.
-    let root = config::path(&root)?;
-    let tokens = token_file
-        .or(config.token_file)
-        .map_or(Source::Keychain, Source::File);
-    Ok(Resolved {
-        server,
-        root,
-        tokens,
-    })
+    Ok((config::server_url(&server)?, config::path(&root)?))
 }
 
-fn setup(
-    file: &Path,
-    server: Option<String>,
-    root: Option<PathBuf>,
-    token_file: Option<PathBuf>,
-    keychain: bool,
-) -> Done {
+fn setup(file: &Path, server: Option<String>, root: Option<PathBuf>) -> Done {
     let mut config = Config::load(file).map_err(setup_error)?;
-    let changing = server.is_some() || root.is_some() || token_file.is_some() || keychain;
-    // A token file is one server's token. Moved to another server without
-    // a token file named for it, the old file is let go of (it would be
-    // sent to the new server otherwise) and the keychain is looked in.
-    let mut let_go = None;
+    let changing = server.is_some() || root.is_some();
     if let Some(server) = server {
-        let server = config::server_url(&server).map_err(setup_error)?;
-        let moved = config
-            .server
-            .as_ref()
-            .is_some_and(|kept| !config::same_server(kept, &server));
-        if moved && token_file.is_none() {
-            let_go = config.token_file.take();
-        }
-        config.server = Some(server);
+        config.server = Some(config::server_url(&server).map_err(setup_error)?);
     }
     if let Some(root) = root {
         config.root = Some(config::folder(&root).map_err(setup_error)?);
-    }
-    if let Some(token_file) = token_file {
-        config.token_file = Some(config::path(&token_file).map_err(setup_error)?);
-    }
-    if keychain {
-        config.token_file = None;
     }
     if changing {
         config.save(file).map_err(setup_error)?;
     }
     let or_unset = |value: Option<String>| value.unwrap_or_else(|| "not set".into());
-    println!("Server: {}", or_unset(config.server.clone()));
+    println!("Server: {}", or_unset(config.server));
     println!(
         "Folder: {}",
-        or_unset(config.root.as_ref().map(|p| p.display().to_string()))
+        or_unset(config.root.map(|p| p.display().to_string()))
     );
-    println!(
-        "Token:  {}",
-        config
-            .token_file
-            .as_ref()
-            .map_or_else(|| "keychain".to_owned(), |p| p.display().to_string())
-    );
-    if let Some(old) = let_go {
-        println!(
-            "The previous token file ({}) belonged to a different server and was cleared. Run \
-             `coversync pair` for the new server, or pass --token-file.",
-            old.display()
-        );
-    }
     if changing {
         println!("Saved to {}.", file.display());
         println!(
             "Restart the sync agent to apply changes: systemctl --user restart coversync-agent"
         );
-    }
-    Ok(())
-}
-
-async fn pair(file: &Path, server: &str, code: &str, token_file: Option<PathBuf>) -> Done {
-    let mut config = Config::load(file).map_err(setup_error)?;
-    let upstream = Upstream::parse(server).map_err(|e| setup_error(e.to_string()))?;
-    let url = upstream.url();
-    // Before the code is spent: a path the settings can't hold would leave
-    // a token nobody finds again.
-    let token_file = match token_file {
-        Some(path) => Some(config::path(&path).map_err(setup_error)?),
-        None => kept_token_file(&config, &url).map_err(setup_error)?,
-    };
-    let tokens = token_file.clone().map_or(Source::Keychain, Source::File);
-    let _apps_lock = apps_lock(&tokens, config::file().parent()).map_err(setup_error)?;
-    // Before the code is spent: there has to be somewhere for the token.
-    tokens.ready().await.map_err(setup_error)?;
-    let about = AboutApp {
-        platform: std::env::consts::OS.to_owned(),
-        app_version: env!("CARGO_PKG_VERSION").to_owned(),
-        hostname: std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|name| name.trim().to_owned())
-            .unwrap_or_default(),
-    };
-    let paired = coversync_proxy::pair(&upstream, code.trim(), &about, PAIR_TIMEOUT)
-        .await
-        .map_err(|e| {
-            let detail = e
-                .detail
-                .as_ref()
-                .map_or(String::new(), |d| format!(" ({d})"));
-            (EXIT_UNPAIRED, format!("{e}{detail}"))
-        })?;
-    tokens.save(&url, &paired.token).await.map_err(|why| {
-        setup_error(format!(
-            "Paired, but couldn't save the token: {why} Remove \"{}\" in Sync setup and pair \
-             again.",
-            paired.name
-        ))
-    })?;
-    // The keychain's token is the app's too, and the app goes by its own
-    // list of the servers it's paired with: kept in step, under the lock
-    // still held.
-    if let (Source::Keychain, Some(settings)) = (&tokens, config::file().parent())
-        && let Err(e) = note_for_app(settings, &url, &paired)
-    {
-        eprintln!(
-            "coversync: paired, but couldn't update app settings in {} ({e}). The app may ask to \
-             pair again.",
-            settings.display()
-        );
-    }
-    config.server = Some(url.clone());
-    config.token_file = token_file;
-    config.save(file).map_err(setup_error)?;
-    println!("Paired with {url} as \"{}\".", paired.name);
-    match &config.root {
-        Some(root) => println!("Sync folder: {}", root.display()),
-        None => println!("Next, set a sync folder: coversync setup --root <folder>"),
     }
     Ok(())
 }
@@ -467,199 +206,47 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn an_option_given_wins_over_the_settings_file() {
-        let saved = || Config {
-            server: Some("https://saved.example/".into()),
-            root: Some("/saved".into()),
-            token_file: Some("/saved/token".into()),
-            ..Default::default()
-        };
-        // Nothing given: the file's, with the token where the file says.
+    fn the_agent_runs_with_the_settings_or_says_what_they_lack() {
+        let read = |json: serde_json::Value| resolve(serde_json::from_value(json).unwrap());
         assert_eq!(
-            resolve(saved(), None, None, None),
-            Ok(Resolved {
-                server: "https://saved.example/".into(),
-                root: "/saved".into(),
-                tokens: Source::File("/saved/token".into()),
-            })
+            read(serde_json::json!({
+                "version": 1, "server": "music.example/coversync", "root": "/music", "later": 1
+            })),
+            Ok(("https://music.example/coversync/".into(), "/music".into()))
         );
-        // Each option alone replaces just its own setting, and a server is
-        // read as the app reads one.
-        let given = resolve(
-            saved(),
-            Some("given.example/music".into()),
-            Some("/given".into()),
-            Some("/given/token".into()),
-        )
-        .unwrap();
-        assert_eq!(given.server, "https://given.example/music/");
-        assert_eq!(given.root, Path::new("/given"));
-        assert_eq!(given.tokens, Source::File("/given/token".into()));
-        let one = resolve(saved(), None, Some("/given".into()), None).unwrap();
-        assert_eq!(one.server, "https://saved.example/");
-        assert_eq!(one.root, Path::new("/given"));
-
-        // Another server than the settings' one, with only the settings'
-        // token file to go by: refused, not sent that token.
-        let other = resolve(saved(), Some("https://other.example".into()), None, None);
-        let why = other.unwrap_err();
-        assert!(why.contains("not for https://other.example/"), "{why}");
-        // The same server spelled another way is the same server, on the
-        // command line or in a settings file written by hand.
-        assert!(resolve(saved(), Some("saved.example".into()), None, None).is_ok());
-        let by_hand = Config {
-            server: Some("https://saved.example".into()),
-            ..saved()
-        };
-        let same = resolve(by_hand, Some("https://saved.example/".into()), None, None).unwrap();
-        assert_eq!(same.tokens, Source::File("/saved/token".into()));
-        assert!(config::same_server(
-            "saved.example",
-            "https://saved.example/"
-        ));
-        assert!(!config::same_server(
-            "https://other.example/",
-            "https://saved.example/"
-        ));
-        assert!(!config::same_server("", "https://saved.example/"));
-
-        // No token file anywhere: the keychain.
-        let keychain = Config {
-            token_file: None,
-            ..saved()
-        };
-        assert_eq!(
-            resolve(keychain, None, None, None).unwrap().tokens,
-            Source::Keychain
-        );
-        // Nothing set up says what's missing.
-        let missing = resolve(Config::default(), None, None, None).unwrap_err();
-        assert!(missing.contains("No server is set"), "{missing}");
-        let no_folder = Config {
-            root: None,
-            ..saved()
-        };
-        let missing = resolve(no_folder, None, None, None).unwrap_err();
-        assert!(missing.contains("No folder is set"), "{missing}");
+        for (settings, lacking) in [
+            (serde_json::json!({}), "No server is set"),
+            (
+                serde_json::json!({"server": "a.example"}),
+                "No folder is set",
+            ),
+            // Version 0.2.3 could keep the token in a file.
+            (
+                serde_json::json!({"server": "a.example", "root": "/music", "token_file": "/keys/a"}),
+                "token file (/keys/a)",
+            ),
+        ] {
+            let why = read(settings).unwrap_err();
+            assert!(why.contains(lacking), "{why}");
+        }
     }
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_keychain_isnt_paired_behind_the_open_apps_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().join("new");
-        // No app open: the pairing holds the lock itself, for as long as
-        // it takes.
-        let held = apps_lock(&Source::Keychain, Some(&dir)).unwrap();
-        assert!(held.is_some());
-        // The app (here, whoever holds its lock) is open: not now.
-        let refused = apps_lock(&Source::Keychain, Some(&dir))
-            .err()
-            .expect("refused while the lock is held");
-        assert!(refused.contains("app is open"), "{refused}");
-        // A token file is the command's own business either way.
-        let file = Source::File(dir.join("token"));
-        assert!(apps_lock(&file, Some(&dir)).unwrap().is_none());
-        drop(held);
-        assert!(apps_lock(&Source::Keychain, Some(&dir)).unwrap().is_some());
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn switching_between_a_token_file_and_the_keychain_is_kept() {
+    fn setup_changes_what_its_given_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let file = dir.join("sync.json");
-        let token = dir.join("token");
-        setup(&file, None, Some(dir.into()), Some(token.clone()), false).unwrap();
-        let saved = Config::load(&file).unwrap();
-        assert_eq!(saved.token_file.as_deref(), Some(token.as_path()));
-        assert_eq!(saved.root.as_deref(), Some(dir));
-        // Back to the keychain: the folder stays.
-        setup(&file, None, None, None, true).unwrap();
-        let saved = Config::load(&file).unwrap();
-        assert_eq!(saved.token_file, None);
-        assert_eq!(saved.root.as_deref(), Some(dir));
-        // A token file is one server's: moving to another server lets go
-        // of it, unless that server's is named in the same breath.
-        let a = Some("https://a.example".to_owned());
-        let b = Some("https://b.example".to_owned());
-        setup(&file, a.clone(), None, Some(token.clone()), false).unwrap();
-        setup(&file, a.clone(), None, None, false).unwrap();
-        let saved = Config::load(&file).unwrap();
-        assert_eq!(
-            saved.token_file.as_deref(),
-            Some(token.as_path()),
-            "the same server"
-        );
-        setup(&file, b.clone(), None, None, false).unwrap();
+        setup(&file, Some("a.example".into()), Some(dir.into())).unwrap();
+        setup(&file, Some("b.example".into()), None).unwrap();
         let saved = Config::load(&file).unwrap();
         assert_eq!(saved.server.as_deref(), Some("https://b.example/"));
-        assert_eq!(saved.token_file, None, "a's token would have gone to b");
-        let other = dir.join("b-token");
-        setup(&file, a.clone(), None, Some(other.clone()), false).unwrap();
-        let saved = Config::load(&file).unwrap();
-        assert_eq!(saved.token_file.as_deref(), Some(other.as_path()));
-        setup(&file, None, None, None, true).unwrap();
+        assert_eq!(saved.root.as_deref(), Some(dir));
 
-        // Only looking changes nothing.
+        // Only looking changes nothing, nor does a folder that isn't there.
         let before = std::fs::read(&file).unwrap();
-        setup(&file, None, None, None, false).unwrap();
+        setup(&file, None, None).unwrap();
+        assert!(setup(&file, None, Some(dir.join("missing"))).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        // A folder that isn't there is refused, and the settings stay.
-        assert!(setup(&file, None, Some(dir.join("missing")), None, false).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_pairing_reuses_the_settings_token_file_only_for_its_own_server() {
-        let settings = |server: Option<&str>, file: Option<&str>| Config {
-            server: server.map(str::to_owned),
-            token_file: file.map(PathBuf::from),
-            ..Default::default()
-        };
-        let a = "https://a.example/";
-        // The settings' server, however they spell it: its file again.
-        let own = settings(Some("a.example"), Some("/keys/a"));
-        assert_eq!(kept_token_file(&own, a), Ok(Some("/keys/a".into())));
-        // No token file: the keychain.
-        assert_eq!(kept_token_file(&settings(Some(a), None), a), Ok(None));
-        // Another server's file, or one with no server to say whose it
-        // is: never written over.
-        let other = kept_token_file(&own, "https://b.example/").unwrap_err();
-        assert!(other.contains("belongs to a.example"), "{other}");
-        let unowned = kept_token_file(&settings(None, Some("/keys/a")), a).unwrap_err();
-        assert!(unowned.contains("no associated server"), "{unowned}");
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_pairing_into_the_keychain_is_told_to_the_app() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().join("new");
-        let url = "https://music.example/";
-        let paired = |manages| coversync_proxy::Paired {
-            device_id: 12,
-            name: "Laptop".into(),
-            manages,
-            token: coversync_proxy::Token::new("cst_example").unwrap(),
-        };
-        // A token that manages: the app finds the server paired.
-        note_for_app(&dir, url, &paired(true)).unwrap();
-        let app = Store::open(dir.clone()).get();
-        assert_eq!(
-            app.paired.get(url).map(|d| (d.id, d.name.as_str())),
-            Some((12, "Laptop"))
-        );
-        // Paired again as sync-only: the app mustn't sign in with that
-        // one, and nothing else of its settings goes.
-        Store::open(dir.clone())
-            .update(|app| app.server = Some(url.to_owned()))
-            .unwrap();
-        note_for_app(&dir, url, &paired(false)).unwrap();
-        let app = Store::open(dir.clone()).get();
-        assert!(app.paired.is_empty());
-        assert_eq!(app.server.as_deref(), Some(url));
     }
 }

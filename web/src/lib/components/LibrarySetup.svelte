@@ -25,15 +25,15 @@
 	import FolderSync from '@lucide/svelte/icons/folder-sync';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Toggle from './Toggle.svelte';
-	import type { ArtPlacement, TagKind } from '#lib/api.ts';
-	import { count } from '#lib/format.ts';
+	import { groupKinds, type ArtPlacement, type TagKind } from '#lib/api.ts';
+	import { count, plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
 
 	interface Props {
 		scanning: boolean;
-		/** Bumped when the Inbox's tags or the rules for them may have changed, to refresh coverage. */
+		/** Bumped when the Inbox's tags or the rules for them may have changed: coverage is read again. */
 		generation: number;
 		back: Back;
 		oncustomtags: () => void;
@@ -74,17 +74,12 @@
 		return `${count(c.tracks)} of ${count(setup.coverage.tracks)} Inbox tracks · complete on ${count(c.albums)} albums`;
 	}
 
-	let groups = $derived(
-		setup.groups
-			.map((g) => ({ ...g, kinds: setup.kinds.filter((k) => k.group === g.id) }))
-			.filter((g) => g.kinds.length)
-	);
+	let groups = $derived(groupKinds(setup.groups, setup.kinds));
 
-	/** Custom tags sit in their own panel right below Core, above "Show all tags". */
+	/** In a panel of its own below Core. */
 	let customGroup = $derived(groups.find((g) => g.id === 'custom'));
-	/** Everything other than Core and Custom sits behind "Show all tags". */
 	let otherGroups = $derived(groups.filter((g) => g.id !== 'core' && g.id !== 'custom'));
-	/** Required tags outside Core and Custom, flagged on the closed "Show all tags". */
+	/** For the badge on the closed "Show all tags". */
 	let hiddenRequired = $derived(
 		setup.kinds.filter(
 			(k) => k.group !== 'core' && k.group !== 'custom' && setup.draft.required_tags.includes(k.id)
@@ -93,24 +88,24 @@
 
 	/** The groups opened or closed by hand. */
 	let toggled = $state<Record<string, boolean>>({});
-	/** Until then, Core, Custom and any group with a required tag, as saved, are open. */
+	/** Until toggled, Core, Custom and any group with a required tag (as saved) are open. */
 	const isOpen = (g: (typeof groups)[number]) =>
 		toggled[g.id] ??
 		(g.id === 'core' ||
 			g.id === 'custom' ||
 			g.kinds.some((k) => setup.saved.required_tags.includes(k.id)));
 
-	/** The cover file name as it will be saved (the daemon trims the same way). */
+	/** As the daemon will save it, trimmed the same way. */
 	let artName = $derived(
 		setup.draft.art.file_name
 			.trim()
 			.replace(/(?:\.(?:jpe?g|png|webp)\s*)+$/i, '')
 			.trimEnd() || 'cover'
 	);
-	/** Offered beside the separator field. */
+	/** Offered beside the field. */
 	const SEPARATORS = [';', '; ', '/', ' / '];
 	const joinedExample = (separator: string) => `Rock${separator}Pop`;
-	/** Offered beside the phrases names are split at. */
+	/** Offered beside the field. */
 	const PHRASES = ['feat.', 'ft.', 'featuring', '(CV', 'vs.', 'with', 'x', '×', '&', ','];
 	/** Shown for the phrases they need, with | for the separator. */
 	const PHRASE_EXAMPLES = [
@@ -153,7 +148,7 @@
 			: ''
 	);
 
-	/** Why albums can't be moved now, if they can't: only to the saved folder, structure and separator. */
+	/** Why albums can't be moved now, if they can't: they go by the saved folder, structure and separator. */
 	let moveBlocked = $derived.by(() => {
 		if (setup.saving) return 'Wait for Library setup to be saved';
 		if (!setup.saved.folder) return 'Choose a Library folder first';
@@ -227,8 +222,7 @@
 			{#if setup.unmoved.length}
 				<div class="unmoved" transition:slide={{ duration: 200 }}>
 					<p>
-						{count(setup.unmoved.length)}
-						{setup.unmoved.length === 1 ? 'album' : 'albums'} couldn't be moved:
+						{plural(setup.unmoved.length, 'album')} couldn't be moved:
 					</p>
 					<ul>
 						{#each setup.unmoved as u (u)}
@@ -747,7 +741,7 @@
 		place-items: center;
 		width: 32px;
 		height: 32px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: var(--surface-hover);
 		color: var(--text-2);
 		flex: none;
@@ -800,7 +794,7 @@
 		place-items: center;
 		width: 16px;
 		height: 16px;
-		border-radius: 5px;
+		border-radius: min(5px, var(--max-radius));
 		background: var(--accent);
 		color: var(--bg-raised);
 		transform: scale(0.9);
@@ -829,7 +823,7 @@
 		align-items: center;
 		height: 40px;
 		padding: 0 12px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-family: var(--mono);
@@ -896,7 +890,7 @@
 		gap: 2px;
 		height: 30px;
 		padding: 0 3px 0 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--accent) 55%, transparent);
 		background: color-mix(in oklab, var(--accent) 10%, var(--surface));
 		font-family: var(--mono);
@@ -907,7 +901,7 @@
 		height: 30px;
 		width: calc(9ch + 22px);
 		padding: 0 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		font-size: 12.5px;
 	}
 	.subs {
@@ -955,7 +949,7 @@
 		gap: 8px 12px;
 		align-items: baseline;
 		padding: 14px 16px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -983,7 +977,7 @@
 	.meter {
 		grid-column: 1 / -1;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border);
 		overflow: hidden;
 	}
@@ -994,7 +988,7 @@
 		border-radius: inherit;
 		background: linear-gradient(
 			90deg,
-			color-mix(in oklab, var(--accent) 70%, transparent),
+			color-mix(in oklab, var(--accent) calc(100% - 30% * var(--depth)), transparent),
 			var(--accent)
 		);
 		transform-origin: left;
@@ -1008,7 +1002,7 @@
 	}
 
 	.group {
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		border: 1px solid var(--border);
 		transition:
 			border-color 200ms,
@@ -1086,7 +1080,7 @@
 		gap: 12px;
 		height: 40px;
 		padding: 0 10px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		cursor: pointer;
 		transition: background 140ms;
 	}
@@ -1118,7 +1112,7 @@
 	.share-bar {
 		width: 44px;
 		height: 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border);
 		overflow: hidden;
 	}

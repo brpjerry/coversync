@@ -1,12 +1,10 @@
-//! What drives the app's window: the first launch sets it up, later
-//! launches bring it up (and may switch servers), and the app's own pages'
-//! commands, the proxies' reports and a page whose process ended all end up
-//! changing what it shows.
+//! What drives the app's window: launches, the app's own pages' commands, the
+//! proxies' reports and a page whose process ended all end up changing what
+//! it shows.
 //!
 //! Qt runs on the main thread ([`crate::ffi`]); the proxies, the checks of a
-//! server and the later launches, on the tokio runtime. Either side may ask
-//! the window for something: the requests reach it in the order they're
-//! made.
+//! server and the later launches, on the tokio runtime. What either side asks
+//! of the window reaches it in the order it's asked.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{self, Overview, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
-use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Store, server_arg};
+use coversync_desktop_core::{PairLink, Pairing, Problem, Shell, Store, config_dir, server_arg};
 use coversync_proxy::{AboutApp, AppCommands, Cookies, Upstream};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -26,20 +24,18 @@ use url::Url;
 use crate::bridge::{self, Reply, Request};
 use crate::ffi::qt;
 use crate::instance::Launch;
-use crate::pages::FALLBACK;
-use crate::paths;
+use crate::pages::{self, FALLBACK};
 
 pub const APP_ID: &str = coversync_desktop_core::APP_ID;
 
-/// Qt's `RenderProcessTerminationStatus`, for a page's process that ended
-/// on its own.
+/// Of Qt's `RenderProcessTerminationStatus`.
 const TERMINATED_NORMALLY: i32 = 0;
 const TERMINATED_KILLED: i32 = 3;
 
 static APP: OnceLock<App> = OnceLock::new();
 
-/// The app's commands for the servers' pages, which come through their
-/// proxies (see [`AppCommands`] for who may ask).
+/// The app's commands for the servers' pages. Who may ask, and how, is in
+/// `crates/coversync-proxy/src/app.rs`.
 ///
 /// The interface only grows: a command or a feature is added, never changed,
 /// so an older app works with a newer UI and the other way round. The UI asks
@@ -47,16 +43,25 @@ static APP: OnceLock<App> = OnceLock::new();
 struct Desktop;
 
 impl AppCommands for Desktop {
-    fn call(&self, _server: &Upstream, command: &str, _args: Value) -> Option<Value> {
+    fn call(&self, _server: &Upstream, command: &str, args: Value) -> Option<Value> {
         match command {
             // `notify`: the page's notifications (the web's `Notification`)
             // are shown as the desktop's, without asking the user first.
             // `settings`: the app has a settings page of its own.
-            "capabilities" => Some(json!({ "version": 1, "features": ["notify", "settings"] })),
+            // `theme`: the app keeps the theme, and draws what's its own in it.
+            "capabilities" => Some(json!({
+                "version": 1,
+                "features": ["notify", "settings", "theme"],
+                "theme": APP.get().and_then(App::kept_theme),
+            })),
             // Over the server's page, which learns nothing from it and can't
             // reach into it.
             "open-settings" => {
                 qt::open_settings();
+                Some(json!({}))
+            }
+            "set-theme" => {
+                App::get().keep_theme(args["theme"].as_str().unwrap_or_default());
                 Some(json!({}))
             }
             _ => None,
@@ -64,19 +69,9 @@ impl AppCommands for Desktop {
     }
 }
 
-/// What the desktop's folder chooser came to.
-enum Chosen {
-    Folder(String),
-    /// Closed without choosing.
-    Nothing,
-    /// The desktop has no chooser to open.
-    Unavailable,
-}
-
 /// What the fallback page shows.
 #[derive(Serialize)]
 struct Status {
-    /// The server's URL, if one is set.
     server: Option<String>,
     /// Why the server's UI isn't showing.
     problem: Option<Problem>,
@@ -93,37 +88,24 @@ pub struct App {
     /// The pairing link the app was started with, until the window is there
     /// to ask about it.
     first_link: Mutex<Option<PairLink>>,
-    /// The questions the window is asking for the app, each waiting for its
-    /// answer.
+    /// The questions the window is asking for the app, by their IDs.
     questions: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
-    /// The folder choosers the window has open for the app (one at a time,
-    /// as the window keeps it), each waiting for what's chosen.
-    folders: Mutex<HashMap<u64, oneshot::Sender<Chosen>>>,
+    /// Waits for what's chosen in the folder chooser that is open for the app.
+    folder: Mutex<Option<oneshot::Sender<String>>>,
     next_question: AtomicU64,
-    /// Background sync, as the settings page works it.
     sync: Panel,
-    /// This computer's copy, as the proxies play from it.
     local: Arc<Local>,
-    /// Held for the whole run: see [`ConfigLock`].
-    _lock: ConfigLock,
 }
 
 impl App {
-    /// The app, once [`App::start`] has set it up.
     pub fn get() -> &'static App {
         APP.get().expect("the app is set up before Qt starts")
     }
 
-    /// The first launch: takes the settings' lock and returns the first
+    /// The first launch, which has the settings' lock: returns the first
     /// page's URL. `env_server` is the launch's `COVERSYNC_SERVER`.
-    pub fn start(
-        runtime: Handle,
-        args: Vec<String>,
-        env_server: Option<String>,
-    ) -> Result<String, String> {
-        let config_dir = paths::config_dir();
-        // Before anything reads the settings or the cookies.
-        let lock = ConfigLock::take(&config_dir)?;
+    pub fn start(runtime: Handle, args: Vec<String>, env_server: Option<String>) -> String {
+        let config_dir = config_dir();
         let config = Store::open(config_dir.clone());
         let saved = config.get();
         let first_link = PairLink::among(args.iter().skip(1).cloned());
@@ -131,8 +113,6 @@ impl App {
             .or(env_server)
             .or(saved.server);
 
-        // Tracks this computer holds a copy of are played from the copy,
-        // while sync is on.
         let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd)));
         let shell = Arc::new(Shell::new(
             config,
@@ -142,7 +122,7 @@ impl App {
             Arc::new(Desktop),
             local.clone(),
             Pairing {
-                tokens: Arc::new(Keychain::new(APP_ID)),
+                tokens: Arc::new(Keychain),
                 about: AboutApp {
                     platform: "linux".to_owned(),
                     app_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -151,8 +131,6 @@ impl App {
                 on_rejected: Arc::new(|refused| App::get().token_refused(refused)),
             },
         ));
-        // Straight to the server's UI when there's a server; the fallback
-        // page takes over if it can't be reached.
         let first_url = match server.map(|server| runtime.block_on(shell.open(&server))) {
             Some(Ok(proxy)) => proxy.entry_url(),
             Some(Err(problem)) => {
@@ -169,16 +147,44 @@ impl App {
             early: Mutex::new(Some(Vec::new())),
             first_link: Mutex::new(first_link),
             questions: Mutex::new(HashMap::new()),
-            folders: Mutex::new(HashMap::new()),
+            folder: Mutex::default(),
             next_question: AtomicU64::new(1),
             sync: Panel::new(sync::file(), Arc::new(Systemd)),
             local,
-            _lock: lock,
         });
-        Ok(first_url)
+        first_url
     }
 
-    /// Shows the fallback page, saying what went wrong. Any thread.
+    /// The theme last picked in a server's UI.
+    fn kept_theme(&self) -> Option<String> {
+        self.shell.config.get().theme
+    }
+
+    /// The theme for the app's window and pages: the one picked, if this version of the app has it.
+    pub fn theme(&self) -> String {
+        self.kept_theme()
+            .filter(|name| pages::has_theme(name))
+            .unwrap_or_else(|| "default".to_owned())
+    }
+
+    /// Keeps the theme picked in a server's UI, also one only a newer app has: the UI asks for it
+    /// back. A name is all a page can give, so it can't make the app's own questions unreadable.
+    fn keep_theme(&self, name: &str) {
+        let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || name.len() > 32 || !name.chars().all(plain) {
+            return;
+        }
+        if let Err(err) = self
+            .shell
+            .config
+            .update(|config| config.theme = Some(name.to_owned()))
+        {
+            tracing::warn!("couldn't save the theme: {err}");
+        }
+        qt::set_theme(&self.theme());
+    }
+
+    /// Any thread.
     fn show_fallback(&self, problem: Problem) {
         self.shell.set_problem(Some(problem));
         qt::load(FALLBACK);
@@ -195,8 +201,7 @@ impl App {
         }
     }
 
-    /// A server refused this computer's token (the device was removed
-    /// there): the token is forgotten, and if the window shows that server,
+    /// A server refused this computer's token: if the window shows that server,
     /// the fallback page says so and offers to pair again. Any thread.
     fn token_refused(&'static self, refused: Upstream) {
         self.runtime.spawn(async move {
@@ -210,9 +215,8 @@ impl App {
         });
     }
 
-    /// Asks the user `message` in the window's own dialog, with a button
-    /// saying `accept` and, unless `cancel` is empty, one saying `cancel`.
-    /// `false` also when the window closes before an answer.
+    /// The user's answer to a question ([`qt::ask`]). `false` also when the
+    /// window closes before one.
     async fn ask(&self, message: &str, accept: &str, cancel: &str) -> bool {
         let id = self.next_question.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
@@ -221,30 +225,23 @@ impl App {
         answered.await.unwrap_or(false)
     }
 
-    /// The window's answer to a question of [`App::ask`]'s.
     pub fn answered(&self, id: u64, accepted: bool) {
         if let Some(answer) = self.questions.lock().unwrap().remove(&id) {
             let _ = answer.send(accepted);
         }
     }
 
-    /// Opens the desktop's folder chooser and waits for what's chosen.
-    async fn choose_folder(&self) -> Chosen {
-        let id = self.next_question.fetch_add(1, Ordering::Relaxed);
+    /// Empty if the chooser was closed.
+    async fn choose_folder(&self) -> String {
         let (answer, answered) = oneshot::channel();
-        self.folders.lock().unwrap().insert(id, answer);
-        qt::choose_folder(id);
-        answered.await.unwrap_or(Chosen::Nothing)
+        *self.folder.lock().unwrap() = Some(answer);
+        qt::choose_folder();
+        answered.await.unwrap_or_default()
     }
 
-    /// The window's answer to [`App::choose_folder`].
-    pub fn folder_chosen(&self, id: u64, path: &str, available: bool) {
-        if let Some(answer) = self.folders.lock().unwrap().remove(&id) {
-            let _ = answer.send(match (available, path) {
-                (false, _) => Chosen::Unavailable,
-                (true, "") => Chosen::Nothing,
-                (true, path) => Chosen::Folder(path.to_owned()),
-            });
+    pub fn folder_chosen(&self, path: &str) {
+        if let Some(answer) = self.folder.lock().unwrap().take() {
+            let _ = answer.send(path.to_owned());
         }
     }
 
@@ -262,17 +259,15 @@ impl App {
         (server, paired)
     }
 
-    /// What the settings page shows, as the answer to one of its commands.
     fn settings(&self) -> Result<Overview, Problem> {
         let (server, paired) = self.shown_server();
         self.sync.overview(server.as_deref(), paired)
     }
 
-    /// A pairing link was opened (`coversync://pair?server=…&code=…`, from
-    /// the server's Add device): pairs this computer with its server, once
-    /// the user has said so. A link can come from anywhere, so nothing
-    /// happens, and nothing is sent, before that. What goes wrong is said
-    /// in a dialog, and the page the window shows stays.
+    /// Pairs this computer with a link's server, once the user has said so. A
+    /// link can come from anywhere, so nothing happens, and nothing is sent,
+    /// before that. What goes wrong is said in a dialog, and the page the
+    /// window shows stays.
     fn pair_from_link(&'static self, link: PairLink) {
         self.runtime.spawn(async move {
             // As the app reads the address, which is what it would pair with.
@@ -343,8 +338,6 @@ impl App {
         });
     }
 
-    /// A command from the fallback page or the settings page. Only the
-    /// app's own pages may use them: see [`bridge::allowed`].
     pub fn on_request(&'static self, id: u64, initiator: &str, page: &str, body: &[u8]) {
         let reply = Reply::new(id);
         if !bridge::allowed(initiator, page) {
@@ -411,26 +404,16 @@ impl App {
             }
             Request::SyncChooseFolder {} => {
                 self.runtime.spawn(async move {
-                    let folder = match self.choose_folder().await {
-                        Chosen::Folder(folder) => folder,
-                        Chosen::Nothing => {
-                            self.runtime
-                                .spawn_blocking(move || reply.result(self.settings()));
-                            return;
-                        }
-                        Chosen::Unavailable => {
-                            return reply.err(Problem::new(
-                                "No folder chooser available",
-                                "No system folder chooser (desktop portal) is available. Set \
-                                 the folder from a terminal with `coversync setup --root \
-                                 <folder>`.",
-                            ));
-                        }
-                    };
+                    let folder = self.choose_folder().await;
                     self.runtime.spawn_blocking(move || {
-                        let set = self.sync.set_folder(folder.as_ref());
-                        self.local.forget();
-                        reply.result(set.and_then(|()| self.settings()));
+                        if !folder.is_empty() {
+                            let set = self.sync.set_folder(folder.as_ref());
+                            self.local.forget();
+                            if let Err(problem) = set {
+                                return reply.err(problem);
+                            }
+                        }
+                        reply.result(self.settings());
                     });
                 });
             }
@@ -466,8 +449,7 @@ impl App {
     }
 }
 
-/// This computer's name, for the server's list of devices; empty if it has
-/// none to tell.
+/// Empty if this computer has no name to tell.
 fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|name| name.trim().to_owned())
@@ -485,7 +467,9 @@ mod tests {
         let ask = |command| Desktop.call(&server, command, json!({}));
         assert_eq!(
             ask("capabilities"),
-            Some(json!({ "version": 1, "features": ["notify", "settings"] }))
+            Some(
+                json!({ "version": 1, "features": ["notify", "settings", "theme"], "theme": null })
+            )
         );
         assert_eq!(ask("connect"), None, "the fallback page's, not a server's");
     }

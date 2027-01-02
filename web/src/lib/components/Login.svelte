@@ -12,7 +12,7 @@
 	let busy = $state(false);
 	let problem = $state<string | null>(null);
 	let input = $state<HTMLInputElement>();
-	/** Over the app after its session ended: the app stays, blurred, underneath. */
+	/** Over the app after its session ended, which stays underneath, blurred. */
 	let over = $derived(session.shown);
 
 	let title = $derived(
@@ -71,13 +71,7 @@
 				Check again
 			</button>
 		{:else}
-			<p>
-				{over
-					? 'Sign in again to continue. Your unsaved changes are preserved.'
-					: session.why === 'session_expired'
-						? 'Sign in again to continue.'
-						: 'Enter the server password.'}
-			</p>
+			{#if over}<p>Your unsaved changes are still here.</p>{/if}
 			<form onsubmit={submit}>
 				<!-- For password managers: there's one user. -->
 				<input type="text" name="username" autocomplete="username" value="coversync" hidden />
@@ -129,20 +123,19 @@
 		background:
 			radial-gradient(
 				60rem 36rem at 50% -10%,
-				color-mix(in oklab, var(--accent) 16%, transparent),
+				color-mix(in oklab, var(--accent) calc(16% * var(--depth)), transparent),
 				transparent 70%
 			),
 			var(--bg);
 	}
-	/* Over the app: its page shows through, frosted. */
 	.login.over {
 		background: var(--bg-overlay);
-		backdrop-filter: blur(22px) saturate(1.2);
+		backdrop-filter: blur(calc(22px * var(--depth))) saturate(1.2);
 	}
 	.card {
 		width: min(100%, 380px);
 		padding: 30px 28px 24px;
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
 		box-shadow: var(--shadow);
@@ -182,7 +175,7 @@
 	pre {
 		margin: 0 0 4px;
 		padding: 12px 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		overflow-x: auto;
@@ -191,13 +184,14 @@
 	form {
 		display: grid;
 		gap: 12px;
+		margin-top: 18px;
 	}
 	.field {
 		position: relative;
 		display: flex;
 		align-items: center;
 		height: 44px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		color: var(--text-3);

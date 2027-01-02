@@ -9,16 +9,16 @@
 	import { flat, move, typed, type Option, type OptionGroup } from '#lib/listbox.ts';
 
 	interface Props {
-		/** What it's for, read out with the value in use. */
+		/** Read out with the value in use. */
 		label: string;
 		value: V;
 		options: readonly (Option<V> | OptionGroup<V>)[];
-		/** Another option was chosen. The value shown stays `value`. */
+		/** The value shown stays `value`. */
 		onchoose: (value: V) => void;
 		id?: string;
 		/** `changed` marks it as it does inputs; `bare` leaves the box to what it's in. */
 		class?: ClassValue;
-		/** Its value has to change before saving. */
+		/** The value has to change before saving. */
 		invalid?: boolean;
 	}
 	let { label, value, options, onchoose, id, class: className, invalid = false }: Props = $props();
@@ -30,11 +30,11 @@
 	let button = $state<HTMLButtonElement>();
 	let list = $state<HTMLElement>();
 	let open = $state(false);
-	/** The value of the option Enter chooses: the options can change while it's open. */
+	/** The value of the option Enter chooses, as the options can change while it's open. */
 	let active = $state<V>();
-	/** Where that option is, -1 for none. Never on a prompt: Tab would choose the option after it unseen. */
+	/** Where that option is, or -1. Never on a prompt: Tab would choose the option after it unseen. */
 	let at = $derived(all.findIndex((o) => !o.disabled && o.value === active));
-	/** Letters typed to jump to an option; a pause starts over. */
+	/** Letters typed to jump to an option, until a pause. */
 	let text = '';
 	let textAt = 0;
 	const PAUSE = 800;
@@ -51,13 +51,13 @@
 		const option = all[i];
 		if (option && !option.disabled && i !== chosen) onchoose(option.value);
 	}
-	/** Move to an option, by what was typed or (starting that over) by another key. */
+	/** `by`: the letters typed that lead there. Moving by another key starts them over. */
 	function go(to: number, by = '') {
 		active = all[to]?.value;
 		text = by;
 		reveal(false);
 	}
-	/** Go to the option typed, with this key; false when there's none. */
+	/** Go to the option typed, with this key. False when there's none. */
 	function jump(e: KeyboardEvent) {
 		text = e.timeStamp - textAt < PAUSE ? text + e.key : e.key;
 		textAt = e.timeStamp;
@@ -132,7 +132,7 @@
 		layer.showPopover?.();
 		measure(list!, 380);
 		untrack(() => reveal(true));
-		// Gone, with a dialog hidden for another one, or out of the window.
+		// It went with a dialog hidden for another one, or out of the window.
 		const seen = new IntersectionObserver(([e]) => {
 			if (!e.isIntersecting) open = false;
 		});
@@ -244,7 +244,7 @@
 		min-width: 0;
 		height: var(--listbox-height, 40px);
 		padding: var(--listbox-padding, 0 10px 0 12px);
-		border-radius: var(--listbox-radius, var(--radius-sm));
+		border-radius: min(var(--listbox-radius, 9px), var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text);
@@ -312,16 +312,16 @@
 	.list {
 		width: max-content;
 		min-width: min(anchor-size(width), 100vw - 16px);
-		/* Room for 8 px at each side and for the page's scrollbar. */
+		/* Leaves 8 px at each side, and the page's scrollbar. */
 		max-width: min(560px, 100vw - 32px);
 		overscroll-behavior: contain;
 		padding: 6px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border-strong);
 		box-shadow:
-			0 18px 50px -12px rgb(0 0 0 / 0.6),
-			0 2px 6px rgb(0 0 0 / 0.3);
+			0 18px 50px -12px rgb(0 0 0 / calc(0.6 * var(--depth))),
+			0 2px 6px rgb(0 0 0 / calc(0.3 * var(--depth)));
 		font-family: var(--font);
 		font-size: 14px;
 		font-weight: 400;
@@ -333,13 +333,12 @@
 		gap: 10px;
 		min-height: 36px;
 		padding: 7px 10px;
-		border-radius: 9px;
+		border-radius: min(9px, var(--max-radius));
 		line-height: 1.4;
 		overflow-wrap: anywhere;
 		cursor: pointer;
 	}
 	@media (pointer: coarse) {
-		/* Room for a finger. */
 		.option {
 			min-height: 44px;
 		}
@@ -347,7 +346,7 @@
 	.option.at {
 		background: var(--surface-hover);
 	}
-	/* High contrast drops the backgrounds and shadows that show where the keys are. */
+	/* High contrast drops the backgrounds and shadows that show the current option. */
 	@media (forced-colors: active) {
 		.listbox:focus,
 		.option.at {

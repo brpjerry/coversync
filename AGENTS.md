@@ -15,6 +15,10 @@
 - `web/`: SvelteKit SPA (`pnpm`) embedded into `coversyncd`.
 - `apps/desktop-linux/`: Linux Qt 6 / Qt WebEngine desktop app (excluded from root Cargo workspace; built on its own).
 - `apps/android/`: Android app (Kotlin, Compose). Gradle builds `coversync-ffi` through `build-rust.sh`. It takes its version from the root `Cargo.toml`.
+- `tools/`: `ui_smoke.py`, a headless Firefox (geckodriver) smoke test; `upload.py`, which uploads an album folder through the upload API.
+- `packaging/arch/`: PKGBUILD, systemd user units and package smoke check (`check.sh`) for the pacman packages.
+- `packaging/notices/`: Third-party notices for the packaged Rust crates and npm packages.
+- `release-notes/`: The text of each release (see README, Release).
 
 ## Verification (matches CI)
 - Web UI (run in `web/`, and build before Rust when `web/` changes since `coversyncd` embeds `web/build`):

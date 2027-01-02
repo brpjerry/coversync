@@ -129,11 +129,12 @@ Item {
 
         width: 220
         height: rows.height + 12
-        radius: 14
+        radius: Math.min(14, menu.look.maxRadius)
         color: menu.look.raised
         border.color: menu.look.borderStrong
 
         RectangularShadow {
+            visible: menu.look.shadows
             anchors.fill: parent
             z: -1
             radius: card.radius
@@ -143,6 +144,7 @@ Item {
             color: "#99000000"
         }
         RectangularShadow {
+            visible: menu.look.shadows
             anchors.fill: parent
             z: -1
             radius: card.radius
@@ -176,7 +178,7 @@ Item {
                     y: menu.entries.slice(0, index).reduce((sum, before) => sum + (before ? 36 : 11), 0)
                     width: rows.width
                     height: entry ? 36 : 11
-                    radius: 9
+                    radius: Math.min(9, menu.look.maxRadius)
                     color: entry && menu.current === index ? menu.look.surfaceHover : "transparent"
                     Accessible.role: entry ? Accessible.MenuItem : Accessible.Separator
                     Accessible.name: entry ? entry.text : ""

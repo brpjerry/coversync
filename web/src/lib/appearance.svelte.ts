@@ -1,6 +1,5 @@
-// Appearance: the top bar's sort menu, the sidebar's tag filters and the album
-// grid's cover size. Loaded at start-up because the top bar, sidebar and grid
-// need them.
+// Appearance: the sort menu, the sidebar's tag filters and the album grid's
+// cover size. Loaded at start-up, as every screen needs them.
 
 import {
 	api,
@@ -12,7 +11,7 @@ import {
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 
-/** As the daemon has them, so the top bar, sidebar and grid are right before it answers. */
+/** As the daemon has them, so the screen is right before it answers. */
 export const DEFAULT_SORTS = ['album_artist', 'album', 'date', 'added'];
 export const DEFAULT_FILTERS = ['genre', 'album_artist', 'date', 'attention'];
 const DEFAULT_LABELS: Record<string, string> = {

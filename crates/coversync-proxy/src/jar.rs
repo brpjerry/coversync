@@ -7,14 +7,15 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::Value;
+
+use crate::files::write_whole;
 
 /// The session cookie's name, up to its value.
 const SESSION: &str = "coversync_session=";
@@ -42,7 +43,6 @@ impl Cookies {
         }))
     }
 
-    /// The `Cookie` header for a request to `server`.
     pub(crate) fn header(&self, server: &str) -> Option<HeaderValue> {
         let sessions = self.0.sessions.lock().expect("cookie lock");
         HeaderValue::from_str(&format!("{SESSION}{}", sessions.get(server)?)).ok()
@@ -65,12 +65,10 @@ impl Cookies {
         headers.remove(SET_COOKIE);
     }
 
-    /// Drops the session of `server`.
     pub fn forget(&self, server: &str) {
         self.change(|sessions| sessions.remove(server).is_some());
     }
 
-    /// The servers it holds a session of.
     pub fn servers(&self) -> Vec<String> {
         let sessions = self.0.sessions.lock().expect("cookie lock");
         sessions.keys().cloned().collect()
@@ -81,7 +79,9 @@ impl Cookies {
         let mut sessions = self.0.sessions.lock().expect("cookie lock");
         if change(&mut sessions)
             && let Some(file) = &self.0.file
-            && let Err(err) = save(file, &sessions)
+            && let Err(err) = serde_json::to_vec_pretty(&*sessions)
+                .map_err(io::Error::from)
+                .and_then(|json| write_whole(file, &json))
         {
             tracing::warn!("couldn't save cookies to {}: {err}", file.display());
         }
@@ -121,17 +121,6 @@ fn load(file: &Path) -> BTreeMap<String, String> {
         }
     }
     sessions
-}
-
-/// Replaces `file` whole, readable only by its owner.
-fn save(file: &Path, sessions: &BTreeMap<String, String>) -> io::Result<()> {
-    let partial = file.with_extension("json.partial");
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).mode(0o600);
-    let mut out = options.open(&partial)?;
-    out.write_all(&serde_json::to_vec_pretty(sessions)?)?;
-    out.sync_all()?;
-    fs::rename(&partial, file)
 }
 
 #[cfg(test)]

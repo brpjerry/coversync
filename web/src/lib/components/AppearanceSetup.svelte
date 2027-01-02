@@ -3,6 +3,7 @@
 	import ListFilter from '@lucide/svelte/icons/list-filter';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+	import Palette from '@lucide/svelte/icons/palette';
 	import Image from '@lucide/svelte/icons/image';
 	import type { Album } from '#lib/api.ts';
 	import {
@@ -17,19 +18,20 @@
 	import SetupPane, { type Back } from './SetupPane.svelte';
 	import Slider from './Slider.svelte';
 	import TagListEditor from './TagListEditor.svelte';
+	import ThemePicker from './ThemePicker.svelte';
 
 	interface Props {
 		back: Back;
-		/** The album grid's width, so the preview shows cards at the size they'll be. */
+		/** So the preview shows cards at the size they'll be. */
 		gridWidth: number;
-		/** Albums to preview the cover size with. */
+		/** To preview the cover size with. */
 		albums: Album[];
 	}
 	let { back, gridWidth, albums }: Props = $props();
 
 	appearance.refresh();
 
-	/** Cover sizes go in steps of this many pixels. */
+	/** In pixels. */
 	const STEP = 4;
 
 	let grid = $derived(gridLayout(gridWidth, appearance.draft.cover_size));
@@ -39,11 +41,17 @@
 
 <SetupPane title="Appearance" {back} store={appearance} name="appearance settings">
 	<SetupCard
-		id="size-title"
-		icon={LayoutGrid}
-		title="Cover art size"
-		description="Covers in each row scale slightly to fill the available width."
+		id="theme-title"
+		icon={Palette}
+		title="Theme"
+		description="For this device only. Applies right away."
 	>
+		<div class="card-body">
+			<ThemePicker />
+		</div>
+	</SetupCard>
+
+	<SetupCard id="size-title" icon={LayoutGrid} title="Cover art size" delay={60}>
 		<div class="card-body sizing">
 			<div class="size-row">
 				<span class="end" aria-hidden="true"><Image size={14} /></span>
@@ -60,10 +68,7 @@
 					/>
 				</div>
 				<span class="end" aria-hidden="true"><Image size={22} /></span>
-				<output class="readout" aria-live="polite">
-					<b>{perRow}</b>
-					<span>in this window, {Math.round(grid.cellWidth)} px wide</span>
-				</output>
+				<output class="readout" aria-live="polite">{perRow}</output>
 				<button
 					class="btn sm"
 					onclick={() => (appearance.draft.cover_size = COVER_SIZES.default)}
@@ -84,13 +89,7 @@
 		</div>
 	</SetupCard>
 
-	<SetupCard
-		id="tabs-title"
-		icon={ArrowDownUp}
-		title="Sort menu"
-		description="Tags shown in the top bar sort menu, in order."
-		delay={60}
-	>
+	<SetupCard id="tabs-title" icon={ArrowDownUp} title="Sort menu" delay={120}>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.sort_tabs}
@@ -102,13 +101,7 @@
 		</div>
 	</SetupCard>
 
-	<SetupCard
-		id="filters-title"
-		icon={ListFilter}
-		title="Tag filters"
-		description="Tags available in the sidebar filter dropdown, in order. Multi-value tags are split using the separator and name-splitting phrases configured in Library setup."
-		delay={120}
-	>
+	<SetupCard id="filters-title" icon={ListFilter} title="Tag filters" delay={180}>
 		<div class="card-body">
 			<TagListEditor
 				bind:items={appearance.draft.filter_tags}
@@ -144,19 +137,9 @@
 		max-width: 420px;
 	}
 	.readout {
-		display: grid;
-		min-width: 0;
 		margin: 0 auto 0 8px;
-		line-height: 1.3;
-	}
-	.readout b {
 		font-size: 15px;
 		font-weight: 620;
-		font-variant-numeric: tabular-nums;
-	}
-	.readout span {
-		font-size: 12.5px;
-		color: var(--text-3);
 		font-variant-numeric: tabular-nums;
 	}
 	.cover-preview {

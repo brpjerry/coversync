@@ -8,6 +8,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade } from 'svelte/transition';
 	import { api } from '#lib/api.ts';
+	import { plural } from '#lib/format.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 
 	interface Props {
@@ -20,11 +21,11 @@
 		 * folder by the first upload, and a trash folder once files go there.
 		 */
 		purpose: 'inbox' | 'library' | 'uploads' | 'trash';
-		/** The folder as saved, to tell switching to another library from keeping this one. */
+		/** The folder as saved, to tell another Library from this one. */
 		saved?: string;
-		/** Why the folder as saved isn't available, if it isn't. */
+		/** Why the saved folder isn't available, if it isn't. */
 		problem?: string | null;
-		/** The folder used while the field is empty, checked in its place. */
+		/** Used, and checked, while the field is empty. */
 		fallback?: string;
 	}
 	let {
@@ -39,7 +40,7 @@
 	}: Props = $props();
 
 	const check = new LiveAnswer(() => {
-		// Again after a save, which can create it, and once it's back.
+		// Again after a save, which can create it, and when it comes back.
 		void [saved, problem];
 		const path = value.trim() || fallback.trim();
 		return path ? () => api.checkFolder(path) : undefined;
@@ -47,7 +48,7 @@
 
 	type Tone = 'ok' | 'info' | 'library' | 'warn' | 'error';
 	type Verdict = { tone: Tone; text: string };
-	/** What each kind of folder says when it's not set, read-only or fine, and when it would be created. */
+	/** What each kind of folder says when it's not set, read-only, fine, or to be created. */
 	const TEXTS: Record<
 		Props['purpose'],
 		{ unset: Verdict; created?: string; readOnly: Verdict; ok: string }
@@ -106,7 +107,7 @@
 			if (n === null) return { tone: 'info', text: 'Saving starts a new library here.' };
 			return {
 				tone: 'library',
-				text: `Contains an existing coversync library (${n} ${n === 1 ? 'track' : 'tracks'}). Saving switches to it and loads its rules.`
+				text: `Contains an existing coversync library (${plural(n, 'track')}). Saving switches to it and loads its rules.`
 			};
 		}
 		return { tone: 'ok', text: texts.ok };
@@ -158,7 +159,7 @@
 		gap: 10px;
 		height: 44px;
 		padding: 0 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text-3);

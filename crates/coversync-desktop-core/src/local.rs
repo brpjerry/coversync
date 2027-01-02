@@ -1,30 +1,23 @@
-//! Which of a server's tracks this computer holds a copy of, so the app
-//! can play them from its own disk
-//! ([`coversync_proxy::LocalFiles`]).
+//! Which of a server's tracks this computer holds a copy of, so the app can
+//! play them from its own disk ([`coversync_proxy::LocalFiles`]).
 //!
-//! The server knows what each device holds: its inventory
-//! (`GET /api/sync/v1/inventory`) names, for every file the device has, the
-//! track it is. That can be an older version of it, which plays until the
-//! next sync brings the current one. The app asks for the inventory as this
-//! computer's device, keeps the list for a while, and looks a track up in
-//! it when the UI wants its audio. A track is played from the copy only
-//! when the file is where the inventory says, in the sync folder itself,
-//! with the size the server has for it. Whatever isn't, is streamed from
-//! the server as always.
-//!
-//! Only while sync is on, for the server it's set up with: with sync off,
-//! the app is as it was without a copy.
+//! The server knows: its inventory (`GET /api/sync/v1/inventory`) names, for
+//! every file this computer has, the track it is. That can be an older
+//! version of the track, which plays until the next sync brings the current
+//! one. A track is played from the copy only when the file is where the
+//! inventory says, in the sync folder itself, with the size the server has
+//! for it. Anything else is streamed from the server, and so is everything
+//! while sync is off or set up with another server.
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use coversync_proxy::{Asker, LocalFile, LocalFiles};
+use coversync_proxy::{Asker, LocalFiles};
 use serde::Deserialize;
 
-use crate::sync::{Config, Service, same_server};
+use crate::sync::{Config, Service};
 
 /// How long a list of what's held is used before the server is asked
 /// again. A track synced since then is streamed until it shows up.
@@ -55,22 +48,15 @@ struct Held {
 }
 
 impl Held {
-    /// The file of `server`'s track `id`, if this is that server's list and
-    /// the folder has it.
-    fn file(&self, server: &str, id: i64) -> Option<LocalFile> {
+    fn file(&self, server: &str, id: i64) -> Option<PathBuf> {
         if self.server != server {
             return None;
         }
         let (path, size) = self.tracks.get(&id)?;
-        Some(LocalFile {
-            content_type: content_type(path)?,
-            file: open(&self.root, path, *size)?,
-            len: *size,
-        })
+        find(&self.root, path, *size)
     }
 }
 
-/// What's known of the copy, and whether the server is being asked.
 #[derive(Default)]
 struct State {
     /// None: sync isn't on for the server, or nothing is known yet.
@@ -105,8 +91,7 @@ impl Local {
         state.again = None;
     }
 
-    /// The folder and the list for `server`, if sync is on for it. Blocks
-    /// while it asks the server.
+    /// The folder and the list for the asker's server, if sync is on for it.
     async fn ask(file: PathBuf, service: Arc<dyn Service>, asker: Asker) -> Result<Held, String> {
         let server = asker.server().url();
         let settings = tokio::task::spawn_blocking(move || {
@@ -118,7 +103,7 @@ impl Local {
         .map_err(|e| e.to_string())??;
         let (config, on) = settings;
         let root = match (on, config.server.as_deref(), config.root) {
-            (true, Some(with), Some(root)) if same_server(with, &server) => root,
+            (true, Some(with), Some(root)) if with == server => root,
             _ => return Err("sync is not enabled for this server".to_owned()),
         };
         let root = std::fs::canonicalize(&root)
@@ -140,9 +125,8 @@ impl Local {
     }
 }
 
-/// Where a page of the inventory is asked for: the first, or the one after
-/// the cursor the last page gave (a path in the folder, so anything a file
-/// name can hold).
+/// `after` is the cursor the last page gave: a path in the folder, so it can
+/// hold anything a file name can.
 fn page_path(after: Option<&str>) -> String {
     match after {
         None => "/api/sync/v1/inventory".to_owned(),
@@ -169,23 +153,9 @@ fn read_page(page: &[u8], tracks: &mut HashMap<i64, (String, u64)>) -> Option<St
     next
 }
 
-/// The type the server sends a file of this name as: only audio the copy is
-/// known to be played from. Anything else is left to the server.
-fn content_type(path: &str) -> Option<&'static str> {
-    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
-    Some(match extension.as_str() {
-        "flac" => "audio/flac",
-        "mp3" => "audio/mpeg",
-        "m4a" => "audio/mp4",
-        "ogg" | "oga" | "opus" => "audio/ogg",
-        "wav" => "audio/wav",
-        _ => return None,
-    })
-}
-
-/// Opens the copy's file at `path` (the server's, relative, with `/`), if
+/// Where the copy's file at `path` (the server's, relative, with `/`) is, if
 /// it is in `root` itself and `size` long.
-fn open(root: &Path, path: &str, size: u64) -> Option<File> {
+fn find(root: &Path, path: &str, size: u64) -> Option<PathBuf> {
     let relative = Path::new(path);
     // Names only: nothing that leads up or away.
     if !relative
@@ -199,13 +169,18 @@ fn open(root: &Path, path: &str, size: u64) -> Option<File> {
     if !real.starts_with(root) {
         return None;
     }
-    let file = File::open(&real).ok()?;
-    let meta = file.metadata().ok()?;
-    (meta.is_file() && meta.len() == size).then_some(file)
+    // Audio only: the folder can hold files of the user's own, and the server
+    // says which file is a track.
+    let extension = real.extension()?.to_str()?.to_ascii_lowercase();
+    if !["flac", "mp3", "m4a", "ogg", "oga", "opus", "wav"].contains(&extension.as_str()) {
+        return None;
+    }
+    let meta = std::fs::metadata(&real).ok()?;
+    (meta.is_file() && meta.len() == size).then_some(real)
 }
 
 impl LocalFiles for Local {
-    fn track(&self, id: i64, ask: &Asker) -> Option<LocalFile> {
+    fn track(&self, id: i64, ask: &Asker) -> Option<PathBuf> {
         // Only as a device: without a token (signed in by password, or the
         // token just refused and removed) the server has no copy of this
         // computer's to speak of, and none is played from.
@@ -239,30 +214,32 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn only_a_file_in_the_folder_itself_with_the_right_size_is_opened() {
+    fn only_a_file_in_the_folder_itself_with_the_right_size_is_played() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().canonicalize().unwrap();
         let root = dir.join("music");
         std::fs::create_dir_all(root.join("Artist/Album")).unwrap();
         std::fs::write(root.join("Artist/Album/01.flac"), b"twelve bytes").unwrap();
+        std::fs::write(root.join("notes.txt"), b"twelve bytes").unwrap();
         std::fs::write(dir.join("secret.flac"), b"twelve bytes").unwrap();
 
-        assert!(open(&root, "Artist/Album/01.flac", 12).is_some());
+        assert!(find(&root, "Artist/Album/01.flac", 12).is_some());
         // Another size: the file isn't the one the server means.
-        assert!(open(&root, "Artist/Album/01.flac", 11).is_none());
-        assert!(open(&root, "Artist/Album/02.flac", 12).is_none());
-        assert!(open(&root, "Artist/Album", 0).is_none(), "a folder");
+        assert!(find(&root, "Artist/Album/01.flac", 11).is_none());
+        assert!(find(&root, "Artist/Album/02.flac", 12).is_none());
+        assert!(find(&root, "Artist/Album", 0).is_none(), "a folder");
+        assert!(find(&root, "notes.txt", 12).is_none(), "not audio");
         // Nothing that leads out of the folder, by name or by link.
-        assert!(open(&root, "../secret.flac", 12).is_none());
-        assert!(open(&root, "Artist/../../secret.flac", 12).is_none());
-        assert!(open(&root, dir.join("secret.flac").to_str().unwrap(), 12).is_none());
+        assert!(find(&root, "../secret.flac", 12).is_none());
+        assert!(find(&root, "Artist/../../secret.flac", 12).is_none());
+        assert!(find(&root, dir.join("secret.flac").to_str().unwrap(), 12).is_none());
         std::os::unix::fs::symlink(dir.join("secret.flac"), root.join("link.flac")).unwrap();
-        assert!(open(&root, "link.flac", 12).is_none());
+        assert!(find(&root, "link.flac", 12).is_none());
         std::os::unix::fs::symlink(&dir, root.join("up")).unwrap();
-        assert!(open(&root, "up/secret.flac", 12).is_none());
+        assert!(find(&root, "up/secret.flac", 12).is_none());
         // A link that stays inside is the folder's own business.
         std::os::unix::fs::symlink(root.join("Artist"), root.join("Same")).unwrap();
-        assert!(open(&root, "Same/Album/01.flac", 12).is_some());
+        assert!(find(&root, "Same/Album/01.flac", 12).is_some());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -309,15 +286,5 @@ not json at all
         assert_eq!(read_page(last, &mut tracks), None);
         assert_eq!(tracks.len(), 2);
         assert_eq!(read_page(b"{}\n", &mut tracks), None);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn only_audio_is_played_from_the_copy() {
-        assert_eq!(content_type("A/B/01 - One.flac"), Some("audio/flac"));
-        assert_eq!(content_type("A/B/01.MP3"), Some("audio/mpeg"));
-        assert_eq!(content_type("A/B/01.opus"), Some("audio/ogg"));
-        assert_eq!(content_type("A/B/cover.jpg"), None);
-        assert_eq!(content_type("A/B/flac"), None);
     }
 }

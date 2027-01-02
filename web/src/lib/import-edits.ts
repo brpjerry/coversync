@@ -1,41 +1,24 @@
-import type { ImportEdits, ImportPlan } from './api';
+import type { ImportEdits, ImportTrack } from './api';
+import { albumValue } from './tag-form';
 
 export interface ImportEditsInput {
-	tracks: readonly ImportPlan['tracks'][number][];
+	tracks: readonly ImportTrack[];
 	base: ImportEdits;
 	/** Suggestions accepted for tags without a field. */
 	accepted: ImportEdits;
 	albumCols: readonly string[];
 	trackCols: readonly string[];
 	custom: ReadonlySet<string>;
-	/** The album fields that need a value. */
 	required: readonly string[];
 	/** What a track's field holds, or the album's (`id` null). */
 	value: (id: number | null, kind: string) => string;
 	collection: string;
 }
 
-/** Whether every track in the plan currently has the same value for `kind`. */
-export function tracksAgreeOn(
-	tracks: readonly ImportPlan['tracks'][number][],
-	kind: string
-): boolean {
-	const first = tracks[0]?.values[kind] ?? '';
-	return tracks.every((t) => (t.values[kind] ?? '') === first);
-}
-
-/** Shared initial value across all tracks, or empty string if tracks differ. */
-export function sharedTrackValue(
-	tracks: readonly ImportPlan['tracks'][number][],
-	kind: string
-): string {
-	return tracksAgreeOn(tracks, kind) ? (tracks[0]?.values[kind] ?? '') : '';
-}
-
 /**
- * The tag edits an import sends, by track: what was typed where it differs from
- * the file. A blank field clears only a custom tag: for the album one that isn't
- * required and that every track shares, for a track any.
+ * The edits an import sends: what was typed where it differs from the file. A
+ * blank field clears only a custom tag: for the album one that isn't required
+ * and that every track shares, for a track any.
  */
 export function buildImportEdits(input: ImportEditsInput): ImportEdits {
 	const { tracks, custom, required, collection } = input;
@@ -47,7 +30,7 @@ export function buildImportEdits(input: ImportEditsInput): ImportEdits {
 	const album = input.albumCols.map((k) => ({
 		k,
 		value: input.value(null, k),
-		clears: custom.has(k) && !required.includes(k) && tracksAgreeOn(tracks, k)
+		clears: custom.has(k) && !required.includes(k) && albumValue(tracks, k) !== null
 	}));
 	for (const t of tracks) {
 		const write = (k: string, value: string, clears: boolean) => {

@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The app's slider. Like the browser's own it doesn't keep the value itself:
-	// `oninput` hears each step of a drag, `onchange` where it ended, and both a key.
+	// Like the browser's own it doesn't keep the value itself: `oninput` hears
+	// each step of a drag, `onchange` where it ended, and both a key.
 
 	interface Props {
 		label: string;
@@ -9,7 +9,7 @@
 		max: number;
 		/** How far an arrow key moves it. */
 		step: number;
-		/** The value in words, for screen readers. */
+		/** For screen readers: the value in words. */
 		text: string;
 		/** A bigger knob that always shows, not only under the pointer. */
 		large?: boolean;
@@ -31,7 +31,7 @@
 	let dragging = $state(false);
 	let share = $derived(max > min ? Math.min(1, Math.max(0, (value - min) / (max - min))) : 0);
 
-	/** How far from the knob's middle it was grabbed: it doesn't jump there. */
+	/** How far from the knob's middle it was grabbed, so it doesn't jump. */
 	let off = 0;
 
 	function move(to: number) {
@@ -114,7 +114,7 @@
 	.track {
 		width: 100%;
 		height: 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--border-strong);
 		overflow: hidden;
 		transition: height 180ms var(--ease-out);
@@ -137,9 +137,9 @@
 		width: var(--knob);
 		height: var(--knob);
 		margin-left: calc(var(--knob) / -2);
-		border-radius: 999px;
+		border-radius: 50%;
 		background: var(--text);
-		box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+		box-shadow: 0 2px 6px rgb(0 0 0 / calc(0.5 * var(--depth)));
 		transform: scale(0);
 		transition: transform 200ms var(--ease-spring);
 	}

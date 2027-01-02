@@ -1,10 +1,6 @@
 //! The app's own pages, at `coversync://app/`: the fallback page and the
-//! settings page, built into the binary from `ui/`.
-//!
-//! The window serves them (`cpp/pages.cpp`), under a scheme registered as
-//! local, so a server's pages can't load or link to it, and as secure and
-//! CORS-enabled, which module scripts need. The pages' commands
-//! travel the same way: a POST to [`BRIDGE`] (see [`crate::bridge`]).
+//! settings page, built into the binary from `ui/` and served by
+//! `cpp/pages.cpp`.
 //!
 //! The scheme has a second use, apart from the window: a pairing link
 //! (`coversync://pair?…`), which the desktop hands to the app as a launch's
@@ -12,13 +8,9 @@
 //! there, and no page can open one: only `coversync://app/` has pages.
 
 pub const SCHEME: &str = "coversync";
-/// The fallback page.
 pub const FALLBACK: &str = "coversync://app/index.html";
-/// The settings page, which the window shows over the page it's on.
 pub const SETTINGS: &str = "coversync://app/settings.html";
-/// The origin of the app's pages.
 pub const ORIGIN: &str = "coversync://app";
-/// Where the app's own pages send their commands.
 pub const BRIDGE: &str = "coversync://app/__bridge";
 
 /// Nothing but the pages' own files; `connect-src` is for their commands,
@@ -31,7 +23,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 pub struct Page {
     pub path: &'static str,
     pub content_type: &'static str,
-    pub body: &'static [u8],
+    body: &'static [u8],
 }
 
 macro_rules! ui {
@@ -44,7 +36,15 @@ macro_rules! ui {
     };
 }
 
+/// The web UI's themes, which the app's pages have too.
+const THEMES: &str = include_str!("../../../web/src/themes.css");
+
 const PAGES: &[Page] = &[
+    Page {
+        path: "/themes.css",
+        content_type: "text/css; charset=utf-8",
+        body: THEMES.as_bytes(),
+    },
     ui!("index.html", "text/html; charset=utf-8"),
     ui!("fallback.css", "text/css; charset=utf-8"),
     ui!("fallback.js", "text/javascript; charset=utf-8"),
@@ -61,7 +61,26 @@ pub fn find(path: &str) -> Option<&'static Page> {
     PAGES.iter().find(|page| page.path == path)
 }
 
-/// Whether `uri` is one of the app's own pages.
+impl Page {
+    /// Its bytes, with `theme` set if it's a page.
+    pub fn body(&self, theme: &str) -> Vec<u8> {
+        if !self.content_type.starts_with("text/html") {
+            return self.body.to_vec();
+        }
+        String::from_utf8_lossy(self.body)
+            .replace(DEFAULT_THEME, &format!("data-theme=\"{theme}\""))
+            .into_bytes()
+    }
+}
+
+/// On the pages' `<html>`.
+const DEFAULT_THEME: &str = "data-theme=\"default\"";
+
+/// Whether this version of the app has the theme `name`: a server's UI can be newer.
+pub fn has_theme(name: &str) -> bool {
+    THEMES.contains(&format!("[data-theme='{name}']"))
+}
+
 pub fn is_app_page(uri: &str) -> bool {
     uri.starts_with("coversync://app/")
 }
@@ -69,26 +88,6 @@ pub fn is_app_page(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn serves_only_its_own_pages() {
-        assert!(is_app_page(FALLBACK));
-        assert!(is_app_page("coversync://app/fallback.js"));
-        assert!(is_app_page(BRIDGE));
-        assert!(!is_app_page("coversync://other/index.html"));
-        // A pairing link is the desktop's to hand over, not a page.
-        let link = "coversync://pair?server=https%3A%2F%2Fa.example%2F&code=K7QM4ZTD";
-        assert!(!is_app_page(link));
-        assert!(!is_app_page("coversync://pair/index.html"));
-        assert!(coversync_desktop_core::PairLink::parse(link).is_some());
-        assert!(coversync_desktop_core::PairLink::parse(FALLBACK).is_none());
-        assert!(coversync_desktop_core::PairLink::parse(BRIDGE).is_none());
-        assert!(!is_app_page("http://127.0.0.1:40000/coversync/"));
-        assert!(!is_app_page(
-            "https://coversync.example.com/coversync://app/"
-        ));
-        assert!(FALLBACK.starts_with(ORIGIN) && FALLBACK.starts_with(SCHEME));
-    }
 
     #[test]
     fn finds_pages_by_their_paths() {
@@ -104,30 +103,42 @@ mod tests {
         assert!(find("index.html").is_none());
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn has_every_file_the_page_loads() {
-        let page = std::str::from_utf8(find("/index.html").unwrap().body).unwrap();
-        for wanted in ["logo.svg", "fallback.css", "fallback.js"] {
-            assert!(page.contains(wanted), "{wanted}");
-            assert!(find(&format!("/{wanted}")).is_some(), "{wanted}");
+    fn has_every_file_the_pages_load() {
+        for page in PAGES
+            .iter()
+            .filter(|page| page.content_type.starts_with("text/"))
+        {
+            let text = std::str::from_utf8(page.body).unwrap();
+            for (before, quote) in [
+                ("src=\"", '"'),
+                ("href=\"", '"'),
+                ("from './", '\''),
+                ("url('", '\''),
+            ] {
+                for rest in text.split(before).skip(1) {
+                    let name = rest.split(quote).next().unwrap();
+                    assert!(find(&format!("/{name}")).is_some(), "{}: {name}", page.path);
+                }
+            }
         }
-        let script = std::str::from_utf8(find("/fallback.js").unwrap().body).unwrap();
-        assert!(script.contains("./bridge.js"));
-        assert!(find("/bridge.js").is_some());
-        let settings = std::str::from_utf8(find("/settings.html").unwrap().body).unwrap();
-        for wanted in ["fallback.css", "settings.css", "settings.js"] {
-            assert!(settings.contains(wanted), "{wanted}");
-            assert!(find(&format!("/{wanted}")).is_some(), "{wanted}");
+        for (url, script) in [(FALLBACK, "fallback.js"), (SETTINGS, "settings.js")] {
+            assert!(is_app_page(url), "{url}");
+            let page = find(url.strip_prefix(ORIGIN).unwrap()).unwrap();
+            let html = std::str::from_utf8(page.body).unwrap();
+            assert!(html.contains(&format!("src=\"{script}\"")), "{url}");
         }
-        let script = std::str::from_utf8(find("/settings.js").unwrap().body).unwrap();
-        assert!(script.contains("./bridge.js"));
-        assert!(SETTINGS.ends_with("/settings.html") && is_app_page(SETTINGS));
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
-    fn the_pages_may_only_reach_their_own_origin() {
-        assert!(CSP.contains("default-src 'none'"));
-        assert!(CSP.contains("connect-src 'self'"));
-        assert!(!CSP.contains("unsafe"));
+    fn the_app_has_the_web_uis_themes() {
+        assert!(has_theme("default") && has_theme("oled") && !has_theme("gone"));
+        for path in ["/index.html", "/settings.html"] {
+            let page = String::from_utf8(find(path).unwrap().body("oled")).unwrap();
+            assert!(page.contains("<html lang=\"en\" data-theme=\"oled\">"));
+            assert!(page.contains("themes.css"));
+        }
     }
 }

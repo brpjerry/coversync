@@ -3,7 +3,6 @@ import type { FinishedUpload, ServerUpload } from './api';
 import { Uploader, type Transport, type Upload } from './upload-engine.svelte.ts';
 import type { Picked } from './upload-files';
 
-/** The uploader's chunk size in these tests. */
 const CHUNK = 16 * 1024;
 
 /** Bytes that don't repeat, so a chunk written in the wrong place shows. */
@@ -327,7 +326,7 @@ describe('Uploader', () => {
 		expect(server.inflight).toBe(0);
 		expect(server.uploads.size).toBe(0);
 
-		// Cancelled while the server was starting it: removed once it answers.
+		// Canceled while the server was starting it: removed once it answers.
 		let open = () => {};
 		server.holdStarts = new Promise((r) => (open = r));
 		const starting = add(album(['01.flac', CHUNK]));

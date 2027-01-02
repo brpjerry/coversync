@@ -1,8 +1,10 @@
-// What to upload, from a drop or a file picker. Each dropped or picked
-// folder is one upload, named after it, holding its files at their paths
-// inside it (`CD1/01 Intro.flac`); loose files go together into one more.
-// Files the server wouldn't take, hidden ones and kinds it doesn't accept,
-// are left out and listed, so the rest can go.
+// What to upload, from a drop or a file picker. Each folder is one upload,
+// named after it, holding its files at their paths inside it (`CD1/01
+// Intro.flac`); loose files go together into one more. Files the server
+// wouldn't take (hidden ones, and kinds it doesn't accept) are left out and
+// listed, so the rest can go.
+
+import { byText } from './format';
 
 export interface PickedFile {
 	/** Inside the upload's folder, with / between folders. */
@@ -28,14 +30,12 @@ function takes(path: string, extensions: ReadonlySet<string>) {
 	return !names.some(hidden) && dot > 0 && extensions.has(name.slice(dot + 1).toLowerCase());
 }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
 /** In the order a file manager lists them, so CD1 goes before CD2, and 2 before 10. */
 function sortFiles(files: PickedFile[]) {
-	return files.sort((a, b) => collator.compare(a.path, b.path));
+	return files.sort((a, b) => byText(a.path, b.path));
 }
 
-/** Every entry of a folder: browsers hand them over in batches (Chromium's are 100 long). */
+/** Every entry of a folder: browsers give them in batches (Chromium's are 100 long). */
 async function readAll(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]> {
 	const reader = dir.createReader();
 	const all: FileSystemEntry[] = [];
@@ -49,7 +49,7 @@ async function readAll(dir: FileSystemDirectoryEntry): Promise<FileSystemEntry[]
 const fileOf = (entry: FileSystemFileEntry) =>
 	new Promise<File>((ok, fail) => entry.file(ok, fail));
 
-/** The files in `entries` and under them, with paths starting `prefix`; what's left out goes in `skipped`. */
+/** The files in `entries` and under them, with paths starting `prefix`. Adds what's left out to `skipped`. */
 async function walk(
 	entries: FileSystemEntry[],
 	prefix: string,
@@ -80,10 +80,9 @@ async function walk(
 }
 
 /**
- * The uploads a drop makes, from its entries (`DataTransferItem.webkitGetAsEntry()`,
- * which must be called while the drop event is handled): one per folder, and
- * one for the loose files. Folders with nothing to upload give an upload with
- * no files, whose `skipped` says why.
+ * The uploads a drop makes, from its entries. `webkitGetAsEntry()` gives them
+ * only while the drop event is handled. A folder with nothing to upload gives
+ * an upload without files, whose `skipped` says why.
  */
 export async function fromEntries(
 	entries: FileSystemEntry[],
@@ -108,9 +107,8 @@ export async function fromEntries(
 }
 
 /**
- * The uploads a file picker makes. With `webkitdirectory`, each file's
- * `webkitRelativePath` starts with the picked folder's name: that's the
- * upload's folder. Otherwise the files are loose.
+ * The uploads a file picker makes. One with `webkitdirectory` puts the picked
+ * folder's name first in each file's `webkitRelativePath`.
  */
 export function fromFiles(files: Iterable<File>, extensions: ReadonlySet<string>): Picked[] {
 	const groups = new Map<string, Picked>();

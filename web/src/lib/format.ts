@@ -20,16 +20,25 @@ export function quality(t: {
 	const parts = [t.format];
 	if (t.bit_depth && t.sample_rate)
 		parts.push(`${t.bit_depth}/${+(t.sample_rate / 1000).toFixed(1)}`);
-	else if (t.bitrate) parts.push(`${t.bitrate} kbps`);
+	else if (t.bitrate) parts.push(`${t.bitrate} kbit/s`);
 	return parts.join(' · ');
 }
 
-/** An image's size. */
 export const pixels = ({ width, height }: { width: number | null; height: number | null }) =>
 	width && height ? `${width} × ${height}` : 'size unknown';
 
 const number = new Intl.NumberFormat();
 export const count = (n: number) => number.format(n);
+/** "1 album", "1,204 albums". */
+export const plural = (n: number, one: string, many = `${one}s`) =>
+	`${count(n)} ${n === 1 ? one : many}`;
+
+/** A time in Unix seconds as a date: "Dec 27, 2026". */
+export const date = (seconds: number) =>
+	new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
+
+/** Sorts text A to Z, whatever its case and accents, and 2 before 10. */
+export const byText = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true }).compare;
 
 /** Lowercased, accent-stripped text for searching. */
 export const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();

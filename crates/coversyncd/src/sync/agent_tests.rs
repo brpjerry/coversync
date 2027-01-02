@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use coversync_cli::agent::{self, Settings, Shows, Stop};
 use coversync_cli::system::{Conditions, Feed, System};
-use coversync_cli::tokens::Source;
+use coversync_desktop_core::tokens::{Memory, Tokens};
+use coversync_proxy::Token;
 use coversync_replica::CancellationToken;
+use futures_util::FutureExt;
 use tokio::task::JoinHandle;
 
 use super::engine_tests::ready;
@@ -61,11 +63,20 @@ impl Lines {
 /// An agent at work.
 struct Agent {
     root: PathBuf,
-    token_file: PathBuf,
+    tokens: Arc<Memory>,
     feed: Feed,
     lines: Arc<Lines>,
     shutdown: CancellationToken,
     task: JoinHandle<Result<(), Stop>>,
+}
+
+/// Keeps `token` for the server at `addr`, as the app does when it pairs.
+fn pair(tokens: &Memory, addr: SocketAddr, token: &str) {
+    tokens
+        .save(&format!("http://{addr}/"), &Token::new(token).unwrap())
+        .now_or_never()
+        .unwrap()
+        .unwrap();
 }
 
 /// Starts an agent for the folder `name`, which it doesn't make. Agents of
@@ -83,12 +94,12 @@ fn start_with(
     conditions: Conditions,
 ) -> Agent {
     let root = d.dir.join(name);
-    let token_file = d.dir.join(format!("{name}.token"));
-    std::fs::write(&token_file, token).unwrap();
+    let tokens = Arc::new(Memory::default());
+    pair(&tokens, addr, token);
     let settings = Settings {
         server: format!("http://{addr}/"),
         root: root.clone(),
-        tokens: Source::File(token_file.clone()),
+        tokens: tokens.clone(),
         state_file: Some(d.dir.join(format!("{name}.state.json"))),
         look_again: Duration::from_millis(100),
     };
@@ -103,7 +114,7 @@ fn start_with(
     ));
     Agent {
         root,
-        token_file,
+        tokens,
         feed,
         lines,
         shutdown,
@@ -209,7 +220,7 @@ async fn the_agent_keeps_the_folder_in_step_within_the_devices_conditions() {
 
     // Sync now, in Sync setup, is someone asking: at once, metered or not.
     let before = a.syncs();
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     a.caught_up(&d, before, "Sync now on a metered network")
         .await;
 
@@ -289,7 +300,7 @@ async fn a_sync_under_way_stops_when_its_conditions_stop_holding() {
     });
     let said = a.lines.said("unmetered network");
     edit(&d, 2);
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     a.caught_up(&d, 2, "Sync now through the change").await;
     assert_eq!(a.lines.said("unmetered network"), said);
     assert_eq!(a.stop().await, Ok(()));
@@ -346,11 +357,15 @@ async fn sync_now_during_a_sync_brings_another_right_after_it() {
     a.caught_up(&d, 0, "the first sync").await;
     a.at_rest().await;
     let before = a.syncs();
-    let requests = d.state.sync.requests.clone();
-    a.lines.as_a_sync_starts(move || {
-        requests.send(id).unwrap();
-    });
     edit(&d, 1);
+    // The sync gets no file until it's been asked for another.
+    let moving = d.state.moving.write().await;
+    until(&a.lines, "the sync for the change", || {
+        d.state.sync.sessions.free_bytes(id).is_some()
+    })
+    .await;
+    d.sync_now(id);
+    drop(moving);
     until(
         &a.lines,
         "the sync for the change and the one asked for",
@@ -375,7 +390,7 @@ async fn the_agent_ends_when_its_token_is_refused_unless_theres_a_newer_one() {
     // The computer is paired again (the app did it): the old token is
     // refused, the new one is found, and the agent carries on.
     let (second, newer) = quick(&d, Scope::Manage);
-    std::fs::write(&a.token_file, &newer).unwrap();
+    pair(&a.tokens, addr, &newer);
     let store = &d.state.auth.store;
     assert!(store.remove_device(first).unwrap());
     edit(&d, 1);
@@ -464,7 +479,7 @@ async fn an_emptied_folder_is_filled_again_only_by_sync_now() {
     assert!(tree(&root).is_empty());
 
     // Someone asking does.
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     until(&a.lines, "Sync now filling it", || a.in_step(&d)).await;
     assert_eq!(a.stop().await, Ok(()));
 }
@@ -488,7 +503,7 @@ async fn a_device_with_auto_sync_off_syncs_only_when_asked() {
     assert!(tree(&a.root).is_empty(), "synced with auto sync off");
 
     // Sync now does.
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     a.caught_up(&d, 0, "Sync now with auto sync off").await;
 
     // A change in the Library doesn't.
@@ -582,7 +597,7 @@ async fn a_folder_emptied_under_a_running_agent_is_filled_again_by_sync_now() {
     assert!(tree(&a.root).is_empty());
     // Sync now does, in the folder as it is now.
     let before = a.syncs();
-    d.state.sync.requests.send(id).unwrap();
+    d.sync_now(id);
     a.caught_up(&d, before, "Sync now filling it").await;
     assert_eq!(a.stop().await, Ok(()));
 }

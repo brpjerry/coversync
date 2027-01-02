@@ -2,16 +2,13 @@
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ask, type Question } from '#lib/ask.svelte.ts';
+import { stubAnimations } from '#lib/test-helpers.ts';
 import Ask from './Ask.svelte';
 
 let component: Record<string, unknown>;
 beforeEach(() => {
-	// Not in jsdom: transitions are over at once.
-	Element.prototype.animate = function () {
-		const animation = { cancel() {}, onfinish: null as (() => void) | null };
-		queueMicrotask(() => animation.onfinish?.());
-		return animation as unknown as Animation;
-	};
+	stubAnimations();
+	// Not in jsdom.
 	HTMLDialogElement.prototype.showModal = function () {
 		this.open = true;
 	};

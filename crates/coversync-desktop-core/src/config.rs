@@ -1,6 +1,5 @@
-//! The app's settings, in `config.json` in the app's config directory
-//! (`~/.config/io.github.brpjerry.coversync/` on Linux), and the lock that
-//! keeps a second process off them ([`ConfigLock`]).
+//! The app's settings, in `config.json` in [`crate::config_dir`], and the lock
+//! that keeps a second process off them ([`lock`]).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -8,12 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use coversync_proxy::write_whole;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The server's URL, as the fallback page last saved it.
+    /// The URL of the server the app starts with if the launch names no other.
     pub server: Option<String>,
     /// The last proxy port used for each server URL, preferred on the next
     /// run to keep the webview's cache and local storage.
@@ -21,20 +21,18 @@ pub struct Config {
     /// The servers this computer is paired with, by URL: what each calls
     /// it. The tokens themselves are in the keychain, never here.
     pub paired: BTreeMap<String, Device>,
+    /// The theme last picked in a server's UI, by its name there.
+    pub theme: Option<String>,
 }
 
 /// This computer, as a server it's paired with lists it among its devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
-    /// The server's number for it.
     pub id: i64,
-    /// The name it was given in Add device.
     pub name: String,
 }
 
 impl Config {
-    /// Forgets `url`'s server: it's no longer the saved one or paired, and
-    /// has no port.
     pub fn forget(&mut self, url: &str) {
         if self.server.as_deref() == Some(url) {
             self.server = None;
@@ -50,8 +48,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads `config.json` in `dir`. A missing or unreadable file gives the
-    /// defaults.
+    /// A missing or unreadable `config.json` in `dir` gives the defaults.
     pub fn open(dir: PathBuf) -> Self {
         let path = dir.join("config.json");
         let current = match fs::read(&path) {
@@ -76,73 +73,31 @@ impl Store {
         self.current.lock().expect("config lock").clone()
     }
 
-    /// Changes the settings and writes them out, replacing the file whole.
+    /// Changes the settings and saves them.
     pub fn update<T>(&self, change: impl FnOnce(&mut Config) -> T) -> io::Result<T> {
         let mut current = self.current.lock().expect("config lock");
         let out = change(&mut current);
         let json = serde_json::to_vec_pretty(&*current).map_err(io::Error::other)?;
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let partial = self
-            .path
-            .with_extension(format!("json.{}.partial", std::process::id()));
-        fs::write(&partial, json)?;
-        fs::rename(&partial, &self.path)?;
+        write_whole(&self.path, &json)?;
         Ok(out)
     }
 }
 
-/// A lock on the config directory for the whole run: `config.json` and
-/// `cookies.json` are each written whole by one process. The app's
-/// single-instance handover usually keeps a second process out, but not
-/// where it can't work (no socket to hand a launch over).
-pub struct ConfigLock(Option<File>);
-
-impl ConfigLock {
-    /// Whether the lock is really held: false where locking itself didn't
-    /// work, and [`ConfigLock::take`] went on without.
-    pub fn held(&self) -> bool {
-        self.0.is_some()
-    }
-
-    /// Refuses only when another process holds the lock. Where locking
-    /// itself fails (a file system without locks, a directory that can't be
-    /// written), it warns and goes on without, as before the lock existed.
-    pub fn take(dir: &Path) -> Result<Self, String> {
-        let path = dir.join("lock");
-        let file = fs::create_dir_all(dir).and_then(|()| {
-            File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-        });
-        let file = match file {
-            Ok(file) => file,
-            Err(err) => {
-                tracing::warn!(
-                    "couldn't open {}: {err}; going on without it",
-                    path.display()
-                );
-                return Ok(Self(None));
-            }
-        };
-        match file.try_lock() {
-            Ok(()) => Ok(Self(Some(file))),
-            Err(fs::TryLockError::WouldBlock) => Err(format!(
-                "coversync is already running using the settings in {}. Use the open window, \
-                 or close it before starting a new instance.",
-                dir.display()
-            )),
-            Err(fs::TryLockError::Error(err)) => {
-                tracing::warn!(
-                    "couldn't lock {}: {err}; going on without it",
-                    path.display()
-                );
-                Ok(Self(None))
-            }
-        }
+/// Locks the settings folder `dir` for as long as the file is kept open, so
+/// that one process at a time writes `config.json` and `cookies.json`. None if
+/// another one has the lock. The system lets go of it when a process ends,
+/// however it ends.
+pub fn lock(dir: &Path) -> Result<Option<File>, String> {
+    let failed =
+        |err: io::Error| format!("Can't use the settings folder {}: {err}.", dir.display());
+    fs::create_dir_all(dir).map_err(failed)?;
+    let mut options = File::options();
+    options.create(true).truncate(false).write(true);
+    let file = options.open(dir.join("lock")).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(err)) => Err(failed(err)),
     }
 }
 
@@ -169,17 +124,20 @@ mod tests {
         assert_eq!(config.paired["http://a/"].name, "Laptop");
     }
 
+    // Bugs caught: 0, False positives: 0
     #[test]
     fn one_process_holds_the_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().join("new");
-        let first = ConfigLock::take(&dir).unwrap();
-        let second = ConfigLock::take(&dir).err().unwrap();
-        assert!(second.contains("already running"), "{second}");
+        let settings = dir.path().join("new");
+        let first = lock(&settings).unwrap().unwrap();
+        assert!(lock(&settings).unwrap().is_none());
         drop(first);
-        assert!(
-            ConfigLock::take(&dir).is_ok(),
-            "free once the first lets go"
-        );
+        assert!(lock(&settings).unwrap().is_some());
+
+        // A folder that can't be used is named.
+        fs::write(dir.path().join("file"), b"").unwrap();
+        let blocked = dir.path().join("file/settings");
+        let why = lock(&blocked).unwrap_err();
+        assert!(why.contains(blocked.to_str().unwrap()), "{why}");
     }
 }

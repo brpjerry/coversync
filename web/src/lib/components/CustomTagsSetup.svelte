@@ -34,7 +34,7 @@
 	]);
 
 	function deriveId(label: string): string {
-		// Filter to ASCII before lowercasing so non-ASCII letters (like İ) match Rust's derive_custom_id.
+		// ASCII only before lowercasing, so letters like İ come out as in Rust's derive_custom_id.
 		return label
 			.replace(/[^A-Za-z0-9]+/g, '_')
 			.toLowerCase()
@@ -73,18 +73,12 @@
 	}
 </script>
 
-<SetupPane
-	{back}
-	store={setup}
-	title="Custom tags"
-	description="Collections and custom file tags for imports, filters, and folder structures."
-	name="Library setup"
->
+<SetupPane {back} store={setup} title="Custom tags" name="Library setup">
 	<SetupCard
 		id="collections-title"
 		icon={Folders}
 		title="Collections"
-		description="Named album groups offered during import and stored in the Collection tag."
+		description="Groups of albums to choose from when you import."
 	>
 		<div class="card-body list">
 			{#each setup.draft.collections as _, i}
@@ -113,19 +107,19 @@
 				</button>
 			</div>
 			<p class="hint">
-				In folder structures, <code>{'{collection}'}</code> is omitted when an album has no
-				collection (so <code>{'{collection}/{album}'}</code> becomes <code>{'{album}'}</code>).
-				Renaming or removing a collection here doesn't update existing albums; edit those in the tag
-				editor.
+				Renaming or removing a collection here doesn't change its albums; edit those in the tag
+				editor. Folder structures leave out <code>{'{collection}'}</code> for albums without one.
 			</p>
 		</div>
 	</SetupCard>
 
-	<SetupCard id="custom-tags-title" icon={Tags} title="Custom tags" delay={60}>
-		{#snippet description()}
-			Free-text tags stored in audio files. Once saved, they appear under <b>Custom</b> in Library setup
-			rules, the tag editor, filters, substitutions, and folder structures.
-		{/snippet}
+	<SetupCard
+		id="custom-tags-title"
+		icon={Tags}
+		title="Custom tags"
+		description="Your own tags for the tag editor, rules, filters, substitutions, and folder structures."
+		delay={60}
+	>
 		<div class="card-body list">
 			{#each setup.draft.custom_tags as tag, i (tag.id || i)}
 				{const id = $derived(effectiveId(tag))}
@@ -178,9 +172,7 @@
 				</button>
 			</div>
 			<p class="hint">
-				Stored as Vorbis comments (<code>SERIES</code>) in FLAC/Ogg, <code>TXXX:SERIES</code> in ID3v2,
-				and freeform iTunes atoms in MP4/M4A. Adding or removing a custom tag rescans your files so existing
-				values show up right away.
+				Adding or removing a custom tag rescans your files, so values already in them show up.
 			</p>
 		</div>
 	</SetupCard>

@@ -90,9 +90,9 @@ pub struct ImportPlan {
     pub art: ArtPlan,
     /// Smart suggestions are on: the import dialog looks the album up.
     pub suggest: bool,
-    /// With Inbox setup's Preserve modification date: the date added (Unix
-    /// seconds) the album keeps in the Library, its date in the Inbox. None:
-    /// the import time.
+    /// With Inbox setup's Use the files' date as date added: the date added
+    /// (Unix seconds) the album keeps in the Library, its date in the Inbox.
+    /// None: the import time.
     pub added: Option<i64>,
 }
 
@@ -582,7 +582,7 @@ pub fn execute(
         if !plan.disagree.is_empty() {
             let labels: Vec<String> = plan.disagree.iter().map(|k| label_of(k)).collect();
             reasons.push(format!(
-                "Tracks have different values for {}, which the folder structure requires to match across the album.",
+                "Tracks differ in {}, which the folder structure requires to match across the album.",
                 labels.join(", ")
             ));
         }

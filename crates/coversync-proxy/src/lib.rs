@@ -4,9 +4,7 @@
 //! proxy, which listens on 127.0.0.1 on a port of its own and forwards every
 //! request to the server:
 //!
-//! - Bodies stream both ways as they arrive, so covers, audio (and its `Range`
-//!   seeks), uploads and server-sent events pass through untouched, and
-//!   nothing is held in memory whole.
+//! - Bodies stream both ways as they arrive: nothing is held in memory whole.
 //! - Paths stay the same. A server at `https://n5pro.internal/coversync/` is
 //!   served at `http://127.0.0.1:<port>/coversync/`, where a UI built with
 //!   `BASE_PATH=/coversync` expects to be.
@@ -14,20 +12,15 @@
 //!   each server, and go with every request to it. So does the app's
 //!   `Authorization` header, once there is one
 //!   ([`Upstream::with_authorization`]).
-//! - Every answer names the server it came from in a `Coversync-Server`
-//!   header ([`SERVER_HEADER`]), since the page's own address is the
-//!   proxy's: the UI gives other devices that one (pairing).
 //! - Only the app's window gets in: any local process can reach a localhost
 //!   port. The window opens [`Proxy::entry_url`], which carries a secret
 //!   made for this launch. The proxy trades it for an HttpOnly cookie and
 //!   refuses every request without that cookie.
-//! - Pairing gives the app a token of its own for a server
-//!   ([`pair()`]). If the server later refuses it (the device was removed
-//!   there), the app is told ([`Options::on_rejected`]).
-//! - The UI's requests to the app itself, under `/__coversync-app/`, are
-//!   answered here and never forwarded ([`AppCommands`]).
+//! - The UI's requests to the app itself are answered here and never
+//!   forwarded ([`AppCommands`]).
 
 mod app;
+mod files;
 mod headers;
 mod jar;
 mod local;
@@ -59,14 +52,14 @@ use tokio::net::TcpListener;
 use url::Url;
 
 pub use app::{AppCommands, HEADER as APP_HEADER, RESERVED as APP_PATH};
+pub use files::write_whole;
 pub use headers::SERVER as SERVER_HEADER;
 pub use jar::Cookies;
-pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFile, LocalFiles};
+pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFiles};
 pub use pair::{AboutApp, PAIR_TIMEOUT, PairError, PairLink, Paired, Token, pair};
 pub use unreachable::Unreachable;
 pub use upstream::{Upstream, UpstreamError};
 
-/// How long to wait for a TCP connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A computer that goes from cable to Wi-Fi leaves connections behind that
 /// nobody closes. Data on them that stays unanswered this long ends them;
@@ -80,22 +73,19 @@ const KEEPALIVE: Duration = Duration::from_secs(15);
 /// answering.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// What a [`Proxy`] starts with.
 #[derive(Default)]
 pub struct Options {
     /// The server to forward to. Without one, the proxy answers 503 until
     /// [`Proxy::set_upstream`] gives it one.
     pub upstream: Option<Upstream>,
-    /// A port to try first: the one kept for this server, say. The
-    /// webview's cache and the UI's settings in local storage (sort,
-    /// sidebar) belong to the origin, port included, so a server keeps them
-    /// on its own port. A random port is used when this one is taken.
+    /// A port to try first, such as the one kept for this server; if it's
+    /// taken, a random one is used. The webview's cache and the UI's settings
+    /// in local storage (sort, sidebar) belong to the origin, port included.
     pub port: Option<u16>,
-    /// The servers' session cookies, which proxies can share.
     pub cookies: Cookies,
-    /// How long a page load waits for the server to start answering before
-    /// it counts as unreachable (15 seconds by default). Other requests, and
-    /// bodies once they've started (uploads, playback, events), aren't timed.
+    /// How long a page load waits for the server to start answering, 15
+    /// seconds by default. Other requests, and bodies once they've started
+    /// (uploads, playback, events), aren't timed.
     pub page_timeout: Option<Duration>,
     /// Called when loading a page (a navigation, not an API call or a cover)
     /// can't reach the server, gets 502, 503 or 504 from it, or would be
@@ -103,22 +93,18 @@ pub struct Options {
     /// text, or passes the server's page on; the app can show its fallback
     /// page instead.
     pub on_unreachable: Option<Arc<dyn Fn(Unreachable) + Send + Sync>>,
-    /// Called when the server refuses the app's own `Authorization`
-    /// ([`Upstream::with_authorization`]): its token isn't valid any more,
-    /// as after the device was removed on the server. That is a 401 whose
-    /// `WWW-Authenticate` says `invalid_token`, to a request that carried
-    /// the token; another 401 (a wrong password at the server's login, say)
-    /// isn't about the token. It's given the server as the request went to
-    /// it, token and all, and may be called once for each request refused;
-    /// the answer goes on to the page as it is.
+    /// Called when the server refuses the app's own `Authorization`, as after
+    /// the device was removed there: a 401 whose `WWW-Authenticate` says
+    /// `invalid_token`, to a request that carried the token. Another 401 (a
+    /// wrong password at the server's login, say) isn't about the token.
+    /// It's given the server as the request went to it, token and all, and
+    /// may be called once for each request refused.
     pub on_rejected: Option<Arc<dyn Fn(Upstream) + Send + Sync>>,
-    /// The app's commands for the server's pages, which the proxy answers
-    /// under [`APP_PATH`] and says it has in [`APP_HEADER`]. Without them it
-    /// has none, and doesn't say so; the path is never forwarded either way.
+    /// The app's commands for the server's pages. Without them, the proxy
+    /// doesn't send [`APP_HEADER`], and still never forwards [`APP_PATH`].
     pub commands: Option<Arc<dyn AppCommands>>,
-    /// What this computer holds of the server's Library: a track it holds
-    /// is played from its own disk instead of the server's (see
-    /// [`LocalFiles`]). Without it, everything comes from the server.
+    /// This computer's copy of the server's Library, which tracks are played
+    /// from. Without it, everything comes from the server.
     pub local: Option<Arc<dyn LocalFiles>>,
 }
 
@@ -138,8 +124,7 @@ impl fmt::Debug for Proxy {
 }
 
 impl Proxy {
-    /// Listens on 127.0.0.1, on the preferred port or a random one, and
-    /// serves for as long as the tokio runtime runs.
+    /// Serves for as long as the tokio runtime runs.
     pub async fn start(mut options: Options) -> io::Result<Self> {
         let bind = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
         let listener = match bind(options.port.unwrap_or(0)).await {
@@ -177,7 +162,6 @@ impl Proxy {
         Ok(Self { shared })
     }
 
-    /// The address it listens on: 127.0.0.1 and its port.
     pub fn addr(&self) -> SocketAddr {
         self.shared.addr
     }
@@ -199,15 +183,13 @@ impl Proxy {
         self.shared.upstream().as_deref().cloned()
     }
 
-    /// Switches to another server, or to none. Requests already under way
-    /// finish with the old one. Each server's cookies stay its own.
+    /// Requests already under way finish with the old server.
     pub fn set_upstream(&self, upstream: Option<Upstream>) {
         *self.shared.upstream.write().expect("upstream lock") = upstream.map(Arc::new);
     }
 
     /// Whether `upstream` is a coversync server the app can use: its
-    /// `/api/hello` (open without a login) says `"app": "coversync"`. A
-    /// redirect, an error, or anything else is refused, saying why. Doesn't
+    /// `/api/hello` (open without a login) says `"app": "coversync"`. Doesn't
     /// change which server the proxy uses.
     pub async fn check(&self, upstream: &Upstream) -> Result<(), Unreachable> {
         let shared = &self.shared;
@@ -246,9 +228,7 @@ impl Proxy {
 /// inventory are the longest.
 const ANSWER_LIMIT: usize = 16 * 1024 * 1024;
 
-/// Sends `req` to `upstream` for the app itself and returns the whole
-/// answer, if it has come within `timeout` and isn't longer than
-/// [`ANSWER_LIMIT`].
+/// Sends `req` for the app itself. `timeout` is for the whole answer.
 async fn ask(
     client: &HttpsClient,
     upstream: &Upstream,
@@ -283,7 +263,6 @@ struct Shared {
     options: Options,
     /// In the entry URL; traded for the cookie.
     secret: String,
-    /// The proxy's cookie: `coversync-app-<port>`.
     cookie_name: String,
     cookie: String,
     addr: SocketAddr,
@@ -371,7 +350,6 @@ impl Shared {
         tracing::debug!("{method} {url} -> {}", res.status());
         let (mut parts, body) = res.into_parts();
         cookies.take(&server, &mut parts.headers);
-        // The app's token, refused: the device was removed on the server.
         if parts.status == StatusCode::UNAUTHORIZED
             && upstream.authorization().is_some()
             && let Some(handler) = &self.options.on_rejected
@@ -437,7 +415,6 @@ async fn handle(State(proxy): State<Arc<Shared>>, req: Request) -> Response {
     if from_elsewhere(req.headers(), &proxy.origin) {
         return pages::forbidden();
     }
-    // The app's own path, whatever the server's prefix: never forwarded.
     if app::reserved(path) {
         return app::answer(
             proxy.options.commands.as_ref(),
@@ -456,7 +433,6 @@ async fn handle(State(proxy): State<Arc<Shared>>, req: Request) -> Response {
         }
         return pages::text(StatusCode::NOT_FOUND, "Not found.");
     }
-    // A track this computer holds a copy of is played from the copy.
     if let Some(local) = &proxy.options.local
         && let Some(track) = path
             .strip_prefix(upstream.prefix())
@@ -469,8 +445,8 @@ async fn handle(State(proxy): State<Arc<Shared>>, req: Request) -> Response {
             timeout: proxy.page_timeout(),
         };
         let found = tokio::task::spawn_blocking(move || local.track(track, &asker)).await;
-        if let Ok(Some(file)) = found {
-            return local::serve(file, req.method(), req.headers());
+        if let Ok(Some(path)) = found {
+            return local::serve(path, req).await;
         }
     }
     proxy.forward(&upstream, req).await
@@ -490,7 +466,6 @@ fn from_elsewhere(headers: &axum::http::HeaderMap, own: &str) -> bool {
     foreign_origin || foreign_site
 }
 
-/// The entry URL's `k`.
 fn entry_key(query: Option<&str>) -> Option<&str> {
     query?.split('&').find_map(|pair| pair.strip_prefix("k="))
 }

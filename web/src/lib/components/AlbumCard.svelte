@@ -12,28 +12,30 @@
 
 	interface Props {
 		album: Album;
-		/** The card's width in px, so the browser fetches a sharp enough cover. */
+		/** Only its cover, for a card far off screen: quick to build. */
+		bare?: boolean;
+		/** In px, so the browser fetches a sharp enough cover. */
 		width: number;
 		onopen: (album: Album, cover: HTMLElement) => void;
 		onplay: (album: Album) => void;
-		/** Open the album's context menu at a viewport position. */
+		/** `x` and `y` are in the viewport. */
 		onmenu: (album: Album, x: number, y: number) => void;
-		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `title` as tooltip. */
+		/** A warning badge, e.g. "Genre" or "3 missing", and its tooltip. */
 		flag?: { text: string; title: string } | null;
-		/** Albums are being selected: a click selects this one rather than opening it. */
+		/** A click selects the album rather than opening it. */
 		selecting?: boolean;
-		/** Selected. */
 		checked?: boolean;
 		/**
-		 * Select or deselect it, on a click while selecting, or a Ctrl, ⌘ or
-		 * Shift click (which starts selecting); none where albums can't be.
+		 * Select or deselect it: on a click while selecting, or a Ctrl, ⌘ or Shift click.
+		 * Absent where albums can't be.
 		 */
 		onselect?: (album: Album, e: MouseEvent) => void;
-		/** Its tags are being saved, or it's waiting its turn (see TagSaves). */
+		/** Its tags are being saved, or wait their turn (see TagSaves). */
 		busy?: 'waiting' | 'saving' | null;
 	}
 	let {
 		album,
+		bare = false,
 		width,
 		onopen,
 		onplay,
@@ -54,19 +56,11 @@
 		}
 	}
 
-	function menuKey(e: KeyboardEvent) {
-		if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
-			e.preventDefault();
-			const r = cover.getBoundingClientRect();
-			onmenu(album, r.left + r.width / 2, r.top + r.height / 2);
-		}
-	}
-
 	let loaded = $state(false);
 	let cached = $state(false);
-	/** The cover shown, and the sign-in it was asked for under. */
-	let version = $derived(`${session.generation} ${album.cover_version}`);
-	/** The one that failed to load: new art, or signing back in, is worth another try. */
+	/** The cover shown, the sign-in it was asked for under, and whether that was from far off screen. */
+	let version = $derived(`${session.generation} ${album.cover_version} ${bare}`);
+	/** The one that failed to load: new art, signing back in, or coming near is worth another try. */
 	let failed = $state<string | null>(null);
 	let cover: HTMLElement;
 	let playing = $derived(player.album?.id === album.id && player.playing);
@@ -78,7 +72,10 @@
 	style:--cover={album.color}
 	oncontextmenu={(e) => {
 		e.preventDefault();
-		onmenu(album, e.clientX, e.clientY);
+		// For the Menu key (button 0), Firefox gives a spot that leaves out the cell's transform.
+		const r = cover.getBoundingClientRect();
+		if (e.button) onmenu(album, e.clientX, e.clientY);
+		else onmenu(album, r.left + r.width / 2, r.top + r.height / 2);
 	}}
 >
 	<div class="art">
@@ -86,12 +83,15 @@
 			class={['cover', { loaded, cached }]}
 			bind:this={cover}
 			onclick={click}
-			onkeydown={menuKey}
 			aria-label="{selecting ? 'Select' : 'Open'} {album.title} by {album.artist}"
 			aria-pressed={selecting ? checked : undefined}
 			aria-haspopup="menu"
 		>
 			{#if album.has_cover && failed !== version}
+				<!-- Decoded along with the drawing of the card, off the page's thread. With "async", Chromium
+				     draws the card without its cover first and adds it in a second drawing, which could go
+				     missing when a fast scroll stopped abruptly: the cover stayed blank until its card was
+				     hovered. -->
 				<img
 					src={coverUrl(album, 256)}
 					srcset="{coverUrl(album, 256)} 256w, {coverUrl(album, 512)} 512w, {coverUrl(
@@ -100,61 +100,59 @@
 					)} 1024w"
 					sizes="{Math.ceil(width)}px"
 					alt=""
-					loading="lazy"
-					decoding="async"
-					onload={(e) => {
-						const show = () => (loaded = true);
-						// Shown only once decoded. Chromium otherwise draws the card without the
-						// cover first and adds it when the decoding is done, and that second drawing
-						// could go missing when a fast scroll stopped abruptly (at the top of the
-						// list, or under a new touch): a cover shown without a fade stayed blank
-						// until its card was hovered.
-						(e.currentTarget as HTMLImageElement).decode().then(show, show);
-					}}
+					decoding="sync"
+					onload={() => (loaded = true)}
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
-						// Cards are rebuilt as the grid scrolls; covers already in the
-						// browser's cache show at once instead of fading in again.
+						failed = null;
+						// Cards are rebuilt as the grid scrolls: covers in the browser's cache
+						// show at once instead of fading in again.
 						if (img.complete && img.naturalWidth) cached = loaded = true;
 					}}
 				/>
 			{:else}
 				<span class="placeholder" aria-hidden="true"><Disc3 size={40} strokeWidth={1.25} /></span>
 			{/if}
-			{#if flag}
-				<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
-					<CircleAlert size={13} strokeWidth={2.2} />
-					{flag.text}
-				</span>
-			{/if}
-			{#if playing}
-				<span class="now cover-colors" aria-hidden="true"><AudioLines size={18} /></span>
-			{/if}
-			{#if busy === 'saving'}
-				<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
-					<LoaderCircle size={22} />
-				</span>
-			{/if}
-			{#if selecting}
-				<span class="check" aria-hidden="true" transition:scale={{ start: 0.5, duration: 180 }}>
-					{#if checked}<Check size={14} strokeWidth={3} />{/if}
-				</span>
+			{#if !bare}
+				{#if flag}
+					<span class="flag" data-tip={flag.title} transition:scale={{ start: 0.6, duration: 220 }}>
+						<CircleAlert size={13} strokeWidth={2.2} />
+						{flag.text}
+					</span>
+				{/if}
+				{#if playing}
+					<span class="now cover-colors" aria-hidden="true"><AudioLines size={18} /></span>
+				{/if}
+				{#if busy === 'saving'}
+					<span class="saving" data-tip="Saving tags…" transition:fade={{ duration: 180 }}>
+						<LoaderCircle size={22} />
+					</span>
+				{/if}
+				{#if selecting}
+					<span class="check" aria-hidden="true" transition:scale={{ start: 0.5, duration: 180 }}>
+						{#if checked}<Check size={14} strokeWidth={3} />{/if}
+					</span>
+				{/if}
 			{/if}
 		</button>
-		<button
-			class={['play', { visible: playing }]}
-			onclick={() => onplay(album)}
-			aria-label="Play {album.title}"
-		>
-			<Play size={18} fill="currentColor" strokeWidth={0} />
-		</button>
+		{#if !bare}
+			<button
+				class={['play', { visible: playing }]}
+				onclick={() => onplay(album)}
+				aria-label="Play {album.title}"
+			>
+				<Play size={18} fill="currentColor" strokeWidth={0} />
+			</button>
+		{/if}
 	</div>
-	<div class="meta">
-		<button class="title" onclick={click} tabindex="-1">{album.title}</button>
-		<div class="artist">
-			{album.artist}{#if album.year}<span class="year">{` · ${album.year}`}</span>{/if}
+	{#if !bare}
+		<div class="meta">
+			<button class="title" onclick={click} tabindex="-1">{album.title}</button>
+			<div class="artist">
+				{album.artist}{#if album.year}<span class="year">{` · ${album.year}`}</span>{/if}
+			</div>
 		</div>
-	</div>
+	{/if}
 </article>
 
 <style>
@@ -178,7 +176,7 @@
 		border-radius: var(--radius);
 		overflow: hidden;
 		background: var(--tint);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+		box-shadow: 0 1px 2px rgb(0 0 0 / calc(0.3 * var(--depth)));
 		transition:
 			box-shadow 380ms var(--ease-out),
 			scale 220ms var(--ease-out);
@@ -194,30 +192,19 @@
 	.card:hover .cover,
 	.card:focus-within .cover {
 		box-shadow:
-			0 18px 40px -14px color-mix(in oklab, var(--glow) 55%, transparent),
-			0 6px 16px -6px rgb(0 0 0 / 0.5);
+			0 18px 40px -14px color-mix(in oklab, var(--glow) calc(55% * var(--depth)), transparent),
+			0 6px 16px -6px rgb(0 0 0 / calc(0.5 * var(--depth)));
 	}
 	img {
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
 		display: block;
-		/* The tint .cover already shows, under an opaque cover: no visible change.
-		   In WebKitGTK (the Linux desktop app then), a background keeps a cover that's
-		   fading in from becoming a layer holding just the image, which WebKit
-		   decodes on the page's main thread and uploads on the thread that
-		   composites each frame. With it, covers decode on WebKit's decoding
-		   thread and are painted with the rest of the page. A border radius
-		   would do the same there, but antialiases the corners twice. */
-		background: var(--tint);
-		/* Covers fade in by opacity alone, so that they can while the grid scrolls
-		   too. They used to sharpen from a blur and settle from a slight zoom as
-		   well, and the zoom cost frames when a fast scroll brought in rows of them:
-		   in the desktop app, four fast two-finger scrolls had 27-32 late frames in
-		   about 800-1040 with the zoom (blurred or not), 4-9 with the blur alone,
-		   some of them several refreshes long, and 3-6 with opacity alone, as many
-		   as with no fade at all. */
 		opacity: 0;
+	}
+	/* Only with the cards of the grid's first render (see AlbumGrid), and by opacity alone: a zoom
+	   cost many frames in a fast scroll, and a blur a few long ones. */
+	:global(.rise) img {
 		transition: opacity 520ms var(--ease-out);
 	}
 	.loaded img {
@@ -243,11 +230,11 @@
 		display: grid;
 		place-items: center;
 		padding-left: 2px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		/* Dark ink on the dark theme's pale glow, white on the light theme's deep glow. */
 		color: var(--accent-ink);
 		background: var(--glow);
-		box-shadow: 0 8px 20px -6px rgb(0 0 0 / 0.6);
+		box-shadow: 0 8px 20px -6px rgb(0 0 0 / calc(0.6 * var(--depth)));
 		opacity: 0;
 		transform: translateY(8px) scale(0.6);
 		transition:
@@ -263,7 +250,7 @@
 	.card .play:hover {
 		transform: scale(1.08);
 	}
-	/* While selecting, a click selects: no play button, and a tick box over the cover. */
+	/* No play button, and a tick box over the cover. */
 	.selecting .play {
 		display: none;
 	}
@@ -275,11 +262,11 @@
 		place-items: center;
 		width: 24px;
 		height: 24px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 2px solid rgb(255 255 255 / 0.92);
 		background: rgb(0 0 0 / 0.3);
 		color: var(--accent-ink);
-		box-shadow: 0 2px 8px rgb(0 0 0 / 0.4);
+		box-shadow: 0 2px 8px rgb(0 0 0 / calc(0.4 * var(--depth)));
 		transition:
 			background 160ms,
 			border-color 160ms;
@@ -293,7 +280,7 @@
 		outline: 3px solid var(--accent);
 		outline-offset: 3px;
 	}
-	/* Saving tags (see TagSaves): dimmed while waiting its turn, a spinner while saved. */
+	/* Dimmed while waiting its turn, a spinner while saved. */
 	.waiting .cover {
 		opacity: 0.55;
 	}
@@ -322,12 +309,12 @@
 		align-items: center;
 		gap: 5px;
 		padding: 3px 8px 3px 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 11.5px;
 		font-weight: 600;
 		color: hsl(40 95% 72%);
 		background: rgb(20 16 6 / 0.72);
-		backdrop-filter: blur(8px);
+		backdrop-filter: blur(calc(8px * var(--depth)));
 		box-shadow: inset 0 0 0 1px hsl(40 90% 60% / 0.35);
 		white-space: nowrap;
 		overflow: hidden;
@@ -339,12 +326,12 @@
 		bottom: 10px;
 		display: flex;
 		padding: 5px 6px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		/* It is dark in both themes, so it takes the dark one's accent. */
 		color-scheme: dark;
 		color: var(--glow);
 		background: rgb(0 0 0 / 0.75);
-		backdrop-filter: blur(8px);
+		backdrop-filter: blur(calc(8px * var(--depth)));
 	}
 
 	.meta {

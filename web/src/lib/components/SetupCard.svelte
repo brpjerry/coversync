@@ -4,14 +4,12 @@
 	import { fly } from 'svelte/transition';
 
 	interface Props {
-		/** The title's id. */
 		id: string;
 		icon: Component<{ size?: number }>;
 		title: string;
 		description?: string | Snippet;
-		/** A button beside the title. */
 		action?: Snippet;
-		/** How long after the first card it comes in, in ms. */
+		/** In ms, so cards come in one after another. */
 		delay?: number;
 		children: Snippet;
 	}
@@ -36,10 +34,10 @@
 
 <style>
 	.card {
-		border-radius: 22px;
+		border-radius: min(22px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+		box-shadow: 0 1px 2px rgb(0 0 0 / calc(0.2 * var(--depth)));
 		overflow: clip;
 	}
 	.card-head {

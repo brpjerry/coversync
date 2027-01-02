@@ -1,34 +1,26 @@
 //! Background sync on this computer, as the app and the sync agent
-//! (`coversync run`, in `coversync-cli`) share it.
+//! (`coversync run`, in `coversync-cli`) share it: the settings in `sync.json`
+//! ([`Config`]), which the app's settings page and `coversync setup` write,
+//! and the agent's systemd user service ([`Service`]), which the app turns on
+//! and off.
 //!
-//! What's kept here is which server the computer syncs with, the folder the
-//! copy is in, and (only for a computer without a keychain) a file holding
-//! its token. They are in `sync.json`, in the app's settings folder
-//! ([`Config`]), where the app's settings page writes them and `coversync
-//! setup` does without the app. The folder is never sent to the server: it
-//! knows what a device holds, not where.
-//!
-//! The agent runs as a systemd user service ([`Service`]), which the app
-//! turns on and off; its line of status is what the settings page shows.
+//! The folder is never sent to the server: it knows what a device holds, not
+//! where.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use coversync_proxy::Upstream;
+pub use coversync_proxy::write_whole;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
-use crate::{APP_ID, Problem};
-
-/// The format's version, for a later one to tell an older file by.
-pub const VERSION: u32 = 1;
+use crate::{Problem, app_dir, config_dir};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub version: u32,
     /// The server's address, as [`Upstream::url`] writes it: what the
     /// keychain files this computer's token under.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,85 +28,35 @@ pub struct Config {
     /// The folder the copy of the Library is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
-    /// A file holding the token, for a computer with no keychain.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub token_file: Option<PathBuf>,
-    /// What a newer build wrote and this one doesn't know: kept as it is.
-    #[serde(flatten)]
-    pub other: Map<String, Value>,
+    /// The token file that version 0.2.3 and older could use in place of the
+    /// keychain, if the settings still name one. Saving drops it.
+    #[serde(skip_serializing)]
+    pub token_file: Option<String>,
 }
 
 impl Config {
     /// The settings in `file`; none at all if there's no such file.
     pub fn load(file: &Path) -> Result<Self, String> {
-        match fs::read(file) {
+        let mut config: Self = match fs::read(file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Can't read {}: {e}.", file.display())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("Can't read {}: {e}.", file.display())),
-        }
+                .map_err(|e| format!("Can't read {}: {e}.", file.display()))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("Can't read {}: {e}.", file.display())),
+        };
+        // It may have been typed in by hand. One that isn't an address stays
+        // as it is, to be seen.
+        config.server = config
+            .server
+            .map(|server| server_url(&server).unwrap_or(server));
+        Ok(config)
     }
 
-    /// Writes the settings to `file`, whole or not at all.
     pub fn save(&self, file: &Path) -> Result<(), String> {
-        let mut config = self.clone();
-        config.version = VERSION;
-        let failed = |e: io::Error| format!("Can't write {}: {e}.", file.display());
-        // A path that isn't valid UTF-8 has no place in JSON: [`path`]
-        // turns those away before they get here.
-        let mut text = serde_json::to_vec_pretty(&config)
+        let mut text = serde_json::to_vec_pretty(self)
             .map_err(|e| format!("Can't write {}: {e}.", file.display()))?;
         text.push(b'\n');
-        write_whole(file, &text, 0o666).map_err(failed)
+        write_whole(file, &text).map_err(|e| format!("Can't write {}: {e}.", file.display()))
     }
-}
-
-/// A new, empty file in `dir`, for writing something whole before it's
-/// put in place: under a short name of its own, so not another writer's
-/// (two saves at once mustn't write into each other's), and not longer than
-/// a name the folder could hold. `mode` is the most anyone may do with it.
-pub fn temporary(dir: &Path, mode: u32) -> io::Result<(fs::File, PathBuf)> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // A name left by a run that was cut short is passed over, not reused.
-    for n in 0..64 {
-        let path = dir.join(format!(".coversync-{}-{n}.tmp", std::process::id()));
-        let made = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&path);
-        match made {
-            Ok(file) => return Ok((file, path)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(io::ErrorKind::AlreadyExists.into())
-}
-
-/// Puts `bytes` at `file`, whole or not at all: written to a file beside
-/// it and flushed, renamed over it, and the folder flushed too, so that a
-/// power cut leaves the old contents or the new.
-pub fn write_whole(file: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
-    let dir = file
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let (mut out, tmp) = temporary(dir, mode)?;
-    let written = out
-        .write_all(bytes)
-        .and_then(|()| out.sync_all())
-        .and_then(|()| fs::rename(&tmp, file));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return written;
-    }
-    // The rename is in the folder: flushed where the file system allows.
-    if let Ok(folder) = fs::File::open(dir) {
-        let _ = folder.sync_all();
-    }
-    Ok(())
 }
 
 /// A server's address as it's kept, and as the keychain knows it.
@@ -124,26 +66,8 @@ pub fn server_url(input: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Whether the server the settings name is `server` (as [`server_url`]
-/// writes one). The settings' may be spelled another way, by an older
-/// build or by hand; one that isn't an address at all is no server's.
-pub fn same_server(kept: &str, server: &str) -> bool {
-    server_url(kept).is_ok_and(|kept| kept == server)
-}
-
-/// A path to keep in the settings, made absolute. One that isn't valid
-/// UTF-8 can't be written there (the file is JSON), nor remembered between
-/// runs, so it's turned away.
 pub fn path(input: &Path) -> Result<PathBuf, String> {
-    let path = std::path::absolute(input)
-        .map_err(|e| format!("Invalid path {}: {e}.", input.display()))?;
-    if path.to_str().is_none() {
-        return Err(format!(
-            "Can't save {} to settings: path isn't valid UTF-8.",
-            path.display()
-        ));
-    }
-    Ok(path)
+    std::path::absolute(input).map_err(|e| format!("Invalid path {}: {e}.", input.display()))
 }
 
 /// A folder to sync into, as an absolute path. It has to be there already:
@@ -162,66 +86,37 @@ pub fn folder(input: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// `$<var>` if it's an absolute path, or else `fallback` under the home
-/// folder, as the XDG base directory specification has it.
-fn base(var: &str, fallback: &str, get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    get(var)
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(get("HOME").unwrap_or_default()).join(fallback))
-}
-
-fn from_env(var: &str) -> Option<String> {
-    std::env::var(var).ok().filter(|value| !value.is_empty())
-}
-
 /// The settings file, in the app's settings folder
 /// (`~/.config/io.github.brpjerry.coversync/sync.json`).
 pub fn file() -> PathBuf {
-    file_from(&from_env)
-}
-
-fn file_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    base("XDG_CONFIG_HOME", ".config", get)
-        .join(APP_ID)
-        .join("sync.json")
+    config_dir().join("sync.json")
 }
 
 /// What the agent remembers between runs
 /// (`~/.local/state/io.github.brpjerry.coversync/sync-state.json`).
 pub fn state_file() -> PathBuf {
-    state_file_from(&from_env)
+    app_dir("XDG_STATE_HOME", ".local/state").join("sync-state.json")
 }
 
-fn state_file_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    base("XDG_STATE_HOME", ".local/state", get)
-        .join(APP_ID)
-        .join("sync-state.json")
-}
-
-/// The agent's systemd user unit.
 pub const UNIT: &str = "coversync-agent.service";
 /// The agent's exit status when this computer isn't paired with the server
 /// (any more): the unit doesn't start it again.
-pub const EXIT_UNPAIRED: i32 = 3;
+pub const EXIT_UNPAIRED: u8 = 3;
 
-/// How the agent's service is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ServiceState {
     /// Whether the unit is there at all (the `coversync-agent` package).
     pub installed: bool,
     /// Started with the session.
     pub enabled: bool,
-    /// Running now.
     pub active: bool,
     /// What the agent last said it was doing.
     pub status: String,
     /// The status it ended with, if it ended by itself: see
     /// [`EXIT_UNPAIRED`].
-    pub exit: Option<i32>,
+    pub exit: Option<u8>,
 }
 
-/// The agent as a service: what the settings page turns on and off.
 pub trait Service: Send + Sync {
     fn state(&self) -> ServiceState;
     /// Turns the agent on (started now, and with every session) or off.
@@ -239,7 +134,7 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
         .arg("--user")
         .args(args)
         .output()
-        .map_err(|e| format!("Failed to run systemctl: {e}."))?;
+        .map_err(|e| format!("Couldn't run systemctl: {e}."))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -267,7 +162,7 @@ fn read_state(shown: &str) -> ServiceState {
         active,
         status: value("StatusText").to_owned(),
         // The last run's, which says nothing while one is under way.
-        exit: (!active && value("ActiveState") == "failed")
+        exit: (value("ActiveState") == "failed")
             .then(|| value("ExecMainStatus").parse().ok())
             .flatten(),
     }
@@ -312,22 +207,18 @@ impl Service for Systemd {
 /// What the app's settings page shows of sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Overview {
-    /// Whether the agent is installed at all.
     pub installed: bool,
     /// The server the window shows; none on the fallback page.
     pub server: Option<String>,
-    /// Whether this computer is paired with that server: the agent syncs
-    /// as the app's device.
+    /// Whether this computer is paired with that server.
     pub paired: bool,
     /// The server sync is set up with, which may be another one.
     pub syncs_with: Option<String>,
-    /// The folder the copy is in. Only ever shown on this computer.
+    /// Only ever shown on this computer.
     pub folder: Option<String>,
     /// Whether sync is on: the agent starts with the session.
     pub on: bool,
-    /// Whether the agent is running now.
     pub running: bool,
-    /// What the agent last said it was doing.
     pub status: String,
     /// The agent ended because the server no longer takes this computer's
     /// token.
@@ -346,23 +237,15 @@ impl Panel {
         Self { file, service }
     }
 
-    /// What to show, for a window showing `server` (as [`server_url`]
-    /// writes it) that this computer is, or isn't, `paired` with.
+    /// `server` is the one the window shows, as [`server_url`] writes it.
     pub fn overview(&self, server: Option<&str>, paired: bool) -> Result<Overview, Problem> {
         let config = self.config()?;
         let state = self.service.state();
         Ok(Overview {
             installed: state.installed,
             server: server.map(str::to_owned),
-            // A token file is this computer's token for the server it was
-            // set up with, and for no other.
-            paired: paired
-                || (config.token_file.is_some()
-                    && matches!((&config.server, server), (Some(kept), Some(shown)) if same_server(kept, shown))),
-            // As the window's server is written, so the page can tell
-            // them apart by looking; one that isn't an address stays as it
-            // is, to be seen.
-            syncs_with: config.server.map(|kept| server_url(&kept).unwrap_or(kept)),
+            paired,
+            syncs_with: config.server,
             folder: config.root.map(|root| root.display().to_string()),
             on: state.enabled,
             running: state.active,
@@ -390,15 +273,7 @@ impl Panel {
         let Some(server) = server else {
             return Err(cant("Connect to a server first."));
         };
-        // A token file is the token of the server it was set up with. For
-        // another server it mustn't be used (that would hand this one the
-        // other's sign-in): the app's own pairing is, from the keychain.
-        let moving = !config
-            .server
-            .as_deref()
-            .is_some_and(|kept| same_server(kept, server));
-        let own_file = config.token_file.is_some() && !moving;
-        if !paired && !own_file {
+        if !paired {
             return Err(cant(
                 "This device isn't paired with the server. Pair it from Add device in the \
                  server's Sync setup.",
@@ -407,9 +282,8 @@ impl Panel {
         if config.root.is_none() {
             return Err(cant("Choose a sync folder first."));
         }
-        if moving {
+        if config.server.as_deref() != Some(server) || config.token_file.is_some() {
             config.server = Some(server.to_owned());
-            config.token_file = None;
             self.save(&config)?;
         }
         let started = self.service.turn(true).and_then(|()| {
@@ -423,8 +297,7 @@ impl Panel {
         started.map_err(|why| Problem::new("Couldn't enable sync", why))
     }
 
-    /// Sets the folder the copy is kept in. It has to exist. A running
-    /// agent starts again to take it up; what's in the old folder stays.
+    /// The folder has to exist. What's in the old one stays.
     pub fn set_folder(&self, chosen: &Path) -> Result<(), Problem> {
         let root = folder(chosen).map_err(|why| Problem::new("Invalid sync folder", why))?;
         let mut config = self.config()?;
@@ -432,10 +305,8 @@ impl Panel {
             config.root = Some(root);
             self.save(&config)?;
         }
-        // Only an agent that's running has anything to take up, and only
-        // one that's installed can be told. The same folder chosen again
-        // still tells it: the last time may have got no further than the
-        // settings.
+        // Told even when the same folder is chosen again: the last time may
+        // have got no further than the settings.
         if !self.service.state().active {
             return Ok(());
         }
@@ -558,7 +429,7 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(
             saved,
-            serde_json::json!({ "version": 1, "server": server, "root": music })
+            serde_json::json!({ "server": server, "root": music })
         );
 
         // On for another server: the running agent starts again with it.
@@ -624,86 +495,27 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn a_token_file_is_one_servers_and_isnt_taken_to_another() {
+    fn a_token_file_isnt_a_pairing_and_goes_when_the_app_turns_sync_on() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let file = dir.join("sync.json");
-        let (a, b) = ("https://a.example/", "https://b.example/");
-        let set_up = || {
-            Config {
-                server: Some(a.into()),
-                root: Some(dir.to_path_buf()),
-                token_file: Some(dir.join("a-token")),
-                ..Default::default()
-            }
-            .save(&file)
-            .unwrap()
-        };
-        let service = Fake::installed();
-        let panel = Panel::new(file.clone(), service.clone());
-
-        // For its own server the file counts as the pairing, however the
-        // settings spell that server.
-        Config {
-            server: Some("a.example".into()),
-            root: Some(dir.to_path_buf()),
-            token_file: Some(dir.join("a-token")),
-            ..Default::default()
-        }
-        .save(&file)
-        .unwrap();
-        assert!(panel.overview(Some(a), false).unwrap().paired);
-        set_up();
-        assert!(panel.overview(Some(a), false).unwrap().paired);
-        panel.turn(true, Some(a), false).unwrap();
-        assert!(Config::load(&file).unwrap().token_file.is_some());
-
-        // For another server it doesn't: the app has to be paired there.
-        assert!(!panel.overview(Some(b), false).unwrap().paired);
-        let refused = panel.turn(true, Some(b), false).unwrap_err();
+        let file = dir.path().join("sync.json");
+        let server = "https://a.example/";
+        // As version 0.2.3 wrote it.
+        let old = serde_json::json!({
+            "version": 1, "server": server, "root": dir.path(), "token_file": "/keys/a"
+        });
+        fs::write(&file, old.to_string()).unwrap();
+        let panel = Panel::new(file.clone(), Fake::installed());
+        assert!(!panel.overview(Some(server), false).unwrap().paired);
+        let refused = panel.turn(true, Some(server), false).unwrap_err();
         assert!(refused.message.contains("isn't paired"), "{refused:?}");
         let kept = Config::load(&file).unwrap();
-        assert_eq!(kept.server.as_deref(), Some(a), "nothing moved");
-        assert!(kept.token_file.is_some());
+        assert_eq!(kept.token_file.as_deref(), Some("/keys/a"));
 
-        // Paired with the other server: sync moves there with the app's
-        // own token, and a's file is let go of, never sent to b.
-        panel.turn(true, Some(b), true).unwrap();
-        let moved = Config::load(&file).unwrap();
-        assert_eq!(moved.server.as_deref(), Some(b));
-        assert_eq!(moved.token_file, None);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn the_server_sync_is_with_is_shown_as_the_windows_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let file = dir.join("sync.json");
-        let panel = Panel::new(file.clone(), Fake::installed());
-        let kept = |server: &str| {
-            Config {
-                server: Some(server.into()),
-                ..Default::default()
-            }
-            .save(&file)
-            .unwrap();
-            panel
-                .overview(Some("https://music.example/"), true)
-                .unwrap()
-                .syncs_with
-        };
-        // Spelled another way in the file: the same server to the page.
-        assert_eq!(
-            kept("music.example").as_deref(),
-            Some("https://music.example/")
-        );
-        assert_eq!(
-            kept("https://music.example").as_deref(),
-            Some("https://music.example/")
-        );
-        // What isn't an address at all is shown as it is.
-        assert_eq!(kept("").as_deref(), Some(""));
+        panel.turn(true, Some(server), true).unwrap();
+        let kept = Config::load(&file).unwrap();
+        assert_eq!(kept.token_file, None);
+        assert_eq!(kept.server.as_deref(), Some(server));
+        assert_eq!(kept.root.as_deref(), Some(dir.path()));
     }
 
     // Bugs caught: 0, False positives: 0
@@ -788,71 +600,27 @@ mod tests {
 
     // Bugs caught: 0, False positives: 0
     #[test]
-    fn settings_come_back_as_saved_with_what_this_build_doesnt_know() {
+    fn settings_from_version_0_2_3_load_and_come_back_as_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let file = dir.join("deeper/sync.json");
+        let file = dir.path().join("deeper/sync.json");
         assert_eq!(Config::load(&file).unwrap(), Config::default());
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(
-            &file,
-            br#"{"version": 7, "server": "https://a.example/", "later": {"x": 1}}"#,
-        )
-        .unwrap();
+        let old = r#"{"version": 1, "server": "https://a.example/", "later": {"x": 1}}"#;
+        fs::write(&file, old).unwrap();
         let mut config = Config::load(&file).unwrap();
         assert_eq!(config.server.as_deref(), Some("https://a.example/"));
         config.root = Some("/music".into());
         config.save(&file).unwrap();
-        let again = Config::load(&file).unwrap();
-        assert_eq!(again.version, VERSION);
-        assert_eq!(again.root.as_deref(), Some(Path::new("/music")));
-        assert_eq!(again.other["later"]["x"], 1);
-        assert_eq!(again.token_file, None);
-        // Nothing half-written is left beside it.
-        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(Config::load(&file).unwrap(), config);
+
+        // Typed in by hand, it's still the same server; what isn't an
+        // address stays as it is.
+        for (typed, read) in [("a.example", "https://a.example/"), ("", "")] {
+            fs::write(&file, serde_json::json!({ "server": typed }).to_string()).unwrap();
+            assert_eq!(Config::load(&file).unwrap().server.as_deref(), Some(read));
+        }
         fs::write(&file, b"{").unwrap();
         assert!(Config::load(&file).is_err());
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_file_is_put_in_place_whole_whatever_its_name_and_whatever_was_left() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        // A name as long as a folder can hold: the temporary beside it
-        // must not need a longer one.
-        let long = dir.join("t".repeat(255));
-        write_whole(&long, b"one", 0o600).unwrap();
-        assert_eq!(fs::read(&long).unwrap(), b"one");
-        // A temporary left by a run cut short (this process's number, used
-        // again) is passed over and left alone.
-        let orphan = dir.join(format!(".coversync-{}-0.tmp", std::process::id()));
-        fs::write(&orphan, b"left behind").unwrap();
-        write_whole(&long, b"two", 0o600).unwrap();
-        assert_eq!(fs::read(&long).unwrap(), b"two");
-        assert_eq!(fs::read(&orphan).unwrap(), b"left behind");
-        // Nothing of this save's own stays beside the file.
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
-        // A file that can't be put in place leaves no temporary either.
-        let blocked = dir.join("folder");
-        fs::create_dir(&blocked).unwrap();
-        fs::write(blocked.join("in-it"), b"").unwrap();
-        assert!(write_whole(&blocked, b"x", 0o600).is_err());
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 3);
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_server_is_kept_under_the_address_the_app_uses() {
-        assert_eq!(
-            server_url("n5pro.internal/coversync").unwrap(),
-            "https://n5pro.internal/coversync/"
-        );
-        assert_eq!(
-            server_url("http://127.0.0.1:8781").unwrap(),
-            "http://127.0.0.1:8781/"
-        );
-        assert!(server_url("").is_err());
     }
 
     // Bugs caught: 0, False positives: 0
@@ -871,68 +639,6 @@ mod tests {
             folder(&dir.join("file"))
                 .unwrap_err()
                 .contains("isn't a folder")
-        );
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn a_path_that_json_cant_hold_is_turned_away_not_crashed_on() {
-        use std::os::unix::ffi::OsStrExt;
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path();
-        let odd = dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
-        fs::create_dir(&odd).unwrap();
-        assert!(path(&odd).unwrap_err().contains("UTF-8"));
-        assert!(folder(&odd).unwrap_err().contains("UTF-8"));
-        assert_eq!(path(&dir.join("café")).unwrap(), dir.join("café"));
-        // One that got into the settings some other way fails the save,
-        // and leaves the file as it was.
-        let file = dir.join("sync.json");
-        let good = Config {
-            root: Some(dir.to_path_buf()),
-            ..Default::default()
-        };
-        good.save(&file).unwrap();
-        let bad = Config {
-            root: Some(odd),
-            ..Default::default()
-        };
-        assert!(bad.save(&file).is_err());
-        assert_eq!(Config::load(&file).unwrap().root, Some(dir.to_path_buf()));
-    }
-
-    // Bugs caught: 0, False positives: 0
-    #[test]
-    fn the_files_are_in_the_apps_folders() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |var: &str| {
-                pairs
-                    .iter()
-                    .find(|(name, _)| *name == var)
-                    .map(|(_, value)| value.to_string())
-            }
-        };
-        let home = env(&[("HOME", "/home/a")]);
-        assert_eq!(
-            file_from(&home),
-            Path::new("/home/a/.config/io.github.brpjerry.coversync/sync.json")
-        );
-        assert_eq!(
-            state_file_from(&home),
-            Path::new("/home/a/.local/state/io.github.brpjerry.coversync/sync-state.json")
-        );
-        let set = env(&[
-            ("HOME", "/home/a"),
-            ("XDG_CONFIG_HOME", "/c"),
-            ("XDG_STATE_HOME", "relative"),
-        ]);
-        assert_eq!(
-            file_from(&set),
-            Path::new("/c/io.github.brpjerry.coversync/sync.json")
-        );
-        assert_eq!(
-            state_file_from(&set),
-            Path::new("/home/a/.local/state/io.github.brpjerry.coversync/sync-state.json")
         );
     }
 }

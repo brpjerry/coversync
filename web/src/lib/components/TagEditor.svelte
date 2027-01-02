@@ -9,13 +9,14 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		api,
+		groupKinds,
 		TagConflict,
 		type AlbumDetail,
 		type AlbumTags,
 		type ImportEdits,
-		type TagKind,
 		type TagWriteResult
 	} from '#lib/api.ts';
+	import { plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import { undoAction } from '#lib/undo-saves.ts';
@@ -43,28 +44,23 @@
 
 	interface Props {
 		detail: AlbumDetail;
-		/** A save, answered; `id` is the album's id as it was. */
+		/** `id` is the album's id before the save. */
 		onsaved: (result: TagWriteResult, id: string) => void;
 		oncancel: () => void;
-		/**
-		 * Inbox albums, which are read-only (no Save): import with the
-		 * current edits applied to the Library copy.
-		 */
+		/** For Inbox albums, which are read-only: import, with the edits on the Library's copy. */
 		onimport?: (edits: ImportEdits) => void;
-		/** Hears whether there are edits that weren't sent, and whether some are being saved. */
+		/** Whether there are edits that weren't sent, and whether some are being saved. */
 		ondraft: (unsaved: boolean, saving: boolean) => void;
-		/** The album changed elsewhere since `detail`: the edits can't be saved. */
+		/** The album changed elsewhere since `detail`, so the edits can't be saved. */
 		outdated: boolean;
 		/**
-		 * A save was refused, as the album changed elsewhere since `detail`. `now` is the
-		 * album as it is now (null when it's gone), and `id` the album's id as it was.
+		 * A save was refused, as the album changed elsewhere since `detail`. `now` is
+		 * the album as it is now (null when it's gone), `id` its id before.
 		 */
 		onrefused: (now: AlbumDetail | null, id: string) => void;
-		/** Read the album again: it changed while its tags were read, perhaps. */
+		/** Read the album again, as it may have changed while its tags were read. */
 		onreload: () => void;
-		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues: Record<string, string[]>;
-		/** Show tracks hidden by Library setup's hide-tracks rules in per-track rows. */
 		showHidden: boolean;
 	}
 	let {
@@ -80,22 +76,14 @@
 		onreload
 	}: Props = $props();
 
-	/** The editor's own names for the fields up front. */
+	/** The editor's own names: it shows the whole date, and has little room for numbers. */
 	const LABEL: Record<string, string> = {
-		album: 'Album',
-		album_artist: 'Album artist',
 		date: 'Date',
-		genre: 'Genre',
 		track_number: '#',
-		disc_number: 'Disc',
-		title: 'Title',
-		artist: 'Artist'
+		disc_number: 'Disc'
 	};
 	const label = (kind: string) => LABEL[kind] ?? setup.label(kind);
-	/**
-	 * The album's collection is picked from Library setup's (see
-	 * CustomTagsSetup), never typed; an Inbox album's in the import dialog.
-	 */
+	/** Picked from Library setup's collections, never typed; an Inbox album's in the import dialog. */
 	const COLLECTION = 'collection';
 	let albumCustom = $derived(
 		setup.saved.custom_tags.filter((c) => c.scope === 'album').map((c) => c.id)
@@ -107,10 +95,7 @@
 	let upfrontAll = $derived([...CORE, ...albumCustom, ...trackCustom]);
 	const WIDE = new Set(['album', 'album_artist']);
 
-	/**
-	 * The album whose values the form holds: Save and Import wait while a newer one's
-	 * tags are read, as the form's tracks are still the older's.
-	 */
+	/** The album whose values the form holds. Save and Import wait while a newer one's tags are read. */
 	let showing = $state.raw<AlbumDetail | null>(null);
 	let tracks = $derived((showing ?? detail).tracks);
 	let ids = $derived(tracks.map((t) => t.id));
@@ -120,21 +105,20 @@
 	let base = $state<Values>({});
 	let form = $state<Values>({});
 	let other = $state<AlbumTags['tracks']>([]);
-	/** Kinds added with "Add a tag", shown though no track has them yet. */
+	/** Added with "Add a tag": shown though no track has them yet. */
 	const added = new SvelteSet<string>();
-	/** Album-wide fields opened to edit each track's value. */
+	/** Album-wide fields opened to edit each track's own value. */
 	const perTrack = new SvelteSet<string>();
-	/** Show all tags is open. */
 	let allTags = $state(false);
 	/** The values being saved. */
 	let sent = $state.raw<Values | null>(null);
 	let loading = $derived(!showing && !failed);
-	/** Reads started: only the latest one's answer counts. */
+	/** Only the latest read's answer counts. */
 	let reads = 0;
 
 	/**
-	 * Read the tags of `detail`. Another version of the album (as saved here, say) is read
-	 * in place: what's shown stays until the new values replace it, and edits stay on top.
+	 * Read the tags of `detail`. Another version of the album is read in place: what's
+	 * shown stays until the new values replace it, and edits stay on top.
 	 */
 	async function load() {
 		const read = ++reads;
@@ -142,15 +126,13 @@
 		const shown = detail;
 		try {
 			const [tags] = await Promise.all([api.albumTags(shown.id), setup.load()]);
-			// A later read (of a newer version, say) answers instead.
 			if (read !== reads) return;
 			// The tag list always has kinds once it's loaded.
 			if (!setup.kinds.length) {
-				failed = 'Could not load tag catalog.';
+				failed = "Couldn't load tag catalog.";
 				return;
 			}
-			// Tracks and values from another version than the one shown (and
-			// saved against) can't be paired.
+			// Tracks and values from different versions can't be paired.
 			if (tags.version !== shown.version) {
 				failed = 'This album was modified while loading its tags. Try again to reload.';
 				return;
@@ -171,7 +153,7 @@
 			// A track the save moved to another album (a new genre, say).
 			if (gone)
 				toast(
-					`Edits made to ${gone === 1 ? '1 track' : `${gone} tracks`} moved to another album by the save couldn't be kept.`,
+					`Edits made to ${plural(gone, 'track')} moved to another album by the save couldn't be kept.`,
 					'error',
 					8000
 				);
@@ -205,26 +187,18 @@
 	let rest = $derived(
 		setup.kinds.filter(({ id }) => !upfrontAll.includes(id) && id !== COLLECTION)
 	);
-	/** Those of them the album has, or was given. */
+	/** Those the album has, or was given. */
 	let extra = $derived.by(() => {
 		const present = kindsIn(base, form);
 		return rest.filter(({ id }) => present.has(id) || added.has(id));
 	});
 	let extraChanged = $derived(extra.filter(({ id }) => anyChanged(id)).length);
-	/** Kinds "Add a tag" offers: those not shown, that can be typed. */
+	/** Kinds "Add a tag" offers. */
 	let addable = $derived(
 		rest.filter((k) => !extra.includes(k) && !setup.notEditable.includes(k.id))
 	);
-	/** The groups that have some of these kinds, each with those. */
-	const grouped = (kinds: TagKind[]) =>
-		setup.groups
-			.map((g) => ({ ...g, kinds: kinds.filter((k) => k.group === g.id) }))
-			.filter((g) => g.kinds.length);
 	let others = $derived(otherTags(other));
-	/**
-	 * A Library album's collections to pick from: Library setup's, and any
-	 * its tracks are in or are to be put in (one removed from setup since).
-	 */
+	/** Library setup's, and any the tracks are in or go in (one removed from setup since). */
 	let collections = $derived(
 		onimport
 			? []
@@ -235,10 +209,7 @@
 					])
 				].filter(Boolean)
 	);
-	/**
-	 * Every track goes in the collection; None ('') takes them out of theirs;
-	 * null ("Differs per track") keeps each one's.
-	 */
+	/** '' takes every track out of its collection; null ("Tracks differ") keeps each one's. */
 	function setCollection(value: string | null) {
 		for (const id of ids) form[id][COLLECTION] = value ?? valueOf(base, id, COLLECTION);
 	}
@@ -256,7 +227,8 @@
 	/** What an album-wide field says when it shows no single value. */
 	function placeholder(kind: string): string {
 		const now = shared(form, ids, kind);
-		if (now === null) return anyChanged(kind) ? 'Differs per track' : 'Mixed (leave blank to keep)';
+		if (now === null)
+			return anyChanged(kind) ? 'Tracks differ' : 'Tracks differ (leave blank to keep)';
 		return now === '' && anyChanged(kind) ? 'Cleared on all tracks' : '';
 	}
 
@@ -266,8 +238,8 @@
 	}
 
 	async function save() {
-		// The album as saved: once answered, `detail` may be another's (the sheet
-		// closed, and another album opened).
+		// Once answered, `detail` may be another album's (the sheet closed, and
+		// another one opened).
 		const album = detail;
 		const id = album.id;
 		// Edits typed while it's saved stay edits.
@@ -278,20 +250,19 @@
 				version: album.version,
 				base_tracks: album.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
 			});
-			const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
-			// Named: another album's toast, with its own Undo, may still be up.
+			// Named, as another album's toast, with its own Undo, may still be up.
 			const { title } = result.album ?? album;
 			toast(
-				`Saved tags to ${files(result.files_written)} of “${title}”` +
+				`Saved tags to ${plural(result.files_written, 'file')} of “${title}”` +
 					(result.files_moved
-						? ` and moved ${files(result.files_moved)} to match the folder structure`
+						? ` and moved ${plural(result.files_moved, 'file')} to match the folder structure`
 						: ''),
 				'success',
 				8000,
 				undoAction([result.save_id])
 			);
 			if (result.warning) toast(result.warning, 'error', 10000);
-			// Saved: no longer a draft, while the album is reloaded with them.
+			// No longer a draft, while the album is read again.
 			base = values;
 			onsaved(result, id);
 		} catch (e) {
@@ -316,7 +287,7 @@
 	{label(kind)}{#if anyChanged(kind)}<i class="dot"></i>{/if}
 {/snippet}
 
-<!-- The field for `kind`: one track's, or the album's, which sets every track's. -->
+<!-- One track's field, or the album's, which sets every track's. -->
 {#snippet input(id: number | null, kind: string, aria: string)}
 	{const of = $derived(id === null ? ids : [id])}
 	{const get = () => shared(form, of, kind) ?? ''}
@@ -399,7 +370,7 @@
 							{value}
 							options={[
 								...(value === null || shared(base, ids, COLLECTION) === null
-									? [{ value: null, label: 'Differs per track' }]
+									? [{ value: null, label: 'Tracks differ' }]
 									: []),
 								{ value: '', label: 'None' },
 								...collections.map((c) => ({ value: c, label: c }))
@@ -466,7 +437,7 @@
 			bind:open={allTags}
 		>
 			<div class="all-tags">
-				{#each grouped(extra) as g (g.id)}
+				{#each groupKinds(setup.groups, extra) as g (g.id)}
 					<div class="group">
 						<h4>{g.label}</h4>
 						{#each g.kinds as { id: kind } (kind)}
@@ -487,7 +458,7 @@
 							value=""
 							options={[
 								{ value: '', label: 'Choose a tag…', disabled: true },
-								...grouped(addable).map((g) => ({
+								...groupKinds(setup.groups, addable).map((g) => ({
 									label: g.label,
 									options: g.kinds.map((k) => ({ value: k.id, label: k.label }))
 								}))
@@ -499,10 +470,7 @@
 				{#if others.length}
 					<div class="group other">
 						<h4>Other file tags</h4>
-						<p class="note">
-							Preserved on save, but read-only here (unrecognized tags, binary/described tags, and
-							secondary tag blocks). Legacy TRACKNUM tags are removed when saving a track number.
-						</p>
+						<p class="note">Read-only here. Kept when you save.</p>
 						<dl>
 							{#each others as o (o.key)}
 								<dt>{o.key}</dt>
@@ -511,7 +479,7 @@
 										{#each o.values as v, n (n)}<span class="value">{v}</span>{/each}
 									{:else}
 										<details>
-											<summary><ChevronRight size={13} /> Differs per track</summary>
+											<summary><ChevronRight size={13} /> Tracks differ</summary>
 											<ul>
 												{#each o.tracks as t (t.id)}
 													{const track = $derived(tracks.find((x) => x.id === t.id)!)}
@@ -606,7 +574,7 @@
 	.dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--accent);
 	}
 	.editor :global(.input)::placeholder {
@@ -691,14 +659,13 @@
 		gap: 8px;
 	}
 
-	/* Each track's value of a field. */
 	.per-track {
 		display: inline-flex;
 		align-items: center;
 		gap: 3px;
 		margin-left: auto;
 		padding: 1px 6px 1px 2px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		font-size: 11.5px;
 		font-weight: 550;
 		color: var(--text-3);
@@ -717,6 +684,9 @@
 		margin-top: 16px;
 	}
 	h4 {
+		display: flex;
+		align-items: center;
+		gap: 6px;
 		margin: 0 0 8px;
 		font-size: 12.5px;
 		font-weight: 600;
@@ -748,7 +718,6 @@
 		font-weight: 500;
 	}
 
-	/* Show all tags. */
 	.all-tags {
 		display: grid;
 		gap: 22px;
@@ -802,7 +771,7 @@
 	.other summary {
 		color: var(--text-3);
 	}
-	/* A key held several times: each value on its own line. */
+	/* A tag with several values: each on its own line. */
 	.other .value {
 		display: block;
 	}
@@ -838,7 +807,7 @@
 			grid-template-columns: 44px 44px minmax(0, 1fr);
 			row-gap: 4px;
 		}
-		/* Under the title, and closer to it than to the next track. */
+		/* Closer to the title above than to the next track. */
 		.col-artist {
 			grid-column: 3;
 		}
@@ -851,7 +820,7 @@
 			grid-template-columns: minmax(0, 1fr);
 		}
 	}
-	/* Phones: a sheet along the bottom edge, summary and buttons on their own rows. */
+	/* A sheet along the bottom edge, summary and buttons on their own rows. */
 	@media (max-width: 600px) {
 		.savebar {
 			bottom: 0;

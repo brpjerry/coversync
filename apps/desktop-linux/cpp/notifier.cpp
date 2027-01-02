@@ -92,7 +92,7 @@ void Notifier::present(QWebEngineNotification *notification)
         if (it == m_shown.end())
             return;
         if (reply.isError()) {
-            std::fprintf(stderr, "coversync: failed to show notification: %s\n", qUtf8Printable(reply.error().message()));
+            std::fprintf(stderr, "coversync: couldn't show notification: %s\n", qUtf8Printable(reply.error().message()));
             dismiss(notification);
             return;
         }
@@ -118,7 +118,6 @@ void Notifier::activationToken(uint id, const QString &token)
         m_shown[notification].token = token;
 }
 
-// The user chose it: the window comes up, and the page hears of the click.
 void Notifier::actionInvoked(uint id, const QString &action)
 {
     QWebEngineNotification *notification = find(id);

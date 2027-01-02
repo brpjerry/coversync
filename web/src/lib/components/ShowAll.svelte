@@ -3,15 +3,15 @@
 	import { slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { count as number } from '#lib/format.ts';
 
 	interface Props {
 		/** e.g. "Show all tags". */
 		label: string;
-		/** How many items are tucked away. */
 		count?: number;
-		/** Hidden items that are selected, e.g. "2 required"; shown while closed. */
+		/** Selected items among the hidden, e.g. "2 required"; shown while closed. */
 		badge?: string;
-		/** Whether it's open, for a parent that keeps it (bind:open). */
+		/** For a parent that keeps it (bind:open). */
 		open?: boolean;
 		children: Snippet;
 	}
@@ -22,7 +22,7 @@
 	<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class={['chev', { open }]}><ChevronRight size={15} /></span>
 		{open ? label.replace(/^Show all/, 'Hide') : label}
-		{#if count !== undefined && !open}<span class="pill tabular">{count}</span>{/if}
+		{#if count !== undefined && !open}<span class="pill tabular">{number(count)}</span>{/if}
 		{#if badge && !open}<span class="pill badge">{badge}</span>{/if}
 	</button>
 	{#if open}
@@ -43,7 +43,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 4px 8px 4px 2px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		font-size: 13px;
 		font-weight: 550;
 		color: var(--text-2);

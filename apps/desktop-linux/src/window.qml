@@ -1,23 +1,18 @@
 // The app's window: one web view, the app's settings page in a view of its own over it, and the little the
-// window draws itself: a page's alert and confirm and the app's own questions (PageDialog.qml), a page's
-// tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
-// cpp/shell.cpp loads this, with these names set:
-//   backend         what the view's signals are passed to, and the desktop's file chooser (cpp/backend.h)
-//   appStoragePath  where the view keeps local storage and the like
-//   appCachePath    where it keeps its HTTP cache
-//   settingsUrl     the app's settings page
-// and then gives the view its first page.
+// window draws itself, in the web UI's style (Look.qml): a page's alert and confirm and the app's own questions
+// (PageDialog.qml), a page's tooltips (PageTooltip.qml) and the context menu (PageMenu.qml).
+// cpp/shell.cpp loads this with `backend` (cpp/backend.h), `appStoragePath`, `appCachePath`, `settingsUrl` and
+// `appTheme` (src/ffi.rs) set, and then gives the view its first page.
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Effects
 import QtWebEngine
 
 Window {
     id: window
 
-    // The fallback page's colours (ui/fallback.css), for what shows before a page has drawn, and the settings
-    // page's (ui/settings.css), for the card it's on.
-    readonly property color pageColor: uiLook.dark ? "#0a0b0e" : "#f5f5f7"
-    readonly property color cardColor: uiLook.dark ? "#17181c" : "#ffffff"
+    // Changed when another is picked in the server's UI (cpp/shell.cpp).
+    property string theme: appTheme
 
     width: 1280
     height: 860
@@ -25,10 +20,12 @@ Window {
     minimumHeight: 480
     visible: true
     title: "coversync"
-    color: pageColor
+    color: uiLook.page
 
     Look {
         id: uiLook
+
+        theme: window.theme
     }
 
     // The web view, once there is one (see viewLoader).
@@ -50,8 +47,7 @@ Window {
         settingsPane.close();
     }
 
-    // The app's own question (whether to pair, from a link), in the dialog a page's confirm() gets. The backend
-    // hears the answer, with `id`. Without `cancel` it only tells: there is one button.
+    // The app's own question (src/ffi.rs, `ask`), in the dialog a page's confirm() gets.
     function askForApp(id, message, accept, cancel) {
         window.showDialog({
             "fromApp": true,
@@ -66,6 +62,30 @@ Window {
                 backend.answered(id, false);
             }
         });
+    }
+
+    function chooseFolder() {
+        folderDialog.open();
+    }
+    FolderDialog {
+        id: folderDialog
+
+        title: "Choose a folder"
+        onAccepted: backend.folderChosen(selectedFolder)
+        onRejected: backend.folderChosen("")
+    }
+
+    // For a page's input that takes several files: the dialog Qt WebEngine opens for it lets only one be chosen.
+    FileDialog {
+        id: filesDialog
+
+        property var request: null
+
+        title: "Choose files"
+        fileMode: FileDialog.OpenFiles
+        // As paths: in a file's address, "#" and "%" are written another way.
+        onAccepted: request.dialogAccept(selectedFiles.map(file => decodeURIComponent(file).replace("file://", "")))
+        onRejected: request.dialogReject()
     }
 
     // The page's tooltip and menu, if they're up, go: nothing of the page's sits by the question.
@@ -86,7 +106,6 @@ Window {
         tip.hide();
         menu.ask(request, view, x + request.position.x, y + request.position.y);
     }
-    // The keyboard goes back to the page the window shows.
     function focusPage() {
         (settingsPane.visible && settingsLoader.item ? settingsLoader.item : view).forceActiveFocus();
     }
@@ -156,12 +175,9 @@ Window {
         id: viewComponent
 
         WebEngineView {
-            // The page's file input that the desktop's file chooser is open for.
-            property var fileRequest: null
-
             objectName: "view"
             focus: true
-            backgroundColor: window.pageColor
+            backgroundColor: uiLook.page
             // Nothing else of the view's may be set before this takes effect (so no plain values for its settings
             // here: they'd be applied first, to a view on the default profile, and changing the profile then crashes).
             profile: prototype.instance()
@@ -183,17 +199,13 @@ Window {
                 else
                     window.showDialog(request);
             }
-            // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
+            // A page's other file inputs are Qt WebEngine's, which opens the desktop's chooser, too.
             onFileDialogRequested: function (request) {
-                const multiple = request.mode === FileDialogRequest.FileModeOpenMultiple;
-                const folder = request.mode === FileDialogRequest.FileModeUploadFolder;
-                if (!backend.hasFileChooser || request.mode === FileDialogRequest.FileModeSave)
+                if (request.mode !== FileDialogRequest.FileModeOpenMultiple)
                     return;
                 request.accepted = true;
-                if (fileRequest)
-                    fileRequest.dialogReject();
-                fileRequest = request;
-                backend.chooseFiles(multiple, folder, request.acceptedMimeTypes);
+                filesDialog.request = request;
+                filesDialog.open();
             }
             // A server's UI may show notifications, which the app hands to the desktop (cpp/notifier.h). Any other
             // page is refused, and nothing else a page asks for is decided here.
@@ -237,21 +249,6 @@ Window {
 
         function onColorSchemeChanged() {
             view.settings.touchIconsEnabled = !view.settings.touchIconsEnabled;
-        }
-    }
-
-    Connections {
-        target: backend
-
-        function onFilesChosen(files) {
-            const request = view.fileRequest;
-            view.fileRequest = null;
-            if (!request)
-                return;
-            if (files.length > 0)
-                request.dialogAccept(files);
-            else
-                request.dialogReject();
         }
     }
 
@@ -307,6 +304,7 @@ Window {
         }
 
         RectangularShadow {
+            visible: uiLook.shadows
             anchors.fill: settingsCard
             radius: settingsCard.radius
             offset.y: 40
@@ -320,8 +318,8 @@ Window {
             anchors.centerIn: parent
             width: Math.min(600, parent.width - 48)
             height: Math.min(640, parent.height - 48)
-            radius: 24
-            color: window.cardColor
+            radius: Math.min(24, uiLook.maxRadius)
+            color: uiLook.card
             border.color: uiLook.borderStrong
 
             // Keeps clicks on the card's edge from closing it.
@@ -347,7 +345,7 @@ Window {
 
         WebEngineView {
             focus: true
-            backgroundColor: window.cardColor
+            backgroundColor: uiLook.card
             // The same profile, set before anything else of the view's (see the view above).
             profile: prototype.instance()
 

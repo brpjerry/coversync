@@ -3,7 +3,6 @@
 // server is chosen, and the computer paired with it. Once a server answers,
 // the app moves the window on to its UI.
 
-// The app's commands (see bridge.js).
 import { invoke } from './bridge.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,10 +36,7 @@ let pairing = null;
 /**
  * `status` is the app's `Status` (../src/app.rs), and `problem` its `Problem`
  * (crates/coversync-desktop-core/src/shell.rs): the one the page opened with, or the last
- * attempt's. A problem
- * names the address it's about, which goes in the field: a refused new address, not the
- * server still in use. One that says `pair` (the server removed this computer) comes with
- * the pairing form for that address.
+ * attempt's.
  */
 function show(status, problem = status.problem) {
 	current = status.server ?? null;
@@ -139,7 +135,6 @@ form.addEventListener('submit', (event) => {
 pairForm.addEventListener('submit', async (event) => {
 	event.preventDefault();
 	const server = pairing;
-	// On success the app moves the window on to the server's UI, signed in as this computer.
 	const done = await attempt(`Pairing with ${server}…`, 'pair', { server, code: code.value });
 	if (done) setBusy(`Opening ${server}…`);
 	else code.select();

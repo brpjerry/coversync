@@ -1,4 +1,4 @@
-// The window with a page in it: closing it, and choosing files for the page.
+// The window with a page in it: closing it, and the settings over it.
 import QtQuick
 import QtTest
 
@@ -10,6 +10,7 @@ Item {
     readonly property string appStoragePath: ""
     readonly property string appCachePath: ""
     readonly property url settingsUrl: "about:blank"
+    readonly property string appTheme: "default"
 
     width: 100
     height: 100
@@ -17,15 +18,6 @@ Item {
     QtObject {
         id: stub
 
-        property bool hasFileChooser: true
-        // What the desktop's chooser is asked for, and answers.
-        property var asked: null
-        property var files: []
-        signal filesChosen(var files)
-        function chooseFiles(multiple, folder, accepted) {
-            asked = { multiple, folder };
-            filesChosen(files);
-        }
         function renderTerminated(status, code) {}
         function openInBrowser(url) {}
         function answered(id, yes) {}
@@ -122,19 +114,6 @@ Item {
             keys.keyClick(Qt.Key_Escape, Qt.NoModifier, -1);
             tryCompare(win, "settingsPage", "");
             verify(win.view.activeFocus);
-        }
-
-        // Bugs caught: 0, False positives: 0
-        function test_a_folder_chosen_for_the_page_gives_it_the_files_inside() {
-            const here = decodeURIComponent(Qt.resolvedUrl(".").toString().replace("file://", "").replace(/\/$/, ""));
-            stub.files = [here];
-            open(`const input = document.createElement('input');
-                input.type = 'file';
-                input.webkitdirectory = true;
-                input.onchange = () => document.title = Array.from(input.files, f => f.webkitRelativePath).sort().join();
-                onclick = () => input.click();`);
-            tryVerify(() => win.view.title.split(",").includes("qml/tst_window.qml"), 5000, win.view.title);
-            compare(stub.asked.folder, true);
         }
     }
 }

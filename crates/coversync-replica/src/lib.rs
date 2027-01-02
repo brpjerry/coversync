@@ -153,7 +153,7 @@ pub struct Report {
     pub target: Option<String>,
     pub seconds: f64,
     /// Worth syncing again after this long: the network or the server was
-    /// away or busy, or the Library kept changing.
+    /// away or busy, or a file changed while it was downloaded.
     pub again: Option<Duration>,
 }
 

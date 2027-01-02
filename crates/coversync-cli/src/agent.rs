@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use coversync_desktop_core::tokens::Tokens;
 use coversync_proxy::Token;
 use coversync_replica::{
     AutoSync, CancellationToken, Engine, Error, FsStorage, Observer, Options, Outcome, Phase,
@@ -35,20 +36,18 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::system::{Conditions, System};
-use crate::tokens::Source;
 
 /// How often a sync folder that's missing or emptied is looked at again.
 pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// How long the keychain gets to answer (it may be asking the user).
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What the agent runs with.
 pub struct Settings {
     /// The server's address ([`crate::config::server_url`]'s form).
     pub server: String,
-    /// The folder the copy is in.
     pub root: PathBuf,
-    pub tokens: Source,
+    /// Where the desktop app keeps this computer's token for each server.
+    pub tokens: Arc<dyn Tokens>,
     /// Where the agent remembers that the folder has held its marker
     /// ([`crate::config::state_file`]); nowhere, in tests.
     pub state_file: Option<PathBuf>,
@@ -71,12 +70,11 @@ impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Stop::NotPaired => f.write_str(
-                "This device isn't paired with the server. Pair it in the coversync app or run \
-                 `coversync pair`.",
+                "This device isn't paired with the server. Pair it in the coversync app.",
             ),
             Stop::Refused => f.write_str(
                 "The server rejected this device's token. The device may have been removed in \
-                 Sync setup. Pair again in the coversync app or with `coversync pair`.",
+                 Sync setup. Pair it again in the coversync app.",
             ),
             Stop::Setup(why) => f.write_str(why),
         }
@@ -120,7 +118,6 @@ impl Hold {
 /// Whether a sync for `reason` may run now, as far as the device's settings
 /// go. `auto` is those as last heard.
 pub fn may_sync(reason: Reason, auto: Option<AutoSync>, now: Conditions) -> Result<(), Hold> {
-    // Someone asked: that's not auto sync.
     if reason == Reason::User {
         return Ok(());
     }
@@ -156,14 +153,12 @@ struct Pending {
 }
 
 impl Pending {
-    /// A sync is wanted for `reason`, on top of any wanted already, and as
-    /// soon as it may.
+    /// On top of any sync wanted already, and as soon as it may.
     fn want(&mut self, reason: Reason) {
         self.reason = Some(stronger(self.reason, reason));
         self.not_before = None;
     }
 
-    /// The same sync again, `wait` from `now`.
     fn retry(&mut self, reason: Reason, wait: Duration, now: Instant) {
         self.want(reason);
         self.not_before = Some(now + wait);
@@ -190,9 +185,8 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
             *failures = 0;
             None
         }
-        // The engine asks for another go (the network or the server was
-        // away, or the Library kept changing). Its interval is for a try
-        // that got somewhere; ones that don't are spaced out.
+        // The engine asks for another go. Its interval is for a try that got
+        // somewhere; ones that don't are spaced out.
         (_, Some(wait)) => {
             *failures = if moved_on { 0 } else { *failures + 1 };
             Some(backoff(wait.as_secs(), 600, *failures))
@@ -203,8 +197,8 @@ fn follow_up(report: &Report, failures: &mut u32) -> Option<Duration> {
             *failures += 1;
             Some(backoff(300, 3600, *failures))
         }
-        // Out of room, files held back, or the server preparing files:
-        // the next change, or someone, starts the next sync.
+        // Out of room, or files held back: the next change, or someone,
+        // starts the next sync.
         _ => None,
     }
 }
@@ -230,7 +224,6 @@ fn backoff(first: u64, most: u64, failures: u32) -> Duration {
     Duration::from_secs(doubled.min(most))
 }
 
-/// What a finished sync comes to, in a line.
 fn summary(report: &Report) -> String {
     let did = {
         let mut parts = Vec::new();
@@ -320,7 +313,7 @@ impl Memory {
         // after a power cut, with the folder's disk not there.
         let written = serde_json::to_vec(&self.this)
             .map_err(io::Error::other)
-            .and_then(|state| crate::config::write_whole(file, &state, 0o666));
+            .and_then(|state| crate::config::write_whole(file, &state));
         if let Err(e) = written {
             tracing::warn!("couldn't note the sync in {}: {e}", file.display());
         }
@@ -405,7 +398,7 @@ pub async fn run(
 
 /// The HTTP client couldn't be set up.
 fn cant_start(e: Error) -> Stop {
-    Stop::Setup(format!("Failed to start sync agent: {e}."))
+    Stop::Setup(format!("Couldn't start sync agent: {e}."))
 }
 
 /// The token, once the keychain gives an answer; None when told to stop
@@ -496,10 +489,9 @@ impl Session<'_> {
                         self.sync(storage, reason).await?;
                         continue;
                     }
-                    // With auto sync off it waits like any other: what was
-                    // owed (a wake's look at the folder, say) is still owed
-                    // when it's turned on again. That it's off is said
-                    // above, whether anything waits or not.
+                    // With auto sync off, what was owed (a wake's look at the
+                    // folder, say) is still owed when it's turned on again.
+                    // That it's off is said above either way.
                     Err(hold) => {
                         look = matches!(hold, Hold::Folder(_) | Hold::Emptied)
                             .then(|| now + self.settings.look_again);
@@ -543,7 +535,6 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The folder, for a sync for `reason`.
     async fn open_folder(&self, reason: Reason) -> Result<Arc<FsStorage>, Hold> {
         let root = self.settings.root.clone();
         let opened = tokio::task::spawn_blocking(move || {
@@ -850,7 +841,7 @@ mod tests {
         let settings = |server: &str, root: &str| Settings {
             server: server.into(),
             root: root.into(),
-            tokens: Source::Keychain,
+            tokens: Arc::new(coversync_desktop_core::tokens::Memory::default()),
             state_file: Some(dir.join("state/sync-state.json")),
             look_again: LOOK_AGAIN,
         };
@@ -878,7 +869,7 @@ mod tests {
         let settings = Settings {
             server: "https://a/".into(),
             root: "/music".into(),
-            tokens: Source::Keychain,
+            tokens: Arc::new(coversync_desktop_core::tokens::Memory::default()),
             state_file: None,
             look_again: LOOK_AGAIN,
         };

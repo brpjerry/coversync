@@ -4,13 +4,13 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { ART } from '#lib/api.ts';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
+	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import AlbumThumb from './AlbumThumb.svelte';
 	import ContextMenu from './ContextMenu.svelte';
 
 	interface Props {
 		batch: ImportBatch;
-		/** Go to the album at this place in the batch. */
 		onjump: (index: number) => void;
 	}
 	let { batch, onjump }: Props = $props();
@@ -31,7 +31,7 @@
 		}
 		if (item.error) return { mark: 'failed', text: item.error };
 		if (item.lookup === 'running') return { mark: 'looking', text: 'Looking up…' };
-		// Once its dialog has been shown, it says, as the album is edited there.
+		// Once shown, its dialog says it, as the album is edited there.
 		if (item.needs !== undefined) {
 			return item.needs ? { mark: 'needs', text: item.needs } : { mark: null, text: 'Ready' };
 		}
@@ -67,7 +67,7 @@
 		aria-haspopup="menu"
 		aria-expanded={open}
 	>
-		{batch.index + 1} of {batch.items.length}
+		{count(batch.index + 1)} of {count(batch.items.length)}
 		<ChevronDown size={14} />
 	</button>
 	<ol class="covers" bind:this={strip}>
@@ -122,7 +122,7 @@
 		gap: 4px;
 		height: 28px;
 		padding: 0 8px 0 10px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 12.5px;
 		font-weight: 650;
 		color: var(--text-2);
@@ -148,7 +148,7 @@
 	.cover {
 		position: relative;
 		display: block;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		transition:
 			opacity 160ms,
 			box-shadow 160ms;
@@ -161,7 +161,6 @@
 	.cover.skipped {
 		opacity: 0.4;
 	}
-	/* What became of the album, or what it needs, in a corner of its cover. */
 	.mark {
 		position: absolute;
 		right: -4px;
@@ -170,7 +169,7 @@
 		place-items: center;
 		width: 15px;
 		height: 15px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		color: #fff;
 		background: var(--text-3);
 		box-shadow: 0 0 0 2px var(--bg-raised);

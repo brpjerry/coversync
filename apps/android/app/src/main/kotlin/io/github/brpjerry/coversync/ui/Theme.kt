@@ -9,7 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 
-// The web UI's colors (web/src/app.css).
+// The web UI's Default colors (web/src/themes.css).
 private val Dark = darkColorScheme(
     primary = Color(0xFF9B84F5),
     onPrimary = Color(0xFF0A0B0E),

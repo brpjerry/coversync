@@ -21,7 +21,7 @@
 		type Track
 	} from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
-	import { duration, longDuration, quality } from '#lib/format.ts';
+	import { duration, longDuration, plural, quality } from '#lib/format.ts';
 	import { describeIncomplete, span, withGaps } from '#lib/incomplete.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -32,26 +32,19 @@
 		album: Album;
 		detail: AlbumDetail | null;
 		onclose: () => void;
-		/** A save of the album's tags, answered; `id` is the album's id as it was. */
 		onsaved: (result: TagWriteResult, id: string) => void;
-		/**
-		 * Present for Inbox albums: bring this album into the Library, with
-		 * any tag edits. Their tags are edited only on the way (see `edit`).
-		 */
+		/** For Inbox albums: import, with any tag edits. Their tags are edited only on the way (see `edit`). */
 		onimport?: (edits?: ImportEdits) => void;
-		/** Present for a Library album whose import can be undone: undo it. */
+		/** For a Library album whose import can be undone. */
 		onundoimport?: () => void;
-		/** Present for a Library album whose last save can be undone: undo it. */
+		/** For a Library album whose last save can be undone. */
 		onundosave?: () => void;
-		/** The album changed elsewhere while its tags had unsaved edits here; the sheet shows it as it was. */
+		/** The album changed elsewhere while its tags had unsaved edits here. The sheet shows it as it was. */
 		changed: boolean;
 		/** Read the album again, and show it unless there are unsaved edits. */
 		onreload: () => void;
-		/** Hears whether the tag editor has edits that weren't sent, and whether it's saving. */
 		ondraft: (unsaved: boolean, saving: boolean) => void;
-		/** A tag save was refused (see TagEditor). */
 		onrefused: (now: AlbumDetail | null, id: string) => void;
-		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues: Record<string, string[]>;
 	}
 	let {
@@ -70,7 +63,7 @@
 	}: Props = $props();
 
 	let mode = $state<'tracks' | 'edit'>('tracks');
-	/** Reveal tracks hidden by Library setup's hide-tracks rules for this album only. */
+	/** List hidden tracks too, for this album only. */
 	let showHidden = $state(false);
 	/** Open the tag editor: where an Inbox album's import can start. */
 	export function edit() {
@@ -86,7 +79,6 @@
 			showHidden = false;
 		});
 	});
-	/** The tag editor has edits that weren't sent. */
 	let unsaved = false;
 	async function showTracks() {
 		if (!unsaved || (await discardTagEdits())) mode = 'tracks';
@@ -106,7 +98,7 @@
 	// Disc 0 is no disc, as the server sorts it.
 	let discs = $derived([...Map.groupBy(displayedTracks, (t) => t.disc_no || 1)]);
 	let { incomplete, track_count, duration_ms } = $derived(detail ?? album);
-	/** The discs' tracks with rows for the numbers missing between them, and missing discs. */
+	/** The discs' tracks, with rows for missing ones, and missing discs. */
 	let rows = $derived(withGaps(discs, incomplete));
 	let isThisAlbum = $derived(player.album?.id === album.id);
 	let first = $derived(visibleTracks[0] ?? allTracks[0]);
@@ -137,7 +129,7 @@
 	}
 </script>
 
-<!-- What the album's numbering says it lacks: a run of numbers, or a disc. -->
+<!-- A run of missing track numbers, or a missing disc. -->
 {#snippet missing(no: string, text: string, i: number)}
 	<li class="missing" style:--i={Math.min(i, 24)}>
 		<span class="row">
@@ -148,9 +140,9 @@
 {/snippet}
 
 <!-- Fades in and out only while its cover moves (see app.css). Fading out to
-     the grid, it hides its own cover (.closing, set by the page's close()),
-     which the moving snapshot stands for; a fade that turns back (Forward, say)
-     shows it again. -->
+     the grid, it hides its own cover (.closing, set by the page's close()), as the
+     moving snapshot stands for it. A fade that turns back (Forward, say) shows it
+     again. -->
 <div
 	class="sheet-wrap cover-colors"
 	transition:fade|global={{ duration: morphing() ? 280 : 0, easing: expoOut }}
@@ -196,7 +188,7 @@
 				<p class="facts tabular">
 					{#if album.year}<span>{album.year}</span>{/if}
 					{#if album.genre}<span>{album.genre}</span>{/if}
-					<span>{track_count} {track_count === 1 ? 'track' : 'tracks'}</span>
+					<span>{plural(track_count, 'track')}</span>
 					<span>{longDuration(duration_ms)}</span>
 					{#if incomplete}
 						<span class="incomplete" data-tip={describeIncomplete(incomplete)}>
@@ -213,7 +205,7 @@
 							{isThisAlbum ? 'Resume' : 'Play'}
 						{/if}
 					</button>
-					<!-- The tag editor has its own Import, which carries the edits. -->
+					<!-- The tag editor has an Import of its own, which carries the edits. -->
 					{#if onimport && mode !== 'edit'}
 						<button class="btn import" onclick={() => onimport()} disabled={!detail}>
 							<FolderInput size={16} /> Import
@@ -358,19 +350,20 @@
 		z-index: 30;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		/* Room for the player while it's showing (--dock). */
 		padding: 48px 24px calc(var(--dock, 0px) + 40px);
-		/* Over the page, which blurs itself while the sheet is open (.page.behind). */
+		/* The page behind blurs itself while the sheet is open (.page.behind). */
 		background: color-mix(in oklab, var(--bg) 55%, transparent);
 	}
 	.sheet {
+		/* For what lies on it, too, such as the bar with Save. */
+		--bg-raised: var(--bg-panel);
 		position: relative;
 		max-width: 1080px;
 		margin: 0 auto;
-		border-radius: 28px;
+		border-radius: min(28px, var(--max-radius));
 		background: var(--bg-raised);
 		border: 1px solid var(--border);
-		box-shadow: 0 40px 120px -30px rgb(0 0 0 / 0.7);
+		box-shadow: 0 40px 120px -30px rgb(0 0 0 / calc(0.7 * var(--depth)));
 		overflow: clip;
 		isolation: isolate;
 	}
@@ -381,16 +374,16 @@
 		z-index: -1;
 		background: var(--tint);
 		overflow: hidden;
+		opacity: var(--depth);
 	}
-	/* Blurred at an eighth of its size, then scaled up: the picture of a full-size image
-	   scaled by 1.3 about its centre with a 60px blur, but a blurred cover has no detail to
-	   lose, and the blur is about a fiftieth of the work. Full size, WebKit (the Linux
-	   desktop app) stalled 150-700 ms drawing it as the sheet opened. */
+	/* Blurred at an eighth of its size, then scaled up: that looks like the
+	   full-size image scaled by 1.3 with a 60px blur, for about a fiftieth of the
+	   work, as a blurred cover has no detail to lose. */
 	.backdrop img {
 		width: 12.5%;
 		height: 12.5%;
 		object-fit: cover;
-		filter: blur(7.5px) saturate(1.4);
+		filter: blur(calc(7.5px * var(--depth))) saturate(1.4);
 		opacity: 0.55;
 		transform-origin: 0 0;
 		transform: translate(-120%, -120%) scale(10.4);
@@ -408,7 +401,7 @@
 		z-index: 2;
 		background: rgb(0 0 0 / 0.25);
 		color: #fff;
-		backdrop-filter: blur(10px);
+		backdrop-filter: blur(calc(10px * var(--depth)));
 	}
 
 	.hero {
@@ -418,7 +411,7 @@
 		align-items: end;
 		padding: 48px 48px 28px;
 	}
-	/* The cover's name goes too: only one element may have it as the transition ends. */
+	/* Its name goes too: only one element may have it as the transition ends. */
 	.sheet-wrap:global(.closing) .hero-cover {
 		view-transition-name: none !important;
 		visibility: hidden;
@@ -429,7 +422,7 @@
 		border-radius: var(--radius);
 		overflow: hidden;
 		background: var(--tint) center / cover;
-		box-shadow: 0 30px 60px -20px rgb(0 0 0 / 0.75);
+		box-shadow: 0 30px 60px -20px rgb(0 0 0 / calc(0.75 * var(--depth)));
 	}
 	.hero-cover img {
 		position: absolute;
@@ -479,8 +472,8 @@
 		color: var(--text);
 		opacity: 0.85;
 	}
-	/* Each fact's dot sits in the gap before it; one that starts a line is
-	   cut off at the edge rather than left hanging there. */
+	/* Each fact's dot sits in the gap before it. One that starts a line is cut off
+	   at the edge rather than left hanging there. */
 	.facts {
 		display: flex;
 		flex-wrap: wrap;
@@ -523,7 +516,7 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 3px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -536,7 +529,7 @@
 		gap: 6px;
 		height: 36px;
 		padding: 0 16px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13.5px;
 		font-weight: 560;
 		color: var(--text-2);
@@ -555,7 +548,7 @@
 		bottom: 3px;
 		left: 3px;
 		width: calc(50% - 3px);
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface-hover);
 		box-shadow: inset 0 0 0 1px var(--border-strong);
 		transition: transform 380ms var(--ease-out);
@@ -578,7 +571,7 @@
 		gap: 10px;
 		margin: 8px 0 14px;
 		padding: 8px 8px 8px 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		font-size: 13.5px;
 		color: var(--text-2);
 		background: linear-gradient(var(--warn-surface) 0 0) var(--bg-raised);
@@ -591,7 +584,7 @@
 	.elsewhere .link {
 		margin-left: auto;
 		padding: 4px 10px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13px;
 		font-weight: 600;
 		color: var(--accent);
@@ -626,7 +619,7 @@
 		align-items: center;
 		gap: 12px;
 		padding: 9px 16px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		text-align: left;
 		transition: background 140ms;
 	}
@@ -698,7 +691,7 @@
 		color: var(--text-3);
 		font-size: 13.5px;
 	}
-	/* Tracks (or a disc) the album's numbering says it lacks: a placeholder, not a row to play. */
+	/* A placeholder, not a row to play. */
 	.missing .row:hover {
 		background: none;
 	}
@@ -741,7 +734,7 @@
 	}
 	.skeleton span {
 		height: 36px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		animation-delay: calc(var(--i) * 60ms);
 	}
 

@@ -5,14 +5,13 @@
 
 	interface Props {
 		tracks: Track[];
-		/** Whether the hidden ones are listed too. */
 		shown: boolean;
 	}
 	let { tracks, shown = $bindable() }: Props = $props();
 	let count = $derived(tracks.filter((t) => t.hidden).length);
 </script>
 
-<!-- Lists an album's tracks hidden by Library setup's hide-tracks rules, or hides them again. -->
+<!-- For an album's tracks hidden by Library setup's rules. -->
 {#if count}
 	<button type="button" class="hidden-toggle" aria-pressed={shown} onclick={() => (shown = !shown)}>
 		{#if shown}<EyeOff size={14} /> Hide{:else}<Eye size={14} /> Show{/if}
@@ -26,7 +25,7 @@
 		align-items: center;
 		gap: 6px;
 		padding: 5px 11px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--surface);
 		font-size: 12.5px;

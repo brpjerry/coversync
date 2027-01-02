@@ -28,6 +28,8 @@ pub mod qt {
         bridge_url: String,
         /// The settings page, which the window shows over the page it's on.
         settings_url: String,
+        /// The theme the window draws in.
+        theme: String,
     }
 
     /// A two-finger movement, as the window saw it: when (the device's time
@@ -95,9 +97,11 @@ pub mod qt {
         /// Takes the settings page away again.
         fn close_settings();
 
-        /// Opens the desktop's folder chooser. `folder_chosen(id, …)`
-        /// follows.
-        fn choose_folder(id: u64);
+        /// Draws the window in `theme`.
+        fn set_theme(theme: &str);
+
+        /// Opens the desktop's folder chooser. `folder_chosen` follows.
+        fn choose_folder();
 
         /// Closes the window, which ends [`run`].
         fn quit();
@@ -109,7 +113,7 @@ pub mod qt {
         fn app_page_type(path: &str) -> &'static str;
 
         /// That page's bytes.
-        fn app_page_body(path: &str) -> &'static [u8];
+        fn app_page_body(path: &str) -> Vec<u8>;
 
         /// A command from a page (`body`, JSON), to answer with
         /// `bridge_reply(id, …)`. `initiator` is the origin that sent it and
@@ -127,10 +131,9 @@ pub mod qt {
         /// button, or not.
         fn answered(id: u64, accepted: bool);
 
-        /// The folder chosen for `choose_folder(id)`: its path, or nothing
-        /// if the chooser was closed. `available` is false when the desktop
-        /// has no folder chooser to open.
-        fn folder_chosen(id: u64, path: &str, available: bool);
+        /// The folder chosen after `choose_folder`: its path, or nothing if
+        /// the chooser was closed.
+        fn folder_chosen(path: &str);
 
         /// Whether the page at `origin` may show notifications: asked when
         /// it asks for the permission.
@@ -139,8 +142,8 @@ pub mod qt {
         // Momentum's arithmetic: see `crate::momentum`.
 
         fn momentum_looks_like_lift_flush(samples: &[Sample], dx: f64, dy: f64, now: f64) -> bool;
-        /// Whether a coast starts, which `state` then is. `holding` says
-        /// whether `(held_x, held_y)` is a report held back.
+        /// Whether a coast starts; `state` is then how it begins. `holding`
+        /// says whether `(held_x, held_y)` is a report held back.
         fn momentum_coast_start(
             samples: &[Sample],
             holding: bool,
@@ -160,8 +163,8 @@ fn app_page_type(path: &str) -> &'static str {
     pages::find(path).map_or("", |page| page.content_type)
 }
 
-fn app_page_body(path: &str) -> &'static [u8] {
-    pages::find(path).map_or(&[], |page| page.body)
+fn app_page_body(path: &str) -> Vec<u8> {
+    pages::find(path).map_or_else(Vec::new, |page| page.body(&App::get().theme()))
 }
 
 fn bridge_request(id: u64, initiator: &str, page: &str, body: &[u8]) {
@@ -180,8 +183,8 @@ fn answered(id: u64, accepted: bool) {
     App::get().answered(id, accepted);
 }
 
-fn folder_chosen(id: u64, path: &str, available: bool) {
-    App::get().folder_chosen(id, path, available);
+fn folder_chosen(path: &str) {
+    App::get().folder_chosen(path);
 }
 
 fn may_notify(origin: &str) -> bool {

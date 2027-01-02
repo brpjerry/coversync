@@ -20,21 +20,19 @@
 	} from '#lib/api.ts';
 	import { ask } from '#lib/ask.svelte.ts';
 	import { ago, devices } from '#lib/devices.svelte.ts';
-	import { bytes, count } from '#lib/format.ts';
+	import { bytes, count, plural } from '#lib/format.ts';
 	import ShowAll from './ShowAll.svelte';
 
 	interface Props {
 		id: number;
 		sync: DeviceSyncState;
-		/** A password login, which may ask things of the device's sync. */
+		/** A password login, which may ask things of the sync. */
 		manage: boolean;
 	}
 	let { id, sync, manage }: Props = $props();
 
-	const files = (n: number) => `${count(n)} ${n === 1 ? 'file' : 'files'}`;
 	/** "12 files (1.2 GB)", the size only when there is one. */
-	const sized = (c: FileCount) =>
-		c.bytes ? `${files(c.files)} (${bytes(c.bytes)})` : files(c.files);
+	const sized = (c: FileCount) => plural(c.files, 'file') + (c.bytes ? ` (${bytes(c.bytes)})` : '');
 
 	const ENDED: Record<SyncResult, string> = {
 		complete: 'Synced',
@@ -52,7 +50,7 @@
 	const WHY: Record<string, string> = {
 		no_space: 'No space left',
 		path_too_long: 'Path too long for device',
-		protected: 'Reserved device filename',
+		protected: 'Reserved device file name',
 		changed: 'Modified on device',
 		gone: 'Modified in Library during sync',
 		io: 'Write failed'
@@ -64,7 +62,7 @@
 		return f.detail ? `${known}: ${f.detail}` : known;
 	}
 
-	/** A sync under way: how far it has got, in words and as a share of the whole. */
+	/** In words, and as a share of the whole. */
 	let progress = $derived.by(() => {
 		const r = sync.running;
 		if (!r) return null;
@@ -74,7 +72,7 @@
 		if (!total) return { text: null, share: null };
 		const done = Math.min(r.progress.files, total);
 		const copied = Math.min(r.progress.bytes, t.put_bytes);
-		const parts = [`${count(done)} of ${files(total)}`];
+		const parts = [`${count(done)} of ${plural(total, 'file')}`];
 		if (t.put_bytes) parts.push(`${bytes(copied)} of ${bytes(t.put_bytes)}`);
 		if (r.progress.rate) parts.push(`${bytes(r.progress.rate)}/s`);
 		return { text: parts.join(' · '), share: t.put_bytes ? copied / t.put_bytes : done / total };
@@ -100,7 +98,7 @@
 	);
 
 	let busy = $derived(devices.syncBusy[id]);
-	/** Failed files listed at once; the rest behind Show all. */
+	/** Failed files shown before "Show all". */
 	const FIRST = 3;
 
 	async function removeOther() {
@@ -176,7 +174,7 @@
 				{#if done}<span class="muted tabular">· {sized({ files: done, bytes: copied })}</span>{/if}
 			{:else}
 				<span class="icon"><Clock size={14} /></span>
-				<!-- Its folder has been looked through in a sync that never reported its end. -->
+				<!-- It looked through its folder in a sync that never reported its end. -->
 				<b>{sync.reconciled ? 'No completed sync yet' : 'Never synced'}</b>
 			{/if}
 			{#if upToDate}<span class="pill ok">Up to date</span>{/if}
@@ -188,8 +186,7 @@
 				})}
 				{@render act('check', 'Check files', FolderSearch, {
 					disabled: sync.check_requested,
-					'data-tip':
-						'Scan the entire device folder on the next sync to detect modified or deleted files.'
+					'data-tip': 'Look for changed or deleted files on the device in the next sync'
 				})}
 			</div>
 		{/if}
@@ -208,7 +205,7 @@
 	{/if}
 	{#if sync.check_requested}
 		<p class="line icon-line muted" in:fade={{ duration: 150 }}>
-			<Clock size={14} /> Full folder check queued for next sync.
+			<Clock size={14} /> The next sync checks all files.
 		</p>
 	{/if}
 
@@ -222,7 +219,7 @@
 		{/if}
 		{#if sync.preparing}
 			<p class="line icon-line muted tabular">
-				{files(sync.preparing)} preparing to send.
+				{plural(sync.preparing, 'file')} preparing to send.
 			</p>
 		{/if}
 		{#if opus}
@@ -239,7 +236,7 @@
 		{/if}
 		{#if sync.opus?.as_is}
 			<p class="line icon-line muted tabular">
-				{files(sync.opus.as_is)} couldn't be converted to Opus and {sync.opus.as_is === 1
+				{plural(sync.opus.as_is, 'file')} couldn't be converted to Opus and {sync.opus.as_is === 1
 					? 'syncs as the original'
 					: 'sync as the originals'}.
 			</p>
@@ -248,7 +245,7 @@
 			<p class="line icon-line warn">
 				<TriangleAlert size={14} />
 				<span>
-					{files(sync.too_long)}
+					{plural(sync.too_long, 'file')}
 					{sync.too_long === 1 ? 'has an unsupported path' : 'have unsupported paths'} (too long or reserved
 					name). Try a different folder structure.
 				</span>
@@ -267,7 +264,7 @@
 				<p class="line icon-line bad">
 					<CircleX size={14} />
 					<span>
-						<b>{files(sync.failed.count)} failed to sync.</b>
+						<b>{plural(sync.failed.count, 'file')} couldn't be synced.</b>
 						<span class="muted">Skipped until modified or retried.</span>
 					</span>
 				</p>
@@ -323,7 +320,7 @@
 		display: grid;
 		gap: 6px;
 		padding: 10px 12px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		background: var(--surface);
 		font-size: 13px;
 		color: var(--text-2);

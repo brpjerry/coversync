@@ -2,7 +2,7 @@
 
 import { resolve } from '$app/paths';
 
-/** Path prefix the app is served under ('' at the root, e.g. '/coversync' behind a reverse proxy). */
+/** The path the app is served under, e.g. '/coversync' behind a reverse proxy; '' at the root. */
 export const BASE = resolve('/').replace(/\/$/, '');
 
 export interface Album {
@@ -15,24 +15,26 @@ export interface Album {
 	duration_ms: number;
 	color: string | null;
 	has_cover: boolean;
-	/** Changes whenever the art is redone: cover URLs carry it, so browsers keep covers until then. */
+	/** Changes when the art does. Cover URLs carry it, so browsers keep covers until then. */
 	cover_version: string | null;
 	added_at: number;
 	format: string;
 	collection: Collection;
-	/** Album-wide values for sorts beyond the built-in fields. */
+	/** Album-wide values of the tags it can be sorted by, beyond the built-in fields. */
 	sort_values?: Record<string, string>;
-	/** Every value of each sidebar filter tag on any track, several in one tag split apart; empty for none. */
+	/**
+	 * What the sidebar filters the album by, for each tag asked for: several values
+	 * in one tag are split apart, and without any the list is empty.
+	 */
 	filter_values?: Record<string, string[]>;
-	/** Present when tracks lack tags the library rules or folder structure need. */
+	/** Tags that Library setup or the folder structure needs and tracks lack. */
 	attention?: { missing: string[]; tracks: number };
-	/** Present when the album's own track and disc numbers say some are missing. */
 	incomplete?: Incomplete;
 	/** Library tracks hidden by Library setup's hide-tracks rules. */
 	hidden_tracks?: number;
 }
 
-/** What an album's numbering says it lacks. */
+/** What the album's own track and disc numbers say is missing. */
 export interface Incomplete {
 	/**
 	 * Runs of missing track numbers, in order. `disc` is set when the album has
@@ -62,7 +64,6 @@ export interface Track {
 	bitrate: number | null;
 	format: string;
 	rel_path: string;
-	/** Hidden in the Library by Library setup's hide-tracks rules. */
 	hidden?: boolean;
 }
 
@@ -97,27 +98,22 @@ export interface Status {
 }
 
 export interface TagWrite {
-	/** Tag kinds (catalog ids) to set, by track id; '' removes one. */
+	/** Values by track id and catalog id; '' removes a tag. */
 	kinds?: Record<number, Record<string, string>>;
 	/** The album's version the edits were made on: if it has changed since, nothing is saved (see TagConflict). */
 	version: string;
-	/**
-	 * The album's tracks then (ids and paths, from its details), to find it by if it
-	 * has a new id since (a new title gives it one).
-	 */
+	/** The album's tracks then, to find it by if a new title has given it another id. */
 	base_tracks?: Pick<Track, 'id' | 'rel_path'>[];
 }
 
-/** Every track's tags, as the tag editor shows them. */
 export interface AlbumTags {
-	/** The album's version as they were read. */
 	version: string;
 	tracks: {
 		id: number;
 		rel_path: string;
-		/** Each tag kind the track has, by catalog id; several values joined by the separator. */
+		/** By catalog id; several values joined by the separator. */
 		values: Record<string, string>;
-		/** Tags no kind names, as [key, value] in the file's own naming: kept, not editable. */
+		/** The file's other tags, as [key, value] in its own naming: kept, not editable. */
 		other: [string, string][];
 	}[];
 }
@@ -125,11 +121,11 @@ export interface AlbumTags {
 export interface TagWriteResult {
 	album_id: string;
 	files_written: number;
-	/** Files moved to where the folder structure puts them (Library albums), its other files among them. */
+	/** Files moved to where the folder structure puts them, the album's other files among them. */
 	files_moved: number;
 	/** Saved, but the files couldn't all be moved: why. */
 	warning?: string;
-	/** The save, to undo it. None if nothing changed, or it can't be. */
+	/** The save, to undo it; missing if nothing changed or it can't be undone. */
 	save_id?: number;
 	album: AlbumDetail | null;
 }
@@ -139,20 +135,18 @@ export interface TagGroup {
 	label: string;
 }
 
-/** A tag kind library rules can refer to. */
 export interface TagKind {
 	id: string;
 	label: string;
 	group: string;
 }
 
-/** Where imported albums keep their art. */
 export type ArtPlacement = 'file' | 'embedded' | 'both';
 
 export interface ArtRules {
 	required: boolean;
 	placement: ArtPlacement;
-	/** Cover file name without extension ("cover" → cover.jpg). */
+	/** Without extension ("cover" → cover.jpg). */
 	file_name: string;
 }
 
@@ -162,18 +156,17 @@ export const ART = 'album_art';
 export type CustomTagScope = 'album' | 'track';
 
 export interface CustomTag {
-	/** Stable catalog id and folder-structure variable name (derived from label when empty). */
+	/** Catalog id and folder structure variable; made from the label when empty. */
 	id: string;
-	/** Display name shown across setup, rules, tag editor, filters, and folder structure. */
 	label: string;
-	/** Whether this tag is normally edited once per album or per track. */
+	/** Whether it's normally edited once per album or per track. */
 	scope: CustomTagScope;
 }
 
 export interface HideTracks {
-	/** Hide matching tracks in the Library (and exclude them from sync). */
+	/** The Library doesn't show matching tracks, and devices don't sync them. */
 	enabled: boolean;
-	/** Case-insensitive regular expressions matched against track titles. */
+	/** Regular expressions for track titles; case doesn't matter. */
 	patterns: string[];
 }
 
@@ -181,25 +174,22 @@ export interface LibrarySetup {
 	rules: {
 		required_tags: string[];
 		art: ArtRules;
-		/** Joins several values of one tag in MusicBrainz suggestions, e.g. ";". */
+		/** Joins several values of one tag, e.g. ";". */
 		separator: string;
-		/** Phrases like "feat." that join names in tags naming people: the
-		 * import and suggestions put the separator there, and filters split at them. */
+		/** Phrases like "feat." that join names in tags naming people: the import and
+		 * suggestions put the separator there, and filters split at them. */
 		split_at: string[];
-		/** Regular expressions the import and suggestions run on tags, once names are split. */
+		/** What the import and suggestions run on tags, once names are split. */
 		substitutions: Substitution[];
 		/** What the import dialog offers for an album's collection tag. */
 		collections: string[];
-		/** User-defined free-text tags stored in audio files. */
 		custom_tags: CustomTag[];
-		/** Rules for hiding matching tracks (off-vocal, instrumental, etc.) in the Library. */
 		hide_tracks: HideTracks;
 	};
 	folder: string | null;
 	structure: string;
 }
 
-/** One of Library setup's substitutions. */
 export interface Substitution {
 	/** s/pattern/replacement/flags, as typed. */
 	expression: string;
@@ -207,7 +197,7 @@ export interface Substitution {
 	tags: string[];
 }
 
-/** A configured folder as coversyncd sees it on disk. */
+/** A folder in the settings, as coversyncd sees it on disk. */
 export interface FolderStatus {
 	path: string;
 	exists: boolean;
@@ -215,7 +205,7 @@ export interface FolderStatus {
 	writable: boolean;
 	/** A missing folder can be made: the one above it is there and can be written to. */
 	creatable: boolean;
-	/** Tracks in the coversync library this folder already holds, if it holds one. */
+	/** How many tracks the Library in this folder has; null if there's no Library in it. */
 	library: number | null;
 }
 
@@ -232,15 +222,14 @@ export interface SetupResponse {
 	album_kinds: string[];
 	not_editable: string[];
 	suggestions: string[];
-	/** Folder structure variables; `group` is the tag group ('core' includes {year}). */
+	/** The folder structure's variables; `group` is the tag group ('core' includes {year}). */
 	variables: TagKind[];
 	/** Cover file names to suggest. */
 	art_file_names: string[];
-	/** Default regular expressions for hiding off-vocal/instrumental tracks. */
 	hide_track_defaults: string[];
-	/** Catalog kinds the saved folder structure uses (variables and conditions). */
+	/** Kinds the saved folder structure uses (variables and conditions). */
 	structure_uses: string[];
-	/** Catalog kinds the saved folder structure needs on every file. */
+	/** Kinds the saved folder structure needs on every file. */
 	structure_requires: string[];
 }
 
@@ -259,8 +248,8 @@ export interface ImportTrack {
 	values: Record<string, string>;
 	missing: string[];
 	dest: string | null;
-	/** What the import sets by itself on this track, by kind: empty tags
-	 * autofill fills, names split at Library setup's phrases, and its substitutions. */
+	/** What the import sets by itself, by kind: empty tags autofill fills, names
+	 * split at Library setup's phrases, and its substitutions. */
 	autofilled: Record<string, string>;
 	/** Kinds the file has a value for that can't be read: a value given for one replaces it. */
 	unreadable: string[];
@@ -285,22 +274,20 @@ export interface ImportPlan {
 	art: ArtPlan;
 	/** Smart suggestions are on: the import dialog looks the album up. */
 	suggest: boolean;
-	/** The date added (Unix seconds) the album keeps in the Library, its Inbox date,
-	 * with Preserve modification date on; null: the import time. */
+	/** The date added (Unix seconds) the album keeps from the Inbox when Use the
+	 * files' date as date added is on; null: the import time. */
 	added: number | null;
 }
 
-/** What happens to the album art on import. */
 export interface ArtPlan {
 	placement: ArtPlacement;
-	/** Where the album's art comes from, e.g. "folder.jpg"; null if it has none. */
+	/** E.g. "folder.jpg"; null if the album has none. */
 	source: string | null;
-	/** The art's size in pixels. */
 	width: number | null;
 	height: number | null;
-	/** The cover file written beside the tracks, e.g. "cover.jpg". */
+	/** The cover file written beside the tracks, if any, e.g. "cover.jpg". */
 	file: string | null;
-	/** The rule's cover file name, without extension. */
+	/** The cover file's name in Library setup, without extension. */
 	file_name: string;
 	/** Tracks without embedded art that get the album's (every track for a chosen image). */
 	embed: number;
@@ -313,13 +300,13 @@ export interface ImportResult {
 	files: number;
 	dest_dir: string;
 	mode: IngestMode;
-	/** Why the originals were kept, as in Copy mode, by an import that was to move them. */
+	/** Why an import that was to move the originals kept them. */
 	not_moved: string | null;
 	/** What happened to the album art, e.g. "cover.jpg". */
 	art: string | null;
 }
 
-/** Tag values typed in for an import: track id -> kind id -> value. */
+/** Values typed in for an import, by track id and kind. */
 export type ImportEdits = Record<number, Record<string, string>>;
 
 export interface TagCoverage {
@@ -327,15 +314,14 @@ export interface TagCoverage {
 	albums: number;
 	/** One entry per tag kind, in catalog order. */
 	kinds: { id: string; tracks: number; albums: number }[];
-	/** Per album: indices into `kinds` that every track of the album has. */
+	/** By album: indices into `kinds` that every track of it has. */
 	album_kinds: Record<string, number[]>;
-	/** Albums with no cover art at all. */
 	without_art: number;
 }
 
 export type IngestMode = 'copy' | 'move';
 
-/** Assumptions import may make to fill empty tags (see Inbox setup). */
+/** How the import may fill empty tags. */
 export interface Autofill {
 	artists_from_each_other: boolean;
 	album_tags_from_tracks: boolean;
@@ -357,15 +343,14 @@ export interface InboxSetup {
 		/** Romanized Chinese, Japanese and Korean names of people, family name first. */
 		family_name_first: boolean;
 	};
-	/** Preserve modification date: imported albums keep their Inbox date as their date added. */
+	/** Use the files' date as date added. */
 	keep_added: boolean;
-	/** Where deleted albums go; null deletes them outright. */
+	/** Where deleted albums and the originals of Move imports go; null deletes them outright. */
 	trash: string | null;
-	/** Days the trash folder keeps files, and tag saves can be undone. */
+	/** How long the trash folder keeps files, and tag saves can be undone. */
 	trash_days: number;
 }
 
-/** What deleting albums did. */
 export interface DeleteResult {
 	deleted: {
 		album_id: string;
@@ -381,7 +366,7 @@ export interface DeleteResult {
 
 /** What moving the Library's albums to fit the folder structure did. */
 export interface Restructured {
-	/** Albums moved, and their files (tracks and covers). */
+	/** Albums moved, and their files. */
 	albums: number;
 	files: number;
 	/** Albums left where they were, with why; `dir` is the album's folder. */
@@ -390,9 +375,8 @@ export interface Restructured {
 	saves: number[];
 }
 
-/** What undoing saves did. */
 export interface UndoneSaves {
-	/** Each save undone: files restored and moved back, and why any couldn't be moved. */
+	/** For each save, the files restored and moved back, and why any couldn't be moved. */
 	undone: {
 		save_id: number;
 		album_id: string;
@@ -412,13 +396,13 @@ export interface HiddenStats {
 export interface InboxSetupResponse {
 	setup: InboxSetup;
 	folder: FolderStatus | null;
-	/** The folder uploads go to, as set or by default; null without an Inbox folder. */
+	/** Where uploads go, as set or by default; null without an Inbox folder. */
 	uploads: FolderStatus | null;
 	hidden: HiddenStats;
 	suggest: {
-		/** The saved AcoustID key's last characters; the key itself stays on the server. */
+		/** The saved AcoustID key's last characters. The key itself stays on the server. */
 		key_hint: string | null;
-		/** The installed fpcalc's version, if any. */
+		/** The installed version, if any. */
 		fpcalc: string | null;
 	};
 }
@@ -432,7 +416,7 @@ export interface Candidate {
 	country: string | null;
 	format: string | null;
 	track_count: number | null;
-	/** The album's tracks AcoustID found on it. */
+	/** How many of the album's tracks AcoustID found on it. */
 	matched: number;
 }
 
@@ -445,7 +429,7 @@ export interface Suggestion {
 	original?: string;
 	/** The current value is `original`, so the suggestion only romanizes it. */
 	romanizes?: boolean;
-	/** Sort name for a differing artist/album_artist: follows accepting that artist. */
+	/** The sort name of an artist who differs too: ticked along with that artist. */
 	follows_artist?: boolean;
 }
 
@@ -475,22 +459,20 @@ export interface Identification {
 		suggestions: Suggestion[];
 	}[];
 	/**
-	 * The release's tracks none of the album's were paired with, a disc with
-	 * none paired as one, in release order. Empty when nothing was paired.
+	 * The release's tracks none of the album's were paired with, in release order;
+	 * a disc with none paired is one entry. Empty when nothing was paired.
 	 */
 	missing: (
 		| { position: string; title: string; length_ms: number | null }
 		| { disc: number; format: string | null; title: string | null; tracks: number }
 	)[];
 	notes: string[];
-	/**
-	 * When the oldest saved lookup used was made (Unix seconds); null when
-	 * AcoustID and MusicBrainz were asked just now.
-	 */
+	/** When the oldest saved lookup used was made (Unix seconds); null when all were asked just now. */
 	saved: number | null;
 	/**
-	 * The release's artist, when the album's tags name another and it credits
-	 * none of the album's names: not surely the album, so nothing is ticked.
+	 * Set when more of the paired tracks disagree with the release's credits than
+	 * agree: it may not be the album, so nothing is ticked by default. The
+	 * release's artist, or on a compilation that of the first track to disagree.
 	 */
 	other_artist?: string | null;
 	/** Present when the release's titles or names don't sort A–Z. */
@@ -502,7 +484,7 @@ export interface Identification {
 	} | null;
 }
 
-/** MusicBrainz's front cover for a release, downloaded by coversyncd. */
+/** MusicBrainz's front cover for a release, once coversyncd has downloaded it. */
 export interface MbArt {
 	width: number;
 	height: number;
@@ -520,11 +502,11 @@ export type IdentifyState =
 	| { state: 'failed'; error: string };
 
 export interface AppearanceSetup {
-	/** The top bar's sort menu, in order: tag kind ids or 'added'. */
+	/** The sort menu, in order: tag kind ids or 'added'. */
 	sort_tabs: string[];
 	/** Tag kinds the sidebar filters by, in its dropdown's order. */
 	filter_tags: string[];
-	/** The narrowest album grid covers may be, in px; rows stretch them to fit. */
+	/** The narrowest album grid covers may be, in px. Rows stretch them to fit. */
 	cover_size: number;
 }
 
@@ -536,7 +518,7 @@ export interface AppearanceResponse {
 	groups: TagGroup[];
 }
 
-/** What a paired device may do: everything but managing devices, or only syncing. */
+/** `manage`: everything but managing devices. `sync`: only syncing. */
 export type Scope = 'manage' | 'sync';
 
 /** A paired app or player, with its own token. Times are Unix seconds. */
@@ -553,14 +535,12 @@ export interface Device {
 	last_seen_at: number | null;
 	last_ip: string | null;
 	/**
-	 * Its sync settings, when this login may read them: a password login
-	 * reads every device's, an app only its own. Changes to the device leave
-	 * them out.
+	 * Its sync settings. A password login gets every device's, an app only its
+	 * own; the answer to a change leaves them out.
 	 */
 	sync?: DeviceSync | null;
 }
 
-/** How a device lays out its copy of the Library, and its art. */
 export interface DeviceSettings {
 	/** Its own folder structure; null keeps each file's path in the Library. */
 	structure: string | null;
@@ -576,9 +556,8 @@ export interface DeviceSettings {
 		/** Without extension ("cover" → cover.jpg). */
 		cover_name: string;
 		/**
-		 * The widest the cover file and the art inside Opus files may be, in
-		 * pixels; null for no limit. Art inside original files isn't shrunk
-		 * yet.
+		 * The widest the cover file and the art inside Opus files may be, in pixels;
+		 * null for no limit. Art inside original files stays as it is.
 		 */
 		max_width: number | null;
 	};
@@ -590,13 +569,12 @@ export const OPUS_BITRATES = [128, 160, 192, 256];
 /** When a device syncs by itself. Each kind of device applies what fits it. */
 export interface AutoSync {
 	enabled: boolean;
-	/** How long to wait after the last change, so a run of edits becomes one sync: 0 to 3600. */
+	/** How long to wait after the last change (0 to 3600), so a run of edits becomes one sync. */
 	quiet_seconds: number;
 	wifi_only: boolean;
 	charging_only: boolean;
 }
 
-/** Files, and their size in bytes. */
 export interface FileCount {
 	files: number;
 	bytes: number;
@@ -642,7 +620,7 @@ export interface DeviceSyncState {
 			bytes: number;
 		};
 	} | null;
-	/** Its folder has been looked through once at least. */
+	/** Its folder has been looked through at least once. */
 	reconciled: boolean;
 	/** What it still needs: files to copy, move or delete, and the bytes to copy. */
 	pending: FileCount;
@@ -690,7 +668,6 @@ export interface DevicesResponse {
 	can_manage: boolean;
 }
 
-/** A pairing code, just made by Add device. */
 export interface NewPairing {
 	id: string;
 	/** 8 characters, shown as two groups of four. */
@@ -718,18 +695,17 @@ export interface PairingSetupResponse {
 
 /** How this browser is signed in (`GET /api/session`). */
 export interface Access {
-	/** A password login or an app's token. */
 	via: 'password' | 'token';
-	scope: 'manage' | 'sync';
+	scope: Scope;
 }
 
-/** What uploads take, and where they go (`GET /api/uploads`). */
+/** What uploads take, and where they go. */
 export interface UploadsInfo {
-	/** The uploads folder as coversyncd sees it; null without an Inbox folder. */
+	/** Null without an Inbox folder. */
 	folder: FolderStatus | null;
-	/** The chunk size to send, in bytes. */
+	/** In bytes. */
 	chunk_size: number;
-	/** The file extensions uploads take, lowercase. */
+	/** Lowercase. */
 	extensions: string[];
 }
 
@@ -757,41 +733,40 @@ export interface FinishedUpload {
 
 export class ApiError extends Error {
 	constructor(
-		/** The answer's HTTP status; 0 when none came, or only part of one. */
+		/** 0 when no answer came, or only part of one. */
 		public status: number,
 		message: string,
-		/** The error response's JSON, `{}` if it had none. */
+		/** The answer's JSON, `{}` if it had none. */
 		public body: Record<string, unknown> = {}
 	) {
 		super(message);
 	}
 
-	/** The API's `code` for it, when it gave one. */
 	get code(): string | undefined {
 		return typeof this.body.code === 'string' ? this.body.code : undefined;
 	}
 
 	/**
-	 * Whether coversyncd answered. If not (a proxy says so with a 502 or
-	 * 504), what was asked may have been done all the same.
+	 * Whether coversyncd answered. If not (a proxy says so with a 502 or 504), it
+	 * may have done what was asked all the same.
 	 */
 	get answered(): boolean {
 		return ![0, 502, 504].includes(this.status);
 	}
 }
 
-/** What a request without an answer says. It may have reached coversyncd. */
+/** For a request without an answer, which may have reached coversyncd. */
 export const LOST = 'Lost connection to coversyncd.';
 const lost = () => new ApiError(0, LOST);
 
-/** An error answer in words: the API's own, or for a proxy's, what it means. */
+/** An error answer in words: the API's own, or what a proxy's means. */
 export function errorText(status: number, statusText: string, body: Record<string, unknown>) {
 	if (typeof body.error === 'string') return body.error;
 	if (status === 502 || status === 504) return LOST;
 	return statusText || `Server returned HTTP ${status}.`;
 }
 
-/** A tag save refused because the album had changed since the version it was made on: nothing was saved. */
+/** A tag save refused because the album has changed since the version it was made on. */
 export class TagConflict extends ApiError {
 	constructor(
 		message: string,
@@ -828,11 +803,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /**
- * Send one chunk of an upload: `body` into file `index` from byte `offset`.
- * By XMLHttpRequest, which, unlike fetch, tells how much of the body has
- * gone (`progress`). The browser reads a file's slice from disk as it sends
- * it. Throws an ApiError, with status 0 when the request got no answer (the
- * connection dropped, or it was aborted through `signal`).
+ * Send `body`, a chunk of an upload, into file `index` from byte `offset`. By
+ * XMLHttpRequest, which, unlike fetch, tells how much has gone (`progress`).
+ * The browser reads a file's slice from disk as it sends it. Throws an
+ * ApiError, with status 0 when no answer came or `signal` aborted it.
  */
 export function sendChunk(
 	id: string,
@@ -843,8 +817,6 @@ export function sendChunk(
 	signal: AbortSignal
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const drop = () => reject(lost());
-		if (signal.aborted) return drop();
 		const xhr = new XMLHttpRequest();
 		xhr.open(
 			'PUT',
@@ -861,7 +833,7 @@ export function sendChunk(
 			if (xhr.status === 401) unauthorized(code);
 			reject(new ApiError(xhr.status, errorText(xhr.status, xhr.statusText, answer), answer));
 		};
-		xhr.onerror = xhr.onabort = xhr.ontimeout = drop;
+		xhr.onerror = xhr.onabort = () => reject(lost());
 		signal.addEventListener('abort', () => xhr.abort(), { once: true });
 		xhr.send(body);
 	});
@@ -884,32 +856,25 @@ export const api = {
 	rescan: () => request<void>('/api/rescan', { method: 'POST' }),
 	setup: () => request<SetupResponse>('/api/library/setup'),
 	saveSetup: (setup: LibrarySetup) =>
-		request<SetupResponse>('/api/library/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
+		request<SetupResponse>('/api/library/setup', json('PUT', setup)),
 	coverage: () => request<TagCoverage>('/api/inbox/coverage'),
 	inboxSetup: () => request<InboxSetupResponse>('/api/inbox/setup'),
 	/** `acoustidKey`: a new key, '' to remove it, undefined to keep it. */
 	saveInboxSetup: (setup: InboxSetup, acoustidKey?: string) =>
-		request<InboxSetupResponse>('/api/inbox/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ ...setup, acoustid_key: acoustidKey })
-		}),
+		request<InboxSetupResponse>(
+			'/api/inbox/setup',
+			json('PUT', { ...setup, acoustid_key: acoustidKey })
+		),
 	/**
-	 * Start looking the album up on MusicBrainz (or get the lookup under way).
-	 * `romanize` overrides Inbox setup's Prefer English for this album.
-	 * `fresh` starts over, and asks AcoustID and MusicBrainz again instead of
-	 * using their saved answers.
+	 * Start looking the album up on MusicBrainz, or get the lookup under way.
+	 * `romanize` overrides Inbox setup's Prefer English for this album. `fresh`
+	 * starts over, without the saved answers of AcoustID and MusicBrainz.
 	 */
 	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
-		request<IdentifyState>('/api/identify', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, release_id, romanize, fresh })
-		}),
+		request<IdentifyState>(
+			'/api/identify',
+			json('POST', { album_id, release_id, romanize, fresh })
+		),
 	identifyStatus: (album_id: string) =>
 		request<IdentifyState>(`/api/identify/${encodeURIComponent(album_id)}`),
 	/** Download MusicBrainz's front cover for a release; null when there is none. */
@@ -924,26 +889,21 @@ export const api = {
 		if (device) query.set('device', 'true');
 		return request<StructurePreview>(`/api/library/preview?${query}`);
 	},
-	/** Distinct values currently used in the Library for each configured custom tag. */
+	/** The values each custom tag has in the Library. */
 	customTagValues: () => request<Record<string, string[]>>('/api/library/custom-tag-values'),
 	checkFolder: (path: string) =>
 		request<FolderStatus | null>(`/api/fs/check?path=${encodeURIComponent(path)}`),
 	importPlan: (album_id: string, edits: ImportEdits = {}) =>
-		request<ImportPlan>('/api/import/plan', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, edits })
-		}),
+		request<ImportPlan>('/api/import/plan', json('POST', { album_id, edits })),
 	/**
-	 * `art`: album art chosen for the import, base64-encoded; or
-	 * `musicbrainzArt`, the release whose MusicBrainz cover to use.
+	 * `art`: an image chosen for the album, base64-encoded; `musicbrainzArt`: the
+	 * release whose MusicBrainz cover to use.
 	 */
 	importAlbum: (album_id: string, edits: ImportEdits = {}, art?: string, musicbrainzArt?: string) =>
-		request<ImportResult>('/api/import', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, edits, art, musicbrainz_art: musicbrainzArt })
-		}),
+		request<ImportResult>(
+			'/api/import',
+			json('POST', { album_id, edits, art, musicbrainz_art: musicbrainzArt })
+		),
 	/**
 	 * Delete a Library album's files and show the Inbox album it was copied from again.
 	 * `version`: the album's, as shown; 409 if it has changed since.
@@ -953,36 +913,31 @@ export const api = {
 			`/api/albums/${encodeURIComponent(id)}/undo-import`,
 			json('POST', { version })
 		),
-	/** Undo tag saves, and moves to fit the folder structure: the files as they were before. */
+	/** Undo tag saves, and moves to fit the folder structure. */
 	undoSaves: (saves: number[]) => request<UndoneSaves>('/api/saves/undo', json('POST', { saves })),
-	/** Delete albums, into the trash folder Inbox setup names, or outright without one. */
+	/** Into the trash folder Inbox setup names, or outright without one. */
 	deleteAlbums: (ids: string[]) =>
 		request<DeleteResult>('/api/albums/delete', json('POST', { albums: ids })),
 	appearance: () => request<AppearanceResponse>('/api/appearance'),
 	saveAppearance: (setup: AppearanceSetup) =>
-		request<AppearanceResponse>('/api/appearance', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
+		request<AppearanceResponse>('/api/appearance', json('PUT', setup)),
 	devices: () => request<DevicesResponse>('/api/devices'),
-	/** Rename or re-scope a device (needs a password login). */
+	/** Needs a password login. */
 	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
 		request<Device>(`/api/devices/${id}`, json('PUT', change)),
 	removeDevice: (id: number) => request<void>(`/api/devices/${id}`, { method: 'DELETE' }),
 	saveDeviceSync: (id: number, settings: DeviceSettings) =>
 		request<DeviceSync>(`/api/devices/${id}/sync/settings`, json('PUT', settings)),
-	/** A password login reads any device's; an app only its own. */
 	deviceSyncState: (id: number) => request<DeviceSyncState>(`/api/devices/${id}/sync/state`),
 	/** Why devices can't be given Opus files, if they can't. */
 	opusSupport: () => request<{ unavailable: string | null }>('/api/sync/opus'),
 	deviceSyncAction: (id: number, action: SyncAction) =>
 		request<void>(`/api/devices/${id}/sync/action`, json('POST', { action })),
-	/** Add device: a code for a device to pair with, replacing `replace`'s entry if given. */
+	/** Get a code to pair a device with, replacing `replace`'s entry if given. */
 	newPairing: (name: string, scope: Scope, replace: number | null) =>
 		request<NewPairing>('/api/pairings', json('POST', { name, scope, replace })),
 	pairing: (id: string) => request<PairingStatus>(`/api/pairings/${encodeURIComponent(id)}`),
-	/** The dialog closed: its code stops working. */
+	/** The code stops working. */
 	closePairing: (id: string) =>
 		request<void>(`/api/pairings/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }),
 	pairingSetup: () => request<PairingSetupResponse>('/api/pairing/setup'),
@@ -998,7 +953,7 @@ export const api = {
 	upload: (id: string) => request<ServerUpload>(`/api/uploads/${encodeURIComponent(id)}`),
 	finishUpload: (id: string) =>
 		request<FinishedUpload>(`/api/uploads/${encodeURIComponent(id)}/finish`, { method: 'POST' }),
-	/** The Inbox albums with files where an upload went (finishing's `path`), as the last scan found them. */
+	/** The Inbox albums with files where an upload went (its `path`), as the last scan found them. */
 	uploadAlbums: (path: string) =>
 		request<{ albums: string[] }>(`/api/uploads/albums?path=${encodeURIComponent(path)}`),
 	cancelUpload: (id: string) =>
@@ -1006,21 +961,22 @@ export const api = {
 	albumTags: (id: string) => request<AlbumTags>(`/api/albums/${id}/tags`),
 	/** Throws TagConflict when `body.version` is no longer the album's. */
 	writeTags: (id: string, body: TagWrite) =>
-		request<TagWriteResult>(`/api/albums/${id}/tags`, {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(body)
-		}).catch((e) => {
+		request<TagWriteResult>(`/api/albums/${id}/tags`, json('PUT', body)).catch((e) => {
 			if (e instanceof ApiError && e.status === 409)
 				throw new TagConflict(e.message, (e.body.album as AlbumDetail | null) ?? null);
 			throw e;
 		})
 };
 
-/** An album's cover, at least `size` px. Its cover version lets the browser keep it until the art changes. */
+/** The groups that have some of `kinds`, each with those. */
+export const groupKinds = (groups: TagGroup[], kinds: TagKind[]) =>
+	groups
+		.map((g) => ({ ...g, kinds: kinds.filter((k) => k.group === g.id) }))
+		.filter((g) => g.kinds.length);
+
+/** A cover of at least `size` px. */
 export const coverUrl = (album: Pick<Album, 'id' | 'cover_version'>, size = 512) =>
 	`${BASE}/api/albums/${album.id}/cover?size=${size}${album.cover_version ? `&v=${album.cover_version}` : ''}`;
-/** The album's art at full size. */
 export const fullCoverUrl = (id: string) => `${BASE}/api/albums/${id}/cover/full`;
 /** MusicBrainz's cover, once `api.musicbrainzArt` has downloaded it. */
 export const musicbrainzArtUrl = (release_id: string) =>
@@ -1028,35 +984,18 @@ export const musicbrainzArtUrl = (release_id: string) =>
 export const streamUrl = (trackId: number) => `${BASE}/api/tracks/${trackId}/stream`;
 
 /** What the desktop app's proxy adds to `/api/hello`'s answer; both null in a browser. */
-export interface Hello {
-	/** `Coversync-Server`: the server the proxy stands for. */
-	server: string | null;
-	/** `Coversync-App`: the versions of the app's interface the app speaks (desktop.svelte.ts). */
-	app: string | null;
-}
-
-let greeting: Promise<Hello> | undefined;
-/**
- * Read `/api/hello` once. Fails when it can't be read (the proxy's 502 while
- * the server is down, say), and is asked again next time.
- */
-export function hello(): Promise<Hello> {
-	if (!greeting) {
-		greeting = ask('/api/hello', { cache: 'no-store' }).then(({ headers }) => ({
-			server: headers.get('coversync-server'),
-			app: headers.get('coversync-app')
-		}));
-		greeting.catch(() => (greeting = undefined));
-	}
-	return greeting;
+export async function hello() {
+	const { headers } = await ask('/api/hello', { cache: 'no-store' });
+	return {
+		/** The server the proxy stands for. */
+		server: headers.get('coversync-server'),
+		/** The versions of the app's interface the app speaks (desktop.svelte.ts). */
+		app: headers.get('coversync-app')
+	};
 }
 
 /**
- * The address other devices reach coversync at: this page's own, with its
- * path prefix. In the desktop app the page comes from a proxy on 127.0.0.1,
- * which names the server it stands for. Fails when `hello` does.
+ * The address other devices reach coversync at. In the desktop app the page
+ * comes from a proxy on 127.0.0.1, which names the server it stands for.
  */
-export const serverAddress = (): Promise<string> =>
-	hello().then(({ server }) =>
-		server && URL.canParse(server) ? server : `${location.origin}${BASE}/`
-	);
+export const serverAddress = async () => (await hello()).server ?? `${location.origin}${BASE}/`;

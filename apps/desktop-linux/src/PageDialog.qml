@@ -74,6 +74,7 @@ Item {
     }
 
     RectangularShadow {
+        visible: dialog.look.shadows
         anchors.fill: card
         radius: card.radius
         offset.y: 40
@@ -87,7 +88,7 @@ Item {
         anchors.centerIn: parent
         width: Math.min(440, parent.width - 48)
         height: column.implicitHeight + 48
-        radius: 24
+        radius: Math.min(24, dialog.look.maxRadius)
         color: dialog.look.raised
         border.color: dialog.look.borderStrong
         Accessible.role: Accessible.AlertMessage

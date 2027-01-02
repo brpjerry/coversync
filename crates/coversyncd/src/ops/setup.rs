@@ -87,7 +87,7 @@ pub struct ArtRulesPatch {
     pub required: Option<bool>,
     /// Where imported albums store cover art: "file", "embedded", or "both".
     pub placement: Option<Placement>,
-    /// Cover filename without extension (e.g. "cover", "folder", "front").
+    /// Cover file name without extension (e.g. "cover", "folder", "front").
     pub file_name: Option<String>,
 }
 

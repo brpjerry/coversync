@@ -19,6 +19,7 @@
 		serverAddress
 	} from '#lib/api.ts';
 	import { devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
+	import { duration } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import Dialog, { focus } from './Dialog.svelte';
@@ -38,15 +39,14 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let pairing = $state<NewPairing | null>(null);
-	/** `removed` is this dialog's own: the device it paired was removed here. */
+	/** `removed` is this dialog's own: the device it paired was removed again. */
 	let status = $state<PairingStatus | { state: 'removed' } | null>(null);
 
-	/** The address devices reach coversync at. */
 	let server = $state('');
 	let serverUrl = $derived(new URL(server));
 	/** Only apps on this computer can reach coversync at this address. */
 	let loopback = $derived(['localhost', '127.0.0.1', '[::1]'].includes(serverUrl.hostname));
-	/** Devices given this address would pair over plain http, which the server refuses. */
+	/** The server would refuse to pair a device at this address, as it's plain http. */
 	let insecure = $derived(serverUrl.protocol === 'http:' && !loopback && !pairing?.allow_http);
 	let link = $derived(
 		pairing ? `coversync://pair?server=${encodeURIComponent(server)}&code=${pairing.code}` : ''
@@ -86,7 +86,6 @@
 		}
 	}
 
-	/** Has a device used the code? */
 	async function poll(id: string) {
 		// Signed out meanwhile: wait for the login view.
 		if (session.state !== 'out') {
@@ -101,7 +100,7 @@
 		else if (status?.state === 'paired') devices.load();
 	}
 
-	/** The code stops working, if unused, and nothing more is asked about it. */
+	/** The code stops working, if unused. */
 	function drop() {
 		closed = true;
 		clearTimeout(timer);
@@ -119,7 +118,7 @@
 
 	async function removePaired() {
 		if (!paired || !(await devices.remove(paired.id))) return;
-		// Another code is for a new device: this one can't be replaced any more.
+		// Its entry is gone, so another code is for a new device.
 		replacing = false;
 		replace = null;
 		status = { state: 'removed' };
@@ -134,13 +133,12 @@
 	onDestroy(drop);
 
 	const ended: Record<string, string> = {
-		expired: 'This code has expired. Codes are valid for 10 minutes.',
+		expired: 'This code has expired.',
 		cancelled: 'Canceled because a device sent it over unencrypted HTTP.',
 		removed: 'The device was removed.',
 		failed: "Couldn't issue device token. Check coversyncd logs for details."
 	};
 	let endedWhy = $derived(ended[status?.state ?? 'expired']);
-	const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	const describe = (d: Device) =>
 		[
 			d.platform && platformName(d.platform),
@@ -203,7 +201,7 @@
 						/>
 						Replace an existing device
 					</label>
-					<p class="hint">Keeps the device's sync settings and revokes its old token.</p>
+					<p class="hint">Keeps its sync settings. The old device can't connect any more.</p>
 					{#if replacing}
 						<div in:fade={{ duration: 150 }}>
 							<Listbox
@@ -241,12 +239,15 @@
 					{shown}
 				</p>
 				<p class={['expires tabular', { soon: status.expires_in < 60 }]}>
-					Expires in {clock(status.expires_in)}
+					Expires in {duration(status.expires_in * 1000)}
 				</p>
 				<ul class="steps">
 					<li><b>Phone:</b> scan the QR code.</li>
 					<li>
-						<b>Computer or CLI:</b> enter the server address and code.
+						<b>Computer:</b>
+						{scope === 'manage'
+							? 'enter the server address and code in the desktop app.'
+							: 'the desktop app needs a code for Manage and sync.'}
 					</li>
 				</ul>
 				<div class="server">
@@ -263,16 +264,15 @@
 					<TriangleAlert size={17} />
 					<p>
 						Devices can't pair over this <code>http://</code> address. Open coversync over
-						<code>https://</code>, or allow HTTP pairing in Sync setup (only for encrypted
-						networks).
+						<code>https://</code>, or allow pairing over plain HTTP in Sync setup.
 					</p>
 				</div>
 			{:else if loopback}
 				<div class="warn-box wide" role="note">
 					<TriangleAlert size={17} />
 					<p>
-						This loopback address only works on this computer. To pair another device, open
-						coversync using its network or <code>https://</code> address.
+						This address only works on this computer. To pair another device, open coversync at its
+						network or <code>https://</code> address.
 					</p>
 				</div>
 			{/if}
@@ -365,7 +365,7 @@
 	.field .input {
 		height: 44px;
 		padding: 0 14px;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		font-size: 14.5px;
 	}
 	.scopes {
@@ -433,9 +433,9 @@
 	}
 	.qr-box {
 		padding: 6px;
-		border-radius: 18px;
+		border-radius: min(18px, var(--max-radius));
 		background: #fff;
-		box-shadow: 0 10px 30px -14px rgb(0 0 0 / 0.6);
+		box-shadow: 0 10px 30px -14px rgb(0 0 0 / calc(0.6 * var(--depth)));
 	}
 	.code {
 		margin: 0;
@@ -476,7 +476,7 @@
 	.server code {
 		display: block;
 		padding: 8px 10px;
-		border-radius: 10px;
+		border-radius: min(10px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13px;

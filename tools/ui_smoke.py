@@ -119,7 +119,7 @@ class Driver:
 
     def _click(self, el):
         # WebDriver scrolls the element just into view, which can leave it under
-        # the sticky save bar at the bottom edge; centre it first.
+        # the sticky save bar at the bottom edge; center it first.
         self.js("arguments[0].scrollIntoView({block: 'center'})", el)
         self.settle()
         self.s("POST", f"/element/{el[ELEMENT]}/click", {})
@@ -190,9 +190,8 @@ class Driver:
         self.wait("return innerWidth === arguments[0]", 15, width)
 
     def settle(self):
-        """Wait for the covers in view, and for every animation that ends.
-        Appearance's preview cuts off some of its covers, which then never load."""
-        self.wait("return [...document.querySelectorAll('img:not(.cover-preview img)')].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
+        """Wait for the covers in view, and for every animation that ends."""
+        self.wait("return [...document.querySelectorAll('img')].every(i => i.complete || i.getBoundingClientRect().top >= innerHeight)"
                   " && document.getAnimations().every(a =>"
                   " a.playState !== 'running' || a.effect.getComputedTiming().endTime === Infinity)")
 
@@ -564,13 +563,13 @@ def tour(d, out, tag, save):
 
 
 def revert(d, save):
-    """Flip Preserve modification date and take it back; with --save, save it both ways, too."""
+    """Flip Use the files' date as date added and take it back; with --save, save it both ways, too."""
     selector = "main .keep-added [role=switch]"
     switch = f"return document.querySelector('{selector}').getAttribute('aria-checked')"
     d.open_setup("Inbox")
     before = d.js(switch)
     d.click(selector)
-    check(d.js(switch) != before, "Preserve modification date flips")
+    check(d.js(switch) != before, "Use the files' date as date added flips")
     d.click_text("main", "Revert")
     check(d.js(switch) == before, "Revert brings the old value back")
     for _ in range(2 if save else 0):

@@ -18,7 +18,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { ask } from '#lib/ask.svelte.ts';
 	import type { IngestMode } from '#lib/api.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import SetupCard from './SetupCard.svelte';
@@ -36,31 +36,30 @@
 			id: 'copy',
 			label: 'Copy',
 			icon: Copy,
-			description:
-				'Copies files to the Library. Originals remain on disk and are hidden from the Inbox.'
+			description: 'The originals stay where they are and are hidden from the Inbox.'
 		},
 		{
 			id: 'move',
 			label: 'Move',
 			icon: Move,
 			description:
-				'Moves files into the Library. With a trash folder, originals are kept there for a while so the import can be undone; without one, they are deleted.'
+				'With a trash folder, the originals go there and you can undo the import; without one, they are deleted.'
 		}
 	];
 
-	/** Whether there will be an AcoustID key once this is saved. */
+	/** Whether there will be a key once this is saved. */
 	let hasKey = $derived(
 		!!inboxSetup.draft.key.trim() || (!!inboxSetup.keyHint && !inboxSetup.draft.remove_key)
 	);
 
-	/** Where uploads go when no uploads folder is set. */
+	/** Used while no uploads folder is set. */
 	let uploadsDefault = $derived(
 		inboxSetup.draft.folder.trim()
 			? `${inboxSetup.draft.folder.trim().replace(/\/+$/, '')}/Uploads`
 			: ''
 	);
 
-	/** Move deletes originals; a read-only Inbox folder can't allow that. */
+	/** Move takes the originals away, which a read-only Inbox folder doesn't allow. */
 	let moveBlocked = $derived(!!inboxSetup.folderStatus && !inboxSetup.folderStatus.writable);
 
 	async function unhide() {
@@ -73,10 +72,7 @@
 		if (!yes) return;
 		const n = await inboxSetup.unhideAll();
 		if (n === null) return;
-		toast(
-			n ? `${count(n)} ${n === 1 ? 'file' : 'files'} restored to the Inbox` : 'No hidden files',
-			'success'
-		);
+		toast(n ? `${plural(n, 'file')} restored to the Inbox` : 'No hidden files', 'success');
 	}
 </script>
 
@@ -85,7 +81,7 @@
 		id="folder-title"
 		icon={FolderSearch}
 		title="Inbox folder"
-		description="Scanned for unmanaged music. Changing this folder triggers a rescan."
+		description="Where coversync looks for new music."
 	>
 		<div class="card-body folders">
 			<FolderField
@@ -104,10 +100,8 @@
 				bind:value={inboxSetup.draft.uploads}
 			/>
 			<p class="field-help">
-				Uploaded albums are saved here (one folder per upload) and scanned into the Inbox. Leave
-				blank to use an Uploads subfolder inside the Inbox, or specify a separate writable folder if
-				your Inbox is read-only. Changing this folder removes previously uploaded albums from the
-				Inbox without deleting them from disk.
+				If you change the uploads folder, albums in the old one stay on disk. If it's outside the
+				Inbox folder, they disappear from the Inbox.
 			</p>
 		</div>
 	</SetupCard>
@@ -116,7 +110,7 @@
 		id="ingest-title"
 		icon={FolderInput}
 		title="Ingest"
-		description="How files are transferred from the Inbox to the Library."
+		description="How albums get from the Inbox into the Library."
 		delay={60}
 	>
 		<div class="card-body">
@@ -127,7 +121,6 @@
 						<span class="choice-title mode-title">
 							<m.icon size={16} />
 							{m.label}
-							{#if m.id === 'copy'}<span class="pill">Default</span>{/if}
 						</span>
 						<span class="choice-desc">{m.description}</span>
 					</label>
@@ -150,8 +143,8 @@
 			<div class="keep-added">
 				<Toggle
 					bind:checked={inboxSetup.draft.keep_added}
-					label="Preserve modification date"
-					description="Use the newest file's modification time from the Inbox as the album's date added. When off, the import time is used instead."
+					label="Use the files' date as date added"
+					description="The date the album's newest file was last changed, instead of the date you import it."
 				/>
 			</div>
 		</div>
@@ -161,7 +154,7 @@
 		id="autofill-title"
 		icon={WandSparkles}
 		title="Autofill empty tags"
-		description="Fill empty tags on import using safe defaults. Existing tags are never overwritten, and manual edits take precedence."
+		description="Fills in empty tags when you import, and never changes the others."
 		delay={90}
 	>
 		<div class="card-body toggles">
@@ -173,22 +166,22 @@
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.album_tags_from_tracks}
 				label="Album tags from other tracks"
-				description="Copies album, album artist, year, genre, label, etc. to tracks missing them when other tracks agree."
+				description="Such as album, year, or genre, if the tracks that have it agree."
 			/>
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.numbers_and_totals}
 				label="Track and disc numbers and totals"
-				description="Track 1 of 1 for a single track, disc 1 of 1 for a single disc, disc numbers from CD1 / Disc 2 folders, and totals."
+				description="Totals come from the numbering, and disc numbers from folders such as CD1 or Disc 2."
 			/>
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.number_and_title_from_file_name}
-				label="Track number and title from filename"
+				label="Track number and title from file name"
 				description="“03 Title.flac” → track 3, “Title”; “2-05 Title.flac” → disc 2, track 5."
 			/>
 			<Toggle
 				bind:checked={inboxSetup.draft.autofill.album_and_year_from_folder}
 				label="Album and year from folder name"
-				description="The album gets the folder name as-is; “Thaw (2015)” also gives the year 2015. Off by default because folder names often include the artist."
+				description="The album gets the whole folder name, even if the artist is in it; “Thaw (2015)” also gives the year 2015."
 			/>
 		</div>
 	</SetupCard>
@@ -197,27 +190,27 @@
 		id="suggest-title"
 		icon={Sparkles}
 		title="Smart suggestions"
-		description="Look up albums on MusicBrainz during import (using AcoustID audio fingerprints when available) to suggest tag fixes and fill missing values."
+		description="Corrections and missing tags for the albums you import."
 		delay={100}
 	>
 		<div class="card-body toggles">
 			<Toggle
 				bind:checked={inboxSetup.draft.suggestions.enabled}
 				label="Suggest tags from MusicBrainz"
-				description="Opens the import dialog for every album so you can review suggestions."
+				description="Every import opens the import dialog, so you can review the suggestions."
 			/>
 			{#if inboxSetup.draft.suggestions.enabled}
 				<div transition:slide={{ duration: 260, easing: cubicOut }}>
 					<Toggle
 						bind:checked={inboxSetup.draft.suggestions.prefer_english}
 						label="Prefer English"
-						description="For non-Latin scripts (such as Japanese, Korean, or Cyrillic), suggest romanized or English titles and artist names. Already-Latin tags are kept."
+						description="Suggests English or romanized titles and names for music in other scripts, such as Japanese or Cyrillic."
 						nested
 					/>
 					<Toggle
 						bind:checked={inboxSetup.draft.suggestions.family_name_first}
-						label="Reverse first and last names"
-						description="Format romanized Japanese, Chinese, and Korean personal names with family name first (e.g. “Nishikino Maki”). Uses MusicBrainz sort names; groups and single names are unchanged."
+						label="Family name first"
+						description="For romanized Japanese, Chinese, and Korean names, such as “Nishikino Maki”."
 						disabled={!inboxSetup.draft.suggestions.prefer_english}
 						nested
 					/>
@@ -253,7 +246,7 @@
 					</div>
 					<p class="key-help">
 						{#if !hasKey}
-							Without a key, albums are matched by their tags only.
+							Without a key, albums are matched by their tags only, not by their sound.
 						{/if}
 						<a href="https://acoustid.org/new-application" target="_blank" rel="noreferrer">
 							Get a free key from AcoustID <ExternalLink size={12} />
@@ -274,7 +267,7 @@
 		id="trash-title"
 		icon={Trash2}
 		title="Trash"
-		description="Deleted albums and the originals of Move imports are moved here and automatically purged after the retention period (checked hourly). Tag saves are kept for the same period so they can be undone, with or without a trash folder."
+		description="Keeps deleted albums and the originals of Move imports for the days you set, then deletes them for good."
 		delay={70}
 	>
 		<div class="card-body folders">
@@ -300,9 +293,8 @@
 				<span class="unit">{inboxSetup.draft.trash_days === 1 ? 'day' : 'days'}</span>
 			</label>
 			<p class="field-help">
-				Each album is stored in its own folder; move it back to restore. Leave the trash folder
-				blank to delete files permanently. It must be outside the Inbox, uploads, and Library
-				folders. Changing it leaves previously trashed albums in the old location.
+				Tag saves can be undone for the same number of days, with or without a trash folder. If you
+				change the trash folder, albums in the old one stay there.
 			</p>
 		</div>
 	</SetupCard>
@@ -311,7 +303,7 @@
 		id="hidden-title"
 		icon={EyeOff}
 		title="Hidden files"
-		description="Inbox files already copied into the Library are hidden so only unimported albums appear."
+		description="Files you copied into the Library don't show in the Inbox."
 		delay={80}
 	>
 		<div class="card-body hidden-row">
@@ -320,8 +312,7 @@
 				{inboxSetup.hidden.files === 1 ? 'file' : 'files'} hidden
 				{#if inboxSetup.hidden.albums}
 					<span class="sub">
-						across {count(inboxSetup.hidden.albums)}
-						{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}
+						across {plural(inboxSetup.hidden.albums, 'album')}
 					</span>
 				{/if}
 			</p>

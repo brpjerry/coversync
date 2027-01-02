@@ -233,9 +233,7 @@ fn error_chain(e: &dyn std::error::Error) -> String {
     out
 }
 
-/// ring's TLS code. rustls calls it deprecated because it has no post-quantum
-/// key exchange; aws-lc-rs, which has, is a large C library to build for
-/// phones and ARM, so the clients stay with ring.
+/// ring, for the reasons the proxy's `tls_provider` gives (coversync-proxy/src/lib.rs).
 #[allow(deprecated)]
 fn tls_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()

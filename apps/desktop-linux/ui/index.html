@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="default">
 	<head>
 		<meta charset="utf-8" />
 		<title>coversync</title>
+		<link rel="stylesheet" href="themes.css" />
 		<link rel="stylesheet" href="fallback.css" />
 		<script type="module" src="fallback.js"></script>
 	</head>
@@ -31,10 +32,6 @@
 					/>
 					<button id="connect" type="submit">Connect</button>
 				</div>
-				<p class="hint">
-					If your server uses a custom CA (such as mkcert), install it in the system certificate
-					store.
-				</p>
 			</form>
 			<form id="pair-form" hidden>
 				<p id="pair-server" class="address"></p>

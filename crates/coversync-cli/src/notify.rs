@@ -10,8 +10,6 @@ pub struct Notifier {
 }
 
 impl Notifier {
-    /// The service manager that started this process, if one did
-    /// (`$NOTIFY_SOCKET`).
     pub fn from_env() -> Self {
         Self::to(std::env::var("NOTIFY_SOCKET").ok().as_deref())
     }
@@ -35,17 +33,14 @@ impl Notifier {
         }
     }
 
-    /// The agent is up.
     pub fn ready(&self) {
         self.send("READY=1");
     }
 
-    /// The agent is going down.
     pub fn stopping(&self) {
         self.send("STOPPING=1");
     }
 
-    /// What the agent is doing, in a line.
     pub fn status(&self, text: &str) {
         self.send(&format!("STATUS={}", one_line(text)));
     }

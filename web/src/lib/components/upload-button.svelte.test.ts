@@ -1,17 +1,11 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { stubAnimations } from '#lib/test-helpers.ts';
 import UploadButton from './UploadButton.svelte';
 
 let component: Record<string, unknown> | undefined;
-beforeEach(() => {
-	// Not in jsdom: transitions are over at once.
-	Element.prototype.animate = function () {
-		const animation = { cancel() {}, onfinish: null as (() => void) | null };
-		queueMicrotask(() => animation.onfinish?.());
-		return animation as unknown as Animation;
-	};
-});
+beforeEach(stubAnimations);
 afterEach(async () => {
 	if (component) await unmount(component);
 	component = undefined;

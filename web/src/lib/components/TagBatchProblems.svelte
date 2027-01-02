@@ -7,9 +7,9 @@
 	import Dialog, { focus } from './Dialog.svelte';
 
 	interface Props {
-		/** The albums whose saves failed, or went wrong (files not moved). */
+		/** Albums whose saves failed, or went wrong (files not moved). */
 		items: SaveItem[];
-		/** Select these albums (those still in the Library), to try again. */
+		/** Select them again, those still in the Library. */
 		onselect?: () => void;
 		ondone: () => void;
 	}

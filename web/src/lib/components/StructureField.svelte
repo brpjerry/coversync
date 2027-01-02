@@ -5,7 +5,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
 	import { api, type TagKind } from '#lib/api.ts';
-	import { fold } from '#lib/format.ts';
+	import { fold, plural } from '#lib/format.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 	import {
 		editEnter,
@@ -18,16 +18,19 @@
 
 	interface Props {
 		value: string;
-		/** Library setup's separator: names take the first of a tag's values. A device's go by the saved one. */
+		/**
+		 * Library setup's, as edited: names take the first of a tag's values. A device's
+		 * structure goes by the saved one.
+		 */
 		separator?: string;
-		/** The library folder, shown in front of the previewed paths. */
+		/** Shown in front of the previewed paths. */
 		folder: string;
 		suggestions: string[];
 		variables: TagKind[];
 		label: (id: string) => string;
-		/** Configured collections (offered in the scenario preview and condition helper). */
+		/** To preview with, and to put in conditions. */
 		collections?: string[];
-		/** A device's folder structure: files with gaps still go, so nothing is required. */
+		/** For a device: files with gaps still go, so nothing is required. */
 		device?: boolean;
 	}
 	let {
@@ -44,14 +47,9 @@
 	const keyHintId = $props.id();
 	let textarea = $state<HTMLTextAreaElement>();
 	let varFilter = $state('');
-	/**
-	 * Collection scenario for `/api/library/preview`:
-	 * - `undefined`: use each sampled file's own tags
-	 * - `''`: preview with no collection (tests the default / `else` branch)
-	 * - non-empty string: preview as if files belong to that collection
-	 */
+	/** The collection the preview puts every file in: '' for none, undefined for each file's own. */
 	let previewCollection = $state<string | undefined>(undefined);
-	/** After pressing Esc in the editor, the next Tab or Shift+Tab moves focus out instead of indenting. */
+	/** Esc was pressed in the editor: the next Tab or Shift+Tab leaves it instead of indenting. */
 	let tabMovesFocus = $state(false);
 
 	let lines = $derived(tokenizeStructure(value));
@@ -61,7 +59,7 @@
 		previewCollection && !collections.includes(previewCollection) ? undefined : previewCollection
 	);
 
-	// The text goes as typed, not trimmed, so that an error's line and column match the editor's.
+	// Not trimmed, so that an error's line and column match the editor's.
 	const asked = new LiveAnswer(() => {
 		void variables;
 		const [structure, sep, collection] = [value, separator, effectivePreviewCollection];
@@ -82,7 +80,7 @@
 		el.setSelectionRange(...select, direction);
 	}
 
-	/** What the buttons for tags insert: before the placeholder, the placeholder, and after it. */
+	/** What the buttons insert: the text before the placeholder, the placeholder, and the text after. */
 	let tags = $derived.by(() => {
 		const name = collections[0] || 'Soundtracks';
 		const quote = name.includes('"') ? "'" : '"';
@@ -161,7 +159,7 @@
 		textarea!.setSelectionRange(off, off);
 	}
 
-	/** Core and Custom variables are one click away; the rest sit under "Show all variables". */
+	/** Always shown; the rest sit under "Show all variables". */
 	let coreVars = $derived(variables.filter((v) => v.group === 'core' || v.group === 'custom'));
 	let otherVars = $derived(variables.filter((v) => v.group !== 'core' && v.group !== 'custom'));
 	let shownVars = $derived(
@@ -206,8 +204,7 @@
 					: 'Tab indents · Esc then Tab or Shift+Tab leaves'}
 			</span>
 			<span class="line-count tabular">
-				{lines.length}
-				{lines.length === 1 ? 'line' : 'lines'}
+				{plural(lines.length, 'line')}
 			</span>
 		</div>
 	</div>
@@ -359,16 +356,12 @@
 	}
 
 	.editor {
-		--hl-kw: hsl(330 78% 74%);
-		--hl-str: hsl(150 58% 60%);
-		--hl-op: hsl(38 90% 68%);
-		--hl-flag: hsl(198 82% 72%);
 		--editor-bg: var(--surface);
-		/* Solid opaque background so horizontally scrolled lines never bleed through the sticky gutter. */
+		/* Opaque, so scrolled lines don't show through the sticky gutter. */
 		--gutter-bg: color-mix(in oklab, var(--bg-raised) 95%, var(--text) 5%);
 		display: grid;
 		min-width: 0;
-		border-radius: 12px;
+		border-radius: min(12px, var(--max-radius));
 		border: 1px solid var(--border);
 		background: var(--editor-bg);
 		overflow: hidden;
@@ -376,14 +369,6 @@
 			border-color 160ms,
 			background 160ms,
 			box-shadow 200ms;
-	}
-	@media (prefers-color-scheme: light) {
-		.editor {
-			--hl-kw: hsl(330 68% 42%);
-			--hl-str: hsl(152 60% 30%);
-			--hl-op: hsl(32 82% 36%);
-			--hl-flag: hsl(198 78% 34%);
-		}
 	}
 	.editor:focus-within {
 		--editor-bg: var(--bg-raised);
@@ -534,7 +519,7 @@
 		display: grid;
 		gap: 8px;
 		padding: 14px 16px;
-		border-radius: 14px;
+		border-radius: min(14px, var(--max-radius));
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 13px;
@@ -562,7 +547,7 @@
 		max-width: 100%;
 		overflow-wrap: anywhere;
 		padding: 3px 9px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		border: 1px solid var(--border);
 		background: var(--bg-raised);
 		font-size: 12px;
@@ -650,7 +635,7 @@
 	}
 	.error-loc {
 		padding: 1px 7px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		border: 1px solid color-mix(in oklab, var(--danger) 40%, transparent);
 		background: color-mix(in oklab, var(--danger) 12%, transparent);
 		font-family: var(--mono);
@@ -676,7 +661,7 @@
 	.var-chip,
 	.cond-chip {
 		padding: 4px 9px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		border: 1px dashed var(--border-strong);
 		font-family: var(--mono);
 		font-size: 12px;
@@ -719,7 +704,7 @@
 		align-items: baseline;
 		gap: 8px;
 		padding: 6px 10px;
-		border-radius: 8px;
+		border-radius: min(8px, var(--max-radius));
 		text-align: left;
 		min-width: 0;
 	}

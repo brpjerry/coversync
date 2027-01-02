@@ -1,29 +1,5 @@
+/* What no theme changes: themes.css has the rest. */
 :root {
-	color-scheme: dark;
-	--bg: #0a0b0e;
-	--bg-raised: #121419;
-	--bg-overlay: rgb(10 11 14 / 0.72);
-	--surface: rgb(255 255 255 / 0.045);
-	--surface-hover: rgb(255 255 255 / 0.08);
-	--border: rgb(255 255 255 / 0.08);
-	--border-strong: rgb(255 255 255 / 0.16);
-	--text: #eef0f4;
-	--text-2: #a7adba;
-	--text-3: #6e7584;
-	--accent: hsl(252 85% 74%);
-	--accent-ink: #0a0b0e;
-	--danger: hsl(358 80% 68%);
-	--success: hsl(150 55% 58%);
-	/* Warnings: amber icons and short lines, with a tinted surface for boxed notices. */
-	--warn: hsl(40 90% 66%);
-	--warn-text: color-mix(in oklab, hsl(40 90% 70%) 85%, var(--text));
-	--warn-surface: hsl(40 90% 60% / 0.1);
-	--warn-border: hsl(40 90% 60% / 0.3);
-	--radius: 14px;
-	--radius-sm: 9px;
-	--shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 12px 32px -8px rgb(0 0 0 / 0.55);
-	--scroll-thumb: rgb(255 255 255 / 0.16);
-	--scroll-thumb-hover: rgb(255 255 255 / 0.3);
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 	--ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 	--player-h: 84px;
@@ -34,36 +10,10 @@
 	--mono: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
 }
 
-/* The player's two rows on narrow screens (PlayerBar's breakpoint). */
+/* The player has two rows on narrow screens (PlayerBar's breakpoint). */
 @media (max-width: 800px) {
 	:root {
 		--player-h: 156px;
-	}
-}
-
-@media (prefers-color-scheme: light) {
-	:root {
-		color-scheme: light;
-		--bg: #f5f5f7;
-		--bg-raised: #ffffff;
-		--bg-overlay: rgb(245 245 247 / 0.75);
-		--surface: rgb(0 0 0 / 0.04);
-		--surface-hover: rgb(0 0 0 / 0.07);
-		--border: rgb(0 0 0 / 0.08);
-		--border-strong: rgb(0 0 0 / 0.16);
-		--text: #14161b;
-		--text-2: #4d5361;
-		--text-3: #858b98;
-		/* Deeper than the dark theme's, so white ink and accent text read on light surfaces. */
-		--accent: hsl(252 70% 56%);
-		--accent-ink: #ffffff;
-		--warn: hsl(36 90% 36%);
-		--warn-text: hsl(30 60% 24%);
-		--warn-surface: hsl(42 95% 55% / 0.16);
-		--warn-border: hsl(38 85% 45% / 0.4);
-		--shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 12px 32px -10px rgb(0 0 0 / 0.22);
-		--scroll-thumb: rgb(0 0 0 / 0.2);
-		--scroll-thumb-hover: rgb(0 0 0 / 0.36);
 	}
 }
 
@@ -105,19 +55,18 @@ button {
 :focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
-	border-radius: 6px;
+	border-radius: min(6px, var(--max-radius));
 }
 
 ::selection {
 	background: color-mix(in oklab, var(--accent) 40%, transparent);
 }
 
-/* Scrollbars in the theme's colours: a rounded thumb on no track, wider for the
-   page than for the lists and dialogs inside it. Chromium (the desktop app) and
-   WebKit draw them from these parts; setting scrollbar-color or scrollbar-width
-   on an element there would switch it back to the system's shape, with its
-   arrow buttons. Only with a mouse or touchpad: a touch screen's own scrollbars
-   float over the page and take no room. */
+/* Scrollbars in the theme's colors: a rounded thumb on no track, wider for the
+   page than for lists and dialogs. Chromium (the desktop app) and WebKit draw
+   them from these parts; scrollbar-color or scrollbar-width on an element
+   would switch it back to the system's shape. Not on a touch screen, whose own
+   scrollbars float over the page and take no room. */
 @media (hover: hover) and (pointer: fine) {
 	::-webkit-scrollbar {
 		width: 10px;
@@ -133,11 +82,10 @@ button {
 	}
 	::-webkit-scrollbar-thumb {
 		background: var(--scroll-thumb);
-		/* The thumb is drawn inside a transparent border: room around it that still
-		   takes the pointer. */
+		/* Drawn inside a transparent border: room around it that still takes the pointer. */
 		background-clip: content-box;
 		border: 3px solid transparent;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 	}
 	html::-webkit-scrollbar-thumb {
 		border-width: 4px;
@@ -153,7 +101,7 @@ button {
 		background-color: var(--scroll-thumb-hover);
 	}
 }
-/* Firefox has no such parts: the same colours on its own shapes. */
+/* Firefox has no such parts: the same colors on its own shapes. */
 @supports not selector(::-webkit-scrollbar) {
 	:root {
 		scrollbar-color: var(--scroll-thumb) transparent;
@@ -203,7 +151,7 @@ button {
 			hsl(30 90% 66%),
 			hsl(252 85% 74%)
 		);
-	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / 0.6);
+	box-shadow: 0 4px 14px -4px hsl(280 80% 60% / calc(0.6 * var(--depth)));
 }
 /* The tinted square with an icon at the head of a card or dialog. */
 .card-icon {
@@ -212,11 +160,10 @@ button {
 	flex: none;
 	width: 40px;
 	height: 40px;
-	border-radius: 12px;
+	border-radius: min(12px, var(--max-radius));
 	color: var(--accent);
 	background: color-mix(in oklab, var(--accent) 14%, transparent);
 }
-/* A line of text with an icon in front. */
 .icon-line {
 	display: flex;
 	align-items: flex-start;
@@ -227,20 +174,20 @@ button {
 	flex: none;
 	margin-top: 2px;
 }
-/* A small round label: a state or a count. */
+/* A round label for a state or a count. */
 .pill {
 	flex: none;
 	padding: 1px 8px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-size: 11.5px;
 	font-weight: 600;
 	color: var(--text-3);
 	background: var(--surface-hover);
 }
-/* A progress bar: its span is filled up to --p, from 0 to 1. */
+/* Filled up to --p, from 0 to 1. */
 .progress-bar {
 	height: 6px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	background: var(--surface-hover);
 	overflow: hidden;
 }
@@ -254,14 +201,13 @@ button {
 	transition: transform 260ms linear;
 }
 
-/* Shared buttons */
 .btn {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.5em;
 	height: 38px;
 	padding: 0 16px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-weight: 560;
 	font-size: 14px;
 	background: var(--surface);
@@ -304,7 +250,7 @@ button {
 .act {
 	flex: none;
 	padding: 4px 10px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	font-size: 12.5px;
 	font-weight: 600;
 	color: var(--accent);
@@ -314,14 +260,14 @@ button {
 .act:hover {
 	background: color-mix(in oklab, var(--accent) 22%, transparent);
 }
-/* An option on a card of its own, with its radio button in the corner. */
+/* An option as a card, its radio button in the corner. */
 .choice {
 	position: relative;
 	display: grid;
 	align-content: start;
 	gap: 4px;
 	padding: 14px 40px 16px 16px;
-	border-radius: 14px;
+	border-radius: min(14px, var(--max-radius));
 	border: 1px solid var(--border);
 	background: var(--surface);
 	cursor: pointer;
@@ -348,7 +294,7 @@ button {
 	margin: 0;
 	width: 18px;
 	height: 18px;
-	border-radius: 999px;
+	border-radius: 50%;
 	border: 1.5px solid var(--border-strong);
 	background: var(--bg);
 	cursor: pointer;
@@ -370,14 +316,14 @@ button {
 	color: var(--text-2);
 }
 
-/* Checkboxes: real inputs, with a check that draws in. */
+/* A real checkbox, with a check that draws in. */
 input[type='checkbox'] {
 	flex: none;
 	appearance: none;
 	margin: 0;
 	width: 18px;
 	height: 18px;
-	border-radius: 6px;
+	border-radius: min(6px, var(--max-radius));
 	border: 1.5px solid var(--border-strong);
 	background: var(--bg);
 	display: grid;
@@ -423,7 +369,6 @@ input[type='checkbox']:disabled {
 	cursor: default;
 }
 
-/* A text field. */
 .input {
 	width: 100%;
 	min-width: 0;
@@ -459,6 +404,9 @@ textarea.input {
 .input::placeholder {
 	color: var(--text-3);
 }
+.input:placeholder-shown {
+	text-overflow: ellipsis;
+}
 .input:hover:where(:read-write) {
 	border-color: var(--border-strong);
 }
@@ -467,7 +415,7 @@ textarea.input {
 	background: var(--bg-raised);
 	box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
 }
-/* Needs a value, with one pulse when it comes up. */
+/* Pulses once when it comes up. */
 .input.missing {
 	border-color: color-mix(in oklab, var(--danger) 70%, transparent);
 	background: color-mix(in oklab, var(--danger) 7%, var(--surface));
@@ -510,7 +458,7 @@ input[type='number'] {
 	display: flex;
 	gap: 10px;
 	padding: 12px 14px;
-	border-radius: 14px;
+	border-radius: min(14px, var(--max-radius));
 	background: var(--warn-surface);
 	border: 1px solid var(--warn-border);
 	color: var(--warn-text);
@@ -530,14 +478,14 @@ input[type='number'] {
 	place-items: center;
 	width: 36px;
 	height: 36px;
-	border-radius: 999px;
+	border-radius: var(--max-radius);
 	color: var(--text-2);
 	transition:
 		background 160ms,
 		color 160ms,
 		transform 160ms var(--ease-out);
 }
-/* A small one, --size wide: the x that clears or removes something. */
+/* --size wide: the x that clears or removes something. */
 .icon-btn.sm {
 	flex: none;
 	width: var(--size, 28px);
@@ -555,22 +503,22 @@ input[type='number'] {
 /* What `--cover`, a cover's main color, gives an album: an accent for its
    buttons and marks, and a tint to lie behind it. At one lightness every hue
    reads about the same: white on the light theme's accent has a contrast of
-   4.7 or more on all of them, the dark theme's ink on its accent 6 or more.
-   The chroma is scaled, so gray covers stay gray. */
+   4.7 or more, the dark theme's ink on its accent 6 or more. The chroma is
+   scaled, so gray covers stay gray. */
 .cover-colors {
 	--glow: light-dark(
-		oklch(from var(--cover, #7c8aa5) 0.51 min(c * 1.5, 0.17) h),
-		oklch(from var(--cover, #7c8aa5) clamp(0.7, l, 0.88) min(c * 1.5, 0.19) h)
+		oklch(from var(--cover, var(--no-cover)) 0.51 min(c * 1.5, 0.17) h),
+		oklch(from var(--cover, var(--no-cover)) clamp(0.7, l, 0.88) min(c * 1.5, 0.19) h)
 	);
 	--tint: light-dark(
-		oklch(from var(--cover, #7c8aa5) 0.92 min(c * 0.3, 0.03) h),
-		oklch(from var(--cover, #7c8aa5) 0.28 min(c * 0.5, 0.08) h)
+		oklch(from var(--cover, var(--no-cover)) 0.92 min(c * 0.3, 0.03) h),
+		oklch(from var(--cover, var(--no-cover)) 0.28 min(c * 0.5, 0.08) h)
 	);
 }
 
 /* A list or menu by its anchor: under it from its left edge, over it or from
    its right edge where only that has room, in the middle of the window where
-   it is too wide for both. Too tall for both sides, it takes the roomier one
+   it's too wide for both. Too tall for both sides, it takes the roomier one
    and scrolls: min-height rules the other out. --tallest: see anchored.ts.
    Chromium tries no more than five fallbacks. */
 .anchored {
@@ -595,14 +543,14 @@ input[type='number'] {
 	margin: 6px 8px;
 }
 
-/* A pill floating over the page for what is unsaved, selected or being imported.
-   On phones, a sheet along the window's edge. */
+/* A pill over the page for what is unsaved, selected or being imported. On
+   phones, a sheet along the window's edge. */
 .float-bar {
 	display: flex;
 	align-items: center;
-	border-radius: 999px;
-	background: color-mix(in oklab, var(--bg-raised) 88%, transparent);
-	backdrop-filter: blur(18px);
+	border-radius: var(--max-radius);
+	background: color-mix(in oklab, var(--bg-raised) calc(100% - 12% * var(--depth)), transparent);
+	backdrop-filter: blur(calc(18px * var(--depth)));
 	border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent);
 	box-shadow:
 		var(--shadow),
@@ -614,11 +562,11 @@ input[type='number'] {
 		right: 0;
 		border-radius: 0;
 		border-width: 1px 0 0;
-		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / 0.5);
+		box-shadow: 0 -12px 32px -16px rgb(0 0 0 / calc(0.5 * var(--depth)));
 	}
 }
 
-/* A fold-out: an arrow of ours, not the browser's triangle. */
+/* An arrow of ours, not the browser's triangle. */
 summary {
 	display: flex;
 	align-items: center;
@@ -633,7 +581,7 @@ details[open] > summary > svg {
 	rotate: 90deg;
 }
 
-/* Shared loading motion: .spin around a spinner's icon, .skeleton around placeholders. */
+/* For loading: .spin around a spinner's icon, .skeleton around placeholders. */
 .spin {
 	display: inline-grid;
 	animation: spin 900ms linear infinite;
@@ -659,17 +607,15 @@ details[open] > summary > svg {
 	}
 }
 
-/* Album cover morph between grid and detail. The two snapshots cross-fade as
-   they move, which also carries the card's shadow into the sheet's and back. */
+/* The cover moves between grid and sheet. Its two snapshots cross-fade as it
+   moves, which carries the card's shadow into the sheet's and back. */
 ::view-transition-group(album-cover) {
 	animation-duration: 460ms;
 	animation-timing-function: var(--ease-out);
 	z-index: 10;
 }
 /* Only the cover is captured. The page stays live under it, and the sheet and
-   the page's blur fade in and out as the page's snapshots did (.sheet-wrap,
-   .page.behind). Capturing the whole window cost WebKitGTK (the Linux app
-   then) 350-410 ms on each open, during which nothing moved. */
+   the page's blur fade on their own (.sheet-wrap, .page.behind). */
 :root {
 	view-transition-name: none;
 }

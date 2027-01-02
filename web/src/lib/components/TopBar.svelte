@@ -9,20 +9,20 @@
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import { fade, fly } from 'svelte/transition';
 	import { MediaQuery } from 'svelte/reactivity';
-	import type { ScanProgress } from '#lib/api.ts';
+	import type { Collection, ScanProgress } from '#lib/api.ts';
 	import { collection, isSetup, type View } from '#lib/browse.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 
 	interface Props {
 		query: string;
 		view: View;
 		/** Album counts per collection; null while still loading. */
-		counts: Record<'inbox' | 'library', number | null>;
+		counts: Record<Collection, number | null>;
 		scan: ScanProgress | null;
 		shown: number;
 		total: number;
 		sidebarOpen: boolean;
-		/** How many tag values filter the grid, flagged on the sidebar toggle while it's closed. */
+		/** How many tag values filter the grid, shown on the sidebar toggle while it's closed. */
 		filtered: number;
 		onview: (view: View) => void;
 		ontogglesidebar: () => void;
@@ -30,7 +30,7 @@
 		search?: HTMLInputElement;
 		/** The sort menu, at the bar's right end. */
 		sorts: Snippet;
-		/** Buttons before Rescan, such as Upload in the Inbox. */
+		/** Buttons before Rescan. */
 		actions?: Snippet;
 	}
 	let {
@@ -57,9 +57,8 @@
 
 	// Each setup screen sits under its collection's tab.
 	let tab = $derived(collection(view));
-	/** Search and filters only apply to album grids, not setup screens. */
 	let setup = $derived(isSetup(view));
-	/** Phones: the field is too short for the long placeholder. */
+	/** The search field is too short for its long placeholder. */
 	const phone = new MediaQuery('max-width: 600px');
 	let placeholder = $derived(phone.current ? 'Search' : 'Search albums, artists, genres');
 
@@ -86,7 +85,7 @@
 			aria-label={sidebarOpen
 				? 'Hide sidebar'
 				: filtered && !setup
-					? `Show sidebar, ${filtered} ${filtered === 1 ? 'filter' : 'filters'} applied`
+					? `Show sidebar, ${plural(filtered, 'filter')} applied`
 					: 'Show sidebar'}
 			data-tip={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
 			aria-expanded={sidebarOpen}
@@ -168,7 +167,7 @@
 			data-tip={label || 'Rescan Inbox and Library'}
 			disabled={scan?.running}
 		>
-			<!-- Phones have no room for the scan's own ring: Rescan shows its progress. -->
+			<!-- Phones have no room for the scan's own ring, so Rescan shows its progress. -->
 			{#if phone.current && scan?.running && scan.phase !== 'walking'}
 				<span class="ring" style:--p={pct}></span>
 			{:else}
@@ -192,15 +191,15 @@
 		height: var(--topbar-h);
 		padding: 0 28px 0 16px;
 		background: var(--bg-overlay);
-		backdrop-filter: saturate(1.6) blur(20px);
+		backdrop-filter: saturate(1.6) blur(calc(20px * var(--depth)));
 		border-bottom: 1px solid var(--border);
 	}
-	/* Firefox leaves backdrop-filter out of view-transition snapshots, so there,
-	   while an album opens or closes, the bar is captured on its own, and its
+	/* Firefox leaves backdrop-filter out of view-transition snapshots. So while an
+	   album opens or closes, the bar is captured on its own there, and its
 	   snapshot, below, frosts what's under it as it fades. Not while the page is
-	   blurred behind an album (.page.behind), which would lose the bar that blur.
-	   Elsewhere the bar isn't captured: it stays live under the moving cover,
-	   the only thing captured (see app.css). */
+	   blurred behind an album (.page.behind): that would lose the bar the blur.
+	   Elsewhere only the moving cover is captured, and the bar stays live under it
+	   (see app.css). */
 	/* Gecko only: no other engine knows -moz-appearance. */
 	@supports (-moz-appearance: none) {
 		.bar {
@@ -213,7 +212,7 @@
 	}
 	:global(::view-transition-old(top-bar)),
 	:global(::view-transition-new(top-bar)) {
-		backdrop-filter: saturate(1.6) blur(20px);
+		backdrop-filter: saturate(1.6) blur(calc(20px * var(--depth)));
 		animation-duration: 280ms;
 		animation-timing-function: var(--ease-out);
 		animation-fill-mode: both;
@@ -246,7 +245,6 @@
 		position: relative;
 		flex: none;
 	}
-	/* How many filters apply while the sidebar is closed. */
 	.filtered {
 		position: absolute;
 		top: 1px;
@@ -254,7 +252,7 @@
 		min-width: 16px;
 		height: 16px;
 		padding: 0 4px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 10.5px;
 		font-weight: 700;
 		line-height: 16px;
@@ -277,7 +275,7 @@
 		gap: 10px;
 		height: 40px;
 		padding: 0 12px 0 14px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		color: var(--text-3);
@@ -309,7 +307,7 @@
 		font: inherit;
 		font-size: 12px;
 		padding: 1px 7px;
-		border-radius: 6px;
+		border-radius: min(6px, var(--max-radius));
 		border: 1px solid var(--border-strong);
 		color: var(--text-3);
 	}
@@ -324,7 +322,7 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		padding: 3px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 	}
@@ -337,7 +335,7 @@
 		gap: 7px;
 		height: 32px;
 		padding: 0 14px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		font-size: 13.5px;
 		font-weight: 560;
 		color: var(--text-2);
@@ -369,7 +367,7 @@
 		bottom: 3px;
 		left: 3px;
 		width: calc(50% - 3px);
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface-hover);
 		box-shadow: inset 0 0 0 1px var(--border-strong);
 		transform: translateX(calc(var(--index) * 100%));
@@ -398,7 +396,7 @@
 		gap: 10px;
 		height: 32px;
 		padding: 0 12px 0 8px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--surface);
 		border: 1px solid var(--border);
 		font-size: 12.5px;
@@ -410,7 +408,7 @@
 		flex: none;
 		width: 16px;
 		height: 16px;
-		border-radius: 999px;
+		border-radius: 50%;
 		background:
 			radial-gradient(closest-side, var(--bg-raised) 64%, transparent 66%),
 			conic-gradient(var(--accent) calc(var(--p) * 360deg), var(--border-strong) 0);
@@ -441,8 +439,8 @@
 			display: none;
 		}
 	}
-	/* Phones have no keyboard shortcut to show, and the search field needs the room:
-	   tighter gaps leave it enough for its placeholder on a 360 px screen. */
+	/* No keyboard shortcut to show, and the search field needs the room: tighter
+	   gaps leave it enough for its placeholder on a 360 px screen. */
 	@media (max-width: 600px) {
 		kbd {
 			display: none;
@@ -457,13 +455,12 @@
 		.right {
 			gap: 4px;
 		}
-		/* Rescan shows the scan's progress instead. */
 		.scan {
 			display: none;
 		}
 	}
-	/* Small phones: the logo too, so the search field keeps its placeholder
-	   while uploads and a scan add their buttons. */
+	/* The logo goes too, so the search field keeps its placeholder while uploads
+	   and a scan add their buttons. */
 	@media (max-width: 420px) {
 		.brand {
 			display: none;

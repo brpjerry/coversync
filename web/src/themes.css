@@ -1,0 +1,115 @@
+/* The themes: their colors, corners and depth. Each is a block here and a line in lib/theme.svelte.ts.
+   `data-theme` is on <html>, and on what previews a theme. */
+
+/* Default, dark. The others change what differs. */
+[data-theme] {
+	color-scheme: dark;
+	--bg: #0a0b0e;
+	--bg-raised: #121419;
+	/* The player and an open album. */
+	--bg-panel: var(--bg-raised);
+	--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 28% * var(--depth)), transparent);
+	--surface: rgb(255 255 255 / 0.045);
+	--surface-hover: rgb(255 255 255 / 0.08);
+	--border: rgb(255 255 255 / 0.08);
+	--border-strong: rgb(255 255 255 / 0.16);
+	--text: #eef0f4;
+	--text-2: #a7adba;
+	--text-3: #6e7584;
+	--accent: hsl(252 85% 74%);
+	--accent-ink: #0a0b0e;
+	--danger: hsl(358 80% 68%);
+	--success: hsl(150 55% 58%);
+	/* Warnings: amber icons and short lines, with a tinted surface for boxed notices. */
+	--warn: hsl(40 90% 66%);
+	--warn-text: color-mix(in oklab, hsl(40 90% 70%) 85%, var(--text));
+	--warn-surface: hsl(40 90% 60% / 0.1);
+	--warn-border: hsl(40 90% 60% / 0.3);
+	/* The largest corner a theme allows: `min(14px, var(--max-radius))`, or `var(--max-radius)`
+	   alone for a pill. What must stay a circle has 50%. */
+	--max-radius: 999px;
+	/* 1 for shadows, frosted glass and glows, 0 for flat, solid surfaces. */
+	--depth: 1;
+	--radius: min(14px, var(--max-radius));
+	--radius-sm: min(9px, var(--max-radius));
+	--shadow:
+		0 1px 2px rgb(0 0 0 / calc(0.4 * var(--depth))),
+		0 12px 32px -8px rgb(0 0 0 / calc(0.55 * var(--depth)));
+	--scroll-thumb: rgb(255 255 255 / 0.16);
+	--scroll-thumb-hover: rgb(255 255 255 / 0.3);
+	/* A switch's track when it's on, and its knob. */
+	--switch-on: var(--accent);
+	--switch-knob: #ffffff;
+	--switch-knob-on: #ffffff;
+	/* An album's color without a cover. */
+	--no-cover: #7c8aa5;
+	/* The folder structure's syntax. */
+	--hl-kw: hsl(330 78% 74%);
+	--hl-str: hsl(150 58% 60%);
+	--hl-op: hsl(38 90% 68%);
+	--hl-flag: hsl(198 82% 72%);
+}
+
+@media (prefers-color-scheme: light) {
+	[data-theme='default'] {
+		color-scheme: light;
+		--bg: #f5f5f7;
+		--bg-raised: #ffffff;
+		--bg-overlay: color-mix(in srgb, var(--bg) calc(100% - 25% * var(--depth)), transparent);
+		--surface: rgb(0 0 0 / 0.04);
+		--surface-hover: rgb(0 0 0 / 0.07);
+		--border: rgb(0 0 0 / 0.08);
+		--border-strong: rgb(0 0 0 / 0.16);
+		--text: #14161b;
+		--text-2: #4d5361;
+		--text-3: #858b98;
+		/* Deeper than the dark theme's, so white ink and accent text read on light surfaces. */
+		--accent: hsl(252 70% 56%);
+		--accent-ink: #ffffff;
+		--warn: hsl(36 90% 36%);
+		--warn-text: hsl(30 60% 24%);
+		--warn-surface: hsl(42 95% 55% / 0.16);
+		--warn-border: hsl(38 85% 45% / 0.4);
+		--shadow:
+			0 1px 2px rgb(0 0 0 / calc(0.08 * var(--depth))),
+			0 12px 32px -10px rgb(0 0 0 / calc(0.22 * var(--depth)));
+		--scroll-thumb: rgb(0 0 0 / 0.2);
+		--scroll-thumb-hover: rgb(0 0 0 / 0.36);
+		--hl-kw: hsl(330 68% 42%);
+		--hl-str: hsl(152 60% 30%);
+		--hl-op: hsl(32 82% 36%);
+		--hl-flag: hsl(198 78% 34%);
+	}
+}
+
+/* OLED: true black, three steps of gray and one light red accent. Flat, with small corners. */
+[data-theme='oled'] {
+	--bg: #000000;
+	--bg-raised: #141414;
+	--bg-panel: #000000;
+	--surface: rgb(255 255 255 / 0.078);
+	--surface-hover: rgb(255 255 255 / 0.118);
+	--border: #2e2e2e;
+	--border-strong: #4a4a4a;
+	--text: #e8e8e8;
+	--text-2: #a0a0a0;
+	--text-3: #7c7c7c;
+	--accent: #e9a2a1;
+	--accent-ink: #000000;
+	--danger: #f07178;
+	--success: #7bd88f;
+	--warn: #f0b072;
+	--warn-text: #f4c89c;
+	--warn-surface: rgb(240 176 114 / 0.1);
+	--warn-border: rgb(240 176 114 / 0.3);
+	--max-radius: 4px;
+	--depth: 0;
+	--switch-on: #734948;
+	--switch-knob: var(--text-2);
+	--switch-knob-on: var(--accent);
+	--no-cover: #a0a0a0;
+	--hl-kw: #c792ea;
+	--hl-str: #7bd88f;
+	--hl-op: #f0b072;
+	--hl-flag: #7ac9f7;
+}

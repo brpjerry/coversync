@@ -66,19 +66,18 @@ describe('structure-editor', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('indents and outdents single lines and multi-line selections cleanly', () => {
-		// Single caret Tab inserts two spaces
 		const a = tab('{album}', 0, 0, false);
 		expect(a).toEqual({ value: '  {album}', start: 2, end: 2 });
 
-		// Shift+Tab outdents up to two spaces without crossing line start
+		// Up to two spaces go, none past the line's start.
 		const b = tab('  {album}', 3, 3, true);
 		expect(b).toEqual({ value: '{album}', start: 1, end: 1 });
 		const b2 = tab(' {album}', 1, 1, true);
 		expect(b2).toEqual({ value: '{album}', start: 0, end: 0 });
 
-		// Multi-line selection indents and outdents every covered line (skipping trailing col 0)
+		// Every line it covers, but not one it only reaches the start of.
 		const multi = 'line1\nline2\nline3';
-		const ind = tab(multi, 0, 12, false); // "line1\nline2\n" -> lines 1 & 2 only
+		const ind = tab(multi, 0, 12, false);
 		expect(ind.value).toBe('  line1\n  line2\nline3');
 		expect(ind.start).toBe(2);
 		expect(ind.end).toBe(16);
@@ -88,14 +87,14 @@ describe('structure-editor', () => {
 		expect(out.start).toBe(0);
 		expect(out.end).toBe(12);
 
-		// Outdenting when the selection ends inside the last line's leading spaces leaves it at that line's start
+		// A selection that ends in the last line's leading spaces then ends at that line's start.
 		const clamped = tab('  a\n  b', 0, 5, true);
 		expect(clamped).toEqual({ value: 'a\nb', start: 0, end: 2 });
 
-		// Shift+Tab at offset 0 on a leading blank line leaves the newline intact
+		// On a blank first line, Shift+Tab leaves the newline.
 		const blankFirst = tab('\n{title}', 0, 0, true);
 		expect(blankFirst).toEqual({ value: '\n{title}', start: 0, end: 0 });
-		// Selecting the first newline and indenting indents only line 1
+		// With only the first newline selected, just line 1 is indented.
 		const indentBlankFirst = tab('\n{title}', 0, 1, false);
 		expect(indentBlankFirst).toEqual({ value: '  \n{title}', start: 2, end: 3 });
 	});
@@ -115,13 +114,13 @@ describe('structure-editor', () => {
 		const r3 = enter(nestedElif);
 		expect(r3.value).toBe('  {% elif genre == "Rock" %}\n    ');
 
-		// Multiline `{% if ... %}` header closing on a later line still indents the body
+		// A tag over several lines indents what follows, too.
 		const multilineIf = '{% if collection in (\n  "Anime",\n  "Games"\n) %}';
 		const r4 = enter(multilineIf);
 		expect(r4.value).toBe(`${multilineIf}\n  `);
 		expect(r4.start).toBe(r4.value.length);
 
-		// Enter at offset 0 on a leading blank line does not copy indentation from line 2
+		// On a blank first line, not indented as the second is.
 		const leadBlank = '\n  {title}';
 		const r5 = enter(leadBlank, 0);
 		expect(r5).toEqual({ value: '\n\n  {title}', start: 1, end: 1 });
@@ -147,10 +146,9 @@ describe('structure-editor', () => {
 	// Bugs caught: 0, False positives: 0
 	it('converts 1-based server line and character column to UTF-16 offsets (including astral chars)', () => {
 		const src = '🎵/{album}\n  {% if bad %}\n{title}';
-		// Line 1 col 1 -> 0; col 2 -> 2 (after 2-code-unit emoji 🎵)
+		// The emoji is one character, but two UTF-16 units.
 		expect(offsetAtLineCol(src, 1, 1)).toBe(0);
 		expect(offsetAtLineCol(src, 1, 2)).toBe(2);
-		// Line 2 col 9 -> 'b' in 'bad'
 		const off = offsetAtLineCol(src, 2, 9);
 		expect(src.slice(off, off + 3)).toBe('bad');
 	});
@@ -171,16 +169,14 @@ describe('structure-editor', () => {
 		].join('\n');
 
 		const lines = tokens(src);
-		// Inline set highlights keyword, variable name, `=`, template vars/limits/slashes/legacy, and `%}`
 		expect(lines[1]).toBe(
 			'delim {% | keyword set | var album_slug | op = | var {album | limit :40 | var } | slash / | ' +
 				'legacy < | var {disc_number} | legacy >< | var {track_number} | legacy > | var {title} | delim %}'
 		);
-		// Block set & endset keywords
 		expect(lines[2]).toBe('delim {% | keyword set | var track_name | delim %}');
 		expect(lines[4]).toBe('delim {% | keyword endset | delim %}');
 
-		// Enter auto-indents after block `{% set name %}` but not after inline `{% set name = ... %}`
+		// Indented after `{% set name %}`, which opens a block, but not after `{% set name = … %}`.
 		const blockHeader = '{% set track_name %}';
 		expect(enter(blockHeader).value).toBe('{% set track_name %}\n  ');
 		const inlineDecl = '{% set album_slug = {album}/{title} %}';

@@ -30,7 +30,6 @@ class QQuickWindow;
 // the coast's.
 class Momentum : public QObject {
 public:
-    // Watches `window`'s wheel events, and sends it the coast's.
     explicit Momentum(QQuickWindow *window);
 
     // Whether the environment leaves momentum on.

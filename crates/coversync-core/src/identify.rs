@@ -204,9 +204,9 @@ pub struct Identification {
     /// When the oldest saved lookup used was made (seconds since the Unix
     /// epoch); None when AcoustID and MusicBrainz were asked just now.
     pub saved: Option<i64>,
-    /// The release's artist, when the album's tags name an artist the
-    /// release credits on none of the tracks paired with it (a cover, say):
-    /// it isn't surely the album, so nothing is ticked for it by default.
+    /// Set when more of the paired tracks disagree with the release's credits
+    /// than agree (see `other_artist`): it isn't surely the album, so nothing is
+    /// ticked for it by default.
     pub other_artist: Option<String>,
 }
 

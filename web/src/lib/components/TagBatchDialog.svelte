@@ -6,33 +6,28 @@
 	import FolderTree from '@lucide/svelte/icons/folder-tree';
 	import { api, type Album, type AlbumTags } from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
-	import { BATCH_KINDS, slim, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
+	import { BATCH_KINDS, tally, type BatchSet, type SaveJob } from '#lib/tag-batch.svelte.ts';
 	import AlbumThumb from './AlbumThumb.svelte';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import Dialog from './Dialog.svelte';
 	import Listbox from './Listbox.svelte';
 
 	interface Props {
-		/** The albums to edit, in the grid's order. */
 		albums: Album[];
-		/** Values to suggest for the text fields, by tag: those already in the Library. */
+		/** Values to suggest in the text fields, by tag. */
 		suggestions: Record<string, string[]>;
 		onsave: (jobs: SaveJob[]) => void;
 		onclose: () => void;
 	}
 	let { albums, suggestions, onsave, onclose }: Props = $props();
 
-	const BUILTIN_LABELS: Record<string, string> = {
-		collection: 'Collection',
-		album_artist: 'Album artist',
-		genre: 'Genre'
-	};
-	let customTags = $derived(setup.saved.custom_tags.filter((c) => c.scope === 'album'));
-	const allKinds = $derived([...BATCH_KINDS, ...customTags.map((c) => c.id)]);
-	const labelOf = (kind: string) =>
-		BUILTIN_LABELS[kind] ?? customTags.find((c) => c.id === kind)?.label ?? kind;
+	/** The built-in tags, then the custom ones an album has as a whole. */
+	const kinds = [
+		...BATCH_KINDS,
+		...setup.saved.custom_tags.filter((c) => c.scope === 'album').map((c) => c.id)
+	];
 	const COVERS = 8;
 	/** For the fields' ids: two dialogs are up at once while one closes and the next opens. */
 	const uid = $props.id();
@@ -42,50 +37,27 @@
 	let unread = $state(0);
 	let reading = $state(true);
 
-	/** What each field holds: the value every album shares, or nothing when they differ. */
-	let start = $state<Record<string, string | null>>({
-		collection: null,
-		album_artist: '',
-		genre: ''
-	});
-	/** Collection null: Keep each album's. */
-	let values = $state<Record<string, string | null>>({
-		collection: null,
-		album_artist: '',
-		genre: ''
-	});
-	/** Not every album has the same value (or one couldn't be read). */
-	let mixed = $state<Record<string, boolean>>({
-		collection: true,
-		album_artist: true,
-		genre: true
-	});
+	/** What each field started with, by tag: the value every album shares, or nothing when they differ. */
+	let start = $state<Record<string, string | null>>({});
+	/** What each field holds; for Collection, null keeps each album's. */
+	let values = $state<Record<string, string | null>>({});
+	/** The albums differ (or one couldn't be read). */
+	let mixed = $state<Record<string, boolean>>({});
 
-	let counts = $derived(
-		Object.fromEntries(allKinds.map((k) => [k, tally([...read.values()], k)])) as Record<
-			string,
-			ReturnType<typeof tally>
-		>
-	);
+	let counts = $derived(Object.fromEntries(kinds.map((k) => [k, tally([...read.values()], k)])));
 
-	/** Closed: no more albums are read. */
+	/** No more albums are read. */
 	let closed = false;
 	onDestroy(() => (closed = true));
 
 	async function readAll() {
-		const kinds = [...allKinds];
-		for (const k of kinds) {
-			if (!(k in start)) start[k] = k === 'collection' ? null : '';
-			if (!(k in values)) values[k] = start[k];
-			if (!(k in mixed)) mixed[k] = true;
-		}
 		// A few at a time: each is a local read of the album's files.
 		let next = 0;
 		const worker = async () => {
 			while (!closed && next < albums.length) {
 				const album = albums[next++];
 				try {
-					read.set(album.id, slim(await api.albumTags(album.id), kinds));
+					read.set(album.id, await api.albumTags(album.id));
 				} catch {
 					unread++;
 				}
@@ -94,39 +66,29 @@
 		await Promise.all(Array.from({ length: Math.min(4, albums.length) }, worker));
 		if (closed) return;
 		for (const kind of kinds) {
-			const found = tally([...read.values()], kind);
-			const one = !unread && found.length === 1 && found[0].value !== null;
-			mixed[kind] = !one;
-			start[kind] = one ? found[0].value : kind === 'collection' ? null : '';
-			values[kind] = start[kind];
+			const found = counts[kind];
+			const shared = !unread && found.length === 1 ? found[0].value : null;
+			mixed[kind] = shared === null;
+			start[kind] = values[kind] = shared ?? (kind === 'collection' ? null : '');
 		}
 		reading = false;
 	}
 	readAll();
 
-	/** A value as saving writes it: trimmed of white space as the daemon trims it (U+0085 too). */
-	function clean(v: string | null) {
-		// Each run of white space matched once (an unanchored `\s+$` retries along a long one).
-		return (
-			v?.replace(/\p{White_Space}+/gu, (space, at: number) =>
-				at === 0 || at + space.length === v.length ? '' : space
-			) ?? null
-		);
-	}
-	/** Whether the field was changed: a mixed text field left empty keeps each album's own. */
-	function changed(kind: string): boolean {
-		const value = clean(values[kind] ?? null);
-		if (value === clean(start[kind] ?? null)) return false;
-		return !(mixed[kind] && kind !== 'collection' && !value);
-	}
+	/** As saving writes it. */
+	const typed = (kind: string) => values[kind]?.trim();
+	/** A text field left empty where the albums differ keeps each one's own. */
+	const changed = (kind: string) =>
+		typed(kind) !== start[kind]?.trim() && !(mixed[kind] && kind !== 'collection' && !typed(kind));
 	/** Emptied (or None), though Library setup needs it. */
-	const emptied = (kind: string) =>
-		changed(kind) && !clean(values[kind] ?? null) && setup.needs(kind);
+	const emptied = (kind: string) => changed(kind) && !typed(kind) && setup.needs(kind);
 
-	let edited = $derived(allKinds.filter(changed));
-	let blocked = $derived(allKinds.some(emptied));
+	let edited = $derived(kinds.filter(changed));
+	let blocked = $derived(kinds.some(emptied));
 	/** Tags in the folder structure: changing them moves files. */
-	let moving = $derived(edited.filter((k) => setup.structureUses.includes(k)).map(labelOf));
+	let moving = $derived(
+		edited.filter((k) => setup.structureUses.includes(k)).map((k) => setup.label(k))
+	);
 
 	/** The collections to pick from: Library setup's, then any a track is in. */
 	let choices = $derived([
@@ -140,12 +102,12 @@
 
 	/** A value as the counts name it. */
 	function named(kind: string, value: string | null) {
-		if (value === null) return 'varies within album';
+		if (value === null) return 'tracks differ';
 		if (value === '') return kind === 'collection' ? 'None' : 'empty';
 		return value;
 	}
 	function summary(kind: string) {
-		const all = (counts[kind] ?? []).map((c) => `${named(kind, c.value)} ${count(c.albums)}`);
+		const all = counts[kind].map((c) => `${named(kind, c.value)} ${count(c.albums)}`);
 		return {
 			shown: all.slice(0, 3).join(' · '),
 			more: all.length - 3,
@@ -157,14 +119,13 @@
 		// Once: a second click (or Ctrl+Enter) while it closes would send the batch again.
 		if (closed || reading || !edited.length || blocked) return;
 		const set: BatchSet = {};
-		for (const kind of edited) set[kind] = clean(values[kind]) ?? '';
+		for (const kind of edited) set[kind] = typed(kind) ?? '';
 		closed = true;
 		onsave(albums.map((album) => ({ album, set, tags: read.get(album.id) ?? null })));
 	}
 
 	async function cancel() {
 		if (edited.length && !(await discardTagEdits())) return;
-		// No more reads, though it takes a moment to close.
 		closed = true;
 		onclose();
 	}
@@ -181,8 +142,7 @@
 	<header>
 		<p class="eyebrow">Edit tags</p>
 		<h2 id="{uid}-title">
-			{count(albums.length)}
-			{albums.length === 1 ? 'album' : 'albums'}
+			{plural(albums.length, 'album')}
 		</h2>
 		<div class="covers" aria-hidden="true">
 			{#each albums.slice(0, COVERS) as album (album.id)}
@@ -198,29 +158,27 @@
 		{#if reading}
 			<p class="status">
 				<span class="spin"><LoaderCircle size={15} /></span>
-				Reading {count(albums.length)}
-				{albums.length === 1 ? 'album' : 'albums'}…
+				Reading {plural(albums.length, 'album')}…
 			</p>
 		{:else}
 			{#if unread}
 				<p class="status warn">
-					{count(unread)}
-					{unread === 1 ? "album's tags couldn't" : "albums' tags couldn't"} be read. They will be re-read
-					on save and are excluded from the counts below.
+					{plural(unread, "album's", "albums'")} tags couldn't be read. They aren't counted below, and
+					saving tries them again.
 				</p>
 			{/if}
 			<div class="fields">
-				{#each allKinds as kind (kind)}
+				{#each kinds as kind (kind)}
 					{const sum = $derived(summary(kind))}
 					<div class="field">
 						<label class="label" for="{uid}-{kind}">
-							{labelOf(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
+							{setup.label(kind)}{#if changed(kind)}<i class="dot"></i>{/if}
 						</label>
 						{#if kind === 'collection'}
 							<Listbox
 								id="{uid}-{kind}"
 								class={[changed(kind) && 'changed']}
-								label={labelOf(kind)}
+								label={setup.label(kind)}
 								value={values.collection}
 								options={[
 									...(mixed.collection ? [{ value: null, label: 'Keep existing' }] : []),
@@ -236,12 +194,12 @@
 								class={{ changed: changed(kind), invalid: emptied(kind) }}
 								bind:value={() => values[kind] ?? '', (v) => (values[kind] = v)}
 								options={suggestions[kind]}
-								placeholder={mixed[kind] ? 'Mixed (leave blank to keep)' : ''}
+								placeholder={mixed[kind] ? 'Tracks differ (leave blank to keep)' : ''}
 							/>
 						{/if}
 						{#if emptied(kind)}
 							<span class="note error">
-								{labelOf(kind)} is required by Library setup and can't be {kind === 'collection'
+								{setup.label(kind)} is required by Library setup and can't be {kind === 'collection'
 									? 'None'
 									: 'empty'}.
 							</span>
@@ -280,8 +238,7 @@
 				disabled={reading || !edited.length || blocked}
 				data-tip="Ctrl+Enter"
 			>
-				Save {count(albums.length)}
-				{albums.length === 1 ? 'album' : 'albums'}
+				Save {plural(albums.length, 'album')}
 			</button>
 		</div>
 	</footer>
@@ -343,7 +300,7 @@
 	.dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 999px;
+		border-radius: var(--max-radius);
 		background: var(--accent);
 	}
 	.fields :global(.input)::placeholder {
