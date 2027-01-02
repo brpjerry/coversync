@@ -42,7 +42,7 @@ pub fn config_dir() -> PathBuf {
     app_dir("XDG_CONFIG_HOME", ".config")
 }
 
-pub use config::{ConfigLock, Store};
+pub use config::Store;
 pub use coversync_proxy::PairLink;
 pub use launch::{SERVER_ENV, log_filter, server_arg};
 pub use shell::{Pairing, Probe, Problem, Shell};

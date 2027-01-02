@@ -53,17 +53,16 @@ fn main() -> ExitCode {
         .collect();
     let env_server = env(SERVER_ENV);
 
-    // One instance: a later launch hands its arguments (and environment) to
-    // the first and ends.
-    let socket = instance::socket_path(&config_dir());
-    let claim = match &socket {
-        Some(socket) => instance::claim(socket),
-        None => Err(std::io::Error::other(
-            "XDG_RUNTIME_DIR is not set; single-instance socket unavailable",
-        )),
+    let fail = |message: String| {
+        tracing::error!("{message}");
+        qt::show_error(APP_ID, &message);
+        ExitCode::FAILURE
     };
-    let mut listening = match claim {
-        Ok(Claim::First(listening)) => Some(listening),
+    // One instance: a later launch hands its arguments (and environment) to
+    // the first and ends. The first keeps the lock for the whole run.
+    let config_dir = config_dir();
+    let (_lock, listener) = match instance::claim(&config_dir) {
+        Ok(Claim::First(lock, listener)) => (lock, listener),
         Ok(Claim::Running(stream)) => {
             let launch = Launch {
                 args,
@@ -72,21 +71,12 @@ fn main() -> ExitCode {
             };
             return match instance::hand_over(stream, &launch) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    let message = format!(
-                        "coversync is already running, but didn't accept this launch: {err}"
-                    );
-                    tracing::error!("{message}");
-                    qt::show_error(APP_ID, &message);
-                    ExitCode::FAILURE
-                }
+                Err(err) => fail(format!(
+                    "coversync is already running, but didn't accept this launch: {err}"
+                )),
             };
         }
-        // Without it the settings' lock still keeps a second instance out.
-        Err(err) => {
-            tracing::warn!("single-instance socket unavailable: {err}");
-            None
-        }
+        Err(message) => return fail(message),
     };
 
     // The proxies, the servers' checks and the later launches run here; Qt on
@@ -98,17 +88,14 @@ fn main() -> ExitCode {
         .build()
         .expect("the app's runtime");
 
-    let first_url = match App::start(runtime.handle().clone(), args, env_server) {
-        Ok(url) => url,
-        Err(message) => {
-            tracing::error!("{message}");
-            drop(listening);
-            qt::show_error(APP_ID, &message);
-            return ExitCode::FAILURE;
-        }
-    };
-    if let Some(listening) = &mut listening {
-        listening.serve(runtime.handle(), |launch| App::get().launched_again(launch));
+    let first_url = App::start(runtime.handle().clone(), args, env_server);
+    if let Some(listener) = listener {
+        runtime.spawn(async {
+            let served = instance::serve(listener, |launch| App::get().launched_again(launch));
+            if let Err(err) = served.await {
+                tracing::warn!("can't take later launches: {err}");
+            }
+        });
     }
     // Asked to end (a session logging out, Ctrl+C): close the window, so the
     // run ends as it does when the user closes it.
@@ -145,6 +132,7 @@ fn main() -> ExitCode {
         theme: App::get().theme(),
     };
     let status = qt::run(&options);
-    drop(listening);
+    // A launch from now on waits for this one to end, and then starts the app.
+    let _ = std::fs::remove_file(instance::socket(&config_dir));
     ExitCode::from(u8::try_from(status).unwrap_or(1))
 }
