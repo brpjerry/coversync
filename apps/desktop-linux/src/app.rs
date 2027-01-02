@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use coversync_desktop_core::local::Local;
 use coversync_desktop_core::sync::{self, Overview, Panel, Systemd};
 use coversync_desktop_core::tokens::Keychain;
-use coversync_desktop_core::{ConfigLock, PairLink, Pairing, Problem, Shell, Store, server_arg};
+use coversync_desktop_core::{
+    ConfigLock, PairLink, Pairing, Problem, Shell, Store, config_dir, server_arg,
+};
 use coversync_proxy::{AboutApp, AppCommands, Cookies, Upstream};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -27,7 +29,6 @@ use crate::bridge::{self, Reply, Request};
 use crate::ffi::qt;
 use crate::instance::Launch;
 use crate::pages::{self, FALLBACK};
-use crate::paths;
 
 pub const APP_ID: &str = coversync_desktop_core::APP_ID;
 
@@ -130,7 +131,7 @@ impl App {
         args: Vec<String>,
         env_server: Option<String>,
     ) -> Result<String, String> {
-        let config_dir = paths::config_dir();
+        let config_dir = config_dir();
         // Before anything reads the settings or the cookies.
         let lock = ConfigLock::take(&config_dir)?;
         let config = Store::open(config_dir.clone());
@@ -151,7 +152,7 @@ impl App {
             Arc::new(Desktop),
             local.clone(),
             Pairing {
-                tokens: Arc::new(Keychain::new(APP_ID)),
+                tokens: Arc::new(Keychain),
                 about: AboutApp {
                     platform: "linux".to_owned(),
                     app_version: env!("CARGO_PKG_VERSION").to_owned(),

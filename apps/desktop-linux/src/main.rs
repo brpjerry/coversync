@@ -23,7 +23,7 @@ mod paths;
 
 use std::process::ExitCode;
 
-use coversync_desktop_core::{SERVER_ENV, log_filter};
+use coversync_desktop_core::{SERVER_ENV, config_dir, log_filter};
 
 use app::{APP_ID, App};
 use ffi::qt;
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
 
     // One instance: a later launch hands its arguments (and environment) to
     // the first and ends.
-    let socket = instance::socket_path(&paths::config_dir());
+    let socket = instance::socket_path(&config_dir());
     let claim = match &socket {
         Some(socket) => instance::claim(socket),
         None => Err(std::io::Error::other(

@@ -319,7 +319,7 @@ impl Memory {
         // after a power cut, with the folder's disk not there.
         let written = serde_json::to_vec(&self.this)
             .map_err(io::Error::other)
-            .and_then(|state| crate::config::write_whole(file, &state, 0o666));
+            .and_then(|state| crate::config::write_whole(file, &state));
         if let Err(e) = written {
             tracing::warn!("couldn't note the sync in {}: {e}", file.display());
         }
