@@ -42,19 +42,15 @@ describe('volume', () => {
 });
 
 describe('loading', () => {
-	afterEach(() => vi.unstubAllGlobals());
-
-	// The events are those that Firefox and Chromium send.
-	// Bugs caught: 0, False positives: 0
-	it.each([
-		['a stall', ['canplay', 'playing']],
-		['a seek', ['timeupdate', 'seeked', 'canplay', 'playing']],
-		['a pause', ['timeupdate', 'pause']],
-		['another source', ['emptied']]
-	])('shows from `waiting` until the last event of %s', async (_, events) => {
-		const audio = Object.assign(new EventTarget(), { play: async () => {} });
+	beforeEach(() => {
 		vi.stubGlobal('localStorage', { getItem: () => null });
 		vi.stubGlobal('navigator', {});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	/** The player with a track in it, and its audio element, which does nothing by itself. */
+	async function playing() {
+		const audio = Object.assign(new EventTarget(), { play: async () => {} });
 		vi.stubGlobal(
 			'Audio',
 			class {
@@ -65,6 +61,19 @@ describe('loading', () => {
 		);
 		const player = await load();
 		player.playAlbum({ id: 'x' } as Album, [{ id: 1 } as Track]);
+		audio.dispatchEvent(new Event('play'));
+		return { player, audio };
+	}
+
+	// The events are those that Firefox and Chromium send.
+	// Bugs caught: 0, False positives: 0
+	it.each([
+		['a stall', ['canplay', 'playing']],
+		['a seek', ['timeupdate', 'seeked', 'canplay', 'playing']],
+		['a pause', ['timeupdate', 'pause']],
+		['another source', ['emptied']]
+	])('shows from `waiting` until the last event of %s', async (_, events) => {
+		const { player, audio } = await playing();
 		expect(player.buffering).toBe(false);
 		audio.dispatchEvent(new Event('waiting'));
 		for (const event of events) {
@@ -72,5 +81,14 @@ describe('loading', () => {
 			audio.dispatchEvent(new Event(event));
 		}
 		expect(player.buffering).toBe(false);
+	});
+
+	// Bugs caught: 0, False positives: 0
+	it('ends, and playing too, when the stream fails', async () => {
+		const { player, audio } = await playing();
+		audio.dispatchEvent(new Event('waiting'));
+		expect(player).toMatchObject({ playing: true, buffering: true });
+		audio.dispatchEvent(new Event('error'));
+		expect(player).toMatchObject({ playing: false, buffering: false });
 	});
 });
