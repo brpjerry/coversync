@@ -461,117 +461,28 @@ setup to end its access.
 
 ## Desktop app
 
-The desktop app (`apps/desktop-linux`) displays a coversync server's UI in a
-dedicated Linux window using Qt 6 and Qt WebEngine (Chromium); there are no
-Windows or macOS builds. Its settings, server management, and proxies live in
-`crates/coversync-desktop-core`, separate from the GUI window, and its offline
-fallback page lives in `apps/desktop-linux/ui`. Because the UI is served by the
-server, updating the server doesn't require updating the desktop app. All
-network traffic from the window goes through a local proxy inside the app on
-`127.0.0.1` (`crates/coversync-proxy`):
-
-- Request and response bodies stream in both directions, so cover art, playback
-  and seeking, uploads, and server-sent events work just as in a browser.
-- The server's path prefix is preserved: `https://n5pro.internal/coversync/` is
-  served at `http://127.0.0.1:<port>/coversync/`.
-- The app remembers each server's port until you forget it and reuses it when
-  available. Cached pages, covers, and UI settings (sort order, sidebar state)
-  belong to the local port, so a random port can occasionally bring back those
-  of a server that used it before. Pages from one running proxy cannot send
-  requests through another.
-- The proxy keeps each server's session cookie separately and sends it to that
-  server only. It is saved in `cookies.json` in the app's config directory with
-  user-only permissions, so signing in with the password lasts across restarts.
-  No other cookies are kept, so a login page of another program in front of the
-  server doesn't work in the app.
-- Only the app's own window can access the proxy. The window authenticates to
-  the proxy using a per-launch secret exchanged for a cookie, and requests
-  without that cookie are rejected.
-- HTTPS servers are validated against the system certificate store, so a LAN
-  server using a private CA (such as mkcert) works once that CA is installed in
-  the system store.
-
-When no server is configured, the server is unreachable, or the web renderer
-process crashes, the window displays a bundled fallback page allowing you to
-retry or switch servers. A new server URL entered there is validated before
-being saved: its unauthenticated `/api/hello` endpoint must identify it as
-coversync. Outdated servers without `/api/hello`, HTTP errors, redirects, and
-servers behind external authentication (such as HTTP Basic Auth on a reverse
-proxy returning 401) fail this check. Passing `--server` or `COVERSYNC_SERVER`
-bypasses the check, whether starting a new instance or targeting a running one.
-The saved server address and port assignments are stored in `config.json` in the
-app's config directory
-(`~/.config/io.github.brpjerry.coversync/`). `--server URL` or
-`COVERSYNC_SERVER=URL` selects a server for a single run without saving it. Only
-one instance runs at a time: launching the app again focuses the existing window
-and switches to the server given by `--server` or `COVERSYNC_SERVER` if set (a
-server that is already open isn't reloaded). Links that open a new window, such
-as MusicBrainz links, open in your default browser. A lock in the config
-directory tells a launch that the app is running, and a socket beside it hands
-the launch over. If the config directory can't be written, the app says so and
-doesn't start.
-
-On Arch Linux, install the `coversync-desktop` package from a
+The desktop app for Linux shows the server's UI in a window of its own, signed
+in as a device instead of with your password. It can also keep a copy of the
+Library on the computer. On Arch Linux, install `coversync-desktop` from a
 [release](https://github.com/brpjerry/coversync/releases):
 
 ```sh
 sudo pacman -U coversync-desktop-0.2.3-1-x86_64.pkg.tar.zst
 ```
 
-To build and run it yourself, you need Qt 6 with Qt WebEngine, a C++ compiler,
-and Rust. It targets Qt 6.9's API, and CI builds and tests it with the current
-Qt of Arch Linux (Qt 6.12 with Qt WebEngine 6.140 in December 2026):
+To build it yourself, you need Qt WebEngine 6.11 or later (Chromium 140), a C++
+compiler, and Rust:
 
 ```sh
 sudo pacman -S --needed base-devel qt6-base qt6-declarative qt6-webengine
 cd apps/desktop-linux
-cargo run                    # or cargo run -- --server https://n5pro.internal/coversync/
-cargo build --release        # builds target/release/coversync-desktop
+cargo run                  # asks for the server's address
+cargo build --release      # builds target/release/coversync-desktop
 ```
 
-The window is implemented in C++ and QML (`cpp/`, `src/*.qml`) and the rest
-in Rust; `build.rs` locates Qt via `qmake` and builds both. It runs natively on
-Wayland. Single-instance launches forward their arguments to the running process
-over a socket and exit. The fallback page and the settings page
-are served from `coversync://app/`, which server pages can't reach, and send
-their commands there, with origin verification on every command. Qt logs web
-pages' warnings and errors; run with `QT_LOGGING_RULES="js=true"` to see all
-their console messages.
-
-Desktop integration—light/dark theme preference and the file chooser behind
-"Choose image"—uses `xdg-desktop-portal`, matching GTK apps and browsers. The
-app forces Qt's `xdgdesktopportal` platform theme regardless of
-`QT_QPA_PLATFORMTHEME` so widget-oriented themes (such as `qt6ct`) don't inject
-their own palette into web pages instead of respecting the desktop preference.
-
-The app can be paired with a server to give this computer a dedicated device
-entry and token instead of signing in with a password in the window. The device
-can later be removed in the server's Sync setup without changing the password.
-
-- **By code:** after the server address is verified, the fallback page prompts
-  for a code from the server's **Add device** dialog (or lets you sign in with
-  the password instead, like in a browser).
-- **By link:** **Add device** also provides a
-  `coversync://pair?server=…&code=…` link. Opening it launches or focuses the
-  app, displays the server name, and asks for confirmation before pairing.
-  Because links can originate anywhere, nothing is sent before you confirm.
-  Pages inside the app window cannot trigger `coversync://` or other external
-  app links.
-- **The token** is stored in the desktop keychain (Secret Service: GNOME
-  Keyring, KeePassXC, KWallet) keyed by server URL and attached to every request
-  to that server. It is never written to `config.json`, `cookies.json`, or logs.
-  If no keychain is available, the app won't pair and displays an error before
-  consuming the code.
-- **Pairing again** after a reinstall or with a new keychain: generate the code
-  using **Replace an existing device** so the computer keeps its existing entry.
-- **If removed on the server**, the app returns to its fallback page explaining
-  what happened, with options to pair again or sign in with the password.
-- **Forget this server** on the fallback page deletes the server's keychain
-  token, cookies, and port assignment.
-
-The package installs a desktop entry, which has the desktop route pairing links
-to the app, and the icon notifications use. For a local build, install both
-yourself, with `coversync-desktop` on your `PATH`:
+For pairing links and the icon of notifications, a local build also needs its
+desktop entry. With `coversync-desktop` on your `PATH`, run this in the
+repository:
 
 ```sh
 install -Dm644 apps/desktop-linux/io.github.brpjerry.coversync.desktop \
@@ -581,223 +492,142 @@ install -Dm644 apps/desktop-linux/ui/logo.svg \
 xdg-mime default io.github.brpjerry.coversync.desktop x-scheme-handler/coversync
 ```
 
-Because the UI is served by the server, it queries the desktop app for supported
-features. The proxy adds a `Coversync-App` header to `/api/hello`; when present,
-the UI calls `POST /__coversync-app/v1/capabilities` once on its own origin to
-retrieve the capability list, showing app-dependent UI only when advertised so
-older apps remain compatible with newer UIs and vice versa. The proxy handles
-this path directly and never forwards it (`crates/coversync-proxy/src/app.rs`;
-commands are in `apps/desktop-linux/src/app.rs`). Only a page from the server's
-own UI can call it: requests require the proxy cookie,
-`Sec-Fetch-Site: same-origin`, the proxy's `Origin`, and a JSON body, blocking
-external pages, cross-origin or sandboxed frames, and pages from another server
-in the same window. All exposed commands are safe for page scripts: none accept
-file paths, expose credentials, or change the active server. In a normal
-browser, `Coversync-App` is absent and the UI never makes this request.
-
-While the window is in the background, the app shows desktop notifications for
-completed scans, imports, and suggestion lookups. The UI sends them via the
-standard Web `Notification` API only when the app advertises `notify`; the app
-grants permission automatically and forwards them to the desktop notification
-service (`org.freedesktop.Notifications`). Clicking a notification raises the
-window where the desktop allows it.
-
-The app includes a local settings view for settings stored on this computer
-rather than on the server: **This app**, under Setup in the sidebar or via
-`Ctrl+,`. It opens in an overlay view above the server page so the page
-underneath remains intact and playback continues. The server UI opens it with
-the `open-settings` command, offered only when `settings` is advertised.
-Currently it configures sync:
-
-- **Sync this device** toggles the [sync agent](#sync-agent) on and off
-  (enabling and starting, or disabling and stopping, its systemd user unit) for
-  the currently displayed server. It requires the `coversync-agent` package, a
-  paired device, and a selected folder. The agent's status line appears beneath
-  the switch.
-- **Folder** sets where the local copy of the Library is stored, chosen with the
-  desktop folder chooser. It is saved to the agent's local config on this
-  computer and never sent to the server.
-- What the computer syncs and its auto sync settings are configured under
-  the device's settings in the server's Sync setup.
-
-While sync is enabled, tracks that exist locally are played directly from the
-local copy: the app's proxy serves audio requests from the sync folder without
-requesting them from the server. The list of synced tracks is refreshed every 5
-minutes from the server's inventory for this device; a local file is served only
-if it exists inside the sync folder with the exact byte size recorded by the
-server, falling back to streaming otherwise
-(`crates/coversync-desktop-core/src/local.rs`). Local files are matched by path
-and size (as the sync engine does) without re-hashing on playback, so a file
-modified locally without changing its size plays as modified until **Check
-files** in Sync setup catches it. A track changed on the server plays as it was
-until the next sync. Fetching the device inventory requires pairing the app with
-the server rather than signing in with a password. Disabling sync or changing
-its folder on the settings page stops local playback from the old folder at
-once. Done in a terminal, it takes effect when the list is next refreshed, which
-the first track played after those 5 minutes starts.
-
-Qt WebEngine does not provide momentum for two-finger scrolling on Linux, so the
-app implements scroll momentum directly. Set `COVERSYNC_MOMENTUM=0` to disable
-it.
-
-Qt WebEngine does not report the display's refresh rate to Chromium
-(QTBUG-123640), so stock Qt packages cap rendering at 60 FPS regardless of the
-monitor. `patches/qt6-webengine-use-the-screens-refresh-rate.patch` forwards the
-real refresh rate; it was written for Qt WebEngine 6.11.3 (apply it in
-`prepare()` of Arch's `qt6-webengine` PKGBUILD). On a 120 Hz laptop, two-finger
-drags across the album grid ran at 55 FPS on Arch's stock package and 111 FPS
-with the patch. Without the patch,
-`QTWEBENGINE_CHROMIUM_FLAGS=--disable-frame-rate-limit` removes Chromium's cap
-so scrolling matches the display, but it is for testing only: view transitions
-(such as opening an album) then fail to complete and stop page repaints.
-
-The desktop app uses its own Cargo workspace and lockfile, separate from the
-root repository, so building and testing the rest of the project doesn't require
-Qt. Set `RUST_LOG=coversync_proxy=debug` to log every request forwarded by the
-proxy (warnings are always logged). The fallback page has no build step.
+- **Pairing by code**: enter the server's address, then a code from **Add
+  device** with **Manage and sync** (see [Pairing devices](#pairing-devices)).
+  You can also sign in with the password, but then the computer can't sync.
+- **Pairing by link**: open **Add device** in a browser on the same computer,
+  click **Copy link**, and open the link. The app asks before it pairs.
+- **The keychain** holds the device's token, so pairing needs one: GNOME
+  Keyring, KeePassXC, or KWallet. If you lose it, pair again with **Replace an
+  existing device**.
+- **A private CA**, such as Caddy's own or mkcert's, has to be in the system's
+  certificate store. On Arch Linux: `sudo trust anchor root.crt`.
+- **A server behind another login**, such as a proxy's password prompt, doesn't
+  work in the app.
+- **Another server**: `--server URL` or the variable `COVERSYNC_SERVER` opens
+  one for this run only, also in an app that is already running. If the server
+  can't be reached, the app lets you try again, enter another address, or
+  **Forget this server**, which deletes its token and sign-in from the computer.
+- **This app**, under Setup in the sidebar or with `Ctrl+,`, has this computer's
+  settings: the **Folder** for its copy of the Library, and **Sync this
+  device**, which turns the [sync agent](#sync-agent) on. That takes the
+  `coversync-agent` package. While it's on, the app plays tracks from the folder
+  when it can.
+- **Scrolling**: `COVERSYNC_MOMENTUM=0` turns off the momentum that the app adds
+  to two-finger scrolling.
+- **More than 60 Hz**: Qt WebEngine draws 60 frames a second on any display.
+  `apps/desktop-linux/patches/qt6-webengine-use-the-screens-refresh-rate.patch`
+  changes that. It was written for Qt WebEngine 6.11.3. Apply it in `prepare()`
+  of Arch's `qt6-webengine` PKGBUILD.
+- **Logs** go to the terminal. `RUST_LOG=coversync_proxy=debug` adds the
+  requests to the server, and `QT_LOGGING_RULES="js=true"` all console messages
+  of the pages.
 
 ## Sync agent
 
-`coversync run` keeps a folder on a desktop or laptop synced with a server's
-Library in the background with no app open. It runs the shared client sync
-engine (`crates/coversync-replica`); the CLI lives in `crates/coversync-cli`,
-and the `coversync-agent` package bundles it with a systemd user unit:
+`coversync run` keeps a folder on a Linux computer in step with the Library,
+with no app open. The `coversync-agent` package has it, with a systemd user
+unit:
 
 ```sh
 sudo pacman -U coversync-agent-0.2.3-1-x86_64.pkg.tar.zst
 ```
 
-Pair the computer in the [desktop app](#desktop-app), then pick a folder on its
-settings page and enable **Sync this device**. The same in a terminal:
+First pair the computer in the [desktop app](#desktop-app): the agent uses that
+pairing, from the keychain. Then turn it on under **This app** there, or in a
+terminal:
 
 ```sh
-coversync setup --server https://n5pro.internal/coversync --root ~/Music/Library
+mkdir -p ~/Music/Library      # the folder has to exist
+coversync setup --server https://music.example.com/coversync --root ~/Music/Library
 systemctl --user enable --now coversync-agent
-systemctl --user status coversync-agent    # what it's doing, in a line
+systemctl --user status coversync-agent    # what it's doing
 ```
 
-- **Pairing** is done in the [desktop app](#desktop-app), with a code from **Add
-  device**, and kept in the computer's keychain. The agent uses the app's
-  pairing, so the computer appears as a single device in Sync setup. A computer
-  without the desktop app or without a keychain can't be paired. Tokens are kept
-  by server address, so one server's is never sent to another. If you used
-  `coversync pair` with version 0.2.3 or older, a token in the keychain goes on
-  working. With a token file, the agent stops and asks you to pair in the app: to
-  keep the device's sync settings, choose **Replace an existing device** and
-  **Manage and sync** in Add device.
-- **Local configuration** stores the server URL and sync folder path in
-  `~/.config/io.github.brpjerry.coversync/sync.json`, which `coversync setup`
-  reads and updates. The folder path is never sent to the server. All other sync
-  options live in the device's settings in the server's Sync setup. To try other
-  settings, stop the agent and run `coversync --config other.json run`.
-- **When it syncs.** The agent holds the server's event stream open and syncs
-  once the Library has been idle for the device's **Wait after changes** time,
-  immediately on **Sync now**, on startup, and on system wake. It also polls the
-  server hourly in case the event stream dropped silently. After the network
-  returns or changes, it reconnects within about two minutes. Then, and when the
-  device's auto sync settings change, it syncs at once if something is waiting.
-- **Sync conditions** configured in Sync setup apply to auto sync:
-  unmetered networks only (detected via NetworkManager) and charging only
-  (detected via UPower, i.e., not on battery). An active auto sync stops
-  when the network becomes metered or the charger is unplugged, and resumes once
-  the conditions are met again. A condition switched on in Sync setup during a
-  sync applies from the next one. **Sync now** always runs immediately
-  regardless of conditions. Without NetworkManager, the network counts as
-  unmetered, and without UPower, the computer as on AC power. The same goes for
-  a service that takes over 10 seconds to respond when the agent starts.
-- **Server and network outages** are retried automatically. Failed syncs retry
-  after 30 seconds with doubling intervals up to 10 minutes (or 5 minutes up to
-  1 hour for local folder errors).
-- **The sync folder must already exist.** If the folder doesn't exist (for
-  example, on an unmounted drive), the agent waits for it to appear rather than
-  creating it. If a previously synced
-  folder is missing coversync's marker (`.coversync-replica/`), the agent treats
-  it as an empty mount point rather than downloading a duplicate copy; only
-  **Sync now** will populate it.
-- **A rejected token** (when the device is removed) causes the agent
-  to exit with status 3, preventing systemd from restarting it; re-pair and then
-  start the unit again. Exit status 2 means the settings lack something or
-  still name a token file.
+The server's address has to be the one the app is paired with, with its path if
+it has one. `coversync setup` alone shows the server and the folder. They are in
+`~/.config/io.github.brpjerry.coversync/sync.json`. After a change, restart the
+agent. To try others, stop it and run `coversync --config other.json run`.
+Everything else is in the device's **Sync settings** in Sync setup on the
+server.
+
+- **When it syncs**: after a change in the Library, once **Wait after changes**
+  has passed, on startup and after sleep, and at once on **Sync now**. It
+  retries by itself when the server or the network is away.
+- **Only on Wi-Fi** (any unmetered network) and **Only while charging** in Sync
+  settings: auto sync waits until that's the case, and stops when it no longer
+  is. The first takes NetworkManager, the second UPower; without them, the
+  conditions always count as met. **Sync now** ignores them.
+- **The folder** should be empty at first: a sync replaces files where its own
+  go, and moves or deletes copies of tracks and covers. Other files stay. If the
+  folder is missing later, the agent waits, in case its disk isn't mounted. If
+  it was emptied, hidden files included, auto sync waits until you choose **Sync
+  now**. Files you deleted or changed in it come back with **Check files**. Both
+  are in Sync setup, in a browser signed in with the password.
+- **Exit codes**: 2 means that the settings lack something, and 3 that the
+  computer isn't paired or was removed on the server. systemd doesn't restart it
+  then. Fix the settings or pair again, then start the unit.
 
 ## Android app
 
-`apps/android` keeps a copy of a server's Library in a folder on an Android
-phone (Android 11 or later), where any music app can play it, and shows and
-plays the Library with or without the server. **Manage library** opens the
-server's web UI.
+`apps/android` keeps a copy of the Library in a folder on an Android phone,
+where any music app can play it. The app shows and plays the Library, with or
+without the server, and **Manage library** opens the server's UI. It needs
+Android 11 or later. Releases don't include it, so
+[build it](#building-the-android-app).
 
-- **Pairing.** In Sync setup on the server, choose **Add device** with **Manage
-  and sync**, then scan the QR code with the phone's camera or the app's
-  scanner, or type in the address and code. The token is stored encrypted with
-  a key from the Android Keystore. If the server's certificate comes from a
-  private CA (such as mkcert), install that CA on the phone first: Settings >
-  Security > Install a certificate > CA certificate (the wording varies).
-- **Library.** The app opens on the albums, with the web UI's search and the
-  sorts and filters picked in Appearance. Pinch the albums for 2 to 4 columns,
-  or more on a wider screen. The app shows its own copy of the catalog and small
-  covers, about 70 kB an album, so all of this works offline; a line under the
-  filters then says when the copy was last updated. With the server in reach,
-  changes to the music show within seconds, and changes in Appearance when you
-  return to the app. On a metered network, the app only downloads the covers you
-  look at. A cloud on a cover means the album isn't on this phone, a ring that
-  part of it is.
-- **Menu.** The button beside the search field, or a swipe to the right over the
-  albums, opens the menu: the server and whether it's in reach, **Manage
-  library**, **Sync**, and **Settings** with the folder, auto sync, and the
-  server.
-- **Playback.** An album's page plays the album, or puts it or a track in the
-  queue. Synced tracks play from their files, so they work offline. The rest is
-  streamed, which takes a phone paired with **Manage and sync**. The queue is
-  kept when the app or the phone is closed: Play on a headset or in Android's
-  media controls goes on from there. Tracks that can't be played are skipped.
-  Android Auto and casting aren't supported.
-- **Files.** To sync, the app needs **All files access**, which it asks for,
-  because the sync engine writes to the folder directly rather than through
-  Android's slower file APIs. The folder is `Music/Coversync` unless you choose
-  another, which can be on an SD card. Syncing replaces a file that has the path
-  and name of one in the Library. Other files in the folder are left alone and
-  listed in Sync setup.
+- **Pairing**: choose **Add device** in Sync setup, with **Manage and sync**.
+  Scan the QR code with the phone's camera or with **Scan code** in the app, or
+  type in the address and the code. With **Sync only**, the phone can't stream
+  or open **Manage library**.
+- **A private CA** has to be installed on the phone first: Settings > Security >
+  Install a certificate > CA certificate. The names vary between phones.
+- **Files**: syncing takes **All files access**, which the app asks for. The
+  folder is `Music/Coversync`, or one you choose in **Settings**, also on an SD
+  card. It should be empty at first: a sync replaces files where its own go, and
+  moves or deletes copies of tracks and covers. Other files stay. If the card is
+  taken out, syncing goes on once it's back. If the folder was emptied, hidden
+  files included, auto sync waits until you choose **Sync now**. Files you
+  deleted or changed in it come back with **Check files** in Sync setup, in a
+  browser signed in with the password.
+- **Albums**: a cloud on a cover means that the album isn't on the phone, a ring
+  that part of it is. The rest is streamed. Search, sorting, and filters work
+  offline.
 - **Syncing** that starts with the app open continues with the screen off or
-  another app open. A notification has its progress and a Stop button; Android
-  asks whether to allow it the first time you choose **Sync now**. A sync
-  you stop stays stopped until something changes in the Library or in what the
-  phone syncs of it, or until you choose **Sync now**. Android allows syncing in
-  the background for 6 hours a day; opening the app resets the limit, and the
-  next sync picks up where the last one stopped. The button at the top right
-  opens the **Sync** page: how far a running sync is, its speed (the average of
-  the last 20 seconds) and the files it's copying, or else what's waiting and
-  why. It also shows what the last sync copied, what it couldn't, and how much
-  room is left.
-- **Auto sync** follows the phone's settings in Sync setup: on or off, **Wait
-  after changes**, and whether it needs an unmetered network or charging. With
-  the app open, a change arrives once that wait is over, and **Sync now** in
-  Sync setup works at once. With the app closed, it checks every 15 minutes, the
-  shortest interval Android allows, for up to 10 minutes at a time. Android
-  delays the checks of apps that are rarely opened, unless you choose **Allow in
-  the background**. If the folder was emptied, only **Sync now** downloads the
-  Library again. If it's on an SD card that was taken out, syncing goes on once
-  the card is back.
-- **Manage library** opens the server's web UI in the app, already signed in,
-  for importing, tagging and setup. As in the desktop app, it comes through a
-  proxy on the phone (`crates/coversync-proxy`), which only the app can use.
-  You can upload one or more files at once, but not a folder, which Android's
-  WebView can't choose. A phone added with **Sync only** doesn't have it.
+  another app open. If you allow notifications, one shows how far it is and can
+  stop it. A stopped sync goes on with the next change or **Sync now**. Android
+  allows 6 hours a day in the background; opening the app starts that anew.
+- **Auto sync** follows the phone's **Sync settings** on the server. With the
+  app closed, it checks every 15 minutes for up to 10 minutes. Android delays
+  the checks of apps you rarely open: **Allow in the background** in Settings
+  prevents that.
+- **Manage library** can upload files, but not folders.
 
-Building it takes 64-bit x86 Linux, a JDK, the Android SDK with its NDK (r28 or
-later), and Rust's Android targets:
+### Building the Android app
+
+On 64-bit x86 Linux, with a JDK, the Android SDK in `ANDROID_HOME` with its NDK
+(r28 or later), and Rust from rustup:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 cd apps/android
-./gradlew :app:installDebug :app:testDebugUnitTest
+./gradlew :app:installDebug     # on a connected phone; :app:assembleDebug only builds it
+./gradlew :app:assembleRelease  # an APK in app/build/outputs/apk/release
 ```
 
-Gradle runs `build-rust.sh`, which builds `crates/coversync-ffi` and generates
-its Kotlin bindings. The debug app has its own ID, name, and folder
-(`Music/Coversync debug`), so it can be installed alongside a release. A release
-build is signed when `keystore.properties` (`storeFile`, `storePassword`,
-`keyAlias`, `keyPassword`) or the matching `RELEASE_*` environment variables
-provide a key.
+The debug app is separate from a release, with its own name and folder
+(`Music/Coversync debug`). Android only installs a release build that is signed.
+For that, put the key into `apps/android/keystore.properties`:
+
+```properties
+storeFile=/path/to/release.jks
+storePassword=…
+keyAlias=…
+keyPassword=…
+```
+
+The variables `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`,
+`RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` do the same.
 
 ## Develop
 
