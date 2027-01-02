@@ -387,8 +387,7 @@
 	}
 	/* Blurred at an eighth of its size, then scaled up: the picture of a full-size image
 	   scaled by 1.3 about its centre with a 60px blur, but a blurred cover has no detail to
-	   lose, and the blur is about a fiftieth of the work. Full size, WebKit (the Linux
-	   desktop app) stalled 150-700 ms drawing it as the sheet opened. */
+	   lose, and the blur is about a fiftieth of the work. */
 	.backdrop img {
 		width: 12.5%;
 		height: 12.5%;

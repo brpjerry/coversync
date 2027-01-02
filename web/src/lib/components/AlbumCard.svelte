@@ -57,14 +57,6 @@
 		}
 	}
 
-	function menuKey(e: KeyboardEvent) {
-		if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
-			e.preventDefault();
-			const r = cover.getBoundingClientRect();
-			onmenu(album, r.left + r.width / 2, r.top + r.height / 2);
-		}
-	}
-
 	let loaded = $state(false);
 	let cached = $state(false);
 	/** The cover shown, the sign-in it was asked for under, and whether that was from far off screen. */
@@ -81,7 +73,10 @@
 	style:--cover={album.color}
 	oncontextmenu={(e) => {
 		e.preventDefault();
-		onmenu(album, e.clientX, e.clientY);
+		// For the Menu key (button 0), Firefox gives a spot that leaves out the cell's transform.
+		const r = cover.getBoundingClientRect();
+		if (e.button) onmenu(album, e.clientX, e.clientY);
+		else onmenu(album, r.left + r.width / 2, r.top + r.height / 2);
 	}}
 >
 	<div class="art">
@@ -89,7 +84,6 @@
 			class={['cover', { loaded, cached }]}
 			bind:this={cover}
 			onclick={click}
-			onkeydown={menuKey}
 			aria-label="{selecting ? 'Select' : 'Open'} {album.title} by {album.artist}"
 			aria-pressed={selecting ? checked : undefined}
 			aria-haspopup="menu"
@@ -207,14 +201,6 @@
 		height: 100%;
 		object-fit: cover;
 		display: block;
-		/* The tint .cover already shows, under an opaque cover: no visible change.
-		   In WebKitGTK (the Linux desktop app then), a background keeps a cover that's
-		   fading in from becoming a layer holding just the image, which WebKit
-		   decodes on the page's main thread and uploads on the thread that
-		   composites each frame. With it, covers decode on WebKit's decoding
-		   thread and are painted with the rest of the page. A border radius
-		   would do the same there, but antialiases the corners twice. */
-		background: var(--tint);
 		opacity: 0;
 	}
 	/* Covers fade in with the cards of the grid's first render only (see AlbumGrid), and by

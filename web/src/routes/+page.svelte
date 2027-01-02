@@ -1938,8 +1938,7 @@
 <style>
 	/* Frosted behind an open album's sheet. A filter on the page rather than a
 	   backdrop-filter on the sheet, which Firefox draws at full strength the
-	   whole time the cover moves, and WebKitGTK draws again on every frame,
-	   while the sheet scrolls. */
+	   whole time the cover moves. */
 	.page.behind {
 		filter: blur(calc(18px * var(--depth))) saturate(calc(1 + 0.2 * var(--depth)));
 	}
