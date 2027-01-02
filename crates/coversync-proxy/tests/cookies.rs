@@ -36,7 +36,6 @@ fn login_server(log: Log) -> Router {
     })
 }
 
-/// The `Cookie` header the server got last, if any.
 fn last_cookies(log: &Log) -> Option<String> {
     log.last()
         .headers

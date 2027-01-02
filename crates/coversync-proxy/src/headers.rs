@@ -44,7 +44,6 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
-/// Prepares the webview's request for the server.
 pub(crate) fn to_upstream(headers: &mut HeaderMap, local_origin: &str, upstream: &Upstream) {
     strip_hop_by_hop(headers);
     // The client puts in the server's.

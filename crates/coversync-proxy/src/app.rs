@@ -41,21 +41,17 @@ pub const HEADER: HeaderName = HeaderName::from_static("coversync-app");
 /// The path the proxy keeps for the app, and everything under it.
 pub const RESERVED: &str = "/__coversync-app";
 
-/// The versions in [`HEADER`].
 pub(crate) const VERSIONS: HeaderValue = HeaderValue::from_static("1");
 
-/// Under [`RESERVED`]: version 1's commands.
 const V1: &str = "/v1/";
 
 /// More than a command's arguments ever come to.
 const BODY_LIMIT: usize = 64 * 1024;
 
-/// The app's commands for a server's pages.
 pub trait AppCommands: Send + Sync {
-    /// Runs `command` with `args` (the request's JSON body) for a page of
-    /// `server`'s UI, and returns its answer; `None` if the app has no such
-    /// command (an older app, asked by a newer UI). Whatever it does must be
-    /// safe for any script on that page to ask for.
+    /// Runs `command` for a page of `server`'s UI. `None` if the app has no
+    /// such command (an older app, asked by a newer UI). Whatever it does must
+    /// be safe for any script on that page to ask for.
     fn call(&self, server: &Upstream, command: &str, args: Value) -> Option<Value>;
 }
 
@@ -113,7 +109,7 @@ pub(crate) async fn answer(
     else {
         return unknown();
     };
-    // Only a window's app has commands, and they are about its server.
+    // Only the desktop app has commands, and they are about its server.
     let (Some(commands), Some(upstream)) = (commands, upstream) else {
         return unknown();
     };

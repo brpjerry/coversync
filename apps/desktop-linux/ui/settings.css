@@ -1,5 +1,5 @@
 /* The settings page, on top of the fallback page's styles (fallback.css). The window shows it in a card of
-   its own over the page it was opened from (src/window.qml), so it has the card's colour, not the page's. */
+   its own over the page it was opened from (src/window.qml), so it has the card's color, not the page's. */
 :root {
 	--card: var(--bg-raised);
 }

@@ -1,14 +1,10 @@
 //! Tracks this computer already holds: played from its own disk.
 //!
-//! A computer that syncs keeps a copy of the Library. When the UI asks for
-//! a track's audio (`GET /api/tracks/{id}/stream`) and the app says the
-//! copy has that very file ([`LocalFiles`]), the proxy answers from the
-//! copy and the server isn't asked. Anything the app doesn't vouch for goes
-//! to the server as always, so being wrong about what's held costs a
-//! download, never a wrong or missing track.
-//!
-//! What the app needs to know for that, it asks the server through
-//! [`Asker`]: with this computer's token, never the window's cookies.
+//! When the UI asks for a track's audio (`GET /api/tracks/{id}/stream`) and
+//! the app says this computer's copy of the Library has that very file
+//! ([`LocalFiles`]), the proxy answers from the copy. Anything the app doesn't
+//! vouch for goes to the server as always, so being wrong about what's held
+//! costs a download, never a wrong or missing track.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -37,8 +33,8 @@ pub trait LocalFiles: Send + Sync {
     fn track(&self, id: i64, ask: &Asker) -> Option<PathBuf>;
 }
 
-/// Asks the server something for the app itself, as this computer's
-/// device. Without a token it has nothing to ask with.
+/// Asks the server something for the app itself, as this computer's device:
+/// with its token, never the window's cookies.
 #[derive(Clone)]
 pub struct Asker {
     pub(crate) client: HttpsClient,
@@ -47,13 +43,11 @@ pub struct Asker {
 }
 
 impl Asker {
-    /// The server asked.
     pub fn server(&self) -> &Upstream {
         &self.upstream
     }
 
-    /// `GET`s `path` (below the server's prefix: `/api/sync/v1/inventory`)
-    /// and returns the answer's body, if the server said yes.
+    /// `GET`s `path`, below the server's prefix: `/api/sync/v1/inventory`.
     pub async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
         let upstream = &self.upstream;
         let authorization = upstream

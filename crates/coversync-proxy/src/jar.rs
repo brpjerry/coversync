@@ -43,7 +43,6 @@ impl Cookies {
         }))
     }
 
-    /// The `Cookie` header for a request to `server`.
     pub(crate) fn header(&self, server: &str) -> Option<HeaderValue> {
         let sessions = self.0.sessions.lock().expect("cookie lock");
         HeaderValue::from_str(&format!("{SESSION}{}", sessions.get(server)?)).ok()
@@ -66,12 +65,10 @@ impl Cookies {
         headers.remove(SET_COOKIE);
     }
 
-    /// Drops the session of `server`.
     pub fn forget(&self, server: &str) {
         self.change(|sessions| sessions.remove(server).is_some());
     }
 
-    /// The servers it holds a session of.
     pub fn servers(&self) -> Vec<String> {
         let sessions = self.0.sessions.lock().expect("cookie lock");
         sessions.keys().cloned().collect()

@@ -1,12 +1,10 @@
-//! What drives the app's window: the first launch sets it up, later
-//! launches bring it up (and may switch servers), and the app's own pages'
-//! commands, the proxies' reports and a page whose process ended all end up
-//! changing what it shows.
+//! What drives the app's window: launches, the app's own pages' commands, the
+//! proxies' reports and a page whose process ended all end up changing what
+//! it shows.
 //!
 //! Qt runs on the main thread ([`crate::ffi`]); the proxies, the checks of a
-//! server and the later launches, on the tokio runtime. Either side may ask
-//! the window for something: the requests reach it in the order they're
-//! made.
+//! server and the later launches, on the tokio runtime. What either side asks
+//! of the window reaches it in the order it's asked.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,15 +28,14 @@ use crate::pages::{self, FALLBACK};
 
 pub const APP_ID: &str = coversync_desktop_core::APP_ID;
 
-/// Qt's `RenderProcessTerminationStatus`, for a page's process that ended
-/// on its own.
+/// Of Qt's `RenderProcessTerminationStatus`.
 const TERMINATED_NORMALLY: i32 = 0;
 const TERMINATED_KILLED: i32 = 3;
 
 static APP: OnceLock<App> = OnceLock::new();
 
-/// The app's commands for the servers' pages, which come through their
-/// proxies (see [`AppCommands`] for who may ask).
+/// The app's commands for the servers' pages. Who may ask, and how, is in
+/// `crates/coversync-proxy/src/app.rs`.
 ///
 /// The interface only grows: a command or a feature is added, never changed,
 /// so an older app works with a newer UI and the other way round. The UI asks
@@ -75,7 +72,6 @@ impl AppCommands for Desktop {
 /// What the fallback page shows.
 #[derive(Serialize)]
 struct Status {
-    /// The server's URL, if one is set.
     server: Option<String>,
     /// Why the server's UI isn't showing.
     problem: Option<Problem>,
@@ -92,20 +88,16 @@ pub struct App {
     /// The pairing link the app was started with, until the window is there
     /// to ask about it.
     first_link: Mutex<Option<PairLink>>,
-    /// The questions the window is asking for the app, each waiting for its
-    /// answer.
+    /// The questions the window is asking for the app, by their IDs.
     questions: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     /// Waits for what's chosen in the folder chooser that is open for the app.
     folder: Mutex<Option<oneshot::Sender<String>>>,
     next_question: AtomicU64,
-    /// Background sync, as the settings page works it.
     sync: Panel,
-    /// This computer's copy, as the proxies play from it.
     local: Arc<Local>,
 }
 
 impl App {
-    /// The app, once [`App::start`] has set it up.
     pub fn get() -> &'static App {
         APP.get().expect("the app is set up before Qt starts")
     }
@@ -121,8 +113,6 @@ impl App {
             .or(env_server)
             .or(saved.server);
 
-        // Tracks this computer holds a copy of are played from the copy,
-        // while sync is on.
         let local = Arc::new(Local::new(sync::file(), Arc::new(Systemd)));
         let shell = Arc::new(Shell::new(
             config,
@@ -141,8 +131,6 @@ impl App {
                 on_rejected: Arc::new(|refused| App::get().token_refused(refused)),
             },
         ));
-        // Straight to the server's UI when there's a server; the fallback
-        // page takes over if it can't be reached.
         let first_url = match server.map(|server| runtime.block_on(shell.open(&server))) {
             Some(Ok(proxy)) => proxy.entry_url(),
             Some(Err(problem)) => {
@@ -196,7 +184,7 @@ impl App {
         qt::set_theme(&self.theme());
     }
 
-    /// Shows the fallback page, saying what went wrong. Any thread.
+    /// Any thread.
     fn show_fallback(&self, problem: Problem) {
         self.shell.set_problem(Some(problem));
         qt::load(FALLBACK);
@@ -213,8 +201,7 @@ impl App {
         }
     }
 
-    /// A server refused this computer's token (the device was removed
-    /// there): the token is forgotten, and if the window shows that server,
+    /// A server refused this computer's token: if the window shows that server,
     /// the fallback page says so and offers to pair again. Any thread.
     fn token_refused(&'static self, refused: Upstream) {
         self.runtime.spawn(async move {
@@ -228,9 +215,8 @@ impl App {
         });
     }
 
-    /// Asks the user `message` in the window's own dialog, with a button
-    /// saying `accept` and, unless `cancel` is empty, one saying `cancel`.
-    /// `false` also when the window closes before an answer.
+    /// The user's answer to a question ([`qt::ask`]). `false` also when the
+    /// window closes before one.
     async fn ask(&self, message: &str, accept: &str, cancel: &str) -> bool {
         let id = self.next_question.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
@@ -239,15 +225,13 @@ impl App {
         answered.await.unwrap_or(false)
     }
 
-    /// The window's answer to a question of [`App::ask`]'s.
     pub fn answered(&self, id: u64, accepted: bool) {
         if let Some(answer) = self.questions.lock().unwrap().remove(&id) {
             let _ = answer.send(accepted);
         }
     }
 
-    /// Opens the desktop's folder chooser and waits for what's chosen:
-    /// nothing if it was closed.
+    /// Empty if the chooser was closed.
     async fn choose_folder(&self) -> String {
         let (answer, answered) = oneshot::channel();
         *self.folder.lock().unwrap() = Some(answer);
@@ -255,7 +239,6 @@ impl App {
         answered.await.unwrap_or_default()
     }
 
-    /// The window's answer to [`App::choose_folder`].
     pub fn folder_chosen(&self, path: &str) {
         if let Some(answer) = self.folder.lock().unwrap().take() {
             let _ = answer.send(path.to_owned());
@@ -276,17 +259,15 @@ impl App {
         (server, paired)
     }
 
-    /// What the settings page shows, as the answer to one of its commands.
     fn settings(&self) -> Result<Overview, Problem> {
         let (server, paired) = self.shown_server();
         self.sync.overview(server.as_deref(), paired)
     }
 
-    /// A pairing link was opened (`coversync://pair?server=…&code=…`, from
-    /// the server's Add device): pairs this computer with its server, once
-    /// the user has said so. A link can come from anywhere, so nothing
-    /// happens, and nothing is sent, before that. What goes wrong is said
-    /// in a dialog, and the page the window shows stays.
+    /// Pairs this computer with a link's server, once the user has said so. A
+    /// link can come from anywhere, so nothing happens, and nothing is sent,
+    /// before that. What goes wrong is said in a dialog, and the page the
+    /// window shows stays.
     fn pair_from_link(&'static self, link: PairLink) {
         self.runtime.spawn(async move {
             // As the app reads the address, which is what it would pair with.
@@ -357,8 +338,6 @@ impl App {
         });
     }
 
-    /// A command from the fallback page or the settings page. Only the
-    /// app's own pages may use them: see [`bridge::allowed`].
     pub fn on_request(&'static self, id: u64, initiator: &str, page: &str, body: &[u8]) {
         let reply = Reply::new(id);
         if !bridge::allowed(initiator, page) {
@@ -470,8 +449,7 @@ impl App {
     }
 }
 
-/// This computer's name, for the server's list of devices; empty if it has
-/// none to tell.
+/// Empty if this computer has no name to tell.
 fn hostname() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|name| name.trim().to_owned())

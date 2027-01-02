@@ -152,7 +152,6 @@ async fn run(file: &Path) -> Done {
     }
 }
 
-/// The server and the folder in the settings.
 fn resolve(config: Config) -> Result<(String, PathBuf), String> {
     if let Some(file) = config.token_file {
         return Err(format!(

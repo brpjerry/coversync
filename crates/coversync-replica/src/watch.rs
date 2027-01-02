@@ -18,7 +18,6 @@ use tokio::time::Instant;
 use crate::http::{Api, next_chunk, parse, read_all, refusal};
 use crate::{Error, Server};
 
-/// Check the status this often too.
 const STATUS_EVERY: Duration = Duration::from_secs(3600);
 /// The longest the event stream goes without a word: its heartbeat, missed
 /// twice.
@@ -47,7 +46,6 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Listens to `server`, without a folder yet.
     pub fn new(server: &Server) -> Result<Self, Error> {
         let api = Api::new(server, env!("CARGO_PKG_VERSION"), 1)?;
         Ok(Self::with(Arc::new(api)))
@@ -250,9 +248,7 @@ impl Events {
         })
     }
 
-    /// The next event's name and data; None when the stream ends. Each
-    /// wait for bytes is cut off after [`EVENTS_IDLE`] (the heartbeat keeps
-    /// a live stream talking).
+    /// The next event's name and data; None when the stream ends.
     async fn next(&mut self) -> Result<Option<(String, String)>, Error> {
         loop {
             while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {

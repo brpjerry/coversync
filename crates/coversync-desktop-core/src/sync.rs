@@ -1,14 +1,11 @@
 //! Background sync on this computer, as the app and the sync agent
-//! (`coversync run`, in `coversync-cli`) share it.
+//! (`coversync run`, in `coversync-cli`) share it: the settings in `sync.json`
+//! ([`Config`]), which the app's settings page and `coversync setup` write,
+//! and the agent's systemd user service ([`Service`]), which the app turns on
+//! and off.
 //!
-//! What's kept here is which server the computer syncs with and the folder
-//! the copy is in. They are in `sync.json`, in the app's settings folder
-//! ([`Config`]), where the app's settings page writes them and `coversync
-//! setup` does without the app. The folder is never sent to the server: it
-//! knows what a device holds, not where.
-//!
-//! The agent runs as a systemd user service ([`Service`]), which the app
-//! turns on and off; its line of status is what the settings page shows.
+//! The folder is never sent to the server: it knows what a device holds, not
+//! where.
 
 use std::fs;
 use std::io;
@@ -54,7 +51,6 @@ impl Config {
         Ok(config)
     }
 
-    /// Writes the settings to `file`, whole or not at all.
     pub fn save(&self, file: &Path) -> Result<(), String> {
         let mut text = serde_json::to_vec_pretty(self)
             .map_err(|e| format!("Can't write {}: {e}.", file.display()))?;
@@ -70,7 +66,6 @@ pub fn server_url(input: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// A path to keep in the settings, made absolute.
 pub fn path(input: &Path) -> Result<PathBuf, String> {
     std::path::absolute(input).map_err(|e| format!("Invalid path {}: {e}.", input.display()))
 }
@@ -103,20 +98,17 @@ pub fn state_file() -> PathBuf {
     app_dir("XDG_STATE_HOME", ".local/state").join("sync-state.json")
 }
 
-/// The agent's systemd user unit.
 pub const UNIT: &str = "coversync-agent.service";
 /// The agent's exit status when this computer isn't paired with the server
 /// (any more): the unit doesn't start it again.
 pub const EXIT_UNPAIRED: u8 = 3;
 
-/// How the agent's service is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ServiceState {
     /// Whether the unit is there at all (the `coversync-agent` package).
     pub installed: bool,
     /// Started with the session.
     pub enabled: bool,
-    /// Running now.
     pub active: bool,
     /// What the agent last said it was doing.
     pub status: String,
@@ -125,7 +117,6 @@ pub struct ServiceState {
     pub exit: Option<u8>,
 }
 
-/// The agent as a service: what the settings page turns on and off.
 pub trait Service: Send + Sync {
     fn state(&self) -> ServiceState;
     /// Turns the agent on (started now, and with every session) or off.
@@ -216,22 +207,18 @@ impl Service for Systemd {
 /// What the app's settings page shows of sync.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Overview {
-    /// Whether the agent is installed at all.
     pub installed: bool,
     /// The server the window shows; none on the fallback page.
     pub server: Option<String>,
-    /// Whether this computer is paired with that server: the agent syncs
-    /// as the app's device.
+    /// Whether this computer is paired with that server.
     pub paired: bool,
     /// The server sync is set up with, which may be another one.
     pub syncs_with: Option<String>,
-    /// The folder the copy is in. Only ever shown on this computer.
+    /// Only ever shown on this computer.
     pub folder: Option<String>,
     /// Whether sync is on: the agent starts with the session.
     pub on: bool,
-    /// Whether the agent is running now.
     pub running: bool,
-    /// What the agent last said it was doing.
     pub status: String,
     /// The agent ended because the server no longer takes this computer's
     /// token.
@@ -250,8 +237,7 @@ impl Panel {
         Self { file, service }
     }
 
-    /// What to show, for a window showing `server` (as [`server_url`]
-    /// writes it) that this computer is, or isn't, `paired` with.
+    /// `server` is the one the window shows, as [`server_url`] writes it.
     pub fn overview(&self, server: Option<&str>, paired: bool) -> Result<Overview, Problem> {
         let config = self.config()?;
         let state = self.service.state();
@@ -311,8 +297,7 @@ impl Panel {
         started.map_err(|why| Problem::new("Couldn't enable sync", why))
     }
 
-    /// Sets the folder the copy is kept in. It has to exist. A running
-    /// agent starts again to take it up; what's in the old folder stays.
+    /// The folder has to exist. What's in the old one stays.
     pub fn set_folder(&self, chosen: &Path) -> Result<(), Problem> {
         let root = folder(chosen).map_err(|why| Problem::new("Invalid sync folder", why))?;
         let mut config = self.config()?;
@@ -320,10 +305,8 @@ impl Panel {
             config.root = Some(root);
             self.save(&config)?;
         }
-        // Only an agent that's running has anything to take up, and only
-        // one that's installed can be told. The same folder chosen again
-        // still tells it: the last time may have got no further than the
-        // settings.
+        // Told even when the same folder is chosen again: the last time may
+        // have got no further than the settings.
         if !self.service.state().active {
             return Ok(());
         }
