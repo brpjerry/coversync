@@ -720,7 +720,7 @@ export interface PairingSetupResponse {
 export interface Access {
 	/** A password login or an app's token. */
 	via: 'password' | 'token';
-	scope: 'manage' | 'sync';
+	scope: Scope;
 }
 
 /** What uploads take, and where they go (`GET /api/uploads`). */
@@ -843,8 +843,6 @@ export function sendChunk(
 	signal: AbortSignal
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const drop = () => reject(lost());
-		if (signal.aborted) return drop();
 		const xhr = new XMLHttpRequest();
 		xhr.open(
 			'PUT',
@@ -861,7 +859,7 @@ export function sendChunk(
 			if (xhr.status === 401) unauthorized(code);
 			reject(new ApiError(xhr.status, errorText(xhr.status, xhr.statusText, answer), answer));
 		};
-		xhr.onerror = xhr.onabort = xhr.ontimeout = drop;
+		xhr.onerror = xhr.onabort = () => reject(lost());
 		signal.addEventListener('abort', () => xhr.abort(), { once: true });
 		xhr.send(body);
 	});
@@ -884,20 +882,15 @@ export const api = {
 	rescan: () => request<void>('/api/rescan', { method: 'POST' }),
 	setup: () => request<SetupResponse>('/api/library/setup'),
 	saveSetup: (setup: LibrarySetup) =>
-		request<SetupResponse>('/api/library/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
+		request<SetupResponse>('/api/library/setup', json('PUT', setup)),
 	coverage: () => request<TagCoverage>('/api/inbox/coverage'),
 	inboxSetup: () => request<InboxSetupResponse>('/api/inbox/setup'),
 	/** `acoustidKey`: a new key, '' to remove it, undefined to keep it. */
 	saveInboxSetup: (setup: InboxSetup, acoustidKey?: string) =>
-		request<InboxSetupResponse>('/api/inbox/setup', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ ...setup, acoustid_key: acoustidKey })
-		}),
+		request<InboxSetupResponse>(
+			'/api/inbox/setup',
+			json('PUT', { ...setup, acoustid_key: acoustidKey })
+		),
 	/**
 	 * Start looking the album up on MusicBrainz (or get the lookup under way).
 	 * `romanize` overrides Inbox setup's Prefer English for this album.
@@ -905,11 +898,10 @@ export const api = {
 	 * using their saved answers.
 	 */
 	identify: (album_id: string, release_id?: string, romanize?: boolean, fresh = false) =>
-		request<IdentifyState>('/api/identify', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, release_id, romanize, fresh })
-		}),
+		request<IdentifyState>(
+			'/api/identify',
+			json('POST', { album_id, release_id, romanize, fresh })
+		),
 	identifyStatus: (album_id: string) =>
 		request<IdentifyState>(`/api/identify/${encodeURIComponent(album_id)}`),
 	/** Download MusicBrainz's front cover for a release; null when there is none. */
@@ -929,21 +921,16 @@ export const api = {
 	checkFolder: (path: string) =>
 		request<FolderStatus | null>(`/api/fs/check?path=${encodeURIComponent(path)}`),
 	importPlan: (album_id: string, edits: ImportEdits = {}) =>
-		request<ImportPlan>('/api/import/plan', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, edits })
-		}),
+		request<ImportPlan>('/api/import/plan', json('POST', { album_id, edits })),
 	/**
 	 * `art`: album art chosen for the import, base64-encoded; or
 	 * `musicbrainzArt`, the release whose MusicBrainz cover to use.
 	 */
 	importAlbum: (album_id: string, edits: ImportEdits = {}, art?: string, musicbrainzArt?: string) =>
-		request<ImportResult>('/api/import', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ album_id, edits, art, musicbrainz_art: musicbrainzArt })
-		}),
+		request<ImportResult>(
+			'/api/import',
+			json('POST', { album_id, edits, art, musicbrainz_art: musicbrainzArt })
+		),
 	/**
 	 * Delete a Library album's files and show the Inbox album it was copied from again.
 	 * `version`: the album's, as shown; 409 if it has changed since.
@@ -960,11 +947,7 @@ export const api = {
 		request<DeleteResult>('/api/albums/delete', json('POST', { albums: ids })),
 	appearance: () => request<AppearanceResponse>('/api/appearance'),
 	saveAppearance: (setup: AppearanceSetup) =>
-		request<AppearanceResponse>('/api/appearance', {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(setup)
-		}),
+		request<AppearanceResponse>('/api/appearance', json('PUT', setup)),
 	devices: () => request<DevicesResponse>('/api/devices'),
 	/** Rename or re-scope a device (needs a password login). */
 	updateDevice: (id: number, change: { name: string; scope: Scope }) =>
@@ -1006,16 +989,18 @@ export const api = {
 	albumTags: (id: string) => request<AlbumTags>(`/api/albums/${id}/tags`),
 	/** Throws TagConflict when `body.version` is no longer the album's. */
 	writeTags: (id: string, body: TagWrite) =>
-		request<TagWriteResult>(`/api/albums/${id}/tags`, {
-			method: 'PUT',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(body)
-		}).catch((e) => {
+		request<TagWriteResult>(`/api/albums/${id}/tags`, json('PUT', body)).catch((e) => {
 			if (e instanceof ApiError && e.status === 409)
 				throw new TagConflict(e.message, (e.body.album as AlbumDetail | null) ?? null);
 			throw e;
 		})
 };
+
+/** The groups that have some of `kinds`, each with those. */
+export const groupKinds = (groups: TagGroup[], kinds: TagKind[]) =>
+	groups
+		.map((g) => ({ ...g, kinds: kinds.filter((k) => k.group === g.id) }))
+		.filter((g) => g.kinds.length);
 
 /** An album's cover, at least `size` px. Its cover version lets the browser keep it until the art changes. */
 export const coverUrl = (album: Pick<Album, 'id' | 'cover_version'>, size = 512) =>
@@ -1028,35 +1013,19 @@ export const musicbrainzArtUrl = (release_id: string) =>
 export const streamUrl = (trackId: number) => `${BASE}/api/tracks/${trackId}/stream`;
 
 /** What the desktop app's proxy adds to `/api/hello`'s answer; both null in a browser. */
-export interface Hello {
-	/** `Coversync-Server`: the server the proxy stands for. */
-	server: string | null;
-	/** `Coversync-App`: the versions of the app's interface the app speaks (desktop.svelte.ts). */
-	app: string | null;
-}
-
-let greeting: Promise<Hello> | undefined;
-/**
- * Read `/api/hello` once. Fails when it can't be read (the proxy's 502 while
- * the server is down, say), and is asked again next time.
- */
-export function hello(): Promise<Hello> {
-	if (!greeting) {
-		greeting = ask('/api/hello', { cache: 'no-store' }).then(({ headers }) => ({
-			server: headers.get('coversync-server'),
-			app: headers.get('coversync-app')
-		}));
-		greeting.catch(() => (greeting = undefined));
-	}
-	return greeting;
+export async function hello() {
+	const { headers } = await ask('/api/hello', { cache: 'no-store' });
+	return {
+		/** The server the proxy stands for. */
+		server: headers.get('coversync-server'),
+		/** The versions of the app's interface the app speaks (desktop.svelte.ts). */
+		app: headers.get('coversync-app')
+	};
 }
 
 /**
  * The address other devices reach coversync at: this page's own, with its
  * path prefix. In the desktop app the page comes from a proxy on 127.0.0.1,
- * which names the server it stands for. Fails when `hello` does.
+ * which names the server it stands for.
  */
-export const serverAddress = (): Promise<string> =>
-	hello().then(({ server }) =>
-		server && URL.canParse(server) ? server : `${location.origin}${BASE}/`
-	);
+export const serverAddress = async () => (await hello()).server ?? `${location.origin}${BASE}/`;

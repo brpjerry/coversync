@@ -21,7 +21,7 @@
 		type Track
 	} from '#lib/api.ts';
 	import { discardTagEdits } from '#lib/ask.svelte.ts';
-	import { duration, longDuration, quality } from '#lib/format.ts';
+	import { duration, longDuration, plural, quality } from '#lib/format.ts';
 	import { describeIncomplete, span, withGaps } from '#lib/incomplete.ts';
 	import { player } from '#lib/player.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -196,7 +196,7 @@
 				<p class="facts tabular">
 					{#if album.year}<span>{album.year}</span>{/if}
 					{#if album.genre}<span>{album.genre}</span>{/if}
-					<span>{track_count} {track_count === 1 ? 'track' : 'tracks'}</span>
+					<span>{plural(track_count, 'track')}</span>
 					<span>{longDuration(duration_ms)}</span>
 					{#if incomplete}
 						<span class="incomplete" data-tip={describeIncomplete(incomplete)}>

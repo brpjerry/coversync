@@ -2,7 +2,7 @@
 // that says what they did or an album's page.
 
 import { api, type ApiError } from './api';
-import { count } from './format';
+import { count, plural } from './format';
 import { dismiss, toast, type ToastAction } from './toast.svelte';
 
 /** A toast's Undo, for these saves; none when there's nothing to undo. */
@@ -16,7 +16,6 @@ export function undoAction(saves: (number | null | undefined)[]): ToastAction | 
  * daemon's notices, as for changes made elsewhere.
  */
 export async function undoSaves(saves: number[]): Promise<void> {
-	const files = (n: number) => `${count(n)} ${n === 1 ? 'file' : 'files'}`;
 	const working = toast('Undoing…', 'progress', 0);
 	try {
 		const { undone, failed } = await api.undoSaves(saves);
@@ -24,8 +23,8 @@ export async function undoSaves(saves: number[]): Promise<void> {
 			undone.reduce((n, u) => n + pick(u), 0);
 		const [written, moved] = [sum((u) => u.files_written), sum((u) => u.files_moved)];
 		const parts = [];
-		if (written) parts.push(`restored tags in ${files(written)}`);
-		if (moved) parts.push(`moved ${files(moved)} back`);
+		if (written) parts.push(`restored tags in ${plural(written, 'file')}`);
+		if (moved) parts.push(`moved ${plural(moved, 'file')} back`);
 		if (parts.length) toast(`Undone: ${parts.join(' and ')}`, 'success', 5000);
 		const problems = [...undone.flatMap((u) => u.warning ?? []), ...failed.map((f) => f.error)];
 		if (problems.length)

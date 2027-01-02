@@ -4,7 +4,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import LibraryBig from '@lucide/svelte/icons/library-big';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 	import AlbumList from './AlbumList.svelte';
 	import Dialog, { focus } from './Dialog.svelte';
 
@@ -33,8 +33,7 @@
 			{#if batch.count('importing')}
 				Importing…
 			{:else}
-				Imported {count(batch.count('imported'))} of {count(batch.items.length)}
-				{batch.items.length === 1 ? 'album' : 'albums'}
+				Imported {count(batch.count('imported'))} of {plural(batch.items.length, 'album')}
 			{/if}
 		</h2>
 		<p class="tabular">{totals}</p>

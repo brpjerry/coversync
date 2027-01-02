@@ -5,7 +5,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import ShowAll from './ShowAll.svelte';
 	import { api, type TagKind } from '#lib/api.ts';
-	import { fold } from '#lib/format.ts';
+	import { fold, plural } from '#lib/format.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 	import {
 		editEnter,
@@ -206,8 +206,7 @@
 					: 'Tab indents · Esc then Tab or Shift+Tab leaves'}
 			</span>
 			<span class="line-count tabular">
-				{lines.length}
-				{lines.length === 1 ? 'line' : 'lines'}
+				{plural(lines.length, 'line')}
 			</span>
 		</div>
 	</div>

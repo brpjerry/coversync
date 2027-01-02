@@ -8,6 +8,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { fade } from 'svelte/transition';
 	import { api } from '#lib/api.ts';
+	import { plural } from '#lib/format.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 
 	interface Props {
@@ -106,7 +107,7 @@
 			if (n === null) return { tone: 'info', text: 'Saving starts a new library here.' };
 			return {
 				tone: 'library',
-				text: `Contains an existing coversync library (${n} ${n === 1 ? 'track' : 'tracks'}). Saving switches to it and loads its rules.`
+				text: `Contains an existing coversync library (${plural(n, 'track')}). Saving switches to it and loads its rules.`
 			};
 		}
 		return { tone: 'ok', text: texts.ok };

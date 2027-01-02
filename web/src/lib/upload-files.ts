@@ -4,6 +4,8 @@
 // Files the server wouldn't take, hidden ones and kinds it doesn't accept,
 // are left out and listed, so the rest can go.
 
+import { byText } from './format';
+
 export interface PickedFile {
 	/** Inside the upload's folder, with / between folders. */
 	path: string;
@@ -28,11 +30,9 @@ function takes(path: string, extensions: ReadonlySet<string>) {
 	return !names.some(hidden) && dot > 0 && extensions.has(name.slice(dot + 1).toLowerCase());
 }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
 /** In the order a file manager lists them, so CD1 goes before CD2, and 2 before 10. */
 function sortFiles(files: PickedFile[]) {
-	return files.sort((a, b) => collator.compare(a.path, b.path));
+	return files.sort((a, b) => byText(a.path, b.path));
 }
 
 /** Every entry of a folder: browsers hand them over in batches (Chromium's are 100 long). */

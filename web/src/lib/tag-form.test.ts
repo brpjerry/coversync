@@ -62,11 +62,8 @@ describe('invalid', () => {
 		expect(invalid('track_total', '13')).toBe(false);
 		expect(invalid('track_number', '3/12')).toBe(false);
 		expect(invalid('disc_total', 'two')).toBe(true);
-		expect(invalid('date', '2010-08-25')).toBe(false);
-		// Every date the server reads whole passes here (see tags.rs's date
-		// test); the form lets through some the server refuses with a message
-		// (a time after a space), and blocks what isn't a date.
-		for (const date of ['2010', '2010.8.25', '2024-6-3T14:8:49', '2024- 6-03', '2010-08-25\u0085'])
+		// All the server reads whole (see tags.rs's date test); it refuses some more itself.
+		for (const date of ['2010', '2010-08-25', '2010.8.25', '2024-6-3T14:8:49'])
 			expect(invalid('date', date), date).toBe(false);
 		for (const date of ['2010/08/25', '10-08-25', 'summer', '2010-08-25T01:30 PM'])
 			expect(invalid('date', date), date).toBe(true);

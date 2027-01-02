@@ -30,6 +30,16 @@ export const pixels = ({ width, height }: { width: number | null; height: number
 
 const number = new Intl.NumberFormat();
 export const count = (n: number) => number.format(n);
+/** "1 album", "1,204 albums". */
+export const plural = (n: number, one: string, many = `${one}s`) =>
+	`${count(n)} ${n === 1 ? one : many}`;
+
+/** A time in Unix seconds as a date: "Dec 27, 2026". */
+export const date = (seconds: number) =>
+	new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
+
+/** Sorts text A to Z, whatever its case and accents, and 2 before 10. */
+export const byText = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true }).compare;
 
 /** Lowercased, accent-stripped text for searching. */
 export const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();

@@ -3,17 +3,12 @@
 // of each album, saved one album after another as the album editor saves.
 
 import { api, ApiError, TagConflict, type Album, type AlbumTags } from './api';
+import { albumValue } from './tag-form';
 
 /** The built-in tags the batch sets: Collection, Album artist and Genre. */
 export const BATCH_KINDS = ['collection', 'album_artist', 'genre'] as const;
 /** The value to give each kind set; a kind left out keeps each album's own. '' clears (None). */
 export type BatchSet = Record<string, string>;
-
-/** The value every track of the album has for `kind` ('' for none), or null when they differ. */
-export function albumValue(tags: AlbumTags, kind: string): string | null {
-	const seen = new Set(tags.tracks.map((t) => t.values[kind] ?? ''));
-	return seen.size <= 1 ? ([...seen][0] ?? '') : null;
-}
 
 /**
  * How many albums have each value of `kind`, most first. `value` null counts
@@ -22,28 +17,12 @@ export function albumValue(tags: AlbumTags, kind: string): string | null {
 export function tally(all: AlbumTags[], kind: string): { value: string | null; albums: number }[] {
 	const counts = new Map<string | null, number>();
 	for (const tags of all) {
-		const value = albumValue(tags, kind);
+		const value = albumValue(tags.tracks, kind);
 		counts.set(value, (counts.get(value) ?? 0) + 1);
 	}
 	return [...counts]
 		.map(([value, albums]) => ({ value, albums }))
 		.sort((a, b) => +(a.value === null) - +(b.value === null) || b.albums - a.albums);
-}
-
-/**
- * An album's tags as a batch keeps them: the version, each track's id and
- * path, and the batch's tags (not its lyrics, say, for thousands of tracks).
- */
-export function slim(tags: AlbumTags, kinds: readonly string[] = BATCH_KINDS): AlbumTags {
-	return {
-		version: tags.version,
-		tracks: tags.tracks.map(({ id, rel_path, values }) => ({
-			id,
-			rel_path,
-			values: Object.fromEntries(kinds.map((k) => [k, values[k] ?? ''])),
-			other: []
-		}))
-	};
 }
 
 /** What saving `set` writes to the album: by track id, each kind the track doesn't have that value of yet. */
@@ -131,8 +110,6 @@ export class TagSaves {
 			item.status = 'saving';
 			this.hooks.progress?.(this);
 			await save(item);
-			// Done with: the report keeps the album and what went wrong, not its tracks.
-			item.tags = null;
 			this.done++;
 		}
 		const all = this.items;

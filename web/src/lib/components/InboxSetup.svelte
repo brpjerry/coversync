@@ -18,7 +18,7 @@
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import { ask } from '#lib/ask.svelte.ts';
 	import type { IngestMode } from '#lib/api.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 	import { inboxSetup } from '#lib/inbox-setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import SetupCard from './SetupCard.svelte';
@@ -72,10 +72,7 @@
 		if (!yes) return;
 		const n = await inboxSetup.unhideAll();
 		if (n === null) return;
-		toast(
-			n ? `${count(n)} ${n === 1 ? 'file' : 'files'} restored to the Inbox` : 'No hidden files',
-			'success'
-		);
+		toast(n ? `${plural(n, 'file')} restored to the Inbox` : 'No hidden files', 'success');
 	}
 </script>
 
@@ -315,8 +312,7 @@
 				{inboxSetup.hidden.files === 1 ? 'file' : 'files'} hidden
 				{#if inboxSetup.hidden.albums}
 					<span class="sub">
-						across {count(inboxSetup.hidden.albums)}
-						{inboxSetup.hidden.albums === 1 ? 'album' : 'albums'}
+						across {plural(inboxSetup.hidden.albums, 'album')}
 					</span>
 				{/if}
 			</p>

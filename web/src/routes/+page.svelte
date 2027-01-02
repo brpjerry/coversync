@@ -53,7 +53,7 @@
 	import { devices } from '#lib/devices.svelte.ts';
 	import { matcher, picked, type Filters } from '#lib/filters.ts';
 	import { listen, type Listening, type NoticeHandlers, type Notices } from '#lib/events.ts';
-	import { count, fold } from '#lib/format.ts';
+	import { byText, count, fold, plural } from '#lib/format.ts';
 	import { describeIncomplete } from '#lib/incomplete.ts';
 	import { GRID_MAX_WIDTH, gridLayout } from '#lib/grid.ts';
 	import { player } from '#lib/player.svelte.ts';
@@ -126,7 +126,7 @@
 	}
 
 	/** The album grid last shown, or for a setup screen opened directly, its own collection. */
-	let lastGrid = $state<'inbox' | 'library'>(
+	let lastGrid = $state<Collection>(
 		collection(parseView(page.url.searchParams.get('view'))) ?? 'inbox'
 	);
 	$effect(() => {
@@ -156,8 +156,6 @@
 		scrollTo({ top: 0 });
 	}
 
-	const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-	const cmp = (a: string, b: string) => collator.compare(a, b);
 	/** Dates read newest first; everything else A to Z. */
 	const NEWEST_FIRST = new Set([
 		'added',
@@ -197,10 +195,12 @@
 			if (xMissing !== yMissing) return xMissing ? 1 : -1;
 			if (!xMissing) {
 				const c =
-					typeof x === 'number' && typeof y === 'number' ? x - y : cmp(String(x), String(y));
+					typeof x === 'number' && typeof y === 'number' ? x - y : byText(String(x), String(y));
 				if (c) return sign * c;
 			}
-			return cmp(a.artist, b.artist) || (a.year ?? 0) - (b.year ?? 0) || cmp(a.title, b.title);
+			return (
+				byText(a.artist, b.artist) || (a.year ?? 0) - (b.year ?? 0) || byText(a.title, b.title)
+			);
 		};
 	}
 
@@ -225,7 +225,7 @@
 			: source;
 	});
 	/** Tag values picked in the sidebar, kept per collection as their tags differ. */
-	let filters = $state<Record<'inbox' | 'library', Filters>>({ inbox: {}, library: {} });
+	let filters = $state<Record<Collection, Filters>>({ inbox: {}, library: {} });
 	let filterKinds = $derived(appearance.saved.filter_tags);
 	let filtered = $derived(picked(filters[browsing], filterKinds));
 	let visible = $derived(
@@ -304,9 +304,7 @@
 			// Attention checks every track on the album, hidden tracks included.
 			const total = a.track_count + (a.hidden_tracks ?? 0);
 			text.push(names.length === 1 ? names[0] : `${names.length} missing`);
-			title.push(
-				`Missing ${names.join(', ')} on ${at.tracks} of ${total} ${total === 1 ? 'track' : 'tracks'}`
-			);
+			title.push(`Missing ${names.join(', ')} on ${count(at.tracks)} of ${plural(total, 'track')}`);
 		}
 		if (a.incomplete) {
 			text.push('Incomplete');
@@ -735,9 +733,9 @@
 			readOpen();
 			if (now.phase === 'failed') return;
 			// The scan's count is of the Inbox's albums.
-			const found = `${count(now.albums)} ${now.albums === 1 ? 'album' : 'albums'} in the Inbox`;
+			const found = `${plural(now.albums, 'album')} in the Inbox`;
 			const unread = now.errors
-				? `, ${count(now.errors)} ${now.errors === 1 ? 'file or folder' : 'files or folders'} couldn't be read`
+				? `, ${plural(now.errors, 'file or folder', 'files or folders')} couldn't be read`
 				: '';
 			notify('Scan finished', found + unread, 'scan');
 		},
@@ -812,7 +810,7 @@
 		if (a.collection === 'library') {
 			if (chosen && selected.size > 1 && setup.loaded)
 				items.push('separator', {
-					label: `Edit tags (${selected.size} selected)…`,
+					label: `Edit tags (${count(selected.size)} selected)…`,
 					icon: Tags,
 					primary: true,
 					run: editSelected
@@ -826,7 +824,7 @@
 			});
 		} else if (setup.loaded) {
 			items.push('separator', {
-				label: `Import ${selected.size} selected`,
+				label: `Import ${count(selected.size)} selected`,
 				icon: FolderInput,
 				primary: true,
 				run: importSelected
@@ -837,7 +835,7 @@
 			'separator',
 			chosen && selected.size > 1
 				? {
-						label: `Delete ${selected.size} selected`,
+						label: `Delete ${count(selected.size)} selected`,
 						icon: Trash2,
 						run: () => deleteAlbums(selectedAlbums())
 					}
@@ -934,13 +932,12 @@
 				? ` · autofilled ${autofilled.map((k) => setup.label(k)).join(', ')}`
 				: '';
 			const placed = r.art ? ` · ${r.art}` : '';
-			const taken = [
-				suggested && `${suggested} ${suggested === 1 ? 'tag' : 'tags'}`,
-				musicbrainzArt && 'cover art'
-			].filter(Boolean);
+			const taken = [suggested && plural(suggested, 'tag'), musicbrainzArt && 'cover art'].filter(
+				Boolean
+			);
 			const fromMb = taken.length ? ` · ${taken.join(' and ')} from MusicBrainz` : '';
 			toast(
-				`Imported “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} ${how}${filled}${fromMb}${placed}`,
+				`Imported “${album.title}”: ${plural(r.files, 'file')} ${how}${filled}${fromMb}${placed}`,
 				'success',
 				7000,
 				{ label: 'Show', run: () => showIn('library', r.album_id) }
@@ -1053,7 +1050,7 @@
 		const b = batch;
 		if (!b || b.ended) return;
 		const left = b.waiting;
-		const albumsLeft = left === 1 ? "1 album hasn't" : `${left} albums haven't`;
+		const albumsLeft = left === 1 ? "1 album hasn't" : `${count(left)} albums haven't`;
 		if (
 			left &&
 			!(await ask({
@@ -1106,7 +1103,7 @@
 		const running = b.count('importing');
 		const finished = b.count('imported') + b.count('failed');
 		if (running) {
-			const text = `Importing ${finished + 1} of ${finished + running}…`;
+			const text = `Importing ${count(finished + 1)} of ${count(finished + running)}…`;
 			if (b.toast === null) b.toast = toast(text, 'progress', 0);
 			else update(b.toast, text);
 			return;
@@ -1118,7 +1115,7 @@
 		const imported = b.count('imported');
 		const failed = b.count('failed');
 		toast(
-			`Imported ${imported} ${imported === 1 ? 'album' : 'albums'}${failed ? ` · ${failed} failed` : ''}`,
+			`Imported ${plural(imported, 'album')}${failed ? ` · ${count(failed)} failed` : ''}`,
 			failed ? 'error' : 'success',
 			7000,
 			{ label: 'Show', run: () => setView('library') }
@@ -1156,7 +1153,7 @@
 	/** Values the Edit tags dialog suggests: the Library's album artists and genres. */
 	let tagSuggestions = $derived.by(() => {
 		const values = (pick: (a: Album) => string | null) =>
-			[...new Set(library.map(pick).filter((v): v is string => !!v))].sort(cmp);
+			[...new Set(library.map(pick).filter((v): v is string => !!v))].sort(byText);
 		return { album_artist: values((a) => a.artist), genre: values((a) => a.genre) };
 	});
 
@@ -1205,7 +1202,7 @@
 		if (!s.running) return;
 		const total = s.items.length;
 		const done = s.done;
-		const text = `Saving tags: ${count(Math.min(done + 1, total))} of ${count(total)} ${total === 1 ? 'album' : 'albums'}…`;
+		const text = `Saving tags: ${count(Math.min(done + 1, total))} of ${plural(total, 'album')}…`;
 		if (savesToast === null) savesToast = toast(text, 'progress', 0);
 		else update(savesToast, text);
 	}
@@ -1215,7 +1212,6 @@
 		if (savesToast !== null) dismiss(savesToast);
 		savesToast = null;
 		loadAlbums();
-		const albumsOf = (n: number) => `${count(n)} ${n === 1 ? 'album' : 'albums'}`;
 		const bad = items.filter((i) => i.problem);
 		const ok = items.filter((i) => i.status === 'saved' && !i.problem).length;
 		const same = items.filter((i) => i.status === 'unchanged').length;
@@ -1224,21 +1220,18 @@
 			toast(
 				same === 1
 					? 'No changes: album already has these tags'
-					: `No changes: ${albumsOf(same)} already have these tags`,
+					: `No changes: ${plural(same, 'album')} already have these tags`,
 				'info'
 			);
 			return;
 		}
 		const parts = [];
-		if (ok) parts.push(`Saved ${albumsOf(ok)}`);
-		if (moved)
-			parts.push(
-				`moved ${count(moved)} ${moved === 1 ? 'file' : 'files'} to match the folder structure`
-			);
+		if (ok) parts.push(`Saved ${plural(ok, 'album')}`);
+		if (moved) parts.push(`moved ${plural(moved, 'file')} to match the folder structure`);
 		if (same) parts.push(`${count(same)} unchanged`);
 		if (bad.length)
 			parts.push(
-				`${ok ? count(bad.length) : albumsOf(bad.length)} ${bad.length === 1 ? 'needs' : 'need'} attention`
+				`${ok ? count(bad.length) : plural(bad.length, 'album')} ${bad.length === 1 ? 'needs' : 'need'} attention`
 			);
 		const text = parts.join(' · ');
 		toast(
@@ -1313,7 +1306,7 @@
 			const r = await api.undoImport(album.id, album.version);
 			if (openId === album.id) await close();
 			toast(
-				`Undid import of “${album.title}”: ${r.files} ${r.files === 1 ? 'file' : 'files'} removed from the Library`,
+				`Undid import of “${album.title}”: ${plural(r.files, 'file')} removed from the Library`,
 				'success',
 				7000,
 				{ label: 'Show', run: () => showIn('inbox', r.inbox_id) }
@@ -1339,9 +1332,8 @@
 		if (!list.length) return;
 		const ids = list.map((a) => a.id);
 		const title = (id: string) => `“${list.find((a) => a.id === id)?.title ?? id}”`;
-		const many = (n: number) => `${count(n)} ${n === 1 ? 'album' : 'albums'}`;
 		const working = toast(
-			`Deleting ${list.length === 1 ? title(ids[0]) : many(list.length)}…`,
+			`Deleting ${list.length === 1 ? title(ids[0]) : plural(list.length, 'album')}…`,
 			'progress',
 			0
 		);
@@ -1352,7 +1344,7 @@
 			if (openId && r.deleted.some((d) => d.album_id === openId)) await close();
 			const n = r.deleted.length;
 			if (n) {
-				const what = n === 1 ? title(r.deleted[0].album_id) : many(n);
+				const what = n === 1 ? title(r.deleted[0].album_id) : plural(n, 'album');
 				const trashed = r.deleted.every((d) => d.trashed);
 				toast(trashed ? `Moved ${what} to trash` : `Deleted ${what}`, 'success', 5000);
 			}
@@ -1360,7 +1352,7 @@
 			if (first)
 				toast(
 					rest.length
-						? `Couldn't delete ${many(r.failed.length)}. ${title(first.album_id)}: ${first.error}`
+						? `Couldn't delete ${plural(r.failed.length, 'album')}. ${title(first.album_id)}: ${first.error}`
 						: `Couldn't delete ${title(first.album_id)}: ${first.error}`,
 					'error',
 					8000
@@ -1375,7 +1367,7 @@
 		}
 	}
 
-	async function showIn(where: 'inbox' | 'library', id: string) {
+	async function showIn(where: Collection, id: string) {
 		await setView(where);
 		// Unsaved tag edits can keep it from changing.
 		if (view !== where) return;
@@ -1847,7 +1839,7 @@
 {/if}
 {#if collectionMenu && selected.size}
 	<ContextMenu
-		title="Move {count(selected.size)} {selected.size === 1 ? 'album' : 'albums'} to"
+		title="Move {plural(selected.size, 'album')} to"
 		items={collectionItems}
 		anchor={collectionButton}
 		onclose={() => (collectionMenu = false)}

@@ -9,7 +9,7 @@
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import type { Upload as Item } from '#lib/upload-engine.svelte.ts';
 	import { uploads } from '#lib/uploads.svelte.ts';
-	import { bytes, count, timeLeft } from '#lib/format.ts';
+	import { bytes, count, plural, timeLeft } from '#lib/format.ts';
 
 	interface Props {
 		/** Open an Inbox album an upload became; absent while that can't be done (a batch import is up). */
@@ -40,8 +40,7 @@
 	});
 
 	const name = (item: Item) => item.folder || 'Upload';
-	const files = (item: Item) =>
-		`${count(item.picked.files.length)} ${item.picked.files.length === 1 ? 'file' : 'files'}, ${bytes(item.size)}`;
+	const files = (item: Item) => `${plural(item.picked.files.length, 'file')}, ${bytes(item.size)}`;
 
 	function line(item: Item): string {
 		switch (item.phase) {
@@ -169,8 +168,7 @@
 								data-tip="Hidden files and unsupported file types are skipped:
 {item.picked.skipped.slice(0, 15).join('\n')}{item.picked.skipped.length > 15 ? '\n…' : ''}"
 							>
-								{count(item.picked.skipped.length)}
-								{item.picked.skipped.length === 1 ? 'file' : 'files'} skipped
+								{plural(item.picked.skipped.length, 'file')} skipped
 							</div>
 						{/if}
 					</li>

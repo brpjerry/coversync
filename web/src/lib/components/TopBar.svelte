@@ -9,15 +9,15 @@
 	import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
 	import { fade, fly } from 'svelte/transition';
 	import { MediaQuery } from 'svelte/reactivity';
-	import type { ScanProgress } from '#lib/api.ts';
+	import type { Collection, ScanProgress } from '#lib/api.ts';
 	import { collection, isSetup, type View } from '#lib/browse.ts';
-	import { count } from '#lib/format.ts';
+	import { count, plural } from '#lib/format.ts';
 
 	interface Props {
 		query: string;
 		view: View;
 		/** Album counts per collection; null while still loading. */
-		counts: Record<'inbox' | 'library', number | null>;
+		counts: Record<Collection, number | null>;
 		scan: ScanProgress | null;
 		shown: number;
 		total: number;
@@ -86,7 +86,7 @@
 			aria-label={sidebarOpen
 				? 'Hide sidebar'
 				: filtered && !setup
-					? `Show sidebar, ${filtered} ${filtered === 1 ? 'filter' : 'filters'} applied`
+					? `Show sidebar, ${plural(filtered, 'filter')} applied`
 					: 'Show sidebar'}
 			data-tip={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
 			aria-expanded={sidebarOpen}

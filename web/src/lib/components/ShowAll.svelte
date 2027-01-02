@@ -3,6 +3,7 @@
 	import { slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import { count as number } from '#lib/format.ts';
 
 	interface Props {
 		/** e.g. "Show all tags". */
@@ -22,7 +23,7 @@
 	<button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>
 		<span class={['chev', { open }]}><ChevronRight size={15} /></span>
 		{open ? label.replace(/^Show all/, 'Hide') : label}
-		{#if count !== undefined && !open}<span class="pill tabular">{count}</span>{/if}
+		{#if count !== undefined && !open}<span class="pill tabular">{number(count)}</span>{/if}
 		{#if badge && !open}<span class="pill badge">{badge}</span>{/if}
 	</button>
 	{#if open}
