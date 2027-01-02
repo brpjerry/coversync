@@ -442,7 +442,6 @@ web/                    SvelteKit / Svelte 5 single-page app
 apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
 apps/android/           Android app (Kotlin, Compose) that syncs the Library to a phone and plays it
 tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
-tools/player_stall.py   tests the player's buffering spinner during audio stalls in headless Firefox
 tools/upload.py         uploads an album folder through the upload API
 packaging/arch/         PKGBUILD, systemd user units, and package smoke check (`check.sh`) for pacman packages
 packaging/notices/      third-party notices for packaged Rust crates and npm packages
@@ -1205,14 +1204,13 @@ provide a key.
 cargo test --workspace && cargo clippy --workspace --all-targets
 (cd web && pnpm check && pnpm test)
 COVERSYNC_PASSWORD=… tools/ui_smoke.py http://127.0.0.1:8770/ shots/   # read-only tour of the UI
-COVERSYNC_PASSWORD=… tools/player_stall.py http://127.0.0.1:8770/       # the player's spinner through stalls
 COVERSYNC_PASSWORD=… tools/upload.py http://127.0.0.1:8770/ ~/Music/Album   # upload a folder
 ```
 
 Set a password on a scratch daemon with
-`coversyncd set-password --state-dir <scratch state dir>`. The two browser
-tests need Firefox, geckodriver, and python-websocket-client, and sign in with
-`COVERSYNC_PASSWORD`. The smoke test's tour needs an album in both the Inbox and
+`coversyncd set-password --state-dir <scratch state dir>`. The smoke
+test needs Firefox, geckodriver, and python-websocket-client, and signs in with
+`COVERSYNC_PASSWORD`. Its tour needs an album in both the Inbox and
 the Library; `--help` lists its other modes. `--save`, `--devices`, and
 `--import` modify settings, pair devices, or import albums—run them only against
 a daemon using a scratch `--state-dir` and Library folder.

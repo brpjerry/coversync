@@ -94,11 +94,29 @@
 	}
 	/** No gliding while the width changes (window resize, sidebar collapse). */
 	let settling = $state(true);
-	/**
-	 * While the page scrolls, and for a moment after: the cards ignore the pointer then (see
-	 * `.scrolling`).
-	 */
-	let scrolling = $state(false);
+
+	/** While the page scrolls, and for a moment after (see `entrance`). */
+	let scrolling = false;
+	let still: ReturnType<typeof setTimeout>;
+
+	function measure() {
+		place();
+		width = grid!.clientWidth;
+		viewport = innerHeight;
+		const m = grid!.querySelector<HTMLElement>('.meta');
+		if (m) meta = m.offsetHeight;
+	}
+	function place() {
+		scrollY = window.scrollY;
+		top = grid!.getBoundingClientRect().top + scrollY;
+	}
+	function scrolled() {
+		place();
+		scrolling = true;
+		clearTimeout(still);
+		still = setTimeout(() => (scrolling = false), 150);
+		frame ||= requestAnimationFrame(extend);
+	}
 
 	let frame = 0;
 	function extend() {
@@ -129,33 +147,14 @@
 	onMount(() => {
 		const el = grid!;
 		let settle: ReturnType<typeof setTimeout>;
-		let still: ReturnType<typeof setTimeout>;
-		const measure = () => {
-			width = el.clientWidth;
-			top = el.getBoundingClientRect().top + window.scrollY;
-			viewport = innerHeight;
-			const m = el.querySelector<HTMLElement>('.meta');
-			if (m) meta = m.offsetHeight;
-		};
-		const onscroll = () => {
-			scrollY = window.scrollY;
-			top = el.getBoundingClientRect().top + scrollY;
-			scrolling = true;
-			clearTimeout(still);
-			still = setTimeout(() => (scrolling = false), 150);
-			frame ||= requestAnimationFrame(extend);
-		};
 		const ro = new ResizeObserver(() => {
 			settling = true;
 			measure();
 			clearTimeout(settle);
 			settle = setTimeout(() => (settling = false), 250);
 		});
-		scrollY = window.scrollY;
 		measure();
 		ro.observe(el);
-		addEventListener('scroll', onscroll, { passive: true });
-		addEventListener('resize', measure);
 		// Neither bubbles.
 		el.addEventListener('load', more, true);
 		el.addEventListener('error', more, true);
@@ -163,23 +162,22 @@
 			intro = false;
 			more();
 		}, 1400);
-		requestAnimationFrame(measure);
 		return () => {
 			ro.disconnect();
-			removeEventListener('scroll', onscroll);
-			removeEventListener('resize', measure);
 			el.removeEventListener('load', more, true);
 			el.removeEventListener('error', more, true);
 			cancelAnimationFrame(frame);
-			clearTimeout(settle);
 			clearTimeout(still);
+			clearTimeout(settle);
 			clearTimeout(introTimer);
 		};
 	});
 </script>
 
+<svelte:window onscroll={scrolled} onresize={measure} />
+
 <div
-	class={['vgrid', { settling, scrolling }]}
+	class={['vgrid', { settling }]}
 	bind:this={grid}
 	style:max-width="{GRID_MAX_WIDTH}px"
 	style:height="{rows ? rows * rowHeight - rowGap : 0}px"
@@ -243,19 +241,6 @@
 	}
 	.settling .cell {
 		transition: none;
-	}
-	/* A touchpad scroll leaves the pointer where it is, so every card passing under it would
-	   start and end its hover effects: a lift, the play button, and a big blurred shadow that
-	   WebKit (the Linux desktop app then) repaints every frame of its transition. In it, drags
-	   over the grid went from 81-95 frames a second on a 120 Hz display to 104-113 without
-	   them; Firefox held 120 either way.
-	   It takes one element over the cards: `pointer-events: none`, or any rule for what is in
-	   them, has the browser work out every card's style again whenever a scroll starts or stops.
-	   That held a slow laptop up for 150 ms, long enough to take the scroll for over, and again. */
-	.scrolling::after {
-		content: '';
-		position: absolute;
-		inset: 0;
 	}
 	.tiles {
 		position: absolute;
