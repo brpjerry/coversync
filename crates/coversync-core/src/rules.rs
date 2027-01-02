@@ -192,7 +192,7 @@ pub const CATALOG: &[TagKind] = kinds! {
         "encoding_time", "Encoding time", [EncodingTime];
         "tagging_time", "Tagging time", [TaggingTime];
         "length", "Length", [Length];
-        "original_filename", "Original filename", [OriginalFileName];
+        "original_filename", "Original file name", [OriginalFileName];
         "file_owner", "File owner", [FileOwner];
     ]
     "links" => [

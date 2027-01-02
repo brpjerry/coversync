@@ -148,7 +148,7 @@ fn run(mut command: Command) -> Result<String> {
     let tool = command.get_program().to_string_lossy().into_owned();
     let out = command
         .output()
-        .map_err(|e| Error::Tags(format!("Failed to run {tool}: {e}")))?;
+        .map_err(|e| Error::Tags(format!("Couldn't run {tool}: {e}")))?;
     if !out.status.success() {
         return Err(Error::Tags(format!(
             "{tool}: {}",

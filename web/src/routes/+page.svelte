@@ -526,7 +526,7 @@
 			const visibleTracks = d.tracks.filter((t) => !t.hidden);
 			player.playAlbum(album, visibleTracks.length ? visibleTracks : d.tracks, 0);
 		} catch {
-			toast('Could not load album', 'error');
+			toast("Couldn't load album", 'error');
 		}
 	}
 
@@ -645,7 +645,7 @@
 			.catch((e) => (e instanceof ApiError && e.status === 404 ? null : undefined));
 		if (read !== openReads || openId !== from) return;
 		if (now === undefined) {
-			if (!detail || changedAs) toast('Could not load album', 'error');
+			if (!detail || changedAs) toast("Couldn't load album", 'error');
 		} else if (now && now.version === detail?.version) {
 			changedAs = null;
 		} else if (unsaved) {
@@ -737,7 +737,7 @@
 			// The scan's count is of the Inbox's albums.
 			const found = `${count(now.albums)} ${now.albums === 1 ? 'album' : 'albums'} in the Inbox`;
 			const unread = now.errors
-				? `, ${count(now.errors)} ${now.errors === 1 ? 'file or folder' : 'files or folders'} couldn’t be read`
+				? `, ${count(now.errors)} ${now.errors === 1 ? 'file or folder' : 'files or folders'} couldn't be read`
 				: '';
 			notify('Scan finished', found + unread, 'scan');
 		},
@@ -1360,8 +1360,8 @@
 			if (first)
 				toast(
 					rest.length
-						? `Failed to delete ${many(r.failed.length)}. ${title(first.album_id)}: ${first.error}`
-						: `Failed to delete ${title(first.album_id)}: ${first.error}`,
+						? `Couldn't delete ${many(r.failed.length)}. ${title(first.album_id)}: ${first.error}`
+						: `Couldn't delete ${title(first.album_id)}: ${first.error}`,
 					'error',
 					8000
 				);
@@ -1461,7 +1461,7 @@
 		}
 		for (const p of empty)
 			toast(
-				`${p.folder ? `Nothing to upload in “${p.folder}”` : 'No supported files selected'}. Only audio files, images, cue sheets, and rip logs are supported.`,
+				`${p.folder ? `Nothing to upload in “${p.folder}”` : 'No supported files selected'}. Only audio files, images, cue sheets, rip logs, and text files are supported.`,
 				'info',
 				7000
 			);

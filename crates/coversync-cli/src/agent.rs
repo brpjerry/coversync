@@ -404,7 +404,7 @@ pub async fn run(
 
 /// The HTTP client couldn't be set up.
 fn cant_start(e: Error) -> Stop {
-    Stop::Setup(format!("Failed to start sync agent: {e}."))
+    Stop::Setup(format!("Couldn't start sync agent: {e}."))
 }
 
 /// The token, once the keychain gives an answer; None when told to stop

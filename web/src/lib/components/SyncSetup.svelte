@@ -93,7 +93,7 @@
 		const saved = await devices.saveSync(d.id, {
 			...draft,
 			structure: own ? structure : null,
-			// Left empty: no wait. A fraction may stay from before Automatic sync was turned off.
+			// Left empty: no wait. A fraction may stay from before Auto sync was turned off.
 			auto: { ...auto, quiet_seconds: Math.round(auto.quiet_seconds ?? 0) }
 		});
 		if (saved && syncing === d.id) syncing = null;
@@ -371,7 +371,7 @@
 									</div>
 									<Toggle
 										bind:checked={draft.auto.enabled}
-										label="Automatic sync"
+										label="Auto sync"
 										description="When the Library changes, and on a schedule."
 									/>
 									{#if draft.auto.enabled}
