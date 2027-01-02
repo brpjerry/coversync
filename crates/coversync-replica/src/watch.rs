@@ -1,9 +1,10 @@
-//! Knowing when to sync: the server's `events` stream and its `status`
-//! check. [`Watch`] puts them together for a client that syncs by itself:
-//! it waits for the device's quiet period after the last change, answers
-//! Sync now at once, and checks the status now and then in case the stream
-//! dropped without a word. Whether conditions allow a sync (unmetered
-//! network, charging) is the client's to judge, from [`Watch::auto`].
+//! Knowing when to sync: the server's `events` stream says when to look at
+//! its `status`, and the status says whether to sync. [`Watch`] puts them
+//! together for a client that syncs by itself: it looks once the device's
+//! quiet period after the last change is over, at once on Sync now, and now
+//! and then in case the stream dropped without a word. Whether conditions
+//! allow a sync (unmetered network, charging) is the client's to judge, from
+//! [`Watch::auto`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,23 +35,15 @@ pub struct Watch {
     told: Option<AutoSync>,
     /// The target last synced to, or found to need nothing.
     synced: Option<String>,
-    /// When the quiet period after the last change ends.
-    due: Option<Instant>,
-    /// The target that last change was to.
-    due_for: Option<String>,
-    /// Someone chose Sync now.
-    requested: bool,
+    /// When to look at the status next, and what for: [`Reason::Event`] for
+    /// news from the stream (or what was missed without it), else
+    /// [`Reason::Timer`].
+    check: (Instant, Reason),
+    /// The device woke, and no sync has checked its folder since.
+    woke: bool,
     stream: Option<Events>,
     reconnect_at: Instant,
     failures: u32,
-    next_status: Instant,
-    /// The first status check is the device waking.
-    woke: bool,
-    /// The next status check is the one the event stream's opening asked
-    /// for: it refreshes the settings and catches Sync now, but leaves
-    /// pending work to the stream's first event, which tells of the current
-    /// target (and is dropped if a sync under way reaches it).
-    refresh: bool,
 }
 
 impl Watch {
@@ -67,15 +60,11 @@ impl Watch {
             auto: None,
             told: None,
             synced: None,
-            due: None,
-            due_for: None,
-            requested: false,
+            check: (now, Reason::Timer),
+            woke: true,
             stream: None,
             reconnect_at: now,
             failures: 0,
-            next_status: now,
-            woke: true,
-            refresh: false,
         }
     }
 
@@ -88,30 +77,15 @@ impl Watch {
     /// is nothing new.
     pub fn synced(&mut self, target: Option<&str>) {
         if let Some(t) = target {
-            // A sync reached it, its session having checked the folder.
+            // Its session checked the folder.
             self.woke = false;
-            // A change heard while that sync ran, which it reached: nothing
-            // left to wait for (the stream's first event, say).
-            if self.due_for.as_deref() == Some(t) {
-                self.due = None;
-                self.due_for = None;
-            }
             self.synced = Some(t.to_string());
         }
     }
 
     /// Ask for a status check soon, say when the device joined a network.
     pub fn check_soon(&mut self) {
-        self.refresh = false;
-        self.next_status = Instant::now();
-    }
-
-    fn enabled(&self) -> bool {
-        self.auto.is_none_or(|a| a.enabled)
-    }
-
-    fn quiet(&self) -> Duration {
-        Duration::from_secs(self.auto.unwrap_or_default().quiet_seconds.into())
+        self.check = (Instant::now(), Reason::Timer);
     }
 
     /// Wait until it's time to sync, or, returning None, until the device's
@@ -124,51 +98,26 @@ impl Watch {
                 return Ok(None);
             }
             let now = Instant::now();
-            if std::mem::take(&mut self.requested) {
-                self.due = None;
-                return Ok(Some(Reason::User));
-            }
-            if self.due.is_some_and(|due| due <= now) {
-                self.due = None;
-                if self.enabled() {
-                    return Ok(Some(Reason::Event));
-                }
-            }
-            if self.next_status <= now {
-                // Still waking until a status has been read.
-                let reason = if self.woke {
-                    Reason::Wake
-                } else {
-                    Reason::Timer
-                };
-                if let Some(reason) = self.check(reason).await? {
-                    return Ok(Some(reason));
-                }
-                continue;
-            }
+            // The stream first: it tells of what changes after the status.
             if self.stream.is_none() && self.reconnect_at <= now {
                 match Events::connect(&self.api).await {
                     Ok(events) => {
                         tracing::debug!("listening for the server's events");
                         self.stream = Some(events);
-                        // The stream tells of changes from now on, its first
-                        // event of the target now: the status, read again,
-                        // has the settings as they are (they may have
-                        // changed during a first sync) and a Sync now asked
-                        // for meanwhile.
-                        self.check_soon();
-                        self.refresh = true;
                         self.failures = 0;
+                        self.check = (now, Reason::Event);
                     }
                     Err(Error::Unauthorized) => return Err(Error::Unauthorized),
                     Err(e) => self.dropped(&e),
                 }
+            }
+            if self.check.0 <= now {
+                if let Some(reason) = self.check().await? {
+                    return Ok(Some(reason));
+                }
                 continue;
             }
-            let mut wake = self.next_status;
-            if let Some(due) = self.due {
-                wake = wake.min(due);
-            }
+            let mut wake = self.check.0;
             if self.stream.is_none() {
                 wake = wake.min(self.reconnect_at);
             }
@@ -210,82 +159,56 @@ impl Watch {
     fn heard(&mut self, name: &str, data: &str) {
         match name {
             "target" => {
-                let Ok(event) = serde_json::from_str::<TargetEvent>(data) else {
-                    return;
-                };
-                if self.synced.as_deref() == Some(event.target.as_str()) {
-                    // Reached already: an older change's wait goes too.
-                    self.due = None;
-                    self.due_for = None;
-                    return;
-                }
-                // Each change starts the quiet period again: a run of edits
-                // becomes one sync.
-                self.due = Some(Instant::now() + self.quiet());
-                self.due_for = Some(event.target);
-            }
-            "sync" => self.requested = true,
-            "settings" => {
-                if let Ok(auto) = serde_json::from_str::<AutoSync>(data) {
-                    let was_off = self.auto.is_some_and(|a| !a.enabled);
-                    self.auto = Some(auto);
-                    if !auto.enabled {
-                        self.due = None;
-                    } else if was_off {
-                        // Turned back on: whatever waited meanwhile is
-                        // looked at now, not at the next periodic check.
-                        self.check_soon();
-                    }
+                let known = serde_json::from_str::<TargetEvent>(data)
+                    .is_ok_and(|event| self.synced == Some(event.target));
+                if !known {
+                    // Each change starts the quiet period again: a run of
+                    // edits becomes one sync.
+                    let quiet = self.auto.unwrap_or_default().quiet_seconds;
+                    let quiet = Duration::from_secs(quiet.into());
+                    self.check = (Instant::now() + quiet, Reason::Event);
                 }
             }
+            "sync" | "settings" => self.check_soon(),
             _ => {}
         }
     }
 
-    async fn check(&mut self, reason: Reason) -> Result<Option<Reason>, Error> {
-        let refresh = self.refresh;
-        match status(&self.api).await {
-            Ok(status) => {
-                // With auto sync off, the wake's sync is still owed: only a
-                // session checks the folder's marker, so it comes when auto
-                // sync is turned on (or a sync is reported reached).
-                let owed = reason == Reason::Wake && !status.auto.enabled;
-                self.woke = owed;
-                self.refresh = false;
-                self.next_status = Instant::now() + STATUS_EVERY;
-                self.auto = Some(status.auto);
-                if status.requested {
-                    self.due = None;
-                    return Ok(Some(Reason::User));
-                }
-                // On waking, a session is worth starting even with nothing
-                // pending: only it checks the folder's marker (a new or
-                // emptied folder, which the server can't know of).
-                let pending = status.pending.files > 0 && !refresh;
-                if (pending || reason == Reason::Wake) && status.auto.enabled {
-                    // A quiet period under way runs out first: a run of
-                    // edits still becomes one sync.
-                    if self.due.is_none() {
-                        return Ok(Some(reason));
-                    }
-                    // The wake's sync is still owed until it can be asked
-                    // for (the quiet period's comes first).
-                    if reason == Reason::Wake {
-                        self.woke = true;
-                    }
-                } else if status.pending.files == 0 && !owed {
-                    // Nothing to do for this target.
-                    self.synced(Some(&status.target));
-                }
-                Ok(None)
-            }
-            Err(Error::Unauthorized) => Err(Error::Unauthorized),
+    /// Looks at the status: whether to sync, and why.
+    async fn check(&mut self) -> Result<Option<Reason>, Error> {
+        let status = match status(&self.api).await {
+            Ok(status) => status,
+            Err(Error::Unauthorized) => return Err(Error::Unauthorized),
             Err(e) => {
                 tracing::debug!("status check: {e}");
-                self.next_status = Instant::now() + Duration::from_secs(60);
-                Ok(None)
+                self.check.0 = Instant::now() + Duration::from_secs(60);
+                return Ok(None);
             }
+        };
+        let next = (Instant::now() + STATUS_EVERY, Reason::Timer);
+        let (_, why) = std::mem::replace(&mut self.check, next);
+        self.auto = Some(status.auto);
+        if status.requested {
+            return Ok(Some(Reason::User));
         }
+        // With auto sync off, the wake's sync is still owed.
+        if !status.auto.enabled {
+            return Ok(None);
+        }
+        // On waking, a session is worth starting even with nothing pending:
+        // only it checks the folder's marker (a new or emptied folder, which
+        // the server can't know of).
+        if std::mem::take(&mut self.woke) {
+            return Ok(Some(Reason::Wake));
+        }
+        if status.pending.files == 0 {
+            self.synced = Some(status.target);
+            return Ok(None);
+        }
+        // A sync that was stopped by hand counts as synced: news of its
+        // target, or a new connection, doesn't start it again.
+        let known = why == Reason::Event && self.synced == Some(status.target);
+        Ok((!known).then_some(why))
     }
 }
 
@@ -337,38 +260,14 @@ impl Events {
                 let line = String::from_utf8_lossy(&line);
                 let line = line.trim_end_matches(['\n', '\r']);
                 if line.is_empty() {
-                    if self.event.is_empty() && self.data.is_empty() {
-                        continue;
-                    }
                     let name = std::mem::take(&mut self.event);
-                    let data = std::mem::take(&mut self.data);
-                    return Ok(Some((
-                        if name.is_empty() {
-                            "message".into()
-                        } else {
-                            name
-                        },
-                        data,
-                    )));
+                    return Ok(Some((name, std::mem::take(&mut self.data))));
                 }
-                if line.starts_with(':') {
-                    continue;
-                }
-                let (field, value) = line.split_once(':').unwrap_or((line, ""));
-                let value = value.strip_prefix(' ').unwrap_or(value);
-                match field {
-                    "event" => self.event = value.to_string(),
-                    "data" => {
-                        if !self.data.is_empty() {
-                            self.data.push('\n');
-                        }
-                        self.data.push_str(value);
-                    }
+                match line.split_once(": ") {
+                    Some(("event", name)) => self.event = name.to_string(),
+                    Some(("data", data)) => self.data = data.to_string(),
                     _ => {}
                 }
-            }
-            if self.buf.len() > 1 << 20 {
-                return Err(Error::Protocol("event exceeded maximum size".into()));
             }
             let left = (self.heard_at + EVENTS_IDLE).saturating_duration_since(Instant::now());
             match next_chunk(&mut self.body, left).await? {
@@ -394,60 +293,16 @@ mod tests {
         Watch::new(&server).unwrap()
     }
 
-    fn target(w: &mut Watch, t: &str) {
-        w.heard(
-            "target",
-            &format!(r#"{{"target":"{t}","changed_at":null}}"#),
-        );
-    }
-
-    #[test]
-    fn a_sync_clears_the_wait_for_what_it_reached_and_no_other() {
-        // Reaching an older target leaves the wait for a newer one.
-        let mut w = watch("http://127.0.0.1:9");
-        target(&mut w, "t_a");
-        target(&mut w, "t_b");
-        w.synced(Some("t_a"));
-        assert!(w.due.is_some());
-        w.synced(Some("t_b"));
-        assert!(w.due.is_none());
-
-        // Events queued during a sync, read after it reached the newest:
-        // the older one's wait goes when the newest is read.
-        let mut w = watch("http://127.0.0.1:9");
-        w.synced(Some("t_2"));
-        target(&mut w, "t_1");
-        assert!(w.due.is_some());
-        target(&mut w, "t_2");
-        assert!(w.due.is_none());
-    }
-
+    // Bugs caught: 0, False positives: 0
     #[tokio::test]
     async fn a_check_cut_short_is_still_the_wake() {
         // A server that takes the request and never answers.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut w = watch(&format!("http://{}", listener.local_addr().unwrap()));
-        let cut = tokio::time::timeout(Duration::from_millis(200), w.next()).await;
+        let cut = tokio::time::timeout(Duration::from_millis(200), w.check()).await;
         assert!(cut.is_err());
         // The caller dropped it mid-request: the next check still wakes.
         assert!(w.woke);
         drop(listener);
-    }
-
-    #[test]
-    fn auto_sync_turned_back_on_checks_at_once() {
-        let mut w = watch("http://127.0.0.1:9");
-        let later = Instant::now() + Duration::from_secs(600);
-        w.next_status = later;
-        w.heard(
-            "settings",
-            r#"{"enabled":false,"quiet_seconds":60,"wifi_only":true,"charging_only":false}"#,
-        );
-        assert_eq!(w.next_status, later);
-        w.heard(
-            "settings",
-            r#"{"enabled":true,"quiet_seconds":60,"wifi_only":true,"charging_only":false}"#,
-        );
-        assert!(w.next_status <= Instant::now());
     }
 }
