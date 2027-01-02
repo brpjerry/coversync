@@ -42,7 +42,7 @@
 		type ImportTrack,
 		type MbArt
 	} from '#lib/api.ts';
-	import { duration, pixels } from '#lib/format.ts';
+	import { duration, pixels, plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { presetPick, type TickPreset } from '#lib/batch.svelte.ts';
 	import {
@@ -429,7 +429,7 @@
 						tracks: m.tracks,
 						position: `Disc ${m.disc}`,
 						title: [m.format, m.title].filter(Boolean).join(' · ') || 'Disc',
-						detail: `${m.tracks} ${m.tracks === 1 ? 'track' : 'tracks'}`
+						detail: plural(m.tracks, 'track')
 					}
 				: {
 						tracks: 1,
@@ -469,7 +469,7 @@
 		if (result.method === 'barcode') return 'Matched by barcode';
 		if (result.method === 'isrc') return 'Matched by ISRC';
 		if (result.method === 'tags') return 'Matched by title and artist';
-		return `Matched by audio: AcoustID recognized ${result.recognized} of ${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}`;
+		return `Matched by audio: AcoustID recognized ${result.recognized} of ${plural(tracks.length, 'track')}`;
 	});
 
 	/** When the saved lookups shown were made, if they weren't made just now. */
@@ -492,7 +492,7 @@
 			c.date?.slice(0, 4),
 			c.country,
 			c.format,
-			c.track_count != null ? `${c.track_count} ${c.track_count === 1 ? 'track' : 'tracks'}` : null,
+			c.track_count != null ? plural(c.track_count, 'track') : null,
 			c.matched ? `${c.matched} recognized` : null
 		];
 		return bits.filter(Boolean).join(' · ');
@@ -684,12 +684,7 @@
 					{#if r.disambiguation}<span class="dim">({r.disambiguation})</span>{/if}
 				</p>
 				<p class="facts" in:fade={{ duration: 200 }}>
-					{[
-						r.date,
-						r.country,
-						r.format,
-						`${r.track_count} ${r.track_count === 1 ? 'track' : 'tracks'}`
-					]
+					{[r.date, r.country, r.format, plural(r.track_count, 'track')]
 						.filter(Boolean)
 						.join(' · ')}
 					<span class="how">
@@ -770,8 +765,7 @@
 				<TriangleAlert size={14} />
 				<span>
 					{#if result.release.track_count !== tracks.length}
-						This release has {result.release.track_count}
-						{result.release.track_count === 1 ? 'track' : 'tracks'}, while the album has
+						This release has {plural(result.release.track_count, 'track')}, while the album has
 						{tracks.length}. It may be a single, compilation, or box set, so nothing is selected by
 						default. Pick another release above if one matches better.
 					{:else}
@@ -824,8 +818,7 @@
 		{#if rows.length || artRow}
 			<div class="toolbar" in:fly={{ y: 6, duration: 240, easing: cubicOut }}>
 				<span class="tabular">
-					<b>{on.length + (artOn ? 1 : 0)}</b> of {offered}
-					{offered === 1 ? 'suggestion' : 'suggestions'} selected
+					<b>{on.length + (artOn ? 1 : 0)}</b> of {plural(offered, 'suggestion')} selected
 				</span>
 				{#each [['all', 'Select all'], ['fill', 'Empty tags only'], ['none', 'None']] as const as [p, name] (p)}
 					<button

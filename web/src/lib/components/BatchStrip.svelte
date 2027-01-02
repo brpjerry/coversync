@@ -4,6 +4,7 @@
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import { ART } from '#lib/api.ts';
 	import type { BatchItem, ImportBatch } from '#lib/batch.svelte.ts';
+	import { count } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import AlbumThumb from './AlbumThumb.svelte';
 	import ContextMenu from './ContextMenu.svelte';
@@ -67,7 +68,7 @@
 		aria-haspopup="menu"
 		aria-expanded={open}
 	>
-		{batch.index + 1} of {batch.items.length}
+		{count(batch.index + 1)} of {count(batch.items.length)}
 		<ChevronDown size={14} />
 	</button>
 	<ol class="covers" bind:this={strip}>

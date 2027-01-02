@@ -2,6 +2,7 @@
 // values of its filter tags.
 
 import type { Album } from './api';
+import { byText } from './format';
 
 /**
  * Picked values by tag kind. An album needs one of the picked values of
@@ -53,8 +54,6 @@ export interface TagValue {
 	count: number;
 }
 
-const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-
 /**
  * The values of `kind` on `albums`, with how many albums have each, labelled
  * by their most common spelling. Years run newest first, everything else A to Z.
@@ -85,7 +84,7 @@ export function order(kind: string) {
 	const by =
 		kind === 'date'
 			? (a: TagValue, b: TagValue) => Number(b.value) - Number(a.value)
-			: (a: TagValue, b: TagValue) => collator.compare(a.value, b.value);
+			: (a: TagValue, b: TagValue) => byText(a.value, b.value);
 	return (a: TagValue, b: TagValue) =>
 		Number(a.value === NONE) - Number(b.value === NONE) || by(a, b);
 }

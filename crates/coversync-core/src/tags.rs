@@ -2913,7 +2913,7 @@ mod tests {
 
     #[test]
     fn dates_are_refused_unless_lofty_reads_every_part() {
-        // The web form (tag-form.test.ts) passes these too.
+        // The web form (`invalid` in tag-form.ts) passes these too.
         for date in [
             "2010",
             "2010-08",

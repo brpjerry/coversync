@@ -17,11 +17,19 @@ export const NUMERIC = new Set(['track_number', 'track_total', 'disc_number', 'd
 /** A track's value of `kind`, '' when it has none. */
 export const valueOf = (values: Values, id: number, kind: string) => values[id]?.[kind] ?? '';
 
-/** The value every track has for `kind`, or null when they differ. */
-export function shared(values: Values, ids: number[], kind: string): string | null {
-	const seen = new Set(ids.map((id) => valueOf(values, id, kind)));
+/** The value all of `values` are ('' for none), or null when they differ. */
+function common(values: string[]): string | null {
+	const seen = new Set(values);
 	return seen.size <= 1 ? ([...seen][0] ?? '') : null;
 }
+
+/** The value every track has for `kind`, or null when they differ. */
+export const shared = (values: Values, ids: number[], kind: string) =>
+	common(ids.map((id) => valueOf(values, id, kind)));
+
+/** The same for tracks as the server sends them. */
+export const albumValue = (tracks: readonly { values: Record<string, string> }[], kind: string) =>
+	common(tracks.map((t) => t.values[kind] ?? ''));
 
 /**
  * Type `value` into the album-wide field of `kind`: every track gets it.
@@ -84,9 +92,7 @@ export function changeCount(form: Values, base: Values, ids: number[]) {
  * so nothing it would lose is written.
  */
 export function invalid(kind: string, value: string): boolean {
-	// Trimmed as the server trims (Rust's whitespace includes U+0085, which
-	// JavaScript's trim doesn't: as a tab, it's trimmed too).
-	const v = value.replace(/\u0085/g, '\t').trim();
+	const v = value.trim();
 	if (!v) return false;
 	if (NUMERIC.has(kind)) return !/^\d+(\/\d+)?$/.test(v);
 	if (kind === 'date') return !/^\d{4}[\d\-.: TZ]*$/.test(v);

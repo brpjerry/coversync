@@ -11,7 +11,7 @@ import {
 	type TagGroup,
 	type TagKind
 } from './api';
-import { count } from './format';
+import { plural } from './format';
 import { SetupStore } from './setup-store.svelte';
 import { toast } from './toast.svelte';
 import { undoAction } from './undo-saves';
@@ -134,13 +134,12 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 	async moveAll() {
 		if (this.moving) return;
 		this.moving = true;
-		const n = (k: number, one: string) => `${count(k)} ${k === 1 ? one : `${one}s`}`;
 		try {
 			const r = await api.restructureLibrary();
 			this.unmoved = r.failed;
 			if (r.albums)
 				toast(
-					`Moved ${n(r.files, 'file')} across ${n(r.albums, 'album')} to match the folder structure`,
+					`Moved ${plural(r.files, 'file')} across ${plural(r.albums, 'album')} to match the folder structure`,
 					'success',
 					10000,
 					undoAction(r.saves)
@@ -148,7 +147,7 @@ class LibrarySetupStore extends SetupStore<SetupResponse, Settings> {
 			else if (!r.failed.length) toast('All albums already match the folder structure', 'success');
 			if (r.failed.length)
 				toast(
-					`${n(r.failed.length, 'album')} couldn't be moved (see Library setup)`,
+					`${plural(r.failed.length, 'album')} couldn't be moved (see Library setup)`,
 					'error',
 					8000
 				);

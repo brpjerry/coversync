@@ -19,6 +19,7 @@
 		serverAddress
 	} from '#lib/api.ts';
 	import { devices, platformName, SCOPES } from '#lib/devices.svelte.ts';
+	import { duration } from '#lib/format.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import Dialog, { focus } from './Dialog.svelte';
@@ -140,7 +141,6 @@
 		failed: "Couldn't issue device token. Check coversyncd logs for details."
 	};
 	let endedWhy = $derived(ended[status?.state ?? 'expired']);
-	const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 	const describe = (d: Device) =>
 		[
 			d.platform && platformName(d.platform),
@@ -241,7 +241,7 @@
 					{shown}
 				</p>
 				<p class={['expires tabular', { soon: status.expires_in < 60 }]}>
-					Expires in {clock(status.expires_in)}
+					Expires in {duration(status.expires_in * 1000)}
 				</p>
 				<ul class="steps">
 					<li><b>Phone:</b> scan the QR code.</li>

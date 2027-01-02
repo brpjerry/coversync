@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import type { Album } from '#lib/api.ts';
+	import { count } from '#lib/format.ts';
 	import {
 		GRID_MAX_WIDTH,
 		gridLayout,
@@ -182,7 +183,7 @@
 	style:max-width="{GRID_MAX_WIDTH}px"
 	style:height="{rows ? rows * rowHeight - rowGap : 0}px"
 	role="list"
-	aria-label="{albums.length} albums"
+	aria-label="{count(albums.length)} albums"
 >
 	{#each shown as { album, index, row } (album.id)}
 		<div

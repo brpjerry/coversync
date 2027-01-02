@@ -30,11 +30,12 @@
 		type ImportPlan
 	} from '#lib/api.ts';
 	import { readPref, writePref } from '#lib/browse.ts';
+	import { date, plural } from '#lib/format.ts';
 	import { LiveAnswer } from '#lib/live-answer.svelte.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import type { BatchControls } from '#lib/batch.svelte.ts';
-	import { buildImportEdits, sharedTrackValue, tracksAgreeOn } from '#lib/import-edits.ts';
-	import { NUMERIC } from '#lib/tag-form.ts';
+	import { buildImportEdits } from '#lib/import-edits.ts';
+	import { albumValue, NUMERIC } from '#lib/tag-form.ts';
 	import AutocompleteInput from './AutocompleteInput.svelte';
 	import SuggestPanel, { type ChosenArt } from './SuggestPanel.svelte';
 	import BatchStrip from './BatchStrip.svelte';
@@ -114,9 +115,6 @@
 		...failing.filter((k) => !setup.albumKinds.includes(k)),
 		...trackCustomIds.filter((id) => !failing.includes(id))
 	]);
-	/** The date added an album keeps (Use the files' date as date added), as a date. */
-	const addedDate = (seconds: number) =>
-		new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
 	const originalById = new Map(tracks.map((t) => [t.id, t]));
 	const original = (id: number, k: string) => originalById.get(id)?.values[k] ?? '';
 
@@ -169,7 +167,7 @@
 	const asked = untrack(() => requiredAlbumCols);
 	function startValue(id: number | null, k: string) {
 		if (id !== null) return original(id, k);
-		return customIdSet.has(k) && !asked.includes(k) ? sharedTrackValue(tracks, k) : prefill(k);
+		return customIdSet.has(k) && !asked.includes(k) ? (albumValue(tracks, k) ?? '') : prefill(k);
 	}
 	/**
 	 * They start with the value most tracks have, as long as the album stays in the
@@ -346,7 +344,7 @@
 			? chosen
 				? 'embedded in every track'
 				: a.embed
-					? `embedded in ${a.embed} ${a.embed === 1 ? 'track' : 'tracks'} without art`
+					? `embedded in ${plural(a.embed, 'track')} without art`
 					: null
 			: null;
 		const did = [file && `saved as ${file}`, into].filter(Boolean).join(', and ');
@@ -419,7 +417,7 @@
 	});
 
 	function statusText() {
-		const values = `${missing} ${missing === 1 ? 'value' : 'values'}`;
+		const values = plural(missing, 'value');
 		if (missing && artMissing) return `${values} and album art are missing.`;
 		if (artMissing) return 'Album art is missing.';
 		return `${values} ${missing === 1 ? 'is' : 'are'} missing.`;
@@ -749,7 +747,7 @@
 									disabled={setup.notEditable.includes(k)}
 									placeholder={setup.notEditable.includes(k)
 										? 'Read-only'
-										: isOptionalCustom && !tracksAgreeOn(tracks, k)
+										: isOptionalCustom && albumValue(tracks, k) === null
 											? 'Tracks differ (leave blank to keep)'
 											: isOptionalCustom
 												? `Optional · applies to all ${tracks.length} tracks`
@@ -825,7 +823,7 @@
 				<span class="mode">
 					{#if live.mode === 'copy'}<Copy size={13} /> Copy · keeps original in Inbox{:else}<Move
 							size={13}
-						/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${addedDate(live.added)})`}{/if}
+						/> Move · removes original from Inbox{/if}{#if live.added}{` · preserves Inbox date (${date(live.added)})`}{/if}
 				</span>
 				<span class="dest-path" data-tip>
 					{#if planned.busy}<span class="spin"><LoaderCircle size={13} /></span>{/if}

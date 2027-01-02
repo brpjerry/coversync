@@ -25,8 +25,8 @@
 	import FolderSync from '@lucide/svelte/icons/folder-sync';
 	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Toggle from './Toggle.svelte';
-	import type { ArtPlacement, TagKind } from '#lib/api.ts';
-	import { count } from '#lib/format.ts';
+	import { groupKinds, type ArtPlacement, type TagKind } from '#lib/api.ts';
+	import { count, plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import SetupCard from './SetupCard.svelte';
 	import SetupPane, { type Back } from './SetupPane.svelte';
@@ -74,11 +74,7 @@
 		return `${count(c.tracks)} of ${count(setup.coverage.tracks)} Inbox tracks · complete on ${count(c.albums)} albums`;
 	}
 
-	let groups = $derived(
-		setup.groups
-			.map((g) => ({ ...g, kinds: setup.kinds.filter((k) => k.group === g.id) }))
-			.filter((g) => g.kinds.length)
-	);
+	let groups = $derived(groupKinds(setup.groups, setup.kinds));
 
 	/** Custom tags sit in their own panel right below Core, above "Show all tags". */
 	let customGroup = $derived(groups.find((g) => g.id === 'custom'));
@@ -227,8 +223,7 @@
 			{#if setup.unmoved.length}
 				<div class="unmoved" transition:slide={{ duration: 200 }}>
 					<p>
-						{count(setup.unmoved.length)}
-						{setup.unmoved.length === 1 ? 'album' : 'albums'} couldn't be moved:
+						{plural(setup.unmoved.length, 'album')} couldn't be moved:
 					</p>
 					<ul>
 						{#each setup.unmoved as u (u)}

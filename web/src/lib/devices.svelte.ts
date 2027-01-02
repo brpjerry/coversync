@@ -14,6 +14,7 @@ import {
 	type Scope,
 	type SyncAction
 } from './api';
+import { date, plural } from './format';
 import { toast } from './toast.svelte';
 
 class DevicesStore {
@@ -217,9 +218,8 @@ export function ago(seconds: number) {
 	minutes();
 	const d = Math.max(0, Date.now() / 1000 - seconds);
 	if (d < 60) return 'just now';
-	const unit = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'} ago`;
-	if (d < 3600) return unit(Math.floor(d / 60), 'minute');
-	if (d < 86400) return unit(Math.floor(d / 3600), 'hour');
-	if (d < 30 * 86400) return unit(Math.floor(d / 86400), 'day');
-	return new Date(seconds * 1000).toLocaleDateString(undefined, { dateStyle: 'medium' });
+	if (d < 3600) return `${plural(Math.floor(d / 60), 'minute')} ago`;
+	if (d < 86400) return `${plural(Math.floor(d / 3600), 'hour')} ago`;
+	if (d < 30 * 86400) return `${plural(Math.floor(d / 86400), 'day')} ago`;
+	return date(seconds);
 }

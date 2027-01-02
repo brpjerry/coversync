@@ -8,7 +8,7 @@
 	import Plus from '@lucide/svelte/icons/plus';
 	import Check from '@lucide/svelte/icons/check';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-	import type { TagKind } from '#lib/api.ts';
+	import { groupKinds, type TagKind } from '#lib/api.ts';
 	import { appearance } from '#lib/appearance.svelte.ts';
 	import { sortIcon } from '#lib/sort-icons.ts';
 	import ShowAll from './ShowAll.svelte';
@@ -40,11 +40,7 @@
 	/** Groups always on show; everything else sits behind "Show all tags". */
 	const SHOWN = ['library', 'core', 'custom'];
 
-	let groups = $derived(
-		appearance.groups
-			.map((g) => ({ ...g, items: choices.filter((s) => s.group === g.id) }))
-			.filter((g) => g.items.length)
-	);
+	let groups = $derived(groupKinds(appearance.groups, choices));
 	let otherGroups = $derived(groups.filter((g) => !SHOWN.includes(g.id)));
 	/** Chosen tags from the hidden groups, flagged on the closed disclosure. */
 	let hiddenChosen = $derived(
@@ -110,7 +106,7 @@
 			<div class="group" transition:fade={{ duration: 150 }}>
 				<span class="group-label">{g.label}</span>
 				<div class="chips">
-					{#each g.items as s (s.id)}
+					{#each g.kinds as s (s.id)}
 						{const on = $derived(items.includes(s.id))}
 						<button
 							class={['chip', { on }]}
@@ -132,7 +128,7 @@
 		{#if otherGroups.length}
 			<ShowAll
 				label="Show all tags"
-				count={otherGroups.reduce((n, g) => n + g.items.length, 0)}
+				count={otherGroups.reduce((n, g) => n + g.kinds.length, 0)}
 				badge={hiddenChosen ? `${hiddenChosen} in ${place}` : undefined}
 			>
 				{#each otherGroups as g (g.id)}

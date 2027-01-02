@@ -9,13 +9,14 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import {
 		api,
+		groupKinds,
 		TagConflict,
 		type AlbumDetail,
 		type AlbumTags,
 		type ImportEdits,
-		type TagKind,
 		type TagWriteResult
 	} from '#lib/api.ts';
+	import { plural } from '#lib/format.ts';
 	import { setup } from '#lib/setup.svelte.ts';
 	import { toast } from '#lib/toast.svelte.ts';
 	import { undoAction } from '#lib/undo-saves.ts';
@@ -80,16 +81,11 @@
 		onreload
 	}: Props = $props();
 
-	/** The editor's own names for the fields up front. */
+	/** Names of the editor's own: it shows the whole date, and has little room for numbers. */
 	const LABEL: Record<string, string> = {
-		album: 'Album',
-		album_artist: 'Album artist',
 		date: 'Date',
-		genre: 'Genre',
 		track_number: '#',
-		disc_number: 'Disc',
-		title: 'Title',
-		artist: 'Artist'
+		disc_number: 'Disc'
 	};
 	const label = (kind: string) => LABEL[kind] ?? setup.label(kind);
 	/**
@@ -171,7 +167,7 @@
 			// A track the save moved to another album (a new genre, say).
 			if (gone)
 				toast(
-					`Edits made to ${gone === 1 ? '1 track' : `${gone} tracks`} moved to another album by the save couldn't be kept.`,
+					`Edits made to ${plural(gone, 'track')} moved to another album by the save couldn't be kept.`,
 					'error',
 					8000
 				);
@@ -215,11 +211,6 @@
 	let addable = $derived(
 		rest.filter((k) => !extra.includes(k) && !setup.notEditable.includes(k.id))
 	);
-	/** The groups that have some of these kinds, each with those. */
-	const grouped = (kinds: TagKind[]) =>
-		setup.groups
-			.map((g) => ({ ...g, kinds: kinds.filter((k) => k.group === g.id) }))
-			.filter((g) => g.kinds.length);
 	let others = $derived(otherTags(other));
 	/**
 	 * A Library album's collections to pick from: Library setup's, and any
@@ -279,13 +270,12 @@
 				version: album.version,
 				base_tracks: album.tracks.map(({ id, rel_path }) => ({ id, rel_path }))
 			});
-			const files = (n: number) => `${n} ${n === 1 ? 'file' : 'files'}`;
 			// Named: another album's toast, with its own Undo, may still be up.
 			const { title } = result.album ?? album;
 			toast(
-				`Saved tags to ${files(result.files_written)} of “${title}”` +
+				`Saved tags to ${plural(result.files_written, 'file')} of “${title}”` +
 					(result.files_moved
-						? ` and moved ${files(result.files_moved)} to match the folder structure`
+						? ` and moved ${plural(result.files_moved, 'file')} to match the folder structure`
 						: ''),
 				'success',
 				8000,
@@ -467,7 +457,7 @@
 			bind:open={allTags}
 		>
 			<div class="all-tags">
-				{#each grouped(extra) as g (g.id)}
+				{#each groupKinds(setup.groups, extra) as g (g.id)}
 					<div class="group">
 						<h4>{g.label}</h4>
 						{#each g.kinds as { id: kind } (kind)}
@@ -488,7 +478,7 @@
 							value=""
 							options={[
 								{ value: '', label: 'Choose a tag…', disabled: true },
-								...grouped(addable).map((g) => ({
+								...groupKinds(setup.groups, addable).map((g) => ({
 									label: g.label,
 									options: g.kinds.map((k) => ({ value: k.id, label: k.label }))
 								}))
@@ -715,6 +705,9 @@
 		margin-top: 16px;
 	}
 	h4 {
+		display: flex;
+		align-items: center;
+		gap: 6px;
 		margin: 0 0 8px;
 		font-size: 12.5px;
 		font-weight: 600;

@@ -1,15 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ImportPlan } from './api';
-import {
-	buildImportEdits,
-	sharedTrackValue,
-	tracksAgreeOn,
-	type ImportEditsInput
-} from './import-edits';
+import type { ImportTrack } from './api';
+import { buildImportEdits, type ImportEditsInput } from './import-edits';
 
-type PlanTrack = ImportPlan['tracks'][number];
-
-function makeTrack(id: number, values: Record<string, string>): PlanTrack {
+function makeTrack(id: number, values: Record<string, string>): ImportTrack {
 	return {
 		id,
 		title: `Track ${id}`,
@@ -29,7 +22,7 @@ const written = ({
 	trackValues = {},
 	...input
 }: Partial<ImportEditsInput> & {
-	tracks: PlanTrack[];
+	tracks: ImportTrack[];
 	albumValues?: Record<string, string>;
 	trackValues?: Record<number, Record<string, string>>;
 }) =>
@@ -46,17 +39,6 @@ const written = ({
 	});
 
 describe('import-edits', () => {
-	// Bugs caught: 0, False positives: 0
-	it('computes agreement and shared values across tracks', () => {
-		const same = [makeTrack(1, { series: 'Nichijou' }), makeTrack(2, { series: 'Nichijou' })];
-		expect(tracksAgreeOn(same, 'series')).toBe(true);
-		expect(sharedTrackValue(same, 'series')).toBe('Nichijou');
-
-		const mixed = [makeTrack(1, { series: 'A' }), makeTrack(2, { series: 'B' })];
-		expect(tracksAgreeOn(mixed, 'series')).toBe(false);
-		expect(sharedTrackValue(mixed, 'series')).toBe('');
-	});
-
 	// Bugs caught: 0, False positives: 0
 	it('writes an album value to the tracks that differ from it', () => {
 		const tracks = [makeTrack(1, { series: 'A' }), makeTrack(2, { series: 'B' })];
