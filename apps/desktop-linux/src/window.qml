@@ -1,13 +1,8 @@
 // The app's window: one web view, the app's settings page in a view of its own over it, and the little the
-// window draws itself: a page's alert and confirm and the app's own questions (PageDialog.qml), a page's
-// tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
-// cpp/shell.cpp loads this, with these names set:
-//   backend         what the view's signals are passed to (cpp/backend.h)
-//   appStoragePath  where the view keeps local storage and the like
-//   appCachePath    where it keeps its HTTP cache
-//   settingsUrl     the app's settings page
-//   appTheme        the theme to start in (Look.qml)
-// and then gives the view its first page.
+// window draws itself, in the web UI's style (Look.qml): a page's alert and confirm and the app's own questions
+// (PageDialog.qml), a page's tooltips (PageTooltip.qml) and the context menu (PageMenu.qml).
+// cpp/shell.cpp loads this with `backend` (cpp/backend.h), `appStoragePath`, `appCachePath`, `settingsUrl` and
+// `appTheme` (src/ffi.rs) set, and then gives the view its first page.
 import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Effects
@@ -52,8 +47,7 @@ Window {
         settingsPane.close();
     }
 
-    // The app's own question (whether to pair, from a link), in the dialog a page's confirm() gets. The backend
-    // hears the answer, with `id`. Without `cancel` it only tells: there is one button.
+    // The app's own question (src/ffi.rs, `ask`), in the dialog a page's confirm() gets.
     function askForApp(id, message, accept, cancel) {
         window.showDialog({
             "fromApp": true,
@@ -70,7 +64,6 @@ Window {
         });
     }
 
-    // The desktop's folder chooser, for the app itself (the settings page's sync folder).
     function chooseFolder() {
         folderDialog.open();
     }
@@ -113,7 +106,6 @@ Window {
         tip.hide();
         menu.ask(request, view, x + request.position.x, y + request.position.y);
     }
-    // The keyboard goes back to the page the window shows.
     function focusPage() {
         (settingsPane.visible && settingsLoader.item ? settingsLoader.item : view).forceActiveFocus();
     }

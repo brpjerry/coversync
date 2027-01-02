@@ -1,12 +1,12 @@
 //! The coversync desktop app, apart from its window and web view: the
 //! settings ([`config`]), the servers and a proxy for each ([`shell`]), how a
 //! launch picks a server ([`launch`]), where its tokens are kept
-//! ([`tokens`]), and background sync as the app and the sync agent share it
+//! ([`tokens`]), which tracks play from this computer's own copy
+//! ([`local`]), and background sync as the app and the sync agent share it
 //! ([`sync`]).
 //!
-//! The app (`apps/desktop-linux`, Qt 6 and Qt WebEngine) wraps these in its
-//! window. They are here, in the repository's workspace, so they build and
-//! are tested without Qt.
+//! It is in the repository's workspace, unlike the app itself
+//! (`apps/desktop-linux`), so it builds and is tested without Qt.
 
 use std::path::PathBuf;
 

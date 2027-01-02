@@ -1,8 +1,6 @@
 // The app's settings page: what's kept on this computer, not on the server. The window shows it
-// over the page it was opened from, which stays as it is. So far it holds the sync settings:
-// whether the sync agent runs, and the folder the copy of the Library is kept in.
+// over the page it was opened from, which stays as it is.
 
-// The app's commands (see bridge.js).
 import { invoke } from './bridge.js';
 
 const $ = (id) => document.getElementById(id);
@@ -85,7 +83,6 @@ function fail(box, problem) {
 	box.textContent = [problem.title, problem.message].filter(Boolean).join(': ');
 }
 
-/** Reads the settings and shows them. */
 async function read() {
 	try {
 		const overview = await invoke('settings');

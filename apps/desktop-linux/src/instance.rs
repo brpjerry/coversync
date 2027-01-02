@@ -25,7 +25,6 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Launch {
     /// Its arguments, the program's name first.
     pub args: Vec<String>,
-    /// Its `COVERSYNC_SERVER`.
     pub env_server: Option<String>,
     /// Its `XDG_ACTIVATION_TOKEN`: what the desktop gave it so that its
     /// window may take the focus.
@@ -40,7 +39,6 @@ pub enum Claim {
     Running(UnixStream),
 }
 
-/// Where the instance that uses `config_dir` takes later launches.
 pub fn socket(config_dir: &Path) -> PathBuf {
     config_dir.join("socket")
 }
@@ -102,7 +100,6 @@ pub fn hand_over(mut stream: UnixStream, launch: &Launch) -> io::Result<()> {
     }
 }
 
-/// Passes each later launch to `on_launch`.
 pub async fn serve(listener: UnixListener, on_launch: impl Fn(Launch)) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let listener = tokio::net::UnixListener::from_std(listener)?;

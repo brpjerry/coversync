@@ -1,6 +1,5 @@
-//! The app's settings, in `config.json` in the app's config directory
-//! (`~/.config/io.github.brpjerry.coversync/` on Linux), and the lock that
-//! keeps a second process off them ([`lock`]).
+//! The app's settings, in `config.json` in [`crate::config_dir`], and the lock
+//! that keeps a second process off them ([`lock`]).
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -14,7 +13,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// The server's URL, as the fallback page last saved it.
+    /// The URL of the server the app starts with if the launch names no other.
     pub server: Option<String>,
     /// The last proxy port used for each server URL, preferred on the next
     /// run to keep the webview's cache and local storage.
@@ -29,15 +28,11 @@ pub struct Config {
 /// This computer, as a server it's paired with lists it among its devices.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
-    /// The server's number for it.
     pub id: i64,
-    /// The name it was given in Add device.
     pub name: String,
 }
 
 impl Config {
-    /// Forgets `url`'s server: it's no longer the saved one or paired, and
-    /// has no port.
     pub fn forget(&mut self, url: &str) {
         if self.server.as_deref() == Some(url) {
             self.server = None;
@@ -53,8 +48,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Reads `config.json` in `dir`. A missing or unreadable file gives the
-    /// defaults.
+    /// A missing or unreadable `config.json` in `dir` gives the defaults.
     pub fn open(dir: PathBuf) -> Self {
         let path = dir.join("config.json");
         let current = match fs::read(&path) {
@@ -79,7 +73,7 @@ impl Store {
         self.current.lock().expect("config lock").clone()
     }
 
-    /// Changes the settings and writes them out, replacing the file whole.
+    /// Changes the settings and saves them.
     pub fn update<T>(&self, change: impl FnOnce(&mut Config) -> T) -> io::Result<T> {
         let mut current = self.current.lock().expect("config lock");
         let out = change(&mut current);

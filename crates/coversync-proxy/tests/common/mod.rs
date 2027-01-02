@@ -27,7 +27,6 @@ use tokio::time::timeout;
 /// has found the proxy holding something back.
 pub const WAIT: Duration = Duration::from_secs(5);
 
-/// Serves `router` on 127.0.0.1 and a random port.
 pub async fn serve(router: Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
