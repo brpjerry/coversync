@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { stubAnimations } from '#lib/test-helpers.ts';
 import Dialog from './Dialog.svelte';
 
 const onclose = vi.fn();
@@ -8,8 +9,7 @@ let opener: HTMLButtonElement;
 let elsewhere: HTMLInputElement;
 let component: Record<string, unknown>;
 beforeEach(() => {
-	// Not in jsdom.
-	Element.prototype.animate = () => ({ cancel() {} }) as unknown as Animation;
+	stubAnimations();
 	opener = document.body.appendChild(document.createElement('button'));
 	elsewhere = document.body.appendChild(document.createElement('input'));
 	opener.focus();

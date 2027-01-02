@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Identification, ImportTrack, Suggestion } from './api';
+import type { Identification, Suggestion } from './api';
 import { presetPick } from './batch.svelte';
 import {
 	buildSuggestionRows,
@@ -8,19 +8,7 @@ import {
 	type BuildRowsOptions,
 	type Row
 } from './suggest-rows';
-
-const makeTracks = (n: number): ImportTrack[] =>
-	Array.from({ length: n }, (_, i) => ({
-		id: i + 1,
-		file_name: `0${i + 1}.flac`,
-		title: `Track ${i + 1}`,
-		dest: null,
-		values: {},
-		missing: [],
-		autofilled: {},
-		unreadable: [],
-		to_flac: false
-	}));
+import { importTrack } from './test-helpers';
 
 const suggest = (
 	kind: string,
@@ -60,7 +48,7 @@ const makeResult = (...tracks: Suggestion[][]): Identification => ({
 });
 
 const baseOpts = (n: number, base: BuildRowsOptions['base'] = {}): BuildRowsOptions => ({
-	tracks: makeTracks(n),
+	tracks: Array.from({ length: n }, (_, i) => importTrack(i + 1)),
 	base,
 	order: ['artist', 'album_artist', 'artist_sort', 'album_artist_sort'],
 	albumKinds: ['album_artist', 'album_artist_sort'],
