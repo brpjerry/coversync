@@ -35,7 +35,6 @@ bool g_quitAsked = false;
 QQuickWindow *g_window = nullptr;
 QObject *g_view = nullptr;
 AppPages *g_pages = nullptr;
-Backend *g_backend = nullptr;
 
 QString qstring(rust::Str text)
 {
@@ -260,7 +259,6 @@ int run(const Options &options)
     g_window = window;
     g_view = view;
     g_pages = pages;
-    g_backend = &backend;
     {
         const std::lock_guard<std::mutex> lock(g_lock);
         g_app = &app;
@@ -334,9 +332,9 @@ void set_theme(rust::Str theme)
     onMainThread([theme = qstring(theme)] { g_window->setProperty("theme", theme); });
 }
 
-void choose_folder(std::uint64_t id)
+void choose_folder()
 {
-    onMainThread([id] { g_backend->chooseFolder(id); });
+    onMainThread([] { QMetaObject::invokeMethod(g_window, "chooseFolder"); });
 }
 
 void quit()

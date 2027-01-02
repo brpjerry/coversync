@@ -2,13 +2,14 @@
 // window draws itself: a page's alert and confirm and the app's own questions (PageDialog.qml), a page's
 // tooltips (PageTooltip.qml) and the context menu (PageMenu.qml), in the web UI's style (Look.qml).
 // cpp/shell.cpp loads this, with these names set:
-//   backend         what the view's signals are passed to, and the desktop's file chooser (cpp/backend.h)
+//   backend         what the view's signals are passed to (cpp/backend.h)
 //   appStoragePath  where the view keeps local storage and the like
 //   appCachePath    where it keeps its HTTP cache
 //   settingsUrl     the app's settings page
 //   appTheme        the theme to start in (Look.qml)
 // and then gives the view its first page.
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Effects
 import QtWebEngine
 
@@ -67,6 +68,31 @@ Window {
                 backend.answered(id, false);
             }
         });
+    }
+
+    // The desktop's folder chooser, for the app itself (the settings page's sync folder).
+    function chooseFolder() {
+        folderDialog.open();
+    }
+    FolderDialog {
+        id: folderDialog
+
+        title: "Choose a folder"
+        onAccepted: backend.folderChosen(selectedFolder)
+        onRejected: backend.folderChosen("")
+    }
+
+    // For a page's input that takes several files: the dialog Qt WebEngine opens for it lets only one be chosen.
+    FileDialog {
+        id: filesDialog
+
+        property var request: null
+
+        title: "Choose files"
+        fileMode: FileDialog.OpenFiles
+        // As paths: in a file's address, "#" and "%" are written another way.
+        onAccepted: request.dialogAccept(selectedFiles.map(file => decodeURIComponent(file).replace("file://", "")))
+        onRejected: request.dialogReject()
     }
 
     // The page's tooltip and menu, if they're up, go: nothing of the page's sits by the question.
@@ -157,9 +183,6 @@ Window {
         id: viewComponent
 
         WebEngineView {
-            // The page's file input that the desktop's file chooser is open for.
-            property var fileRequest: null
-
             objectName: "view"
             focus: true
             backgroundColor: uiLook.page
@@ -184,17 +207,13 @@ Window {
                 else
                     window.showDialog(request);
             }
-            // The desktop's file chooser, when there is one; Qt's own otherwise, and for saving.
+            // A page's other file inputs are Qt WebEngine's, which opens the desktop's chooser, too.
             onFileDialogRequested: function (request) {
-                const multiple = request.mode === FileDialogRequest.FileModeOpenMultiple;
-                const folder = request.mode === FileDialogRequest.FileModeUploadFolder;
-                if (!backend.hasFileChooser || request.mode === FileDialogRequest.FileModeSave)
+                if (request.mode !== FileDialogRequest.FileModeOpenMultiple)
                     return;
                 request.accepted = true;
-                if (fileRequest)
-                    fileRequest.dialogReject();
-                fileRequest = request;
-                backend.chooseFiles(multiple, folder, request.acceptedMimeTypes);
+                filesDialog.request = request;
+                filesDialog.open();
             }
             // A server's UI may show notifications, which the app hands to the desktop (cpp/notifier.h). Any other
             // page is refused, and nothing else a page asks for is decided here.
@@ -238,21 +257,6 @@ Window {
 
         function onColorSchemeChanged() {
             view.settings.touchIconsEnabled = !view.settings.touchIconsEnabled;
-        }
-    }
-
-    Connections {
-        target: backend
-
-        function onFilesChosen(files) {
-            const request = view.fileRequest;
-            view.fileRequest = null;
-            if (!request)
-                return;
-            if (files.length > 0)
-                request.dialogAccept(files);
-            else
-                request.dialogReject();
         }
     }
 

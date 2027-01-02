@@ -18,5 +18,5 @@ void ask(std::uint64_t id, rust::Str message, rust::Str accept, rust::Str cancel
 void open_settings();
 void close_settings();
 void set_theme(rust::Str theme);
-void choose_folder(std::uint64_t id);
+void choose_folder();
 void quit();
