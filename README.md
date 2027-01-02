@@ -185,49 +185,32 @@ A custom tag holds text, one value per album or per track. One named
 `Anime Series` is `{anime_series}` in folder structures and `ANIME_SERIES` in
 the files. Renaming it changes neither.
 
-## Repository layout
-
-```text
-crates/coversync-core   scanning (lofty), SQLite index, covers, tags, import, MusicBrainz
-crates/coversync-protocol  sync API request and response types shared by server and clients
-crates/coversync-replica  shared client sync engine
-crates/coversync-cli    `coversync`, the CLI for machines keeping a copy of the Library:
-                        `coversync run` is the background sync agent
-crates/coversyncd       axum HTTP API with the web UI embedded in the binary
-crates/coversync-proxy  local 127.0.0.1 proxy used by the desktop and Android apps
-crates/coversync-desktop-core  desktop app settings, server management, and launch logic (separate from the GUI)
-crates/coversync-ffi    pairing, the sync engine and the proxy for the Android app, through UniFFI
-crates/paste            stands in for the unmaintained `paste` crate (see Develop)
-web/                    SvelteKit / Svelte 5 single-page app
-apps/desktop-linux/     Linux desktop app (Qt 6, Qt WebEngine) wrapping a server's UI; separate Cargo workspace
-apps/android/           Android app (Kotlin, Compose) that syncs the Library to a phone and plays it
-tools/ui_smoke.py       headless Firefox (geckodriver) smoke test
-tools/upload.py         uploads an album folder through the upload API
-packaging/arch/         PKGBUILD, systemd user units, and package smoke check (`check.sh`) for pacman packages
-packaging/notices/      third-party notices for packaged Rust crates and npm packages
-```
-
 ## Install on Arch Linux
 
-Each [release](https://github.com/brpjerry/coversync/releases) includes three
-pacman packages: `coversync` (the server), `coversync-agent` (which syncs a
-copy of a server's Library to another computer; see [Sync agent](#sync-agent)),
-and `coversync-desktop` (a window for a server's UI; see
-[Desktop app](#desktop-app)).
-Install the server and enable it as a user service:
+Each [release](https://github.com/brpjerry/coversync/releases) has three pacman
+packages: `coversync` (the server), `coversync-desktop` (the
+[desktop app](#desktop-app)), and `coversync-agent` (the
+[sync agent](#sync-agent)). Install the server and start it as a user service:
 
 ```sh
 sudo pacman -U coversync-0.2.3-1-x86_64.pkg.tar.zst
-sudo pacman -S --asdeps chromaprint                # optional: fpcalc for Smart suggestions
-sudo pacman -S --asdeps ffmpeg                     # optional: converts WAV, AIFF, WavPack, … to FLAC on import, and FLAC to Opus for devices
+sudo pacman -S --asdeps ffmpeg       # optional: converts WAV, AIFF, … to FLAC on import, and FLAC to Opus for devices
+sudo pacman -S --asdeps chromaprint  # optional: finds albums on MusicBrainz by their sound
+coversyncd set-password              # the password to sign in with
 systemctl --user enable --now coversyncd
-coversyncd set-password                            # the password to sign in with
+loginctl enable-linger               # keeps it running while you're logged out
 ```
 
-The service listens on <http://127.0.0.1:8770/>. Sign in, then select your Inbox
-folder under Setup > Inbox (in the sidebar, below the tag filter). To build the
-packages from the current commit on Arch Linux, run these commands from the
-repository root:
+Open <http://127.0.0.1:8770/> and sign in. Choose your Inbox folder in Inbox
+setup and your Library folder in Library setup, both under Setup in the sidebar.
+To open it from other devices, put it
+[behind a reverse proxy](#behind-a-reverse-proxy).
+
+Matching albums by their sound also takes a
+[free AcoustID key](https://acoustid.org/new-application), which goes into Inbox
+setup.
+
+To build the packages from the current commit, run this in the repository:
 
 ```sh
 commit=$(git rev-parse HEAD)
@@ -240,384 +223,241 @@ git archive --prefix=source/ --add-virtual-file="source/.source-revision:$commit
 
 ## Build and run
 
-Building requires stable Rust and Node with pnpm. Smart suggestions also use
-`fpcalc` (Chromaprint) for audio fingerprinting and a free AcoustID application
-key from <https://acoustid.org/new-application>; without them, albums are
-matched by barcode, ISRCs, or title and artist.
+You need stable Rust and Node with pnpm, and Linux to run it on.
 
 ```sh
-(cd web && pnpm install && pnpm build)   # the daemon embeds web/build
+(cd web && pnpm install && pnpm build)   # the UI, which coversyncd has built in
 cargo build --release -p coversyncd
 target/release/coversyncd set-password
 target/release/coversyncd --inbox ~/Music
 ```
 
-Then open <http://127.0.0.1:8770/> and sign in. Run `coversyncd --help` to list
-all options:
+Then open <http://127.0.0.1:8770/>.
 
-- `--inbox` seeds the Inbox folder setting on first run; Inbox setup manages it
-  afterward.
-- `--listen` (default `127.0.0.1:8770`). `coversyncd` only serves plain HTTP, so
-  put an HTTPS reverse proxy in front before accessing it from other machines
-  (see [Signing in](#signing-in)); otherwise the password and session cookie are
-  sent over the network unencrypted.
-- `--state-dir` and `--cache-dir`: locations for the local database
-  `inbox.sqlite3` (default `$XDG_STATE_HOME/coversync`) and for cover
-  thumbnails, MusicBrainz cover images, files made for devices (for those that
-  take Opus, about 85 MB per hour of FLACs at 192 kbit/s), and cached
-  AcoustID/MusicBrainz lookups in `lookups.sqlite3` (default
-  `$XDG_CACHE_HOME/coversync`). The local database stores the Inbox index,
-  previously imported Inbox files, and local installation settings: Inbox setup,
-  Appearance, Sync setup, the Library folder path, and the AcoustID key (which
-  is never sent to the browser). Everything in the cache directory is rebuilt
-  automatically if missing.
-- Tag edits are written only to Library files (never APE tags).
-  Writes go to a temporary file alongside the target and are renamed into place,
-  and all edits are validated before any file is modified.
+## Running the server
 
-To serve the UI under a path prefix behind a reverse proxy, build it with that
-prefix: `(cd web && BASE_PATH=/coversync pnpm build)`. Use the exact URL form:
-ASCII, with non-ASCII characters percent-encoded (`/m%C3%BCsik`, not `/müsik`).
-The session cookie is scoped to that prefix so requests to other paths on the
-same host don't receive it (note that cookies aren't isolated by port). The
-reverse proxy must stream `/api/events` without buffering: Caddy does this by
-default, and the endpoint sends `X-Accel-Buffering: no` for nginx.
+### Options
+
+- `--inbox`: sets the Inbox folder if none is saved yet. After that, change it
+  in Inbox setup.
+- `--listen`: the address and port, `127.0.0.1:8770` by default.
+- `--state-dir`: the folder for `inbox.sqlite3`, by default
+  `~/.local/state/coversync`. It holds the Inbox index, the password, paired
+  devices with their sync settings, and the other settings. Only Library setup's
+  rules are in the Library folder.
+- `--cache-dir`: the folder for covers, lookups, and the Opus files made for
+  devices (about 85 MB per hour of music at 192 kbit/s), by default
+  `~/.cache/coversync`. What's missing in it is made again.
+
+### Service
+
+The package's unit is `/usr/lib/systemd/user/coversyncd.service`. Change it with
+`systemctl --user edit coversyncd`, then run
+`systemctl --user restart coversyncd`. To use other options, for example:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/bin/coversyncd --listen 127.0.0.1:9000
+```
+
+`ReadOnlyPaths=/path/to/inbox` keeps coversync from ever changing a folder, such
+as an Inbox that another program syncs. Imports from it can then only copy, and
+uploads need an uploads folder outside it. The log is in
+`journalctl --user -u coversyncd`.
+
+For your own build, copy the unit and point it to the binary:
+
+```sh
+install -Dm755 target/release/coversyncd -t ~/.local/bin/
+install -Dm644 packaging/arch/coversyncd.service -t ~/.config/systemd/user/
+sed -i 's|/usr/bin/|%h/.local/bin/|' ~/.config/systemd/user/coversyncd.service
+systemctl --user daemon-reload
+systemctl --user enable --now coversyncd
+```
 
 ### Signing in
 
-coversync supports a single user with a password configured directly on the
-server; there is no web-based way to set or reset it.
+There is one user. The password is set on the server, never in the browser:
 
 ```sh
-coversyncd set-password                       # prompts twice, without echo
-printf '%s\n' "$PASSWORD" | coversyncd set-password   # or one line on stdin
-coversyncd set-password --state-dir /path/to/state    # a service with its own
+coversyncd set-password                              # asks twice
+printf '%s\n' "$PASSWORD" | coversyncd set-password  # or reads one line
 ```
 
-This writes the password's argon2id hash to the local database in the state
-directory, so pass the same `--state-dir` used by the service if customized. It
-works whether or not the service is running, since the daemon reads the hash on
-each login. Running it again resets the password and signs out all active
-browser sessions; paired apps keep their tokens.
+It needs at least 8 characters. If the service has its own `--state-dir`, pass
+the same one. You can do this while the service runs. Setting it again changes
+the password and signs out every browser, while paired devices stay paired.
+Until there is a password, only the login page opens.
 
-**Until a password is set, only the login page is accessible.** The UI prompts
-you to run `coversyncd set-password`, and the API returns HTTP 401 with code
-`no_password`.
+Browsers stay signed in until you choose **Sign out** or don't use coversync for
+90 days. After five wrong passwords, a client gets one try a minute.
 
-- **Browsers** sign in on the login page and receive a `coversync_session`
-  cookie (`HttpOnly`, `SameSite=Lax`, and `Secure` when the proxy sends
-  `X-Forwarded-Proto: https`). It is scoped to the UI's path prefix and expires
-  after 90 days of inactivity or via **Sign out** in the sidebar. Cover art and
-  audio streams authenticate with the cookie alone. State-changing API requests
-  are rejected with 403 `cross_site` when the browser reports a cross-site or
-  same-site origin (`Sec-Fetch-Site: cross-site` or `same-site`), such as
-  another service on a different port of the same host. Browsers only send
-  `Sec-Fetch-Site` over HTTPS or localhost, so always serve coversync over
-  HTTPS. Pages on the same origin (such as another app at a sibling path behind
-  the same proxy) share origin trust, so host untrusted services on separate
-  hostnames.
-- **Apps** authenticate with a bearer token (`Authorization: Bearer cst_…`)
-  issued during pairing (see [Pairing devices](#pairing-devices)), one per
-  device, with a scope of either `manage` (everything a browser can do except
-  managing devices) or `sync` (syncing and browsing: `/api/sync/v1/`, `GET
-  /api/session`, album covers from `GET /api/albums/{id}/cover`, and the
-  device's own `GET /api/devices/{id}/sync/settings`, `/sync/paths`, and
-  `/sync/state`; everything else returns 403).
-- **All endpoints under `/api` require authentication**, except `GET /api/hello`
-  (`coversyncd` version and supported API versions for client discovery), login
-  and logout endpoints, and `POST /api/pair`. Static UI assets remain
-  unauthenticated since they contain only application code and no user data.
-- **Failed logins are rate-limited.** Each client gets 5 attempts, then 1 per
-  minute; any client with remaining attempts is always checked, so the correct
-  password always succeeds. Globally, 20 failures are allowed, then 1 every 6
-  seconds; once the global limit is reached (for example, during a distributed
-  attack), each attempt exhausts that client's remaining tries (a valid password
-  restores one), restricting each IP to one guess per minute even if sent in
-  bursts. At most two passwords are verified concurrently. Behind a reverse
-  proxy on the same machine, the client IP is read from `X-Forwarded-For`, which
-  is trusted only from loopback; loopback itself gets no special exemption since
-  all proxied requests originate from it.
-- **Authenticated API responses are never stored by shared caches**: they return
-  `Cache-Control: private`, and `no-cache` unless an endpoint sets its own
-  policy.
-
-### Uploading albums
-
-Albums can be uploaded into the Inbox through the API in chunks, so an upload
-carries on after a dropped connection. Each upload creates a new folder in the
-**uploads folder** (`Uploads` inside the Inbox folder by default, unless another
-path is configured in Inbox setup). Choose a folder outside the Inbox when
-`coversyncd` doesn't have write access to the Inbox (for example, a read-only
-synced folder): it is still scanned as part of the Inbox, and its albums appear
-there like any other. The first upload creates the uploads folder automatically
-if its parent directory exists. Uploads only add new files and never overwrite
-existing ones; they require authentication like the rest of the API.
-
-If you change the uploads folder in Inbox setup, albums in the previous uploads
-folder stay on disk but disappear from the Inbox on the next scan. Move them
-into the new uploads folder or import them before changing the setting.
-
-1. `POST /api/uploads` with `{"folder": "Album", "files": [{"path":
-   "CD1/01 Intro.flac", "size": 12345}, …]}` starts an upload and returns `201`
-   with its `id`. Paths must be relative, use `/` separators, and contain no
-   `.`, `..`, empty, or hidden segments. Only audio formats supported by
-   coversync, images, cue sheets, rip logs, and similar files are accepted
-   (`GET /api/uploads` lists allowed extensions), up to 10,000 files. Paths that
-   collide on a case-insensitive disk (`a.flac` and `A.flac`) are rejected. The
-   upload must fit in available disk space alongside other active uploads, or
-   the server returns `507`. If the uploads folder isn't writable by
-   `coversyncd`, the server returns `403` with an explanation.
-2. `PUT /api/uploads/{id}/files/{index}?offset=N` writes the request body bytes
-   into file `index` (0-indexed in the order listed) starting at byte `N`.
-   Chunks can be any size (16 MiB recommended), sent in any order and in
-   parallel, and retried safely.
-3. `GET /api/uploads/{id}` returns each file's `ranges`—the received byte ranges
-   as `[start, end)` pairs—so a client can resume by uploading only the missing
-   bytes. Interrupted chunks keep whatever bytes were received. After a restart
-   of `coversyncd` every upload has to start over: requests for one from before
-   return `404`.
-4. `POST /api/uploads/{id}/finish` moves the folder into the uploads folder and
-   triggers a scan so the album appears in the Inbox. If the folder name is
-   already taken, a numeric suffix is added (`Album (2)`); nothing is ever
-   overwritten. If bytes are missing, the server returns `409` naming an
-   incomplete file. Completion continues even if the client disconnects, and
-   repeating the request (even while it is running) returns the same response
-   for 24 hours (or until `coversyncd` restarts). `DELETE /api/uploads/{id}`
-   cancels an upload.
-5. `GET /api/uploads/albums?path=PATH` (using the `path` returned by finish)
-   returns the Inbox album IDs containing files in that folder once indexed:
-   `{"albums": [id, …]}`. Standalone subfolders such as `CD1` match too, even
-   though the album is grouped under the parent folder.
-
-While in progress, uploads are staged in `.coversync-uploads` inside the uploads
-folder, which scans ignore. Chunks are written directly to their target offsets
-and finishing is a directory rename, so data is never copied twice. Finishing
-flushes the whole album to disk before the rename; after a power cut in the
-middle of an upload, the album has to be sent again. Uploads that receive no
-chunks for 24 hours are removed, as are in-progress uploads if the uploads
-folder setting changes or `coversyncd` restarts.
-
-**From the browser**, drag and drop album folders or files onto the Inbox, or
-click the top bar's Upload button (**Folder…** or **Files…**). Each folder
-becomes one upload keeping its name and internal subdirectories; loose files are
-grouped into a single upload named `Upload`. Hidden files and unsupported file
-types are skipped, with the skipped count shown in the panel. The UI uploads
-multiple chunks in parallel (up to 32 requests and 128 MiB over HTTP/2, or 4
-requests over HTTP/1.1 to leave room for normal page requests), running queued
-uploads back-to-back without pauses. For as long as the page stays open, an
-upload carries on where it was after a dropped connection, and starts over by
-itself after a restart of `coversyncd`. If the restart came while an upload was
-finishing, the panel asks you to check the Inbox before trying again, as the
-album may have arrived. Once an upload is indexed in the Inbox, clicking
-**Show** in the panel opens its album. Because browsers can't re-read local
-files after a reload, leaving the page during an upload asks for confirmation
-first. If you proceed, the server removes the partial upload after 24 hours, and
-keeps space free for the rest of it until then.
-
-Any reverse proxy in front of `coversyncd` must permit and stream chunk-sized
-request bodies. Caddy imposes no body limit and streams by default; nginx
-defaults `client_max_body_size` to 1 MB unless increased.
+Don't put services you don't trust on the same host name, on another path or
+port: they could use your session. Give them a host name of their own.
 
 ### Pairing devices
 
-Each app or device gets its own token, which can be removed independently
-without affecting other devices, and only the browser ever handles the password.
+Each app or device gets a token of its own, with one of two permissions:
 
-1. In Sync setup, click **Add device**, enter a name, and choose its permissions
-   (**Manage and sync** for the desktop app or a phone, **Sync only** for a
-   music player). The dialog displays a code such as `K7QM-4ZTD` and a QR code
-   encoding `coversync://pair?server=<url>&code=<code>`, where the server URL is
-   the current page's address (including its path prefix). Codes are single-use,
-   expire after 10 minutes, and are canceled if you close the dialog.
-2. The device verifies the URL with `GET /api/hello`, then exchanges the code
-   for a token via `POST /api/pair` with `{"code", "platform", "app_version",
-   "hostname"}` (all fields except `code` are optional). The code can be entered
-   in any case, with or without the hyphen. The response includes `device_id`,
-   `token`, `name`, and `scope`. The dialog then displays the paired device with
-   a **Didn't request this? Remove** button.
+- **Manage and sync** can do everything but manage devices and how they pair.
+  The desktop app needs it, and a phone that should stream or manage the
+  Library.
+- **Sync only** can sync files and report how it went, for a music player.
 
-- **Replace an existing device** (for example, after reinstalling the app or
-  rebuilding a computer) issues a new token for that device entry while keeping
-  its ID and associated settings; its previous token stops working immediately.
-  Removed device IDs are never reused.
-- Sync setup lists all devices along with when and where each was last seen and
-  its app version (from pairing or sent in a `Coversync-App-Version` header).
-  Devices can be renamed, re-scoped, and removed. Scope changes take effect
-  immediately. A removed device's token immediately receives 401, and its sync
-  settings are deleted.
-- **Only a password login can add, modify, or remove devices** or allow pairing
-  over plain HTTP. App tokens can list devices but receive 403
-  `password_required` for all modifications, so a lost phone can't add devices
-  or lock out other devices.
-- **Invalid pairing codes are rate-limited** like logins (5 tries per client,
-  then 1 per minute, tracked separately from logins).
-- **Tokens never travel over the network in plain text.** `/api/pair` accepts
-  only requests that reached a local reverse proxy over HTTPS
-  (`X-Forwarded-Proto: https`, trusted from loopback only) or came directly from
-  the local machine without a proxy. Any request forwarded by a proxy over plain
-  HTTP is rejected regardless of client IP, so the proxy must set
-  `X-Forwarded-Proto` (Caddy does; coversync checks the last value in case a
-  proxy appends its header after a client-supplied one). Do not place a
-  TCP-level forwarder on the same machine in front of `coversyncd` (such as
-  `socat`, `ssh -R`, or certain container port forwarders): because it adds no
-  HTTP headers, LAN clients appear local and would pair over plain HTTP.
-  A pairing request rejected for that returns 403 `https_required` and cancels
-  its code, since it may have been exposed in transit. One that isn't valid JSON
-  or is over 4 KiB is refused without canceling anything. Sync setup includes an
-  option to allow plain HTTP on networks that are already encrypted (such as
-  Tailscale or WireGuard).
+1. Open coversync in a browser at the address the device will use, and click
+   **Add device** in Sync setup. Enter a name and choose the permission. The
+   dialog shows a QR code, a code such as `K7QM-4ZTD`, and the server's address.
+   The code works once, for 10 minutes, while the dialog is open.
+2. Scan the QR code with the phone, or enter the address and the code in the
+   app.
+3. The dialog shows which device paired. If it wasn't yours, click **Remove**.
+
+**Replace an existing device**, after a reinstall for example, gives the new one
+the old one's entry and sync settings and locks the old one out. **Edit**
+changes a device's name or permission. **Remove** ends its access at once and
+deletes its sync settings; the files on it stay. All this takes a browser signed
+in with the password, so a lost phone can't add devices or lock out others.
+
+Devices pair over HTTPS only, or on the server itself. If your network is
+already encrypted, such as with Tailscale or WireGuard, turn on **Allow pairing
+over plain HTTP** in Sync setup.
+
+### Behind a reverse proxy
+
+`coversyncd` speaks plain HTTP only. To use it from other machines, put a
+reverse proxy with HTTPS in front, or your password and session cross the
+network unencrypted. With [Caddy](https://caddyserver.com) on the same machine,
+this is all it takes:
+
+```caddyfile
+music.example.com {
+	reverse_proxy 127.0.0.1:8770
+}
+```
+
+If only your own network knows the name, add `tls internal` to the block, and
+install Caddy's root certificate (`pki/authorities/local/root.crt` in its data
+folder) on every device that should connect.
+
+Another proxy has to
+
+- run on the same machine as `coversyncd` and connect to it at `127.0.0.1`, as
+  it ignores forwarded headers from elsewhere,
+- set `X-Forwarded-Proto` to `https`, or devices can't pair, and
+  `X-Forwarded-For` to the client's address, or all clients share one limit on
+  wrong passwords,
+- pass on responses as they come, without buffering (nginx:
+  `proxy_buffering off`), for live updates, syncing, and the MCP server,
+- take request bodies of 64 MB (nginx: `client_max_body_size 64m`), and wait
+  some minutes for an answer, as large imports take a while (nginx:
+  `proxy_read_timeout 10m`),
+- offer HTTP/2 to browsers. With HTTP/1.1 they open only six connections to a
+  server, and each visible coversync tab keeps one, so several tabs can block
+  each other.
+
+Never put something that only forwards TCP in front of it on the same machine,
+such as `socat`, `ssh -R`, or some containers' port forwarding: every client
+then looks like the server itself, and devices could pair over plain HTTP.
+
+To serve coversync under a path, build the UI for it with
+`(cd web && BASE_PATH=/coversync pnpm build)`, then build `coversyncd` again.
+Write the path as in the address, with other than ASCII characters
+percent-encoded (`/m%C3%BCsik`). The proxy has to remove it from requests:
+
+```caddyfile
+example.com {
+	redir /coversync /coversync/
+	handle_path /coversync/* {
+		reverse_proxy 127.0.0.1:8770
+	}
+}
+```
+
+The packages' UI only works at the root of a host name.
+
+### Uploading albums
+
+Drop album folders or files on the Inbox, or click the upload button in the top
+bar. Each folder becomes an album folder with its subfolders; loose files go
+together into one named `Upload`. Hidden files and file types that don't belong
+to an album are skipped. Nothing is overwritten: if a name is taken, the new
+folder gets a number, as in `Album (2)`. An upload goes on by itself after a
+dropped connection, and starts over after a restart of `coversyncd`. Leaving the
+page stops it.
+
+Uploads go to `Uploads` in the Inbox folder, unless you set another uploads
+folder in Inbox setup, for example because `coversyncd` can't write to the
+Inbox. If you change it, albums in the old one stay on disk, but leave the Inbox
+if that folder is outside the Inbox folder.
+
+`tools/upload.py` uploads a folder from a terminal.
+
+### Moving the Library
+
+The Library folder has everything about the Library in it: the music, and in
+`.coversync` the index, Library setup, and what **Undo last save** needs. To
+move it to another disk or server:
+
+1. Stop `coversyncd`: `systemctl --user stop coversyncd`.
+2. Copy the folder with its modification times, so files don't have to be read
+   again: `rsync -a /old/Library/ /new/Library/`.
+3. On a new server, also copy the state directory before `coversyncd` first runs
+   there, to keep the password, paired devices, and other settings. If the
+   server's address changes, devices have to pair again, with **Replace an
+   existing device**.
+4. Start `coversyncd` and choose the new folder in Library setup. It takes over
+   the rules saved in the folder.
+
+If the folder's path changes, earlier imports can't be undone any more.
+
+- **One server per folder**: never let two of them use the same Library folder
+  at the same time.
+- **Backups**: stop `coversyncd` first, then copy the Library folder with
+  `.coversync` and the state directory.
+- **A disk that isn't mounted**: without its database the Library is closed.
+  Library setup says why, nothing is changed, and devices keep their files.
+  Mount the disk and rescan. To start a new Library there instead, clear the
+  folder in Library setup, save, and choose it again.
+- **Parts of the Library on another disk**: `rsync -a` copies links as links, so
+  copy what they lead to separately. If such a disk isn't mounted and leaves an
+  empty folder, a scan takes its albums out of the Library, and devices delete
+  their copies.
+- **Files that can't be read**, because of permissions or a disk error, stay in
+  the Library and on devices until they can be. The log names them.
+- **Damaged tags**: when a field in an MP3's tag can't be read, the album shows
+  without it and the log names it. Editing other tags leaves it in the file, or
+  is refused if that isn't possible.
 
 ### MCP server
 
-`coversyncd` exposes a stateless Streamable HTTP Model Context Protocol (MCP)
-server at `/api/mcp` so LLM clients can browse, audit, identify, import, edit,
-and organize the library while keeping open browser tabs updated live over
-`/api/events`.
+AI assistants can browse, tag, import, and organize your music through the MCP
+server at `/api/mcp` (Streamable HTTP). They get the list of tools and how to
+use them from the server.
 
-1. Pair a device in Sync setup (**Add device → Manage and sync**) to obtain a
-   `manage`-scoped bearer token (`cst_…`). `sync`-only tokens are rejected with
-   `403`, and removing the device immediately cuts off MCP access.
-2. Point any Streamable HTTP MCP client at `http://127.0.0.1:8770/api/mcp` (or
-   your reverse-proxied address such as
-   `https://n5pro.internal/coversync/api/mcp`):
+1. In Sync setup, click **Add device** and choose **Manage and sync**.
+2. While the dialog is open, trade the code for a token:
+
+   ```sh
+   curl https://music.example.com/api/pair \
+     -H 'Content-Type: application/json' -d '{"code": "K7QM-4ZTD"}'
+   ```
+
+3. Give your client the address and the `token` from the answer:
 
 ```json
 {
   "mcpServers": {
     "coversync": {
-      "url": "https://n5pro.internal/coversync/api/mcp",
-      "headers": {
-        "Authorization": "Bearer cst_…"
-      }
+      "url": "https://music.example.com/api/mcp",
+      "headers": { "Authorization": "Bearer cst_…" }
     }
   }
 }
 ```
 
-- **Proxy buffering**: Long-running calls (`identify_album`,
-  `batch_update_albums`, `trigger_rescan` with `wait: true`) answer with an
-  event stream when the client sends a `progressToken`. A reverse proxy must not
-  buffer it (Caddy doesn't by default).
-- **Tools**:
-  - *Discovery & inspection*: `get_status`, `get_setup`, `list_albums`
-    (server-side search, tag/attention/incomplete/cover filters, sorting,
-    pagination), `list_tag_values` (facet counts), `get_album` (compacted shared
-    vs. per-track tags + `version`), `get_album_cover` (MCP image content),
-    `get_inbox_coverage`, `preview_folder_structure`.
-  - *Identification & art*: `identify_album` (awaits AcoustID/MusicBrainz Smart
-    suggestions with progress notifications), `get_musicbrainz_cover` (scaled
-    MCP image content).
-  - *Import, editing & maintenance*: `plan_import`, `import_album`,
-    `undo_import`, `undo_saves` (takes back tag saves and folder moves),
-    `update_album_tags` (requires `version`, supports `dry_run`),
-    `batch_update_albums` (up to 50 albums, supports `dry_run`),
-    `delete_albums` (moves to trash when configured; requires
-    `confirm_permanent: true` if no trash folder is set),
-    `update_library_setup` and `update_inbox_setup` (partial patches; the
-    AcoustID API key is never modified, and only its last four characters are
-    shown), `restructure_library` (`dry_run: true` by default), `trigger_rescan`.
-- **Resources & prompts**: Read-only resources `coversync://status`,
-  `coversync://setup/library`, and `coversync://setup/inbox`; workflow prompts
-  `triage_inbox`, `audit_library`, and `organize_collection`.
-
-### Moving the Library
-
-The Library stores its own database inside the Library folder at
-`.coversync/library.sqlite3`, containing Library setup's rules, folder
-structure, separator, and file index with paths relative to the Library root.
-This lets you move the entire Library folder to another path or machine without
-the Inbox:
-
-1. Stop `coversyncd`, then copy the Library folder while preserving modification
-   times (`rsync -a`) so files don't need to be re-read.
-2. On the destination server, select that folder in Library setup. coversync
-   detects the existing Library database and loads its rules in place of the
-   on-screen defaults when you save.
-
-Saving Library setup with a new folder creates the database, and the folder
-itself if the one above it exists. A folder `coversyncd` can't write to is
-refused. While the folder holds no database (for example, because its disk isn't
-mounted) or the database can't be opened, there is no Library: Library setup
-says why, its rules can't be changed, imports are refused, and nothing is
-written into the folder. The next scan after it's back opens it again. If the
-database is gone for good, clear the folder in Library setup, save, and choose
-it again to start a new one.
-
-Stopping `coversyncd` before copying ensures no import or scan is writing to the
-database. The database uses a rollback journal rather than a write-ahead log, so
-all committed state lives directly inside the folder. Only one `coversyncd`
-instance should access a Library folder at a time, and any backup or sync tool
-can safely copy `.coversync` along with the music files.
-
-The database also stores a random Library ID and a change counter, both reported
-by `/api/status`. The counter increments once for each committed batch of
-changes: an import, a tag edit, or a scan that detects added, modified, or
-removed files (large scans and imports commit in multiple batches). Devices
-detect updates from the sync API's `target`, a hash of the files they should
-hold. A Library moved to another installation or restored from a backup keeps its
-ID. Older `coversyncd` versions, back to v0.1.0, can still open the database.
-
-If a scan can't read a folder or file (for example, wrong permissions, a disk
-error, or a link whose target is missing), its tracks keep their IDs, dates
-added, and undo links, and devices keep their copies. The scan counts such paths
-in `/api/status` (`scan.errors`), and the log names each one. For a link to a
-folder that can't be opened, it names only the Inbox or Library folder, and
-every track in that one stays until the link opens again. This can't cover a
-link to the mount point of a disk that isn't mounted: that is an empty folder
-like any other, and a scan removes the tracks that were in it.
-
-An MP3 with an ID3v2 field that `lofty` can't read, because it is too short or
-holds a date such as `2010/08/25`, is listed without that field, and the log
-names it. Editing other tags keeps the field in the file as it is. Where that
-isn't possible (in an unsynchronized tag or a chapter, for example), the edit is
-refused and the file stays unchanged. Setting or clearing such a date yourself
-replaces it, while a damaged comment stays beside a new one. Autofill leaves such
-fields alone.
-
-After an update that reads tags differently, a new custom tag, or going back to
-an earlier version, the next scan reads every file again. While a folder holding
-files it indexed before can't be read, every scan reads the whole Inbox or
-Library again. The log names the folder: restore access to it, or remove it.
-
-Library tracks also store a whole-file BLAKE3 digest (`blake3:` followed by 64
-hexadecimal characters), paired with the file size and nanosecond modification
-time it covers. Imports copy tracks in parallel, preserving filesystem reflinks
-where available, and hash each finished copy. Tag edits immediately invalidate
-the old digest and queue a rehash after writing. Scans invalidate stale hashes
-and queue a separate parallel pass at low CPU and I/O priority on Linux. That
-pass doesn't block scans, imports, or tag edits, discards results from
-superseded rows or a different Library, and stops during daemon shutdown.
-`/api/status` says in `hashes.running` whether one is running; files that can't
-be read are in the log. Switching Libraries stops the previous pass at its next
-batch boundary. Publishing a batch of hashes advances the Library's change
-counter while leaving album tag-edit versions unchanged. Inbox files are not
-hashed. Files with modification times outside the supported nanosecond range
-remain indexed without a digest until their timestamp is representable.
-
-### As a systemd user service
-
-The Arch package installs this unit using `/usr/bin/coversyncd`:
-
-```ini
-[Unit]
-Description=coversync music library daemon
-
-[Service]
-ExecStart=%h/.local/bin/coversyncd --listen 127.0.0.1:8770
-Restart=on-failure
-StateDirectory=coversync
-CacheDirectory=coversync
-# Optional: a folder coversync must never change, such as an Inbox that
-# another program syncs. Imports from it can then only copy, and uploads
-# need an uploads folder outside it.
-#ReadOnlyPaths=/path/to/inbox
-ProtectSystem=full
-PrivateTmp=yes
-NoNewPrivileges=yes
-
-[Install]
-WantedBy=default.target
-```
+The token can delete albums and change settings. **Remove** the device in Sync
+setup to end its access.
 
 ## Desktop app
 
@@ -961,47 +801,28 @@ provide a key.
 
 ## Develop
 
+[AGENTS.md](AGENTS.md) lists the folders of this repository and the checks CI
+runs.
+
 ```sh
 (cd web && pnpm dev)        # Vite on :5173, proxying /api to 127.0.0.1:8770
 cargo test --workspace && cargo clippy --workspace --all-targets
 (cd web && pnpm check && pnpm test)
 COVERSYNC_PASSWORD=… tools/ui_smoke.py http://127.0.0.1:8770/ shots/   # read-only tour of the UI
-COVERSYNC_PASSWORD=… tools/upload.py http://127.0.0.1:8770/ ~/Music/Album   # upload a folder
 ```
 
-Set a password on a scratch daemon with
-`coversyncd set-password --state-dir <scratch state dir>`. The smoke
-test needs Firefox, geckodriver, and python-websocket-client, and signs in with
-`COVERSYNC_PASSWORD`. Its tour needs an album in both the Inbox and
-the Library; `--help` lists its other modes. `--save`, `--devices`, and
-`--import` modify settings, pair devices, or import albums—run them only against
-a daemon using a scratch `--state-dir` and Library folder.
-
-On every pull request, push to `main`, and manual `workflow_dispatch`, CI
-(`.github/workflows/ci.yml`) verifies that `[workspace.package].version` in
-`Cargo.toml`, `version` in `apps/desktop-linux/Cargo.toml`, and `pkgver` in
-`packaging/arch/PKGBUILD` match, runs `pnpm lint`,
-`pnpm check`, the UI tests (`pnpm test`), rustfmt, Clippy with warnings as
-errors (with and without `server`), workspace tests (with `cargo-nextest`) and
-builds of the core library without `server` for Android and ARM Linux.
-Everywhere but on pull requests, where it would take longer than all the rest,
-it also builds and verifies the Arch packages (`packaging/arch/check.sh`) via
-`brpjerry/workflows`.
-
-Changes to the desktop app or its proxy also run
-`.github/workflows/desktop.yml`, which runs rustfmt, Clippy, and the app's tests
-against Qt in an Arch Linux container.
-
-Changes to the Android app or the crates it uses also run
-`.github/workflows/android.yml`, which builds the debug APK and runs the app's
-unit tests and lint, and on `main` also builds an unsigned release APK.
+The tour needs Firefox, geckodriver, and python-websocket-client, and an album
+in the Inbox and one in the Library. `--help` lists its other modes, some of
+which change settings, pair devices, or import albums. Run those only against a
+server of their own, with its own `--state-dir`, `--cache-dir`, and Library
+folder.
 
 `lofty` needs the crate `paste`, which is no longer maintained
 (RUSTSEC-2024-0436), so `[patch.crates-io]` in the root `Cargo.toml` puts
 `crates/paste` in its place: one line that passes the macro on to `pastey`, its
 maintained successor. Once a `lofty` release no longer lists `paste` among its
-dependencies, update `lofty` and remove `crates/paste` and the patch. Cargo warns
-that the patch "was not used in the crate graph" if it stays behind.
+dependencies, update `lofty` and remove `crates/paste` and the patch. Cargo
+warns that the patch "was not used in the crate graph" if it stays behind.
 
 ### Release
 
@@ -1030,12 +851,6 @@ publishes a GitHub release with the packages and their SHA-256 checksums.
 
 Copyright (C) 2026 Jerry Shen
 
-coversync is free software: you can redistribute it and/or modify it under the
-terms of the GNU Affero General Public License as published by the Free
-Software Foundation, either version 3 of the License, or (at your option) any
-later version.
-
-coversync is distributed in the hope that it will be useful, but WITHOUT ANY
-WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
-PARTICULAR PURPOSE. See the GNU Affero General Public License in
-[LICENSE](LICENSE) for more details.
+coversync is free software under the GNU Affero General Public License, version 3
+or (at your option) any later version. It comes without any warranty. See
+[LICENSE](LICENSE).
