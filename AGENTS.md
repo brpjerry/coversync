@@ -32,7 +32,7 @@
   - `cargo clippy --workspace --all-targets --locked -- -D warnings`
   - `cargo clippy -p coversync-core --no-default-features --all-targets --locked -- -D warnings`
   - `cargo test --workspace --locked` (requires `ffmpeg`/`ffprobe` so transcode and import tests run instead of skipping)
-- Desktop app (run in `apps/desktop-linux/` when changing the desktop app or its shared crates; requires Qt 6.9+ with Qt WebEngine):
+- Desktop app (run in `apps/desktop-linux/` when changing the desktop app or its shared crates; requires Qt WebEngine 6.11+):
   - `cargo fmt --check`
   - `cargo clippy --locked --all-targets -- -D warnings`
   - `cargo test --locked`

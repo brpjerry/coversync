@@ -53,7 +53,7 @@ async fn post_mcp(
     let mut builder = Request::builder()
         .method("POST")
         .uri("/api/mcp")
-        .header(header::HOST, "n5pro.internal")
+        .header(header::HOST, "music.example")
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream");
     if let Some(t) = token {

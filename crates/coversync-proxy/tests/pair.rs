@@ -62,7 +62,7 @@ async fn trades_a_code_for_a_token() {
         StatusCode::OK,
         json!({
             "device_id": 7, "token": "cst_secret", "name": "Laptop", "scope": "manage",
-            "server": { "name": "n5pro", "version": "0.1.0" }, "library_id": null,
+            "server": { "name": "music", "version": "0.1.0" }, "library_id": null,
         }),
     )
     .await;

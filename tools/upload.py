@@ -3,7 +3,7 @@
 
 A small reference client, for trying the API and measuring it:
 
-    tools/upload.py https://n5pro.internal/coversync/ ~/Music/Album
+    tools/upload.py https://music.example/coversync/ ~/Music/Album
     tools/upload.py URL FOLDER --resume ID     # carry on after a lost connection
     tools/upload.py URL FOLDER --parallel 8 --chunk 16M --keep   # don't finish
 
@@ -110,7 +110,7 @@ def missing(size, ranges, chunk):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("url", help="coversync's address, such as https://n5pro.internal/coversync/")
+    ap.add_argument("url", help="coversync's address, such as https://music.example/coversync/")
     ap.add_argument("folder", help="the album folder to upload")
     ap.add_argument("--name", help="the folder's name on the server (default: the folder's own)")
     ap.add_argument("--password", default=os.environ.get("COVERSYNC_PASSWORD"))

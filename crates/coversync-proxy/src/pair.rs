@@ -71,7 +71,7 @@ pub struct Paired {
 
 /// A pairing link, as the server's Add device makes it and the desktop
 /// hands it to the app as an argument (Android as an intent):
-/// `coversync://pair?server=https%3A%2F%2Fn5pro.internal%2Fcoversync%2F&code=K7QM4ZTD`.
+/// `coversync://pair?server=https%3A%2F%2Fmusic.example%2Fcoversync%2F&code=K7QM4ZTD`.
 ///
 /// It can come from anywhere (a web page can make the desktop open one), so
 /// it only ever leads to a question: the app names the server and asks
@@ -226,9 +226,9 @@ mod tests {
     #[test]
     fn reads_a_pairing_link() {
         let link =
-            "coversync://pair?server=https%3A%2F%2Fn5pro.internal%2Fcoversync%2F&code=K7QM4ZTD";
+            "coversync://pair?server=https%3A%2F%2Fmusic.example%2Fcoversync%2F&code=K7QM4ZTD";
         let read = PairLink::parse(link).unwrap();
-        assert_eq!(read.server, "https://n5pro.internal/coversync/");
+        assert_eq!(read.server, "https://music.example/coversync/");
         assert_eq!(read.code, "K7QM4ZTD");
         // As older servers made it, with a part that is ignored.
         let with_ca = PairLink::parse(&format!("{link}&ca=sha256%3Aabcd")).unwrap();
@@ -248,7 +248,7 @@ mod tests {
         for not_one in [
             "",
             "--server",
-            "https://n5pro.internal/coversync/",
+            "https://music.example/coversync/",
             // The window's own pages.
             "coversync://app/index.html",
             "coversync://app/__bridge?server=https://a/&code=K7QM4ZTD",
