@@ -372,18 +372,7 @@ fn make_cover(dir: &Path, w: &CoverWanted) -> anyhow::Result<CoverFile> {
     let art = Art::new(coversync_core::cover::read_art(&w.source)?)?;
     let (bytes, ext) = art.device_file((w.width > 0).then_some(w.width))?;
     let hash = blake3::hash(&bytes).to_hex().to_string();
-    // The cache folder may have been cleared meanwhile.
-    std::fs::create_dir_all(dir)?;
-    // Each writer its own temporary file: two widths of art narrower than
-    // both come out the same.
-    static WRITE: AtomicU64 = AtomicU64::new(0);
-    let n = WRITE.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!("{hash}.{ext}.{n}.tmp"));
-    std::fs::write(&tmp, &bytes)
-        .and_then(|()| std::fs::rename(&tmp, dir.join(format!("{hash}.{ext}"))))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })?;
+    coversync_core::cover::write_cached(&dir.join(format!("{hash}.{ext}")), &bytes)?;
     Ok(CoverFile {
         hash,
         size: bytes.len() as u64,

@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use coversync_proxy::write_whole;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -83,14 +84,7 @@ impl Store {
         let mut current = self.current.lock().expect("config lock");
         let out = change(&mut current);
         let json = serde_json::to_vec_pretty(&*current).map_err(io::Error::other)?;
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let partial = self
-            .path
-            .with_extension(format!("json.{}.partial", std::process::id()));
-        fs::write(&partial, json)?;
-        fs::rename(&partial, &self.path)?;
+        write_whole(&self.path, &json)?;
         Ok(out)
     }
 }

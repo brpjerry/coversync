@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use coversync_proxy::{Asker, LocalFile, LocalFiles};
 use serde::Deserialize;
 
-use crate::sync::{Config, Service, same_server};
+use crate::sync::{Config, Service};
 
 /// How long a list of what's held is used before the server is asked
 /// again. A track synced since then is streamed until it shows up.
@@ -118,7 +118,7 @@ impl Local {
         .map_err(|e| e.to_string())??;
         let (config, on) = settings;
         let root = match (on, config.server.as_deref(), config.root) {
-            (true, Some(with), Some(root)) if same_server(with, &server) => root,
+            (true, Some(with), Some(root)) if with == server => root,
             _ => return Err("sync is not enabled for this server".to_owned()),
         };
         let root = std::fs::canonicalize(&root)

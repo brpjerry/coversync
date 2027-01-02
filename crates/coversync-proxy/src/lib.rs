@@ -28,6 +28,7 @@
 //!   answered here and never forwarded ([`AppCommands`]).
 
 mod app;
+mod files;
 mod headers;
 mod jar;
 mod local;
@@ -59,6 +60,7 @@ use tokio::net::TcpListener;
 use url::Url;
 
 pub use app::{AppCommands, HEADER as APP_HEADER, RESERVED as APP_PATH};
+pub use files::write_whole;
 pub use headers::SERVER as SERVER_HEADER;
 pub use jar::Cookies;
 pub use local::{Asker, HEADER as LOCAL_HEADER, LocalFile, LocalFiles};

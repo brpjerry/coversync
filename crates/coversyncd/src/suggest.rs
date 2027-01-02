@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::{Path, Query, Request, State};
 use axum::response::Response;
 use coversync_core::art::{self, Art};
+use coversync_core::cover::write_cached;
 use coversync_core::identify::{self, Evidence, Identification, Stage, Step};
 use coversync_core::musicbrainz::{CoverFrom, check_mbid};
 use coversync_core::{musicbrainz, romanize};
@@ -303,15 +304,6 @@ fn cached(dir: &FsPath, release: &str) -> Option<(MbArt, PathBuf)> {
     image.is_file().then_some((meta, image))
 }
 
-fn write_replacing(path: &FsPath, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)
-        .and_then(|_| fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })
-}
-
 /// MusicBrainz's front cover for `release`, or its `group`'s if it has none:
 /// the cached one, or downloaded now. None when the Cover Art Archive has none.
 /// Without `front`, MusicBrainz says the release has none of its own.
@@ -343,11 +335,10 @@ fn fetch_art(
         extension: art.file_extension().to_string(),
         from,
     };
-    fs::create_dir_all(dir)?;
     let image = dir.join(format!("{release}.{}", meta.extension));
-    write_replacing(&image, &art.file_bytes()?)?;
+    write_cached(&image, &art.file_bytes()?)?;
     let json = serde_json::to_vec(&meta).expect("MbArt serializes");
-    write_replacing(&dir.join(format!("{release}.json")), &json)?;
+    write_cached(&dir.join(format!("{release}.json")), &json)?;
     Ok(Some((meta, image)))
 }
 

@@ -10,6 +10,7 @@
 //! setting is the server's, set in Sync setup.
 
 pub mod agent;
-pub mod config;
 pub mod notify;
 pub mod system;
+
+pub use coversync_desktop_core::sync as config;
