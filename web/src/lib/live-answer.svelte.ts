@@ -10,10 +10,10 @@ export class LiveAnswer<T> {
 	busy = $state(false);
 
 	/**
-	 * `question` runs in an effect: it reads what is typed, and returns how to
-	 * ask about it, or nothing if there is nothing to ask. It's asked after a
-	 * short pause, only the newest answer counts, and signing back in asks
-	 * again (the answer while signed out was a 401).
+	 * `question` runs in an effect: it reads what is typed and returns how to ask
+	 * about it, if there is something to ask. It's asked after a short pause, only
+	 * the newest answer counts, and signing back in asks again (the answer while
+	 * signed out was a 401).
 	 */
 	constructor(question: () => (() => Promise<T>) | undefined) {
 		$effect(() => {

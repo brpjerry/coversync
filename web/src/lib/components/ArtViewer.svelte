@@ -19,7 +19,6 @@
 
 	interface Props {
 		images: ViewedArt[];
-		/** The image shown first. */
 		start?: number;
 		onclose: () => void;
 	}

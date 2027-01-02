@@ -1,8 +1,6 @@
-// The devices paired with this server: listed in the sidebar's Sync section
-// and in Sync setup, where they're added, renamed, re-scoped and removed, and
-// their sync settings changed. Changes are made at once, not through the
-// save bar. While Sync setup is open, each device's sync is read too, and
-// read again as it moves on.
+// The devices paired with this server, for the sidebar and Sync setup. Changes
+// to them are made at once, not through the save bar. While Sync setup is
+// open, each device's sync is read too, and read again as it moves on.
 
 import { createSubscriber } from 'svelte/reactivity';
 import {
@@ -21,9 +19,7 @@ class DevicesStore {
 	loaded = $state(false);
 	failed = $state(false);
 	list = $state<Device[]>([]);
-	/** The device this page is signed in as, through its token. */
 	thisDevice = $state<number | null>(null);
-	/** Signed in with the password: only that may change devices. */
 	canManage = $state(false);
 	/** Devices whose change is being saved. */
 	busy = $state<Record<number, boolean>>({});
@@ -48,11 +44,7 @@ class DevicesStore {
 		}
 	}
 
-	/**
-	 * Each device's sync, while Sync setup shows it (see `watchSync`): the
-	 * devices whose sync settings this login may read, which are the ones
-	 * whose sync it may read.
-	 */
+	/** The sync of each device this login may read, while a screen shows them (see `watchSync`). */
 	syncStates = $state<Record<number, DeviceSyncState>>({});
 	/** Devices whose sync action is being sent, and which. */
 	syncBusy = $state<Record<number, SyncAction>>({});
@@ -62,10 +54,10 @@ class DevicesStore {
 	#reading = new Map<number, Promise<void>>();
 	#waiting = new Map<number, Promise<void>>();
 
-	/** Re-reads syncs shown as running, while a screen shows them. */
+	/** Reads the syncs shown as running again. */
 	#ticker: ReturnType<typeof setInterval> | undefined;
 
-	/** Read every device's sync while a screen shows it; returns the stop. */
+	/** Read every device's sync while a screen shows it. Returns what ends that. */
 	watchSync() {
 		this.#watching++;
 		this.readSyncAll();
@@ -86,7 +78,7 @@ class DevicesStore {
 		};
 	}
 
-	/** Read the sync of each device this login may read again, while it's shown. */
+	/** Read every sync shown again. This login may read those of the devices whose sync settings it gets. */
 	readSyncAll() {
 		if (!this.#watching) return;
 		const ids = this.list.filter((d) => d.sync).map((d) => d.id);
@@ -96,11 +88,10 @@ class DevicesStore {
 	}
 
 	/**
-	 * Read a device's sync again, while it's shown. A device's reads go one
-	 * at a time, so each lands over an older one, and a busy device (whose
-	 * sync moves on every second) isn't asked more often than it answers:
-	 * asked during a read, the next starts when it ends, and asks meanwhile
-	 * share that one. Resolves once a read started after the ask has landed.
+	 * Read a device's sync again, while it's shown. Reads of a device go one at a
+	 * time, so each lands over an older one, and a busy device (whose sync moves
+	 * on every second) isn't asked more often than it answers: asks during a read
+	 * share the next one. Resolves once a read started after the ask has landed.
 	 */
 	readSync(id: number): Promise<void> {
 		if (!this.#watching) return Promise.resolve();
@@ -130,7 +121,7 @@ class DevicesStore {
 		}
 	}
 
-	/** Ask something of a device's sync (a password login only); returns whether it was taken. */
+	/** A password login only. Returns whether it was taken. */
 	async syncAction(id: number, action: SyncAction) {
 		this.syncBusy[id] = action;
 		try {
@@ -146,10 +137,7 @@ class DevicesStore {
 		}
 	}
 
-	/**
-	 * Run a change to one device, and read the list again; says what went wrong,
-	 * and returns whether it worked.
-	 */
+	/** Change a device, then read the list again. Says what went wrong, and returns whether it worked. */
 	async #change(id: number, run: () => Promise<unknown>) {
 		this.busy[id] = true;
 		let done = true;
@@ -203,10 +191,7 @@ export const SCOPES: Record<Scope, { label: string; description: string }> = {
 	}
 };
 
-/**
- * A minute's tick for relative times: one timer, running only while some
- * effect or template is reading one.
- */
+/** A minute's tick for relative times: one timer, running only while something shows one. */
 const minutes = createSubscriber((update) => {
 	const timer = setInterval(update, 60_000);
 	return () => clearInterval(timer);
@@ -214,7 +199,6 @@ const minutes = createSubscriber((update) => {
 
 /** "just now", "5 minutes ago", "3 days ago", or the date for older ones. */
 export function ago(seconds: number) {
-	// Shown again each minute, while anything shows one.
 	minutes();
 	const d = Math.max(0, Date.now() / 1000 - seconds);
 	if (d < 60) return 'just now';

@@ -4,8 +4,8 @@
 </script>
 
 <script lang="ts">
-	// The frame of the dialogs over the page. The part of one that scrolls has the class `body`.
-	// It isn't the browser's <dialog>, which would cover messages and the sign-in view.
+	// The frame of the dialogs over the page. The part of one that scrolls has the
+	// class `body`. Not a <dialog>, which would cover messages and the login view.
 	import { onDestroy } from 'svelte';
 	import { cubicOut } from 'svelte/easing';
 	import type { HTMLAttributes } from 'svelte/elements';
@@ -13,12 +13,12 @@
 	import { fade, fly } from 'svelte/transition';
 
 	interface Props extends HTMLAttributes<HTMLDivElement> {
-		/** How wide it gets, in pixels. */
+		/** The most it gets, in pixels. */
 		width: number;
 		/** It fills windows up to this wide. */
 		phone?: number;
 		onclose: () => void;
-		/** Kept, out of sight. */
+		/** Out of sight, but kept. */
 		hidden?: boolean;
 		/** 0: opens and closes at once. */
 		motion?: number;

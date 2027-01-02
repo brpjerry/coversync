@@ -37,18 +37,16 @@
 	import Listbox from './Listbox.svelte';
 
 	interface Props {
-		/** Tags to filter by, in the dropdown's order (configured in Appearance). */
+		/** Tags to filter by, in the dropdown's order. */
 		kinds: string[];
 		label: (id: string) => string;
 		/** Albums the sort and search leave, before tag filters. */
 		albums: Album[];
-		/** Picked values by tag. */
 		filters: Filters;
 		collapsed: boolean;
 		view: View;
-		/** Setup screens with unsaved changes. */
 		dirty: Partial<Record<View, boolean>>;
-		/** Tags have edits not saved yet. */
+		/** Tag edits not saved yet. */
 		unsaved: boolean;
 		onview: (view: View) => void;
 	}
@@ -79,7 +77,7 @@
 	const PAGE = 200;
 
 	let chosen = $state(readPref(KIND_KEY, ''));
-	/** The tag the dropdown shows: the one last chosen, or the first if Appearance removed it. */
+	/** The one last chosen, or the first if Appearance removed it. */
 	let kind = $derived(kinds.includes(chosen) ? chosen : kinds[0]);
 	let find = $state('');
 	let limit = $state(PAGE);
@@ -92,8 +90,8 @@
 	}
 
 	/**
-	 * Values of the tag on the albums the other tags' filters leave, so the
-	 * counts say what picking one would show; picked values stay listed.
+	 * The tag's values on the albums the other tags' filters leave, so the counts
+	 * say what picking one would show. Picked values stay listed.
 	 */
 	let values = $derived.by((): TagValue[] => {
 		if (!kind) return [];
@@ -110,14 +108,13 @@
 			: values
 	);
 	let shown = $derived(found.slice(0, limit));
-	/** Every picked value, across tags. */
 	let active = $derived(
 		kinds.flatMap((k) => (filters[k] ?? []).map((value) => ({ kind: k, value })))
 	);
 
 	const pick = (k: string, value: string) => (filters = toggled(filters, k, value));
 
-	/** The desktop app's own settings, which it shows over this page. */
+	/** Shown by the app, over this page. */
 	async function appSettings() {
 		try {
 			await desktopApp.openSettings();
@@ -314,7 +311,7 @@
 						{item.label}
 					</button>
 				{/each}
-				<!-- In the desktop app: its own settings (this computer's sync folder), which aren't the server's. -->
+				<!-- This computer's sync folder, say; not the server's. -->
 				{#if desktopApp.has('settings')}
 					<button class="nav-item" onclick={appSettings}>
 						<span class="icon"><MonitorCog size={17} strokeWidth={1.8} /></span>
@@ -322,7 +319,7 @@
 					</button>
 				{/if}
 			</nav>
-			<!-- A desktop app paired with the server is signed in as a device of its own: there's no session to end. -->
+			<!-- A paired desktop app has no session to end (see session.via). -->
 			{#if session.via !== 'token'}
 				<button class="nav-item sign-out" onclick={signOut}>
 					<span class="icon"><LogOut size={17} strokeWidth={1.8} /></span>
@@ -348,7 +345,7 @@
 		width: 0;
 		border-right-width: 0;
 	}
-	/* Fixed width, so closing slides the panel away instead of squeezing it. */
+	/* Closing slides the panel away instead of squeezing it. */
 	.inner {
 		display: flex;
 		flex-direction: column;
@@ -362,10 +359,10 @@
 	.collapsed .inner {
 		opacity: 0;
 	}
-	/* The tag filter takes the room the Sync section and setup links leave, its
-	   value list scrolling. It keeps room for its fields and about three values,
-	   and scrolls as a whole when picked values crowd them. It reaches the
-	   sidebar's edges, so its scrollbar and the value list's sit there. */
+	/* It takes the room left by the Sync section and setup links, its value list
+	   scrolling. It keeps room for its fields and about three values, and scrolls
+	   as a whole when picked values crowd them. It reaches the sidebar's edges,
+	   where its scrollbar and the value list's sit. */
 	.filter {
 		flex: 1;
 		min-height: 248px;
@@ -731,7 +728,6 @@
 		color: var(--accent);
 		transform: scale(1.08);
 	}
-	/* Unsaved changes on that screen. */
 	.dot {
 		position: absolute;
 		top: -2px;

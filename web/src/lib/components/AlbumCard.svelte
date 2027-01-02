@@ -14,24 +14,23 @@
 		album: Album;
 		/** Only its cover, for a card far off screen: quick to build. */
 		bare?: boolean;
-		/** The card's width in px, so the browser fetches a sharp enough cover. */
+		/** In px, so the browser fetches a sharp enough cover. */
 		width: number;
 		onopen: (album: Album, cover: HTMLElement) => void;
 		onplay: (album: Album) => void;
-		/** Open the album's context menu at a viewport position. */
+		/** `x` and `y` are in the viewport. */
 		onmenu: (album: Album, x: number, y: number) => void;
-		/** Shown as a warning badge, e.g. "Genre" or "3 missing", with `title` as tooltip. */
+		/** A warning badge, e.g. "Genre" or "3 missing", and its tooltip. */
 		flag?: { text: string; title: string } | null;
-		/** Albums are being selected: a click selects this one rather than opening it. */
+		/** A click selects the album rather than opening it. */
 		selecting?: boolean;
-		/** Selected. */
 		checked?: boolean;
 		/**
-		 * Select or deselect it, on a click while selecting, or a Ctrl, ⌘ or
-		 * Shift click (which starts selecting); none where albums can't be.
+		 * Select or deselect it: on a click while selecting, or a Ctrl, ⌘ or Shift click.
+		 * Absent where albums can't be.
 		 */
 		onselect?: (album: Album, e: MouseEvent) => void;
-		/** Its tags are being saved, or it's waiting its turn (see TagSaves). */
+		/** Its tags are being saved, or wait their turn (see TagSaves). */
 		busy?: 'waiting' | 'saving' | null;
 	}
 	let {
@@ -106,8 +105,8 @@
 					onerror={() => (failed = version)}
 					{@attach (img: HTMLImageElement) => {
 						failed = null;
-						// Cards are rebuilt as the grid scrolls; covers already in the
-						// browser's cache show at once instead of fading in again.
+						// Cards are rebuilt as the grid scrolls: covers in the browser's cache
+						// show at once instead of fading in again.
 						if (img.complete && img.naturalWidth) cached = loaded = true;
 					}}
 				/>
@@ -203,12 +202,8 @@
 		display: block;
 		opacity: 0;
 	}
-	/* Covers fade in with the cards of the grid's first render only (see AlbumGrid), and by
-	   opacity alone. They used to sharpen from a blur and settle from a slight zoom as well, and
-	   the zoom cost frames when a fast scroll brought in rows of them: in the desktop app, four
-	   fast two-finger scrolls had 27-32 late frames in about 800-1040 with the zoom (blurred or
-	   not), 4-9 with the blur alone, some of them several refreshes long, and 3-6 with opacity
-	   alone, as many as with no fade at all. */
+	/* Only with the cards of the grid's first render (see AlbumGrid), and by opacity alone: a zoom
+	   cost many frames in a fast scroll, and a blur a few long ones. */
 	:global(.rise) img {
 		transition: opacity 520ms var(--ease-out);
 	}
@@ -255,7 +250,7 @@
 	.card .play:hover {
 		transform: scale(1.08);
 	}
-	/* While selecting, a click selects: no play button, and a tick box over the cover. */
+	/* No play button, and a tick box over the cover. */
 	.selecting .play {
 		display: none;
 	}
@@ -285,7 +280,7 @@
 		outline: 3px solid var(--accent);
 		outline-offset: 3px;
 	}
-	/* Saving tags (see TagSaves): dimmed while waiting its turn, a spinner while saved. */
+	/* Dimmed while waiting its turn, a spinner while saved. */
 	.waiting .cover {
 		opacity: 0.55;
 	}

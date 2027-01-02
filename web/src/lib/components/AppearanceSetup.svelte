@@ -22,16 +22,16 @@
 
 	interface Props {
 		back: Back;
-		/** The album grid's width, so the preview shows cards at the size they'll be. */
+		/** So the preview shows cards at the size they'll be. */
 		gridWidth: number;
-		/** Albums to preview the cover size with. */
+		/** To preview the cover size with. */
 		albums: Album[];
 	}
 	let { back, gridWidth, albums }: Props = $props();
 
 	appearance.refresh();
 
-	/** Cover sizes go in steps of this many pixels. */
+	/** In pixels. */
 	const STEP = 4;
 
 	let grid = $derived(gridLayout(gridWidth, appearance.draft.cover_size));

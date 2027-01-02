@@ -6,13 +6,12 @@
 	import ContextMenu, { type MenuEntry } from './ContextMenu.svelte';
 
 	interface Props {
-		/** Sorts to offer, in order (configured in Appearance). */
+		/** In the menu's order. */
 		sorts: Sort[];
-		/** The sort in use. */
 		active: Sort;
 		label: (id: Sort) => string;
 		onsort: (id: Sort) => void;
-		/** Sorting doesn't apply here (setup screens). */
+		/** On setup screens. */
 		disabled: boolean;
 	}
 	let { sorts, active, label, onsort, disabled }: Props = $props();
@@ -96,8 +95,8 @@
 		color: var(--text-3);
 	}
 	/* The sort glyph stands in for the label on phones, and where the single-row
-	   top bar is tight: with the album count or scan progress beside it, a long
-	   label needs about 1200px (the two-row layout below 900px has room again). */
+	   top bar is tight: beside the album count or scan progress, a long label needs
+	   about 1200px. The two-row layout below 900px has room again. */
 	.glyph {
 		display: none;
 	}

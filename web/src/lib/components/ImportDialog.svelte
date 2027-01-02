@@ -45,15 +45,14 @@
 	interface Props {
 		album: Album;
 		plan: ImportPlan;
-		/** Edits made before the dialog opened (e.g. in the album's tag editor). */
+		/** Made in the album's tag editor, say. */
 		baseEdits?: ImportEdits;
-		/** Distinct values currently used in the Library for each custom tag. */
 		customTagValues?: Record<string, string[]>;
 		onclose: () => void;
 		/**
-		 * Runs the import (with album art chosen here, base64, how many
-		 * suggested values were accepted, and the release whose MusicBrainz
-		 * cover to use); resolves to an error or null.
+		 * `art`: an image chosen here, base64-encoded; `suggested`: how many suggested
+		 * values were accepted; `musicbrainzArt`: the release whose MusicBrainz cover
+		 * to use. Resolves to an error, or null.
 		 */
 		onimport: (
 			edits: ImportEdits,
@@ -61,9 +60,9 @@
 			suggested?: number,
 			musicbrainzArt?: string
 		) => Promise<string | null>;
-		/** One of several albums imported in a row: their strip, Skip and Stop, and picks carried over. */
+		/** For one of several albums imported in a row. */
 		batch?: BatchControls;
-		/** Kept, out of sight, while another album of the batch is shown. */
+		/** Out of sight, but kept, while another album of the batch is shown. */
 		hidden?: boolean;
 	}
 	let {
@@ -78,35 +77,33 @@
 	}: Props = $props();
 	/** Imported, or being imported: what it was is shown instead of the form. */
 	let done = $derived(!!batch && !batch.item.open);
-	/** Each dialog of a batch stays, so its heading's id is its own. */
+	/** A batch's dialogs all stay, so each heading has an id of its own. */
 	const uid = $props.id();
-	/** The suggestions' quick choice used on the album before, as it was when this one opened. */
+	/** The quick choice used on the album before, as it was when this one opened. */
 	let preset = $state(untrack(() => batch?.batch.preset));
 	/** A batch's later albums replace the one before at once rather than fading in over the grid. */
 	const motion = untrack(() =>
 		batch?.batch.items.some((i) => i.opened && i !== batch.item) ? 0 : 1
 	);
 
-	// Start from the opening plan's failing/disagreeing kinds, and add any
-	// new ones a later plan finds (e.g. switching collection into a branch
-	// that needs another tag). Fields stay once shown so typing never makes
-	// an input vanish under the cursor.
+	// Start from the opening plan's failing and differing kinds, and add any a
+	// later plan finds (one for another collection, say). Fields stay once shown,
+	// so typing never makes an input vanish under the cursor.
 	const initial = untrack(() => $state.snapshot(plan));
 	const tracks = initial.tracks;
 	let failing = $state([...initial.failing]);
-	/** Album-wide tags the tracks differ in, which the folder structure needs alike. */
 	let disagree = $state([...initial.disagree]);
 	let customTags = $derived(setup.saved.custom_tags);
 	let albumCustomIds = $derived(customTags.filter((c) => c.scope === 'album').map((c) => c.id));
 	let trackCustomIds = $derived(customTags.filter((c) => c.scope === 'track').map((c) => c.id));
 	let customIdSet = $derived(new Set(customTags.map((c) => c.id)));
-	/** Required/disagreeing album tags (excluding collection, which has its own select). */
+	/** Without the collection, which has a field of its own. */
 	let requiredAlbumCols = $derived(
 		[...failing.filter((k) => setup.albumKinds.includes(k)), ...disagree].filter(
 			(k) => k !== 'collection'
 		)
 	);
-	/** The collection has a field of its own; album-scoped custom tags are always editable here. */
+	/** The custom tags edited once per album can always be edited here. */
 	let albumCols = $derived([
 		...requiredAlbumCols,
 		...albumCustomIds.filter((id) => !requiredAlbumCols.includes(id))
@@ -118,7 +115,7 @@
 	const originalById = new Map(tracks.map((t) => [t.id, t]));
 	const original = (id: number, k: string) => originalById.get(id)?.values[k] ?? '';
 
-	/** The value most tracks already agree on, used to pre-fill album fields or show examples. */
+	/** The value most tracks have, to pre-fill album fields with or show as an example. */
 	function consensus(k: string, list = tracks) {
 		const counts = new Map<string, number>();
 		for (const t of list) {
@@ -127,11 +124,11 @@
 		}
 		return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 	}
-	/** The album's collection: the one its tracks have, offered even if Library setup has no such one; None if they have none. */
+	/** The one most tracks have; '' if none has any. */
 	const hadCollection = consensus('collection');
-	/** The collection last picked, in this browser: the next dialog's. */
+	/** Kept in this browser, so the next dialog starts with it. */
 	const COLLECTION_KEY = 'coversync.collection';
-	/** An album without one starts on the one picked last, if Library setup still has it. */
+	/** An album without a collection starts on the one picked last, if Library setup still has it. */
 	const last = readPref(COLLECTION_KEY, '');
 	const carried = untrack(
 		() => (!hadCollection && setup.saved.collections.includes(last) && last) || ''
@@ -147,13 +144,13 @@
 	let picked = $state(hadCollection || carried);
 	/** None if Library setup drops the one picked while the dialog is open. */
 	let collection = $derived(collectionChoices.includes(picked) ? picked : '');
-	/** A collection picked here is the next dialog's as soon as it's picked. */
+	/** Remembered for the next dialog as soon as it's picked. */
 	function pickCollection(value: string) {
 		picked = value;
 		writePref(COLLECTION_KEY, value);
 	}
 
-	/** What was typed in a field, or accepted there: by track (null: the album's) and tag. */
+	/** What was typed or accepted, by field: a track (null: the album) and a tag. */
 	const typed = new SvelteMap<string, string>();
 	const getTyped = (id: number | null, k: string) => typed.get(`${id}:${k}`);
 	/** Without a value, the field has what it started with again. */
@@ -170,7 +167,7 @@
 		return customIdSet.has(k) && !asked.includes(k) ? (albumValue(tracks, k) ?? '') : prefill(k);
 	}
 	/**
-	 * They start with the value most tracks have, as long as the album stays in the
+	 * Those start with the value most tracks have, as long as the album stays in the
 	 * collection its tracks have: another one may not need the tag, and the import
 	 * would write that value to every track.
 	 */
@@ -180,11 +177,11 @@
 		return asked.includes(k) && stays && !unreadable(k) && !differingTotal ? consensus(k) : '';
 	}
 
-	/** Suggestions accepted for tags without a field here, and accepted values in all. */
+	/** Suggestions accepted for tags without a field here, and how many values in all. */
 	let accepted = $state<ImportEdits>({});
 	let suggested = $state(0);
 
-	// The plan's values already include the base edits; what's typed here goes on top.
+	// The plan's values already have the base edits; what's typed here goes on top.
 	const base = untrack(() => $state.snapshot(baseEdits));
 	let edits = $derived(
 		buildImportEdits({
@@ -201,7 +198,7 @@
 	);
 
 	let planAttempt = $state(0);
-	// Planned again as values change, for the destination preview and the
+	// Made again as values change, for the preview of where files go and the
 	// server's checks, and when a batch comes back to it (the setup may have
 	// changed meanwhile).
 	const planned = new LiveAnswer(() => {
@@ -211,19 +208,15 @@
 		const e = $state.snapshot(edits);
 		return () => api.importPlan(album.id, e);
 	});
-	/** The latest plan from the server. */
+	/** The latest plan. */
 	let live = $derived(planned.value ?? initial);
 	let liveTrackById = $derived(new Map(live.tracks.map((t) => [t.id, t])));
-	/** Library setup or the active folder-structure branch requires a collection. */
+	/** Needed by Library setup or the folder structure. */
 	let collectionRequired = $derived(live.kinds.includes('collection'));
 	const lacking = (k: string) => (unreadable(k) ? "missing or can't be read" : 'missing');
 	const missingOnTracks = (k: string) => live.tracks.filter((t) => t.missing.includes(k)).length;
 
-	/**
-	 * Whether an album field still needs a value under the latest plan: either
-	 * the tracks disagree on it, or at least one track's branch still lacks a
-	 * usable value and has no outgoing edit differing from what `live` checked.
-	 */
+	/** Whether the tracks differ in it and its field is empty, or a track needs a value (see below). */
 	function needsValue(k: string) {
 		if (live.disagree.includes(k)) return !getField(null, k).trim();
 		if (live.failing.includes(k)) {
@@ -232,7 +225,7 @@
 		return false;
 	}
 
-	/** Whether a specific track's cell still needs a value under the latest plan. */
+	/** Whether the latest plan misses a value that hasn't been typed since. */
 	function trackNeedsValue(id: number, k: string) {
 		const t = liveTrackById.get(id);
 		if (!t?.missing.includes(k)) return false;
@@ -240,13 +233,11 @@
 		return !pending || pending === (t.values[k] ?? '');
 	}
 
-	// Album fields count once (one input), track fields once per track that needs them.
 	let missing = $derived(
 		albumCols.filter(needsValue).length +
 			tracks.reduce((n, t) => n + trackCols.filter((k) => trackNeedsValue(t.id, k)).length, 0) +
 			Number(collectionRequired && !collection)
 	);
-	/** The rules require album art and the album has none. */
 	const artNeeded = initial.art.missing;
 
 	type Upload = {
@@ -260,7 +251,7 @@
 	let upload = $state<Upload | null>(null);
 	/** MusicBrainz's cover, ticked among the suggestions; an upload takes its place. */
 	let mbArt = $state<ChosenArt | null>(null);
-	/** The image chosen here, of either kind. */
+	/** The image to import, either kind. */
 	let chosen = $derived(
 		upload ??
 			(mbArt && {
@@ -329,7 +320,7 @@
 
 	const labels = (kinds: string[]) => kinds.map((k) => setup.label(k)).join(', ');
 
-	/** What the import does with the album art, in a sentence. */
+	/** What the import does with the album art. */
 	let artNote = $derived.by(() => {
 		const a = live.art;
 		const from = upload ? 'Selected image' : mbArt ? 'MusicBrainz cover' : a.source;
@@ -353,8 +344,8 @@
 		return did ? `${what} will be ${did}.` : `${what} will be kept unchanged.`;
 	});
 
-	// Add fields for tags a later plan finds newly failing (e.g. switching
-	// collection into a branch that needs another tag) or newly differing.
+	// Add fields for tags a later plan finds failing (for another collection,
+	// say) or differing.
 	$effect(() => {
 		const newFailing = live.failing.filter((k) => !failing.includes(k));
 		const newDisagree = live.disagree.filter((k) => !failing.includes(k) && !disagree.includes(k));
@@ -371,7 +362,7 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let artMissing = $derived(artNeeded && !chosen);
-	/** Missing values plus the album art, if it's needed. */
+	/** Missing values, and the album art if it's needed. */
 	let outstanding = $derived(missing + (artMissing ? 1 : 0));
 	const requestedTrackFields = new SvelteSet<string>(
 		untrack(() =>
@@ -410,7 +401,7 @@
 			!busy
 	);
 
-	// The batch's strip says what this album still needs, as it's edited here.
+	// For the batch's strip, as the album is edited here.
 	$effect(() => {
 		if (batch && !hidden)
 			batch.item.needs = outstanding ? statusText() : (planned.error ?? live.problems[0] ?? null);
@@ -449,10 +440,10 @@
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit();
 	}
-	/** The next album of the batch still to decide on, after an imported one. */
+	/** The batch's next album to decide on, once this one is imported. */
 	let next = $derived(batch && done ? batch.batch.nextWaiting() : null);
 
-	/** When it opens, and when a batch comes back to it: focus the first thing to do. */
+	/** Focus the first thing to do: when it opens, and when a batch comes back to it. */
 	function start(dialog: HTMLElement) {
 		if (hidden) return;
 		// The first of these that can take the focus: shown and not disabled.
@@ -996,8 +987,8 @@
 	}
 
 	.body {
-		/* One column that may shrink below its content's widest line: long
-		   release names wrap or truncate instead of widening the dialog. */
+		/* May shrink below its content's widest line: long release names wrap or are
+		   cut short instead of widening the dialog. */
 		grid-template-columns: minmax(0, 1fr);
 		padding: 16px 22px 8px;
 		display: grid;
@@ -1255,8 +1246,8 @@
 		.table {
 			overflow-x: auto;
 		}
-		/* Too narrow to cut short: the title on two lines, the path in full,
-		   scrolling past three lines so the buttons stay on screen. */
+		/* Too narrow to cut short: the title on two lines, the path in full, scrolling
+		   past three lines so the buttons stay on screen. */
 		h2 {
 			display: -webkit-box;
 			-webkit-box-orient: vertical;

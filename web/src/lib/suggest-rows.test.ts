@@ -101,18 +101,18 @@ describe('suggest-rows sort name linkage', () => {
 		const on = new Set<string>();
 		const isOn = (row: Row) => on.has(row.key);
 
-		// Default load and "Empty tags only" leave both differing artist and its sort name unticked.
+		// By default and with "Empty tags only", an artist who differs and their sort name stay unticked.
 		expect(shouldAutoTick(rows, artistRow, undefined, isOn)).toBe(false);
 		expect(shouldAutoTick(rows, sortRow, undefined, isOn)).toBe(false);
 		expect(presetPick.fill(sortRow)).toBe(false);
 		expect(shouldAutoTick(rows, sortRow, 'fill', isOn)).toBe(false);
 
-		// Under "Select all", sortRow only ticks if its parent artist row was ticked too.
+		// With "Select all", the sort name is ticked only if its artist is.
 		expect(shouldAutoTick(rows, sortRow, 'all', isOn)).toBe(false);
 		on.add(artistRow.key);
 		expect(shouldAutoTick(rows, sortRow, 'all', isOn)).toBe(true);
 
-		// Toggling artistRow ON syncs sortRow ON; toggling artistRow OFF syncs sortRow OFF.
+		// Ticking or unticking the artist takes the sort name along.
 		expect(linkedSortRowsToSync(rows, artistRow, true, isOn)).toEqual([sortRow]);
 		on.add(sortRow.key);
 		on.delete(artistRow.key);
@@ -121,7 +121,7 @@ describe('suggest-rows sort name linkage', () => {
 
 	// Bugs caught: 0, False positives: 0
 	it('splits mixed albums so agreeing tracks auto-tick while differing tracks follow their artist', () => {
-		// Models Daydream café: one sort value, tracks 1-2 agree, tracks 3-4 differ.
+		// One sort name: tracks 1-2 have its artist already, tracks 3-4 another.
 		const agrees = [suggest('artist_sort', null, 'Petit Rabbit’s')];
 		const differs = [
 			suggest('artist', 'Other', 'Petit Rabbit’s'),
@@ -167,12 +167,12 @@ describe('suggest-rows sort name linkage', () => {
 		const on = new Set<string>();
 		const isOn = (row: Row) => on.has(row.key);
 
-		// Accepting only track 1's artist ticks only track 1's sort row.
+		// Accepting track 1's artist ticks only track 1's sort name.
 		on.add(artist1.key);
 		expect(linkedSortRowsToSync(rows, artist1, true, isOn)).toEqual([sort1]);
 		on.add(sort1.key);
 
-		// Accepting track 2's artist then unticking track 1's leaves track 2's sort row on.
+		// Accepting track 2's, then unticking track 1's, leaves track 2's sort name on.
 		on.add(artist2.key);
 		expect(linkedSortRowsToSync(rows, artist2, true, isOn)).toEqual([sort2]);
 		on.add(sort2.key);

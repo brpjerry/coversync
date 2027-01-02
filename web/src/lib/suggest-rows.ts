@@ -20,15 +20,14 @@ export interface Row {
 	mixed: boolean;
 	/** Every track it covers has the tag empty. */
 	fill: boolean;
-	/** Shown up front, rather than under "More tags". */
+	/** Shown at first, rather than under "More tags". */
 	core: boolean;
-	/** The import dialog has fields for it: accepting fills them in. */
+	/** Whether the import dialog has fields for it, which accepting fills in. */
 	field: 'track' | 'album' | null;
 	/** A romanized value: MusicBrainz's in the original script. */
 	original: string | null;
-	/** Every track it covers has `original` now: it only romanizes the tag. */
+	/** Every track it covers has `original` now. */
 	romanizes: boolean;
-	/** Sort name for a differing artist/album_artist: follows accepting that artist. */
 	followsArtist: boolean;
 }
 
@@ -37,7 +36,6 @@ const SORT_PARENT: Record<string, string> = {
 	album_artist_sort: 'album_artist'
 };
 
-/** The artist tag a sort-name kind sorts, or null for other kinds. */
 export function sortParent(kind: string): string | null {
 	return SORT_PARENT[kind] ?? null;
 }
@@ -47,7 +45,7 @@ const UNREADABLE = "can't be read";
 
 const num = (v: string) => /^\d+/.exec(v.trim())?.[0];
 
-/** Whether a value typed before the dialog already says what MusicBrainz does. */
+/** Whether a value typed before the dialog says what MusicBrainz does. */
 export function sameSuggestionValue(kind: string, a: string, b: string): boolean {
 	if (/_(number|total)$/.test(kind)) return num(a) === num(b);
 	return a.trim() === b.trim();
@@ -74,7 +72,7 @@ export interface BuildRowsOptions {
 	fields: { track: readonly string[]; album: readonly string[] };
 }
 
-/** Group per-track MusicBrainz suggestions into album, track, and bundle rows. */
+/** Group each track's suggestions into album, track, and bundle rows. */
 export function buildSuggestionRows(r: Identification, opts: BuildRowsOptions): Row[] {
 	const { tracks, base, order, albumKinds, coreKinds, fields } = opts;
 	type Entry = {
@@ -204,7 +202,6 @@ export function allParentsAccepted(
 	});
 }
 
-/** Whether `applyDefaults` should tick `row` automatically. */
 export function shouldAutoTick(
 	rows: readonly Row[],
 	row: Row,
@@ -216,10 +213,7 @@ export function shouldAutoTick(
 	return !row.followsArtist || allParentsAccepted(rows, row, isOn);
 }
 
-/**
- * Dependent `artist_sort` / `album_artist_sort` rows to sync after toggling
- * an `artist` or `album_artist` row to `on`.
- */
+/** The sort name rows to tick or untick along with an `artist` or `album_artist` row. */
 export function linkedSortRowsToSync(
 	rows: readonly Row[],
 	artistRow: Row,

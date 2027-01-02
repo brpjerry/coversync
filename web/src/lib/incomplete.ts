@@ -1,4 +1,4 @@
-// What an album's numbering says it lacks, in words and as rows of its
+// What an album lacks by its own numbering, in words and as rows of its
 // tracklist.
 
 import type { Incomplete } from './api.ts';
@@ -14,8 +14,8 @@ function listed(items: string[]) {
 }
 
 /**
- * e.g. "Missing tracks 4 and 7–9", or on an album with several discs,
- * "Missing disc 1 track 4, disc 2 tracks 7–9 and disc 3".
+ * "Missing tracks 4 and 7–9", or on an album with several discs, "Missing
+ * disc 1 track 4, disc 2 tracks 7–9 and disc 3".
  */
 export function describeIncomplete(inc: Incomplete): string {
 	// Gaps on no particular disc come first: an album with one, or numbered straight through.
@@ -26,7 +26,7 @@ export function describeIncomplete(inc: Incomplete): string {
 		parts.push({ disc: disc ?? 0, text: disc === null ? numbers : `disc ${disc} ${numbers}` });
 	}
 	for (const d of inc.discs) parts.push({ disc: d, text: `disc ${d}` });
-	// In disc order (gaps on no disc first, as 0).
+	// Gaps on no disc are 0.
 	parts.sort((a, b) => a.disc - b.disc);
 	return `Missing ${listed(parts.map((p) => p.text))}`;
 }
@@ -42,7 +42,6 @@ export interface Group<T> {
 	rows: Row<T>[] | null;
 }
 
-/** What placing a gap needs of a track. */
 type Numbered = { track_no: number | null; disc_total?: number | null };
 
 /**
@@ -80,9 +79,8 @@ function placeOf<T extends Numbered>(
 }
 
 /**
- * The album's tracks, disc by disc as `discs` has them, with rows for the
- * runs of numbers it lacks where they belong (or between discs, where the
- * tags don't say which), and missing discs with no rows.
+ * The album's tracks by disc, as `discs` has them, with rows for the runs of
+ * numbers it lacks where they belong, and groups for missing discs.
  */
 export function withGaps<T extends Numbered>(
 	discs: [number, T[]][],

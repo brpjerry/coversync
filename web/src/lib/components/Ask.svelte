@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The question ask() puts to the user. The browser's own modal dialog keeps the page
-	// under it still and gives the focus back; the rest looks like the app's other dialogs.
+	// Shows ask()'s question. The browser's own modal dialog keeps the page under
+	// it still and gives the focus back.
 	import { cubicOut } from 'svelte/easing';
 	import { fade, fly } from 'svelte/transition';
 	import { page } from '$app/state';
@@ -8,8 +8,8 @@
 	import { session } from '#lib/session.svelte.ts';
 
 	let dialog = $state<HTMLDialogElement>();
-	/** Close it, for no unless it says yes. The answer follows from its close event, when
-	    what the answer opens can have the focus. */
+	/** The answer is no unless it says yes. It follows from the dialog's close event, when
+	   what the answer opens can have the focus. */
 	const close = (answer?: 'yes') => dialog?.close(answer);
 
 	$effect(() => {

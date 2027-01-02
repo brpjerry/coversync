@@ -9,7 +9,6 @@ export interface ImportEditsInput {
 	albumCols: readonly string[];
 	trackCols: readonly string[];
 	custom: ReadonlySet<string>;
-	/** The album fields that need a value. */
 	required: readonly string[];
 	/** What a track's field holds, or the album's (`id` null). */
 	value: (id: number | null, kind: string) => string;
@@ -17,9 +16,9 @@ export interface ImportEditsInput {
 }
 
 /**
- * The tag edits an import sends, by track: what was typed where it differs from
- * the file. A blank field clears only a custom tag: for the album one that isn't
- * required and that every track shares, for a track any.
+ * The edits an import sends: what was typed where it differs from the file. A
+ * blank field clears only a custom tag: for the album one that isn't required
+ * and that every track shares, for a track any.
  */
 export function buildImportEdits(input: ImportEditsInput): ImportEdits {
 	const { tracks, custom, required, collection } = input;

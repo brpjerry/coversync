@@ -1,5 +1,5 @@
 <script lang="ts" module>
-	/** Where the back button beside the title leads. */
+	/** The back button beside the title. */
 	export interface Back {
 		label: string;
 		run: () => void;
@@ -16,11 +16,10 @@
 	interface Props {
 		title: string;
 		back: Back;
-		/** What the page edits. */
 		store: SetupStore<unknown, object>;
-		/** What couldn't be loaded, for the notice. */
+		/** For the notice that it couldn't be loaded. */
 		name?: string;
-		/** The cards, once the setup has loaded. */
+		/** Shown once the setup has loaded. */
 		children: Snippet;
 	}
 	let { title, back, store, name = title, children }: Props = $props();

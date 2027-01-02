@@ -31,16 +31,15 @@
 
 	interface Props {
 		back: Back;
-		/** Opens Add device. */
 		onadd: () => void;
 	}
 	let { back, onadd }: Props = $props();
 
 	syncSetup.refresh();
 	devices.load();
-	// The Library's folder structure, and the variables a device's own can use.
+	// For the Library's folder structure, and the variables a device's own can use.
 	setup.load();
-	// Each device's sync, read again as it moves on while this is open.
+	// Reads each device's sync again as it moves on, while this is open.
 	onMount(() => devices.watchSync());
 
 	/** The device being renamed or re-scoped, and its draft. */
@@ -64,10 +63,10 @@
 	/** The device whose sync settings are open, and their draft. */
 	let syncing = $state<number | null>(null);
 	let draft = $state<(DeviceSettings & { structure: string }) | null>(null);
-	/** It has a folder structure of its own, not the Library's. */
+	/** A folder structure of its own, not the Library's. */
 	let own = $state(false);
 
-	/** Why Opus can't be chosen, if it can't. */
+	/** Why Opus isn't available, if it isn't. */
 	let noOpus = $state<string | null>(null);
 
 	function editSync(d: Device) {
@@ -99,7 +98,7 @@
 		if (saved && syncing === d.id) syncing = null;
 	}
 
-	/** What a device's sync settings come to, in a line. */
+	/** A device's sync settings in a line. */
 	function syncSummary(s: DeviceSettings) {
 		return [
 			s.structure ? `Structure: ${s.structure}` : 'Library folders',
@@ -560,7 +559,7 @@
 	.inline-field .input {
 		width: 160px;
 	}
-	/* What the number field above takes, while it holds something else. */
+	/* What the number field takes, while it holds something else. */
 	.range {
 		display: none;
 		margin: 0;
