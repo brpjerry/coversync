@@ -4,8 +4,8 @@ import type { DeviceSyncState } from './api';
 /** Sync state reads, each answered when the test says. */
 const reads: { id: number; answer: (state: Partial<DeviceSyncState>) => void }[] = [];
 
-vi.mock('./api', () => ({
-	ApiError: class extends Error {},
+vi.mock('./api', async (original) => ({
+	...(await original<object>()),
 	api: {
 		deviceSyncState: (id: number) => new Promise((resolve) => reads.push({ id, answer: resolve })),
 		deviceSyncAction: () => Promise.resolve()

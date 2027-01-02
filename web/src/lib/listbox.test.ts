@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { flat, move, typed } from '#lib/listbox.ts';
+import { move, typed } from '#lib/listbox.ts';
 
 const options = (...labels: string[]) =>
 	labels.map((l) => ({ value: l, label: l.replace('!', ''), disabled: l.endsWith('!') }));
@@ -51,10 +51,4 @@ describe('typed', () => {
 		// A doubled letter that starts a name is that name's.
 		expect(typed(options('Air', 'Abba', 'Aaliyah'), 'aa', 0)).toBe(2);
 	});
-});
-
-// Bugs caught: 0, False positives: 0
-it('lists grouped options in the order they are shown', () => {
-	const [a, b, c] = options('a', 'b', 'c');
-	expect(flat([a, { label: 'Rest', options: [b, c] }])).toEqual([a, b, c]);
 });

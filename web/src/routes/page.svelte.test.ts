@@ -5,6 +5,7 @@ import { page } from '$app/state';
 import { ApiError, TagConflict, type AlbumDetail, type TagWrite } from '#lib/api.ts';
 import { asking } from '#lib/ask.svelte.ts';
 import { session } from '#lib/session.svelte.ts';
+import { stubAnimations } from '#lib/test-helpers.ts';
 import Page from './+page.svelte';
 
 /** What the daemon answers, by the `api` function that asks, or what works it out; the rest fails. */
@@ -76,11 +77,7 @@ beforeEach(() => {
 	vi.stubGlobal('ResizeObserver', Observer);
 	vi.stubGlobal('EventSource', Stream);
 	vi.stubGlobal('matchMedia', () => ({ addEventListener: nothing, removeEventListener: nothing }));
-	Element.prototype.animate = () => {
-		const animation = { cancel: nothing, onfinish: null as (() => void) | null };
-		queueMicrotask(() => animation.onfinish?.());
-		return animation as unknown as Animation;
-	};
+	stubAnimations();
 	HTMLDialogElement.prototype.showModal = HTMLDialogElement.prototype.close = nothing;
 	vi.useFakeTimers();
 });
